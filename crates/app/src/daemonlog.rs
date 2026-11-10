@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, TryLockError};
 use afkd_engine::log::{stdio_sink, JsonSink, LogSink, LogStream, StampingSink};
 use afkd_engine::logclock::LogClock;
 use afkd_engine::sync::lock;
+use afkd_wire::paths::{DAEMON_LOG_FILENAME, DAEMON_LOG_OLD_FILENAME};
 
-use crate::paths::{DAEMON_LOG_FILENAME, DAEMON_LOG_OLD_FILENAME};
 use crate::LogFormat;
 
 /// The `daemon.log` destination behind a mutex, writable from every daemon thread. The

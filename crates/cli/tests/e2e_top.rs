@@ -5,12 +5,12 @@
 //! processes** — the daemon and client agreeing on a socket under real env, the binary's
 //! terminal wiring (its colour depth, its password prompt), real signals, a real FIFO or
 //! process-group kill, or real disk under the daemon. Whatever a fixture-fed model, a
-//! `TestBackend` or an in-process host can show is pinned in `crates/app` (`top.rs`,
-//! `host.rs`, `backfill.rs`) and `crates/tui` instead. The dashboard is seeded and driven
-//! **entirely over the wire**: the client attaches to the daemon's control socket, seeds its
-//! model from the attach snapshot, folds the event stream, and sends the operator-subset
-//! controls back. The client is a pure observer — the client detaching (`q`) must never wind
-//! the daemon down.
+//! `TestBackend` or an in-process host can show is pinned in `crates/client` (`top.rs`,
+//! `backfill.rs`), `crates/app` (`host.rs`) and `crates/tui` instead. The dashboard is seeded and
+//! driven **entirely over the wire**: the client attaches to the daemon's control socket, seeds its
+//! model from the attach snapshot, folds the event stream, and sends the operator-subset controls
+//! back. The client is a pure observer — the client detaching (`q`) must never wind the daemon
+//! down.
 //!
 //! ## The two-process harness
 //!

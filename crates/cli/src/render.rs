@@ -5,11 +5,17 @@
 use afkd_app::afkd_lang::diag::{rendered_parts, Role};
 use afkd_app::afkd_lang::{ConfigError, Finding, LabelKind, Severity, MAX_QUEUE_CAPACITY};
 use afkd_app::{
-    BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
-    InstalledFile, LintFinding, PluginUpdate, PluginsReport, ProbeFinding, ProbeOutcome,
-    ReadinessReport, Removal, RunsReport, ServiceDescription, StatusReport, Survey,
-    UninstallReport, UpdateOutcome, UpdateReport, ValidateCard, ValidationReport,
+    BootstrapError, FmtFault, InstalledFile, LintFinding, ProbeFinding, ProbeOutcome,
+    ReadinessReport, Removal, ServiceDescription, Survey,
 };
+use afkd_plugin_host::install::{
+    InstallReport, PluginUpdate, UninstallReport, UpdateOutcome, UpdateReport,
+};
+use afkd_plugin_host::plugins::PluginsReport;
+use afkd_wire::card::{CardLine, CardRow, ValidateCard, ValidationReport};
+use afkd_wire::paths::DefaultConfigPathError;
+use afkd_wire::runs::RunsReport;
+use afkd_wire::status::StatusReport;
 use termcolor::{
     BufferedStandardStream, Color, ColorChoice, ColorSpec, StandardStream, WriteColor,
 };
@@ -103,7 +109,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     // read `RUNS_LIMIT`, so the documented default cannot drift from the code.
     let runs = format!(
         "List a daemon's runs, newest first (the newest {} per service).",
-        afkd_app::RUNS_LIMIT
+        afkd_wire::runs::RUNS_LIMIT
     );
     header(out, "COMMANDS")?;
     for (label, desc) in [
@@ -596,12 +602,12 @@ pub(crate) fn tool_proxy_usage() {
 }
 
 /// The usage line for a control verb given no service; the caller exits 2.
-pub(crate) fn control_usage(verb: afkd_app::ControlVerb) {
+pub(crate) fn control_usage(verb: afkd_wire::verb::ControlVerb) {
     eprintln!("{}", control_usage_line(verb));
 }
 
 /// The exact usage line for a control verb.
-pub(crate) fn control_usage_line(verb: afkd_app::ControlVerb) -> String {
+pub(crate) fn control_usage_line(verb: afkd_wire::verb::ControlVerb) -> String {
     let invocation = verb.invocation();
     format!(
         "afkd: {invocation} needs a service: afkd {invocation} SERVICE (as the daemon names it)"
@@ -643,19 +649,19 @@ fn write_fmt_fault(out: &mut dyn WriteColor, path: &str, fault: &FmtFault) -> io
 }
 
 /// The exact text [`fmt_fault`] writes: a syntax error's diagnostics, the rest past
-/// [`MAX_ERRORS_PER_FILE`](afkd_app::MAX_ERRORS_PER_FILE) collapsed into one line, or one
+/// [`MAX_ERRORS_PER_FILE`](afkd_wire::card::MAX_ERRORS_PER_FILE) collapsed into one line, or one
 /// `afkd fmt: <path>: <reason>` line for any other fault.
 pub(crate) fn fmt_fault_lines(path: &str, fault: &FmtFault) -> Vec<String> {
     match fault {
         FmtFault::Syntax(diagnostics) => {
             let mut lines: Vec<String> = diagnostics
                 .iter()
-                .take(afkd_app::MAX_ERRORS_PER_FILE)
+                .take(afkd_wire::card::MAX_ERRORS_PER_FILE)
                 .cloned()
                 .collect();
             let more = diagnostics.len().saturating_sub(lines.len());
             if more > 0 {
-                lines.push(afkd_app::more_errors_line(path, more) + "\n");
+                lines.push(afkd_wire::card::more_errors_line(path, more) + "\n");
             }
             lines
         }
@@ -692,7 +698,7 @@ pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
 
 /// Renders the local `validate` report of the config at `path` through [`validate_card`].
 pub(crate) fn validate_report(path: &str, report: &ValidationReport, json: bool) {
-    validate_card(&afkd_app::validate_card(path, report), json);
+    validate_card(&afkd_wire::card::validate_card(path, report), json);
 }
 
 /// Renders one composed findings card, the one renderer both transports end at, so a config's
@@ -705,7 +711,7 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
     if card.n_errors > 0 {
         // The verdict names the files the errors live in, never a clean root: an
         // include-only break must not brand the main config.
-        let verdict = afkd_app::invalid_verdict(
+        let verdict = afkd_wire::card::invalid_verdict(
             &card.subject,
             card.n_errors,
             card.stopped_early,
@@ -715,13 +721,13 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
         return;
     }
 
-    let verdict = afkd_app::valid_verdict(&card.config_path);
+    let verdict = afkd_wire::card::valid_verdict(&card.config_path);
     let mut out = stdout_stream();
     let _ = write_severity_line(&mut out, &verdict);
     // The closure the verdict covered, relative to the root config's directory.
     let root_dir = Path::new(&card.config_path).parent();
     let files: Vec<PathBuf> = card.files.iter().map(PathBuf::from).collect();
-    for line in afkd_app::checked_files_lines(&files, card.stopped_early, root_dir) {
+    for line in afkd_wire::card::checked_files_lines(&files, card.stopped_early, root_dir) {
         let _ = writeln!(out, "{line}");
     }
 }
@@ -743,14 +749,14 @@ fn card_widths(lines: &[CardLine<'_>]) -> (usize, usize) {
 /// The findings card as plain strings, the rows [`write_findings_card`] colours.
 #[cfg(test)]
 pub(crate) fn findings_rows(errors: &[Finding], root: &str) -> Vec<String> {
-    let rows = afkd_app::card_rows(errors, root);
-    let lines = afkd_app::card_lines(&rows);
+    let rows = afkd_wire::card::card_rows(errors, root);
+    let lines = afkd_wire::card::card_lines(&rows);
     let (w1, w2) = card_widths(&lines);
     lines
         .into_iter()
         .map(|line| match line {
             CardLine::Row(r) => format!("  {}{}", r.glyph, row_tail(r, w1, w2)),
-            CardLine::More { file, more } => afkd_app::more_errors_line(file, more),
+            CardLine::More { file, more } => afkd_wire::card::more_errors_line(file, more),
         })
         .collect()
 }
@@ -818,8 +824,8 @@ fn write_styled(out: &mut dyn WriteColor, text: &str, spec: &ColorSpec) -> io::R
 }
 
 /// Writes the invalid verdict: its glyph coloured and its error count in red. A plain sink gets
-/// `line + "\n"`, and a line whose count is not where [`afkd_app::invalid_verdict`] puts it is
-/// written as [`write_severity_line`] writes it.
+/// `line + "\n"`, and a line whose count is not where [`afkd_wire::card::invalid_verdict`] puts it
+/// is written as [`write_severity_line`] writes it.
 fn write_invalid_verdict(out: &mut dyn WriteColor, line: &str, n_errors: usize) -> io::Result<()> {
     // The tail holds only the count and fixed words, so the last separator is the verdict's
     // own even when the subject contains it.
@@ -864,10 +870,10 @@ fn write_diagnostic(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
 
 /// Writes the findings card: a v1 row with only its glyph coloured, a §18.1 block through
 /// [`write_diagnostic`]. A file's errors past
-/// [`MAX_ERRORS_PER_FILE`](afkd_app::MAX_ERRORS_PER_FILE) collapse into one
+/// [`MAX_ERRORS_PER_FILE`](afkd_wire::card::MAX_ERRORS_PER_FILE) collapse into one
 /// `... and N more in <file>` line.
 fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result<()> {
-    let lines = afkd_app::card_lines(rows);
+    let lines = afkd_wire::card::card_lines(rows);
     let (w1, w2) = card_widths(&lines);
     for line in lines {
         match line {
@@ -877,7 +883,7 @@ fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result
                 write_severity_line(out, &line)?;
             }
             CardLine::More { file, more } => {
-                writeln!(out, "{}", afkd_app::more_errors_line(file, more))?;
+                writeln!(out, "{}", afkd_wire::card::more_errors_line(file, more))?;
             }
         }
     }
@@ -1086,7 +1092,7 @@ mod tests {
     // so the daemon can compose what this crate writes. Imported under their own names here so
     // the assertions below — the byte-level lock on the *local* `validate` output — are the
     // ones that were always there, with no expectation edited.
-    use afkd_app::{card_rows, checked_files_lines, invalid_verdict};
+    use afkd_wire::card::{card_rows, checked_files_lines, invalid_verdict};
     use termcolor::{Ansi, NoColor};
 
     #[test]
@@ -1243,7 +1249,7 @@ mod tests {
         // The app's `$HOME`-unset path fault routes to the config banner (its own
         // downcast arm, ADR-0020 §7); drive it so that arm is not dead.
         let home: anyhow::Error = DefaultConfigPathError::HomeUnset {
-            family: afkd_app::Family::Config,
+            family: afkd_wire::paths::Family::Config,
         }
         .into();
         error(&home);
@@ -1345,7 +1351,7 @@ mod tests {
         // 203 errors in one file and two in another: the text card ends the first file's
         // block with one line for the 3 it leaves out, and prints the other whole; JSON
         // writes every one.
-        let max = afkd_app::MAX_ERRORS_PER_FILE;
+        let max = afkd_wire::card::MAX_ERRORS_PER_FILE;
         let many = many_syntax_errors(max + 3);
         let few: Vec<String> = many_syntax_errors(2)
             .iter()
@@ -1372,7 +1378,7 @@ mod tests {
         // Parity: one file's syntax errors past the cap print the same bytes on the
         // `validate` card and from `afkd fmt`, overflow line included, so the two surfaces
         // cannot drift on how they cap.
-        let diagnostics = many_syntax_errors(afkd_app::MAX_ERRORS_PER_FILE + 7);
+        let diagnostics = many_syntax_errors(afkd_wire::card::MAX_ERRORS_PER_FILE + 7);
         let rows = card_rows(&lang_findings("媒体/a.afkd", &diagnostics), "媒体/a.afkd");
         let mut buf = NoColor::new(Vec::new());
         write_findings_card(&mut buf, &rows).expect("write");
@@ -2110,7 +2116,7 @@ mod tests {
             "x.afkd:7:1: warning: hello is a service and is skipped when the file runs as a \
              script"
                 .to_owned(),
-            afkd_app::more_errors_line("t.afkd", 3) + "\n",
+            afkd_wire::card::more_errors_line("t.afkd", 3) + "\n",
             "afkd fmt: t.afkd: permission denied\n".to_owned(),
             "  ✗ afkd.conf:7  Unknown trigger kind `媒体`".to_owned(),
         ]
@@ -2142,14 +2148,16 @@ mod tests {
         ];
         let rows = card_rows(&errors, "afkd.conf");
         let (_, plain) = on_sinks(|out| write_findings_card(out, &rows));
-        let lines = afkd_app::card_lines(&rows);
+        let lines = afkd_wire::card::card_lines(&rows);
         let (w1, w2) = card_widths(&lines);
         let verbatim: String = lines
             .into_iter()
             .map(|line| match line {
                 CardLine::Row(row) if !row.block.is_empty() => row.block.clone(),
                 CardLine::Row(row) => format!("  {}{}\n", row.glyph, row_tail(row, w1, w2)),
-                CardLine::More { file, more } => afkd_app::more_errors_line(file, more) + "\n",
+                CardLine::More { file, more } => {
+                    afkd_wire::card::more_errors_line(file, more) + "\n"
+                }
             })
             .collect();
         assert_eq!(plain, verbatim);

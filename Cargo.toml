@@ -22,7 +22,10 @@ members = [
 
     # frontend / wiring / binary: the shipped product
     "crates/tui",      # dashboard view-model + ratatui shell
-    "crates/app",      # orchestration: wires config -> plan -> run
+    "crates/wire",     # the daemon–client contract: control wire, its answers, the home files
+    "crates/plugin-host", # installed plugins: install verbs, index, fetch, the plugin protocols
+    "crates/client",   # the daemon's clients: one-shot verbs, daemon calls, afkd top
+    "crates/app",      # the daemon: run loop, control listener, reload; wires config -> plan -> run
     "crates/cli",      # the thin binary
 
     # dev tooling: outside the product DAG
@@ -143,6 +146,9 @@ afkd-codex = { path = "crates/codex" }
 
 # frontend / wiring
 afkd-tui = { path = "crates/tui" }
+afkd-wire = { path = "crates/wire" }
+afkd-plugin-host = { path = "crates/plugin-host" }
+afkd-client = { path = "crates/client" }
 afkd-app = { path = "crates/app" }
 
 anyhow = "1"

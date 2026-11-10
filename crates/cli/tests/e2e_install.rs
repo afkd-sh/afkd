@@ -185,7 +185,7 @@ fn linear_tarball(root: &Path) -> Vec<u8> {
 
 /// Whether `tar` is on `PATH` — the [`git_available`] idiom, so a `tar`-less host skips
 /// loudly rather than failing. The extraction itself is afkd's own and is proved
-/// hermetically in `crates/app/src/fetch.rs`; `tar` here only *builds* the fixture.
+/// hermetically in `crates/plugin-host/src/fetch.rs`; `tar` here only *builds* the fixture.
 fn tar_available() -> bool {
     Command::new("tar")
         .arg("--version")

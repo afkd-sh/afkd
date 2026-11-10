@@ -23,7 +23,7 @@ use afkd_engine::watch::{WatchFilter, WatchTrigger};
 use afkd_engine::webhook::WebhookTrigger;
 use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
-use afkd_forge::drive::{DisposeRunDir, UnitTrigger};
+use afkd_forge::drive::UnitTrigger;
 use afkd_lang::{
     daily_config, fswatch_config, hourly_config, monthly_config, webhook_config, Agent, Config,
     ConfigError, DayTargetToken, EventKindToken, Finding, OrdinalDayToken, OrdinalToken,
@@ -32,13 +32,15 @@ use afkd_lang::{
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 
 use crate::companion::CompanionSpec;
-use crate::pluginaction;
-use crate::plugins::{PluginKind, Plugins, PluginsRoot};
-use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
-use crate::pluginworker::PluginWorker;
 use crate::{
     DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
+use afkd_plugin_host::pluginaction::typed_settings;
+use afkd_plugin_host::plugins::{PluginKind, Plugins, PluginsRoot};
+use afkd_plugin_host::plugintrigger::{
+    unit_ephemeral_scratch, PluginSpine, PluginTrigger, PluginUnits,
+};
+use afkd_plugin_host::pluginworker::PluginWorker;
 
 /// Builds the worker for one `worker_kind`'s agents, with the host requirements it declares.
 /// The requirements are gathered here, while the
@@ -103,17 +105,6 @@ pub(crate) struct ServiceCtx {
     pub(crate) queue: Option<afkd_engine::queue::Lane>,
     /// The temp base a `persist_runs false` plugin trigger mints its scratch under.
     pub(crate) ephemeral_scratch_root: Option<PathBuf>,
-}
-
-/// A plugin trigger's `persist_runs false` wiring: the base plus the same disposal the keyless
-/// runner reaps through, so the two cannot drift.
-pub(crate) fn unit_ephemeral_scratch(root: Option<PathBuf>) -> Option<(PathBuf, DisposeRunDir)> {
-    root.map(|temp| {
-        (
-            temp,
-            Arc::new(afkd_system::fs::dispose_run_dir) as DisposeRunDir,
-        )
-    })
 }
 
 /// The claim-journal binding for `ctx`'s service, or `None` off the headless run.
@@ -386,48 +377,6 @@ pub(crate) fn provider_settings(
         .collect()
 }
 
-/// A plugin's settings as JSON: what is `written`, typed by `schema`, defaults filled; a key
-/// with neither, or one the schema lacks, is omitted. For a companion's `hello`, a provider's
-/// calls and a plugin agent's `run`. A value that does not fit its key is omitted rather than
-/// a panic, though the checker makes that unreachable.
-pub(crate) fn typed_settings(
-    schema: Option<&afkd_lang::schema::Schema>,
-    written: &[(String, afkd_lang::ir::SettingValue)],
-) -> serde_json::Value {
-    let mut settings = serde_json::Map::new();
-    for key in schema.map(|s| s.keys.as_slice()).unwrap_or_default() {
-        let value = match written.iter().find(|(name, _)| *name == key.name) {
-            Some((_, value)) => setting_value(value),
-            None => key.default.clone(),
-        };
-        if let Some(json) = value.and_then(|v| pluginaction::to_json(&v, &key.ty)) {
-            settings.insert(key.name.clone(), json);
-        }
-    }
-    serde_json::Value::Object(settings)
-}
-
-/// A settings-file value as [`pluginaction::to_json`] types it; `None` for what a file cannot
-/// hold.
-fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<afkd_lang::Value> {
-    use afkd_lang::ir::SettingValue;
-    Some(match value {
-        SettingValue::Value(value) => value.clone(),
-        SettingValue::Word(word) => afkd_lang::Value::Str(word.clone()),
-        SettingValue::List(items) => {
-            afkd_lang::Value::List(items.iter().map(setting_value).collect::<Option<_>>()?)
-        }
-        SettingValue::Tree(settings) => afkd_lang::Value::Map(
-            settings
-                .entries
-                .iter()
-                .map(|s| Some((s.key.clone(), setting_value(&s.value)?)))
-                .collect::<Option<_>>()?,
-        ),
-        SettingValue::Jitter(..) | SettingValue::Ref(_) | SettingValue::Code(_) => return None,
-    })
-}
-
 /// Builds the trigger for a plugin kind: the unit-drive spine over the plugin's executable,
 /// with the service's trigger hooks. It claims a unit and prepares scratch, writing each work
 /// item's files as every claim-bearing spine does. Nothing spawns here: the child starts at
@@ -516,7 +465,7 @@ fn codex_worker_factory(
     let worker = afkd_codex::build_worker(
         agents,
         Arc::clone(process_groups),
-        crate::state_path(crate::paths::CODEX_SESSIONS_FILENAME).ok(),
+        afkd_wire::paths::state_path(afkd_wire::paths::CODEX_SESSIONS_FILENAME).ok(),
     )
     .map_err(|e| invalid_setting(afkd_codex::WORKER_KIND, e))?;
     let requirements = worker.host_requirements();
@@ -835,7 +784,7 @@ pub(crate) fn build_worker_router(
             // A plugin kind's blocks were typed by the checker, so they are lowered from those
             // typed values; a manifest declares no host requirement.
             WorkerProvision::Plugin(decl) => {
-                let own = crate::pluginworker::v2_agent_schema(decl);
+                let own = afkd_plugin_host::pluginworker::v2_agent_schema(decl);
                 let settings = group
                     .iter()
                     .map(|agent| {
@@ -951,7 +900,10 @@ mod tests {
             std::fs::create_dir_all(&home).expect("plugin dir");
             std::fs::write(home.join("afkd-plugin.toml"), body).expect("manifest");
         };
-        plant("kanban", &crate::manifest_v2::kanban_fixture("kanban"));
+        plant(
+            "kanban",
+            &afkd_plugin_host::testutil::manifest_v2::kanban_fixture("kanban"),
+        );
         plant(
             "webui",
             "name = \"webui\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"companion\"\n\
@@ -1052,7 +1004,7 @@ mod tests {
         assert_eq!(bare.name, "@acme/bare");
         assert_eq!(bare.settings, serde_json::json!({}));
         assert_eq!(webui.name, "@acme/webui");
-        assert_eq!(webui.proto, crate::plugins::PROTO_V2);
+        assert_eq!(webui.proto, afkd_plugin_host::plugins::PROTO_V2);
         assert_eq!(webui.dir, root.join("@acme/webui"));
         assert_eq!(webui.exec, root.join("@acme/webui/bin/webui"));
         assert_eq!(
@@ -1116,7 +1068,7 @@ mod tests {
         assert_eq!(spec.name, "@local/webui");
         assert_eq!(spec.dir, tmp.path().join("webui"));
         assert_eq!(spec.exec, tmp.path().join("webui/webui"));
-        assert_eq!(spec.proto, crate::plugins::PROTO_V2);
+        assert_eq!(spec.proto, afkd_plugin_host::plugins::PROTO_V2);
         assert_eq!(spec.settings, serde_json::json!({}));
     }
 
@@ -1141,7 +1093,7 @@ mod tests {
                  type = \"duration\"\ndefault = \"30s\"\n\n[[config.setting]]\n\
                  name = \"retries\"\ntype = \"int\"\ndefault = 3\n\n[[config.setting]]\n\
                  name = \"proxy\"\ntype = \"str\"\n",
-                crate::manifest_v2::kanban_fixture("@acme/kanban")
+                afkd_plugin_host::testutil::manifest_v2::kanban_fixture("@acme/kanban")
             ),
         );
         plant(

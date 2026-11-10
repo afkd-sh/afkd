@@ -9,11 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use afkd_lang::{Config, Diagnostic, Lint, LintFinding, SourceFile, Span};
+use afkd_wire::card::ValidationReport;
+use afkd_wire::runs::plural;
 
-use crate::configload;
 use crate::factories::ProviderRegistry;
-use crate::runs::plural;
-use crate::ValidationReport;
+use afkd_plugin_host::configload;
 
 /// The longest line, in characters, the `line-length` rule passes.
 pub const MAX_LINE_CHARS: usize = 100;
@@ -188,14 +188,14 @@ pub fn lint_files(
     findings.extend(report.lints.iter().cloned());
     // Run by hand, a file with `main` skips its services. The rest of that load is the
     // script's, which `validate` did not ask about.
-    let by_hand = configload::collecting_script(root, providers);
+    let by_hand = configload::collecting_script(root, &providers.plugins);
     findings.extend(
         by_hand
             .lints
             .into_iter()
             .filter(|finding| finding.lint == Lint::SkippedService),
     );
-    let config = configload::strict(root, providers).map_err(|err| err.to_string())?;
+    let config = configload::strict(root, &providers.plugins).map_err(|err| err.to_string())?;
     for rule in LINT_RULES {
         let Check::Config(check) = rule.check else {
             continue;

@@ -359,7 +359,7 @@ impl Keys<'_> {
 
 /// Shared keymap fixtures for the footer/help ↔ keymap parity tests. One definition,
 /// reachable from every surface's test module (`layout`, `treeview`, `logview`,
-/// `infoview`, `help`, `shell`) — the pattern `crates/app/src/parity.rs` established.
+/// `infoview`, `help`, `shell`) — the pattern `crates/client/src/parity.rs` established.
 #[cfg(test)]
 pub(crate) mod testkit {
     use std::sync::OnceLock;

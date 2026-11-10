@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 
-use afkd_app::ControlVerb;
+use afkd_wire::verb::ControlVerb;
 use anyhow::Result;
 use lexopt::prelude::*;
 

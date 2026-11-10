@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use afkd_engine::quit::RunTimes;
 use afkd_lang::name_segment;
+use afkd_wire::backfill::{run_listing, RunBases};
 
-use crate::backfill::{run_listing, RunBases};
 use crate::headless::HeadlessReporter;
 
 /// The [`RunTimes`] a headless daemon hands its supervisor.
@@ -131,6 +131,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
             Arc::new(DaemonLog::disabled()),
+            Arc::new(crate::headless::NoDialer),
         ));
         let names = vec!["claude.brownout".to_owned()];
         reporter.set_status(Arc::new(StatusHandle::new(

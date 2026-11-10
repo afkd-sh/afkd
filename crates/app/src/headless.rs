@@ -18,7 +18,7 @@ use std::time::Duration;
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl, QUIT_REFUSAL};
-use afkd_engine::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
+use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
@@ -30,24 +30,25 @@ use afkd_system::hostload::HostLoadSampler;
 use afkd_system::{
     ChildProcessGroups, SignalListener, SignalObserver, SystemClock, SystemLogClock,
 };
+use afkd_wire::backfill::{RunBases, RunCorpus};
+use afkd_wire::paths::status_file_path;
+use afkd_wire::proto::{ReloadOutcome, ServiceState};
+use afkd_wire::Outcome;
 
 use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
-use crate::backfill::{RunBases, RunCorpus};
 use crate::companion::{Companions, Limits};
-use crate::daemoncall;
 use crate::factories::{companion_specs, BuiltinSchema, ProviderRegistry};
 use crate::host::SocketHost;
-use crate::plugincall::ProviderSettings;
-use crate::plugins::PluginsRoot;
-use crate::proto::{ReloadOutcome, ServiceState};
 use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
 use crate::runtimes::DaemonRunTimes;
 use crate::status::{StatusHandle, PARKED_STATE};
 use crate::{
-    build_first, build_reload, sandbox_registry, status_file_path, uses_in_sandbox, DaemonLog,
-    FirstBuild, InstanceLock, LogFormat, Outcome, ReloadBuild, DAILY_KIND, FSWATCH_KIND,
-    HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
+    build_first, build_reload, sandbox_registry, uses_in_sandbox, DaemonLog, FirstBuild,
+    InstanceLock, LogFormat, ReloadBuild, DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND,
+    MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
+use afkd_plugin_host::plugincall::ProviderSettings;
+use afkd_plugin_host::plugins::PluginsRoot;
 
 /// What woke the headless main loop.
 enum Wake {
@@ -58,7 +59,8 @@ enum Wake {
 }
 
 /// Runs the configured services headlessly, returning the exit intent: a graceful drain is
-/// `Success`, a forced second interrupt `Interrupted` (exit 130).
+/// `Success`, a forced second interrupt `Interrupted` (exit 130). A service's call made with a
+/// `daemon` goes out through `dialer`.
 ///
 /// # Errors
 ///
@@ -70,6 +72,7 @@ pub fn run_headless(
     format: LogFormat,
     _lock: InstanceLock,
     managed: bool,
+    dialer: Arc<dyn DaemonDialer>,
 ) -> Result<Outcome, ConfigError> {
     // Testing this needs a live supervisor thread and real signals, so the `cli` e2e suite covers
     // it.
@@ -77,7 +80,7 @@ pub fn run_headless(
     // afkd's own transcript, rotated each start, so a daemon that dies overnight leaves
     // evidence. Best-effort: a fault degrades to a no-op log.
     let daemon: Arc<DaemonLog> = Arc::new(
-        crate::paths::state_dir().map_or_else(DaemonLog::disabled, |state| {
+        afkd_wire::paths::state_dir().map_or_else(DaemonLog::disabled, |state| {
             DaemonLog::start(&state, format, Arc::new(SystemLogClock::new()))
         }),
     );
@@ -130,12 +133,12 @@ pub fn run_headless(
 
     // The claim journal must exist before services build, since the forge factories read it.
     // It snapshots the last run's leftover claims as crash victims, released at first poll.
-    if let Ok(path) = crate::state_path(crate::paths::CLAIM_JOURNAL_FILENAME) {
+    if let Ok(path) = afkd_wire::paths::state_path(afkd_wire::paths::CLAIM_JOURNAL_FILENAME) {
         crate::set_claim_journal(Arc::new(crate::FileClaimJournal::load(path)));
     }
 
     // The due journal likewise, pruned to the configured names.
-    if let Ok(path) = crate::state_path(crate::paths::DUE_JOURNAL_FILENAME) {
+    if let Ok(path) = afkd_wire::paths::state_path(afkd_wire::paths::DUE_JOURNAL_FILENAME) {
         let owners: Vec<String> = config.services.iter().map(|s| s.name.clone()).collect();
         crate::set_due_journal(Arc::new(crate::FileDueJournal::load(path, &owners)));
     }
@@ -145,6 +148,7 @@ pub fn run_headless(
         Arc::clone(&inbox),
         Arc::clone(&listener),
         Arc::clone(&daemon),
+        dialer,
     ));
 
     // Minted before the services build, so the control socket can start first and wrap the
@@ -211,37 +215,36 @@ pub fn run_headless(
             .map(|svc| svc.name.clone())
             .collect(),
     };
-    let (observer, socket_host) =
-        match crate::socket_path()
-            .map_err(io::Error::other)
-            .and_then(|path| {
-                SocketHost::start(
-                    &path,
-                    &control_sender,
-                    &triggers,
-                    &seed,
-                    tcp,
-                    runs,
-                    Some(Arc::clone(&daemon)),
-                )
-                .map(|host| (host, path))
-            }) {
-            Ok((host, path)) => {
-                // Before the services build, so their console sinks fan child lines out to
-                // clients.
-                host.install_log_broadcast();
-                daemon.socket_bound(&path);
-                bound_socket = Some(path.clone());
-                let observer = host.reporter(Arc::clone(&base), Arc::clone(&orphans));
-                // An `Arc`, since the pool controller pushes cards through the host too.
-                (observer, Some(Arc::new(host)))
-            }
-            Err(err) => {
-                eprintln!("afkd: control socket unavailable ({err}); afkd top cannot attach");
-                daemon.socket_unavailable(&err.to_string());
-                (base, None)
-            }
-        };
+    let (observer, socket_host) = match afkd_wire::paths::socket_path()
+        .map_err(io::Error::other)
+        .and_then(|path| {
+            SocketHost::start(
+                &path,
+                &control_sender,
+                &triggers,
+                &seed,
+                tcp,
+                runs,
+                Some(Arc::clone(&daemon)),
+            )
+            .map(|host| (host, path))
+        }) {
+        Ok((host, path)) => {
+            // Before the services build, so their console sinks fan child lines out to
+            // clients.
+            host.install_log_broadcast();
+            daemon.socket_bound(&path);
+            bound_socket = Some(path.clone());
+            let observer = host.reporter(Arc::clone(&base), Arc::clone(&orphans));
+            // An `Arc`, since the pool controller pushes cards through the host too.
+            (observer, Some(Arc::new(host)))
+        }
+        Err(err) => {
+            eprintln!("afkd: control socket unavailable ({err}); afkd top cannot attach");
+            daemon.socket_unavailable(&err.to_string());
+            (base, None)
+        }
+    };
 
     // The pool controller decorates `observer`, between the host and `build_first`, so every
     // seam reports through it and a minted copy's events reach its fold. Installed always,
@@ -1179,6 +1182,8 @@ pub(crate) struct HeadlessReporter {
     daemon: Arc<DaemonLog>,
     /// Set at the drain edge: a quitting daemon refuses a reload.
     quitting: AtomicBool,
+    /// What sends a service's call made with a `daemon` to that daemon.
+    dialer: Arc<dyn DaemonDialer>,
 }
 
 impl HeadlessReporter {
@@ -1186,6 +1191,7 @@ impl HeadlessReporter {
         inbox: Arc<InterruptInbox>,
         listener: Arc<SignalListener>,
         daemon: Arc<DaemonLog>,
+        dialer: Arc<dyn DaemonDialer>,
     ) -> Self {
         Self {
             running: Mutex::new(HashSet::new()),
@@ -1196,6 +1202,7 @@ impl HeadlessReporter {
             lanes: OnceLock::new(),
             daemon,
             quitting: AtomicBool::new(false),
+            dialer,
         }
     }
 
@@ -1396,7 +1403,7 @@ impl Reporter for HeadlessReporter {
         request: &DaemonRequest,
         stop: &StopToken,
     ) -> DaemonReply {
-        daemoncall::serve(target, request, stop)
+        self.dialer.call(target, request, stop)
     }
 
     fn reload_requested(&self, _service: &str) -> Result<(), String> {
@@ -1431,6 +1438,28 @@ impl Reporter for HeadlessReporter {
                 .daemon
                 .control_from_service(service, &format!("queue {queue}: no such lane")),
         }
+    }
+}
+
+/// The dialer of a test's reporter, which reaches no daemon, as a run with no dialer answers.
+#[cfg(test)]
+pub(crate) struct NoDialer;
+
+#[cfg(test)]
+impl DaemonDialer for NoDialer {
+    fn call(&self, _: DaemonTarget<'_>, request: &DaemonRequest, _: &StopToken) -> DaemonReply {
+        Err(format!(
+            "{}: this run reaches no daemon",
+            request.call_name()
+        ))
+    }
+
+    fn quit_local(&self) -> Result<(), String> {
+        Err("this run reaches no daemon".to_owned())
+    }
+
+    fn reload_local(&self) -> Result<(), String> {
+        Err("this run reaches no daemon".to_owned())
     }
 }
 
@@ -1494,6 +1523,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::clone(&listener),
             Arc::new(DaemonLog::disabled()),
+            Arc::new(NoDialer),
         );
         let reader = || {
             let (tx, rx) = mpsc::channel();
@@ -1541,6 +1571,7 @@ mod tests {
             Arc::clone(&inbox),
             Arc::new(SignalListener::install().expect("install")),
             Arc::new(DaemonLog::disabled()),
+            Arc::new(NoDialer),
         );
         inbox.raise(Interrupt::Signal);
         assert_eq!(reporter.quit_requested("selfdev.update"), Ok(()));
@@ -1557,6 +1588,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
             daemon,
+            Arc::new(NoDialer),
         );
         reporter.set_lanes(Arc::clone(queues));
         reporter
@@ -1728,7 +1760,7 @@ mod tests {
                 *detail,
                 "{kind} {settings}: the detail"
             );
-            // The duplicated-surface parity rule (`crates/app/src/parity.rs`): the
+            // The duplicated-surface parity rule (`crates/client/src/parity.rs`): the
             // structured `trigger_fields` and the flat `trigger_detail` are two projections
             // of one per-kind key table, so folding the fields back onto the bare kind
             // reproduces the flat line — the two can never name a different key set.
@@ -1870,7 +1902,7 @@ mod tests {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).expect("mk the plugin dir");
             std::fs::write(
-                dir.join(crate::plugins::MANIFEST_FILENAME),
+                dir.join(afkd_plugin_host::plugins::MANIFEST_FILENAME),
                 format!(
                     "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
                      source = \"https://example.com/{name}\"\nexec = \"bot\"\n\n\
@@ -1884,7 +1916,7 @@ mod tests {
             )
             .expect("manifest");
         }
-        let (plugins, faults) = crate::plugins::Plugins::load_from(root);
+        let (plugins, faults) = afkd_plugin_host::plugins::Plugins::load_from(root);
         assert!(
             faults.is_empty(),
             "fixture manifests are broken: {faults:?}"
@@ -2461,6 +2493,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
             Arc::clone(&daemon),
+            Arc::new(NoDialer),
         ));
         let (control, control_rx) = control_channel();
         let mut cor = ConfigOfRecord::default();
@@ -2622,6 +2655,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
             Arc::clone(&daemon),
+            Arc::new(NoDialer),
         ));
         // The real running-set mutator, so the snapshot the apply path reads is built the
         // way the daemon builds it. (A *crashed* service is the same input here: its
@@ -2680,6 +2714,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
             Arc::clone(&daemon),
+            Arc::new(NoDialer),
         ));
         // Held, not dropped: the apply path sends the added service's `Insert` down this
         // channel, and this harness reads the registry rather than the commands.
@@ -2787,8 +2822,8 @@ mod tests {
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .expect("timeout");
-        let mut hello = crate::proto::to_line(&crate::proto::Handshake::Hello {
-            proto: crate::proto::PROTO_VERSION,
+        let mut hello = afkd_wire::proto::to_line(&afkd_wire::proto::Handshake::Hello {
+            proto: afkd_wire::proto::PROTO_VERSION,
             password: None,
         });
         hello.push('\n');
@@ -2811,8 +2846,8 @@ mod tests {
 
     /// The wire line of the lane frame naming `queue` at `capacity`.
     fn lane_frame(queue: &str, capacity: u32) -> String {
-        crate::proto::to_line(&crate::proto::Frame::Meta(
-            crate::proto::Meta::QueueCapacity {
+        afkd_wire::proto::to_line(&afkd_wire::proto::Frame::Meta(
+            afkd_wire::proto::Meta::QueueCapacity {
                 queue: queue.into(),
                 capacity,
             },
@@ -2845,6 +2880,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
             Arc::clone(&daemon),
+            Arc::new(NoDialer),
         ));
         let (control, _control_rx) = control_channel();
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
@@ -3014,6 +3050,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
             Arc::clone(&daemon),
+            Arc::new(NoDialer),
         ));
         let (control, _control_rx) = control_channel();
         let old = load_discovered(&main_file(old_src));
@@ -3145,6 +3182,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
             Arc::clone(&daemon),
+            Arc::new(NoDialer),
         ));
         let (control, _control_rx) = control_channel();
         let old = load_discovered(old);
@@ -3337,7 +3375,7 @@ mod tests {
     /// The `daemon.log` this run wrote, one entry per line (the stamp prefix included —
     /// assertions needle on the message).
     fn daemon_log_lines(home: &Path) -> Vec<String> {
-        std::fs::read_to_string(home.join(crate::paths::DAEMON_LOG_FILENAME))
+        std::fs::read_to_string(home.join(afkd_wire::paths::DAEMON_LOG_FILENAME))
             .expect("the daemon log exists")
             .lines()
             .map(str::to_owned)
@@ -3362,8 +3400,9 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
             Arc::clone(&daemon),
+            Arc::new(NoDialer),
         );
-        let status_path = home.path().join(crate::paths::STATUS_FILENAME);
+        let status_path = home.path().join(afkd_wire::paths::STATUS_FILENAME);
         reporter.set_status(Arc::new(StatusHandle::new(
             status_path.clone(),
             &home.path().join("afkd.conf"),
@@ -3654,6 +3693,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
             Arc::clone(&daemon),
+            Arc::new(NoDialer),
         ));
         reporter.set_status(Arc::new(StatusHandle::new(
             status_path.clone(),

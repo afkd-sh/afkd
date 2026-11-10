@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use afkd_app::InstallProgress;
+use afkd_plugin_host::install::InstallProgress;
 use unicode_width::UnicodeWidthStr;
 
 /// How many cells the download bar spans.

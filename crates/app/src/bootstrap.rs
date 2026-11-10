@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, RETIRED_ENTRY_FILENAME};
+use afkd_wire::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, RETIRED_ENTRY_FILENAME};
 
 /// The commented config template, compiled in and written verbatim to `daemon.afkd` when
 /// neither it nor a retired v1 `afkd.conf` is there.

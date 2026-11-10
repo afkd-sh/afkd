@@ -1,5 +1,8 @@
-//! Orchestration the binary drives, with no terminal styling: config loading, the run
-//! mode's plan and refusals, and the [`Outcome`] the binary maps to exit codes.
+//! The daemon and the wiring under it, with no terminal styling: the run loop, the control
+//! listener, autoscale, the reload reconcile, status, claims and due, and the config load,
+//! plan and refusals every config-level mode (`validate`, `doctor`, a script) shares, with the
+//! [`Outcome`](afkd_wire::Outcome) the binary maps to exit codes. The daemon's clients are
+//! `afkd-client`'s and the installed-plugin tier is `afkd-plugin-host`'s.
 //!
 //! The façade the binary talks to and the one vendor-aware composition root (ADR-0006):
 //! it holds the provider registry, validates every agent and trigger through its provider
@@ -39,67 +42,45 @@ use afkd_lang::{
     instance_base, name_segment, Agent, Config, ConfigError, Finding, LoadOutcome, Sandbox,
     Service, SettingsTree, SettingsValue,
 };
+use afkd_plugin_host::configload;
+use afkd_plugin_host::plugins::PluginsRoot;
+use afkd_plugin_host::reach::{collect_reachable_refs, ReachableRefs};
 use afkd_sandbox::Confiner;
 use afkd_system::service::ScratchPolicy;
 use afkd_system::{
     memory_finding, probe_host, ChildProcessGroups, LinePrefix, ServiceDef, ServiceRunner,
     SystemClock, SystemLogClock,
 };
+use afkd_wire::card::ValidationReport;
+use afkd_wire::paths::{ephemeral_runs_base, read_lock_pid};
 
 pub use afkd_lang::{declares_main, is_script, service_names, Lint, LintFinding};
 pub use bootstrap::{bootstrap_home, BootstrapError};
-pub use card::{
-    card_lines, card_rows, checked_files_lines, invalid_verdict, more_errors_line, valid_verdict,
-    validate_card, CardLine, CardRow, ValidateCard, MAX_ERRORS_PER_FILE,
-};
 pub(crate) use claims::set_claim_journal;
 pub use claims::FileClaimJournal;
 pub use confinement::{
     bwrap_available, select_confiner, ConfinementUnavailable, ConfinerSelection,
 };
-pub use control::{run_control, ControlVerb};
 pub(crate) use daemonlog::DaemonLog;
-pub use doctorclient::{query_doctor, DoctorAnswer};
 pub use due::FileDueJournal;
 pub(crate) use due::{current_due_journal, set_due_journal};
 pub use factories::ProviderRegistry;
 use factories::{build_worker_router, BuiltTrigger, ServiceCtx, TriggerProvision};
-pub use fileinstall::{install_file, install_file_live, InstallFileError, InstalledFile};
+pub use fileinstall::{install_file, InstallFileError, InstalledFile};
 pub use fmt::{format_paths, format_text, FmtFault, FmtFile, FmtOutcome, FmtReport, STDIN_NAME};
 pub use headless::run_headless;
-pub use install::{
-    install_plugin, uninstall_plugin, update_plugins, InstallProgress, InstallReport, PluginUpdate,
-    PluginVerbError, UninstallReport, UpdateOutcome, UpdateReport,
-};
 pub use lint::{lint_files, lint_verdict, LintRule, LINT_RULES, MAX_LINE_CHARS};
-pub use paths::{default_config_path, DefaultConfigPathError, Family};
-pub use pluginindex::IndexFault;
-use plugins::PluginsRoot;
-pub use queueclient::run_queue;
-use reconcile::{collect_reachable_refs, ReachableRefs};
-pub use reloadclient::run_reload;
-pub use runs::{render_runs, RunRow, RunsError, RunsReport, RUNS_LIMIT};
-pub use runsclient::{query_runs, RunsAnswer};
 pub use script::{run_script, ScriptEnd};
 pub use selfuninstall::{
     remove_item, stop_daemon, survey_self_uninstall, sweep_state_dir, Item, ItemKind, Removal,
     StopRefusal, Survey,
 };
-pub use status::{now_ms, render_status, StatusReport};
-pub use statusclient::{query_status, StatusAnswer};
-pub use top::{run_top, trace_to_engine};
-pub use tracefile::{render_run_tree, ReadTraceError, TRACE_RENDER_WIDTH};
-pub use validateclient::{query_validate, ValidateAnswer};
 
 // Reached as `paths::config_dir()` etc., so a call site's family is visible where used.
-use paths::SKILLS_SUBDIR_LEAF;
-
-// Only the registry's discovery constructors, the install verbs and `installed_plugins`
-// walk the plugins root; every build function takes a `&ProviderRegistry` instead.
-pub use plugins::{installed_plugins, PluginsReport};
+use afkd_wire::paths::{self, Family, SKILLS_SUBDIR_LEAF};
 
 // Injected as the engine's `PluginCalls` seam.
-use plugincall::ProviderSettings;
+use afkd_plugin_host::plugincall::ProviderSettings;
 
 pub use afkd_engine::worker;
 pub use afkd_lang;
@@ -112,37 +93,13 @@ pub use afkd_system::tools::proxy as tool_proxy;
 
 mod bootstrap;
 
-mod configload;
-
 mod fmt;
 
 mod lint;
 
-mod paths;
-
-mod plugins;
-
-// Realistic proto 2 manifests for the discovery, install and load tests.
-#[cfg(test)]
-mod manifest_v2;
-
-mod fetch;
-
-mod pluginindex;
-
 mod fileinstall;
 
-mod install;
-
 mod selfuninstall;
-
-mod pluginworker;
-
-mod plugintrigger;
-
-mod pluginaction;
-
-mod plugincall;
 
 mod companion;
 
@@ -168,46 +125,11 @@ mod claims;
 
 mod due;
 
-mod keepalive;
-
-mod endpoint;
-
 mod host;
-
-mod top;
-
-mod client;
-
-mod control;
-
-mod daemoncall;
-
-mod statusclient;
-
-mod reloadclient;
 
 mod script;
 
-mod runs;
-
-mod runsclient;
-
-mod doctorclient;
-
-mod card;
-
-mod validateclient;
-
-mod queueclient;
-
-mod tracefile;
-
-mod backfill;
-mod logfile;
-
-pub mod proto;
-
-// The cross-surface parity guardrails: peek↔tree labels and backfill↔live trees.
+// The run-dir writer's parity guardrail: the dir a run is written to is the one it is read from.
 #[cfg(test)]
 mod parity;
 
@@ -234,10 +156,6 @@ const PROJECT_SKILLS_SUBDIR: &str = ".afkd/skills";
 /// set, so runs do not scatter into the CWD. Deliberately not [`paths::RUNS_LEAF`]: the
 /// two spell different roots, and one constant let them drift together before.
 const PROJECT_RUNS_SUBDIR: &str = ".afkd/runs";
-
-/// The temp-dir leaf for a `persist_runs false` service's ephemeral scratch base
-/// ([`ephemeral_scratch_root`]). Un-dotted: nothing under temp is a project tree.
-const TEMP_RUNS_SUBDIR: &str = "afkd/runs";
 
 /// The built-in interval trigger's kind, wired through the registry like any other.
 const INTERVAL_KIND: &str = "interval";
@@ -269,7 +187,7 @@ const MANUAL_KIND: &str = "manual";
 ///
 /// Returns the [`ConfigError`] of the first fault that stops the load.
 pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Config, ConfigError> {
-    configload::strict(path.as_ref(), providers)
+    configload::strict(path.as_ref(), &providers.plugins)
 }
 
 /// [`load`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script even
@@ -282,7 +200,7 @@ pub fn load_script(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
 ) -> Result<Config, ConfigError> {
-    configload::strict_script(path.as_ref(), providers)
+    configload::strict_script(path.as_ref(), &providers.plugins)
 }
 
 /// Stamps `problem` with the `path:line` of `key` in the wiring-layer `bind { }` block,
@@ -320,20 +238,6 @@ pub fn validate(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<
     Ok(())
 }
 
-/// The accumulating result the CLI's `validate` renders.
-#[derive(Debug)]
-pub struct ValidationReport {
-    /// Every accumulated fault, located in its source file, in discovery order.
-    pub errors: Vec<Finding>,
-    /// The load's lint findings, ordered by file and position, which only `afkd lint` prints.
-    pub lints: Vec<LintFinding>,
-    /// Whether a fatal fault cut the scan short, so the count is not exhaustive.
-    pub stopped_early: bool,
-    /// The config files the load read, the root and its `include` closure. Not
-    /// exhaustive when `stopped_early`.
-    pub files: Vec<PathBuf>,
-}
-
 /// The `validate` surface: load in collecting mode and, only on a config that lowered
 /// cleanly, run the wiring pass too, so a wiring fault on a broken structure is never
 /// noise. Unlike [`validate`], a missing main file is a finding.
@@ -348,9 +252,9 @@ fn validate_report_as(
     by_hand: bool,
 ) -> ValidationReport {
     let outcome: LoadOutcome = if by_hand {
-        configload::collecting_script(path, providers)
+        configload::collecting_script(path, &providers.plugins)
     } else {
-        configload::collecting(path, providers)
+        configload::collecting(path, &providers.plugins)
     };
 
     // The wiring pass is not attempted over an incomplete config.
@@ -561,7 +465,7 @@ fn load_and_build(
     providers: &ProviderRegistry,
     path: impl AsRef<Path>,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
-    let config = configload::strict(path.as_ref(), providers)?;
+    let config = configload::strict(path.as_ref(), &providers.plugins)?;
     // Construction never spawns, so no confiner is needed or probed.
     let process_groups = ChildProcessGroups::new();
     build_services(
@@ -801,7 +705,7 @@ pub(crate) fn build_reload(
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
-    let config = configload::strict(path.as_ref(), providers)?;
+    let config = configload::strict(path.as_ref(), &providers.plugins)?;
     match select_confiner(&config) {
         ConfinerSelection::Refused(why) => Ok(ReloadBuild::Refused(why.message())),
         // Refuse rather than half-apply: a confiner cannot be hot-swapped.
@@ -1279,11 +1183,13 @@ fn build_service(
     .with_lane(queue.clone())
     // The plugins root is the wiring's knowledge, not the engine's. Spawns nothing until
     // such a call runs.
-    .with_plugin_calls(Arc::new(plugincall::PluginCallAdapter::new(
-        providers,
-        Arc::clone(provider_settings),
-        Arc::clone(process_groups),
-    )))
+    .with_plugin_calls(Arc::new(
+        afkd_plugin_host::plugincall::PluginCallAdapter::new(
+            &providers.plugins,
+            Arc::clone(provider_settings),
+            Arc::clone(process_groups),
+        ),
+    ))
     // With `false`, a successful keyless run deletes its own run dir; a faulted one stays.
     .with_persist_runs(service.persist_runs)
     // …and an opted-out keyless service mints its live scratch under the temp dir, so
@@ -1411,12 +1317,6 @@ fn ephemeral_scratch_root(temp: &Path, service: &Service) -> PathBuf {
     ephemeral_runs_base(temp).join(name_segment(&service.name))
 }
 
-/// The shared parent of every [`ephemeral_scratch_root`], which `self-uninstall` and the run
-/// readers read.
-pub(crate) fn ephemeral_runs_base(temp: &Path) -> PathBuf {
-    temp.join(TEMP_RUNS_SUBDIR)
-}
-
 /// The skill-preparation config `service`'s runs stage skills with: [`skill_prep_at`] its
 /// root.
 fn skill_prep_for(
@@ -1518,37 +1418,6 @@ pub(crate) fn uses_in_sandbox(
     registry: &[(String, SandboxPolicy)],
 ) -> bool {
     !confinable_stacks(config, service, registry).is_empty()
-}
-
-/// The exit intent of a completed invocation, which the binary maps to an exit code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    /// A mode ran and succeeded. `afkd_quit` exits through here, and the process
-    /// manager relaunches the new binary.
-    Success,
-    /// A mode ran but failed, or config could not load.
-    Failure,
-    /// No mode was named (usage shown), or unrecognized words were given.
-    Usage,
-    /// `doctor` ran on a valid config but the host is not ready.
-    NotReady,
-    /// A second keyboard interrupt forced an immediate quit during run mode.
-    Interrupted,
-}
-
-impl Outcome {
-    /// The numeric process exit code this outcome maps to.
-    #[must_use]
-    pub fn exit_code(self) -> u8 {
-        match self {
-            Self::Success => 0,
-            Self::Failure => 1,
-            Self::Usage => 2,
-            // Distinct from 1 so automation routes config and host faults to their owners.
-            Self::NotReady => 3,
-            Self::Interrupted => 130,
-        }
-    }
 }
 
 /// A held single-instance lock: an advisory `flock` on `<state dir>/lock`, released on
@@ -1666,66 +1535,15 @@ fn acquire_instance_lock_at(
     Ok(InstanceLock { _file: file })
 }
 
-/// The pid of the `afkd` supervising this state directory, or `None`: probes the `flock`
-/// non-destructively, reading the pid only when contended.
-#[must_use]
-pub fn running_instance_pid() -> Option<u32> {
-    running_instance_pid_at(&paths::state_dir()?)
-}
-
-/// The env-free core of [`running_instance_pid`]: probe `<state dir>/lock`.
-fn running_instance_pid_at(home: &Path) -> Option<u32> {
-    let lock_path = home.join(paths::RUN_LOCK_FILENAME);
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .open(&lock_path)
-        .ok()?;
-    match file.try_lock() {
-        Ok(()) => {
-            let _ = file.unlock();
-            None
-        }
-        Err(std::fs::TryLockError::WouldBlock) => read_lock_pid(&lock_path),
-        Err(std::fs::TryLockError::Error(_)) => None,
-    }
-}
-
-/// Reads the pid stamped in the run-lock file, `None` on any fault.
-pub(crate) fn read_lock_pid(lock_path: &Path) -> Option<u32> {
-    std::fs::read_to_string(lock_path).ok()?.trim().parse().ok()
-}
-
-/// The status-snapshot path, `<state dir>/status.json`.
-///
-/// # Errors
-///
-/// Returns [`DefaultConfigPathError::HomeUnset`] when the state directory cannot be named.
-pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
-    state_path(paths::STATUS_FILENAME)
-}
-
-/// The control-socket path, `<state dir>/sock`, the default local endpoint.
-///
-/// # Errors
-///
-/// Returns [`DefaultConfigPathError::HomeUnset`] when the state directory cannot be named.
-pub fn socket_path() -> Result<PathBuf, DefaultConfigPathError> {
-    state_path(paths::SOCKET_FILENAME)
-}
-
-/// The state file `leaf` under afkd's state directory, or `HomeUnset`.
-pub(crate) fn state_path(leaf: &str) -> Result<PathBuf, DefaultConfigPathError> {
-    paths::state_dir()
-        .map(|state| state.join(leaf))
-        .ok_or(DefaultConfigPathError::HomeUnset {
-            family: Family::State,
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use afkd_lang::QueuePriority;
+    use afkd_wire::card::validate_card;
+    use afkd_wire::paths::{
+        default_config_path, socket_path, state_path, status_file_path, DefaultConfigPathError,
+    };
+    use afkd_wire::tracefile::ReadTraceError;
     use std::sync::PoisonError;
 
     use crate::testconfig::{load_src, load_tree, write_tree};
@@ -3984,7 +3802,8 @@ role = "worker"
         for (name, proto) in [("linear", 2), ("aa", 3), ("zed", 4)] {
             std::fs::create_dir_all(root.join(name)).expect("plugin dir");
             std::fs::write(
-                root.join(name).join(plugins::MANIFEST_FILENAME),
+                root.join(name)
+                    .join(afkd_plugin_host::plugins::MANIFEST_FILENAME),
                 plugin_manifest()
                     .replacen("name = \"linear\"", &format!("name = \"{name}\""), 1)
                     .replace("proto = 2", &format!("proto = {proto}")),
@@ -3996,7 +3815,10 @@ role = "worker"
         let strict = ProviderRegistry::installed_strict();
         restore_home(prior);
 
-        let manifest = |name: &str| root.join(name).join(plugins::MANIFEST_FILENAME);
+        let manifest = |name: &str| {
+            root.join(name)
+                .join(afkd_plugin_host::plugins::MANIFEST_FILENAME)
+        };
         assert_eq!(
             findings.iter().map(|f| f.file.clone()).collect::<Vec<_>>(),
             [manifest("aa"), manifest("zed")],
@@ -4131,5 +3953,170 @@ role = "worker"
         let (_dir, entry) = write_tree(&[("daemon.afkd", src)]);
         let report = validate_report(&entry, &ProviderRegistry::builtin());
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn a_v2_trees_errors_print_by_file_then_line() {
+        // The load finds `zeta` before `alpha` (import order), and in `alpha` a resolver
+        // error on line 3 before a lexer error on line 1: the card reads alpha 1, alpha 3,
+        // the entry file, then zeta.
+        let (dir, entry) = write_tree(&[
+            (
+                "daemon.afkd",
+                "import \"zeta\"\nimport \"alpha\"\n\nENTRY :: nope_main\n",
+            ),
+            ("zeta/z.afkd", "ZETA :: nope_z\n"),
+            ("alpha/a.afkd", "# 媒体\n\nALPHA :: nope_a\n"),
+        ]);
+        let report = validate_report(&entry, &ProviderRegistry::builtin());
+        let at = |rel: &str, line: usize| format!("{}:{line}", dir.path().join(rel).display());
+        let found: Vec<String> = report.errors.iter().map(Finding::location).collect();
+        let index = |loc: String| found.iter().position(|f| *f == loc).expect("found");
+        assert!(
+            index(at("zeta/z.afkd", 1)) < index(at("alpha/a.afkd", 1)),
+            "the load finds zeta first, so the card's order is its own: {found:#?}"
+        );
+        let root = entry.display().to_string();
+        let card = validate_card(&root, &report);
+        let locs: Vec<&str> = card.rows.iter().map(|row| row.loc.as_str()).collect();
+        assert_eq!(
+            locs,
+            [
+                at("alpha/a.afkd", 1),
+                at("alpha/a.afkd", 3),
+                at("daemon.afkd", 4),
+                at("zeta/z.afkd", 1),
+            ],
+            "{:#?}",
+            card.rows
+        );
+    }
+
+    #[test]
+    fn v2_groups_are_packages_and_main_is_top_level() {
+        // The e2e's v2 tree: `main` importing `tools`.
+        let entry =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afkd");
+        let config = load(entry, &ProviderRegistry::builtin()).expect("loads");
+        let groups: Vec<(&str, &str)> = config
+            .services
+            .iter()
+            .map(|s| (s.name.as_str(), s.group.as_str()))
+            .collect();
+        assert_eq!(groups, [("hello", ""), ("tools.beat", "tools")]);
+    }
+
+    #[test]
+    fn a_v2_daemon_block_feeds_runs_dir_and_bind() {
+        use afkd_plugin_host::testutil::V2_MAIN;
+
+        use crate::host::{parse_tcp_endpoint, AuthPolicy};
+
+        let daemon = |block: &str| {
+            let (dir, entry) =
+                write_tree(&[("daemon.afkd", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
+            let config = load(&entry, &ProviderRegistry::builtin())
+                .unwrap_or_else(|e| panic!("`{block}` loads: {e}"));
+            (dir, entry, config)
+        };
+        let (_dir, entry, config) = daemon(
+            "  runs_dir \"/srv/afkd runs/日本\"\n  listen   \"127.0.0.1:8788\"\n  password \"s3cret ✓\"\n",
+        );
+        assert_eq!(
+            runs_base(&config, None, Path::new("/srv")),
+            Path::new("/srv/afkd runs/日本")
+        );
+        let bind = config.bind.as_ref().expect("a bind block");
+        let endpoint = parse_tcp_endpoint(bind, &entry).expect("the endpoint parses");
+        assert_eq!(
+            endpoint.listen,
+            "127.0.0.1:8788".parse().expect("an address")
+        );
+        assert!(matches!(&endpoint.auth, AuthPolicy::Password(p) if &**p == "s3cret ✓"));
+
+        let (_dir, entry, config) = daemon("  listen \"127.0.0.1:8788\"\n  password nil\n");
+        let bind = config.bind.as_ref().expect("a bind block");
+        let endpoint = parse_tcp_endpoint(bind, &entry).expect("the endpoint parses");
+        assert!(matches!(endpoint.auth, AuthPolicy::Open));
+        assert!(config.runs_dir.is_none());
+    }
+
+    #[test]
+    fn a_services_env_and_sandbox_cover_its_trigger_hooks() {
+        // A service's `env` and `sandbox` cover every slot it has (lang-v2 §12.1): its
+        // trigger hooks are confined by its sandbox exactly as `init`/`cleanup` are, and
+        // run with its env baseline, which `ServiceRunner::context_for` merges for every
+        // body (`context_for_builds_each_runs_context`). The sandbox lists no
+        // scratch dir and still binds it read-write.
+        let (_dir, entry, plugins) = afkd_plugin_host::testutil::installed_tree(&[
+            (
+                "daemon.afkd",
+                r#"import "afkd"
+
+import "@acme/kanban"
+
+jail :: sandbox {
+  read_only [ "/usr/", "/etc/" ]
+  network   off
+}
+
+develop :: service(kanban) {
+  board   "Sprint — 監視"
+  env     { HOOK_TAG: "hook ✓ 日本" }
+  sandbox jail
+  on_claim proc(card: kanban.Card) {
+    $ echo "claimed $HOOK_TAG"
+  }
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    $ echo "done $HOOK_TAG"
+  }
+  on_park proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    $ echo "parked $HOOK_TAG"
+  }
+  on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    $ echo "failed $HOOK_TAG"
+  }
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ make
+  }
+}
+"#,
+            ),
+            ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
+        ]);
+        let outcome = configload::collecting(&entry, &plugins);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        let config = outcome.config.expect("the config lowers");
+        let develop = config
+            .services
+            .iter()
+            .find(|s| s.name == "develop")
+            .expect("develop");
+        let env: Vec<(&str, &str)> = develop
+            .env
+            .iter()
+            .map(|b| (b.name.as_str(), b.value.as_str()))
+            .collect();
+        assert_eq!(env, [("HOOK_TAG", "hook ✓ 日本")]);
+
+        let hooks = service_hooks(develop);
+        let names: Vec<&str> = hooks.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["on_claim", "on_done", "on_park", "on_fail"]);
+        for ((name, body), written) in hooks.iter().zip(&develop.hooks) {
+            assert!(
+                body.sandbox() == Some("jail") && body.code() == written.body.as_deref(),
+                "{name} runs inside the service's sandbox: {body:?}",
+            );
+        }
+        let jail = config
+            .sandboxes
+            .iter()
+            .find(|s| s.name == "jail")
+            .expect("jail");
+        assert_eq!(
+            jail.policy.list("read_write"),
+            ["@{run:scratch_dir}"],
+            "the run's scratch dir, which the sandbox never listed"
+        );
     }
 }

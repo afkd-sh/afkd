@@ -31,9 +31,9 @@ use afkd_system::ChildProcessGroups;
 use crate::factories::ProviderRegistry;
 use crate::headless::{service_state, HeadlessReporter};
 use crate::host::SocketHost;
-use crate::plugincall::ProviderSettings;
 use crate::reconcile::Reconcile;
 use crate::{sandbox_registry, DaemonLog, LogFormat};
+use afkd_plugin_host::plugincall::ProviderSettings;
 
 /// How long a spare copy must sit idle before it is retired. Not authorable; a constructor
 /// argument, so tests drive a short one.
@@ -1085,6 +1085,7 @@ mod tests {
                 Arc::new(crate::headless::InterruptInbox::new()),
                 Arc::new(SignalListener::install().expect("install")),
                 Arc::clone(&daemon),
+                Arc::new(crate::headless::NoDialer),
             ));
             let (control, controls) = control_channel();
             let autoscale = Autoscale::install(
@@ -1156,7 +1157,7 @@ mod tests {
 
     /// The daemon transcript a [`Harness::logging`] (or a [`PoolRun`]) wrote to `home`.
     fn daemon_log(home: &std::path::Path) -> String {
-        std::fs::read_to_string(home.join(crate::paths::DAEMON_LOG_FILENAME))
+        std::fs::read_to_string(home.join(afkd_wire::paths::DAEMON_LOG_FILENAME))
             .expect("the daemon log exists")
     }
 
@@ -2954,6 +2955,7 @@ mod tests {
                 Arc::new(crate::headless::InterruptInbox::new()),
                 Arc::new(SignalListener::install().expect("install")),
                 Arc::clone(&daemon),
+                Arc::new(crate::headless::NoDialer),
             ));
             let names: Vec<String> = config.services.iter().map(|s| s.name.clone()).collect();
             status.set_status(Arc::new(StatusHandle::new(
@@ -3093,7 +3095,7 @@ mod tests {
         }
 
         fn daemon_log(&self) -> String {
-            std::fs::read_to_string(self.home.path().join(crate::paths::DAEMON_LOG_FILENAME))
+            std::fs::read_to_string(self.home.path().join(afkd_wire::paths::DAEMON_LOG_FILENAME))
                 .expect("the daemon log exists")
         }
     }
@@ -3200,7 +3202,7 @@ mod tests {
         let dir = root.join("linear");
         std::fs::create_dir_all(&dir).expect("mk the plugin dir");
         std::fs::write(
-            dir.join(crate::plugins::MANIFEST_FILENAME),
+            dir.join(afkd_plugin_host::plugins::MANIFEST_FILENAME),
             "name = \"linear\"\nversion = \"0.3.1\"\nproto = 2\nshape = \"provider\"\n\
              source = \"https://example.com/linear\"\nexec = \"afkd-linear\"\n\n\
              [[kind]]\nname = \"linear\"\nrole = \"trigger\"\nmain = true\n\
@@ -3210,7 +3212,7 @@ mod tests {
              param = [ { name = \"run\", type = \"afkd.Run\" } ]\n",
         )
         .expect("manifest");
-        let (plugins, faults) = crate::plugins::Plugins::load_from(root);
+        let (plugins, faults) = afkd_plugin_host::plugins::Plugins::load_from(root);
         assert!(
             faults.is_empty(),
             "the fixture manifest is broken: {faults:?}"

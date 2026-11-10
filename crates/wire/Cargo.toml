@@ -1,0 +1,35 @@
+[package]
+name = "afkd-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+description = "The daemon–client contract: the control wire, the answers a daemon serves, and the home files both sides read."
+
+[lints]
+workspace = true
+
+[features]
+# Compiles `wire::testutil` into a non-test build so a downstream crate can reach the shared
+# run and report fixtures from its own `[dev-dependencies]`. Never a default.
+testutil = ["dep:tempfile"]
+
+[dependencies]
+afkd-lang.workspace = true
+afkd-engine.workspace = true
+afkd-system.workspace = true
+afkd-tui.workspace = true
+libc.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tempfile = { workspace = true, optional = true }
+thiserror.workspace = true
+# The `afkd runs` table pads its columns in terminal **cells**, so a CJK or emoji-bearing
+# service segment does not shear every column to its right.
+unicode-width.workspace = true
+
+[dev-dependencies]
+afkd-engine = { workspace = true, features = ["testutil"] }
+tempfile.workspace = true

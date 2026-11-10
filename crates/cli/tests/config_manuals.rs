@@ -4683,7 +4683,7 @@ fn both_pages_show_the_same_run_tree_and_it_is_the_renderer_s_own_width() {
         "the run tree on docs/cli.md and docs/concepts.md have drifted — they are one \
          `afkd trace` capture, not two transcriptions"
     );
-    let width = afkd_app::TRACE_RENDER_WIDTH;
+    let width = afkd_wire::tracefile::TRACE_RENDER_WIDTH;
     for line in cli.lines() {
         // Terminal columns, not chars: the tree's glyphs (`⚙︎`, `∥︎`, `✓︎`) carry a
         // zero-width VS15, so a `chars().count()` would call this ragged.

@@ -2,7 +2,7 @@
 //! daemon always hosts, a broadcasting [`Reporter`] and [`LogSink`] fanning events and
 //! child lines out to every attached client, and a mux funnelling every client's commands
 //! into the one control receiver the supervisor selects on. Here, over the pure
-//! [`crate::proto`] codec, so the engine stays serializer-free.
+//! [`afkd_wire::proto`] codec, so the engine stays serializer-free.
 //!
 //! Two transports, one [`handle_connection`]: the per-home `0600` socket trusts its
 //! directory and welcomes with `auth: none`; the optional TCP listener requires a password,
@@ -17,9 +17,9 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -31,34 +31,28 @@ use afkd_engine::control::{
     AckWaiter, ControlRequest, ControlScope, ControlSender, LifecycleOutcome, ServiceControl,
 };
 use afkd_engine::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
-use afkd_engine::log::{LogSink, LogStream as EngineLogStream, RUN_LOG_FILE};
-use afkd_engine::logclock::StampTime;
-use afkd_engine::logtext::sanitize_log_line;
+use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
 use afkd_engine::secret::ct_eq;
 use afkd_engine::sync::{lock, StopToken, STOP_POLL};
-use afkd_engine::trace::{
-    NodeKind as EngineNodeKind, NodeStatus as EngineNodeStatus, OutSize as EngineOutSize,
-    TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode, TraceSink,
-};
+use afkd_engine::trace::{TraceEvent as EngineTraceEvent, TraceSink};
 use afkd_lang::BindSetting;
 use afkd_system::cgroup::MemoryCeilings;
 use afkd_system::clock::SystemClock;
-use afkd_tui::{config_order_rank, LOG_RING_CAPACITY};
-use serde::Serialize;
-
-use crate::backfill::{self, RunBases, RunCorpus};
-use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
-use crate::logfile;
-use crate::plugins::PluginsRoot;
-use crate::proto::{
-    self, Auth, BackfillLog, Command, Event, Frame, Handshake, LaneState, Log, LogStream, Meta,
-    NodeKind, NodeStatus, OutSize, ReloadOutcome, ServiceState, Trace, TraceEvent, TraceNode,
-    TraceStamp, MAX_LINE, PROTO_VERSION,
+use afkd_tui::config_order_rank;
+use afkd_wire::backfill::{self, served_backfill_lines, RunBases, RunCorpus};
+use afkd_wire::convert::trace_event_to_wire;
+use afkd_wire::endpoint::{with_default_port, DEFAULT_TOP_PORT};
+use afkd_wire::proto::{
+    self, Auth, Command, Event, Frame, Handshake, LaneState, Log, LogStream, Meta, ReloadOutcome,
+    ServiceState, Trace, MAX_LINE, PROTO_VERSION,
 };
+use afkd_wire::transport::{framed, ControlStream};
+
 use crate::reconcile::OrphanStash;
 use crate::DaemonLog;
+use afkd_plugin_host::plugins::PluginsRoot;
 
 /// How long a fresh connection has to send its `Hello`, so a silent peer cannot park a
 /// thread and fd forever (slowloris). Cleared once the handshake succeeds.
@@ -126,58 +120,6 @@ pub(crate) fn set_lane_capacity(lanes: &QueueRegistry, lane: &str, want: u32) ->
     Some(slot.capacity() as u32)
 }
 
-/// A live connection over either transport, so the handshake, register and mux body is
-/// written once and both clients dial through it. An enum rather than `dyn`, so
-/// `try_clone` and the read-timeout stay inherent.
-#[derive(Debug)]
-pub(crate) enum ControlStream {
-    Uds(UnixStream),
-    Tcp(TcpStream),
-}
-
-impl ControlStream {
-    /// Clones the socket handle for the writer half; the reader keeps the original.
-    pub(crate) fn try_clone(&self) -> io::Result<Self> {
-        match self {
-            Self::Uds(s) => s.try_clone().map(ControlStream::Uds),
-            Self::Tcp(s) => s.try_clone().map(ControlStream::Tcp),
-        }
-    }
-
-    /// Sets or clears the read timeout, on either transport.
-    pub(crate) fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
-        match self {
-            Self::Uds(s) => s.set_read_timeout(dur),
-            Self::Tcp(s) => s.set_read_timeout(dur),
-        }
-    }
-}
-
-impl Read for ControlStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Uds(s) => s.read(buf),
-            Self::Tcp(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for ControlStream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Uds(s) => s.write(buf),
-            Self::Tcp(s) => s.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Uds(s) => s.flush(),
-            Self::Tcp(s) => s.flush(),
-        }
-    }
-}
-
 /// A listener [`accept_loop`] accepts from, so the loop body is one for both transports.
 trait AcceptStream {
     /// Accepts one connection.
@@ -195,7 +137,7 @@ impl AcceptStream for TcpListener {
         self.accept().map(|(stream, _)| {
             // The streaming loop clears its read timeout, so without keepalive a half-open
             // peer leaks its threads forever. Best-effort.
-            let _ = crate::keepalive::arm_tcp_keepalive(&stream);
+            let _ = afkd_wire::keepalive::arm_tcp_keepalive(&stream);
             ControlStream::Tcp(stream)
         })
     }
@@ -297,11 +239,6 @@ struct Client {
     id: u64,
     /// The bounded queue its dedicated writer thread drains to the socket.
     tx: SyncSender<Arc<str>>,
-}
-
-/// Frames `msg` as one `\n`-terminated wire line.
-fn framed<T: Serialize>(msg: &T) -> Arc<str> {
-    format!("{}\n", proto::to_line(msg)).into()
 }
 
 /// The shared registry: the attached clients plus the per-service seed. One lock covers
@@ -1464,100 +1401,6 @@ impl TraceSink for BroadcastTraceSink {
     }
 }
 
-/// Maps an engine [`TraceEvent`](afkd_engine::trace::TraceEvent) to its wire mirror, the
-/// inverse of `top::trace_to_engine`.
-fn trace_event_to_wire(ev: EngineTraceEvent) -> TraceEvent {
-    match ev {
-        EngineTraceEvent::Opened { node, at } => TraceEvent::Opened {
-            node: trace_node_to_wire(node),
-            at: stamp_to_wire(at),
-        },
-        EngineTraceEvent::Closed {
-            id,
-            status,
-            elapsed_ms,
-            out,
-            cost,
-            turns,
-            tokens,
-        } => TraceEvent::Closed {
-            id,
-            status: status_to_wire(status),
-            elapsed_ms,
-            out: out.map(outsize_to_wire),
-            cost,
-            turns,
-            tokens,
-        },
-        EngineTraceEvent::Relabeled { id, label } => TraceEvent::Relabeled { id, label },
-    }
-}
-
-/// Maps an engine [`TraceNode`](afkd_engine::trace::TraceNode) to its wire mirror.
-fn trace_node_to_wire(node: EngineTraceNode) -> TraceNode {
-    TraceNode {
-        id: node.id,
-        parent: node.parent,
-        kind: kind_to_wire(node.kind),
-        label: node.label,
-        detail: node.detail,
-    }
-}
-
-/// Maps an engine [`NodeKind`](afkd_engine::trace::NodeKind) to its wire mirror.
-fn kind_to_wire(kind: EngineNodeKind) -> NodeKind {
-    match kind {
-        EngineNodeKind::Workflow => NodeKind::Workflow,
-        EngineNodeKind::Agent => NodeKind::Agent,
-        EngineNodeKind::Cmd => NodeKind::Cmd,
-        EngineNodeKind::Tool => NodeKind::Tool,
-        EngineNodeKind::Sandbox => NodeKind::Sandbox,
-        EngineNodeKind::Worktree => NodeKind::Worktree,
-        EngineNodeKind::Queue => NodeKind::Queue,
-        EngineNodeKind::QueueWait => NodeKind::QueueWait,
-        EngineNodeKind::Guard => NodeKind::Guard,
-        EngineNodeKind::Parallel => NodeKind::Parallel,
-        EngineNodeKind::Repeat => NodeKind::Repeat,
-        EngineNodeKind::Sleep => NodeKind::Sleep,
-        EngineNodeKind::Fs => NodeKind::Fs,
-        EngineNodeKind::Lifecycle => NodeKind::Lifecycle,
-        EngineNodeKind::Http => NodeKind::Http,
-    }
-}
-
-/// Maps an engine [`NodeStatus`](afkd_engine::trace::NodeStatus) to its wire mirror.
-fn status_to_wire(status: EngineNodeStatus) -> NodeStatus {
-    match status {
-        EngineNodeStatus::Ok => NodeStatus::Ok,
-        EngineNodeStatus::Failed => NodeStatus::Failed,
-        EngineNodeStatus::Skipped => NodeStatus::Skipped,
-        EngineNodeStatus::Killed => NodeStatus::Killed,
-        EngineNodeStatus::Running => NodeStatus::Running,
-    }
-}
-
-/// Maps an engine [`OutSize`](afkd_engine::trace::OutSize) to its wire mirror.
-fn outsize_to_wire(out: EngineOutSize) -> OutSize {
-    match out {
-        EngineOutSize::Lines(n) => OutSize::Lines { n },
-        EngineOutSize::Bytes(n) => OutSize::Bytes { n },
-        EngineOutSize::Diff { added, removed } => OutSize::Diff { added, removed },
-    }
-}
-
-/// Maps an engine [`StampTime`] to its wire mirror.
-fn stamp_to_wire(at: StampTime) -> TraceStamp {
-    TraceStamp {
-        year: at.year,
-        month: at.month,
-        day: at.day,
-        hour: at.hour,
-        minute: at.minute,
-        second: at.second,
-        millis: at.millis,
-    }
-}
-
 /// The endpoint name an accept loop writes into its daemon-log lines.
 const ENDPOINT_UDS: &str = "uds";
 /// The TCP endpoint's counterpart to [`ENDPOINT_UDS`].
@@ -1726,7 +1569,7 @@ fn handle_connection(
                     );
                 }
                 // Not a refusal: the client has a password and has not been asked yet.
-                let _ = crate::top::write_frame(
+                let _ = afkd_wire::transport::write_frame(
                     &mut write_half,
                     &Handshake::Challenge {
                         proto: PROTO_VERSION,
@@ -1995,53 +1838,12 @@ fn writer_loop(
     }
 }
 
-/// The on-attach run backfill for `services` (`(name, busy)` pairs) as framed lines, read
-/// off the daemon's own `run_bases` for a TCP client, so a run in flight in the daemon's temp
-/// dir is served whatever the client's own temp dir: per service the tree
-/// ([`Frame::Backfill`]) then the log tail ([`Frame::BackfillLog`]), in the order the local
-/// [`backfill::backfill_latest_runs`] folds them. Built on the client's own readers (the
-/// same window, the same newest real-run dir, [`sanitize_log_line`]), so local and remote
-/// fold byte-identical content. Best-effort: an unreadable file yields fewer lines.
-pub(crate) fn served_backfill_lines(
-    bases: &RunBases,
-    services: &[(String, bool)],
-) -> Vec<Arc<str>> {
-    let mut lines = Vec::new();
-    for (service, busy) in services {
-        // The same name folding `scratch_root` wrote with.
-        let service_runs = bases.segment(&afkd_lang::name_segment(service));
-        let window = backfill::tree_backfill_window(&service_runs);
-        for event in window.events {
-            lines.push(framed(&Frame::Backfill(Trace {
-                service: service.clone(),
-                event: trace_event_to_wire(event),
-            })));
-        }
-        // The log tail, after the tree and before the live stream, off the exact dir the tree
-        // ended on. `busy` and `last` let the client arm its seam from the served texts.
-        if let Some(run_dir) = window.dirs.last() {
-            let tail = logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY);
-            let last_i = tail.len().saturating_sub(1);
-            for (i, (stamp, line)) in tail.into_iter().enumerate() {
-                lines.push(framed(&Frame::BackfillLog(BackfillLog {
-                    service: service.clone(),
-                    stamp: stamp_to_wire(stamp),
-                    line: sanitize_log_line(&line),
-                    busy: *busy,
-                    last: i == last_i,
-                })));
-            }
-        }
-    }
-    lines
-}
-
 /// Refuses a connection: records it in the daemon log, then writes a `Reject`, best-effort.
 fn refuse(stream: &mut ControlStream, daemon: Option<&DaemonLog>, message: &str) {
     if let Some(daemon) = daemon {
         daemon.client(None, "refused", Some(message));
     }
-    let _ = crate::top::write_frame(
+    let _ = afkd_wire::transport::write_frame(
         stream,
         &Handshake::Reject {
             proto: PROTO_VERSION,
@@ -2082,26 +1884,27 @@ fn status_answer(shared: &Shared) -> Arc<str> {
     let document = json.len();
     let status = Meta::Status {
         json,
-        now_ms: crate::status::now_ms(),
+        now_ms: afkd_wire::status::now_ms(),
     };
     document_answer(status, document, "status document")
 }
 
-/// The answer to one [`Command::Runs`] query: the newest [`RUNS_LIMIT`](crate::RUNS_LIMIT)
-/// runs per service off this daemon's own runs, kept and in flight, stamped with its wall
-/// clock. Refusals carry [`RunsError`](crate::RunsError)'s sentence, or the size of an over-cap
-/// listing. The disk walk runs outside the registry lock.
+/// The answer to one [`Command::Runs`] query: the newest
+/// [`RUNS_LIMIT`](afkd_wire::runs::RUNS_LIMIT) runs per service off this daemon's own runs, kept
+/// and in flight, stamped with its wall clock. Refusals carry
+/// [`RunsError`](afkd_wire::runs::RunsError)'s sentence, or the size of an over-cap listing. The
+/// disk walk runs outside the registry lock.
 fn runs_answer(shared: &Shared, service: Option<&str>) -> Arc<str> {
     let run_bases = lock(shared).run_bases.clone();
-    let rows = match crate::runs::collect(&run_bases, service, crate::RUNS_LIMIT) {
+    let rows = match afkd_wire::runs::collect(&run_bases, service, afkd_wire::runs::RUNS_LIMIT) {
         Ok(rows) => rows,
         Err(err) => return error_answer(err.to_string()),
     };
-    let json = crate::runs::to_document(&rows);
+    let json = afkd_wire::runs::to_document(&rows);
     let document = json.len();
     let runs = Meta::Runs {
         json,
-        now_ms: crate::status::now_ms(),
+        now_ms: afkd_wire::status::now_ms(),
     };
     document_answer(runs, document, "run listing")
 }
@@ -2217,7 +2020,7 @@ fn pass_answer(
 /// Frames one finished [`ReadinessReport`](crate::ReadinessReport) as [`Meta::Doctor`],
 /// refusing an over-cap one. `pub(crate)` so the parity assertion drives the real framing.
 pub(crate) fn report_answer(report: &crate::ReadinessReport) -> Arc<str> {
-    let json = crate::doctorclient::to_document(report);
+    let json = afkd_wire::doctor::to_document(report);
     let document = json.len();
     document_answer(Meta::Doctor { json }, document, "readiness report")
 }
@@ -2237,16 +2040,16 @@ fn validate_answer(shared: &Shared) -> Arc<str> {
     // The same surface the CLI's local arm calls, so a remote card cannot carry
     // different rows.
     let (report, _providers) = crate::validate_from_root(&path, &plugins, false);
-    card_answer(&crate::card::validate_card(
+    card_answer(&afkd_wire::card::validate_card(
         &path.display().to_string(),
         &report,
     ))
 }
 
-/// Frames one composed [`ValidateCard`](crate::ValidateCard) as [`Meta::Validate`],
+/// Frames one composed [`ValidateCard`](afkd_wire::card::ValidateCard) as [`Meta::Validate`],
 /// refusing an over-cap one. `pub(crate)` so the parity assertion drives the real framing.
-pub(crate) fn card_answer(card: &crate::ValidateCard) -> Arc<str> {
-    let json = crate::card::to_document(card);
+pub(crate) fn card_answer(card: &afkd_wire::card::ValidateCard) -> Arc<str> {
+    let json = afkd_wire::card::to_document(card);
     let document = json.len();
     document_answer(Meta::Validate { json }, document, "findings card")
 }
@@ -2404,10 +2207,20 @@ fn broadcast_lane(shared: &Shared, queue: &str, capacity: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parity::STOPPED_ORPHAN;
     use afkd_engine::control::{control_channel, ControlRequest};
+    use afkd_engine::log::RUN_LOG_FILE;
+    use afkd_engine::logclock::StampTime;
     use afkd_engine::report::NoopReporter;
     use afkd_engine::testutil::RecordingSink;
+    use afkd_engine::trace::{
+        NodeKind as EngineNodeKind, NodeStatus as EngineNodeStatus, TraceNode as EngineTraceNode,
+    };
+    use afkd_wire::endpoint::resolve_target;
+    use afkd_wire::proto::{BackfillLog, NodeKind, TraceEvent, TraceNode, TraceStamp};
+    use afkd_wire::testutil::STOPPED_ORPHAN;
+    use serde::Serialize;
+    use std::net::TcpStream;
+    use std::os::unix::net::UnixStream;
     use std::sync::mpsc::Receiver;
     use std::time::Instant;
 
@@ -3082,25 +2895,25 @@ mod tests {
         for (run, events, mtime) in [
             (
                 "260819-093015-card-70qVKLzs-1",
-                crate::parity::run_history_events(NodeStatus::Ok, 90_000),
+                afkd_wire::testutil::run_history_events(NodeStatus::Ok, 90_000),
                 1_000,
             ),
             (
                 "260819-101500-card-70qVKLzs-2",
-                crate::parity::run_history_events(NodeStatus::Failed, 60_000),
+                afkd_wire::testutil::run_history_events(NodeStatus::Failed, 60_000),
                 2_000,
             ),
             (
                 "260819-110000-card-70qVKLzs-3",
-                crate::parity::run_history_events(NodeStatus::Ok, 30_000)[..2].to_vec(),
+                afkd_wire::testutil::run_history_events(NodeStatus::Ok, 30_000)[..2].to_vec(),
                 3_000,
             ),
         ] {
-            let dir = crate::parity::run_dir(home.path(), service, run);
-            crate::parity::write_trace_jsonl(&dir, &events);
-            crate::parity::set_mtime(&dir, mtime);
+            let dir = afkd_wire::testutil::run_dir(home.path(), service, run);
+            afkd_wire::testutil::write_trace_jsonl(&dir, &events);
+            afkd_wire::testutil::set_mtime(&dir, mtime);
         }
-        home.path().join(crate::paths::RUNS_LEAF)
+        home.path().join(afkd_wire::paths::RUNS_LEAF)
     }
 
     /// Drives `client` through the handshake and returns `service`'s entry from its snapshot.
@@ -3677,7 +3490,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, rx) = control_channel();
-        let seed = crate::parity::orphan_group_snapshot();
+        let seed = afkd_wire::testutil::orphan_group_snapshot();
         let host = SocketHost::start(
             &path,
             &sender,
@@ -3716,7 +3529,7 @@ mod tests {
         let mut client = TestClient::connect(&fx.path);
         client.attach();
 
-        let base = crate::parity::orphan_group_snapshot()
+        let base = afkd_wire::testutil::orphan_group_snapshot()
             .into_iter()
             .find(|s| s.name == "older.chore_backup")
             .expect("the fixture defines the base");
@@ -4565,8 +4378,8 @@ mod tests {
         dir_mtime: u64,
         age_secs: u64,
     ) -> PathBuf {
-        let dir = crate::parity::run_dir(home, service, run);
-        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
+        let dir = afkd_wire::testutil::run_dir(home, service, run);
+        afkd_wire::testutil::write_trace_jsonl(&dir, &afkd_wire::testutil::parity_events());
         fs::write(
             dir.join(RUN_LOG_FILE),
             "260722 19:58:51.021 [web] 🚀 部署 cargo build --release\n",
@@ -4581,7 +4394,7 @@ mod tests {
                 .set_modified(at)
                 .expect("age run file");
         }
-        crate::parity::set_mtime(&dir, dir_mtime);
+        afkd_wire::testutil::set_mtime(&dir, dir_mtime);
         dir
     }
 
@@ -4589,9 +4402,9 @@ mod tests {
     /// runs: a 0-byte `run.log`, no `trace.jsonl`. Reporting its mtime as activity is exactly
     /// what collapsed every row onto the daemon's boot.
     fn plant_arming_dir(home: &Path, service: &str, run: &str, dir_mtime: u64) -> PathBuf {
-        let dir = crate::parity::run_dir(home, service, run);
+        let dir = afkd_wire::testutil::run_dir(home, service, run);
         fs::write(dir.join(RUN_LOG_FILE), b"").expect("empty run.log");
-        crate::parity::set_mtime(&dir, dir_mtime);
+        afkd_wire::testutil::set_mtime(&dir, dir_mtime);
         dir
     }
 
@@ -4610,8 +4423,8 @@ mod tests {
         dir_mtime: u64,
         age_secs: u64,
     ) -> PathBuf {
-        let dir = crate::parity::run_dir(home, service, run);
-        crate::parity::write_trace_jsonl(
+        let dir = afkd_wire::testutil::run_dir(home, service, run);
+        afkd_wire::testutil::write_trace_jsonl(
             &dir,
             &[
                 EngineTraceEvent::Opened {
@@ -4647,7 +4460,7 @@ mod tests {
                 .set_modified(at)
                 .expect("age run file");
         }
-        crate::parity::set_mtime(&dir, dir_mtime);
+        afkd_wire::testutil::set_mtime(&dir, dir_mtime);
         dir
     }
 
@@ -4743,7 +4556,7 @@ mod tests {
 
         let seed = boot_activity_seed(
             &keeping_every_run(
-                RunBases::kept(home.path().join(crate::paths::RUNS_LEAF)),
+                RunBases::kept(home.path().join(afkd_wire::paths::RUNS_LEAF)),
                 &names,
             ),
             &seed_states(&names),
@@ -4789,7 +4602,7 @@ mod tests {
 
         let seed = boot_activity_seed(
             &keeping_every_run(
-                RunBases::kept(home.path().join(crate::paths::RUNS_LEAF)),
+                RunBases::kept(home.path().join(afkd_wire::paths::RUNS_LEAF)),
                 &["web"],
             ),
             &seed_states(&["web", "lunchbox.flaky"]),
@@ -4824,7 +4637,7 @@ mod tests {
         plant_aged_run(state.path(), "web", "260722-195740-m", 1_000, 90);
         plant_aged_run(&live_home, "web", "260722-195851-m", 2_000, 10);
         let bases = RunBases {
-            kept: Some(state.path().join(crate::paths::RUNS_LEAF)),
+            kept: Some(state.path().join(afkd_wire::paths::RUNS_LEAF)),
             live: Some(crate::ephemeral_runs_base(temp.path())),
         };
         let boot = Instant::now();
@@ -4854,7 +4667,7 @@ mod tests {
         // second opinion on either path, so this can only hold by construction.
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
-        let runs = home.path().join(crate::paths::RUNS_LEAF);
+        let runs = home.path().join(afkd_wire::paths::RUNS_LEAF);
         let (host, addr, _rx, dir) = started_tcp_runs("s3cret", &["web"], runs);
 
         let read_activity = |client: &mut TestClient| -> u64 {
@@ -4897,7 +4710,7 @@ mod tests {
         // `init`/`cleanup` emit no run-boundary events, so `run_started_at` is the seam.
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
-        let runs = home.path().join(crate::paths::RUNS_LEAF);
+        let runs = home.path().join(afkd_wire::paths::RUNS_LEAF);
         let (host, _path, _rx, _dir) = started_with_runs(&["web"], RunBases::kept(runs));
         let seeded = *lock(&host.shared)
             .last_activity_at
@@ -5173,11 +4986,11 @@ mod tests {
         // A qualified name, since that is what the daemon really knows a service by.
         let service = "lunchbox.develop";
         for verb in [
-            crate::ControlVerb::Start,
-            crate::ControlVerb::Stop,
-            crate::ControlVerb::Restart,
-            crate::ControlVerb::Run,
-            crate::ControlVerb::Abandon,
+            afkd_wire::verb::ControlVerb::Start,
+            afkd_wire::verb::ControlVerb::Stop,
+            afkd_wire::verb::ControlVerb::Restart,
+            afkd_wire::verb::ControlVerb::Run,
+            afkd_wire::verb::ControlVerb::Abandon,
         ] {
             assert_eq!(
                 command_label(&verb.command(service)),
@@ -5308,7 +5121,8 @@ mod tests {
         // reporter), so the two figures differ by no more than the time between the two reads.
         // Once the run ends, neither shows a run in flight.
         use crate::headless::{HeadlessReporter, InterruptInbox};
-        use crate::status::{current_run_ms, human_duration, render_status, StatusHandle};
+        use crate::status::StatusHandle;
+        use afkd_wire::status::{current_run_ms, human_duration, render_status};
 
         let (host, path, _rx, dir) = started(&["web"]);
         let status = Arc::new(StatusHandle::new(
@@ -5320,6 +5134,7 @@ mod tests {
             Arc::new(InterruptInbox::new()),
             Arc::new(afkd_system::SignalListener::install().expect("install")),
             Arc::new(DaemonLog::disabled()),
+            Arc::new(crate::headless::NoDialer),
         ));
         headless.set_status(Arc::clone(&status));
         host.set_status(status);
@@ -5386,7 +5201,7 @@ mod tests {
             &["lunchbox.develop".to_owned()],
         ));
         status.stopping("lunchbox.develop");
-        let corpus = crate::parity::run_corpus();
+        let corpus = afkd_wire::testutil::run_corpus();
         let (_config_dir, config_path) = probeless_config();
         let reloads = Arc::new(AtomicUsize::new(0));
         let trigger = {
@@ -5408,7 +5223,7 @@ mod tests {
             &[],
             None,
             keeping_every_run(
-                RunBases::kept(corpus.path().join(crate::paths::RUNS_LEAF)),
+                RunBases::kept(corpus.path().join(afkd_wire::paths::RUNS_LEAF)),
                 &[],
             ),
             None,
@@ -5489,8 +5304,8 @@ mod tests {
         // printing a table with nothing in it. With a run corpus, a service the daemon does not
         // have is its own reason, naming both spellings.
         let (bare, bare_path, _rx, _dir) = started(&[]);
-        let corpus = crate::parity::run_corpus();
-        let runs_base = corpus.path().join(crate::paths::RUNS_LEAF);
+        let corpus = afkd_wire::testutil::run_corpus();
+        let runs_base = corpus.path().join(afkd_wire::paths::RUNS_LEAF);
         let (with_corpus, corpus_path, _corpus_rx, _corpus_dir) =
             started_with_runs(&[], RunBases::kept(runs_base.clone()));
         let no_config = "this daemon has no config to check".to_owned();
@@ -5503,7 +5318,7 @@ mod tests {
             (
                 &bare_path,
                 Command::Runs { service: None },
-                crate::RunsError::AnchorUnset.to_string(),
+                afkd_wire::runs::RunsError::AnchorUnset.to_string(),
             ),
             (&bare_path, Command::Doctor, no_config.clone()),
             (&bare_path, Command::Validate, no_config),
@@ -5512,7 +5327,7 @@ mod tests {
                 Command::Runs {
                     service: Some("lunchbox.absent".to_owned()),
                 },
-                crate::RunsError::NoSuchService {
+                afkd_wire::runs::RunsError::NoSuchService {
                     service: "lunchbox.absent".to_owned(),
                     path: runs_base.join("lunchbox.absent"),
                 }
@@ -5538,7 +5353,7 @@ mod tests {
         // listing carries it with the lane its `with queue` block waits on, whatever the
         // client's own temp dir holds, and the boot seed reads a service whose only run is
         // one in flight there.
-        use crate::parity::{split_corpus, CORPUS_SEGMENT, SPLIT_LANE, SPLIT_LIVE_ONLY};
+        use afkd_wire::testutil::{split_corpus, CORPUS_SEGMENT, SPLIT_LANE, SPLIT_LIVE_ONLY};
         let (_state, _temp, bases) = split_corpus();
         let (host, path, _rx, _dir) = started_with_runs(&[], bases.clone());
         let mut client = TestClient::connect(&path);
@@ -5549,7 +5364,7 @@ mod tests {
         let Frame::Meta(Meta::Runs { json, .. }) = client.read::<Frame>() else {
             panic!("the query is answered with the run listing");
         };
-        let rows = crate::runs::from_document(&json);
+        let rows = afkd_wire::runs::from_document(&json);
         assert_eq!(rows.len(), 3, "a run mid-copy lists once: {rows:?}");
         assert_eq!(rows[0].ok, None, "{rows:?}");
         assert_eq!(rows[0].waiting.as_deref(), Some(SPLIT_LANE), "{rows:?}");
@@ -5586,11 +5401,11 @@ mod tests {
         // and gets the daemon's own run listing back — the same rows the local reader folds
         // off that same disk, stamped with the daemon's clock. Driven over the shared
         // adversarial corpus, so a pool copy, a failed run and an unfinished one all cross.
-        let corpus = crate::parity::run_corpus();
-        let runs_base = corpus.path().join(crate::paths::RUNS_LEAF);
+        let corpus = afkd_wire::testutil::run_corpus();
+        let runs_base = corpus.path().join(afkd_wire::paths::RUNS_LEAF);
         let (host, path, _rx, _dir) = started_with_runs(&[], RunBases::kept(runs_base.clone()));
 
-        let before = crate::status::now_ms();
+        let before = afkd_wire::status::now_ms();
         let mut client = TestClient::connect(&path);
         client.attach();
         client.send(&Frame::Command(Command::Runs { service: None }));
@@ -5600,27 +5415,32 @@ mod tests {
         };
         assert!(!json.contains('\n'), "the wire spelling is compact: {json}");
         assert_eq!(
-            crate::runs::from_document(&json),
-            crate::runs::collect(&RunBases::kept(runs_base), None, crate::RUNS_LIMIT).unwrap(),
+            afkd_wire::runs::from_document(&json),
+            afkd_wire::runs::collect(
+                &RunBases::kept(runs_base),
+                None,
+                afkd_wire::runs::RUNS_LIMIT
+            )
+            .unwrap(),
             "the served rows are the ones the local reader folds off the same disk",
         );
         assert!(
-            (before..=crate::status::now_ms()).contains(&now_ms),
+            (before..=afkd_wire::status::now_ms()).contains(&now_ms),
             "the daemon's own clock rides with the listing: {now_ms}"
         );
         // Narrowing crosses too, and is resolved against the daemon's corpus, not the
         // client's.
         client.send(&Frame::Command(Command::Runs {
-            service: Some(crate::parity::CORPUS_QUALIFIED.to_owned()),
+            service: Some(afkd_wire::testutil::CORPUS_QUALIFIED.to_owned()),
         }));
         let Frame::Meta(Meta::Runs { json, .. }) = client.read::<Frame>() else {
             panic!("a narrowed query is answered with the run listing");
         };
-        let narrowed = crate::runs::from_document(&json);
+        let narrowed = afkd_wire::runs::from_document(&json);
         assert_eq!(narrowed.len(), 3, "{narrowed:?}");
         assert!(narrowed
             .iter()
-            .all(|row| row.service == crate::parity::CORPUS_SEGMENT));
+            .all(|row| row.service == afkd_wire::testutil::CORPUS_SEGMENT));
         drop(host);
     }
 
@@ -5937,7 +5757,7 @@ mod tests {
         let report = |n: usize| crate::ReadinessReport {
             findings: (0..n).map(finding).collect(),
         };
-        let row = |i: usize| crate::CardRow {
+        let row = |i: usize| afkd_wire::card::CardRow {
             glyph: '✗',
             loc: format!("/home/u/.config/afkd/services/team/fragment-{i:04}.conf:42"),
             body: format!("Unknown step `run_agnt` in service `münchen.deploy-{i:04}`"),
@@ -5946,7 +5766,7 @@ mod tests {
             block: String::new(),
             json: String::new(),
         };
-        let card = |n: usize| crate::ValidateCard {
+        let card = |n: usize| afkd_wire::card::ValidateCard {
             config_path: "/home/u/.config/afkd/afkd.conf".to_owned(),
             rows: (0..n).map(row).collect(),
             n_errors: n,
@@ -5973,7 +5793,7 @@ mod tests {
             frame(&report_answer(&huge)),
             refusal(
                 "readiness report",
-                crate::doctorclient::to_document(&huge).len()
+                afkd_wire::doctor::to_document(&huge).len()
             )
         );
         assert!(matches!(
@@ -5983,7 +5803,7 @@ mod tests {
         let huge = card(1_000);
         assert_eq!(
             frame(&card_answer(&huge)),
-            refusal("findings card", crate::card::to_document(&huge).len())
+            refusal("findings card", afkd_wire::card::to_document(&huge).len())
         );
     }
 
@@ -6923,20 +6743,20 @@ mod tests {
 
     /// Plants one service's persisted run under a fresh runs base and returns the base — the
     /// disk a served backfill reads. The body is the shared adversarial fixture
-    /// ([`crate::parity::parity_events`]: multi-line, unicode/wide and long labels, an empty
+    /// ([`afkd_wire::testutil::parity_events`]: multi-line, unicode/wide and long labels, an empty
     /// and a rich detail, a guard/zero-output node, still-open mid-run nodes), so what crosses
     /// the wire here is what a real in-progress run looks like, not a one-node placeholder.
     fn planted_runs_base(home: &tempfile::TempDir, service: &str) -> PathBuf {
-        let dir = crate::parity::run_dir(home.path(), service, "260716-093015-m");
-        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
-        crate::parity::set_mtime(&dir, 2_000);
-        home.path().join(crate::paths::RUNS_LEAF)
+        let dir = afkd_wire::testutil::run_dir(home.path(), service, "260716-093015-m");
+        afkd_wire::testutil::write_trace_jsonl(&dir, &afkd_wire::testutil::parity_events());
+        afkd_wire::testutil::set_mtime(&dir, 2_000);
+        home.path().join(afkd_wire::paths::RUNS_LEAF)
     }
 
     /// The fixture's events as the wire mirrors them — what the served backfill must carry,
     /// in file order.
     fn planted_wire_events() -> Vec<TraceEvent> {
-        crate::parity::parity_events()
+        afkd_wire::testutil::parity_events()
             .into_iter()
             .map(trace_event_to_wire)
             .collect()
@@ -6950,16 +6770,16 @@ mod tests {
         // one. This is the observation that matters: not just `served_backfill_lines` in
         // isolation, but the log tail actually crossing the wire in order.
         let home = tempfile::tempdir().unwrap();
-        let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
-        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
+        let dir = afkd_wire::testutil::run_dir(home.path(), "web", "260716-093015-m");
+        afkd_wire::testutil::write_trace_jsonl(&dir, &afkd_wire::testutil::parity_events());
         fs::write(
             dir.join(RUN_LOG_FILE),
             "260716 09:30:15.250 [web] \x1b[32mCompiling\x1b[0m afkd\n\
              260716 09:30:15.251 [web] cat wedge.fifo",
         )
         .unwrap();
-        crate::parity::set_mtime(&dir, 2_000);
-        let runs = home.path().join(crate::paths::RUNS_LEAF);
+        afkd_wire::testutil::set_mtime(&dir, 2_000);
+        let runs = home.path().join(afkd_wire::paths::RUNS_LEAF);
 
         let (host, addr, _rx, _dir) = started_tcp_runs("s3cret", &["web"], runs);
         let sink = trace_sink("web", &host);
@@ -7100,10 +6920,10 @@ mod tests {
         // one carries `false`. A real run with **no** `run.log`, or an empty one, serves zero
         // log frames — best-effort, never a fault — while its tree burst is served regardless.
         let home = tempfile::tempdir().unwrap();
-        let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
-        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
-        crate::parity::set_mtime(&dir, 2_000);
-        let base = home.path().join(crate::paths::RUNS_LEAF);
+        let dir = afkd_wire::testutil::run_dir(home.path(), "web", "260716-093015-m");
+        afkd_wire::testutil::write_trace_jsonl(&dir, &afkd_wire::testutil::parity_events());
+        afkd_wire::testutil::set_mtime(&dir, 2_000);
+        let base = home.path().join(afkd_wire::paths::RUNS_LEAF);
 
         for (run_log, busy, lines) in [
             (None, true, 0),
@@ -7144,6 +6964,44 @@ mod tests {
         assert!(!printed.contains("hunter2"), "{printed}");
         assert_eq!(format!("{:?}", AuthPolicy::Open), "Open");
         assert_eq!(format!("{:?}", AuthPolicy::LocalTrust), "LocalTrust");
+    }
+
+    #[test]
+    fn the_bind_and_the_client_resolve_one_address_the_same_way() {
+        // Behaviourally: the daemon's `bind { listen … }` and the client's address
+        // are two surfaces over the same datum, and a single constant backs both. Assert
+        // they *agree* over one shared fixture list rather than pinning two hand-written
+        // expected strings — a second, divergent default would have to be introduced and
+        // kept equal to escape this.
+        use afkd_lang::{BindSetting, SettingsEntry, SettingsTree, SettingsValue};
+        for addr in [
+            "0.0.0.0",
+            "::",
+            "::1",
+            "198.51.100.39",
+            "2001:db8::1",
+            "0.0.0.0:9000",
+            "[::1]:9000",
+        ] {
+            // A `bind { listen <addr>; password none }`, the minimum the host parse needs.
+            let bind = BindSetting {
+                settings: SettingsTree::from_entries(vec![SettingsEntry {
+                    key: "listen".into(),
+                    line: 2,
+                    value: Some(SettingsValue::Scalar(addr.into())),
+                    block: None,
+                }]),
+                password_none: true,
+                line: 1,
+            };
+            let bound = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
+                .unwrap_or_else(|e| panic!("the bind side should accept `{addr}`: {e}"));
+            assert_eq!(
+                bound.listen.to_string(),
+                resolve_target(Some(addr.into())).expect("an arg is a TCP address"),
+                "the bind and the client disagree about `{addr}`"
+            );
+        }
     }
 
     #[test]

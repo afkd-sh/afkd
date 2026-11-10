@@ -812,6 +812,7 @@ fn no_retired_word_in_user_facing_text() {
     for module in [
         "crates/app/src/parity.rs",
         "crates/app/src/reconcile/reconcile_matrix.rs",
+        "crates/client/src/parity.rs",
         "crates/engine/src/eval/tests.rs",
     ] {
         assert!(
@@ -1703,7 +1704,7 @@ fn a_bare_slot_word_is_found_in_a_crate_literal_and_the_cli_page() {
     let source = "fn f(service: &str, reason: &str) -> String {\n    \
                   format!(\"{service}: init faulted - {reason}\")\n}\n";
     assert_eq!(
-        hits("crates/app/src/control.rs", source),
+        hits("crates/client/src/control.rs", source),
         vec![(2, "init", "{service}: init faulted - {reason}".to_owned())]
     );
     let wide = "cleanup failed (best-effort, ignored): 日本語 · ✓";

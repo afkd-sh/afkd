@@ -1,9 +1,8 @@
 //! `afkd --install FILE`: a `.afkd` file copied into the daemon's config folder, so its
 //! services run there by their own names (lang-v2 §3.7). The file joins package `main` beside
 //! `daemon.afkd`, and the config is validated with it in place; a config that does not
-//! validate gets the file removed again, so a refusal leaves the folder as it was. A running
-//! daemon then reloads and arms the file's services, since a reload parks the services it
-//! adds.
+//! validate gets the file removed again, so a refusal leaves the folder as it was. The client
+//! then hands it to a running daemon (`afkd_client::install_file_live`).
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
@@ -11,15 +10,12 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use afkd_lang::{instance_family, ConfigError, Finding};
+use afkd_plugin_host::configload;
+use afkd_wire::card::ValidationReport;
+use afkd_wire::paths::{default_config_path, DefaultConfigPathError};
 
-use crate::control::{family_reports, ControlVerb};
 use crate::factories::ProviderRegistry;
-use crate::reloadclient::request_reload;
-use crate::top::Target;
-use crate::{
-    configload, default_config_path, running_instance_pid, service_names, socket_path,
-    splice_manifest_faults, validate_report, DefaultConfigPathError, Outcome, ValidationReport,
-};
+use crate::{service_names, splice_manifest_faults, validate_report};
 
 /// The extension every config file ends in (lang-v2 §2.1).
 const AFKD_EXT: &str = "afkd";
@@ -101,7 +97,7 @@ pub enum InstallFileError {
 }
 
 /// Copies `file` into the default config folder and validates the config with it there, the
-/// whole `afkd validate` pass; [`install_file_live`] hands it to a running daemon.
+/// whole `afkd validate` pass; `afkd_client::install_file_live` hands it to a running daemon.
 ///
 /// # Errors
 ///
@@ -173,7 +169,7 @@ fn install_file_into(
             report: Box::new(report),
         });
     }
-    let config = match configload::strict(entry, providers) {
+    let config = match configload::strict(entry, &providers.plugins) {
         Ok(config) => config,
         Err(source) => return refused(InstallFileError::Load { source }),
     };
@@ -196,52 +192,6 @@ fn install_file_into(
         }
     }
     Ok(InstalledFile { dest, arm, parked })
-}
-
-/// Hands an installed file to the daemon, when one runs: reloads it, then arms each of the
-/// file's services that starts with the daemon, since a reload parks the services it adds.
-/// Prints as `afkd reload` and `afkd start` do. A refused reload or start keeps the file and
-/// fails.
-///
-/// # Errors
-///
-/// Returns [`DefaultConfigPathError`] when a daemon runs and the state directory that holds its
-/// socket cannot be named. A refused reload or start is a failed outcome, not an `Err`.
-pub fn install_file_live(installed: &InstalledFile) -> Result<Outcome, DefaultConfigPathError> {
-    if running_instance_pid().is_none() {
-        println!("no afkd daemon is running: the services start with it");
-        return Ok(Outcome::Success);
-    }
-    let dest = installed.dest.display();
-    let mut target = Target::Uds(socket_path()?);
-    let report = match request_reload(&mut target) {
-        Ok(report) => report,
-        Err(message) => {
-            eprintln!("afkd --install: {message}; {dest} is installed");
-            return Ok(Outcome::Failure);
-        }
-    };
-    if !report.ok {
-        eprintln!("{}", report.line);
-        eprintln!("afkd --install: {dest} is installed, but the daemon did not take it");
-        return Ok(Outcome::Failure);
-    }
-    println!("{}", report.line);
-    let mut outcome = Outcome::Success;
-    for name in &installed.arm {
-        for report in family_reports(ControlVerb::Start, name, &mut target) {
-            if report.ok {
-                println!("{}", report.line);
-            } else {
-                eprintln!("{}", report.line);
-                outcome = Outcome::Failure;
-            }
-        }
-    }
-    for name in &installed.parked {
-        println!("{name} stays stopped (autostart false): afkd start {name} arms it");
-    }
-    Ok(outcome)
 }
 
 #[cfg(test)]

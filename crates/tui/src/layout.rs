@@ -3438,7 +3438,7 @@ mod tests {
 
     #[test]
     fn executing_icon_agrees_with_the_in_flight_run() {
-        // Parity (crates/app/src/parity.rs posture — one fixture, two assertions): the default
+        // Parity (crates/client/src/parity.rs posture — one fixture, two assertions): the default
         // icon's size and the run clock read the one `in_flight_since` truth, not a third notion
         // of busyness. The *icon* is large ⟺ a run is in flight (any badge) **or** the card is in
         // a transitional phase — `Starting` (init) or `Stopping` (cleanup), whose code executes
@@ -4371,7 +4371,7 @@ mod tests {
 
     #[test]
     fn the_group_and_service_liveness_read_one_value() {
-        // Parity (crates/app/src/parity.rs posture — one fixture, both surfaces): the group
+        // Parity (crates/client/src/parity.rs posture — one fixture, both surfaces): the group
         // header (through its rollup) and its member (through its card) read the one
         // `liveness_cell` seam, so neither can drift — `now` while the member's only command
         // runs quietly, the gap age once it closes, and `now` again for a resting sub-second age.

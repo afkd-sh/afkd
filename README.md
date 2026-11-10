@@ -160,10 +160,10 @@ Service      State                 Trigger            Last Activity   Next Run
  t  run now    o  output    Enter  peek    x  stop    ?  help
 ```
 
-## The workspace — 12 product crates
+## The workspace — 15 product crates
 
-Twelve product crates, grouped core → effects → backends → vendor → frontend and
-anchored to the members list in [`Cargo.toml:3-30`](Cargo.toml#L3). The dependency
+Fifteen product crates, grouped core → effects → backends → vendor → frontend and
+anchored to the members list in [`Cargo.toml:3-33`](Cargo.toml#L3). The dependency
 arrows only point one way, and the rule the layering enforces is that the core
 knows no vendor: nothing in `lang`, `engine`, `sandbox` or `system` may name
 Claude, Codex, or Bubblewrap. Issue trackers are not in the workspace at all: each is a
@@ -184,7 +184,7 @@ flowchart TD
     forge[forge]; claude[claude]; codex[codex]
   end
   subgraph frontend["frontend — the shipped product"]
-    tui[tui]; app[app]; cli[cli]
+    tui[tui]; wire[wire]; plugin_host[plugin-host]; client[client]; app[app]; cli[cli]
   end
   core --> effects --> backends --> vendor --> frontend
 ```
@@ -200,7 +200,10 @@ flowchart TD
 | [`forge`](crates/forge) | the unit-drive spine a plugin trigger runs on |
 | [`claude`](crates/claude) · [`codex`](crates/codex) | the two `engine::Worker` implementations |
 | [`tui`](crates/tui) | the `afkd top` view-model and its ratatui shell |
-| [`app`](crates/app) | orchestration: wires config → plan → run, and selects the backends |
+| [`wire`](crates/wire) | the daemon–client contract: the control wire, the answers a daemon serves, and the home files both sides read |
+| [`plugin-host`](crates/plugin-host) | the installed-plugin tier: install, update and uninstall, the plugin index and fetch, and the trigger, worker, call and action protocols |
+| [`client`](crates/client) | the daemon's clients: the dial the one-shot verbs share, `afkd status`, `runs`, `stop`, `reload`, `queue` and `@host doctor`, the calls a run makes to a daemon, and the `afkd top` client with its on-attach backfill |
+| [`app`](crates/app) | the daemon: the run loop, the control listener, autoscale, reload, status, claims and due; wires config → plan → run and selects the backends |
 | [`cli`](crates/cli) | the thin binary and its argument parsing |
 
 ## Working on the code

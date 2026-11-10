@@ -1,0 +1,32 @@
+[package]
+name = "afkd-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+description = "The daemon's clients: the one-shot verbs, the calls a run makes to a daemon, and the afkd top client."
+
+[lints]
+workspace = true
+
+[dependencies]
+afkd-lang.workspace = true
+afkd-engine.workspace = true
+afkd-system.workspace = true
+afkd-tui.workspace = true
+# The daemon–client contract: the wire every verb speaks, the answers it reads and the home
+# files a local client reads in place.
+afkd-wire.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The `afkd queue` listing pads its lane column in terminal **cells**, so a CJK or emoji-bearing
+# lane does not shear the column to its right.
+unicode-width.workspace = true
+
+[dev-dependencies]
+afkd-engine = { workspace = true, features = ["testutil"] }
+afkd-wire = { workspace = true, features = ["testutil"] }
+tempfile.workspace = true

@@ -16,7 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
+use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::interrupt::SignalSource;
 use afkd_engine::log::{stdio_sink, CapturedOutput, LogSink, LogStream, StampingSink};
 use afkd_engine::logclock::LogClock;
@@ -34,14 +34,9 @@ use afkd_system::{
     ChildProcessGroups, LinePrefix, ServiceDef, ServiceRunner, SignalListener, SystemLogClock,
 };
 
-use crate::daemoncall;
 use crate::factories::{self, build_worker_router, ProviderRegistry};
-use crate::plugincall::{PluginCallAdapter, ProviderSettings};
-use crate::reloadclient::request_reload;
-use crate::top::Target;
-use crate::{
-    bwrap_available, checked_sandbox_registry, resolved_agents, skill_prep_at, socket_path,
-};
+use crate::{bwrap_available, checked_sandbox_registry, resolved_agents, skill_prep_at};
+use afkd_plugin_host::plugincall::{PluginCallAdapter, ProviderSettings};
 
 /// The temp-dir leaf a script's scratch dirs live under, one dir per script by its stem.
 const TEMP_SCRIPTS_SUBDIR: &str = "afkd/scripts";
@@ -71,7 +66,7 @@ pub enum ScriptEnd {
 
 /// Runs the script `config`, loaded from `path`, once with `args`, in the process's current
 /// directory. An interrupt stops it as a service stop does: the running step's groups are
-/// signalled and its `with` scopes tear down.
+/// signalled and its `with` scopes tear down. Its daemon calls go out through `dialer`.
 ///
 /// # Errors
 ///
@@ -81,6 +76,7 @@ pub fn run_script(
     path: &Path,
     args: Vec<String>,
     providers: &ProviderRegistry,
+    dialer: Arc<dyn DaemonDialer>,
 ) -> Result<ScriptEnd, ConfigError> {
     let groups = if bwrap_available() {
         ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner))
@@ -131,7 +127,7 @@ pub fn run_script(
     .with_sandboxes(sandboxes)
     .with_skill_prep(skill_prep_at(&cwd, providers))
     .with_plugin_calls(Arc::new(PluginCallAdapter::new(
-        providers,
+        &providers.plugins,
         provider_settings,
         Arc::clone(&groups),
     )))
@@ -148,7 +144,10 @@ pub fn run_script(
     watch_interrupts(&groups, token.as_str(), &stop, &interrupted);
     let base = RunContext::new(&cwd, &scratch, token)
         .with_payload(Payload::Args(args))
-        .with_report(ReportHandle::new(Arc::new(ScriptReporter), &stem))
+        .with_report(ReportHandle::new(
+            Arc::new(ScriptReporter { dialer }),
+            &stem,
+        ))
         .with_stop(stop);
     let outcome = runner.run_once_facts(&base).outcome;
 
@@ -270,13 +269,9 @@ static STDIN: Mutex<()> = Mutex::new(());
 
 /// The observer of a script's run: there is no daemon in the process, so its daemon calls
 /// ask the local one over its control socket, through the clients the CLI's own verbs use.
-struct ScriptReporter;
-
-impl ScriptReporter {
-    /// The local daemon's control socket.
-    fn target() -> Result<Target, String> {
-        Ok(Target::Uds(socket_path().map_err(|err| err.to_string())?))
-    }
+struct ScriptReporter {
+    /// What sends the script's daemon calls.
+    dialer: Arc<dyn DaemonDialer>,
 }
 
 impl Reporter for ScriptReporter {
@@ -292,21 +287,11 @@ impl Reporter for ScriptReporter {
     fn service_crashed(&self, _: &str, _: &str) {}
 
     fn quit_requested(&self, _: &str) -> Result<(), String> {
-        daemoncall::request_quit(&Self::target()?)
+        self.dialer.quit_local()
     }
 
     fn reload_requested(&self, _: &str) -> Result<(), String> {
-        let report = request_reload(&mut Self::target()?)?;
-        if report.ok {
-            Ok(())
-        } else {
-            // The verdict line speaks for `afkd reload`; the body names its own call.
-            Err(report
-                .line
-                .strip_prefix("afkd reload: ")
-                .unwrap_or(&report.line)
-                .to_owned())
-        }
+        self.dialer.reload_local()
     }
 
     fn daemon_call(
@@ -316,7 +301,7 @@ impl Reporter for ScriptReporter {
         request: &DaemonRequest,
         stop: &StopToken,
     ) -> DaemonReply {
-        daemoncall::serve(target, request, stop)
+        self.dialer.call(target, request, stop)
     }
 
     /// Shows `prompt` on stderr and reads one line of stdin, terminal or pipe, on a thread

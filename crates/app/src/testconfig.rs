@@ -2,29 +2,17 @@
 //!
 //! The loader reads only from disk (lang-v2 §20.3: a package is a directory), so a
 //! test's text goes through a temp dir: [`write_tree`] writes the files, and
-//! [`load_src`] / [`load_tree`] load them through the app's own seam
+//! [`load_src`] / [`load_tree`] load them through the daemon's own seam
 //! ([`configload::collecting`]) and hand back the lowered [`Config`].
 
 use std::path::{Path, PathBuf};
 
 use afkd_lang::Config;
+use afkd_plugin_host::configload;
 
-use crate::configload;
 use crate::factories::ProviderRegistry;
 
-/// `files`, each a `(path relative to the dir, text)`, written verbatim under a fresh
-/// temp dir; the dir and the path of its `daemon.afkd`. Keep the dir for as long as a
-/// test reads the files again (validate, doctor, reload, a daemon start).
-pub(crate) fn write_tree<S: AsRef<str>>(files: &[(&str, S)]) -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    for (rel, text) in files {
-        let path = dir.path().join(rel);
-        std::fs::create_dir_all(path.parent().expect("a parent")).expect("mk a dir");
-        std::fs::write(path, text.as_ref()).expect("write a file");
-    }
-    let entry = dir.path().join("daemon.afkd");
-    (dir, entry)
-}
+pub(crate) use afkd_plugin_host::testutil::write_tree;
 
 /// The std imports a one-service fixture of `service(<kind>)` writes on its first line:
 /// `afkd`, for its slot's `afkd.Run`, and the package the kind comes from (lang-v2 §3.4).
@@ -74,7 +62,7 @@ pub(crate) fn reload_src(old: &str, new: &str) -> (Config, Config) {
 /// The config `entry` loads to under `providers`, panicking with every error's headline
 /// when it does not load.
 pub(crate) fn load_entry(entry: &Path, providers: &ProviderRegistry) -> Config {
-    let outcome = configload::collecting(entry, providers);
+    let outcome = configload::collecting(entry, &providers.plugins);
     if !outcome.errors.is_empty() {
         let errors: Vec<String> = outcome
             .errors
@@ -108,7 +96,7 @@ main = true
   type = "string"
   required = true
 "#;
-    let rel = format!("linear/{}", crate::plugins::MANIFEST_FILENAME);
+    let rel = format!("linear/{}", afkd_plugin_host::plugins::MANIFEST_FILENAME);
     let (dir, _entry) = write_tree(&[(rel.as_str(), manifest)]);
     let path = dir.path().join(rel);
     (dir, path)

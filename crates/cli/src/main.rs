@@ -14,9 +14,13 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use afkd_app::afkd_lang::MAX_QUEUE_CAPACITY;
-use afkd_app::{default_config_path, plan_run, Item, ItemKind, Outcome, RunPlan};
+use afkd_app::{plan_run, Item, ItemKind, RunPlan};
+use afkd_client::Dialer;
+use afkd_wire::paths::default_config_path;
+use afkd_wire::Outcome;
 use anyhow::Result;
 
 use crate::args::Route;
@@ -111,7 +115,7 @@ fn run() -> Result<Outcome> {
         Route::Status { target } => Ok(status_mode(target)),
         // These verbs' one fallible pre-flight is resolving the socket path; its HOME-unset
         // `DefaultConfigPathError` propagates to `main`'s banner.
-        Route::Top { target } => Ok(afkd_app::run_top(target)?),
+        Route::Top { target } => Ok(afkd_client::run_top(target)?),
         Route::Plugins => Ok(plugins_mode()),
         Route::Install(source) => Ok(install_mode(source)),
         Route::InstallFile(file) => install_file_mode(file),
@@ -124,7 +128,7 @@ fn run() -> Result<Outcome> {
             service,
             target,
         } => control_mode(verb, service, target),
-        Route::Reload { target } => Ok(afkd_app::run_reload(target)?),
+        Route::Reload { target } => Ok(afkd_client::run_reload(target)?),
         Route::Runs { service, target } => Ok(runs_mode(service, target)),
         Route::Queue {
             queue,
@@ -304,13 +308,13 @@ fn fmt_mode(paths: &[String], check: bool) -> Outcome {
 /// names. There is no HOME-unset `?`: neither arm needs the socket path, and a home that
 /// does not resolve is one of the reasons it prints.
 fn runs_mode(service: Option<String>, target: Option<String>) -> Outcome {
-    match afkd_app::query_runs(service, target) {
-        afkd_app::RunsAnswer::Report(report) => {
+    match afkd_client::query_runs(service, target) {
+        afkd_client::RunsAnswer::Report(report) => {
             render::runs_report(&report);
             Outcome::Success
         }
         // No listing at all: the reason goes to stderr, and exit 1 rather than an empty table.
-        afkd_app::RunsAnswer::Unanswered(message) => {
+        afkd_client::RunsAnswer::Unanswered(message) => {
             render::fault("afkd runs", message);
             Outcome::Failure
         }
@@ -320,7 +324,7 @@ fn runs_mode(service: Option<String>, target: Option<String>) -> Outcome {
 /// The one-shot control modes: `afkd start|stop|restart|run <service>` and
 /// `afkd stop --abandon <service>`. A missing service name is a usage refusal (exit 2).
 fn control_mode(
-    verb: afkd_app::ControlVerb,
+    verb: afkd_wire::verb::ControlVerb,
     service: Option<String>,
     target: Option<String>,
 ) -> Result<Outcome> {
@@ -328,7 +332,7 @@ fn control_mode(
         render::control_usage(verb);
         return Ok(Outcome::Usage);
     };
-    Ok(afkd_app::run_control(verb, &service, target)?)
+    Ok(afkd_client::run_control(verb, &service, target)?)
 }
 
 /// The `afkd queue [NAME] [CAPACITY]` mode. The capacity arrives as typed, so this is where
@@ -352,7 +356,7 @@ fn queue_mode(
         }
         None => None,
     };
-    Ok(afkd_app::run_queue(queue, capacity, target)?)
+    Ok(afkd_client::run_queue(queue, capacity, target)?)
 }
 
 /// The `afkd trace` mode: render a finished run's tree from its `trace.jsonl`, offline. A
@@ -362,7 +366,7 @@ fn trace_mode(arg: Option<String>) -> Outcome {
         render::trace_usage();
         return Outcome::Usage;
     };
-    match afkd_app::render_run_tree(&arg, afkd_app::TRACE_RENDER_WIDTH) {
+    match afkd_wire::tracefile::render_run_tree(&arg, afkd_wire::tracefile::TRACE_RENDER_WIDTH) {
         Ok(lines) => {
             for line in lines {
                 println!("{line}");
@@ -399,7 +403,7 @@ fn tool_proxy_mode(socket: Option<String>) -> Outcome {
 /// The `afkd plugins` mode: list the installed plugins. Any broken manifest is exit 1, so a
 /// manifest afkd could not believe is never a silently ignored directory.
 fn plugins_mode() -> Outcome {
-    let report = afkd_app::installed_plugins();
+    let report = afkd_plugin_host::plugins::installed_plugins();
     render::plugins_report(&report);
     for fault in &report.faults {
         render::fault("afkd plugins", fault);
@@ -416,7 +420,7 @@ fn install_mode(source: Option<String>) -> Outcome {
         return Outcome::Usage;
     };
     let mut progress = io::stderr().is_terminal().then(Progress::stderr);
-    let result = afkd_app::install_plugin(&source, &|event| {
+    let result = afkd_plugin_host::install::install_plugin(&source, &|event| {
         if let Some(progress) = &progress {
             progress.install(&event);
         }
@@ -446,7 +450,11 @@ fn install_file_mode(file: Option<String>) -> Result<Outcome> {
     match afkd_app::install_file(Path::new(&file)) {
         Ok(installed) => {
             render::file_installed(&file, &installed);
-            Ok(afkd_app::install_file_live(&installed)?)
+            Ok(afkd_client::install_file_live(
+                &installed.dest,
+                &installed.arm,
+                &installed.parked,
+            )?)
         }
         Err(err) => {
             if let afkd_app::InstallFileError::Invalid { entry, report } = &err {
@@ -463,7 +471,7 @@ fn install_file_mode(file: Option<String>) -> Result<Outcome> {
 /// gating on it cannot read a partial sweep as success.
 fn update_mode(name: Option<&str>) -> Outcome {
     let mut progress = io::stderr().is_terminal().then(Progress::stderr);
-    let result = afkd_app::update_plugins(name, &|plugin, event| {
+    let result = afkd_plugin_host::install::update_plugins(name, &|plugin, event| {
         if let Some(progress) = &progress {
             progress.update(plugin, &event);
         }
@@ -490,7 +498,7 @@ fn uninstall_mode(name: Option<String>) -> Outcome {
         eprintln!("{}", render::UNINSTALL_USAGE);
         return Outcome::Usage;
     };
-    match afkd_app::uninstall_plugin(&name) {
+    match afkd_plugin_host::install::uninstall_plugin(&name) {
         Ok(report) => {
             render::uninstall_report(&report);
             Outcome::Success
@@ -507,13 +515,13 @@ fn uninstall_mode(name: Option<String>) -> Outcome {
 /// gates on liveness. There is no HOME-unset `?`: a home that does not resolve reads as
 /// "not running".
 fn status_mode(target: Option<String>) -> Outcome {
-    match afkd_app::query_status(target) {
-        afkd_app::StatusAnswer::Report(report) => {
+    match afkd_client::query_status(target) {
+        afkd_client::StatusAnswer::Report(report) => {
             render::status_report(&report);
             verdict(report.running)
         }
         // No report at all: a diagnostic about the invocation, on stderr, and exit 1.
-        afkd_app::StatusAnswer::Unanswered(message) => {
+        afkd_client::StatusAnswer::Unanswered(message) => {
             render::fault("afkd status", message);
             Outcome::Failure
         }
@@ -527,12 +535,12 @@ fn validate_mode(path: Option<String>, target: Option<String>, json: bool) -> Re
     // A daemon that could not be asked is exit 1 with its reason on stderr and nothing on
     // stdout, so a script never reads "could not ask" as "invalid".
     if let Some(host) = target {
-        return Ok(match afkd_app::query_validate(host) {
-            afkd_app::ValidateAnswer::Card(card) => {
+        return Ok(match afkd_client::query_validate(host) {
+            afkd_client::ValidateAnswer::Card(card) => {
                 render::validate_card(&card, json);
                 verdict(card.n_errors == 0)
             }
-            afkd_app::ValidateAnswer::Unanswered(message) => {
+            afkd_client::ValidateAnswer::Unanswered(message) => {
                 render::fault("afkd validate", message);
                 Outcome::Failure
             }
@@ -554,12 +562,12 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
     // A daemon that could not be asked is exit 1: "could not ask" and "not ready" are
     // different answers, and only the second may be a 3.
     if let Some(host) = target {
-        return Ok(match afkd_app::query_doctor(host) {
-            afkd_app::DoctorAnswer::Report(readiness) => {
+        return Ok(match afkd_client::query_doctor(host) {
+            afkd_client::DoctorAnswer::Report(readiness) => {
                 render::report(&readiness);
                 readiness_outcome(&readiness)
             }
-            afkd_app::DoctorAnswer::Unanswered(message) => {
+            afkd_client::DoctorAnswer::Unanswered(message) => {
                 render::fault("afkd doctor", message);
                 Outcome::Failure
             }
@@ -649,7 +657,7 @@ fn script_mode(path: &str, args: Vec<String>) -> Outcome {
         );
         return Outcome::Failure;
     }
-    match afkd_app::run_script(&config, path, args, &providers) {
+    match afkd_app::run_script(&config, path, args, &providers, Arc::new(Dialer)) {
         Ok(afkd_app::ScriptEnd::Succeeded) => Outcome::Success,
         Ok(afkd_app::ScriptEnd::Failed { reason, kept }) => {
             render::script_failed(&reason, &kept);
@@ -728,7 +736,12 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
                 render::service_plan(&services);
             }
             Ok(afkd_app::run_headless(
-                config, &path, format, lock, managed,
+                config,
+                &path,
+                format,
+                lock,
+                managed,
+                Arc::new(Dialer),
             )?)
         }
     }

@@ -32,10 +32,11 @@ use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
 use afkd_engine::sync::{lock, StopToken};
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
+use afkd_wire::millis_or;
+use afkd_wire::proto::MAX_LINE;
 
-use crate::plugintrigger::{spawn_framer, ReplyLine};
-use crate::proto::MAX_LINE;
 use crate::DaemonLog;
+use afkd_plugin_host::plugintrigger::{spawn_framer, ReplyLine};
 
 /// The one call this protocol makes.
 const HELLO: &str = "hello";
@@ -88,13 +89,6 @@ impl Limits {
             stdin_grace: ms("AFKD_COMPANION_GRACE_MS", base.stdin_grace),
         }
     }
-}
-
-/// Whole milliseconds from one test override variable, or the fallback, a malformed value
-/// included. Split out so it is decidable without the shared process environment.
-pub(crate) fn millis_or(raw: Option<String>, fallback: Duration) -> Duration {
-    raw.and_then(|raw| raw.parse::<u64>().ok())
-        .map_or(fallback, Duration::from_millis)
 }
 
 /// Where one companion's restart policy stands.
@@ -520,7 +514,7 @@ impl Supervision {
         stdin: &mut ChildStdin,
         replies: &mpsc::Receiver<ReplyLine>,
     ) -> Result<(), String> {
-        let request = crate::proto::to_line(&HelloRequest {
+        let request = afkd_wire::proto::to_line(&HelloRequest {
             call: HELLO,
             proto: self.spec.proto,
             name: &self.spec.name,
@@ -608,7 +602,7 @@ mod tests {
             name: name.to_owned(),
             exec: PathBuf::from("/plugins").join(name).join("bin/run"),
             dir: PathBuf::from("/plugins").join(name),
-            proto: crate::plugins::PROTO_V2,
+            proto: afkd_plugin_host::plugins::PROTO_V2,
             settings,
         }
     }
@@ -699,7 +693,7 @@ mod tests {
                 "@acme/greeter",
                 format!(
                     "read hello\necho '{{\"ok\":true,\"proto\":{}}}'\n",
-                    crate::plugins::PROTO_V2
+                    afkd_plugin_host::plugins::PROTO_V2
                 ),
                 "exited",
             ),
@@ -717,11 +711,11 @@ mod tests {
                 name: name.to_string(),
                 exec,
                 dir,
-                proto: crate::plugins::PROTO_V2,
+                proto: afkd_plugin_host::plugins::PROTO_V2,
                 settings: serde_json::json!({}),
             });
         }
-        let log_path = home.path().join(crate::paths::DAEMON_LOG_FILENAME);
+        let log_path = home.path().join(afkd_wire::paths::DAEMON_LOG_FILENAME);
         let read_log = || std::fs::read_to_string(&log_path).unwrap_or_default();
         let parked = |log: &str, name: &str| {
             log.contains(&format!(

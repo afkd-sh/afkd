@@ -13,9 +13,12 @@ name = "afkd"
 version = "0.2.593"
 dependencies = [
  "afkd-app",
+ "afkd-client",
  "afkd-engine",
  "afkd-lang",
+ "afkd-plugin-host",
  "afkd-tui",
+ "afkd-wire",
  "anyhow",
  "assert_cmd",
  "lexopt",
@@ -38,19 +41,17 @@ dependencies = [
  "afkd-engine",
  "afkd-forge",
  "afkd-lang",
+ "afkd-plugin-host",
  "afkd-sandbox",
  "afkd-system",
  "afkd-tui",
- "flate2",
+ "afkd-wire",
  "libc",
  "serde",
  "serde_json",
- "tar",
  "tempfile",
  "thiserror 2.0.20",
- "toml",
  "unicode-width",
- "ureq",
 ]
 
 [[package]]
@@ -72,6 +73,22 @@ dependencies = [
  "serde_json",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "afkd-client"
+version = "0.2.593"
+dependencies = [
+ "afkd-engine",
+ "afkd-lang",
+ "afkd-system",
+ "afkd-tui",
+ "afkd-wire",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-width",
 ]
 
 [[package]]
@@ -137,6 +154,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "afkd-plugin-host"
+version = "0.2.593"
+dependencies = [
+ "afkd-engine",
+ "afkd-forge",
+ "afkd-lang",
+ "afkd-sandbox",
+ "afkd-system",
+ "afkd-wire",
+ "flate2",
+ "libc",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.20",
+ "toml",
+ "unicode-width",
+ "ureq",
+]
+
+[[package]]
 name = "afkd-sandbox"
 version = "0.2.593"
 dependencies = [
@@ -167,6 +206,22 @@ dependencies = [
  "afkd-lang",
  "ratatui",
  "tempfile",
+ "unicode-width",
+]
+
+[[package]]
+name = "afkd-wire"
+version = "0.2.593"
+dependencies = [
+ "afkd-engine",
+ "afkd-lang",
+ "afkd-system",
+ "afkd-tui",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
  "unicode-width",
 ]
 

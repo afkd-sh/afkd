@@ -1109,7 +1109,7 @@ i/Esc back  ? help  q quit",
 
     #[test]
     fn the_badge_elapsed_and_the_state_row_read_one_dwell() {
-        // Parity (the `crates/app/src/parity.rs` posture — one fixture, two assertions): the
+        // Parity (the `crates/client/src/parity.rs` posture — one fixture, two assertions): the
         // list's badge elapsed and this view's `State` phrase render the **same**
         // `state_entered_at` through one formatter, so neither can come out right while the
         // other is wrong.

@@ -1,0 +1,369 @@
+//! The one place afkd loads a config: the entry file through [`afkd_lang::load_v2`] against
+//! the installed plugins, for daemon start, reload, `validate`, `doctor` and the install
+//! verbs. It sits with the plugins it reads, so the install verbs load the operator's config
+//! the way the daemon does.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use afkd_engine::host::Host as _;
+use afkd_lang::{Config, ConfigError, Finding, LoadOutcome};
+use afkd_system::host::SystemHost;
+
+use crate::plugins::Plugins;
+
+/// The strict load of the config at `path`: the config, or the first fault. Its lint findings
+/// are dropped: only `afkd lint` prints them.
+///
+/// # Errors
+///
+/// Returns the [`ConfigError`] of the first fault that stops the load.
+pub fn strict(path: &Path, plugins: &Plugins) -> Result<Config, ConfigError> {
+    strict_as(path, plugins, false)
+}
+
+/// [`strict`] for a file run by hand, `afkd FILE` (lang-v2 §3.7).
+///
+/// # Errors
+///
+/// Returns the [`ConfigError`] of the first fault that stops the load.
+pub fn strict_script(path: &Path, plugins: &Plugins) -> Result<Config, ConfigError> {
+    strict_as(path, plugins, true)
+}
+
+/// [`strict`], the entry file run by hand when `by_hand`.
+fn strict_as(path: &Path, plugins: &Plugins, by_hand: bool) -> Result<Config, ConfigError> {
+    let outcome = collect(path, plugins, by_hand);
+    match outcome.errors.into_iter().next() {
+        Some(first) => Err(first.error),
+        // A load carries a config exactly when it carries no error.
+        None => Ok(outcome.config.unwrap_or_default()),
+    }
+}
+
+/// One line naming `finding`: a language fault's headline, or `file:line: message` for any
+/// other fault.
+pub(crate) fn headline(finding: &Finding) -> String {
+    match &finding.error {
+        ConfigError::Lang { .. } => finding.error.to_string(),
+        error => format!("{}: {}", finding.location(), error.card_message()),
+    }
+}
+
+fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// The collecting load of the config at `path`, every fault rather than the first.
+#[must_use]
+pub fn collecting(path: &Path, plugins: &Plugins) -> LoadOutcome {
+    collect(path, plugins, false)
+}
+
+/// [`collecting`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script
+/// even beside services (lang-v2 §3.7).
+#[must_use]
+pub fn collecting_script(path: &Path, plugins: &Plugins) -> LoadOutcome {
+    collect(path, plugins, true)
+}
+
+/// [`collecting`], the entry file run by hand when `by_hand`.
+fn collect(path: &Path, plugins: &Plugins, by_hand: bool) -> LoadOutcome {
+    let installed = plugins.lang_installed();
+    let schemas = LangSchemas {
+        plugins: plugins.lang_schemas(),
+        plugin_skills: plugins.skill_names(),
+        time_zones: Some(afkd_system::wallclock::zone_names()).filter(|names| !names.is_empty()),
+    };
+    afkd_lang::load_v2(
+        path,
+        &afkd_lang::V2Options {
+            installed: &installed,
+            schemas: &schemas,
+            env: &process_env,
+            hostname: &|| SystemHost.hostname(),
+            by_hand,
+        },
+    )
+}
+
+/// afkd's answers to the language's plugin, skill and timezone questions. A skill resolves
+/// when an installed plugin supplies it, what `validate` can prove without disk; a host with
+/// no tzdata lists no zone, and then none is judged.
+struct LangSchemas {
+    plugins: BTreeMap<String, afkd_lang::PluginSchema>,
+    plugin_skills: Vec<String>,
+    time_zones: Option<Vec<String>>,
+}
+
+impl afkd_lang::Schemas for LangSchemas {
+    fn plugin(&self, install: &str) -> Option<&afkd_lang::PluginSchema> {
+        self.plugins.get(install)
+    }
+
+    fn has_skill(&self, name: &str) -> bool {
+        self.plugin_skills.iter().any(|skill| skill == name)
+    }
+
+    fn time_zones(&self) -> Option<&[String]> {
+        self.time_zones.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::testutil::{installed_tree, write_tree, V2_MAIN};
+
+    /// The e2e's v2 tree: `main` importing `tools`.
+    fn fixture_entry() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afkd")
+    }
+
+    /// An entry that is not a `.afkd` file — a v1 `afkd.conf`, or a `.conf` holding v2
+    /// text, since the rule is the name — is refused by both loads with one
+    /// [`ConfigError::NotAfkdFile`], before anything is read. A missing entry is one
+    /// [`ConfigError::ReadMainConfig`] naming it, whatever its name, and an `afkd.conf`
+    /// beside a missing `daemon.afkd` is not read in its place.
+    #[test]
+    fn an_entry_that_is_missing_or_not_a_afkd_file_is_one_error() {
+        const V1: &str = "# 監視 — the old language\nservice hello {\n  trigger interval { every 1m }\n  run { run_cmd \"echo 日本\" }\n}\n";
+        let plugins = Plugins::default();
+        let (dir, _) = write_tree(&[("afkd.conf", V1), ("v2.conf", V2_MAIN)]);
+        for (name, not_afkd) in [
+            ("afkd.conf", true),
+            ("v2.conf", true),
+            ("daemon.afkd", false),
+            ("absent.conf", false),
+        ] {
+            let entry = dir.path().join(name);
+            let outcome = collecting(&entry, &plugins);
+            assert!(outcome.stopped_early, "{name}");
+            assert!(
+                outcome.config.is_none() && outcome.files.is_empty(),
+                "{name}"
+            );
+            let [finding] = outcome.errors.as_slice() else {
+                panic!("{name}: one error, not {:?}", outcome.errors);
+            };
+            let strict = strict(&entry, &plugins);
+            if not_afkd {
+                assert!(
+                    matches!(&finding.error, ConfigError::NotAfkdFile { path } if *path == entry),
+                    "{name}: {:?}",
+                    finding.error
+                );
+                assert_eq!(
+                    finding.error.card_message(),
+                    format!("Not a .afkd config file: {}", entry.display())
+                );
+                assert!(
+                    matches!(strict, Err(ConfigError::NotAfkdFile { .. })),
+                    "{name}"
+                );
+            } else {
+                assert!(
+                    matches!(&finding.error, ConfigError::ReadMainConfig { path } if *path == entry),
+                    "{name}: {:?}",
+                    finding.error
+                );
+                assert!(
+                    matches!(strict, Err(ConfigError::ReadMainConfig { .. })),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strict_and_collecting_agree_on_a_v2_tree() {
+        let plugins = Plugins::default();
+        let outcome = collecting(&fixture_entry(), &plugins);
+        let config = strict(&fixture_entry(), &plugins).expect("the tree loads");
+        assert_eq!(Some(&config), outcome.config.as_ref());
+
+        let (_dir, broken) = write_tree(&[
+            ("daemon.afkd", "\n\nimport \"tools\"\n"),
+            (
+                "tools/tools.afkd",
+                "import \"afkd\"; import \"service:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    sya()\n  }\n}\n",
+            ),
+        ]);
+        let outcome = collecting(&broken, &plugins);
+        assert_eq!(outcome.errors.len(), 2, "{:?}", outcome.errors);
+        let first = strict(&broken, &plugins).expect_err("the tree is broken");
+        assert_eq!(first.to_string(), outcome.errors[0].error.to_string());
+        assert_eq!(
+            first.to_string(),
+            "tools/tools.afkd:4:3: error: unknown setting \"evrey\" for service(interval)"
+        );
+    }
+
+    /// Every v2 diagnostic a collecting load of `entry` raised, errors then lint findings, in
+    /// the §18.1 text form.
+    fn rendered(entry: &Path, plugins: &Plugins) -> String {
+        let outcome = collecting(entry, plugins);
+        let errors = outcome.errors.iter().map(|f| match &f.error {
+            ConfigError::Lang { rendered, .. } => rendered.clone(),
+            other => format!("{other}\n"),
+        });
+        let lints = outcome.lints.iter().map(|finding| finding.rendered.clone());
+        errors.chain(lints).collect()
+    }
+
+    #[test]
+    fn a_proto_2_manifest_types_a_v2_config() {
+        // Each schema-driven check the manifest drives, over the real discovery path: an
+        // unknown key with its near miss, an enum word outside `values`, a missing required
+        // key, a jitter range on a key that takes none, a hook the manifest runs before the
+        // run naming a run (the item the manifest's own handle type), and a companion's
+        // config file against its typed `[config]`. Then the import
+        // rules: a file that does not import the plugin, and a plugin that is not
+        // installed, reported once at its import.
+        let (_dir, entry, plugins) = installed_tree(&[
+            ("daemon.afkd", "\n\nimport \"board\"\n"),
+            (
+                "board/cards.afkd",
+                r#"import "afkd"
+
+import "@acme/kanban"
+
+develop :: service(kanban) {
+  review_lst   "Ready — 準備"
+  discuss_with nobody
+  settle       10s~20s
+  on_claim proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    $ echo "claimed #{card.title}"
+  }
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ make
+  }
+}
+"#,
+            ),
+            (
+                "board/elsewhere.afkd",
+                r#"import "afkd"
+
+import "@acme/absent"
+
+stray :: service(kanban.pr) {
+  repo "acme/web"
+  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
+    $ make
+  }
+}
+"#,
+            ),
+            (
+                "plugins/@examples/web_ui.afkd",
+                "port \"8080\"\ntokn \"s3cret\"\n",
+            ),
+        ]);
+        assert_eq!(
+            rendered(&entry, &plugins),
+            r#"board/cards.afkd:5:1: error: missing required setting "board" for service(kanban)
+develop :: service(kanban) {
+^^^^^^^
+  hint: add board "…"
+board/cards.afkd:6:3: error: unknown setting "review_lst" for service(kanban)
+  review_lst   "Ready — 準備"
+  ^^^^^^^^^^
+  hint: did you mean "review_list"?
+board/cards.afkd:7:16: error: discuss_with has no value "nobody"
+  discuss_with nobody
+               ^^^^^^
+  hint: write one of its words, such as discuss_with owner
+  note: discuss_with takes owner or anyone
+board/cards.afkd:8:16: error: settle takes no jitter range
+  settle       10s~20s
+               ^^^^^^^
+  hint: write one duration
+board/cards.afkd:9:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
+  on_claim proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+                ^^^^^^^^^^^^^
+  hint: write on_claim proc(card: kanban.Card)
+board/elsewhere.afkd:3:8: error: plugin "@acme/absent" is not installed
+import "@acme/absent"
+       ^^^^^^^^^^^^^^
+  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+board/elsewhere.afkd:5:18: error: unknown service kind "kanban.pr"
+stray :: service(kanban.pr) {
+                 ^^^^^^^^^
+  hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
+board/elsewhere.afkd:7:34: error: unknown type "kanban.Pull_Request"
+  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
+                                 ^^^^^^^^^^^^^^^^^^^
+  hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
+plugins/@examples/web_ui.afkd:1:6: error: expected int, found str
+port "8080"
+     ^^^^^^
+  note: setting "port" takes an int
+  hint: write 8080 without quotes
+plugins/@examples/web_ui.afkd:2:1: error: unknown setting "tokn" for plugin @examples/web_ui
+tokn "s3cret"
+^^^^
+  hint: did you mean "token"?
+"#
+        );
+    }
+
+    #[test]
+    fn a_config_the_proto_2_manifest_allows_raises_none_of_its_checks() {
+        // The positive twins of the test above: each twin's diagnostic is absent, and so
+        // is every other — the hook slots lower too.
+        let (_dir, entry, plugins) = installed_tree(&[
+            (
+                "daemon.afkd",
+                r#"import "afkd"
+
+import "@acme/kanban"
+
+develop :: service(kanban) {
+  board        "Sprint — 監視"
+  discuss_with anyone
+  min_age      1m~3m
+  on_claim proc(card: kanban.Card) {
+    $ echo claimed
+  }
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    $ echo "done in #{outcome.duration}"
+  }
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ make
+  }
+}
+
+reviews :: service(kanban.pr) {
+  repo "acme/web"
+  on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
+    $ make review
+  }
+}
+"#,
+            ),
+            ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
+        ]);
+        let rendered = rendered(&entry, &plugins);
+        for absent in [
+            "missing required setting",
+            "unknown setting",
+            "has no value",
+            "takes no jitter range",
+            "too many parameters",
+            "marks no main service kind",
+            "unknown service kind",
+            "is the main kind of plugin",
+            "expected int",
+        ] {
+            assert!(!rendered.contains(absent), "`{absent}` in:\n{rendered}");
+        }
+        let headlines: Vec<&str> = rendered
+            .lines()
+            .filter(|l| l.contains(": error: "))
+            .collect();
+        assert_eq!(headlines, Vec::<&str>::new(), "{rendered}");
+    }
+}

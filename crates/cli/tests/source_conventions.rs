@@ -13,7 +13,10 @@
 //!   dependency two or more members share through `[workspace.dependencies]`, lists its
 //!   external dependencies version-sorted, has a description that does not open with the
 //!   package's name, and has no `[[bin]]` that restates a binary auto-discovery finds (the
-//!   Cargo book on workspaces and on package layout, and the style guide on `Cargo.toml`).
+//!   Cargo book on workspaces and on package layout, and the style guide on `Cargo.toml`);
+//! - the frontend crates' dependency edges point one way: the daemon–client contract names
+//!   neither side in any dependency table, dev-dependencies included, so the daemon and its
+//!   clients never reach each other (the workspace graph in `README.md`).
 //!
 //! Each is a line-level reading, not a lexer or a TOML parser. So a comment trailing code is
 //! not measured, since only a lexer tells it from a `//` inside a string, and a reader bound
@@ -33,6 +36,25 @@ const IO_TRAITS: &[&str] = &["Read", "Write", "BufRead"];
 
 /// The dependency tables a member manifest may hold.
 const DEPENDENCY_TABLES: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
+
+/// The edges the workspace graph forbids: each member manifest, and the workspace packages it
+/// never names in any dependency table. Cargo refuses a cycle among normal dependencies only,
+/// so a dev-dependency back up the graph would otherwise go unseen.
+const FORBIDDEN_EDGES: &[(&str, &[&str])] = &[
+    (
+        "crates/wire/Cargo.toml",
+        &["afkd-plugin-host", "afkd-client", "afkd-app"],
+    ),
+    (
+        "crates/plugin-host/Cargo.toml",
+        &["afkd-client", "afkd-app"],
+    ),
+    (
+        "crates/client/Cargo.toml",
+        &["afkd-plugin-host", "afkd-app"],
+    ),
+    ("crates/app/Cargo.toml", &["afkd-client"]),
+];
 
 /// Every tracked path under `crates/` that is still in the working tree, repo-relative.
 fn tracked(suffix: &str) -> Vec<String> {
@@ -322,6 +344,31 @@ fn is_own(name: &str) -> bool {
     name == "afkd" || name.starts_with("afkd-")
 }
 
+/// Every dependency of the member manifests `members` (path, text) that `forbidden` rules out,
+/// each at its path and line. A manifest `forbidden` names that `members` lacks is a fault too,
+/// so a renamed crate cannot slip its row.
+fn edge_faults(members: &[(String, String)], forbidden: &[(&str, &[&str])]) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (path, banned) in forbidden {
+        let Some((_, text)) = members.iter().find(|(member, _)| member == path) else {
+            faults.push(format!("{path}: no such member manifest"));
+            continue;
+        };
+        let tables = tables(text);
+        for table in DEPENDENCY_TABLES {
+            for (key, line, value) in tables.get(*table).into_iter().flatten() {
+                let (name, _) = dependency(key, value);
+                if banned.contains(&name.as_str()) {
+                    faults.push(format!(
+                        "{path}:{line}: `{name}` in `[{table}]` points back up the graph"
+                    ));
+                }
+            }
+        }
+    }
+    faults
+}
+
 /// Every departure of the member manifests `members` (path, text) from the workspace's
 /// rules, each at its path and line.
 fn manifest_faults(members: &[(String, String)]) -> Vec<String> {
@@ -471,6 +518,26 @@ fn member_manifests_inherit_from_the_workspace() {
         faults.is_empty(),
         "member manifests that depart from the workspace:\n{}\n\nSee \
          docs/agents/10-code.md § Project layout.",
+        faults.join("\n")
+    );
+}
+
+#[test]
+fn crate_edges_point_one_way() {
+    let members: Vec<(String, String)> = FORBIDDEN_EDGES
+        .iter()
+        .map(|(path, _)| {
+            let text = std::fs::read_to_string(Path::new(REPO_ROOT).join(path))
+                .unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+            ((*path).to_owned(), text)
+        })
+        .collect();
+    let faults = edge_faults(&members, FORBIDDEN_EDGES);
+    assert!(
+        faults.is_empty(),
+        "dependencies the workspace graph forbids:\n{}\n\nThe plugin host sits below the \
+         daemon, and the daemon and its clients share `afkd-wire` and never name each other; \
+         see the workspace graph in README.md.",
         faults.join("\n")
     );
 }
@@ -629,5 +696,42 @@ fn a_member_manifest_that_departs_is_named_at_its_line() {
             "crates/a/Cargo.toml:12: `tempfile`, which 2 members name, is not \
              `.workspace = true`",
         ]
+    );
+}
+
+#[test]
+fn a_dependency_against_the_graph_is_named_at_its_line() {
+    let wire = |dev: &str| {
+        (
+            "crates/wire/Cargo.toml".to_owned(),
+            format!(
+                "[package]\nname = \"afkd-wire\"\n\n[dependencies]\nafkd-engine.workspace = \
+                 true\nserde.workspace = true\n\n[dev-dependencies]\n{dev}\n"
+            ),
+        )
+    };
+    let forbidden: &[(&str, &[&str])] = &[("crates/wire/Cargo.toml", &["afkd-app", "afkd-日本"])];
+    assert_eq!(
+        edge_faults(&[wire("tempfile.workspace = true")], forbidden),
+        Vec::<String>::new()
+    );
+    for dev in [
+        "afkd-app.workspace = true",
+        "afkd-app = { workspace = true, features = [\"testutil\"] }",
+        "afkd-app = { path = \"../app\" }",
+    ] {
+        assert_eq!(
+            edge_faults(&[wire(dev)], forbidden),
+            ["crates/wire/Cargo.toml:9: `afkd-app` in `[dev-dependencies]` points back up the graph"],
+            "{dev}"
+        );
+    }
+    assert_eq!(
+        edge_faults(&[wire("afkd-日本.workspace = true")], forbidden),
+        ["crates/wire/Cargo.toml:9: `afkd-日本` in `[dev-dependencies]` points back up the graph"]
+    );
+    assert_eq!(
+        edge_faults(&[], forbidden),
+        ["crates/wire/Cargo.toml: no such member manifest"]
     );
 }

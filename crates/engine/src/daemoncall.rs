@@ -1,12 +1,15 @@
 //! A daemon call a run cannot serve in its own process (reference §14.6, §14.7): a script's,
 //! which has no supervisor, and any call made with a `daemon`, so it reaches that daemon
 //! over its control endpoint, as the CLI's verbs do. The interpreter says what to ask and of
-//! which daemon, and the run's [`Reporter`](crate::report::Reporter) serves it.
+//! which daemon, and the run's [`Reporter`](crate::report::Reporter) serves it, through a
+//! [`DaemonDialer`] where it holds one.
 
 use std::fmt;
 use std::time::Duration;
 
 use afkd_lang::{daemon_endpoint, LifecycleAction};
+
+use crate::sync::StopToken;
 
 /// An `afkd.Daemon`, as `afkd.connect(endpoint, ~password)` names one (§14.7): the endpoint
 /// as written, what it dials, and the password the call gave, if any. Making one dials
@@ -152,6 +155,40 @@ impl fmt::Debug for DaemonTarget<'_> {
 /// `afkd.get_capacity` read, or `Err` of the `message` of the call's `afkd.Daemon_Error`,
 /// `afkd.<call>: …`.
 pub type DaemonReply = Result<Option<i64>, String>;
+
+/// The client half of a daemon call: sends what a run asks of a daemon over that daemon's
+/// control endpoint, as the CLI's verbs send it. A daemon's run reaches another daemon
+/// through one, and a script, which has no daemon in its process, reaches the local one too.
+/// The daemon holds it as a seam, since the daemon's crate never names the clients'.
+pub trait DaemonDialer: Send + Sync {
+    /// Serves `request` on the daemon `target` names.
+    ///
+    /// # Errors
+    ///
+    /// `Err(message)` is the `message` of the call's `afkd.Daemon_Error`, `afkd.<call>: …`,
+    /// as [`Reporter::daemon_call`](crate::report::Reporter::daemon_call) returns it.
+    fn call(
+        &self,
+        target: DaemonTarget<'_>,
+        request: &DaemonRequest,
+        stop: &StopToken,
+    ) -> DaemonReply;
+
+    /// Asks the local daemon to quit, as a script's `afkd.quit()` does.
+    ///
+    /// # Errors
+    ///
+    /// Why the local daemon was not reached, or did not take the quit.
+    fn quit_local(&self) -> Result<(), String>;
+
+    /// Asks the local daemon to reload, as a script's `afkd.reload()` does.
+    ///
+    /// # Errors
+    ///
+    /// The daemon's verdict on a refused reload, without the `afkd reload: ` lead its CLI
+    /// line has, or why the local daemon was not reached.
+    fn reload_local(&self) -> Result<(), String>;
+}
 
 #[cfg(test)]
 mod tests {

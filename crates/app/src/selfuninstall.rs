@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use afkd_lang::{instance_base, instance_name, name_segment, Config, MAX_INSTANCES};
 
-use crate::paths::{self, DefaultConfigPathError, Family};
 use afkd_engine::log::RUN_LOG_FILE;
+use afkd_wire::paths::{self, DefaultConfigPathError, Family};
 
 /// How long [`stop_daemon`] waits for the drain to release the run lock before it refuses;
 /// a long agent run can outlive it, and then nothing is removed rather than forced.
@@ -110,7 +110,7 @@ impl Layout {
             config_dir,
             state_dir,
         };
-        match crate::install::config_of_record() {
+        match afkd_plugin_host::install::config_of_record() {
             (Some(config), _) => layout.read_config(&config),
             (None, warnings) if !warnings.is_empty() => {
                 layout.config_unread = Some(layout.config_dir.join(paths::ENTRY_FILENAME));
@@ -876,7 +876,11 @@ fn plugins_item(layout: &Layout) -> Option<Item> {
         }
     }
     then_rmdir.push(root);
-    paths.push(layout.config_dir.join(crate::install::STAGING_LEAF));
+    paths.push(
+        layout
+            .config_dir
+            .join(afkd_plugin_host::install::STAGING_LEAF),
+    );
     let notes = vec![
         "removed even where your configuration still uses them — afkd itself is going away"
             .to_owned(),

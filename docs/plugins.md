@@ -1490,7 +1490,7 @@ Your working directory is your own plugin directory. You run **unconfined**, wit
 daemon's privileges, in a tracked process group — the same posture a provider's trigger
 child has.
 
-**The wire is the contract; the Rust types are not published.** `crates/app/src/proto.rs`
+**The wire is the contract; the Rust types are not published.** `crates/wire/src/proto.rs`
 is an implementation of what follows, and its handshake half is deliberately not part of
 any public API — a plugin is written in any language, so exporting a Rust type would serve
 one of them while freezing a layout the product still moves. Write to the JSONL below.

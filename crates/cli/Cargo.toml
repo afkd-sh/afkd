@@ -12,6 +12,9 @@ description = "Turns tasks from a configurable source into AI-driven changes: th
 workspace = true
 
 [dependencies]
+afkd-wire.workspace = true
+afkd-plugin-host.workspace = true
+afkd-client.workspace = true
 afkd-app.workspace = true
 anyhow.workspace = true
 lexopt.workspace = true

@@ -3346,7 +3346,7 @@ impl DashboardModel {
 
 /// Shared **grouped** fixtures for the tree tests. One definition,
 /// reachable from both surfaces that render it — the pure row flatten here and the
-/// `layout` render/footer assertions — the pattern `crates/app/src/parity.rs` and
+/// `layout` render/footer assertions — the pattern `crates/client/src/parity.rs` and
 /// [`crate::keys::testkit`] established, so the two never assert over different trees.
 #[cfg(test)]
 pub(crate) mod testkit {

@@ -70,13 +70,13 @@ impl DueJournal for FileDueJournal {
         let at_ms = *due.get(owner)?;
         // A passed instant is zero, never a negative gap.
         Some(Duration::from_millis(
-            at_ms.saturating_sub(crate::status::now_ms()),
+            at_ms.saturating_sub(afkd_wire::status::now_ms()),
         ))
     }
 
     fn set_due_in(&self, owner: &str, gap: Duration) {
         let mut due = lock(&self.due);
-        let at_ms = crate::status::now_ms().saturating_add(gap.as_millis() as u64);
+        let at_ms = afkd_wire::status::now_ms().saturating_add(gap.as_millis() as u64);
         due.insert(owner.to_owned(), at_ms);
         let snapshot = due.clone();
         drop(due);
@@ -147,7 +147,7 @@ mod tests {
         // for an hour leaves it.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("due.json");
-        let past = crate::status::now_ms() - 3_600_000;
+        let past = afkd_wire::status::now_ms() - 3_600_000;
         std::fs::write(&path, format!("{{\"afkd.reports\":{past}}}")).expect("seed");
 
         let journal = FileDueJournal::load(path, &owners());
@@ -187,7 +187,7 @@ mod tests {
         // file would grow unbounded, and a recycled name would inherit a stale due instant.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("due.json");
-        let soon = crate::status::now_ms() + 60_000;
+        let soon = afkd_wire::status::now_ms() + 60_000;
         std::fs::write(
             &path,
             format!("{{\"afkd.reports\":{soon},\"retired.7\":{soon},\"デプロイ\":{soon}}}"),
@@ -208,7 +208,10 @@ mod tests {
         // whose owners are all known, and no file at all.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("due.json");
-        let body = format!("{{\"afkd.reports\":{}}}", crate::status::now_ms() + 60_000);
+        let body = format!(
+            "{{\"afkd.reports\":{}}}",
+            afkd_wire::status::now_ms() + 60_000
+        );
         std::fs::write(&path, &body).expect("seed");
 
         let _ = FileDueJournal::load(path.clone(), &owners());

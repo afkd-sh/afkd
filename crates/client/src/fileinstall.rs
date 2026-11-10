@@ -1,0 +1,63 @@
+//! `afkd --install FILE`'s hand-off to a running daemon: once the file is in the config folder
+//! and the config validates with it (`afkd_app::install_file`), the daemon reloads and arms the
+//! file's services, since a reload parks the services it adds.
+
+use std::path::Path;
+
+use afkd_wire::paths::{running_instance_pid, socket_path, DefaultConfigPathError};
+use afkd_wire::verb::ControlVerb;
+use afkd_wire::Outcome;
+
+use crate::control::family_reports;
+use crate::reloadclient::request_reload;
+use crate::top::Target;
+
+/// Hands the file installed at `dest` to the daemon, when one runs: reloads it, then arms each
+/// of its services in `arm`, the ones that start with the daemon, since a reload parks the
+/// services it adds. The `parked` ones, `autostart false`, stay stopped. Prints as `afkd
+/// reload` and `afkd start` do. A refused reload or start keeps the file and fails.
+///
+/// # Errors
+///
+/// Returns [`DefaultConfigPathError`] when a daemon runs and the state directory that holds its
+/// socket cannot be named. A refused reload or start is a failed outcome, not an `Err`.
+pub fn install_file_live(
+    dest: &Path,
+    arm: &[String],
+    parked: &[String],
+) -> Result<Outcome, DefaultConfigPathError> {
+    if running_instance_pid().is_none() {
+        println!("no afkd daemon is running: the services start with it");
+        return Ok(Outcome::Success);
+    }
+    let dest = dest.display();
+    let mut target = Target::Uds(socket_path()?);
+    let report = match request_reload(&mut target) {
+        Ok(report) => report,
+        Err(message) => {
+            eprintln!("afkd --install: {message}; {dest} is installed");
+            return Ok(Outcome::Failure);
+        }
+    };
+    if !report.ok {
+        eprintln!("{}", report.line);
+        eprintln!("afkd --install: {dest} is installed, but the daemon did not take it");
+        return Ok(Outcome::Failure);
+    }
+    println!("{}", report.line);
+    let mut outcome = Outcome::Success;
+    for name in arm {
+        for report in family_reports(ControlVerb::Start, name, &mut target) {
+            if report.ok {
+                println!("{}", report.line);
+            } else {
+                eprintln!("{}", report.line);
+                outcome = Outcome::Failure;
+            }
+        }
+    }
+    for name in parked {
+        println!("{name} stays stopped (autostart false): afkd start {name} arms it");
+    }
+    Ok(outcome)
+}
