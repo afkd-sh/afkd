@@ -1772,8 +1772,8 @@ mod tests {
     #[test]
     fn an_ignored_writer_does_not_hold_back_a_watch_run() {
         // A `**/*.md` watch with a steady writer under `target/` (a build log every 10 ms):
-        // each ignored write used to start the 50 ms window again, so the pending `.md` run
-        // waited until the writer stopped. Real `LazyFsWatch`, real inotify, real clock.
+        // an ignored write leaves the open 50 ms window's deadline alone, so the pending `.md`
+        // run lands while the writer runs. Real `LazyFsWatch`, real inotify, real clock.
         let dir = tempfile::tempdir().unwrap();
         let notes = dir.path().join("a.md");
         std::fs::write(&notes, "# Notizen\n").unwrap();
