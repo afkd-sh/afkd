@@ -44,6 +44,19 @@ pub fn recovering() -> bool {
     DEPTH.with(|d| d.get() > 0)
 }
 
+/// Renders a caught panic payload as a readable line. Rust's common panic payloads
+/// are `&str` / `String`; anything else falls back to a generic note.
+#[must_use]
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +73,14 @@ mod tests {
         assert!(recovering(), "the outer scope keeps the thread recovering");
         drop(outer);
         assert!(!recovering(), "the marker clears once the last scope drops");
+    }
+
+    #[test]
+    fn panic_message_renders_string_and_non_string_payloads() {
+        // The common `&str`/`String` panic payloads render verbatim; any other payload type
+        // (here an `i32`) falls back to the generic note rather than being lost.
+        assert_eq!(panic_message(&"boom"), "boom");
+        assert_eq!(panic_message(&"boom".to_owned()), "boom");
+        assert_eq!(panic_message(&42i32), "non-string panic payload");
     }
 }

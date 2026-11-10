@@ -9,6 +9,7 @@
 //! reports the outcome and the binary maps it to an exit code.
 
 use std::collections::HashMap;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -28,6 +29,7 @@ use crate::log::{LogSink, LogStream};
 use crate::process::ProcessGroups;
 use crate::queue::{Lane, QueuedRunner};
 use crate::quit::{family_key, typical, Member, NoRunTimes, QuitOrder, RunTimes};
+use crate::recover::{panic_message, RecoveryScope};
 use crate::report::{NoopReporter, ReportHandle, Reporter};
 use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
@@ -60,7 +62,8 @@ pub struct SupervisedService {
     pub clock: Arc<dyn Clock + Send + Sync>,
     /// The `init` body, run once before the trigger arms; empty is an immediate success.
     pub init: Body,
-    /// The `cleanup` body, run once on every exit path, including a faulted `init`.
+    /// The `cleanup` body, run once on every exit path, including a faulted or panicking
+    /// `init` or run.
     pub cleanup: Body,
     /// The base context `init`/`cleanup` derive their per-run context from; the supervisor
     /// stamps this loop's [`StopToken`] onto it so `cleanup`'s waits end early on a drain.
@@ -303,12 +306,12 @@ enum ServiceState {
         acks: Vec<AckSender>,
         stop: StopToken,
     },
-    /// This arm's thread crashed, its `init` or its trigger loop faulted, and announced it: its
-    /// join is off-loaded as `Stopping`'s is, and the terminal [`Event::Stopped`] parks it
-    /// `Stopped` while re-announcing `reason` as `service_crashed`, not `service_paused`. That
-    /// edge is what folds a front-end's optimistic `Starting` badge left by a `Start` that
-    /// raced the crash. Its token is never flipped, so the `cleanup` after the fault runs
-    /// uninterrupted.
+    /// This arm's thread crashed, its `init` or its trigger loop faulted or panicked, and
+    /// announced it: its join is off-loaded as `Stopping`'s is, and the terminal
+    /// [`Event::Stopped`] parks it `Stopped` while re-announcing `reason` as `service_crashed`,
+    /// not `service_paused`. That edge is what folds a front-end's optimistic `Starting` badge
+    /// left by a `Start` that raced the crash. Its token is never flipped, so the `cleanup`
+    /// after the fault runs uninterrupted.
     Crashing { reason: String },
     /// Stopped via control: the thread has been joined; re-`Start` re-arms it.
     Stopped,
@@ -1147,8 +1150,8 @@ fn dispatch_family(
 ///   [`Trigger::run_now`].
 /// - `Force`: settle a service wedged in `Stopping`/`Restarting` as `Abandoned`, killing
 ///   its in-flight run's child group and resolving its waiters `Undelivered`.
-/// - `Crashed`: join the thread whose `init` or trigger loop faulted and park it via
-///   [`finish_stop`].
+/// - `Crashed`: join the thread whose `init` or trigger loop faulted or panicked and park
+///   it via [`finish_stop`].
 ///   Guarded on the thread's identity, so a notice that lands after a re-arm is dropped.
 /// - `Insert`: park a new service `Stopped` with its recipe.
 /// - `Restage`: park a recipe beside the live one; the next re-arm adopts it.
@@ -1438,10 +1441,11 @@ fn dispatch_control(
 /// The per-service lifecycle bracket, run on the service's own thread:
 /// `init → trigger.drive(…) → cleanup`.
 ///
-/// An `init` fault skips the drive, and a drive that returns [`DriveOutcome::Faulted`] ends
-/// it; either downs only this service, and after `cleanup` the thread posts a
-/// [`Crashed`](ServiceControl::Crashed) notice so the supervisor joins it and parks the entry.
-/// `cleanup` runs on every exit path and its faults are only logged.
+/// An `init` fault or panic skips the drive, and a drive that returns
+/// [`DriveOutcome::Faulted`] or panics ends it; either downs only this service, and after
+/// `cleanup` the thread posts a [`Crashed`](ServiceControl::Crashed) notice so the supervisor
+/// joins it and parks the entry. `cleanup` runs on every exit path, a panic included, and its
+/// faults and panics are only logged.
 ///
 /// On a drain `cleanup` runs under this loop's token, already wound down but not
 /// cancelled: every statement of `on_stop` runs while its interruptible waits return at
@@ -1468,9 +1472,11 @@ fn run_service_lifecycle(
     // waits wake at once on a drain.
     let lifecycle_base = lifecycle_base.clone().with_stop(stop.clone());
 
+    let init_signal =
+        recovered(|| runner.run_body(&lifecycle_base, init)).unwrap_or_else(Signal::Fault);
     // `Some(reason)` iff this service faulted, from `init` or the drive; kept so the
     // terminal `Crashed` notice can re-announce it on the park.
-    let mut fault = match runner.run_body(&lifecycle_base, init) {
+    let mut fault = match init_signal {
         Signal::Fault(reason) => {
             // Logged, not fatal: only this service goes down.
             fault_line(
@@ -1492,7 +1498,9 @@ fn run_service_lifecycle(
         report.service_armed();
         // A drive that gives up fails its own service by the same terminal path as an
         // `init` fault; otherwise the trigger looks healthy while doing nothing.
-        if let DriveOutcome::Faulted(reason) = trigger.drive(runner, clock, stop) {
+        if let DriveOutcome::Faulted(reason) =
+            recovered(|| trigger.drive(runner, clock, stop)).unwrap_or_else(DriveOutcome::Faulted)
+        {
             fault_line(
                 sink,
                 name,
@@ -1504,7 +1512,9 @@ fn run_service_lifecycle(
     }
 
     // `cleanup` always runs, and its fault changes nothing: nothing runs after it.
-    if let Signal::Fault(reason) = runner.run_body(&lifecycle_base, cleanup) {
+    if let Signal::Fault(reason) =
+        recovered(|| runner.run_body(&lifecycle_base, cleanup)).unwrap_or_else(Signal::Fault)
+    {
         fault_line(
             sink,
             name,
@@ -1522,6 +1532,18 @@ fn run_service_lifecycle(
             thread: thread::current().id(),
         });
     }
+}
+
+/// Runs one lifecycle phase on the service thread, returning a panic out of it as the reason
+/// `panicked: <message>`, so a panicking phase takes the fault path: `cleanup` still runs and
+/// the service parks crashed rather than staying `Running` on a dead thread. Caught inside a
+/// [`RecoveryScope`] so a front-end's panic hook stands down.
+fn recovered<T>(phase: impl FnOnce() -> T) -> Result<T, String> {
+    let _recover = RecoveryScope::enter();
+    // Unwind-safe enough: after a caught panic the thread only runs `cleanup` and posts its
+    // notice, and every shared lock goes through `sync::lock`, which recovers a poisoned one.
+    panic::catch_unwind(AssertUnwindSafe(phase))
+        .map_err(|payload| format!("panicked: {}", panic_message(payload.as_ref())))
 }
 
 /// Emits one supervisor fault diagnostic, `[name] msg\n` on stderr, through `sink`.
@@ -1914,6 +1936,121 @@ mod tests {
         assert_eq!(
             sink.texts(),
             vec!["[svc] on_stop failed (best-effort, ignored): scripted fault in cleanup\n"],
+        );
+    }
+
+    #[test]
+    fn a_panicking_run_runs_cleanup_and_parks_the_service_crashed() {
+        // A panic in a run is an afkd bug, and it takes the same road as a drive fault:
+        // `cleanup` still runs, the service is announced crashed, and the entry parks
+        // `Stopped` so a `Start` re-arms it. Uncaught, the thread died mid-drive: no
+        // `cleanup`, no alarm, and an entry left `Running` that answered every `Start` with
+        // `NoOp` while a later `Stop` reported a clean park.
+        let sink = RecordingSink::shared();
+        let runner = RecordingRunner::panicking_on(&["run"]);
+        let log = runner.log();
+        let mut svc = recording_service(
+            "svc",
+            runner,
+            vec![Tick::Elapsed, Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        svc.sink = Arc::clone(&sink) as Arc<dyn LogSink>;
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, signals, run) = spawn_lane_run(vec![svc], reporter);
+
+        // The alarm, then the park's re-announcement once the thread is joined.
+        let crash = "crashed:svc:panicked: scripted panic in run";
+        wait_for_count(&events, crash, 2);
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["init", "run", "cleanup"],
+            "cleanup ran after the panicking run"
+        );
+        assert_eq!(
+            count_of(&events, "paused:svc:true"),
+            0,
+            "the crash is not folded to a clean park; saw {:?}",
+            *events.lock().unwrap()
+        );
+        // Parked `Stopped`, not left `Running` on the dead thread, so the `Start` re-arms.
+        sender.send(ServiceControl::Start {
+            name: "svc".into(),
+            recipe: None,
+        });
+        wait_for_count(&events, "armed:svc", 2);
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+        // The second arm parks on the exhausted script's `UntilStop` and cleans up on the drain.
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["init", "run", "cleanup", "init", "cleanup"]
+        );
+        assert_eq!(
+            sink.texts(),
+            vec!["[svc] trigger failed, stopping this service: panicked: scripted panic in run\n"],
+        );
+    }
+
+    #[test]
+    fn a_panicking_init_and_cleanup_still_park_the_service_crashed() {
+        // The other two phases: a panicking `init` skips the drive as a faulted one does, and a
+        // panicking `cleanup` after it is logged without swallowing the crash notice.
+        let sink = RecordingSink::shared();
+        let runner = RecordingRunner::panicking_on(&["init", "cleanup"]);
+        let log = runner.log();
+        let mut svc = recording_service(
+            "svc",
+            runner,
+            vec![Tick::Elapsed, Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        svc.sink = Arc::clone(&sink) as Arc<dyn LogSink>;
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (_sender, signals, run) = spawn_lane_run(vec![svc], reporter);
+
+        wait_for_count(&events, "crashed:svc:panicked: scripted panic in init", 2);
+        assert_eq!(*log.lock().unwrap(), ["init", "cleanup"]);
+        assert_eq!(
+            count_of(&events, "armed:svc"),
+            0,
+            "a service whose init panicked never reads as armed"
+        );
+        assert_eq!(
+            sink.texts(),
+            vec![
+                "[svc] on_start failed, skipping its work: panicked: scripted panic in init\n",
+                "[svc] on_stop failed (best-effort, ignored): panicked: scripted panic in cleanup\n",
+            ],
+        );
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn recovered_turns_a_panic_into_its_reason_inside_a_recovery_scope() {
+        assert_eq!(recovered(|| 7), Ok(7));
+        let panicked = recovered::<()>(|| {
+            // The scope is live while the phase runs, so a front-end's hook stands down.
+            assert!(crate::recover::recovering(), "the phase runs recovering");
+            panic!("boom")
+        });
+        assert_eq!(panicked, Err("panicked: boom".to_owned()));
+        assert_eq!(
+            recovered::<()>(|| panic::panic_any(42_i32)),
+            Err("panicked: non-string panic payload".to_owned())
+        );
+        assert!(
+            !crate::recover::recovering(),
+            "the scope ends with the phase"
         );
     }
 

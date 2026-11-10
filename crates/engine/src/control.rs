@@ -43,9 +43,9 @@ pub enum ServiceControl {
     /// and leaks its thread rather than wait on the join, since Rust cannot kill a thread. A
     /// no-op unless the service is `Stopping`/`Restarting`.
     Force(String),
-    /// Engine-internal: the named service's `init` or trigger loop faulted on `thread`. Join
-    /// that thread and park the entry, re-announcing the crash; a no-op unless still `Running`
-    /// on it.
+    /// Engine-internal: the named service's `init` or trigger loop faulted or panicked on
+    /// `thread`. Join that thread and park the entry, re-announcing the crash; a no-op unless
+    /// still `Running` on it.
     Crashed {
         /// The service whose arm crashed.
         name: String,

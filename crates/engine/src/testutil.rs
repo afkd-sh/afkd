@@ -1969,8 +1969,9 @@ impl StepsRunner for CountingRunner {
 /// that `cleanup` ran on every exit path.
 ///
 /// It also lets a body be marked to **fault** (an `init` fault gates the drive,
-/// §5) by planting a sentinel step, and records the per-run sandbox stack so a
-/// test can confirm `init`/`cleanup` ran under the service sandbox (§7).
+/// §5) by planting a sentinel step, or to **panic**, as an afkd bug in a run would,
+/// and records the per-run sandbox stack so a test can confirm `init`/`cleanup` ran
+/// under the service sandbox (§7).
 #[derive(Debug)]
 pub struct RecordingRunner {
     /// The tag of each body run, in call order (e.g. `"init"`, `"run"`, `"cleanup"`).
@@ -1981,6 +1982,8 @@ pub struct RecordingRunner {
     /// "broken dependency, then fixed" shape a re-arm test needs. Shared across
     /// (re-)arms via the retained spec, and drained as each such tag first runs.
     faulting_once: Arc<Mutex<HashSet<String>>>,
+    /// Tags whose run panics once recorded, as a bug in afkd's own run code would.
+    panicking: HashSet<String>,
     /// The sandbox stack stamped on each run's context, in call order.
     sandboxes: Arc<Mutex<Vec<SandboxStack>>>,
 }
@@ -1993,6 +1996,7 @@ impl RecordingRunner {
             seen: Arc::new(Mutex::new(Vec::new())),
             faulting: HashSet::new(),
             faulting_once: Arc::new(Mutex::new(HashSet::new())),
+            panicking: HashSet::new(),
             sandboxes: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -2016,6 +2020,16 @@ impl RecordingRunner {
         let this = Self::new();
         lock(&this.faulting_once).insert(tag.to_owned());
         this
+    }
+
+    /// A runner where any body tagged one of `tags` panics when run, after it is recorded,
+    /// so a test can read how far the lifecycle got past the panic.
+    #[must_use]
+    pub fn panicking_on(tags: &[&str]) -> Self {
+        Self {
+            panicking: tags.iter().map(|&tag| tag.to_owned()).collect(),
+            ..Self::new()
+        }
     }
 
     /// A handle to the ordered tag log (shared with the runner so a test reads it
@@ -2047,6 +2061,7 @@ impl RecordingRunner {
         };
         lock(&self.seen).push(tag.clone());
         lock(&self.sandboxes).push(base.sandbox.clone());
+        assert!(!self.panicking.contains(&tag), "scripted panic in {tag}");
         // `faulting_once` is drained on its tag's first run, so a re-arm sees it succeed.
         if self.faulting.contains(&tag) || lock(&self.faulting_once).remove(&tag) {
             Signal::Fault(format!("scripted fault in {tag}"))

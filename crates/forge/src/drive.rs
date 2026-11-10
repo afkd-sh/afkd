@@ -18,6 +18,7 @@ use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileLo
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::payload::Payload;
 use afkd_engine::queue::Lane;
+use afkd_engine::recover::panic_message;
 use afkd_engine::report::ReportHandle;
 use afkd_engine::run::RunGate;
 use afkd_engine::run_id::{run_id, RunKind};
@@ -30,7 +31,7 @@ use afkd_lang::DurationSpec;
 use crate::brief;
 use crate::claim::CLAIM_RENEW;
 use crate::watch::{ClaimMemory, Unheard};
-use crate::{panic_message, TASK_FILE};
+use crate::TASK_FILE;
 
 /// How many follow-up rounds one run may run beyond its first. A round is earned only by
 /// a new comment the run-end sweep found unheard, so the cap bites only on a unit being
