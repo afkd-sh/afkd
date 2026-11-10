@@ -6,9 +6,10 @@
 //! [`FsWatch::next_events`] has no timeout, so while a window is open the loop blocks
 //! under a debounce-scoped child of the run's [`StopToken`] that a one-shot timer flips
 //! at the open window's deadline, `debounce` after its last matching batch, on the
-//! monotonic [`Clock`]; the real `stop` tells a quiet window from a shutdown. The loop is
-//! synchronous, so events arriving mid-run buffer in the adapter and collapse into one
-//! follow-up run, with no overlap and nothing lost.
+//! monotonic [`Clock`]; the real `stop` tells a quiet window from a shutdown, and a timer
+//! that cannot start faults the drive. The loop is synchronous, so events arriving mid-run
+//! buffer in the adapter and collapse into one follow-up run, with no overlap and nothing
+//! lost.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -127,6 +128,8 @@ pub struct WatchTrigger {
     base: RunContext,
     /// The operator run-now gate (`[t]`).
     gate: RunGate,
+    /// The seam that starts each debounce timer's thread.
+    spawn_timer: SpawnTimer,
 }
 
 impl std::fmt::Debug for WatchTrigger {
@@ -160,7 +163,17 @@ impl WatchTrigger {
             clock,
             base,
             gate: RunGate::new(),
+            spawn_timer,
         }
+    }
+
+    /// This trigger with each debounce timer started by `spawn`, so a test can make the start
+    /// fail.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_timer_spawner(mut self, spawn: SpawnTimer) -> Self {
+        self.spawn_timer = spawn;
+        self
     }
 
     /// Adds each passing event's path to `changes`, relative to the work dir when under it;
@@ -201,15 +214,36 @@ impl WatchTrigger {
 
     /// Blocks on the source for at most `left` under a debounce-scoped child stop the timer
     /// flips. A real stop propagates into the child too, so the caller disambiguates by
-    /// reading `stop`.
+    /// reading `stop`. A timer that cannot start returns [`WatchOutcome::Failed`] without
+    /// reading the source, since a window with no timer would never close.
     fn wait_armed(&self, stop: &StopToken, left: Duration) -> WatchOutcome {
         let child = stop.child();
-        let timer = DebounceTimer::arm(Arc::clone(&self.clock), left, child.clone());
+        let timer = match DebounceTimer::arm(
+            self.spawn_timer,
+            Arc::clone(&self.clock),
+            left,
+            child.clone(),
+        ) {
+            Ok(timer) => timer,
+            Err(err) => {
+                return WatchOutcome::Failed(format!("cannot start the debounce timer: {err}"));
+            }
+        };
         let outcome = self.source.next_events(&child);
         child.stop();
         drop(timer);
         outcome
     }
+}
+
+/// Starts a debounce timer's thread running `body`; the thread spawn's error when it cannot.
+type SpawnTimer = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>;
+
+/// Starts `body` on a thread of its own, named for the debounce timer it runs.
+fn spawn_timer(body: Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("afkd-watch-debounce".into())
+        .spawn(body)
 }
 
 /// A one-shot debounce timer: a thread that waits out the window's time left then flips a
@@ -220,18 +254,26 @@ struct DebounceTimer {
 }
 
 impl DebounceTimer {
-    /// Arms a timer that flips `child` after `left` on `clock`; an interrupted wait means the
-    /// child was already flipped, so there is nothing to do.
-    fn arm(clock: Arc<dyn Clock + Send + Sync>, left: Duration, child: StopToken) -> Self {
-        let handle = std::thread::Builder::new()
-            .name("afkd-watch-debounce".into())
-            .spawn(move || {
-                if clock.wait(left, &child) == WaitOutcome::Elapsed {
-                    child.stop();
-                }
-            })
-            .ok();
-        Self { handle }
+    /// Arms a timer, started by `spawn`, that flips `child` after `left` on `clock`; an
+    /// interrupted wait means the child was already flipped, so there is nothing to do.
+    ///
+    /// # Errors
+    ///
+    /// The spawn's error when the timer's thread cannot start.
+    fn arm(
+        spawn: SpawnTimer,
+        clock: Arc<dyn Clock + Send + Sync>,
+        left: Duration,
+        child: StopToken,
+    ) -> std::io::Result<Self> {
+        let handle = spawn(Box::new(move || {
+            if clock.wait(left, &child) == WaitOutcome::Elapsed {
+                child.stop();
+            }
+        }))?;
+        Ok(Self {
+            handle: Some(handle),
+        })
     }
 }
 
@@ -244,8 +286,9 @@ impl Drop for DebounceTimer {
 }
 
 impl crate::trigger::Trigger for WatchTrigger {
-    /// Runs the watch loop until `stop` is flipped. A source that cannot start ends it
-    /// [`DriveOutcome::Faulted`], since the service could otherwise look armed and never run.
+    /// Runs the watch loop until `stop` is flipped. A source or a debounce timer that cannot
+    /// start ends it [`DriveOutcome::Faulted`], since the service could otherwise look armed
+    /// and never run.
     fn drive(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -296,8 +339,8 @@ impl crate::trigger::Trigger for WatchTrigger {
                         deadline = None;
                         self.run_window(&mut changes, runner, stop);
                     }
-                    // A watcher that stopped watching is not evidence the tree settled, so the
-                    // open window does not run.
+                    // A watcher that stopped watching is not evidence the tree settled, nor is a
+                    // window whose timer could not start, so the open window does not run.
                     WatchOutcome::Failed(reason) => {
                         self.gate.take();
                         return DriveOutcome::Faulted(reason);
@@ -783,6 +826,31 @@ mod tests {
             DriveOutcome::Faulted(REASON.to_owned())
         );
         assert_eq!(runner.runs(), 0, "a dead watcher is not a quiet window");
+    }
+
+    /// A debounce timer that cannot start, a thread spawn refused at the process's or the
+    /// cgroup's thread limit, faults the drive with the spawn's own error: the open window
+    /// would otherwise wait with no timer to close it. The window does not run. The armed read
+    /// returns at once, so a drive that swallowed the error runs the window and drains rather
+    /// than hanging.
+    #[test]
+    fn a_debounce_timer_that_cannot_start_faults_without_running() {
+        // Linux's `EAGAIN`, what a spawn past `RLIMIT_NPROC` or a cgroup's `pids.max` returns.
+        const EAGAIN: i32 = 11;
+        let script = WatchScript::new()
+            .events(vec![ev("/work/a.md", EventKind::Modify)]) // arm the window
+            .interrupted(); // the armed read, which a timer that cannot start never reaches
+        let (trigger, runner, stop) = trigger_with(script, filter(vec![], &["**/*.md"], &[]), []);
+        let trigger =
+            trigger.with_timer_spawner(|_| Err(std::io::Error::from_raw_os_error(EAGAIN)));
+        assert_eq!(
+            trigger.drive(&runner, &FakeClock::new([]), &stop),
+            DriveOutcome::Faulted(format!(
+                "cannot start the debounce timer: {}",
+                std::io::Error::from_raw_os_error(EAGAIN)
+            ))
+        );
+        assert_eq!(runner.runs(), 0, "a window with no timer does not run");
     }
 
     /// A batch the filter drops leaves the open window's deadline where it is, so the next
