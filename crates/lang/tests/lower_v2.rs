@@ -191,6 +191,7 @@ fn lower_on(
     let load = LoadOptions {
         installed,
         by_hand: false,
+        agents: afkd_lang::agent::builtin(),
     };
     let program = afkd_lang::load(&dir.join("daemon.afkd"), &load);
     let vars: BTreeMap<String, String> = vars

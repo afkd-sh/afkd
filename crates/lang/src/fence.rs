@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value as Json};
 
+use crate::agent::AgentDecl;
 use crate::check::{check as check_program, CheckOptions};
 use crate::diag::{Diagnostic, Severity, SourceFile, Span};
 use crate::highlight::highlight;
@@ -20,6 +21,7 @@ use crate::ir::{self, build};
 use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, Tree};
 use crate::printer::{self, FormatError};
 use crate::resolve::{resolve, ResolveOptions};
+use crate::schema::Schemas;
 
 pub use scan::{define_before_use, frame_definitions, frame_imports, DefineBeforeUse};
 pub use stand_in::{doc_example, stand_ins, Plugins, StandIn};
@@ -154,11 +156,14 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The frame for `block` of `shape`.
+    /// The frame for `block` of `shape`, whose imports bring the agent packages of `agents`.
     #[must_use]
-    pub fn new(shape: Shape, block: &str) -> Self {
+    pub fn new(shape: Shape, block: &str, agents: &'static [AgentDecl]) -> Self {
         let body = block.trim_end_matches('\n');
-        let defs = || match (frame_imports(block), frame_definitions(block)) {
+        let defs = || match (
+            frame_imports(block, agents),
+            frame_definitions(block, agents),
+        ) {
             (imports, defs) if defs.is_empty() => format!("{imports}\n"),
             (imports, defs) => format!("{imports}\n{defs}\n"),
         };
@@ -349,7 +354,7 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     };
     let (path, files, frame) = match shape {
         Shape::Complete | Shape::Decl | Shape::Steps | Shape::File => {
-            let frame = Frame::new(shape, source);
+            let frame = Frame::new(shape, source, plugins.agents());
             let files = BTreeMap::from([(ENTRY_FILE.to_owned(), frame.text.clone())]);
             (ENTRY_FILE.to_owned(), files, frame)
         }
@@ -359,7 +364,7 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
                 (ENTRY_FILE.to_owned(), String::new()),
                 (path.clone(), source.to_owned()),
             ]);
-            (path, files, Frame::new(shape, source))
+            (path, files, Frame::new(shape, source, plugins.agents()))
         }
     };
     let (program, diagnostics, _) = run(&files, plugins, &doc_env);
@@ -447,6 +452,7 @@ fn run(
         &LoadOptions {
             installed,
             by_hand: false,
+            agents: plugins.agents(),
         },
     );
     let resolved = resolve(

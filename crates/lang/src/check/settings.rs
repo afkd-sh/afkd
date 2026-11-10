@@ -11,6 +11,7 @@ use super::{
     and_list, key, param_local, terminates, Checker, Code, FieldKind, Local, Node, Owner, PerClaim,
     SchemaFieldOf, Scope, Site, Slot, To, Why, Words, VALUE,
 };
+use crate::agent::{self, AgentDecl};
 use crate::ast::{
     self, kind_spelled, kind_written, AgentCallee, Block, Body, DefKind, Definition, Expr,
     ExprKind, Member, QName, Setting, SettingValue, Trivia, AGENT_CALL, AGENT_CALL_SUFFIX,
@@ -25,7 +26,7 @@ use crate::package::{FileDiagnostic, FileId, PluginShape};
 use crate::resolve::{flatten, member_key, Resolved, Target};
 use crate::schema::{
     self, check_body, check_file, listed_scratch, BodySite, Key, KindSchema, MapKeys, Schema,
-    Schemas, SettingsCx, SlotParam, SlotSig, Timing, ValueType, AGENT_KINDS, MAX_DESCRIPTION_LEN,
+    Schemas, SettingsCx, SlotParam, SlotSig, Timing, ValueType, MAX_DESCRIPTION_LEN,
     MAX_ICON_WIDTH, MIN_SECRET_LEN,
 };
 use crate::settings::{SettingsEntry, SettingsTree};
@@ -121,7 +122,8 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         let Some(Target::Std(ns)) = self.checker.lookup(self.sc.file, name, span) else {
             return false;
         };
-        self.push(collection::not_a_value(span, ns, name));
+        let agents = self.checker.program.agents;
+        self.push(collection::not_a_value(span, ns, name, agents));
         true
     }
 
@@ -486,16 +488,16 @@ fn joined_lists(a: &str, b: &str) -> String {
     }
 }
 
-/// The parameters of the call that makes an agent of `found` (§9.2): each of the kind's
-/// settings, named-only, in its schema's order, with the type its key takes, required
-/// when the key is. A compiled-in kind's `effort` takes the kind's `Effort`, any other
-/// enum key an enum of its words, and it takes `tools` last (§9.8). The one place an
-/// agent's arguments are built, so a call to one that overrides a setting takes the same
-/// names and types.
-pub(super) fn agent_params(found: &FoundKind) -> Signature {
-    let builtin = match &found.kind {
-        ir::Kind::Builtin(kind) => Some(kind.as_str()),
-        ir::Kind::Plugin { .. } => None,
+/// The parameters of the call that makes an agent of `found` (§9.2), of a load that
+/// declares agent kinds `agents`: each of the kind's settings, named-only, in its schema's
+/// order, with the type its key takes, required when the key is. A declared kind's `effort`
+/// takes the kind's `Effort`, any other enum key an enum of its words, and a kind declared
+/// with tools takes `tools` last (§9.8). The one place an agent's arguments are built, so a
+/// call to one that overrides a setting takes the same names and types.
+pub(super) fn agent_params(found: &FoundKind, agents: &[AgentDecl]) -> Signature {
+    let declared = match &found.kind {
+        ir::Kind::Agent(decl) => Some(*decl),
+        ir::Kind::Builtin(_) | ir::Kind::Plugin { .. } => None,
     };
     let params = found
         .schema
@@ -503,8 +505,8 @@ pub(super) fn agent_params(found: &FoundKind) -> Signature {
         .keys
         .iter()
         .map(|key| {
-            let ty = match (builtin, key.name.as_str()) {
-                (Some(kind), EFFORT) => Type::effort(kind),
+            let ty = match (declared, key.name.as_str()) {
+                (Some(decl), EFFORT) => Type::effort(decl),
                 _ => None,
             }
             .unwrap_or_else(|| param_type(&key.ty));
@@ -525,8 +527,9 @@ pub(super) fn agent_params(found: &FoundKind) -> Signature {
             }
         })
         .collect::<Vec<_>>();
-    // A compiled-in kind calls procs as tools (§9.8): no setting, as a proc is not data.
-    let tools = builtin.map(|_| SigParam {
+    // A kind declared with tools calls procs as tools (§9.8): no setting, as a proc is not
+    // data.
+    let tools = declared.filter(|decl| decl.tools).map(|_| SigParam {
         name: TOOLS.to_owned(),
         ty: ParamTy::Tools,
         named_only: true,
@@ -535,19 +538,21 @@ pub(super) fn agent_params(found: &FoundKind) -> Signature {
         ty_at: None,
     });
     let params = params.into_iter().chain(tools).collect();
-    // A compiled-in kind notes the parameters the other one has.
-    let other = builtin
-        .and_then(|kind| AGENT_KINDS.into_iter().find(|k| *k != kind))
-        .and_then(|other| {
-            Some(OtherKind {
-                params: schema::agent(other)?
+    // A declared kind notes the parameters the first other one has.
+    let other = declared
+        .and_then(|decl| agents.iter().find(|other| other.kind != decl.kind))
+        .map(|other| {
+            let kind = other.kind;
+            OtherKind {
+                params: other
+                    .schema()
                     .names()
                     .iter()
                     .map(ToString::to_string)
                     .collect(),
-                whose: format!("a parameter of {other}.{AGENT_CALL}"),
-                hint: Some(format!("remove it, or call {other}.{AGENT_CALL}(…)")),
-            })
+                whose: format!("a parameter of {kind}.{AGENT_CALL}"),
+                hint: Some(format!("remove it, or call {kind}.{AGENT_CALL}(…)")),
+            }
         });
     Signature {
         params,
@@ -557,7 +562,7 @@ pub(super) fn agent_params(found: &FoundKind) -> Signature {
     }
 }
 
-/// The settings a call to an agent of a compiled-in kind sets for itself, over the agent's,
+/// The settings a call to an agent of a declared kind sets for itself, over the agent's,
 /// for that call alone (§9.3), and the tools it calls in that call (§9.8).
 const CALL_SETTINGS: [&str; 4] = ["timeout", "model", EFFORT, TOOLS];
 
@@ -568,8 +573,9 @@ const PLUGIN_CALL_SETTINGS: [&str; 1] = ["timeout"];
 /// binds against (§9.3): its prompt, a positional and required string, then the settings
 /// the call sets for itself, of [`agent_params`], so each takes the name and type the call
 /// that makes the agent does. For a plugin kind, the signature notes `effort` as a setting of
-/// claude and codex. With no kind, one whose manifest is gone, it is the prompt alone.
-pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type) -> Signature {
+/// the kinds of `agents` that have it. With no kind, one whose manifest is gone, it is the
+/// prompt alone.
+pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type, agents: &[AgentDecl]) -> Signature {
     let prompt = SigParam {
         name: "prompt".to_owned(),
         ty: ParamTy::Is(Type::String),
@@ -586,13 +592,13 @@ pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type) -> Signature {
             other: None,
         };
     };
-    let builtin = matches!(found.kind, ir::Kind::Builtin(_));
-    let own: &[&str] = if builtin {
+    let declared = matches!(found.kind, ir::Kind::Agent(_));
+    let own: &[&str] = if declared {
         &CALL_SETTINGS
     } else {
         &PLUGIN_CALL_SETTINGS
     };
-    let settings = agent_params(found)
+    let settings = agent_params(found, agents)
         .params
         .into_iter()
         .filter(|param| own.contains(&param.name.as_str()))
@@ -600,9 +606,10 @@ pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type) -> Signature {
             presence: Presence::Default,
             ..param
         });
-    let other = (!builtin).then(|| OtherKind {
+    let effort = agent::and_kinds(agents, |decl| decl.has_setting(EFFORT));
+    let other = (!declared && !effort.is_empty()).then(|| OtherKind {
         params: vec![EFFORT.to_owned()],
-        whose: format!("a setting of {}", and_list(&AGENT_KINDS)),
+        whose: format!("a setting of {effort}"),
         hint: None,
     });
     Signature {
@@ -772,7 +779,7 @@ impl<'a> Checker<'a> {
             return;
         };
         let shown = self.text(sc.file, kind.span);
-        let sig = agent_params(&found);
+        let sig = agent_params(&found, self.program.agents);
         let bound = self.in_code(sc, Site::Setting, Code::None, |this, sc| {
             this.bind(sc, def.span, &sig, def.args(), shown, Words::Agent)
         });
@@ -785,8 +792,9 @@ impl<'a> Checker<'a> {
             self.agent_arg_rules(sc, &found, &param.name, value);
             match param.name.as_str() {
                 "session" if is_member(value, "per_claim") => {
-                    // A plugin worker kind has no sessions to open (§7.5).
-                    let call = matches!(found.kind, ir::Kind::Builtin(_))
+                    // A plugin worker kind has no sessions to open (§7.5), nor has a kind
+                    // declared without them.
+                    let call = matches!(found.kind, ir::Kind::Agent(decl) if decl.session)
                         .then(|| format!("{}.{}", kind.segments[0].name, crate::stdlib::SESSION));
                     self.agent_per_claim.insert(
                         key(decl),
@@ -806,10 +814,10 @@ impl<'a> Checker<'a> {
     /// manifest is gone, which only a kind already reported is.
     pub(super) fn agent_kind_found(&self, kind: &AgentKind) -> Option<FoundKind> {
         match kind {
-            AgentKind::Vendor(kind) => Some(FoundKind {
-                kind: ir::Kind::Builtin((*kind).to_owned()),
+            AgentKind::Declared(decl) => Some(FoundKind {
+                kind: ir::Kind::Agent(decl),
                 schema: KindSchema {
-                    settings: schema::agent(kind)?,
+                    settings: decl.schema(),
                     ..KindSchema::default()
                 },
             }),
@@ -896,13 +904,18 @@ impl<'a> Checker<'a> {
         if allow.is_empty() && deny.is_empty() {
             return;
         }
-        let claude = matches!(&found.kind, ir::Kind::Builtin(kind) if kind == "claude");
-        let bypass = claude
-            && arg("permission_mode").is_some_and(|mode| {
-                is_member(mode, "bypass_permissions")
-                    || self.load_value(sc, mode) == Some(Value::Str("bypass_permissions".into()))
-            });
-        for fault in schema::tool_faults(shown, claude, &allow, &deny, bypass) {
+        let decl = match &found.kind {
+            ir::Kind::Agent(decl) => Some(*decl),
+            ir::Kind::Builtin(_) | ir::Kind::Plugin { .. } => None,
+        };
+        let rules = decl.is_some_and(|decl| decl.rules);
+        let bypass = decl.and_then(|decl| decl.bypass.as_ref()).filter(|bypass| {
+            arg(bypass.setting).is_some_and(|value| {
+                is_member(value, bypass.word)
+                    || self.load_value(sc, value) == Some(Value::Str(bypass.word.into()))
+            })
+        });
+        for fault in schema::tool_faults(shown, rules, &allow, &deny, bypass) {
             self.push(
                 sc.file,
                 Diagnostic::error(fault.at, fault.message).hint(fault.hint),
@@ -920,7 +933,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         let binds = match self.lookup(sc.file, made.leaf, made.leaf_span) {
-            Some(Target::Std(ns)) => AGENT_KINDS.contains(&ns),
+            Some(Target::Std(ns)) => agent::find(self.program.agents, ns).is_some(),
             Some(Target::Plugin) => self.plugin_of(sc.file, made.leaf).is_some_and(|plugin| {
                 let member = self.text(sc.file, made.member);
                 !plugin.schema.actions.contains_key(member)
@@ -961,7 +974,7 @@ impl<'a> Checker<'a> {
         let kind = self.found_agent_kind(found.kind.clone());
         let reply = self.made_reply(sc.file, name.span, &made, kind.as_ref());
         let shown = self.text(sc.file, made.callee);
-        let sig = agent_params(&found);
+        let sig = agent_params(&found, self.program.agents);
         let bound = self.bind(sc, call.span, &sig, made.args, shown, Words::Agent);
         self.agent_tools(sc, shown, &found, &sig, &bound.args);
         for (param, arg) in sig.params.iter().zip(bound.args) {
@@ -1039,7 +1052,7 @@ impl<'a> Checker<'a> {
                 .plugin(install)
                 .filter(|schema| schema.main.as_deref() == Some(kind.as_str()))
                 .map(|_| ()),
-            ir::Kind::Builtin(_) => Some(()),
+            ir::Kind::Agent(_) | ir::Kind::Builtin(_) => Some(()),
         });
         let callee = match kind.segments.as_slice() {
             [leaf, other] if main.is_none() => {
@@ -1191,7 +1204,7 @@ impl<'a> Checker<'a> {
         // What the kind is, whatever the file imports its package as.
         let builtin = match found_kind {
             ir::Kind::Builtin(kind) => kind,
-            ir::Kind::Plugin { .. } => String::new(),
+            ir::Kind::Agent(_) | ir::Kind::Plugin { .. } => String::new(),
         };
         let schema = schema::service(&found);
         let site = BodySite {
@@ -2237,28 +2250,28 @@ pub(crate) fn find_kind(
     let scope = resolved.files.get(&file).ok_or(KindFault::Reported)?;
     let plugin = scope.plugins.contains_key(first);
     let builtin = match role {
-        DefKind::Agent => scope.std.agent_kind(first, plugin),
-        _ => scope.std.service_kind(first, plugin),
-    }
-    .map(|(kind, _)| kind);
-    if let Some(builtin) = builtin {
-        // A compiled-in kind with more segments is the resolver's.
-        if kind.segments.len() > 1 {
-            return Err(KindFault::Reported);
-        }
-        let schema = match role {
-            DefKind::Agent => schema::agent(builtin).map(|settings| KindSchema {
-                settings,
-                ..KindSchema::default()
-            }),
-            _ => schema::trigger(builtin),
-        };
-        return schema
-            .map(|schema| FoundKind {
+        DefKind::Agent => scope.std.agent_kind(first, plugin).map(|(decl, _)| {
+            Some(FoundKind {
+                kind: ir::Kind::Agent(decl),
+                schema: KindSchema {
+                    settings: decl.schema(),
+                    ..KindSchema::default()
+                },
+            })
+        }),
+        _ => scope.std.service_kind(first, plugin).map(|(builtin, _)| {
+            schema::trigger(builtin).map(|schema| FoundKind {
                 kind: ir::Kind::Builtin(builtin.to_owned()),
                 schema,
             })
-            .ok_or(KindFault::Reported);
+        }),
+    };
+    if let Some(found) = builtin {
+        // A compiled-in or declared kind with more segments is the resolver's.
+        if kind.segments.len() > 1 {
+            return Err(KindFault::Reported);
+        }
+        return found.ok_or(KindFault::Reported);
     }
     // Not imported, not installed, or not a provider: the resolver's or the loader's.
     // No schema: the import check's.
@@ -2370,10 +2383,11 @@ mod tests {
     }
 
     fn builtin(kind: &str) -> FoundKind {
+        let decl = agent::find(agent::builtin(), kind).expect("a compiled-in agent kind");
         FoundKind {
-            kind: ir::Kind::Builtin(kind.to_owned()),
+            kind: ir::Kind::Agent(decl),
             schema: KindSchema {
-                settings: schema::agent(kind).expect("a compiled-in agent kind"),
+                settings: decl.schema(),
                 ..KindSchema::default()
             },
         }
@@ -2383,7 +2397,7 @@ mod tests {
     fn an_agents_arguments_are_its_kinds_settings_by_name() {
         use Presence::{Default, Optional, Required};
         let strings = "List[str]".to_owned();
-        let claude = agent_params(&builtin("claude"));
+        let claude = agent_params(&builtin("claude"), agent::builtin());
         assert_eq!(
             shown(&claude),
             [
@@ -2422,7 +2436,7 @@ mod tests {
             ["timeout", "skills", "session", "model", "effort"]
         );
 
-        let codex = agent_params(&builtin("codex"));
+        let codex = agent_params(&builtin("codex"), agent::builtin());
         let effort = codex.params.iter().find(|p| p.name == "effort");
         assert_eq!(
             effort.map(|p| p.ty.ty().to_string()).as_deref(),
@@ -2448,13 +2462,16 @@ mod tests {
             ]),
             ..KindSchema::default()
         };
-        let plugin = agent_params(&FoundKind {
-            kind: ir::Kind::Plugin {
-                install: "@test/scribe".to_owned(),
-                kind: "deep".to_owned(),
+        let plugin = agent_params(
+            &FoundKind {
+                kind: ir::Kind::Plugin {
+                    install: "@test/scribe".to_owned(),
+                    kind: "deep".to_owned(),
+                },
+                schema: schema::plugin_kind(&manifest, true),
             },
-            schema: schema::plugin_kind(&manifest, true),
-        });
+            agent::builtin(),
+        );
         assert_eq!(
             shown(&plugin)[3..],
             [

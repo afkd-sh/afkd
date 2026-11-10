@@ -39,6 +39,7 @@
 //! );
 //! ```
 
+pub use agent::AgentDecl;
 pub use ast::{
     Block, Body, Comment, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt,
     StmtKind, Trivia,
@@ -107,6 +108,7 @@ pub use triggers::{
     WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS,
 };
 
+pub mod agent;
 pub mod ast;
 pub mod check;
 pub mod collection;

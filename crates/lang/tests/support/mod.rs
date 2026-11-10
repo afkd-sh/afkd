@@ -1147,7 +1147,11 @@ pub(crate) fn load_dir(dir: &Path, installed: &[InstalledPlugin]) -> Program {
 
 /// Loads `dir`'s `daemon.afkd`, as a file run by hand when `by_hand` (§3.7).
 pub(crate) fn load_dir_as(dir: &Path, installed: &[InstalledPlugin], by_hand: bool) -> Program {
-    let opts = LoadOptions { installed, by_hand };
+    let opts = LoadOptions {
+        installed,
+        by_hand,
+        agents: afkd_lang::agent::builtin(),
+    };
     load(&dir.join("daemon.afkd"), &opts)
 }
 

@@ -198,14 +198,16 @@ fn every_construct_paints_in_the_grammar_s_role() {
 #[test]
 fn an_instance_header_names_its_schema_as_a_kind() {
     // `name :: Schema {` and `name :: pkg.Schema {` paint the schema's whole name as a
-    // name, as `service(kind)` does its kind; a constant or a dotted value does not.
+    // name, as `service(kind)` does its kind; a constant or a dotted value does not, and its
+    // package paints by its position before the `.`, as every package does.
     let src = "local :: deploy.Target { host \"ünï ✓\" }\nstaging :: Target {\n  on_done proc() {\n    $ echo 日本\n  }\n}\nREPO :: shared.repo\nlater :: deploy.Target\n";
     assert_eq!(role_of(src, "local", 0), Role::Identity);
     assert_eq!(role_of(src, "deploy.Target", 0), Role::Identity);
     assert_eq!(role_of(src, "staging", 0), Role::Identity);
     assert_eq!(role_of(src, "Target", 1), Role::Identity);
-    assert_eq!(role_of(src, "shared", 0), Role::Plain);
-    assert_eq!(role_of(src, "deploy", 1), Role::Plain);
+    assert_eq!(role_of(src, "shared", 0), Role::Identity);
+    assert_eq!(role_of(src, "repo", 0), Role::Plain);
+    assert_eq!(role_of(src, "deploy", 1), Role::Identity);
     assert_tiles(src);
 }
 
@@ -283,7 +285,7 @@ fn a_type_alias_paints_as_a_declaration_and_its_type() {
     // An alias (§5.12) is a declaration whose value is a type: its name is the identity a
     // declared name is, its blockless `proc` the structure a proc type's is, and its type's
     // words keep the roles they have in a parameter, a package's type and a local alias's
-    // included.
+    // included. The package before a `.` paints by its position, as every package does.
     use Role::*;
     let src = "/// One step of a check — 一歩.\nStep   :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool\nPaths  :: List[str]\nOwners :: Map[str]?\nMine   :: shared.Steps\n\nrun_all :: proc(step: Step, dirs: Paths, mine: shared.Steps) {\n  Pick :: proc(n: int) -> bool\n  $ echo #{len(dirs)} ✓\n}\n";
     assert_roles(
@@ -306,11 +308,11 @@ fn a_type_alias_paints_as_a_declaration_and_its_type() {
             ("Map", 0, Identity),
             ("?", 0, Structure),
             ("Mine", 0, Identity),
-            ("shared", 0, Plain),
+            ("shared", 0, Identity),
             ("Steps", 0, Identity),
             ("Step", 1, Identity),
             ("Paths", 1, Identity),
-            ("shared", 1, Plain),
+            ("shared", 1, Identity),
             ("Steps", 1, Identity),
             ("Pick", 0, Identity),
             ("proc", 2, Structure),
@@ -322,19 +324,19 @@ fn a_type_alias_paints_as_a_declaration_and_its_type() {
 #[test]
 fn a_slot_naming_a_proc_paints_both_words_plain() {
     // A slot's key is a setting key and the proc it names is a name, as in a call: both
-    // are the ink, an imported proc's package too, while a slot written in place still
-    // opens on `proc`.
+    // are the ink, while an imported proc's package paints by its position before the `.`,
+    // as every package does, and a slot written in place still opens on `proc`.
     let src = "ship :: service(manual) {\n  work_dir \"/srv/app — 日本\"\n  on_run   build\n  on_stop  deploy.tidy\n  on_start proc() {\n    $ echo ✓\n  }\n}\n";
     for (needle, nth) in [
         ("on_run", 0),
         ("build", 0),
         ("on_stop", 0),
-        ("deploy", 0),
         ("tidy", 0),
         ("on_start", 0),
     ] {
         assert_eq!(role_of(src, needle, nth), Role::Plain, "{needle:?} #{nth}");
     }
+    assert_eq!(role_of(src, "deploy", 0), Role::Identity);
     assert_eq!(role_of(src, "proc", 0), Role::Structure);
     assert_tiles(src);
 }
@@ -342,7 +344,8 @@ fn a_slot_naming_a_proc_paints_both_words_plain() {
 #[test]
 fn afkd_is_a_namespace_only_before_a_dot() {
     // `afkd` paints as the runtime's package only when a `.` follows it, and `core`, its
-    // retired name, is a word like any other.
+    // retired name, is a word like any other: the ink on its own, and before a `.` a
+    // package by its position, as a local there is.
     let src =
         "halt :: proc(afkd: str, core: afkd.Service) {\n  _ = afkd.stop(core.name) // 日本\n  \
                $ echo #{afkd} #{core.name}\n}\n";
@@ -352,8 +355,53 @@ fn afkd_is_a_namespace_only_before_a_dot() {
     assert_eq!(role_of(src, "afkd", 2), Role::Identity);
     assert_eq!(role_of(src, "stop", 0), Role::Plain);
     assert_eq!(role_of(src, "core", 0), Role::Plain);
-    assert_eq!(role_of(src, "core", 1), Role::Plain);
+    assert_eq!(role_of(src, "core", 1), Role::Identity);
     assert_tiles(src);
+}
+
+#[test]
+fn a_word_before_a_dot_paints_as_a_package() {
+    // Any lower-case word right before a `.` is a package, by its position alone and alike
+    // for every package: an agent kind's, a plugin's, a std one, and a local, which nothing
+    // in its position tells apart. A word right after a `.` is a member, and a word before
+    // `..<` none; a word with a role of its own keeps it.
+    use Role::*;
+    let src = "import \"agent:mock\"\n\nreviewer :: mock.agent(~model=\"m — 日本\")\n\n\
+               ship :: service(manual) {\n  on_run proc() {\n    sess := mock.session(reviewer)\n    \
+               reply := sess.ask(\"日本 ✓ — review\")\n    tracker.move_to(card, \"Done\")\n    \
+               _ = deploy.claim\n    port := svc.0.port\n    why := reply.error.message\n    \
+               when := run.time.unix\n    for i in first..<last {\n      n := int.from_str(\"4#{i}\")\n    }\n    \
+               t := str.trim(_pad.text)\n    u := service.x + self.name\n  }\n}\n";
+    assert_roles(
+        src,
+        &[
+            ("mock", 1, Identity),
+            ("agent", 1, Plain),
+            ("mock", 2, Identity),
+            ("session", 0, Plain),
+            ("sess", 2, Identity),
+            ("ask", 0, Plain),
+            ("tracker", 0, Identity),
+            ("move_to", 0, Plain),
+            ("deploy", 0, Identity),
+            ("claim", 0, Plain),
+            ("svc", 0, Identity),
+            ("port", 1, Plain),
+            ("reply", 1, Identity),
+            ("error", 0, Plain),
+            ("message", 0, Plain),
+            ("run", 1, Identity),
+            ("time", 0, Plain),
+            ("first", 0, Plain),
+            ("int", 0, Identity),
+            ("from_str", 0, Plain),
+            ("str", 1, Identity),
+            ("trim", 0, Plain),
+            ("_pad", 0, Identity),
+            ("service", 1, Structure),
+            ("self", 0, Structure),
+        ],
+    );
 }
 
 #[test]

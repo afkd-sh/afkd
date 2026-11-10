@@ -887,6 +887,7 @@ mod tests {
             plugin_settings: Vec::new(),
             reply: None,
             tools: Vec::new(),
+            declared: None,
         }
     }
 

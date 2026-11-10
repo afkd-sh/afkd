@@ -687,6 +687,7 @@ mod tests {
             plugin_settings: Vec::new(),
             reply: None,
             tools: Vec::new(),
+            declared: None,
         }
     }
 
@@ -1648,6 +1649,7 @@ mod tests {
         let load = afkd_lang::LoadOptions {
             installed: &[],
             by_hand: false,
+            agents: afkd_lang::agent::builtin(),
         };
         let program = afkd_lang::load(&conf.path().join("daemon.afkd"), &load);
         let resolve = afkd_lang::ResolveOptions {

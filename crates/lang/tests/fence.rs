@@ -167,7 +167,7 @@ fn an_error_in_the_frame_tail_clamps_to_the_block_s_end() {
     // The frame closes the slot and the service after the block, so a `{` the block leaves
     // open makes the frame's last brace unmatched — an error past the block's text.
     let source = "if run.ok {\n  sh(\"echo — ✓\")\n";
-    let frame = Frame::new(Shape::Steps, source);
+    let frame = Frame::new(Shape::Steps, source, afkd_lang::agent::builtin());
     assert!(frame.text.len() > source.len());
     let found = block(Shape::Steps, source);
     let errors = errors_of(&found);
@@ -185,7 +185,7 @@ fn an_error_in_the_frame_tail_clamps_to_the_block_s_end() {
 #[test]
 fn a_label_outside_the_block_loses_its_location_and_one_inside_moves() {
     let source = "reviewer(\"go — 行け\")\n";
-    let frame = Frame::new(Shape::Steps, source);
+    let frame = Frame::new(Shape::Steps, source, afkd_lang::agent::builtin());
     let offset = frame
         .text
         .find(source.trim_end())
@@ -212,12 +212,19 @@ fn a_label_outside_the_block_loses_its_location_and_one_inside_moves() {
 #[test]
 fn a_complete_or_whole_file_block_is_its_own_frame() {
     for shape in [Shape::Complete, Shape::File, Shape::Companion] {
-        assert_eq!(Frame::new(shape, "port 8080\n").text, "port 8080\n");
-        assert_eq!(Frame::new(shape, "port 8080").text, "port 8080\n");
+        assert_eq!(
+            Frame::new(shape, "port 8080\n", afkd_lang::agent::builtin()).text,
+            "port 8080\n"
+        );
+        assert_eq!(
+            Frame::new(shape, "port 8080", afkd_lang::agent::builtin()).text,
+            "port 8080\n"
+        );
     }
     let decl = Frame::new(
         Shape::Decl,
         "nightly :: service(manual) {\n  queue heavy\n}\n",
+        afkd_lang::agent::builtin(),
     );
     assert_eq!(
         decl.text,
@@ -239,7 +246,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     let decl = "git :: proc(repo: str) {\n  $ git -C #{repo} fetch\n}\n\n\
                 env := 1\ncodex := 2\nhourly := 3\nimport \"@acme/fs\"\nimport \"service:webhook\" as hook\n\
                 import \"shared\" as time\n";
-    let imports = frame_imports(decl);
+    let imports = frame_imports(decl, afkd_lang::agent::builtin());
     for kept in ["\"afkd\"", "\"service:daily\"", "\"agent:claude\""] {
         assert!(imports.contains(kept), "{kept} in {imports}");
     }
@@ -677,7 +684,7 @@ fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
     // `coder` is a name the check's frame brings; the formatted block holds none of it,
     // and its imports are sorted above its own service only.
     let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: afkd.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n";
-    assert!(Frame::new(Shape::Decl, block)
+    assert!(Frame::new(Shape::Decl, block, afkd_lang::agent::builtin())
         .text
         .contains("coder :: claude.agent()"));
     assert_eq!(
@@ -715,7 +722,7 @@ fn a_steps_frame_is_the_service_slot_the_formatter_cuts_out() {
     // The check's frame and the formatter's share one text: a block with no names to
     // bring sits right inside the `on_run` slot.
     assert_eq!(
-        Frame::new(Shape::Steps, "x := 1\n").text,
+        Frame::new(Shape::Steps, "x := 1\n", afkd_lang::agent::builtin()).text,
         format!(
             "{FRAME_IMPORTS}\ndoc :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\nx := 1\n  }}\n}}\n"
         )
@@ -729,11 +736,20 @@ fn a_queue_block_frames_its_lane_once() {
     // `$` line frames nothing.
     let steps = "with queue(gpu) {\n  $ ./render.sh --scene \"夜景 ✓\" queue(nothing)\n}\n\
                  with queue(ops.heavy) {\n  $ ./build.sh\n}\n";
-    assert_eq!(frame_definitions(steps), "gpu :: queue\n");
-    let resized = format!("{steps}_ = afkd.set_capacity(\"gpu\", 2)\nwith queue(gpu) {{\n}}\n");
-    assert_eq!(frame_definitions(&resized), "gpu :: queue\n");
     assert_eq!(
-        frame_definitions("n := afkd.get_capacity(\"gpu\") ?? 0\n"),
+        frame_definitions(steps, afkd_lang::agent::builtin()),
+        "gpu :: queue\n"
+    );
+    let resized = format!("{steps}_ = afkd.set_capacity(\"gpu\", 2)\nwith queue(gpu) {{\n}}\n");
+    assert_eq!(
+        frame_definitions(&resized, afkd_lang::agent::builtin()),
+        "gpu :: queue\n"
+    );
+    assert_eq!(
+        frame_definitions(
+            "n := afkd.get_capacity(\"gpu\") ?? 0\n",
+            afkd_lang::agent::builtin()
+        ),
         "gpu :: queue\n"
     );
 }
@@ -751,13 +767,16 @@ fn a_daemon_calls_literal_name_frames_its_service_or_lane() {
                  who := \"夜間\"\n_ = afkd.restart(who)\n\
                  $ echo afkd.run(\"ghost\") → 本番\n";
     assert_eq!(
-        frame_definitions(steps),
+        frame_definitions(steps, afkd_lang::agent::builtin()),
         "develop :: service(manual) {\n  on_run proc(run: afkd.Run) { }\n}\nheavy :: queue\n"
     );
     let found = block(Shape::Steps, steps);
     assert!(errors_of(&found).is_empty(), "{}", rendered(&found));
     assert_eq!(
-        frame_definitions("_ = afkd.run(\"shared.nightly\")\n"),
+        frame_definitions(
+            "_ = afkd.run(\"shared.nightly\")\n",
+            afkd_lang::agent::builtin()
+        ),
         "",
         "a qualified name is defined where its package is"
     );
@@ -769,14 +788,23 @@ fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
     // name nothing, as on a `$` line; a `#{…}` inside the command is still read as code.
     let raw = "out := $ echo sandbox(box) && reviewer(x) \\\n  queue lane // 日本\n\
                _ = $ echo afkd.run(ghost)\nreturn $ echo heavy\n";
-    assert_eq!(frame_definitions(raw), "");
+    assert_eq!(frame_definitions(raw, afkd_lang::agent::builtin()), "");
     assert_eq!(
-        frame_definitions("out := $ echo #{reviewer(\"p\")} → 本番\n"),
+        frame_definitions(
+            "out := $ echo #{reviewer(\"p\")} → 本番\n",
+            afkd_lang::agent::builtin()
+        ),
         "reviewer :: claude.agent()\n"
     );
     // A `$` anywhere takes the rest of its line raw, as the lexer reads it, so nothing
     // after it is framed.
-    assert_eq!(frame_definitions("ok := x == $ || reviewer(\"p\")\n"), "");
+    assert_eq!(
+        frame_definitions(
+            "ok := x == $ || reviewer(\"p\")\n",
+            afkd_lang::agent::builtin()
+        ),
+        ""
+    );
 }
 
 #[test]
@@ -792,10 +820,10 @@ fn a_called_name_nothing_declares_is_framed_as_an_agent() {
                  x := len([1]) + str.len(\"a\") + agents.critic(\"p\").cost\n\
                  tidy :: proc() {\n  $ echo done\n}\n";
     assert_eq!(
-        frame_definitions(steps),
+        frame_definitions(steps, afkd_lang::agent::builtin()),
         "planner :: claude.agent()\nbox :: sandbox { network off }\ngpu :: queue\n"
     );
     let bound = "ask :: proc(a: claude.Agent) {\n  r := a(\"p\")\n  for b in [a] {\n    \
                  _ = b(r.value ?? \"\")\n  }\n  c := a\n  _ = c(\"again\")\n}\n";
-    assert_eq!(frame_definitions(bound), "");
+    assert_eq!(frame_definitions(bound, afkd_lang::agent::builtin()), "");
 }

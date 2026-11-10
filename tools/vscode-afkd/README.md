@@ -67,9 +67,12 @@ it, so the editor installs the vsix as an update.
 ## Extending the grammar
 
 The vocabulary mirrors the language's own tables: §2.5's reserved words
-(`afkd_lang::reserved_words()`), the compiled-in kinds (`afkd_lang::schema::AGENT_KINDS`,
-`TRIGGER_KINDS`), the names the std imports bind (`afkd_lang::std_names()`), the words a
+(`afkd_lang::reserved_words()`), the compiled-in trigger kinds (`TRIGGER_KINDS`), the words a
 type is spelled with (`afkd_lang::type_words()`) and an import's `as`
-(`afkd_lang::IMPORT_AS`). `grammar_covers_the_full_dsl_vocabulary` in `crates/app` diffs them
-against the grammar's literal words both ways, so a reserved word or kind added to the
-language goes red until a rule in `afkd.tmLanguage.json` paints it.
+(`afkd_lang::IMPORT_AS`). `grammar_covers_the_full_dsl_vocabulary` in `crates/app` requires
+each of them among the grammar's literal words, so a reserved word or kind added to the
+language goes red until a rule in `afkd.tmLanguage.json` paints it. It also allows no
+grammar word outside them and the names the std imports bind (`afkd_lang::std_names(…)`), so
+a stale word goes red too. A package's name is painted by its position before a `.`, alike
+for every package, so the grammar lists none but `fs`, `git` and `env`, which it paints
+wherever they stand.

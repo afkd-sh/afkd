@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
+use crate::agent::AgentDecl;
 use crate::ast::{
     self, Arg, BinaryOp, DeclValue, Expr, ExprKind, FieldInit, InstanceDecl, Item, Member, QName,
     SchemaField, SettingValue, StrLit, StrPart, TypeKind, UnaryOp,
@@ -1829,17 +1830,24 @@ impl<'p> Resolver<'p, '_> {
                     }
                     Some(Target::Std(ns))
                         if members.len() > 1
-                            && collection::std_enum(ns, &member_key(member)).is_some() =>
+                            && collection::std_enum(
+                                ns,
+                                &member_key(member),
+                                self.program.agents,
+                            )
+                            .is_some() =>
                     {
                         // A member of an enum the package declares, `claude.Effort.high`, whose
                         // value is its name (§5.2); one it has not is the checker's.
-                        (std_enum_member(ns, member, members[1].0)?, 2)
+                        let agents = self.program.agents;
+                        (std_enum_member(ns, member, members[1].0, agents)?, 2)
                     }
                     Some(Target::Std(ns)) => {
                         let key = member_key(member);
                         let at = member_span(member);
+                        let agents = self.program.agents;
                         if let Some(diagnostic) =
-                            collection::no_value(through(member), at, ns, name, &key)
+                            collection::no_value(through(member), at, ns, name, &key, agents)
                         {
                             self.push(cx.file, diagnostic);
                             return None;
@@ -2334,10 +2342,15 @@ fn nests_deeper(value: &Value, levels: usize) -> bool {
 }
 
 /// The value of `member` of the enum `ty` that the std package bound as `ns` declares,
-/// `claude.Effort.high`: its name; `None` when there is no such enum or member, which the
-/// checker reports.
-pub(crate) fn std_enum_member(ns: &str, ty: &Member, member: &Member) -> Option<Value> {
-    let Some(Type::Enum(e)) = collection::std_enum(ns, &member_key(ty)) else {
+/// `claude.Effort.high`, `agents` declaring the agent packages: its name; `None` when there
+/// is no such enum or member, which the checker reports.
+pub(crate) fn std_enum_member(
+    ns: &str,
+    ty: &Member,
+    member: &Member,
+    agents: &'static [AgentDecl],
+) -> Option<Value> {
+    let Some(Type::Enum(e)) = collection::std_enum(ns, &member_key(ty), agents) else {
         return None;
     };
     let name = member_key(member);

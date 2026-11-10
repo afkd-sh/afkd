@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::collection::PACKAGES;
+use crate::agent::AgentDecl;
+use crate::collection;
 use crate::diag::SourceFile;
 use crate::lexer::{self, lex, Segment, TokenKind};
 use crate::resolve::is_reserved_word;
@@ -138,12 +139,12 @@ fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
 }
 
 /// The std imports a **partial** block's frame brings, one line each: every std package,
-/// `afkd` and the collections', but one the block imports itself, and one whose
-/// name the block declares, binds or imports something else as, which would clash with
-/// it. A partial block is a fragment of a file whose imports sit above it, so it does not
-/// write them; a complete block is a file, and writes its own.
+/// `afkd` and the collections', the agent packages of `agents` among them, but one the block
+/// imports itself, and one whose name the block declares, binds or imports something else
+/// as, which would clash with it. A partial block is a fragment of a file whose imports sit
+/// above it, so it does not write them; a complete block is a file, and writes its own.
 #[must_use]
-pub fn frame_imports(block: &str) -> String {
+pub fn frame_imports(block: &str, agents: &'static [AgentDecl]) -> String {
     let tokens = code_tokens(block);
     let declared = declarations(&tokens);
     let bound = bound_names(&tokens);
@@ -170,14 +171,14 @@ pub fn frame_imports(block: &str) -> String {
         imported.insert(path);
     }
     let mut out = String::new();
-    for package in &PACKAGES {
-        let name = package.binds;
+    for package in collection::all(agents) {
+        let name = package.binds();
         let clashes = declared.contains_key(name)
             || bound.contains(name)
             || aliases.contains(name)
             || imported.contains(name);
-        if !imported.contains(package.path) && !clashes {
-            let _ = writeln!(out, "import \"{}\"", package.path);
+        if !imported.contains(package.path()) && !clashes {
+            let _ = writeln!(out, "import \"{}\"", package.path());
         }
     }
     out
@@ -196,12 +197,12 @@ pub fn frame_imports(block: &str) -> String {
 /// `a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not`). A proc is never
 /// synthesized, since its signature cannot be guessed: a fence that calls one declares it,
 /// so a plain name called that is neither a reserved word nor a prelude function is an
-/// agent.
+/// agent, of the first kind `agents` declares, and is left undefined when it declares none.
 ///
 /// Names come from `code_tokens`, so a prompt, a comment or a `$` line that mentions
 /// `sandbox(x)` frames nothing.
 #[must_use]
-pub fn frame_definitions(block: &str) -> String {
+pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
     let tokens = code_tokens(block);
     let declared = declarations(&tokens);
     let bound = bound_names(&tokens);
@@ -280,7 +281,10 @@ pub fn frame_definitions(block: &str) -> String {
                     && !is_reserved_word(name)
                     && stdlib::lookup(None, name).is_none() =>
             {
-                (name, format!("{name} :: claude.agent()\n"))
+                let Some(decl) = agents.first() else {
+                    continue;
+                };
+                (name, format!("{name} :: {}.agent()\n", decl.kind))
             }
             _ => continue,
         };

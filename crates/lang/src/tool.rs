@@ -9,7 +9,7 @@ use serde_json::Value as Json;
 use crate::consts::Value;
 use crate::reply::ReplyShape;
 
-/// The parameter of an agent of a compiled-in kind, and of a call to one, that takes the
+/// The parameter of an agent of a declared kind, and of a call to one, that takes the
 /// procs it calls as tools (lang-v2 §9.8).
 pub(crate) const TOOLS: &str = "tools";
 

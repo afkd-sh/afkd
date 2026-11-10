@@ -463,7 +463,7 @@ pub struct Agent {
     /// The agent's remaining settings, interpreted by the worker provider.
     pub settings: SettingsTree,
     /// A plugin agent's settings as the checker typed them, in source order, with no line:
-    /// what its worker sends the plugin as JSON. Empty for a compiled-in kind.
+    /// what its worker sends the plugin as JSON. Empty for a declared kind.
     pub plugin_settings: Vec<(String, crate::ir::SettingValue)>,
     /// The shape its reply is decoded into, declared in brackets, `claude.agent[T](…)`;
     /// `None` for text.
@@ -471,6 +471,9 @@ pub struct Agent {
     /// The procs it calls as tools, its `~tools` (lang-v2 §9.8), each with the proc a
     /// `bind` set values of; empty for an agent made with none.
     pub tools: Vec<crate::tool::Tool>,
+    /// The declaration of its kind, which a call to it lowers its settings by (§9.3); `None`
+    /// for a plugin's kind.
+    pub declared: Option<&'static crate::agent::AgentDecl>,
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::agent::AgentDecl;
 use crate::ir::{self, Kind};
 use crate::model::{
     instance_name, Agent, BindSetting, Config, EnvBinding, PluginConfig, PoolSpec, Queue,
@@ -18,7 +19,7 @@ use crate::model::{
     DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
 };
 use crate::package::MAIN;
-use crate::schema::{self, AGENT_KINDS};
+use crate::schema;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 use crate::Value;
 
@@ -49,15 +50,6 @@ const SCRATCH_BIND: &str = "@{run:scratch_dir}";
 
 /// The key a `per_claim` session is kept under: the claimed item's thread (§9.4).
 const CLAIM_SESSION: &str = "@{run:thread}";
-
-/// Claude's `permission_mode` spellings for v2's words; `auto`, `manual` and `plan` are
-/// the same in both. No other claude key takes these words, so the table applies to
-/// every enum word of a claude agent.
-const CLAUDE_PERMISSION_MODES: [(&str, &str); 3] = [
-    ("accept_edits", "acceptEdits"),
-    ("bypass_permissions", "bypassPermissions"),
-    ("dont_ask", "dontAsk"),
-];
 
 /// Trigger keys v1 spells differently, by kind (§20.2).
 const TRIGGER_KEYS: [(&str, &str, &str); 2] =
@@ -215,13 +207,9 @@ pub fn agent_for_call(
             _ => others.entries.push(setting),
         }
     }
-    let tree = if agent.worker_kind == "claude" {
-        lowering.tree(&agent.file, &others, &|key| key.to_owned(), &claude_word)
-    } else {
-        lowering.tree(&agent.file, &others, &|key| key.to_owned(), &|word| {
-            word.to_owned()
-        })
-    };
+    let tree = lowering.tree(&agent.file, &others, &|key| key.to_owned(), &|word| {
+        lowered_word(agent.declared, word)
+    });
     let set = |key: &str| tree.entries().iter().any(|entry| entry.key == key);
     let entries = (agent.settings.entries().iter())
         .filter(|entry| !set(&entry.key))
@@ -230,7 +218,7 @@ pub fn agent_for_call(
         .collect();
     called.settings = SettingsTree::from_entries(entries);
     // A plugin kind's worker sends its settings as they were typed (§16.3).
-    if !AGENT_KINDS.contains(&agent.worker_kind.as_str()) {
+    if agent.declared.is_none() {
         let set = |key: &str| others.entries.iter().any(|setting| setting.key == key);
         called.plugin_settings.retain(|(key, _)| !set(key));
         called.plugin_settings.extend(
@@ -317,6 +305,7 @@ fn lower_plugin_config(config: &ir::PluginConfig) -> PluginConfig {
 fn kind_key(kind: &Kind) -> String {
     match kind {
         Kind::Builtin(kind) => kind.clone(),
+        Kind::Agent(decl) => decl.kind.to_owned(),
         Kind::Plugin { install, kind } => format!("{install}.{kind}"),
     }
 }
@@ -618,7 +607,10 @@ impl Lowering {
     fn agent(&mut self, agent: &ir::Agent) -> Agent {
         let origin = &agent.origin;
         let worker_kind = kind_key(&agent.kind);
-        let claude = matches!(&agent.kind, Kind::Builtin(kind) if kind == "claude");
+        let declared = match &agent.kind {
+            Kind::Agent(decl) => Some(*decl),
+            Kind::Builtin(_) | Kind::Plugin { .. } => None,
+        };
         let plugin = matches!(agent.kind, Kind::Plugin { .. });
         let mut timeout = DEFAULT_TIMEOUT;
         let mut skills = Vec::new();
@@ -643,7 +635,7 @@ impl Lowering {
                 _ => {}
             }
         }
-        self.agent_tools(&origin.file, &worker_kind, claude, &agent.settings);
+        self.agent_tools(&origin.file, &worker_kind, declared, &agent.settings);
         let others = ir::Settings {
             entries: agent
                 .settings
@@ -653,13 +645,9 @@ impl Lowering {
                 .cloned()
                 .collect(),
         };
-        let settings = if claude {
-            self.tree(&origin.file, &others, &|key| key.to_owned(), &claude_word)
-        } else {
-            self.tree(&origin.file, &others, &|key| key.to_owned(), &|word| {
-                word.to_owned()
-            })
-        };
+        let settings = self.tree(&origin.file, &others, &|key| key.to_owned(), &|word| {
+            lowered_word(declared, word)
+        });
         let settings = session_key(&settings);
         let plugin_settings = if plugin {
             others
@@ -682,13 +670,21 @@ impl Lowering {
             plugin_settings,
             reply: agent.reply.clone(),
             tools: agent.tools.clone(),
+            declared,
         }
     }
 
-    /// The refusals of the own tools an agent of kind `kind` is given in `allow` and taken in
-    /// `deny` (§9.1), which the checker reports where it knows the values: what a local agent
-    /// is made with at run time fails its run with the same words.
-    fn agent_tools(&mut self, file: &Path, kind: &str, claude: bool, settings: &ir::Settings) {
+    /// The refusals of the own tools an agent of kind `kind`, declared as `decl` unless a
+    /// plugin's, is given in `allow` and taken in `deny` (§9.1), which the checker reports
+    /// where it knows the values: what a local agent is made with at run time fails its run
+    /// with the same words.
+    fn agent_tools(
+        &mut self,
+        file: &Path,
+        kind: &str,
+        decl: Option<&AgentDecl>,
+        settings: &ir::Settings,
+    ) {
         let setting = |key: &str| settings.entries.iter().find(|setting| setting.key == key);
         let items = |key: &str| -> Vec<(usize, &str)> {
             let Some(setting) = setting(key) else {
@@ -705,14 +701,16 @@ impl Lowering {
                 })
                 .collect()
         };
-        let bypass = claude
-            && setting("permission_mode").is_some_and(|mode| match &mode.value {
+        let rules = decl.is_some_and(|decl| decl.rules);
+        let bypass = decl.and_then(|decl| decl.bypass.as_ref()).filter(|bypass| {
+            setting(bypass.setting).is_some_and(|set| match &set.value {
                 ir::SettingValue::Word(word) | ir::SettingValue::Value(Value::Str(word)) => {
-                    word == "bypass_permissions"
+                    word == bypass.word
                 }
                 _ => false,
-            });
-        let faults = schema::tool_faults(kind, claude, &items("allow"), &items("deny"), bypass);
+            })
+        });
+        let faults = schema::tool_faults(kind, rules, &items("allow"), &items("deny"), bypass);
         for fault in faults {
             self.error(
                 At {
@@ -990,18 +988,16 @@ fn session_key(settings: &SettingsTree) -> SettingsTree {
     SettingsTree::from_entries(entries)
 }
 
+/// How the worker of a kind declared as `decl` spells setting word `word`: as itself for a
+/// plugin's kind.
+fn lowered_word(decl: Option<&AgentDecl>, word: &str) -> String {
+    decl.map_or_else(|| word.to_owned(), |decl| decl.lowered_word(word))
+}
+
 /// [`HOOK_SLOTS`] as prose: `on_claim, on_done, on_park and on_fail`.
 fn hook_list() -> String {
     let [rest @ .., last] = HOOK_SLOTS;
     format!("{} and {last}", rest.join(", "))
-}
-
-fn claude_word(word: &str) -> String {
-    CLAUDE_PERMISSION_MODES
-        .iter()
-        .find(|(v2, _)| *v2 == word)
-        .map_or(word, |(_, v1)| v1)
-        .to_owned()
 }
 
 /// The value spellings, over hand-built IR; the whole programs are
@@ -1015,6 +1011,11 @@ mod tests {
             file: Path::new("daemon.afkd"),
             line: 7,
         }
+    }
+
+    /// The kind of the compiled-in agent kind `kind`.
+    fn declared(kind: &str) -> Kind {
+        Kind::Agent(crate::agent::find(crate::agent::builtin(), kind).expect("a compiled-in kind"))
     }
 
     fn entry(value: &ir::SettingValue) -> (Option<SettingsEntry>, Vec<LowerError>) {
@@ -1071,7 +1072,7 @@ mod tests {
         // and a plugin kind's alike: each lowers to the agent written with those values.
         use ir::SettingValue::{Value as Val, Word};
         let text = |t: &str| Value::Str(t.into());
-        let claude = Kind::Builtin("claude".into());
+        let claude = declared("claude");
         let known = vec![
             set("timeout", Val(Value::Duration(300_000))),
             set("permission_mode", Word("dont_ask".into())),
@@ -1154,7 +1155,7 @@ mod tests {
                     .collect(),
             )
         };
-        let claude = Kind::Builtin("claude".into());
+        let claude = declared("claude");
         let scribe = Kind::Plugin {
             install: "@test/scribe".into(),
             kind: "deep".into(),
@@ -1216,7 +1217,7 @@ mod tests {
     fn an_empty_allow_is_written_and_an_unset_one_is_not() {
         // `~allow=[ ]` gives the agent no tools, where no `~allow` gives it every tool, so
         // the worker reads the two apart.
-        let claude = Kind::Builtin("claude".into());
+        let claude = declared("claude");
         let empty = ir::SettingValue::Value(Value::List(Vec::new()));
         let lowered = Lowering::default().agent(&agent_of(&claude, vec![set("allow", empty)]));
         assert!(lowered.settings.has("allow"), "{:?}", lowered.settings);
@@ -1239,7 +1240,7 @@ mod tests {
                 set("session", Word("shared".into())),
             ];
             entries.extend(mode.map(|mode| set("permission_mode", Word(mode.into()))));
-            let agent = agent_of(&Kind::Builtin(kind.into()), entries);
+            let agent = agent_of(&declared(kind), entries);
             Lowering::default().agent(&agent)
         };
         let args = [
@@ -1305,7 +1306,7 @@ mod tests {
 
     #[test]
     fn an_agent_made_with_a_negative_timeout_is_refused_in_words() {
-        let claude = Kind::Builtin("claude".into());
+        let claude = declared("claude");
         let agent = agent_of(
             &claude,
             vec![set("timeout", ir::SettingValue::Value(Value::Duration(-1)))],
@@ -1434,12 +1435,21 @@ mod tests {
     }
 
     #[test]
-    fn claudes_permission_modes_are_one_table() {
-        assert_eq!(claude_word("bypass_permissions"), "bypassPermissions");
-        assert_eq!(claude_word("accept_edits"), "acceptEdits");
-        assert_eq!(claude_word("dont_ask"), "dontAsk");
-        assert_eq!(claude_word("manual"), "manual");
-        assert_eq!(claude_word("high"), "high");
+    fn a_word_lowers_by_its_declarations_spelling() {
+        let Kind::Agent(claude) = declared("claude") else {
+            unreachable!("a declared kind");
+        };
+        assert_eq!(
+            lowered_word(Some(claude), "bypass_permissions"),
+            "bypassPermissions"
+        );
+        assert_eq!(lowered_word(Some(claude), "dont_ask"), "dontAsk");
+        assert_eq!(lowered_word(Some(claude), "high"), "high");
+        assert_eq!(
+            lowered_word(None, "dont_ask"),
+            "dont_ask",
+            "a plugin's word is its own"
+        );
     }
 
     #[test]

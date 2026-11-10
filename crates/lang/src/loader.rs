@@ -121,6 +121,7 @@ pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
     let load = LoadOptions {
         installed: opts.installed,
         by_hand: opts.by_hand,
+        agents: opts.schemas.agents(),
     };
     let program = crate::load(entry, &load);
     let resolve = ResolveOptions {

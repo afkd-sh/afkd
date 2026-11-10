@@ -1861,19 +1861,23 @@ impl<'a> Builder<'a> {
                 }
                 Some(Target::Decl { .. } | Target::Prelude(_)) => (self.expr(cx, root, VALUE), 0),
                 Some(Target::Std(ns)) if members.len() > 1 => {
-                    match consts::std_enum_member(ns, first, members[1].0).map(Expr::Value) {
+                    let agents = self.program.agents;
+                    match consts::std_enum_member(ns, first, members[1].0, agents).map(Expr::Value)
+                    {
                         Some(member) => (member, 2),
                         None => (self.not_a_value(file, span), members.len()),
                     }
                 }
                 // A std function that is also a value, `int.to_str` (§8.1, §14.9).
-                Some(Target::Std(ns)) => match stdlib::lookup(Some(ns), &member_key(first)) {
-                    Some(function) if function.value => {
-                        let identity = consts::std_proc_identity(ns, function.name);
-                        (Expr::Value(Value::Proc(ProcRef::Named(identity))), 1)
+                Some(Target::Std(ns)) => {
+                    match stdlib::find(Some(ns), &member_key(first), self.program.agents) {
+                        Some(function) if function.value => {
+                            let identity = consts::std_proc_identity(ns, function.name);
+                            (Expr::Value(Value::Proc(ProcRef::Named(identity))), 1)
+                        }
+                        _ => (self.not_a_value(file, span), members.len()),
                     }
-                    _ => (self.not_a_value(file, span), members.len()),
-                },
+                }
                 _ => (self.not_a_value(file, span), members.len()),
             },
             _ => (self.expr(cx, root, VALUE), 0),
@@ -2151,7 +2155,7 @@ impl<'a> Builder<'a> {
                 proc(resolved.packages[pkg].names.get(&member_key(member))?)
             }
             (Target::Std(ns), [(Member::Name(member), _)]) => {
-                let f = stdlib::lookup(Some(ns), &member.name)?;
+                let f = stdlib::find(Some(ns), &member.name, self.program.agents)?;
                 Some(Callee::Std {
                     ns: f.ns,
                     name: f.name,
@@ -2203,6 +2207,7 @@ mod tests {
                 &LoadOptions {
                     installed: &[],
                     by_hand: false,
+                    agents: crate::agent::builtin(),
                 },
             );
             let env = |_: &str| None;
@@ -2284,6 +2289,7 @@ site :: service(manual) {
             &LoadOptions {
                 installed: &[],
                 by_hand: false,
+                agents: crate::agent::builtin(),
             },
         );
         let env = |_: &str| None;

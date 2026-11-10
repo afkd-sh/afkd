@@ -138,6 +138,8 @@ impl StripSpans for Agent {
             reply: _,
             // Not a span: each tool's shapes and texts, and its proc by identity.
             tools: _,
+            // Not a span: the kind's declaration.
+            declared: _,
         } = self;
         *line = 0;
         *file = PathBuf::new();

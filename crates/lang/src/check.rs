@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::agent::{self, AgentDecl};
 use crate::ast::{
     self, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind,
     FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MatchStmt, Member, ParallelBody,
@@ -39,7 +40,7 @@ use crate::resolve::{
     str_twin_hint, type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, LITERALS, PRELUDE,
 };
 use crate::schema::{
-    or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
+    or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
     TOOLS_GO_IN_ALLOW,
 };
 use crate::stdlib::{self, StdFn};
@@ -310,7 +311,7 @@ struct Edge {
 }
 
 /// An agent's `session per_claim` (§7.5, §9.4): the file and span of the word, and the
-/// `<package>.session` a hint can name, which only a compiled-in kind has.
+/// `<package>.session` a hint can name, which only a kind declared with sessions has.
 struct PerClaim {
     file: FileId,
     span: Span,
@@ -705,7 +706,7 @@ enum Use {
 /// What a call calls.
 enum Callee<'a> {
     Proc(&'a ast::Decl),
-    Std(&'static StdFn),
+    Std(StdFn),
     /// A plugin action or withable its manifest declares, and its manifest's parameters.
     Action(Rc<Signature>, &'a CallSchema),
     /// A schema's slot (§5.11), with what the call reaches: the slot of one instance, or
@@ -1844,9 +1845,8 @@ impl<'a> Checker<'a> {
     /// The agent kind worker kind `kind` is, a plugin's marked as its main or not.
     fn found_agent_kind(&self, kind: ir::Kind) -> Option<AgentKind> {
         Some(match kind {
-            ir::Kind::Builtin(kind) => {
-                AgentKind::Vendor(AGENT_KINDS.into_iter().find(|k| *k == kind)?)
-            }
+            ir::Kind::Agent(decl) => AgentKind::Declared(decl),
+            ir::Kind::Builtin(_) => return None,
             ir::Kind::Plugin { install, kind } => {
                 let main = self
                     .opts
@@ -4182,7 +4182,7 @@ impl<'a> Checker<'a> {
                 let Some(package) = scope.std.bound(bound) else {
                     continue;
                 };
-                let has = collection::std_enum(package.binds, EFFORT_TYPE)
+                let has = collection::std_enum(package.binds(), EFFORT_TYPE, scope.std.agents())
                     .is_some_and(|ty| matches!(ty, Type::Enum(e) if e.has(member)));
                 if has {
                     found.push((format!("{bound}.{EFFORT_TYPE}"), member.to_owned()));
@@ -4943,8 +4943,8 @@ impl<'a> Checker<'a> {
             ty,
             Type::Result(_, error) if matches!(
                 **error,
-                Type::Error(ErrorOf::Std("claude" | "codex") | ErrorOf::Plugin { .. })
-            )
+                Type::Error(ErrorOf::Std(ns)) if agent::find(self.program.agents, ns).is_some()
+            ) || matches!(**error, Type::Error(ErrorOf::Plugin { .. }))
         );
         let f = &field.name;
         let hint = match f.as_str() {
@@ -5180,9 +5180,10 @@ impl<'a> Checker<'a> {
             Target::Std(ns) => {
                 let key = member_key(member);
                 // A member of an enum the package declares, `claude.Effort.high` (§5.2).
-                if let (Some(ty), Some(&(next, _))) =
-                    (collection::std_enum(ns, &key), members.get(1))
-                {
+                if let (Some(ty), Some(&(next, _))) = (
+                    collection::std_enum(ns, &key, self.program.agents),
+                    members.get(1),
+                ) {
                     let Type::Enum(e) = &ty else {
                         unreachable!("a std enum's type is an enum");
                     };
@@ -5199,9 +5200,9 @@ impl<'a> Checker<'a> {
                 if sc.site == Site::LoadTime {
                     return Head::done(all);
                 }
-                let function = stdlib::lookup(Some(ns), &key);
+                let function = stdlib::find(Some(ns), &key, self.program.agents);
                 // `int.to_str` is also a value of a proc type (§8.1, §14.9).
-                if let Some(sig) = function.and_then(StdFn::proc_sig) {
+                if let Some(sig) = function.as_ref().and_then(StdFn::proc_sig) {
                     // Known at run time only, so no default (§8.1); typed as itself, so nothing
                     // else is reported.
                     if sc.site == Site::Default {
@@ -5260,10 +5261,11 @@ impl<'a> Checker<'a> {
                     .hint(format!("write {name}.{new}")),
             );
         }
-        if let Some(diagnostic) = collection::no_value(whole, span, ns, name, member) {
+        let agents = self.program.agents;
+        if let Some(diagnostic) = collection::no_value(whole, span, ns, name, member, agents) {
             return self.push(sc.file, diagnostic);
         }
-        let members = stdlib::members(ns);
+        let members = stdlib::members(ns, agents);
         let hint = match nearest(member, &members) {
             Some(near) => format!("did you mean \"{near}\"?"),
             None if ns == "env" => format!("read a variable with {name}.get(\"NAME\")"),
@@ -5462,7 +5464,11 @@ impl<'a> Checker<'a> {
                     return Type::optional(Type::String);
                 }
                 Some(Target::Std(ns)) => {
-                    self.push(sc.file, collection::not_a_value(base.span, ns, name));
+                    let agents = self.program.agents;
+                    self.push(
+                        sc.file,
+                        collection::not_a_value(base.span, ns, name, agents),
+                    );
                     self.unpathed(sc, |this, sc| this.expr(sc, index, None, VALUE));
                     return Type::Unknown;
                 }
@@ -5690,7 +5696,7 @@ impl<'a> Checker<'a> {
             }
         }
         let mut rets = sig.rets.clone();
-        if let Some(f) = std {
+        if let Some(f) = &std {
             self.std_rules(sc, f, &sig, &bound.args);
             // `sort`, `slice` and the rest give the type of the collection they are passed.
             if let Some(ty) = bound.collection.as_ref().and_then(|c| f.ret_from(c)) {
@@ -5698,7 +5704,7 @@ impl<'a> Checker<'a> {
             }
         }
         // `json.decode` gives a result holding a value of the type it is passed (§14.10).
-        if std.is_some_and(StdFn::takes_a_type) {
+        if std.as_ref().is_some_and(StdFn::takes_a_type) {
             let target = bound.follows.unwrap_or(Type::Unknown);
             let at = sig
                 .params
@@ -5710,7 +5716,7 @@ impl<'a> Checker<'a> {
             if let Type::Result(value, _) = &mut rets[0] {
                 **value = target;
             }
-        } else if std.is_some_and(StdFn::takes_json_data) {
+        } else if std.as_ref().is_some_and(StdFn::takes_json_data) {
             // `json.encode` writes the value it is passed in its type's shape (§14.10).
             let at = sig
                 .params
@@ -5724,7 +5730,7 @@ impl<'a> Checker<'a> {
             if let Some(reply) = bound.follows {
                 **open = reply;
             }
-        } else if let Some(f) = std.filter(|f| f.returns_its_number()) {
+        } else if let Some(f) = std.filter(StdFn::returns_its_number) {
             // An empty `List[float]` sums to `0.0`, which the IR builder, having no types, is
             // told by the callee (§14.15).
             if f.name == "sum" && bound.follows == Some(Type::Float) {
@@ -5788,7 +5794,7 @@ impl<'a> Checker<'a> {
         matches!(decl.value, DeclValue::Proc(_)) && self.resolved.local(sc.file, decl).is_some()
     }
 
-    /// Reports `callee`, called with `args`, when it is a compiled-in kind's retired
+    /// Reports `callee`, called with `args`, when it is a declared kind's retired
     /// `session_open` (§9.5), and says whether it is: its hint writes the call with
     /// `session` and `~key=`, and [`callee`](Self::callee) types it as `session`.
     fn session_open(&mut self, sc: &Scope<'a>, callee: &Expr, args: &[Arg]) -> bool {
@@ -5808,7 +5814,7 @@ impl<'a> Checker<'a> {
         let Some(Target::Std(ns)) = self.lookup(sc.file, name, base.span) else {
             return false;
         };
-        if stdlib::session_of(ns, &member.name).is_none() {
+        if stdlib::session_of(ns, &member.name, self.program.agents).is_none() {
             return false;
         }
         // A value over several lines is too long to write back in a hint.
@@ -5847,10 +5853,10 @@ impl<'a> Checker<'a> {
     /// The std function `callee` names, the prelude's by its name or a package's as
     /// [`std_callee`](Self::std_callee) finds it; looked at only, nothing reported. A prelude
     /// word is reserved (§2.5), so no local shadows it.
-    fn std_fn(&self, sc: &Scope<'a>, callee: &Expr) -> Option<&'static StdFn> {
+    fn std_fn(&self, sc: &Scope<'a>, callee: &Expr) -> Option<StdFn> {
         if let ExprKind::Name(name) = &callee.kind {
             return match self.lookup(sc.file, name, callee.span) {
-                Some(Target::Prelude(p)) => stdlib::lookup(None, p),
+                Some(Target::Prelude(p)) => stdlib::lookup(None, p).copied(),
                 _ => None,
             };
         }
@@ -5859,7 +5865,7 @@ impl<'a> Checker<'a> {
 
     /// The std function `callee` names through whatever name the file binds its package
     /// as, as [`callee`](Self::callee) finds it; looked at only, nothing reported.
-    fn std_callee(&self, sc: &Scope<'a>, callee: &Expr) -> Option<&'static StdFn> {
+    fn std_callee(&self, sc: &Scope<'a>, callee: &Expr) -> Option<StdFn> {
         let ExprKind::Field {
             base,
             member: Member::Name(member),
@@ -5874,7 +5880,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         match self.lookup(sc.file, name, base.span) {
-            Some(Target::Std(ns)) => stdlib::lookup(Some(ns), &member.name),
+            Some(Target::Std(ns)) => stdlib::find(Some(ns), &member.name, self.program.agents),
             _ => None,
         }
     }
@@ -5916,7 +5922,7 @@ impl<'a> Checker<'a> {
                 | (Some(Target::Package(_) | Target::Std(_)), []) => return Callee::Open,
                 (Some(Target::Prelude(p)), []) => {
                     let f = stdlib::lookup(None, p).expect("every prelude function is typed");
-                    return Callee::Std(f);
+                    return Callee::Std(*f);
                 }
                 // A prelude function read as a namespace, as an old `queue.set_capacity()`
                 // writes it: the std function of that name is the fix.
@@ -5952,11 +5958,12 @@ impl<'a> Checker<'a> {
                     if ns != "env" || stdlib::lookup(Some(ns), &member.name).is_some() =>
                 {
                     // The retired `session_open`, which `call` reports, is typed as `session`.
-                    let name = match stdlib::session_of(ns, &member.name) {
+                    let agents = self.program.agents;
+                    let name = match stdlib::session_of(ns, &member.name, agents) {
                         Some(session) => session.name,
                         None => &member.name,
                     };
-                    return if let Some(f) = stdlib::lookup(Some(ns), name) {
+                    return if let Some(f) = stdlib::find(Some(ns), name, agents) {
                         Callee::Std(f)
                     } else {
                         let name = self.text(sc.file, root.span);
@@ -6369,7 +6376,8 @@ impl<'a> Checker<'a> {
     /// (§9.3).
     fn agent_callee(&self, kind: &AgentKind, reply: Type) -> Callee<'a> {
         let found = self.agent_kind_found(kind);
-        let sig = call_sig(found.as_ref(), agent_result(kind, reply, found.as_ref()));
+        let reply = agent_result(kind, reply, found.as_ref());
+        let sig = call_sig(found.as_ref(), reply, self.program.agents);
         Callee::Agent(Rc::new(sig), found)
     }
 
@@ -6574,7 +6582,7 @@ impl<'a> Checker<'a> {
                                 Diagnostic::error(name.span, message)
                                     .hint(format!("write ~{to}={value}"))
                             } else if from == TOOLS {
-                                takes_no_tools(shown, name.span)
+                                takes_no_tools(shown, name.span, self.program.agents)
                             } else {
                                 no_parameter(sig, shown, name, None, &spellings)
                             };
@@ -6584,7 +6592,10 @@ impl<'a> Checker<'a> {
                         // A plugin kind's agent calls no procs as tools (§9.8).
                         if name.name == TOOLS && matches!(words, Words::Agent | Words::Send) {
                             self.unbound_arg(sc, arg, words);
-                            self.push(sc.file, takes_no_tools(shown, name.span));
+                            self.push(
+                                sc.file,
+                                takes_no_tools(shown, name.span, self.program.agents),
+                            );
                             continue;
                         }
                         let near = nearest(&name.name, &spellings);
@@ -7009,7 +7020,9 @@ impl<'a> Checker<'a> {
                     self.daemon_endpoint_literal(sc, &endpoint.value);
                 }
             }
-            (Some("claude" | "codex"), stdlib::SESSION) => {
+            (Some(ns), stdlib::SESSION)
+                if agent::find(self.program.agents, ns).is_some_and(|decl| decl.session) =>
+            {
                 // A call of the opened session continues that session, which the agent's
                 // `session` setting does not govern (§7.5): opening it is no use of the agent.
                 if let (Some(agent), Some(owner)) = (arg("agent"), Self::owner(sc)) {
@@ -7737,17 +7750,18 @@ fn lexes_as(text: &str, ty: &Type) -> bool {
 }
 
 /// What a call to an agent or a session of `kind` that replies with `reply` returns
-/// (§9.3): a result of the reply's value and the kind's error. An agent of a plugin's
-/// worker kind replies with its reply type when its manifest declares reply fields, else
-/// with text; `found` is `None` for a plugin with no schema, reported elsewhere, whose
-/// reply is open.
+/// (§9.3): a result of the reply's value and the kind's error. An agent of a kind declared
+/// with a reply replies with `reply`, one declared without with text; an agent of a
+/// plugin's worker kind replies with its reply type when its manifest declares reply
+/// fields, else with text; `found` is `None` for a plugin with no schema, reported
+/// elsewhere, whose reply is open.
 fn agent_result(kind: &AgentKind, reply: Type, found: Option<&FoundKind>) -> Type {
     let value = match (kind, found) {
-        (AgentKind::Vendor(_), _) => reply,
+        (AgentKind::Declared(decl), _) if decl.reply => reply,
         (AgentKind::Plugin { .. }, Some(found)) if !found.schema.reply.is_empty() => {
             Type::reply(kind.clone())
         }
-        (AgentKind::Plugin { .. }, Some(_)) => Type::String,
+        (AgentKind::Declared(_), _) | (AgentKind::Plugin { .. }, Some(_)) => Type::String,
         (AgentKind::Plugin { .. }, None) => Type::Unknown,
     };
     let error = Type::Error(kind.error());
@@ -7899,12 +7913,31 @@ const AGENT_TOOLS_MOVED: [(&str, &str); 3] = [
     ("disallowed_tools", "deny"),
 ];
 
-/// The error for `~tools`, at `span`, given to an agent of a plugin's kind, or to a call to
-/// one, written `shown` (§9.8).
-fn takes_no_tools(shown: &str, span: Span) -> Diagnostic {
-    Diagnostic::error(span, format!("{shown} takes no ~tools"))
-        .note("only a claude or codex agent calls procs as tools")
-        .hint("drop ~tools, or make the agent with claude.agent(…) or codex.agent(…)")
+/// The error for `~tools`, at `span`, given to an agent of a kind that calls no procs as
+/// tools, or to a call to one, written `shown` (§9.8); its note and hint name the kinds of
+/// `agents` that do.
+fn takes_no_tools(shown: &str, span: Span, agents: &[AgentDecl]) -> Diagnostic {
+    let error = Diagnostic::error(span, format!("{shown} takes no ~tools"));
+    let makes: Vec<String> = agents
+        .iter()
+        .filter(|d| d.tools)
+        .map(|d| format!("{}.agent(…)", d.kind))
+        .collect();
+    if makes.is_empty() {
+        return error
+            .note("this agent calls no procs as tools")
+            .hint("drop ~tools");
+    }
+    let kinds = agent::or_kinds(agents, |d| d.tools);
+    error
+        .note(format!(
+            "only {} agent calls procs as tools",
+            article(&kinds)
+        ))
+        .hint(format!(
+            "drop ~tools, or make the agent with {}",
+            or_list(&makes)
+        ))
 }
 
 /// `{shown} has no parameter "…"` at named argument `name` of a call to `sig`, which spells
@@ -7920,7 +7953,7 @@ fn no_parameter(
         name.span,
         format!("{shown} has no parameter \"{}\"", name.name),
     );
-    // A setting of the other compiled-in agent kind (§9.2), or one a plugin kind's agent is
+    // A setting of another declared agent kind (§9.2), or one a plugin kind's agent is
     // not called with (§9.3).
     let other = sig.other.as_ref().filter(|o| o.params.contains(&name.name));
     if let Some(other) = other {

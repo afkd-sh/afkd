@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0
+
+- A lower-case word before a `.` paints as a package, `support.type.namespace.afkd`, by its
+  position alone and alike for every package: a std package, an agent kind's or a plugin's.
+  The grammar lists no package names but `fs`, `git` and `env`, which paint wherever they
+  stand. A local before a `.` paints the same, and a word right after a `.` is no package.
+
 ## 0.9.0
 
 - `bind` paints as the prelude's `support.function.afkd`, as `sh` does.

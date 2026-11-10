@@ -9,12 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
+use crate::agent::AgentDecl;
 use crate::ast::{
     self, kind_spelled, kind_written, AgentCallee, AssignOp, Block, Body, DeclValue, DefKind,
     Definition, Else, Expr, ExprKind, ForIter, ForStmt, Ident, IfStmt, Item, MatchStmt, Member,
     ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, TypeKind,
 };
-use crate::collection::{self, StdBindings, StdFix, StdFixKey, StdPackage, StdType};
+use crate::collection::{self, PackageRef, StdBindings, StdFix, StdFixKey, StdType};
 use crate::consts::{Memo, ReadBudget, Size, Value};
 use crate::diag::{Diagnostic, Lint, Span};
 use crate::frames::{Folded, Frames, Named};
@@ -24,7 +25,7 @@ use crate::package::{
     PluginShape, Program, MAIN,
 };
 use crate::parser::{self, ITEM_TYPES, PRIMITIVE_TYPES};
-use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
+use crate::schema::{listed_scratch, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::Type;
@@ -252,7 +253,7 @@ pub struct Declared<'p> {
 }
 
 /// The names one file imports (§3.4, §16.2).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileScope {
     /// The packages, by the name the file uses: the path's last segment, or the `as`
     /// name, each to the package it names.
@@ -357,7 +358,6 @@ struct PluginName<'p> {
 }
 
 /// The names one file imports.
-#[derive(Default)]
 struct FileNames<'p> {
     /// Each package, by the name the file uses.
     packages: HashMap<&'p str, PackageName<'p>>,
@@ -371,6 +371,16 @@ struct FileNames<'p> {
 }
 
 impl FileNames<'_> {
+    /// A file's names, none yet, of a load that declares agent kinds `agents`.
+    fn new(agents: &'static [AgentDecl]) -> Self {
+        Self {
+            packages: HashMap::new(),
+            unloaded: HashSet::new(),
+            plugins: HashMap::new(),
+            std: StdBindings::new(agents),
+        }
+    }
+
     /// The path and bound name of the import that binds `name` by default, when the file
     /// imports it under another name: `acme` beside `import "clients/acme" as
     /// acme_client`, `kanban` beside `import "@test/kanban" as board`, `fs` beside
@@ -737,7 +747,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
 
     fn bind_imports(&mut self, file: &'p LoadedFile) {
         let id = file.id;
-        let mut names = FileNames::default();
+        let mut names = FileNames::new(self.program.agents);
         let mut paths: HashMap<&str, Span> = HashMap::new();
         for import in &file.imports.packages {
             let (name, path) = (import.name.as_str(), import.path.as_str());
@@ -940,7 +950,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
         let mut retired = None;
         for import in &file.imports.std {
             let path = match import.package {
-                Some(package) => package.path,
+                Some(package) => package.path(),
                 None if import.path == collection::SCHEDULE || collection::gone(&import.path) => {
                     import.path.as_str()
                 }
@@ -964,18 +974,18 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 }
                 continue;
             };
-            names.std.import(package.path);
+            names.std.import(package.path());
             let (name, span) = match &import.alias {
                 Some(alias) => (alias.name.as_str(), alias.span),
-                None => (package.binds, import.path_span),
+                None => (package.binds(), import.path_span),
             };
             if is_reserved_word(name)
-                && !(name == package.binds && collection::shares_prelude_name(name))
+                && !(name == package.binds() && collection::shares_prelude_name(name))
             {
                 self.reserved(id, span, name);
                 continue;
             }
-            if import.alias.is_some() && package.binds == name {
+            if import.alias.is_some() && package.binds() == name {
                 self.push(id, renames_nothing(span, name));
             }
             // The other import, with its own rename.
@@ -1004,7 +1014,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 );
                 continue;
             }
-            names.std.bind(name, package.path, span);
+            names.std.bind(name, package.path(), span);
         }
         if let Some(span) = retired {
             // The one-segment kinds of the file's services, which are top-level (§13).
@@ -1542,7 +1552,10 @@ impl<'p> Resolver<'p, '_> {
         let what = match target {
             Target::Package(pkg) => format!("package {pkg}"),
             Target::Plugin => format!("plugin {name}"),
-            Target::Std(ns) => return self.push(file, collection::not_a_value(span, ns, name)),
+            Target::Std(ns) => {
+                let agents = self.program.agents;
+                return self.push(file, collection::not_a_value(span, ns, name, agents));
+            }
             _ => return,
         };
         self.push(
@@ -1922,11 +1935,19 @@ impl<'p> Resolver<'p, '_> {
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),
                     None if used == TypeUse::Instance => SCHEMA_HINT.to_owned(),
-                    None => "the types are int, float, bool, str, duration, List[T], Map[T], \
-                             Result[T, E], an enum or struct of this package or an imported one, \
-                             and qualified types: a std package's types such as claude.Agent and \
-                             fs.Error, and a plugin's handle types such as kanban.Card"
-                        .to_owned(),
+                    None => {
+                        let agent = self
+                            .program
+                            .agents
+                            .first()
+                            .map_or_else(String::new, |d| format!("{}.Agent and ", d.kind));
+                        format!(
+                            "the types are int, float, bool, str, duration, List[T], Map[T], \
+                             Result[T, E], an enum or struct of this package or an imported \
+                             one, and qualified types: a std package's types such as \
+                             {agent}fs.Error, and a plugin's handle types such as kanban.Card"
+                        )
+                    }
                 }
             }
             (_, [first, ..], _) => {
@@ -2645,7 +2666,7 @@ impl<'p> Resolver<'p, '_> {
         binds.then_some(made)
     }
 
-    /// The parts of `call` when it makes an agent of a compiled-in kind whose package the
+    /// The parts of `call` when it makes an agent of a declared kind whose package the
     /// file does not import, `claude.agent(…)` with no `import "agent:claude"`, and the
     /// import it needs: the error a declared agent's call gets, in place of an unknown
     /// leaf (§9.1).
@@ -2704,7 +2725,7 @@ impl<'p> Resolver<'p, '_> {
         let Some(Target::Std(ns)) = self.lookup_root(w.file, name) else {
             return None;
         };
-        stdlib::lookup(Some(ns), &member.name)?.type_param()
+        stdlib::find(Some(ns), &member.name, self.program.agents)?.type_param()
     }
 
     /// Resolves `value`, passed for a type parameter (§3.7), and records what it is read
@@ -2845,11 +2866,11 @@ impl<'p> Resolver<'p, '_> {
                 }
                 // A namespace whose package declares no types has values only, whose own
                 // error says more than an unknown type's would.
-                let typeless = collection::PACKAGES
-                    .iter()
-                    .find(|p| p.binds == ns)
-                    .is_some_and(|p| p.types.is_empty());
-                if typeless || stdlib::lookup(Some(ns), member).is_some() {
+                let agents = self.program.agents;
+                let typeless = collection::all(agents)
+                    .find(|p| p.binds() == ns)
+                    .is_some_and(|p| p.types().is_empty());
+                if typeless || stdlib::find(Some(ns), member, agents).is_some() {
                     Some(ArgKind::Value)
                 } else {
                     Some(ArgKind::Type)
@@ -2994,7 +3015,7 @@ impl<'p> Resolver<'p, '_> {
                 Some(Target::Std(ns)) => (
                     format!(
                         "cannot assign to a name of {} \"{name}\"",
-                        collection::noun(ns)
+                        collection::noun(ns, self.program.agents)
                     ),
                     local,
                 ),
@@ -3141,7 +3162,7 @@ impl<'p> Resolver<'p, '_> {
         let first = kind.segments[0].name.as_str();
         let names = &self.names[&file];
         let plugin = names.plugins.contains_key(first);
-        let (compiled, is_compiled): (&[&str], bool) = match def {
+        let (compiled, is_compiled): (Vec<&str>, bool) = match def {
             DefKind::Agent => match names.std.agent_kind(first, plugin) {
                 Some((_, fix)) if kind.segments.len() == 1 => {
                     if let Some(fix) = fix {
@@ -3149,7 +3170,10 @@ impl<'p> Resolver<'p, '_> {
                     }
                     return;
                 }
-                found => (&AGENT_KINDS, found.is_some()),
+                found => {
+                    let declared = self.program.agents.iter().map(|d| d.kind).collect();
+                    (declared, found.is_some())
+                }
             },
             DefKind::Service => match names.std.service_kind(first, plugin) {
                 Some((_, fix)) if kind.segments.len() == 1 => {
@@ -3158,7 +3182,7 @@ impl<'p> Resolver<'p, '_> {
                     }
                     return;
                 }
-                found => (&TRIGGER_KINDS, found.is_some()),
+                found => (TRIGGER_KINDS.to_vec(), found.is_some()),
             },
             DefKind::Queue | DefKind::Sandbox => return,
         };
@@ -3221,7 +3245,7 @@ impl<'p> Resolver<'p, '_> {
         } else {
             diag = diag.hint(format!(
                 "compiled-in {what} kinds are {}; a plugin adds its kinds where it is imported",
-                and_list(compiled)
+                and_list(&compiled)
             ));
         }
         self.push(file, diag);
@@ -3405,10 +3429,10 @@ fn plugin_rename(install: &str) -> String {
 }
 
 /// The std import of `package` under [`collection::alias_for`]'s name.
-fn std_rename(package: &StdPackage) -> String {
+fn std_rename(package: PackageRef) -> String {
     format!(
         "import \"{}\" as {}",
-        package.path,
+        package.path(),
         collection::alias_for(package)
     )
 }
@@ -3508,14 +3532,12 @@ pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
 /// namespaces hold one, the one the file imports is meant; where it imports none of them,
 /// each is named: `decode()` is `csv.decode()` or `json.decode()`.
 pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String> {
-    let namespaces = stdlib::namespaces_of(member);
+    let namespaces = stdlib::namespaces_of(member, std.agents());
     let imported: Vec<&str> = namespaces
         .iter()
         .copied()
         .filter(|ns| {
-            collection::PACKAGES
-                .iter()
-                .any(|p| p.binds == *ns && std.imports(p.path))
+            collection::all(std.agents()).any(|p| p.binds() == *ns && std.imports(p.path()))
         })
         .collect();
     let meant = match imported.as_slice() {

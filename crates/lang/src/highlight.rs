@@ -209,12 +209,6 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
 fn word_role(name: &str, after_dot: bool, rest: &str, next: impl Fn(TokenKind) -> bool) -> Role {
     match name {
         "match" if !after_dot && starts_match(rest) => Role::Structure,
-        "afkd" | "time" | "int" | "float" | "bool" | "json" | "io" | "os" | "hash" | "re"
-        | "math" | "csv" | "http" | "path" | "str" | "claude" | "codex" | "webhook"
-            if next(TokenKind::Dot) =>
-        {
-            Role::Identity
-        }
         // A type, or before a `(` the prelude's conversion, and before a `.` its package;
         // after a `.`, a package's own.
         "int" | "float" if after_dot && !next(TokenKind::LParen) => Role::Plain,
@@ -224,6 +218,14 @@ fn word_role(name: &str, after_dot: bool, rest: &str, next: impl Fn(TokenKind) -
         | "fail" | "bind" => Role::Identity,
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
         "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
+        // A package before a `.`, painted by its position alone, alike for every package; a
+        // local there paints the same, as nothing in its position tells it apart.
+        name if !after_dot
+            && next(TokenKind::Dot)
+            && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') =>
+        {
+            Role::Identity
+        }
         name if is_constant_name(name) || is_type_name(name) => Role::Identity,
         _ => Role::Plain,
     }

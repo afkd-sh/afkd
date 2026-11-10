@@ -251,6 +251,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
         &LoadOptions {
             installed: &installed,
             by_hand: false,
+            agents: afkd_lang::agent::builtin(),
         },
     );
     let resolved = afkd_lang::resolve(

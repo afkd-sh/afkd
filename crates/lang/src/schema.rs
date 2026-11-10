@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::agent::{AgentDecl, Bypass};
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
 use crate::check::{env_field, is_nil, mismatch_hint, strip_parens, NEVER_NIL_HINT};
 use crate::consts::{load_time_value, Entries, Value};
@@ -441,6 +442,12 @@ pub trait Schemas {
     fn time_zones(&self) -> Option<&[String]> {
         None
     }
+
+    /// The agent kinds a load knows (§9.2), each with its `agent` package: afkd's
+    /// compiled-in ones unless the host declares others.
+    fn agents(&self) -> &'static [AgentDecl] {
+        crate::agent::builtin()
+    }
 }
 
 fn str_value(text: &str) -> Value {
@@ -496,47 +503,6 @@ pub fn worker_common() -> Schema {
     ])
 }
 
-/// The compiled-in agent kinds (§9.2).
-pub const AGENT_KINDS: [&str; 2] = ["claude", "codex"];
-
-/// The settings of an agent of compiled-in `kind`, its call's arguments (§9.1), afkd's
-/// common keys included.
-#[must_use]
-pub fn agent(kind: &str) -> Option<Schema> {
-    let strings = || ValueType::list(ValueType::string());
-    let own = match kind {
-        "claude" => vec![
-            Key::new("model", ValueType::string()),
-            Key::new(
-                "effort",
-                ValueType::words(&["low", "medium", "high", "xhigh", "max"]),
-            ),
-            Key::new(
-                "permission_mode",
-                ValueType::words(&[
-                    "accept_edits",
-                    "auto",
-                    "bypass_permissions",
-                    "dont_ask",
-                    "manual",
-                    "plan",
-                ]),
-            ),
-            Key::new("allow", strings()),
-            Key::new("deny", strings()),
-        ],
-        "codex" => vec![
-            Key::new("model", ValueType::string()),
-            Key::new(
-                "effort",
-                ValueType::words(&["minimal", "low", "medium", "high", "xhigh"]),
-            ),
-        ],
-        _ => return None,
-    };
-    Some(worker_common().with(&Schema::new(own)))
-}
-
 /// The tool an item of an agent's `allow` or `deny` names when it is a rule, the text
 /// before its first `(`: `Bash` of `"Bash(make *)"`; `None` for a tool's bare name (§9.1).
 /// What a rule matches is its kind's own grammar, which afkd does not read.
@@ -569,15 +535,15 @@ pub(crate) struct ToolFault<T> {
 
 /// The refusals of an agent's own tools (§9.1): `allow` and `deny` each item at its place,
 /// as far as they are known. A kind that takes no rules, `rules` false, refuses a rule in
-/// either list, named `kind` as written; an allow rule under `bypass` refuses nothing; and
-/// a bare name in `deny` takes away a tool `allow` gives. A rule in `deny` takes away a part
-/// of a tool, whatever `allow` says.
+/// either list, named `kind` as written; an allow rule under `bypass`, the kind's bypass word
+/// when the agent sets it, refuses nothing; and a bare name in `deny` takes away a tool
+/// `allow` gives. A rule in `deny` takes away a part of a tool, whatever `allow` says.
 pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
     kind: &str,
     rules: bool,
     allow: &[(T, S)],
     deny: &[(T, S)],
-    bypass: bool,
+    bypass: Option<&Bypass>,
 ) -> Vec<ToolFault<T>> {
     let mut faults = Vec::new();
     for (list, items) in [("allow", allow), ("deny", deny)] {
@@ -592,15 +558,13 @@ pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
                     message: format!("{kind} takes no rules in ~{list}"),
                     hint: format!("write the tool's name alone: \"{tool}\""),
                 });
-            } else if bypass && list == "allow" {
+            } else if let Some(Bypass { setting, word }) = bypass.filter(|_| list == "allow") {
                 faults.push(ToolFault {
                     at,
-                    message: format!(
-                        "under .bypass_permissions the rule \"{item}\" refuses nothing"
-                    ),
+                    message: format!("under .{word} the rule \"{item}\" refuses nothing"),
                     hint: format!(
-                        "drop ~permission_mode=.bypass_permissions, write \"{tool}\" alone, or \
-                         put what is refused in ~deny"
+                        "drop ~{setting}=.{word}, write \"{tool}\" alone, or put what is \
+                         refused in ~deny"
                     ),
                 });
             }
@@ -2051,8 +2015,8 @@ mod tests {
             ("claims".to_owned(), claim_common()),
             ("daemon".to_owned(), daemon()),
         ];
-        for kind in AGENT_KINDS {
-            out.push((kind.to_owned(), agent(kind).unwrap()));
+        for decl in crate::agent::builtin() {
+            out.push((decl.kind.to_owned(), decl.schema()));
         }
         for kind in TRIGGER_KINDS {
             out.push((kind.to_owned(), trigger(kind).unwrap().settings));
@@ -2156,6 +2120,8 @@ mod tests {
 
     #[test]
     fn agent_effort_sets_follow_the_kind() {
+        let agent =
+            |kind: &str| crate::agent::find(crate::agent::builtin(), kind).map(AgentDecl::schema);
         let effort = |kind: &str| agent(kind).unwrap().key("effort").unwrap().ty.clone();
         assert_eq!(
             effort("claude"),

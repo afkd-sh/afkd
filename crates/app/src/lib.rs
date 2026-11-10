@@ -2435,14 +2435,17 @@ mod tests {
         // hand-transcribed second copy of the language's vocabulary; nothing else in the
         // tree reads it, so a new reserved word can ship without ever touching it and CI
         // stays green (the config just fails to highlight). This guard closes that gap: it
-        // diffs the *union* of the language's own word tables — §2.5's reserved words
-        // (`afkd_lang::reserved_words`), the compiled-in agent and trigger kinds
-        // (`afkd_lang::schema`), the std names, the words a type is spelled with
-        // (`afkd_lang::type_words`, the type parser's own tables) and the import's `as`
-        // (`afkd_lang::IMPORT_AS`, the word the import parser reads) — against the *union* of
-        // literal words in the grammar's vocabulary rules, and reds on any drift in either
-        // direction. Add a reserved word or a kind to the language without patching the JSON and
-        // this goes red; leave a stale/renamed word in the JSON and it goes red too.
+        // holds the *union* of literal words in the grammar's vocabulary rules between two
+        // sets drawn from the language's own word tables. The required words — §2.5's
+        // reserved words (`afkd_lang::reserved_words`), the compiled-in trigger kinds
+        // (`afkd_lang::schema`), the words a type is spelled with (`afkd_lang::type_words`,
+        // the type parser's own tables) and the import's `as` (`afkd_lang::IMPORT_AS`, the
+        // word the import parser reads) — must each be a grammar word, and every grammar word
+        // must be an allowed one: a required word or a std name. A std package's name is
+        // painted by its position before a `.`, as any package's is, so the grammar lists none
+        // but `fs`, `git` and `env`, which it paints wherever they stand. Add a reserved word
+        // or a kind to the language without patching the JSON and this goes red; leave a
+        // stale/renamed word in the JSON and it goes red too.
         //
         // The union (not per-rule) comparison is deliberate: highlighting is
         // highlighting, so the symptom is "a word fails to colour", which union coverage
@@ -2479,6 +2482,7 @@ mod tests {
             "interpolation",
             "interpolation-braces",
             "declaration",
+            "package",
             "duration",
             "number",
             "constant-name",
@@ -2567,48 +2571,45 @@ mod tests {
             grammar_words.remove(*token);
         }
 
-        // The authoritative vocabulary, derived from the language's own tables: every
-        // reserved word, each of which the checker's own predicate must agree is one
-        // (so the list cannot drift from what `is_reserved_word` refuses), the
-        // compiled-in kinds a `service(kind)` / `claude.agent(…)` names, the names the std
-        // imports bind (`afkd`, `fs`, `git`, …), which are not reserved, and the type words,
-        // the import's `as` and the `daemon` that opens the daemon's settings block, which
-        // are not reserved either.
+        // The required vocabulary, derived from the language's own tables: every reserved
+        // word, each of which the checker's own predicate must agree is one (so the list
+        // cannot drift from what `is_reserved_word` refuses), the compiled-in trigger kinds a
+        // `service(kind)` names, and the type words, the import's `as` and the `daemon` that
+        // opens the daemon's settings block, which are not reserved. The allowed vocabulary
+        // adds the names the std imports bind (`afkd`, `fs`, `claude`, …), which are not
+        // reserved either and need no word of their own in the grammar.
         let reserved = afkd_lang::reserved_words();
         assert!(!reserved.is_empty(), "the language reserves no words");
-        let mut authoritative: std::collections::BTreeSet<String> =
-            std::collections::BTreeSet::new();
+        let mut required: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for word in reserved {
             assert!(
                 afkd_lang::is_reserved_word(word),
                 "`{word}` is listed as reserved but the checker does not refuse it"
             );
-            authoritative.insert(word.to_string());
+            required.insert(word.to_string());
         }
-        for kind in afkd_lang::schema::AGENT_KINDS
-            .iter()
-            .chain(&afkd_lang::schema::TRIGGER_KINDS)
-        {
-            authoritative.insert(kind.to_string());
-        }
-        for name in afkd_lang::std_names() {
-            authoritative.insert(name.to_owned());
+        for kind in afkd_lang::schema::TRIGGER_KINDS {
+            required.insert(kind.to_owned());
         }
         for word in afkd_lang::type_words() {
-            authoritative.insert(word.to_owned());
+            required.insert(word.to_owned());
         }
-        authoritative.insert(afkd_lang::IMPORT_AS.to_owned());
-        authoritative.insert("daemon".to_owned());
+        required.insert(afkd_lang::IMPORT_AS.to_owned());
+        required.insert("daemon".to_owned());
+        let mut allowed = required.clone();
+        for name in afkd_lang::std_names(afkd_lang::agent::builtin()) {
+            allowed.insert(name.to_owned());
+        }
 
         // The Proof direction: a reserved word or kind the grammar does not highlight.
-        let missing: Vec<&String> = authoritative.difference(&grammar_words).collect();
+        let missing: Vec<&String> = required.difference(&grammar_words).collect();
         assert!(
             missing.is_empty(),
             "reserved words or kinds are not highlighted by the VS Code grammar (add them \
              to tools/vscode-afkd/syntaxes/afkd.tmLanguage.json): {missing:?}"
         );
         // The staleness direction: a grammar word the language no longer has.
-        let stale: Vec<&String> = grammar_words.difference(&authoritative).collect();
+        let stale: Vec<&String> = grammar_words.difference(&allowed).collect();
         assert!(
             stale.is_empty(),
             "the VS Code grammar highlights words the language does not reserve \
@@ -4092,6 +4093,7 @@ role = "worker"
             plugin_settings: Vec::new(),
             reply: None,
             tools: Vec::new(),
+            declared: None,
         };
         let mut errors = Vec::new();
         collect_claim_refs(&agent.settings, &agent, "daily", &mut errors);

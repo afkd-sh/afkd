@@ -8,6 +8,7 @@
 
 pub use lexicon::std_lexicon;
 
+use crate::agent::{self, AgentDecl};
 use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, ProcSig, SigParam, Signature, Type};
 
 mod lexicon;
@@ -59,10 +60,10 @@ enum StdTy {
     ProcessResult,
     Scope,
     /// An agent of the package's kind, whatever its reply type.
-    Agent(&'static str),
+    Agent,
     /// A session with an agent of the package's kind, which replies with the type the
     /// call's `Agent` argument does.
-    Session(&'static str),
+    Session,
     /// A list, map or string.
     Sized,
     /// A map of any value type.
@@ -107,7 +108,8 @@ enum StdTy {
 }
 
 impl StdTy {
-    fn param(self) -> ParamTy {
+    /// What a parameter of the type takes, in a function of `agent`'s package if any.
+    fn param(self, agent: Option<&'static AgentDecl>) -> ParamTy {
         match self {
             Self::Sized => ParamTy::Sized,
             Self::AnyMap => ParamTy::AnyMap,
@@ -125,11 +127,18 @@ impl StdTy {
             Self::JsonData => ParamTy::JsonData,
             Self::ServiceName => ParamTy::ServiceName,
             Self::LaneName => ParamTy::LaneName,
-            ty => ParamTy::Is(ty.ty()),
+            ty => ParamTy::Is(ty.ty(agent)),
         }
     }
 
-    fn ty(self) -> Type {
+    /// The type, in a function of `agent`'s package if any: an [`Agent`](Self::Agent) or a
+    /// [`Session`](Self::Session) is of that package's kind.
+    fn ty(self, agent: Option<&'static AgentDecl>) -> Type {
+        let declared = |made: fn(AgentKind, Box<Type>) -> Type| {
+            agent.map_or(Type::Unknown, |decl| {
+                made(AgentKind::Declared(decl), Box::new(Type::Unknown))
+            })
+        };
         match self {
             Self::Int => Type::Int,
             Self::Float => Type::Float,
@@ -156,8 +165,8 @@ impl StdTy {
             Self::FsStat => Type::FsStat,
             Self::ProcessResult => Type::ProcessResult,
             Self::Scope => Type::Scope,
-            Self::Agent(kind) => Type::Agent(AgentKind::Vendor(kind), Box::new(Type::Unknown)),
-            Self::Session(kind) => Type::Session(AgentKind::Vendor(kind), Box::new(Type::Unknown)),
+            Self::Agent => declared(Type::Agent),
+            Self::Session => declared(Type::Session),
             Self::Never => Type::Never,
             Self::Sized
             | Self::AnyMap
@@ -219,6 +228,8 @@ pub(crate) struct StdFn {
     pub(crate) ns: Option<&'static str>,
     /// Its name.
     pub(crate) name: &'static str,
+    /// The declared agent kind whose package it is in: an agent package's `session`.
+    agent: Option<&'static AgentDecl>,
     params: &'static [StdParam],
     ret: Option<StdTy>,
     /// What it does, in one line, as the reference's §14 words it.
@@ -241,7 +252,7 @@ impl StdFn {
             .iter()
             .map(|p| SigParam {
                 name: p.name.to_owned(),
-                ty: p.ty.param(),
+                ty: p.ty.param(self.agent),
                 named_only: p.named_only,
                 presence: if p.default.is_some() {
                     Presence::Default
@@ -252,10 +263,13 @@ impl StdFn {
                 ty_at: None,
             })
             .collect();
-        let rets = self.ret.map(StdTy::ty).map(|ret| match self.error {
-            Some(error) => Type::Result(Box::new(ret), Box::new(error.ty())),
-            None => ret,
-        });
+        let rets = self
+            .ret
+            .map(|ret| ret.ty(self.agent))
+            .map(|ret| match self.error {
+                Some(error) => Type::Result(Box::new(ret), Box::new(error.ty())),
+                None => ret,
+            });
         Signature {
             params,
             rets: rets.into_iter().collect(),
@@ -388,6 +402,7 @@ const fn fun(
     StdFn {
         ns,
         name,
+        agent: None,
         params,
         ret,
         description,
@@ -417,6 +432,18 @@ const CSV_DECODE: &[StdParam] = &[
 
 /// The proc an agent package makes a conversation with (§9.5).
 pub(crate) const SESSION: &str = "session";
+
+/// An agent package's [`SESSION`] (§9.5), as [`agent_fn`] gives it to a declared kind.
+const SESSION_FN: StdFn = fun(
+    None,
+    SESSION,
+    &[
+        pos("agent", StdTy::Agent),
+        named_default("key", StdTy::OptStr, "nil"),
+    ],
+    Some(StdTy::Session),
+    "makes or resumes a conversation with an agent of the package's kind (§7.5)",
+);
 
 /// The retired name of [`SESSION`], which is an error naming it.
 pub(crate) const SESSION_OPEN: &str = "session_open";
@@ -1537,27 +1564,6 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Str),
         "`s` in upper case, by Unicode's case mapping",
     )),
-    // §9.5
-    fun(
-        Some("claude"),
-        SESSION,
-        &[
-            pos("agent", StdTy::Agent("claude")),
-            named_default("key", StdTy::OptStr, "nil"),
-        ],
-        Some(StdTy::Session("claude")),
-        "makes or resumes a conversation with an agent of the package's kind (§7.5)",
-    ),
-    fun(
-        Some("codex"),
-        SESSION,
-        &[
-            pos("agent", StdTy::Agent("codex")),
-            named_default("key", StdTy::OptStr, "nil"),
-        ],
-        Some(StdTy::Session("codex")),
-        "makes or resumes a conversation with an agent of the package's kind (§7.5)",
-    ),
 ];
 
 /// Old spellings that are errors naming the function they were renamed to:
@@ -1568,16 +1574,40 @@ const RENAMED: &[(&str, &str, &str)] = &[
     ("afkd", "reset_slots", "reset_capacity"),
 ];
 
-/// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`.
+/// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`, of
+/// `afkd`'s, `std`'s and `service`'s packages; [`find`] reads the agent packages' too.
 pub(crate) fn lookup(ns: Option<&str>, name: &str) -> Option<&'static StdFn> {
     FUNCTIONS.iter().find(|f| f.ns == ns && f.name == name)
 }
 
+/// Function `name` of the `agent` package of `decl` (§9.5).
+pub(crate) fn agent_fn(decl: &'static AgentDecl, name: &str) -> Option<StdFn> {
+    (decl.session && name == SESSION).then_some(StdFn {
+        ns: Some(decl.kind),
+        agent: Some(decl),
+        ..SESSION_FN
+    })
+}
+
+/// The functions of the `agent` package of `decl`, in the order its section lists them.
+pub(crate) fn agent_fns(decl: &'static AgentDecl) -> Vec<StdFn> {
+    agent_fn(decl, SESSION).into_iter().collect()
+}
+
+/// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`, of any
+/// package: [`lookup`]'s, then those of the agent packages of `agents`.
+pub(crate) fn find(ns: Option<&str>, name: &str, agents: &'static [AgentDecl]) -> Option<StdFn> {
+    if let Some(f) = lookup(ns, name) {
+        return Some(*f);
+    }
+    agent::find(agents, ns?).and_then(|decl| agent_fn(decl, name))
+}
+
 /// The `session` function of std namespace `ns` when `name` is its retired `session_open`
-/// (§9.5).
-pub(crate) fn session_of(ns: &str, name: &str) -> Option<&'static StdFn> {
+/// (§9.5), `agents` declaring the agent packages.
+pub(crate) fn session_of(ns: &str, name: &str, agents: &'static [AgentDecl]) -> Option<StdFn> {
     if name == SESSION_OPEN {
-        lookup(Some(ns), SESSION)
+        find(Some(ns), SESSION, agents)
     } else {
         None
     }
@@ -1591,11 +1621,12 @@ pub(crate) fn renamed(ns: &str, name: &str) -> Option<&'static str> {
         .map(|&(_, _, new)| new)
 }
 
-/// The members of std namespace `ns`, for a did-you-mean.
-pub(crate) fn members(ns: &str) -> Vec<&'static str> {
-    FUNCTIONS
-        .iter()
-        .filter(|f| f.ns == Some(ns))
+/// The members of std namespace `ns`, for a did-you-mean, `agents` declaring the agent
+/// packages.
+pub(crate) fn members(ns: &str, agents: &'static [AgentDecl]) -> Vec<&'static str> {
+    let own = agent::find(agents, ns).map(agent_fns).unwrap_or_default();
+    (FUNCTIONS.iter().filter(|f| f.ns == Some(ns)))
+        .chain(&own)
         .map(|f| f.name)
         .collect()
 }
@@ -1613,10 +1644,12 @@ pub(crate) fn withables() -> Vec<String> {
         .collect()
 }
 
-/// The std namespaces holding a function `name`, for a did-you-mean.
-pub(crate) fn namespaces_of(name: &str) -> Vec<&'static str> {
-    FUNCTIONS
-        .iter()
+/// The std namespaces holding a function `name`, for a did-you-mean, `agents` declaring the
+/// agent packages, which come last.
+pub(crate) fn namespaces_of(name: &str, agents: &'static [AgentDecl]) -> Vec<&'static str> {
+    let own = agents.iter().filter_map(|decl| agent_fn(decl, name));
+    (FUNCTIONS.iter().copied())
+        .chain(own)
         .filter(|f| f.name == name)
         .filter_map(|f| f.ns)
         .collect()
@@ -1724,8 +1757,9 @@ mod tests {
             ]
         );
         assert_eq!(connect.rets, [Type::Daemon]);
+        let agents = agent::builtin();
         for kind in ["claude", "codex"] {
-            let sig = lookup(Some(kind), SESSION).unwrap().signature();
+            let sig = find(Some(kind), SESSION, agents).unwrap().signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(
                 shapes[1..],
@@ -1737,13 +1771,27 @@ mod tests {
                 )],
                 "{kind}.session's key is named-only"
             );
+            let own = Type::Agent(
+                AgentKind::Declared(agent::find(agents, kind).unwrap()),
+                Box::new(Type::Unknown),
+            );
+            assert!(
+                matches!(&sig.params[0].ty, ParamTy::Is(ty) if *ty == own),
+                "{kind}.session takes an agent of its own kind"
+            );
             assert_eq!(
-                session_of(kind, SESSION_OPEN).map(|f| (f.ns, f.name)),
+                session_of(kind, SESSION_OPEN, agents).map(|f| (f.ns, f.name)),
                 Some((Some(kind), SESSION))
             );
             assert!(
-                lookup(Some(kind), SESSION_OPEN).is_none(),
+                find(Some(kind), SESSION_OPEN, agents).is_none(),
                 "session_open is retired"
+            );
+        }
+        for kind in ["claude", "codex"] {
+            assert!(
+                find(Some(kind), SESSION, &[]).is_none(),
+                "{kind} has no session where the load declares no such kind"
             );
         }
     }
@@ -1756,7 +1804,7 @@ mod tests {
         assert!(!fail.params[0].named_only);
         assert_eq!(fail.params[0].presence, Presence::Default);
         assert_eq!(fail.rets, [Type::Never]);
-        assert_eq!(namespaces_of("fail"), Vec::<&str>::new());
+        assert_eq!(namespaces_of("fail", agent::builtin()), Vec::<&str>::new());
     }
 
     #[test]
@@ -1785,7 +1833,7 @@ mod tests {
     #[test]
     fn namespaces_list_their_members() {
         assert_eq!(
-            members("afkd"),
+            members("afkd", agent::builtin()),
             [
                 "start",
                 "stop",
@@ -1801,11 +1849,11 @@ mod tests {
         );
         assert!(lookup(Some("afkd"), "set_slots").is_none());
         assert_eq!(renamed("afkd", "set_slots"), Some("set_capacity"));
-        assert!(!members("afkd").contains(&"set_slots"));
+        assert!(!members("afkd", agent::builtin()).contains(&"set_slots"));
         assert_eq!(renamed("afkd", "reset_slots"), Some("reset_capacity"));
         assert!(lookup(Some("afkd"), "reset_slots").is_none());
         assert_eq!(
-            members("git"),
+            members("git", agent::builtin()),
             [
                 "fetch",
                 "is_merged",
@@ -1823,10 +1871,10 @@ mod tests {
                 "clone"
             ]
         );
-        assert_eq!(namespaces_of("add"), ["git", "time"]);
-        assert_eq!(members("env"), ["get", "vars"]);
+        assert_eq!(namespaces_of("add", agent::builtin()), ["git", "time"]);
+        assert_eq!(members("env", agent::builtin()), ["get", "vars"]);
         assert_eq!(
-            members("time"),
+            members("time", agent::builtin()),
             [
                 "sleep",
                 "now",
@@ -1843,67 +1891,91 @@ mod tests {
         assert!(lookup(None, "sleep").is_none());
         assert!(lookup(Some("time"), "unix").is_none());
         assert!(lookup(None, "now").is_none());
-        assert_eq!(namespaces_of("sleep"), ["time"]);
-        assert_eq!(members("int"), ["from_str", "to_str"]);
-        assert_eq!(members("float"), ["from_str", "to_str"]);
-        assert_eq!(members("bool"), ["from_str", "to_str", "parse_str"]);
+        assert_eq!(namespaces_of("sleep", agent::builtin()), ["time"]);
+        assert_eq!(members("int", agent::builtin()), ["from_str", "to_str"]);
+        assert_eq!(members("float", agent::builtin()), ["from_str", "to_str"]);
+        assert_eq!(
+            members("bool", agent::builtin()),
+            ["from_str", "to_str", "parse_str"]
+        );
         assert!(lookup(None, "from_str").is_none());
         assert_eq!(
-            members("json"),
+            members("json", agent::builtin()),
             ["string", "int", "float", "bool", "strings", "ints", "decode", "encode"]
         );
         assert!(lookup(None, "strings").is_none());
-        assert_eq!(namespaces_of("decode"), ["json", "csv"]);
-        assert_eq!(members("io"), ["read_line", "print", "println", "eprintln"]);
+        assert_eq!(namespaces_of("decode", agent::builtin()), ["json", "csv"]);
+        assert_eq!(
+            members("io", agent::builtin()),
+            ["read_line", "print", "println", "eprintln"]
+        );
         for name in ["read_line", "print", "println", "eprintln"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name), ["io"], "{name}");
+            assert_eq!(namespaces_of(name, agent::builtin()), ["io"], "{name}");
         }
-        assert_eq!(members("os"), ["platform", "hostname", "which"]);
+        assert_eq!(
+            members("os", agent::builtin()),
+            ["platform", "hostname", "which"]
+        );
         for name in ["platform", "hostname", "which"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name), ["os"], "{name}");
+            assert_eq!(namespaces_of(name, agent::builtin()), ["os"], "{name}");
         }
-        assert_eq!(members("hash"), ["sha256", "sha256_file"]);
+        assert_eq!(members("hash", agent::builtin()), ["sha256", "sha256_file"]);
         for name in ["sha256", "sha256_file"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name), ["hash"], "{name}");
+            assert_eq!(namespaces_of(name, agent::builtin()), ["hash"], "{name}");
         }
-        assert_eq!(members("re"), ["match", "find_all", "replace"]);
+        assert_eq!(
+            members("re", agent::builtin()),
+            ["match", "find_all", "replace"]
+        );
         for name in ["match", "find_all", "replace"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert!(namespaces_of(name).contains(&"re"), "{name}");
+            assert!(
+                namespaces_of(name, agent::builtin()).contains(&"re"),
+                "{name}"
+            );
         }
         for name in ["match", "find_all"] {
-            assert_eq!(namespaces_of(name), ["re"], "{name}");
+            assert_eq!(namespaces_of(name, agent::builtin()), ["re"], "{name}");
         }
         let math = ["round", "floor", "ceil", "abs", "pow", "min", "max", "sum"];
-        assert_eq!(members("math"), math);
+        assert_eq!(members("math", agent::builtin()), math);
         for name in math {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert!(namespaces_of(name).contains(&"math"), "{name}");
+            assert!(
+                namespaces_of(name, agent::builtin()).contains(&"math"),
+                "{name}"
+            );
         }
         for name in math.into_iter().filter(|name| *name != "abs") {
-            assert_eq!(namespaces_of(name), ["math"], "{name}");
+            assert_eq!(namespaces_of(name, agent::builtin()), ["math"], "{name}");
         }
-        assert_eq!(members("csv"), ["decode", "decode_rows", "encode"]);
+        assert_eq!(
+            members("csv", agent::builtin()),
+            ["decode", "decode_rows", "encode"]
+        );
         for name in ["decode", "decode_rows", "encode"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert!(namespaces_of(name).contains(&"csv"), "{name}");
+            assert!(
+                namespaces_of(name, agent::builtin()).contains(&"csv"),
+                "{name}"
+            );
         }
-        assert_eq!(namespaces_of("decode_rows"), ["csv"]);
-        assert_eq!(namespaces_of("encode"), ["json", "csv"]);
+        assert_eq!(namespaces_of("decode_rows", agent::builtin()), ["csv"]);
+        assert_eq!(namespaces_of("encode", agent::builtin()), ["json", "csv"]);
         assert_eq!(
-            members("path"),
+            members("path", agent::builtin()),
             ["join", "base", "dir", "ext", "abs", "home"]
         );
         for name in ["join", "base", "dir", "ext", "home"] {
             assert!(lookup(None, name).is_none(), "{name}");
         }
         for name in ["base", "dir", "ext", "home"] {
-            assert_eq!(namespaces_of(name), ["path"], "{name}");
+            assert_eq!(namespaces_of(name, agent::builtin()), ["path"], "{name}");
         }
-        assert_eq!(namespaces_of("abs"), ["math", "path"]);
+        assert_eq!(namespaces_of("abs", agent::builtin()), ["math", "path"]);
         let text = [
             "split",
             "join",
@@ -1916,7 +1988,7 @@ mod tests {
             "lower",
             "upper",
         ];
-        assert_eq!(members("str"), text);
+        assert_eq!(members("str", agent::builtin()), text);
         for name in text.into_iter().filter(|name| *name != "contains") {
             assert!(lookup(None, name).is_none(), "{name}");
         }
@@ -1925,30 +1997,36 @@ mod tests {
             .into_iter()
             .filter(|name| !["join", "replace"].contains(name))
         {
-            assert_eq!(namespaces_of(name), ["str"], "{name}");
+            assert_eq!(namespaces_of(name, agent::builtin()), ["str"], "{name}");
         }
-        assert_eq!(namespaces_of("join"), ["path", "str"]);
-        assert_eq!(namespaces_of("replace"), ["re", "str"]);
-        assert_eq!(members("http"), ["get", "post", "request"]);
+        assert_eq!(namespaces_of("join", agent::builtin()), ["path", "str"]);
+        assert_eq!(namespaces_of("replace", agent::builtin()), ["re", "str"]);
+        assert_eq!(
+            members("http", agent::builtin()),
+            ["get", "post", "request"]
+        );
         for name in ["post", "request"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name), ["http"], "{name}");
+            assert_eq!(namespaces_of(name, agent::builtin()), ["http"], "{name}");
         }
-        assert_eq!(namespaces_of("get"), ["env", "http"]);
-        assert_eq!(members("svc"), Vec::<&str>::new());
-        assert_eq!(members("queue"), Vec::<&str>::new());
-        assert_eq!(members("daemon"), Vec::<&str>::new());
-        assert_eq!(members("core"), Vec::<&str>::new());
-        assert_eq!(namespaces_of("reload"), ["afkd"]);
-        assert_eq!(namespaces_of("run"), ["afkd"]);
-        assert_eq!(namespaces_of("set_capacity"), ["afkd"]);
-        assert_eq!(namespaces_of("session"), ["claude", "codex"]);
-        assert_eq!(members("claude"), ["session"]);
+        assert_eq!(namespaces_of("get", agent::builtin()), ["env", "http"]);
+        assert_eq!(members("svc", agent::builtin()), Vec::<&str>::new());
+        assert_eq!(members("queue", agent::builtin()), Vec::<&str>::new());
+        assert_eq!(members("daemon", agent::builtin()), Vec::<&str>::new());
+        assert_eq!(members("core", agent::builtin()), Vec::<&str>::new());
+        assert_eq!(namespaces_of("reload", agent::builtin()), ["afkd"]);
+        assert_eq!(namespaces_of("run", agent::builtin()), ["afkd"]);
+        assert_eq!(namespaces_of("set_capacity", agent::builtin()), ["afkd"]);
+        assert_eq!(
+            namespaces_of("session", agent::builtin()),
+            ["claude", "codex"]
+        );
+        assert_eq!(members("claude", agent::builtin()), ["session"]);
         assert!(
-            session_of("fs", SESSION_OPEN).is_none(),
+            session_of("fs", SESSION_OPEN, agent::builtin()).is_none(),
             "fs has no session"
         );
-        assert_eq!(namespaces_of("sh"), Vec::<&str>::new());
+        assert_eq!(namespaces_of("sh", agent::builtin()), Vec::<&str>::new());
         assert!(lookup(Some("fs"), "sh").is_none());
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();
         assert_eq!(is_merged.params[1].presence, Presence::Required);
@@ -2008,7 +2086,7 @@ mod tests {
             assert_eq!(sig.rets, rets, "fs.{name}");
         }
         assert_eq!(
-            members("fs"),
+            members("fs", agent::builtin()),
             [
                 "read_file",
                 "write_file",
@@ -2039,7 +2117,7 @@ mod tests {
             "lock",
         ] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name), ["fs"], "{name}");
+            assert_eq!(namespaces_of(name, agent::builtin()), ["fs"], "{name}");
         }
         let with: Vec<String> = withables();
         assert!(
@@ -2110,7 +2188,7 @@ mod tests {
         assert_eq!(renamed("fs", "read"), Some("read_file"));
         assert_eq!(renamed("fs", "read_file"), None);
         assert!(lookup(None, "read").is_none());
-        assert!(!members("fs").contains(&"read"));
+        assert!(!members("fs", agent::builtin()).contains(&"read"));
     }
 
     #[test]
@@ -2145,7 +2223,7 @@ mod tests {
             "{:?}",
             name.ty
         );
-        assert!(namespaces_of("get").contains(&"env"));
+        assert!(namespaces_of("get", agent::builtin()).contains(&"env"));
     }
 
     #[test]

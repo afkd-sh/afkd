@@ -6,6 +6,7 @@
 //! writes (§14.10), whose shapes are a reply's.
 
 use super::{key, worker_types, Checker, PluginOf, Scope, VALUE};
+use crate::agent;
 use crate::ast::{self, AgentCallee, Arg, DeclValue, Definition, Expr, QName};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
@@ -14,7 +15,7 @@ use crate::reply::{
     member_lines, ReplyEnum, ReplyShape, ReplyStruct, Shape, ShapeField, ShapeMember,
 };
 use crate::resolve::TypeArg;
-use crate::types::{show_types, with_article as a, AgentKind, EnumType, Type};
+use crate::types::{article, show_types, with_article as a, AgentKind, EnumType, Type};
 
 /// How a reply's error names what must be JSON data.
 const REPLY_LEAD: &str = "a reply is";
@@ -129,8 +130,9 @@ impl<'a> Checker<'a> {
     }
 
     /// Judges `ty`, the reply type an agent of kind `kind` writes as `written` in `file`
-    /// with the callee at `callee` (§9.3): only a claude or codex agent declares one, and it
-    /// is JSON data, whose shape is kept for the IR under `name`, the agent's name.
+    /// with the callee at `callee` (§9.3): only an agent of a kind declared with a reply
+    /// declares one, and it is JSON data, whose shape is kept for the IR under `name`, the
+    /// agent's name.
     fn reply_shape(
         &mut self,
         file: FileId,
@@ -144,11 +146,17 @@ impl<'a> Checker<'a> {
             return;
         }
         let at = written.span;
-        if matches!(kind, AgentKind::Plugin { .. }) {
+        if matches!(kind, AgentKind::Plugin { .. })
+            || matches!(kind, AgentKind::Declared(decl) if !decl.reply)
+        {
+            let message = match agent::or_kinds(self.program.agents, |d| d.reply) {
+                kinds if kinds.is_empty() => "this agent declares no reply type".to_owned(),
+                kinds => format!("only {} agent declares its reply type", article(&kinds)),
+            };
             self.push(
                 file,
-                Diagnostic::error(at, "only a claude or codex agent declares its reply type")
-                    .note("an agent of a plugin's worker kind replies with text")
+                Diagnostic::error(at, message)
+                    .note(kind_replies_with_text(kind))
                     .hint(format!("drop the brackets: {}(…)", self.text(file, callee))),
             );
             return;
@@ -363,8 +371,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Checks each `[T]` written in type `ty`, in `file` (§9.3): only a claude or codex
-    /// agent or session type has a reply type, and it is JSON data.
+    /// Checks each `[T]` written in type `ty`, in `file` (§9.3): only the agent or session
+    /// type of a kind declared with a reply has a reply type, and it is JSON data.
     pub(super) fn reply_types(&mut self, file: FileId, ty: &ast::Type) {
         match &ty.kind {
             ast::TypeKind::List(item)
@@ -395,10 +403,14 @@ impl<'a> Checker<'a> {
         if self.diags.len() > before {
             return;
         }
-        let plugin = match self.named_type(file, name) {
+        let named = self.named_type(file, name);
+        let note = match &named {
             // The resolver reported the name.
             Type::Unknown => return,
-            Type::Agent(AgentKind::Vendor(_), _) | Type::Session(AgentKind::Vendor(_), _) => {
+            Type::Agent(AgentKind::Declared(decl), _)
+            | Type::Session(AgentKind::Declared(decl), _)
+                if decl.reply =>
+            {
                 let ty = self.written_type(file, reply);
                 if ty == Type::String || ty == Type::Unknown {
                     return;
@@ -408,17 +420,21 @@ impl<'a> Checker<'a> {
                 }
                 return;
             }
-            Type::Agent(AgentKind::Plugin { .. }, _) | Type::Reply(AgentKind::Plugin { .. }) => {
-                true
-            }
-            _ => false,
+            Type::Agent(kind, _)
+            | Type::Reply(kind @ AgentKind::Plugin { .. })
+            | Type::Session(kind @ AgentKind::Declared(_), _) => Some(kind_replies_with_text(kind)),
+            _ => None,
         };
-        let mut diag = Diagnostic::error(
-            span,
-            "only a claude or codex agent or session type has a reply type",
-        );
-        if plugin {
-            diag = diag.note("an agent of a plugin's worker kind replies with text");
+        let message = match agent::or_kinds(self.program.agents, |d| d.reply) {
+            kinds if kinds.is_empty() => "this type has no reply type".to_owned(),
+            kinds => format!(
+                "only {} agent or session type has a reply type",
+                article(&kinds)
+            ),
+        };
+        let mut diag = Diagnostic::error(span, message);
+        if let Some(note) = note {
+            diag = diag.note(note);
         }
         self.push(file, diag.hint("drop the brackets and their type"));
     }
@@ -622,6 +638,17 @@ impl<'a> Checker<'a> {
 /// What JSON data is, as an error's hint says it.
 const JSON_DATA: &str =
     "JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them";
+
+/// What a reply-type refusal notes for an agent of `kind`, whose reply is text: `an agent of
+/// a plugin's worker kind replies with text`, `a stub agent replies with text`.
+fn kind_replies_with_text(kind: &AgentKind) -> String {
+    match kind {
+        AgentKind::Plugin { .. } => {
+            "an agent of a plugin's worker kind replies with text".to_owned()
+        }
+        AgentKind::Declared(decl) => format!("{} agent replies with text", article(decl.kind)),
+    }
+}
 
 /// How a tool's error ends where type `ty` is not JSON data, after the parameter it is, or
 /// after `returns` when `returned`: `, a claude.Agent, which has no JSON form` for a

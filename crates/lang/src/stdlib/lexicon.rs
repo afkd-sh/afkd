@@ -3,8 +3,9 @@
 
 use std::fmt::Write as _;
 
-use super::{StdFn, StdParam, StdTy, FUNCTIONS};
-use crate::collection::{StdPackage, PACKAGES};
+use super::{agent_fns, StdFn, StdParam, StdTy, FUNCTIONS};
+use crate::agent;
+use crate::collection::{self, PackageRef};
 use crate::types::{show_types, ParamTy, Type};
 
 /// The page's title and its opening prose, which the site lifts into the page's frontmatter.
@@ -33,11 +34,13 @@ computing what it computes in a run.
 /// a `|`, which would break its table row; or every function whose namespace no package binds,
 /// which would have no place on the page.
 pub fn std_lexicon() -> Result<String, String> {
-    render(FUNCTIONS, &PACKAGES)
+    let packages: Vec<PackageRef> = collection::all(agent::builtin()).collect();
+    render(FUNCTIONS, &packages)
 }
 
-/// The lexicon of `functions`, grouped under the prelude and `packages`.
-fn render(functions: &[StdFn], packages: &[StdPackage]) -> Result<String, String> {
+/// The lexicon of `functions`, grouped under the prelude and `packages`; an agent package's
+/// functions are its kind's own.
+fn render(functions: &[StdFn], packages: &[PackageRef]) -> Result<String, String> {
     let undescribed: Vec<String> = functions
         .iter()
         .filter(|f| !is_one_line(f.description))
@@ -52,7 +55,7 @@ fn render(functions: &[StdFn], packages: &[StdPackage]) -> Result<String, String
     let homeless: Vec<String> = functions
         .iter()
         .filter(|f| {
-            f.ns.is_some_and(|ns| !packages.iter().any(|p| p.binds == ns))
+            f.ns.is_some_and(|ns| !packages.iter().any(|p| p.binds() == ns))
         })
         .map(qualified)
         .collect();
@@ -70,12 +73,19 @@ fn render(functions: &[StdFn], packages: &[StdPackage]) -> Result<String, String
         "Built in: every file calls these without an import.",
         functions.iter().filter(|f| f.ns.is_none()),
     );
-    for package in packages {
+    for &package in packages {
+        let own = match package.agent() {
+            Some(decl) => agent_fns(decl),
+            None => (functions.iter())
+                .filter(|f| f.ns == Some(package.binds()))
+                .copied()
+                .collect(),
+        };
         section(
             &mut page,
-            &format!("`{}`", package.path),
+            &format!("`{}`", package.path()),
             &provides(package),
-            functions.iter().filter(|f| f.ns == Some(package.binds)),
+            own.iter(),
         );
     }
     Ok(page)
@@ -96,19 +106,23 @@ fn qualified(f: &StdFn) -> String {
 
 /// A package's line under its heading: what its import binds, the kind it provides and the
 /// types it declares.
-fn provides(package: &StdPackage) -> String {
-    let mut line = format!("`import \"{}\"` binds `{}`.", package.path, package.binds);
-    if let Some(kind) = package.kind {
+fn provides(package: PackageRef) -> String {
+    let mut line = format!(
+        "`import \"{}\"` binds `{}`.",
+        package.path(),
+        package.binds()
+    );
+    if let Some(kind) = package.kind() {
         let _ = write!(line, " Provides the service kind `{kind}`.");
     }
-    if let Some(agent) = package.agent {
-        let _ = write!(line, " Provides the agent kind `{agent}`.");
+    if let Some(decl) = package.agent() {
+        let _ = write!(line, " Provides the agent kind `{}`.", decl.kind);
     }
-    if !package.types.is_empty() {
+    if !package.types().is_empty() {
         let types: Vec<String> = package
-            .types
+            .types()
             .iter()
-            .map(|ty| format!("`{}.{ty}`", package.binds))
+            .map(|ty| format!("`{}.{ty}`", package.binds()))
             .collect();
         let _ = write!(line, " Types: {}.", types.join(", "));
     }
@@ -152,14 +166,14 @@ fn written(f: &StdFn) -> String {
     if f.binds_a_proc() {
         return format!("{}(p, ~param=value, …) -> proc(…)", qualified(f));
     }
-    let params: Vec<String> = f.params.iter().map(written_param).collect();
+    let params: Vec<String> = f.params.iter().map(|p| written_param(f, p)).collect();
     let mut text = format!("{}({})", qualified(f), params.join(", "));
     if matches!(f.ret, Some(StdTy::Same | StdTy::Values)) {
         text.push_str(" -> List[T]");
         return text;
     }
-    if let Some(session @ StdTy::Session(_)) = &f.ret {
-        let _ = write!(text, " -> {}[T]", session.ty());
+    if let Some(session @ StdTy::Session) = f.ret {
+        let _ = write!(text, " -> {}[T]", session.ty(f.agent));
         return text;
     }
     match f.signature().rets.as_slice() {
@@ -178,10 +192,10 @@ fn written(f: &StdFn) -> String {
 /// A parameter as a signature writes it: `~` before a named-only one, no type for one that
 /// takes several kinds of value, and a default written `name := value`, as `afkd fmt` prints
 /// one whose type is the default's, else `name: T = value`, as for `nil` or `{ }`.
-fn written_param(p: &StdParam) -> String {
+fn written_param(f: &StdFn, p: &StdParam) -> String {
     let mark = if p.named_only { "~" } else { "" };
     let name = p.name;
-    let ty = match p.ty.param() {
+    let ty = match p.ty.param(f.agent) {
         ParamTy::Is(ty) => ty,
         // A daemon call's service or lane, which a call names as a string, `sh`'s `str` and
         // `exec`'s `List[str]`.
@@ -196,7 +210,7 @@ fn written_param(p: &StdParam) -> String {
         }
     };
     match p.default {
-        None if matches!(p.ty, StdTy::Agent(_)) => format!("{mark}{name}: {ty}[T]"),
+        None if matches!(p.ty, StdTy::Agent) => format!("{mark}{name}: {ty}[T]"),
         None => format!("{mark}{name}: {ty}"),
         Some(value) if matches!(ty, Type::Optional(_) | Type::Map(_)) => {
             format!("{mark}{name}: {ty} = {value}")
@@ -208,7 +222,18 @@ fn written_param(p: &StdParam) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stdlib::{fun, lookup, SESSION};
+    use crate::stdlib::{find, fun, SESSION};
+
+    /// Every function the page lists: the table's, then each compiled-in agent package's.
+    fn every_function() -> Vec<StdFn> {
+        let own = agent::builtin().iter().flat_map(agent_fns);
+        FUNCTIONS.iter().copied().chain(own).collect()
+    }
+
+    /// The packages of the page, the compiled-in agent kinds' among them.
+    fn packages() -> Vec<PackageRef> {
+        collection::all(agent::builtin()).collect()
+    }
 
     /// The reference's §14, from its heading to §15's.
     fn reference_14() -> &'static str {
@@ -231,7 +256,7 @@ mod tests {
     fn lists_every_package_and_every_function() {
         let page = std_lexicon().unwrap();
         let mut expected = vec!["The prelude".to_owned()];
-        expected.extend(PACKAGES.iter().map(|p| format!("`{}`", p.path)));
+        expected.extend(packages().iter().map(|p| format!("`{}`", p.path())));
         assert_eq!(headings(&page), expected, "{page}");
 
         // Each function's row sits under its own package's heading.
@@ -244,15 +269,15 @@ mod tests {
                 rows += 1;
                 let name = row.split('(').next().unwrap();
                 let f = match name.split_once('.') {
-                    Some((ns, name)) => lookup(Some(ns), name),
-                    None => lookup(None, name),
+                    Some((ns, name)) => find(Some(ns), name, agent::builtin()),
+                    None => find(None, name, agent::builtin()),
                 };
                 let f = f.unwrap_or_else(|| panic!("a row for no function: {line}"));
                 let home = match f.ns {
                     None => "The prelude".to_owned(),
                     Some(ns) => {
-                        let package = PACKAGES.iter().find(|p| p.binds == ns).unwrap();
-                        format!("`{}`", package.path)
+                        let package = packages().into_iter().find(|p| p.binds() == ns).unwrap();
+                        format!("`{}`", package.path())
                     }
                 };
                 assert_eq!(heading, home, "{line}");
@@ -263,7 +288,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(rows, FUNCTIONS.len(), "{page}");
+        assert_eq!(rows, every_function().len(), "{page}");
 
         assert!(
             page.contains(
@@ -294,7 +319,7 @@ mod tests {
 
     #[test]
     fn signatures_write_named_only_marks_and_defaults() {
-        let written_as = |ns, name| written(lookup(ns, name).unwrap());
+        let written_as = |ns, name| written(&find(ns, name, agent::builtin()).unwrap());
         assert_eq!(
             written_as(None, "sh"),
             "sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := \".\", \
@@ -452,7 +477,7 @@ mod tests {
     #[test]
     fn every_signature_is_reference_14s() {
         let reference = reference_14();
-        let missing: Vec<String> = FUNCTIONS
+        let missing: Vec<String> = every_function()
             .iter()
             .map(written)
             .filter(|sig| !reference.contains(&format!("`{sig}`")))
@@ -470,7 +495,7 @@ mod tests {
     #[test]
     fn every_reference_row_says_whether_it_runs_at_load() {
         let reference = reference_14();
-        let wrong: Vec<String> = FUNCTIONS
+        let wrong: Vec<String> = every_function()
             .iter()
             .filter(|f| {
                 let cell = format!("| `{}` |", written(f));
@@ -492,7 +517,7 @@ mod tests {
 
     #[test]
     fn every_std_function_has_a_one_line_description() {
-        let undescribed: Vec<String> = FUNCTIONS
+        let undescribed: Vec<String> = every_function()
             .iter()
             .filter(|f| !is_one_line(f.description))
             .map(qualified)
@@ -509,7 +534,7 @@ mod tests {
             fun(None, "sh", &[], None, "runs `a | b`"),
         ];
         assert_eq!(
-            render(&functions, &PACKAGES),
+            render(&functions, &packages()),
             Err("std functions without a one-line description: fs.exists, io.print, sh".to_owned())
         );
     }
@@ -521,7 +546,7 @@ mod tests {
             fun(Some("net"), "get", &[], None, "fetches a page"),
         ];
         assert_eq!(
-            render(&functions, &PACKAGES),
+            render(&functions, &packages()),
             Err("std functions in a namespace no package binds: net.get".to_owned())
         );
     }

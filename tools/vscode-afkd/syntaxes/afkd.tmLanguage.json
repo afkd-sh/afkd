@@ -22,6 +22,7 @@
     { "include": "#keyword-other" },
     { "include": "#self" },
     { "include": "#boolean" },
+    { "include": "#package" },
     { "include": "#operator" },
     { "include": "#enum-value" },
     { "include": "#duration" },
@@ -250,11 +251,9 @@
     },
 
     "namespace": {
-      "comment": "Painted by the word and the next character only, so a struct field or a package proc that reuses one of these words is not told apart.",
-      "patterns": [
-        { "match": "\\b(fs|git|env)\\b", "name": "support.type.namespace.afkd" },
-        { "match": "\\b(afkd|time|int|float|bool|json|io|os|hash|re|math|csv|http|path|str|claude|codex|webhook)(?=\\s*\\.)", "name": "support.type.namespace.afkd" }
-      ]
+      "comment": "Painted by the word only, wherever it stands, so a struct field or a package proc that reuses one of these words is not told apart. Any other package is painted by its position before a ., by the package rule.",
+      "match": "\\b(fs|git|env)\\b",
+      "name": "support.type.namespace.afkd"
     },
 
     "primitive-type": {
@@ -313,6 +312,12 @@
     "boolean": {
       "match": "\\b(true|false|nil)\\b",
       "name": "constant.language.afkd"
+    },
+
+    "package": {
+      "comment": "A lower-case word before a . is a package, painted by its position alone and alike for every package, a std one, an agent kind's or a plugin's, so the grammar lists none. A local before a . (reply.error, s.ask) paints the same, since its position cannot tell it apart. A word right after a . is a member, not a package, and a word before ..< is none either. Every word rule above comes first, so a keyword, a prelude word or a definition kind before a . keeps its own scope.",
+      "match": "(?<!\\.)\\b([a-z_]\\w*)(?=\\s*\\.(?!\\.))",
+      "name": "support.type.namespace.afkd"
     },
 
     "operator": {

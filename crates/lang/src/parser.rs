@@ -5,6 +5,7 @@
 //! not be read, so nothing cascades. The decisions the spec leaves to the parser are
 //! pinned by its tests.
 
+use crate::agent::{self, AgentDecl};
 use crate::ast::{
     self, agent_callee, AliasDecl, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue,
     DefKind, Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File,
@@ -264,14 +265,19 @@ pub struct Parsed {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Parses one package file's text.
+/// Parses one package file's text, which knows the agent kinds afkd compiles in.
 #[must_use]
 pub fn parse(src: &str) -> Parsed {
+    parse_in(src, agent::builtin())
+}
+
+/// [`parse`], in a load that knows the agent kinds `agents`.
+pub(crate) fn parse_in(src: &str, agents: &'static [AgentDecl]) -> Parsed {
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "`Parser::file` names one parser lifetime; `run` takes a step for any"
     )]
-    let (mut file, diagnostics, rest) = run(src, |parser| parser.file());
+    let (mut file, diagnostics, rest) = run(src, agents, |parser| parser.file());
     trivia::attach_file(&mut file, src, &rest.tokens, &rest.comments);
     Parsed { file, diagnostics }
 }
@@ -288,10 +294,16 @@ pub struct ParsedSettings {
 }
 
 /// Parses a settings-only file's text, a plugin config file (§16.4), which holds `key value`
-/// settings and no `package` line, import, declaration or code.
+/// settings and no `package` line, import, declaration or code. It knows the agent kinds
+/// afkd compiles in.
 #[must_use]
 pub fn parse_settings(src: &str) -> ParsedSettings {
-    let (mut body, diagnostics, rest) = run(src, |parser| {
+    parse_settings_in(src, agent::builtin())
+}
+
+/// [`parse_settings`], in a load that knows the agent kinds `agents`.
+pub(crate) fn parse_settings_in(src: &str, agents: &'static [AgentDecl]) -> ParsedSettings {
+    let (mut body, diagnostics, rest) = run(src, agents, |parser| {
         let body = parser.settings_file();
         reject_code(&body, &mut parser.diags);
         body
@@ -307,13 +319,17 @@ struct Rest {
     comments: Vec<Span>,
 }
 
-/// Lexes `src`, parses its tokens with `top`, and returns the result with the lexical
-/// and syntax errors merged in source order, none starting inside a lexical error, and
-/// what the trivia pass needs.
-fn run<T>(src: &str, top: impl FnOnce(&mut Parser<'_>) -> T) -> (T, Vec<Diagnostic>, Rest) {
+/// Lexes `src`, parses its tokens with `top` in a load that knows the agent kinds
+/// `agents`, and returns the result with the lexical and syntax errors merged in source
+/// order, none starting inside a lexical error, and what the trivia pass needs.
+fn run<T>(
+    src: &str,
+    agents: &'static [AgentDecl],
+    top: impl FnOnce(&mut Parser<'_>) -> T,
+) -> (T, Vec<Diagnostic>, Rest) {
     let lexed = lex(src);
     let broken: Vec<Span> = lexed.diagnostics.iter().map(|d| d.span).collect();
-    let mut parser = Parser::new(src, lexed.tokens, &broken, 0, false);
+    let mut parser = Parser::new(src, lexed.tokens, &broken, 0, false, agents);
     // The lexer's report of a `#{…}` nested too deep is the file's one.
     parser.too_deep = lexed.too_deep;
     let out = top(&mut parser);
@@ -556,6 +572,8 @@ struct Parser<'s> {
     map_depth: usize,
     /// Parsing one `#{…}`, whose end reads as its `}`.
     in_interp: bool,
+    /// The agent kinds the load knows, whose types a hint names.
+    agents: &'static [AgentDecl],
 }
 
 impl<'s> Parser<'s> {
@@ -565,6 +583,7 @@ impl<'s> Parser<'s> {
         broken: &'s [Span],
         depth: usize,
         in_interp: bool,
+        agents: &'static [AgentDecl],
     ) -> Self {
         debug_assert!(
             matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Eof)),
@@ -582,6 +601,7 @@ impl<'s> Parser<'s> {
             too_deep: false,
             map_depth: 0,
             in_interp,
+            agents,
         }
     }
 
@@ -1974,7 +1994,7 @@ impl<'s> Parser<'s> {
                         TypeKind::Result(value, error)
                     }
                     (None, None) => {
-                        if let Some(hint) = lowercase_builtin(&word) {
+                        if let Some(hint) = lowercase_builtin(&word, self.agents) {
                             self.diags.push(
                                 Diagnostic::error(span, format!("unknown type `{word}`"))
                                     .hint(hint),
@@ -4047,7 +4067,7 @@ impl<'s> Parser<'s> {
             kind: TokenKind::Eof,
             span: Span::new(end - 1, end),
         });
-        let mut inner = Parser::new(self.src, tokens, self.broken, self.depth, true);
+        let mut inner = Parser::new(self.src, tokens, self.broken, self.depth, true, self.agents);
         inner.too_deep = self.too_deep;
         let expr = if inner.at(&TokenKind::Eof) {
             inner.diags.push(
@@ -4374,15 +4394,22 @@ fn is_place(expr: &Expr) -> bool {
 }
 
 /// The hint for a lowercase word that names a built-in type, for the error that reports
-/// it (§5.1): its `afkd.` spelling, or for an agent, its kind's.
-fn lowercase_builtin(word: &str) -> Option<String> {
+/// it (§5.1): its `afkd.` spelling, or for an agent, the kinds of `agents` and a plugin's.
+fn lowercase_builtin(word: &str, agents: &[AgentDecl]) -> Option<String> {
     let afkd = match word {
         "agent" => {
-            return Some(
-                "an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a \
-                 plugin's `<leaf>.Agent`"
-                    .to_owned(),
-            );
+            let kinds: Vec<String> = agents
+                .iter()
+                .map(|d| format!("`{}.Agent`", d.kind))
+                .collect();
+            let kinds = if kinds.is_empty() {
+                String::new()
+            } else {
+                format!("{} or ", kinds.join(", "))
+            };
+            return Some(format!(
+                "an agent's type names its kind: write {kinds}a plugin's `<leaf>.Agent`"
+            ));
         }
         "sandbox" => "afkd.Sandbox",
         "queue" => "afkd.Queue",

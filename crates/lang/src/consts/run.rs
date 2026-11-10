@@ -61,7 +61,7 @@ enum Callee<'p> {
     /// `fail` or `bind`, which take arguments of their own.
     Builtin(&'static str),
     /// A std function that runs at load (§14), other than those two: `len`, `str.lower`.
-    Std(&'static StdFn),
+    Std(StdFn),
     /// A std function that does not run at load, as the call writes it: `time.now`, `sh`.
     NotAtLoad(String),
     /// A top-level proc.
@@ -632,7 +632,7 @@ impl<'p> Resolver<'p, '_> {
         match (target, members.as_slice()) {
             (Some(Target::Prelude(p @ ("fail" | "bind"))), []) => Callee::Builtin(p),
             (Some(Target::Prelude(p)), []) => match stdlib::lookup(None, p) {
-                Some(f) if f.at_load => Callee::Std(f),
+                Some(f) if f.at_load => Callee::Std(*f),
                 Some(_) => Callee::NotAtLoad(p.to_owned()),
                 None => Callee::Reaches(p.to_owned()),
             },
@@ -670,7 +670,7 @@ impl<'p> Resolver<'p, '_> {
                 }
             }
             (Some(Target::Std(ns)), [Member::Name(member)]) => {
-                match stdlib::lookup(Some(ns), &member.name) {
+                match stdlib::find(Some(ns), &member.name, self.program.agents) {
                     Some(f) if f.at_load => Callee::Std(f),
                     Some(_) => Callee::NotAtLoad(self.text(file, callee.span).to_owned()),
                     None => Callee::Open,
@@ -1490,7 +1490,7 @@ impl<'p> Resolver<'p, '_> {
                         }
                     }
                     Some(Target::Std(ns)) if members.len() > 1 => {
-                        let member = std_enum_member(ns, first, members[1].0);
+                        let member = std_enum_member(ns, first, members[1].0, self.program.agents);
                         (member.ok_or(Stop::Stuck)?, 2)
                     }
                     Some(Target::Decl { decl, .. }) if matches!(decl.value, DeclValue::Enum(_)) => {

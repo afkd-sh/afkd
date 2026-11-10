@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use crate::agent::AgentDecl;
 use crate::ast::{AssignOp, BinaryOp, DefKind, UnaryOp};
 use crate::consts::Value;
 use crate::reply::ReplyShape;
@@ -211,8 +212,10 @@ pub struct Proc {
 /// A worker or trigger kind (§9.2, §13, §16.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
-    /// A compiled-in kind: `claude`, `interval`.
+    /// A compiled-in trigger kind: `interval`.
     Builtin(String),
+    /// An agent kind the load declares: `claude`.
+    Agent(&'static AgentDecl),
     /// A kind a provider plugin's manifest declares.
     Plugin {
         /// The plugin's install name, `@scope/name`.

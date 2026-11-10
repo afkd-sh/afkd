@@ -8,6 +8,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::agent::AgentDecl;
 use crate::ast::{self, TypeKind};
 use crate::diag::Span;
 use crate::naming::Case;
@@ -175,19 +176,18 @@ impl Type {
         Self::Session(kind, Box::new(Self::String))
     }
 
-    /// The enum of the `effort` words compiled-in agent kind `kind` takes (§9.2): what
-    /// `claude.Effort` names. Its members are the agent schema's, so the two cannot drift;
-    /// `None` for a kind with no `effort` setting.
+    /// The enum of the `effort` words declared agent kind `decl` takes (§9.2): what
+    /// `claude.Effort` names. Its members are the declaration's `effort` words, as its
+    /// schema's are, so the two cannot drift; `None` for a kind with no `effort` setting of
+    /// words.
     #[must_use]
-    pub fn effort(kind: &str) -> Option<Self> {
-        let schema = crate::schema::agent(kind)?;
-        let crate::schema::ValueType::Enum(members) = &schema.key(EFFORT)?.ty else {
-            return None;
-        };
+    pub fn effort(decl: &AgentDecl) -> Option<Self> {
+        let members = decl.words_of(EFFORT)?;
+        let kind = decl.kind;
         Some(Self::Enum(Arc::new(EnumType {
             name: Some((kind.to_owned(), format!("{kind}.{EFFORT_TYPE}"))),
             local: None,
-            members: members.clone(),
+            members: members.iter().map(ToString::to_string).collect(),
             carries: false,
         })))
     }
@@ -377,13 +377,13 @@ impl Type {
         matches!(self, Self::Proc(sig) if !sig.rets.is_empty())
     }
 
-    /// This claude or codex agent or session type with its reply's value of type
+    /// This declared kind's agent or session type with its reply's value of type
     /// `reply`, as `claude.Agent[T]` writes it (§9.3). Any other type has no reply
     /// type to write, so it is `Unknown`, whose brackets the checker reports.
     fn replying(self, reply: Self) -> Self {
         match self {
-            Self::Agent(kind @ AgentKind::Vendor(_), _) => Self::Agent(kind, Box::new(reply)),
-            Self::Session(kind @ AgentKind::Vendor(_), _) => Self::Session(kind, Box::new(reply)),
+            Self::Agent(kind @ AgentKind::Declared(_), _) => Self::Agent(kind, Box::new(reply)),
+            Self::Session(kind @ AgentKind::Declared(_), _) => Self::Session(kind, Box::new(reply)),
             _ => Self::Unknown,
         }
     }
@@ -544,8 +544,8 @@ impl fmt::Display for ProcParam {
 /// The kind an agent or reply type names (§9.2, §9.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentKind {
-    /// A compiled-in kind, of the agent collection: `claude`, `codex`.
-    Vendor(&'static str),
+    /// A kind the load declares, of the agent collection: `claude`, `codex`.
+    Declared(&'static AgentDecl),
     /// A worker kind of a provider plugin.
     Plugin {
         /// The plugin's install name, `@scope/name`.
@@ -558,13 +558,13 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
-    /// The kind's type `suffix` (`Agent`, a plugin kind's `Reply` or a compiled-in kind's
+    /// The kind's type `suffix` (`Agent`, a plugin kind's `Reply` or a declared kind's
     /// `Session`) as a file writes it under the package's own name: `claude.Agent`,
     /// `acme.Reply`, `acme.Fast_Reply`.
     #[must_use]
     pub fn type_name(&self, suffix: &str) -> String {
         match self {
-            Self::Vendor(kind) => format!("{kind}.{suffix}"),
+            Self::Declared(decl) => format!("{}.{suffix}", decl.kind),
             Self::Plugin {
                 install,
                 kind,
@@ -578,7 +578,7 @@ impl AgentKind {
     #[must_use]
     pub fn error(&self) -> ErrorOf {
         match self {
-            Self::Vendor(kind) => ErrorOf::Std(kind),
+            Self::Declared(decl) => ErrorOf::Std(decl.kind),
             Self::Plugin { install, .. } => ErrorOf::Plugin {
                 install: install.clone(),
             },
@@ -602,12 +602,7 @@ pub(crate) fn worker_type(kind: &str, main: bool, suffix: &str) -> String {
 /// when its manifest declares reply fields.
 pub(crate) const AGENT_TYPES: [&str; 2] = ["Agent", "Reply"];
 
-/// The types an agent package gives its kind: a reference to an agent of it, a
-/// conversation with one (§9.5), which no plugin worker kind has, the `.err` of a failed
-/// call, and the enum of its `effort` words (§9.2).
-pub(crate) const AGENT_PACKAGE_TYPES: [&str; 4] = ["Agent", "Session", "Error", EFFORT_TYPE];
-
-/// The setting of a compiled-in agent kind that takes its [`EFFORT_TYPE`] (§9.2).
+/// The setting of a declared agent kind that takes its [`EFFORT_TYPE`] (§9.2).
 pub(crate) const EFFORT: &str = "effort";
 
 /// The enum type an agent package declares for its kind's `effort` words: `claude.Effort`.
@@ -895,12 +890,6 @@ pub(crate) fn failure_field(ty: &Type) -> bool {
     matches!(ty, Type::ProcessResult | Type::Outcome)
 }
 
-/// What a claude agent's or session's sends have spent this run (§9.3, §9.5).
-const CLAUDE_AGENT_FIELDS: [&str; 3] = ["cost", "turns", "duration"];
-
-/// What a codex agent's or session's sends have spent this run (§9.3, §9.5).
-const CODEX_AGENT_FIELDS: [&str; 2] = ["turns", "duration"];
-
 /// What an agent of a plugin's worker kind has spent this run (§9.3).
 const PLUGIN_AGENT_FIELDS: [&str; 1] = ["duration"];
 
@@ -908,8 +897,7 @@ const PLUGIN_AGENT_FIELDS: [&str; 1] = ["duration"];
 /// (§9.3, §9.5).
 pub(crate) fn agent_fields(kind: &AgentKind) -> &'static [&'static str] {
     match kind {
-        AgentKind::Vendor("claude") => &CLAUDE_AGENT_FIELDS,
-        AgentKind::Vendor(_) => &CODEX_AGENT_FIELDS,
+        AgentKind::Declared(decl) => decl.spend,
         AgentKind::Plugin { .. } => &PLUGIN_AGENT_FIELDS,
     }
 }
@@ -939,8 +927,8 @@ pub(crate) struct Signature {
     /// Where a proc is declared: its name.
     pub(crate) at: Option<(FileId, Span)>,
     /// Names some other callee takes, which an argument by one of them is noted as: the
-    /// other compiled-in agent kind's, for the call that makes an agent of one (§9.2), or
-    /// claude's and codex's `effort`, for a call to an agent of a plugin kind (§9.3).
+    /// first other declared agent kind's, for the call that makes an agent of one (§9.2), or
+    /// the declared kinds' `effort`, for a call to an agent of a plugin kind (§9.3).
     pub(crate) other: Option<OtherKind>,
 }
 
@@ -1108,8 +1096,18 @@ mod tests {
         }
     }
 
-    const CLAUDE: AgentKind = AgentKind::Vendor("claude");
-    const CODEX: AgentKind = AgentKind::Vendor("codex");
+    /// The kind `kind` of the compiled-in agent kinds.
+    fn declared(kind: &str) -> AgentKind {
+        AgentKind::Declared(crate::agent::find(crate::agent::builtin(), kind).unwrap())
+    }
+
+    fn claude_kind() -> AgentKind {
+        declared("claude")
+    }
+
+    fn codex_kind() -> AgentKind {
+        declared("codex")
+    }
 
     #[test]
     fn an_enum_fits_and_joins_only_itself_never_a_string() {
@@ -1143,16 +1141,21 @@ mod tests {
 
     #[test]
     fn agents_and_replies_of_one_kind_fit_no_other_kind() {
-        let claude = Type::agent(CLAUDE);
-        assert!(claude.fits(&Type::agent(CLAUDE)));
-        assert!(!claude.fits(&Type::agent(CODEX)) && !Type::agent(CODEX).fits(&claude));
+        let claude = Type::agent(claude_kind());
+        assert!(claude.fits(&Type::agent(claude_kind())));
+        assert!(
+            !claude.fits(&Type::agent(codex_kind())) && !Type::agent(codex_kind()).fits(&claude)
+        );
         assert!(!claude.fits(&Type::agent(fast())));
-        assert!(list(claude.clone()).fits(&list(Type::agent(CLAUDE))));
-        assert!(!Type::session(CLAUDE).fits(&Type::session(CODEX)));
-        assert!(!Type::session(CLAUDE).fits(&Type::agent(CLAUDE)));
-        assert!(!Type::agent(CLAUDE).fits(&Type::session(CLAUDE)));
+        assert!(list(claude.clone()).fits(&list(Type::agent(claude_kind()))));
+        assert!(!Type::session(claude_kind()).fits(&Type::session(codex_kind())));
+        assert!(!Type::session(claude_kind()).fits(&Type::agent(claude_kind())));
+        assert!(!Type::agent(claude_kind()).fits(&Type::session(claude_kind())));
         // A session is a handle (§9.5): `==` compares it, `#{…}` does not take it.
-        assert!(Type::session(CLAUDE).comparable() && !Type::session(CLAUDE).interpolates());
+        assert!(
+            Type::session(claude_kind()).comparable()
+                && !Type::session(claude_kind()).interpolates()
+        );
         assert!(!Type::reply(fast()).fits(&Type::reply(AgentKind::Plugin {
             install: "@test/kanban".into(),
             kind: "card".into(),
@@ -1162,11 +1165,11 @@ mod tests {
         // A typed agent fits its own reply type, and an agent of any reply type fits
         // where the reply type is open, as `session_open` takes one.
         let typed = |kind, reply| Type::Agent(kind, Box::new(reply));
-        assert!(!typed(CLAUDE, list(Type::Int)).fits(&claude));
-        assert!(!claude.fits(&typed(CLAUDE, list(Type::Int))));
-        assert!(typed(CLAUDE, list(Type::Int)).fits(&typed(CLAUDE, list(Type::Int))));
-        assert!(typed(CLAUDE, list(Type::Int)).fits(&typed(CLAUDE, Type::Unknown)));
-        assert!(!typed(CODEX, list(Type::Int)).fits(&typed(CLAUDE, Type::Unknown)));
+        assert!(!typed(claude_kind(), list(Type::Int)).fits(&claude));
+        assert!(!claude.fits(&typed(claude_kind(), list(Type::Int))));
+        assert!(typed(claude_kind(), list(Type::Int)).fits(&typed(claude_kind(), list(Type::Int))));
+        assert!(typed(claude_kind(), list(Type::Int)).fits(&typed(claude_kind(), Type::Unknown)));
+        assert!(!typed(codex_kind(), list(Type::Int)).fits(&typed(claude_kind(), Type::Unknown)));
         assert!(Type::Error(ErrorOf::Std("fs")).fits(&Type::Unknown));
         assert!(!Type::Error(ErrorOf::Std("fs")).fits(&Type::Error(ErrorOf::Daemon)));
         assert!(!Type::Int.fits(&Type::Duration));
@@ -1174,16 +1177,19 @@ mod tests {
 
     #[test]
     fn joins_widen_to_the_common_type() {
-        assert_eq!(Type::agent(CLAUDE).join(&Type::agent(CODEX)), None);
         assert_eq!(
-            Type::agent(CLAUDE).join(&Type::agent(CLAUDE)),
-            Some(Type::agent(CLAUDE))
+            Type::agent(claude_kind()).join(&Type::agent(codex_kind())),
+            None
+        );
+        assert_eq!(
+            Type::agent(claude_kind()).join(&Type::agent(claude_kind())),
+            Some(Type::agent(claude_kind()))
         );
         assert_eq!(
             Type::reply(fast()).join(&Type::reply(fast())),
             Some(Type::reply(fast()))
         );
-        let session = |reply| Type::Session(CLAUDE, Box::new(reply));
+        let session = |reply| Type::Session(claude_kind(), Box::new(reply));
         assert_eq!(
             session(Type::Int).join(&session(Type::optional(Type::Int))),
             Some(session(Type::optional(Type::Int)))
@@ -1210,8 +1216,8 @@ mod tests {
         let at = words(&["top", "bottom", "in_review"]);
         assert_eq!(at.to_string(), "enum { top, bottom, in_review }");
         assert_eq!(with_article(&at), "an enum { top, bottom, in_review }");
-        assert_eq!(Type::agent(CLAUDE).to_string(), "claude.Agent");
-        assert_eq!(with_article(&Type::agent(CODEX)), "a codex.Agent");
+        assert_eq!(Type::agent(claude_kind()).to_string(), "claude.Agent");
+        assert_eq!(with_article(&Type::agent(codex_kind())), "a codex.Agent");
         assert_eq!(Type::agent(fast()).to_string(), "kanban.Fast_Agent");
         assert_eq!(Type::reply(fast()).to_string(), "kanban.Fast_Reply");
         let main = AgentKind::Plugin {
@@ -1234,12 +1240,15 @@ mod tests {
             name: "Card".into(),
         };
         assert_eq!(card.to_string(), "kanban.Card");
-        assert_eq!(Type::session(CLAUDE).to_string(), "claude.Session");
-        assert_eq!(with_article(&Type::session(CODEX)), "a codex.Session");
+        assert_eq!(Type::session(claude_kind()).to_string(), "claude.Session");
+        assert_eq!(
+            with_article(&Type::session(codex_kind())),
+            "a codex.Session"
+        );
         // A typed agent shows its reply type as it is declared; an open one, as a std
         // function's parameter takes it, shows none.
         let files = list(user_enum("main", "Level", &["low", "high"]));
-        let typed = Type::Agent(CLAUDE, Box::new(files.clone()));
+        let typed = Type::Agent(claude_kind(), Box::new(files.clone()));
         assert_eq!(typed.to_string(), "claude.Agent[List[Level]]");
         assert_eq!(with_article(&typed), "a claude.Agent[List[Level]]");
         assert_eq!(
@@ -1248,15 +1257,15 @@ mod tests {
             "the brackets close the reply type, so a ? after them needs no parentheses"
         );
         assert_eq!(
-            Type::optional(Type::Agent(CLAUDE, Box::new(Type::Int))).to_string(),
+            Type::optional(Type::Agent(claude_kind(), Box::new(Type::Int))).to_string(),
             "claude.Agent[int]?"
         );
         assert_eq!(
-            Type::Session(CLAUDE, Box::new(files)).to_string(),
+            Type::Session(claude_kind(), Box::new(files)).to_string(),
             "claude.Session[List[Level]]"
         );
         assert_eq!(
-            Type::Agent(CODEX, Box::new(Type::Unknown)).to_string(),
+            Type::Agent(codex_kind(), Box::new(Type::Unknown)).to_string(),
             "codex.Agent"
         );
     }
@@ -1376,7 +1385,7 @@ mod tests {
         assert!(!maybe(Type::String).fits(&Type::String));
         assert!(!maybe(Type::Int).fits(&maybe(Type::String)));
         assert!(maybe(Type::String).fits(&Type::Unknown) && Type::Unknown.fits(&maybe(Type::Int)));
-        assert!(Type::agent(CLAUDE).fits(&maybe(Type::agent(CLAUDE))));
+        assert!(Type::agent(claude_kind()).fits(&maybe(Type::agent(claude_kind()))));
         assert!(list(Type::String).fits(&list(maybe(Type::String))));
         assert!(!list(maybe(Type::String)).fits(&list(Type::String)));
         assert_eq!(maybe(repo.clone()).join(&repo), Some(maybe(repo.clone())));
@@ -1775,8 +1784,8 @@ mod tests {
     fn agent_types(name: &ast::QName) -> Type {
         let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
         let kind = match segments[0] {
-            "claude" => CLAUDE,
-            "codex" => CODEX,
+            "claude" => claude_kind(),
+            "codex" => codex_kind(),
             "kanban" if segments[1] == "Fast_Agent" => return Type::agent(fast()),
             _ => return Type::Unknown,
         };
@@ -1825,8 +1834,14 @@ mod tests {
             assert_eq!(checked.to_string(), written);
         }
         // `[str]` is the text agent, which the bare name writes.
-        assert_eq!(written_param("claude.Agent[str]").1, Type::agent(CLAUDE));
-        assert_eq!(written_param("codex.Session[str]").1, Type::session(CODEX));
+        assert_eq!(
+            written_param("claude.Agent[str]").1,
+            Type::agent(claude_kind())
+        );
+        assert_eq!(
+            written_param("codex.Session[str]").1,
+            Type::session(codex_kind())
+        );
         // A plugin kind's agent and any other type have no reply type to write.
         assert_eq!(written_param("kanban.Fast_Agent[int]").1, Type::Unknown);
         assert_eq!(written_param("Repo[int]").1, Type::Unknown);
@@ -1835,20 +1850,23 @@ mod tests {
 
     #[test]
     fn an_agents_fields_follow_its_kind() {
-        assert_eq!(agent_field(&CLAUDE, "cost"), Some(Type::Float));
-        assert_eq!(agent_field(&CLAUDE, "turns"), Some(Type::Int));
-        assert_eq!(agent_field(&CLAUDE, "duration"), Some(Type::Duration));
-        assert_eq!(agent_field(&CODEX, "cost"), None);
-        assert_eq!(agent_field(&CODEX, "turns"), Some(Type::Int));
-        assert_eq!(agent_field(&CODEX, "duration"), Some(Type::Duration));
+        assert_eq!(agent_field(&claude_kind(), "cost"), Some(Type::Float));
+        assert_eq!(agent_field(&claude_kind(), "turns"), Some(Type::Int));
+        assert_eq!(
+            agent_field(&claude_kind(), "duration"),
+            Some(Type::Duration)
+        );
+        assert_eq!(agent_field(&codex_kind(), "cost"), None);
+        assert_eq!(agent_field(&codex_kind(), "turns"), Some(Type::Int));
+        assert_eq!(agent_field(&codex_kind(), "duration"), Some(Type::Duration));
         assert_eq!(agent_field(&fast(), "cost"), None);
         assert_eq!(agent_field(&fast(), "turns"), None);
         assert_eq!(agent_field(&fast(), "duration"), Some(Type::Duration));
-        for kind in [CLAUDE, CODEX, fast()] {
+        for kind in [claude_kind(), codex_kind(), fast()] {
             assert_eq!(agent_field(&kind, "value"), None, "{kind:?}");
             assert_eq!(agent_field(&kind, "name"), None, "{kind:?}");
         }
-        assert_eq!(agent_fields(&CODEX), ["turns", "duration"]);
+        assert_eq!(agent_fields(&codex_kind()), ["turns", "duration"]);
         assert_eq!(agent_fields(&fast()), ["duration"]);
     }
 

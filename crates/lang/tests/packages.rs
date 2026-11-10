@@ -51,6 +51,7 @@ fn load_tree(dir: &TempDir, installed: &[InstalledPlugin]) -> Program {
     let opts = LoadOptions {
         installed,
         by_hand: false,
+        agents: afkd_lang::agent::builtin(),
     };
     load(&dir.path().join("daemon.afkd"), &opts)
 }
@@ -101,6 +102,7 @@ fn the_selfdev_fixture_loads_clean() {
     let opts = LoadOptions {
         installed: &installed,
         by_hand: false,
+        agents: afkd_lang::agent::builtin(),
     };
     let program = load(&entry, &opts);
     assert_eq!(program.render_diagnostics(), "");
@@ -126,7 +128,14 @@ fn the_selfdev_fixture_loads_clean() {
     );
 
     // Without the plugin installed, its import is the one error.
-    let program = load(&entry, &LoadOptions::default());
+    let program = load(
+        &entry,
+        &LoadOptions {
+            installed: &[],
+            by_hand: false,
+            agents: afkd_lang::agent::builtin(),
+        },
+    );
     assert_eq!(
         program.render_diagnostics(),
         r#"selfdev/selfdev.afkd:11:8: error: plugin "@test/kanban" is not installed
@@ -678,6 +687,7 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
         &LoadOptions {
             installed: &memory_installed,
             by_hand: false,
+            agents: afkd_lang::agent::builtin(),
         },
     );
 
@@ -757,7 +767,11 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
     let program = load_from(
         Tree::Memory(&held),
         Path::new("daemon.afkd"),
-        &LoadOptions::default(),
+        &LoadOptions {
+            installed: &[],
+            by_hand: false,
+            agents: afkd_lang::agent::builtin(),
+        },
     );
     assert!(program.has_errors(), "{}", program.render_diagnostics());
     assert_eq!(packages(&program), ["main"]);
@@ -765,7 +779,11 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
     let program = load_from(
         Tree::Memory(&held),
         Path::new("/daemon.afkd"),
-        &LoadOptions::default(),
+        &LoadOptions {
+            installed: &[],
+            by_hand: false,
+            agents: afkd_lang::agent::builtin(),
+        },
     );
     assert!(program
         .render_diagnostics()
@@ -809,7 +827,11 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
         let memory = load_from(
             Tree::Memory(&held),
             Path::new("daemon.afkd"),
-            &LoadOptions::default(),
+            &LoadOptions {
+            installed: &[],
+            by_hand: false,
+            agents: afkd_lang::agent::builtin(),
+        },
         );
         assert_eq!(memory.render_diagnostics(), expected, "{bytes} bytes in memory");
         let dir = tree(&written);
@@ -865,6 +887,7 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
         let opts = LoadOptions {
             installed: &[],
             by_hand,
+            agents: afkd_lang::agent::builtin(),
         };
         assert_eq!(load(&at("both.afkd"), &opts).script, by_hand);
     }
@@ -881,6 +904,7 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     let opts = LoadOptions {
         installed: &[],
         by_hand: false,
+        agents: afkd_lang::agent::builtin(),
     };
     let program = load(&tree.path().join("s.afkd"), &opts);
     assert!(program.script);
@@ -909,6 +933,7 @@ fn an_afkd_directory_under_the_root_is_reported_at_its_first_package_file() {
     let opts = LoadOptions {
         installed: &[],
         by_hand: false,
+        agents: afkd_lang::agent::builtin(),
     };
     let packaged = tree(&[
         ("daemon.afkd", service),

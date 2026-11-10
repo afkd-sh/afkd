@@ -12,14 +12,14 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+use crate::agent::{self, AgentDecl};
 use crate::ast::{self, ImportKind, Item};
-use crate::collection::{self, StdPackage};
+use crate::collection::{self, PackageRef};
 use crate::diag::{Diagnostic, Lint, Severity, SourceFile, Span};
 use crate::lexer::is_identifier;
 use crate::naming::{is_package_name, Case};
-use crate::parser::{parse, parse_settings, Parsed};
+use crate::parser::{parse, parse_in, parse_settings_in, Parsed};
 use crate::resolve::is_reserved_word;
-use crate::schema::AGENT_KINDS;
 use crate::suggest::nearest;
 
 /// What an installed plugin is, by its manifest's `shape` (§16).
@@ -82,13 +82,16 @@ impl InstalledPlugin {
 }
 
 /// What [`load`] needs besides the entry file.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct LoadOptions<'a> {
     /// The installed plugins that plugin imports are checked against.
     pub installed: &'a [InstalledPlugin],
     /// The entry file is run by hand (`afkd FILE`): a `main` proc makes it a script even
     /// beside services (§3.7). Every daemon-side load leaves it false.
     pub by_hand: bool,
+    /// The agent kinds the load knows (§9.2), each with its `agent` package: what the
+    /// host's [`Schemas::agents`](crate::schema::Schemas::agents) declares.
+    pub agents: &'static [AgentDecl],
 }
 
 /// A file [`load`] read, as an index into [`Program::sources`].
@@ -132,6 +135,9 @@ pub struct Program {
     pub plugin_configs: BTreeMap<String, SettingsFile>,
     /// Every error and warning, ordered by file, then by where it starts.
     pub diagnostics: Vec<FileDiagnostic>,
+    /// The agent kinds the load knows, [`LoadOptions::agents`]: the one set its resolver,
+    /// checker and IR builder read.
+    pub agents: &'static [AgentDecl],
 }
 
 impl Program {
@@ -215,7 +221,12 @@ pub struct FileImports {
 impl FileImports {
     /// Splits the imports of file `id` by kind; `refused` holds the
     /// imports the loader reported an error at, by file and `import` line.
-    fn of(id: FileId, file: &ast::File, refused: &HashSet<(FileId, Span)>) -> Self {
+    fn of(
+        id: FileId,
+        file: &ast::File,
+        refused: &HashSet<(FileId, Span)>,
+        agents: &'static [AgentDecl],
+    ) -> Self {
         let mut imports = Self::default();
         for import in &file.imports {
             match import.kind {
@@ -238,11 +249,13 @@ impl FileImports {
                     alias: import.alias.clone(),
                     path_span: import.path_span,
                     span: import.span,
-                    package: collection::package(&import.path)
-                        .or_else(|| collection::moved_runtime(&import.path))
-                        .or_else(|| collection::moved_kind(&import.path))
-                        .or_else(|| collection::moved_agent(&import.path))
-                        .or_else(|| collection::moved_std(&import.path))
+                    package: collection::package(&import.path, agents)
+                        .or_else(|| collection::moved_runtime(&import.path).map(PackageRef::Std))
+                        .or_else(|| collection::moved_kind(&import.path).map(PackageRef::Std))
+                        .or_else(|| {
+                            collection::moved_agent(&import.path, agents).map(PackageRef::Agent)
+                        })
+                        .or_else(|| collection::moved_std(&import.path).map(PackageRef::Std))
                         .filter(|_| !refused.contains(&(id, import.span))),
                 }),
             }
@@ -278,7 +291,7 @@ impl FileImports {
         }
         self.std.iter().find_map(|import| {
             let package = import.package?;
-            binds(&import.alias, package.binds).then_some(package.agent.is_some())
+            binds(&import.alias, package.binds()).then_some(package.agent().is_some())
         })
     }
 }
@@ -330,7 +343,7 @@ pub struct StdImport {
     /// `core:<kind>`, `vendor:<kind>`, `core:fs`), the package it means, whose error the
     /// loader reported; `None` when it names none, which the loader reported, or is the
     /// retired `core:schedule` or the gone `std:strconv`, which the resolver reports.
-    pub package: Option<&'static StdPackage>,
+    pub package: Option<PackageRef>,
 }
 
 /// A settings-only file, a plugin's config file (§16.4), read and parsed.
@@ -352,15 +365,20 @@ pub struct SettingsFile {
 /// start.
 #[must_use]
 pub fn load_settings(path: &Path, display: &str) -> Option<SettingsFile> {
-    load_settings_in(Tree::Disk, path, display)
+    load_settings_in(Tree::Disk, path, display, agent::builtin())
 }
 
-/// [`load_settings`] from `files`.
-fn load_settings_in(files: Tree<'_>, path: &Path, display: &str) -> Option<SettingsFile> {
+/// [`load_settings`] from `files`, in a load that knows the agent kinds `agents`.
+fn load_settings_in(
+    files: Tree<'_>,
+    path: &Path,
+    display: &str,
+    agents: &'static [AgentDecl],
+) -> Option<SettingsFile> {
     let (source, body, diagnostics) = match files.read(path) {
         Ok(text) => {
             let source = SourceFile::new(display, text);
-            let parsed = parse_settings(source.text());
+            let parsed = parse_settings_in(source.text(), agents);
             (source, parsed.body, parsed.diagnostics)
         }
         Err(unread) if unread.missing => return None,
@@ -649,7 +667,7 @@ impl<'a> Loader<'a> {
         let display = self.display(path);
         match self.files.read(path) {
             Ok(text) => {
-                let parsed = parse(&text);
+                let parsed = parse_in(&text, self.opts.agents);
                 Some((self.add_source(SourceFile::new(display, text)), parsed))
             }
             Err(unread) => {
@@ -981,9 +999,9 @@ impl<'a> Loader<'a> {
             self.push(id, collection::kind_moved(import.span, package, alias));
             return;
         }
-        if let Some(package) = collection::moved_agent(&import.path) {
+        if let Some(decl) = collection::moved_agent(&import.path, self.opts.agents) {
             let alias = import.alias.as_ref().map(|a| a.name.as_str());
-            self.push(id, collection::agent_moved(import.span, package, alias));
+            self.push(id, collection::agent_moved(import.span, decl, alias));
             return;
         }
         if let Some(package) = collection::moved_std(&import.path) {
@@ -991,7 +1009,8 @@ impl<'a> Loader<'a> {
             self.push(id, collection::std_moved(import.span, package, alias));
             return;
         }
-        if let Err(diagnostic) = collection::find(&import.path, import.path_span) {
+        if let Err(diagnostic) = collection::find(&import.path, import.path_span, self.opts.agents)
+        {
             self.refuse(id, import, diagnostic);
         }
     }
@@ -1156,9 +1175,9 @@ impl<'a> Loader<'a> {
                 for diagnostic in parsed.diagnostics {
                     self.push(id, diagnostic);
                 }
-                let imports = FileImports::of(id, &parsed.file, &self.refused);
+                let imports = FileImports::of(id, &parsed.file, &self.refused, self.opts.agents);
                 let mut ast = parsed.file;
-                settle_agent_decls(&mut ast, &imports, &tops, self.opts.installed);
+                settle_agent_decls(&mut ast, &imports, &tops, self.opts);
                 files.push(LoadedFile {
                     id,
                     path,
@@ -1186,6 +1205,7 @@ impl<'a> Loader<'a> {
             packages,
             plugin_configs,
             diagnostics: self.diags,
+            agents: self.opts.agents,
         }
     }
 
@@ -1235,7 +1255,8 @@ impl<'a> Loader<'a> {
             let Some(path) = plugin.config_path() else {
                 continue;
             };
-            let Some(mut settings) = load_settings_in(self.files, &path, &self.display(&path))
+            let Some(mut settings) =
+                load_settings_in(self.files, &path, &self.display(&path), self.opts.agents)
             else {
                 continue;
             };
@@ -1336,12 +1357,13 @@ fn settle_agent_decls(
     file: &mut ast::File,
     imports: &FileImports,
     tops: &HashSet<String>,
-    installed: &[InstalledPlugin],
+    opts: &LoadOptions<'_>,
 ) {
     let mut walk = AgentDecls {
         imports,
         tops,
-        installed,
+        installed: opts.installed,
+        agents: opts.agents,
         locals: Vec::new(),
     };
     for item in &mut file.items {
@@ -1360,6 +1382,8 @@ struct AgentDecls<'a> {
     tops: &'a HashSet<String>,
     /// The installed plugins, which tell a conf pack from the rest.
     installed: &'a [InstalledPlugin],
+    /// The agent kinds the load declares.
+    agents: &'static [AgentDecl],
     /// The parameters, locals and loop variables in scope where the walk stands.
     locals: Vec<String>,
 }
@@ -1401,7 +1425,7 @@ impl AgentDecls<'_> {
     }
 
     /// Whether `call`, shaped like a call that makes an agent, makes one (§9.1):
-    /// `claude.agent(…)` and `codex.agent(…)` do, and so does a call whose leaf an import
+    /// a declared kind's, `claude.agent(…)`, does, and so does a call whose leaf an import
     /// binds to an agent package or a plugin, or which nothing binds, whose kind the resolver
     /// then reports unknown. A leaf that is a parameter, a local or a top-level declaration of
     /// the package makes none.
@@ -1412,7 +1436,7 @@ impl AgentDecls<'_> {
         if self.locals.iter().any(|local| local == made.leaf) || self.tops.contains(made.leaf) {
             return false;
         }
-        if made.kind.is_none() && AGENT_KINDS.contains(&made.leaf) {
+        if made.kind.is_none() && agent::find(self.agents, made.leaf).is_some() {
             return true;
         }
         self.imports

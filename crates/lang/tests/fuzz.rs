@@ -406,7 +406,7 @@ fn doc_fences() -> Vec<String> {
                     let _ = writeln!(out, "{line}");
                     out
                 });
-            fences.push(Frame::new(shape, &block).text);
+            fences.push(Frame::new(shape, &block, afkd_lang::agent::builtin()).text);
             at = close + 1;
         }
     }

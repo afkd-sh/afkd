@@ -379,9 +379,11 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
         ("schema::queue()".to_owned(), names(&schema::queue())),
         ("schema::sandbox()".to_owned(), names(&schema::sandbox())),
     ];
-    for kind in schema::AGENT_KINDS {
-        let agent = schema::agent(kind).expect("a compiled-in agent kind has a schema");
-        rows.push((format!("schema::agent({kind:?})"), names(&agent)));
+    for decl in afkd_lang::agent::builtin() {
+        rows.push((
+            format!("agent::builtin()[{:?}].schema()", decl.kind),
+            names(&decl.schema()),
+        ));
     }
     // The compiled-in kinds' one parameter that is no setting: the procs an agent calls as
     // tools, which no schema holds, since a proc is not data (lang-v2 §9.8).
@@ -408,8 +410,13 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
             words(&schema::TRIGGER_KINDS),
         ),
         (
-            "schema::AGENT_KINDS".to_owned(),
-            words(&schema::AGENT_KINDS),
+            "agent::builtin()".to_owned(),
+            words(
+                &afkd_lang::agent::builtin()
+                    .iter()
+                    .map(|decl| decl.kind)
+                    .collect::<Vec<_>>(),
+            ),
         ),
     ]);
     rows
@@ -474,7 +481,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
         // not reserved but are the language's own words.
         (
             "lang-v2 §3.4: std package names".to_owned(),
-            words(&afkd_lang::std_names()),
+            words(&afkd_lang::std_names(afkd_lang::agent::builtin())),
         ),
         // lang-v2 §17.1: the word that opens the daemon's settings block, which no schema keys.
         (
@@ -522,9 +529,9 @@ fn language_words() -> BTreeSet<String> {
         schema::daemon(),
     ];
     schemas.extend(
-        schema::AGENT_KINDS
+        afkd_lang::agent::builtin()
             .iter()
-            .filter_map(|kind| schema::agent(kind)),
+            .map(afkd_lang::AgentDecl::schema),
     );
     schemas.extend(
         schema::TRIGGER_KINDS
@@ -994,7 +1001,7 @@ fn braces_balance(line: &str) -> bool {
 /// The exact text handed to `afkd validate` for a fence of this `shape`: the [`Frame`]
 /// `afkd_lang::fence` checks it in.
 fn wrapped(shape: Shape, block: &str) -> String {
-    Frame::new(shape, block).text
+    Frame::new(shape, block, afkd_lang::agent::builtin()).text
 }
 
 /// The failure message for a snippet the binary rejected. `at` names the page and the
@@ -1867,7 +1874,9 @@ fn no_repo_afkd_file_or_fence_writes_a_retired_agent_spelling() {
     // The agent kinds are the `agent` collection, a reply type is written in brackets and a
     // conversation is made by `claude.session` (lang-v2 §3.4, §9.3, §9.5): no fence of a
     // snippet page and no package file the repo ships or tests with writes the old way.
-    let retired = found_in_repo(afkd_lang::writes_a_retired_agent_spelling);
+    let retired = found_in_repo(|diagnostic| {
+        afkd_lang::writes_a_retired_agent_spelling(diagnostic, afkd_lang::agent::builtin())
+    });
     assert!(
         retired.is_empty(),
         "{} retired agent spelling(s): write import \"agent:<kind>\", claude.Agent[T] and \
@@ -2540,7 +2549,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // has that agent, and a second one of the same name would clash with it.
     let bound = "ask :: proc(a: claude.Agent, prompt: str) -> str {\n  r := a(prompt) ?? \"\"\n  \
                  for b in [ a ] {\n    _ = b(r)\n  }\n  return r\n}\n";
-    assert_eq!(frame_definitions(bound), "");
+    assert_eq!(frame_definitions(bound, afkd_lang::agent::builtin()), "");
 
     // The qualified name is not framed, so this half validates without it.
     let local = text.replace("afkd.run(\"shared.nightly\")\n", "");
