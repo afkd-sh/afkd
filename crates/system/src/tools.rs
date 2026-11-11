@@ -4,9 +4,11 @@
 //! socket, not a TCP port, so a confined agent with its network off reaches it once its
 //! directory is bound.
 
+use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -22,21 +24,23 @@ pub const PROXY_COMMAND: &str = "tool-proxy";
 const SOCKET_PATH_MAX: usize = 107;
 
 /// The tool host of a process on this machine: each send's server is a socket in a
-/// directory of its own under the temp dir, which the bridge, the running afkd binary,
-/// connects to.
+/// directory of its own under the temp dir, which the bridge, the afkd binary at the path this
+/// process was started from, connects to.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SocketToolHost;
 
 impl ToolHost for SocketToolHost {
     fn open(&self) -> Result<Box<dyn ToolListener>, String> {
-        open_in(&std::env::temp_dir())
+        let running =
+            std::env::current_exe().map_err(|err| format!("cannot find the afkd binary: {err}"))?;
+        open_in(&std::env::temp_dir(), running)
     }
 }
 
-/// A server whose socket is in a fresh directory under `base`.
-fn open_in(base: &Path) -> Result<Box<dyn ToolListener>, String> {
-    let command =
-        std::env::current_exe().map_err(|err| format!("cannot find the afkd binary: {err}"))?;
+/// A server whose socket is in a fresh directory under `base`, bridged by `running`, the
+/// path the kernel reports for this process's own binary.
+fn open_in(base: &Path, running: PathBuf) -> Result<Box<dyn ToolListener>, String> {
+    let command = bridge_binary(running);
     // Only this process's user reaches the socket, and so its tools.
     let dir = tempfile::Builder::new()
         .prefix("afkd-tools-")
@@ -60,6 +64,23 @@ fn open_in(base: &Path) -> Result<Box<dyn ToolListener>, String> {
         command,
         dir,
     }))
+}
+
+/// The afkd binary the bridge runs, given `running`, the path the kernel reports for this
+/// process's own binary. Once a rename has put another file at that path, as an install does,
+/// the kernel reports it as `<path> (deleted)`, which names no file; the binary now at `<path>`
+/// serves the bridge as well, since the bridge only moves bytes. A binary removed with nothing
+/// in its place is named as reported.
+fn bridge_binary(running: PathBuf) -> PathBuf {
+    if running.exists() {
+        return running;
+    }
+    match running.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
+        Some(path) if Path::new(OsStr::from_bytes(path)).is_file() => {
+            PathBuf::from(OsStr::from_bytes(path))
+        }
+        _ => running,
+    }
 }
 
 /// One send's server: its socket, in a directory removed when it drops.
@@ -263,12 +284,107 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 
+    /// Writes the executable `from` to `to` by a rename over it, as an install does, so
+    /// this process holds no write handle on the file a child runs.
+    fn plant(from: &Path, to: &Path) {
+        let source = std::fs::File::open(from).expect("the executable to plant");
+        let status = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"cat > "$1.part" && chmod 755 "$1.part" && mv -f "$1.part" "$1""#,
+                "sh",
+            ])
+            .arg(to)
+            .stdin(source)
+            .status()
+            .expect("sh runs");
+        assert!(
+            status.success(),
+            "planting {} failed: {status}",
+            to.display()
+        );
+    }
+
+    #[test]
+    fn a_binary_replaced_by_a_rename_is_mounted_from_the_file_now_at_its_path() {
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let root = tempfile::tempdir().expect("a dir");
+        let base = root.path().join("tools");
+        std::fs::create_dir(&base).expect("the base dir");
+        let bin = root.path().join("bin — 日本 ✓");
+        std::fs::create_dir(&bin).expect("the bin dir");
+        let binary = bin
+            .canonicalize()
+            .expect("the dir's real path")
+            .join("afkd");
+        plant(Path::new("/bin/sh"), &binary);
+        // A multicall shell runs as `sh` by its arg0, and `read` is a builtin, so the
+        // process keeps running the planted image until its stdin closes.
+        let mut child = Command::new(&binary)
+            .arg0("sh")
+            .args(["-c", "read -r line"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("the planted sh starts");
+        let exe = PathBuf::from(format!("/proc/{}/exe", child.id()));
+        let before = std::fs::read_link(&exe).expect("the running binary");
+        assert_eq!(before, binary);
+        let mount = open_in(&base, before).expect("a server opens").mount();
+        assert_eq!(
+            mount.command, binary,
+            "an unreplaced binary is its own path"
+        );
+        assert_eq!(mount.read_only, std::slice::from_ref(&binary));
+
+        plant(Path::new("/bin/sh"), &binary);
+        let after = std::fs::read_link(&exe).expect("the running binary");
+        let mut deleted = binary.clone().into_os_string();
+        deleted.push(" (deleted)");
+        assert_eq!(
+            after,
+            PathBuf::from(deleted),
+            "the kernel names the replaced image by its old path and a suffix"
+        );
+        let mount = open_in(&base, after).expect("a server opens").mount();
+        assert_eq!(mount.command, binary);
+        assert_eq!(mount.read_only, std::slice::from_ref(&binary));
+        assert!(mount.command.is_file(), "{}", mount.command.display());
+        let running = std::fs::metadata(&exe).expect("the old image").ino();
+        let mounted = std::fs::metadata(&mount.command)
+            .expect("the new file")
+            .ino();
+        assert_ne!(
+            mounted, running,
+            "the replacement is mounted, not the old image"
+        );
+
+        drop(child.stdin.take());
+        child.wait().expect("the sh ends");
+    }
+
+    #[test]
+    fn a_binary_removed_with_nothing_in_its_place_is_mounted_as_reported() {
+        let root = tempfile::tempdir().expect("a dir");
+        let running = root.path().join("afkd (deleted)");
+        let mount = open_in(root.path(), running.clone())
+            .expect("a server opens")
+            .mount();
+        assert_eq!(mount.command, running);
+        assert_eq!(mount.read_only, [running]);
+    }
+
     #[test]
     fn a_socket_path_too_long_for_an_address_is_an_error_naming_it() {
         let root = tempfile::tempdir().expect("a dir");
         let base = root.path().join("ディレクトリ".repeat(6));
         std::fs::create_dir(&base).expect("the long dir");
-        let err = open_in(&base).map(|_| ()).expect_err("too long to bind");
+        let running = std::env::current_exe().expect("this test binary");
+        let err = open_in(&base, running)
+            .map(|_| ())
+            .expect_err("too long to bind");
         assert!(
             err.starts_with(&format!("the socket path {}", base.display())),
             "{err}"

@@ -991,7 +991,18 @@ pub(crate) fn spawn_headless_with_env(
     args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> Daemon {
-    let mut cmd = Command::new(bin_path());
+    spawn_headless_from(&bin_path(), dir, args, extra_env)
+}
+
+/// Like [`spawn_headless_with_env`], but runs the afkd binary at `bin`, such as a copy a
+/// test replaces while the daemon runs.
+pub(crate) fn spawn_headless_from(
+    bin: &Path,
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> Daemon {
+    let mut cmd = Command::new(bin);
     clear_layout_env(&mut cmd)
         .current_dir(dir)
         .envs(home_env(dir))

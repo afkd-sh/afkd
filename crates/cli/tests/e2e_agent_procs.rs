@@ -163,18 +163,22 @@ impl Place {
         finish(child, BUDGET)
     }
 
-    /// Runs `config` as the daemon's until every `marker` is in the work dir.
-    fn serve(&self, config: &str, markers: &[&str]) -> Output {
+    /// Starts the afkd binary at `bin` as a daemon running `config`.
+    fn daemon(&self, bin: &Path, config: &str) -> Daemon {
         let config_path = daemon_afkd(self.home.path());
         std::fs::create_dir_all(config_path.parent().expect("a parent")).expect("mk config dir");
         std::fs::write(&config_path, self.fill(config)).expect("write the config");
         let path = self.path();
-        let child = spawn_headless_with_env(self.home.path(), &[], &[("PATH", &path)]);
+        spawn_headless_from(bin, self.home.path(), &[], &[("PATH", &path)])
+    }
+
+    /// Runs `config` as the daemon's until every `marker` is in the work dir.
+    fn serve(&self, config: &str, markers: &[&str]) -> Output {
+        let child = self.daemon(&bin_path(), config);
         let appeared = markers
             .iter()
             .all(|marker| wait_for(&self.work.join(marker), BUDGET));
-        signal_child(&child, libc::SIGINT);
-        let out = wait_or_kill(child, Duration::from_secs(10));
+        let out = stop(child);
         assert!(
             appeared,
             "the runs never finished; stderr=\n{}",
@@ -197,6 +201,12 @@ impl Place {
     fn argv(&self, name: &str) -> String {
         std::fs::read_to_string(self.work.join(format!("{name}.args"))).expect("the argv")
     }
+}
+
+/// Interrupts `daemon` and collects its output once it has drained.
+fn stop(daemon: Daemon) -> Output {
+    signal_child(&daemon, libc::SIGINT);
+    wait_or_kill(daemon, Duration::from_secs(10))
 }
 
 /// Waits for `child` to exit within `budget`, else kills it, and collects its output.
@@ -577,6 +587,73 @@ fn two_services_at_once_each_reach_only_their_own_tools() {
         "afkd serves no tool whoami_one",
         "{two:#?}"
     );
+}
+
+#[test]
+fn a_daemon_whose_binary_was_replaced_still_reaches_its_tools() {
+    let place = Place::new();
+    let bin = place.home.path().join("bin");
+    std::fs::create_dir(&bin).expect("mk the bin dir");
+    let copy = bin
+        .canonicalize()
+        .expect("the bin dir's real path")
+        .join("afkd");
+    copy_executable(&bin_path(), &copy);
+    for name in ["before", "after"] {
+        place.calls(name, &[], &[call(1, "whoami", &json!({}))]);
+    }
+    // The run waits between its two sends until the test has replaced the binary.
+    std::fs::write(
+        place.work.join("await.sh"),
+        "i=0\nwhile [ ! -e swapped ] && [ \"$i\" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done\n",
+    )
+    .expect("write the wait");
+    let ask = |name: &str| {
+        format!("match asker(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}\n")
+    };
+    let body = format!(
+        "asker := claude.agent[str](~timeout=1m, ~tools=[ whoami ])\n{}$ touch before.marker\n$ sh await.sh\n{}",
+        ask("before"),
+        ask("after")
+    );
+    let config = format!(
+        "{DAEMON_IMPORTS}{}\n{}",
+        whoami("mine — 私"),
+        service("worker", "", &body)
+    );
+    let daemon = place.daemon(&copy, &config);
+    let exe = PathBuf::from(format!("/proc/{}/exe", daemon.id()));
+    let sent = wait_for(&place.work.join("before.marker"), BUDGET);
+    if sent {
+        // Rename a new file over the running binary, as an install does.
+        copy_executable(&bin_path(), &copy);
+    }
+    let running = std::fs::read_link(&exe);
+    std::fs::write(place.work.join("swapped"), "").expect("write the swap's marker");
+    let done = sent && wait_for(&place.work.join("worker.done.marker"), BUDGET);
+    let out = stop(daemon);
+    assert!(
+        done,
+        "the runs never finished; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut deleted = copy.clone().into_os_string();
+    deleted.push(" (deleted)");
+    assert_eq!(
+        running.expect("the daemon's binary"),
+        PathBuf::from(deleted),
+        "the daemon runs the binary the rename replaced"
+    );
+    let command = format!("\"command\":\"{}\"", copy.display());
+    for name in ["before", "after"] {
+        let argv = place.argv(name);
+        assert!(argv.contains(&command), "{name} the swap: {argv}");
+        assert_eq!(
+            called(&place.answers(name), 1),
+            ("\"mine — 私\"".to_owned(), false),
+            "{name} the swap"
+        );
+    }
 }
 
 /// The procs a sandboxed agent is given: one that answers, one that writes outside the

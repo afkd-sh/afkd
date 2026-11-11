@@ -1263,10 +1263,11 @@ afkd names is itself:
 afkd tool-proxy /tmp/afkd-tools-Hq2x7c/s
 ```
 
-It copies the CLI's lines to the socket and the server's answers back, and exits when the
-server closes. It reads no config and asks no daemon. A socket nothing listens on exits
-`1`, `afkd: cannot reach the tool server at <path>: <why>`; no socket at all prints a
-usage line and exits `2`.
+A daemon whose binary a newer install replaced while it ran names the binary now at that
+path. The bridge copies the CLI's lines to the socket and the server's answers back, and
+exits when the server closes. It reads no config and asks no daemon. A socket nothing
+listens on exits `1`, `afkd: cannot reach the tool server at <path>: <why>`; no socket at
+all prints a usage line and exits `2`.
 
 ### `afkd fmt [PATH...]` — format config files
 
