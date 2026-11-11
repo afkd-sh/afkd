@@ -22,11 +22,11 @@ testutil = ["dep:tempfile"]
 afkd-lang.workspace = true
 afkd-engine.workspace = true
 afkd-system.workspace = true
-# The unit-drive spine (ADR-0082 §4): a plugin trigger is a `ForgeUnits`
+# The unit-drive spine (ADR-0082 §4): a plugin trigger is a `UnitsHalf`
 # half over `UnitTrigger`, so the lane acquire, the claim journal, the run-id mint,
 # the attempt bound and the framed scratch write are the spine's own, not a copy
 # written for the plugin.
-afkd-forge.workspace = true
+afkd-drive.workspace = true
 # The wire's line cap and codec, and the home layout the install verbs write under.
 afkd-wire.workspace = true
 # The `.tar.gz` a forge's archive endpoint serves, unpacked **in process** by `flate2` and

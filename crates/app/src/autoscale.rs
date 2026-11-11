@@ -3197,7 +3197,7 @@ mod tests {
     }
 
     /// A registry holding one installed plugin under `root`, `linear`, whose main trigger
-    /// kind is a board tracker: the forge spine, which takes its lane before it polls.
+    /// kind is a board tracker: the unit-drive spine, which takes its lane before it polls.
     fn linear_registry(root: &std::path::Path) -> ProviderRegistry {
         let dir = root.join("linear");
         std::fs::create_dir_all(&dir).expect("mk the plugin dir");
@@ -3225,7 +3225,7 @@ mod tests {
     /// every copy parks at the door having claimed nothing — and the plugin's binary is never
     /// spawned, which is what lets a test drive a plugin kind.
     ///
-    /// Each copy's wait is the forge beat's own `queue_waiting_to_poll`, through the
+    /// Each copy's wait is the spine beat's own `queue_waiting_to_poll`, through the
     /// production build and the controller as the outermost reporter. The base's one run
     /// is a stand-in, driven into the controller by hand, since a real one would need the
     /// lane open and the plugin answering; it is what lets the pool mint a copy at all.

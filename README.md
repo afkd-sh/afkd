@@ -181,7 +181,7 @@ flowchart TD
     bwrap[bwrap]
   end
   subgraph vendor["vendor — triggers · workers"]
-    forge[forge]; claude[claude]; codex[codex]
+    drive[drive]; claude[claude]; codex[codex]
   end
   subgraph frontend["frontend — the shipped product"]
     tui[tui]; wire[wire]; plugin_host[plugin-host]; client[client]; app[app]; cli[cli]
@@ -197,7 +197,7 @@ flowchart TD
 | [`sandbox`](crates/sandbox) | the `ResolvedPolicy` algebra and the `Confiner` port (ADR-0011) |
 | [`system`](crates/system) | effectful adapters: command, fs, git worktree, clock, signal |
 | [`bwrap`](crates/bwrap) | a `Confiner` implementation for Bubblewrap |
-| [`forge`](crates/forge) | the unit-drive spine a plugin trigger runs on |
+| [`drive`](crates/drive) | the unit-drive spine a plugin trigger runs on |
 | [`claude`](crates/claude) · [`codex`](crates/codex) | the two `engine::Worker` implementations |
 | [`tui`](crates/tui) | the `afkd top` view-model and its ratatui shell |
 | [`wire`](crates/wire) | the daemon–client contract: the control wire, the answers a daemon serves, and the home files both sides read |

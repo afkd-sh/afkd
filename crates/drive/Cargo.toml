@@ -1,12 +1,12 @@
 [package]
-name = "afkd-forge"
+name = "afkd-drive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
-description = "afkd unit-drive base layer: the poll/claim/attempt spine a plugin trigger runs on, with RFC-3339 decoding and the fixed brief filename. Sits engine ◀ forge ◀ app."
+description = "afkd unit-drive base layer: the poll/claim/attempt spine a plugin trigger runs on, with RFC-3339 decoding and the fixed brief filename. Sits engine ◀ drive ◀ app."
 
 [lints]
 workspace = true

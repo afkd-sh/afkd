@@ -161,7 +161,7 @@ impl QueueSlot {
     }
 
     /// Takes a free lane, for a test that needs it held while it asserts. `pub` because the
-    /// forge and app lane tests live outside this crate.
+    /// drive and app lane tests live outside this crate.
     ///
     /// # Panics
     ///

@@ -62,7 +62,7 @@ pub enum RunWait {
 }
 
 /// [`wait_or_run_now`] without a [`Clock`], for a waiter that is not a drive loop, such
-/// as the forge crate's mid-run unit watch. It lives here because [`RunGate::begin_wait`]
+/// as the drive crate's mid-run unit watch. It lives here because [`RunGate::begin_wait`]
 /// must be installed and cleared under the gate's own lock.
 pub fn wait_or_poke(gate: &RunGate, dur: Duration, stop: &StopToken) -> RunWait {
     gated_wait(gate, stop, |wake| wake.wait_timeout(dur))

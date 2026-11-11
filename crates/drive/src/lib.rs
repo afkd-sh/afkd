@@ -12,8 +12,8 @@
 )]
 pub mod brief;
 pub mod claim;
-pub mod drive;
 pub mod rfc3339;
+pub mod spine;
 pub mod watch;
 
 /// The brief written at the scratch directory's root, under [`brief::framed`] since its

@@ -1,6 +1,6 @@
 //! The unit-drive spine: the poll, claim, attempt and terminal lifecycle loop a plugin
 //! trigger runs, written once. The plugin's side, which units are eligible, how a claim
-//! is won and released and what the brief says, is a [`ForgeUnits`] impl; the drive,
+//! is won and released and what the brief says, is a [`UnitsHalf`] impl; the drive,
 //! which names no upstream concept, is [`UnitTrigger`].
 
 use std::collections::{BTreeMap, HashSet};
@@ -116,7 +116,7 @@ impl UnitOutcome {
 }
 
 /// What the spine reads off the units half's validated settings: the poll cadence, the
-/// attempt bound and the credentials; everything else stays with the [`ForgeUnits`] impl.
+/// attempt bound and the credentials; everything else stays with the [`UnitsHalf`] impl.
 pub struct SpineSettings {
     /// The (jittered) interval between polls.
     pub poll_interval: DurationSpec,
@@ -173,7 +173,7 @@ impl<E: std::fmt::Debug + std::fmt::Display> std::error::Error for ClaimFault<E>
 
 /// The units half of a plugin trigger: everything [`UnitTrigger`] cannot know. It names
 /// its upstream only as data ([`VENDOR`](Self::VENDOR)); the spine never branches on it.
-pub trait ForgeUnits: Send + Sync {
+pub trait UnitsHalf: Send + Sync {
     /// The units half's client seam.
     type Client;
     /// The units half's validated settings block.
@@ -352,7 +352,7 @@ pub trait ForgeUnits: Send + Sync {
 }
 
 /// How a `persist_runs false` trigger disposes of an attempt's run dir, injected because
-/// forge cannot name `afkd-system`'s `dispose_run_dir`.
+/// this crate cannot name `afkd-system`'s `dispose_run_dir`.
 pub type DisposeRunDir = Arc<dyn Fn(&Path, Option<&Path>, bool) + Send + Sync>;
 
 /// Measures the bytes free on the filesystem holding a path, injected likewise.
@@ -380,9 +380,9 @@ enum Owed {
     Release,
 }
 
-/// A unit-driven trigger: the spine's drive over a [`ForgeUnits`] half. Strictly serial,
+/// A unit-driven trigger: the spine's drive over a [`UnitsHalf`] impl. Strictly serial,
 /// one unit per poll run inline; a beat that finished a unit re-polls at once.
-pub struct UnitTrigger<U: ForgeUnits> {
+pub struct UnitTrigger<U: UnitsHalf> {
     units: U,
     poll_interval: DurationSpec,
     max_attempts: u32,
@@ -433,7 +433,7 @@ pub struct UnitTrigger<U: ForgeUnits> {
 }
 
 // Leaves out the units, which need not be `Debug`, and the credentials, which are secret.
-impl<U: ForgeUnits> std::fmt::Debug for UnitTrigger<U> {
+impl<U: UnitsHalf> std::fmt::Debug for UnitTrigger<U> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UnitTrigger")
             .field("poll_interval", &self.poll_interval)
@@ -448,7 +448,7 @@ impl<U: ForgeUnits> std::fmt::Debug for UnitTrigger<U> {
     }
 }
 
-impl<U: ForgeUnits> UnitTrigger<U> {
+impl<U: UnitsHalf> UnitTrigger<U> {
     /// Builds a trigger for `cfg`, talking to the upstream through `client`; `working_dir` is
     /// the service root and `scratch_root` where attempt scratch directories are created.
     pub fn new(
@@ -1073,7 +1073,7 @@ impl Drop for CheckWindow<'_> {
     }
 }
 
-impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
+impl<U: UnitsHalf> Trigger for UnitTrigger<U> {
     fn drive(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -1159,7 +1159,7 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
     }
 }
 
-/// The spine's own suite, driven through a scripted [`ForgeUnits`] double rather
+/// The spine's own suite, driven through a scripted [`UnitsHalf`] double rather
 /// than a real plugin: what is proven here is the drive, once, for every plugin
 /// trigger.
 #[cfg(test)]
@@ -1394,7 +1394,7 @@ mod tests {
         script: Arc<Script>,
     }
 
-    impl ForgeUnits for ScriptUnits {
+    impl UnitsHalf for ScriptUnits {
         type Client = Arc<Script>;
         type Config = ScriptCfg;
         type Identity = Me;
@@ -1402,7 +1402,7 @@ mod tests {
         type Error = String;
 
         const RUN_KIND: &'static str = "issue";
-        const VENDOR: &'static str = "scriptforge";
+        const VENDOR: &'static str = "scriptunits";
 
         fn new(client: Self::Client, _cfg: &Self::Config) -> Self {
             Self { script: client }
@@ -1778,9 +1778,9 @@ mod tests {
         }
         /// This harness as a `persist_runs false` service: attempts mint under
         /// `temp_root`, on the fixed naming clock, and are disposed of through a
-        /// recording stand-in for `afkd_system::fs::dispose_run_dir` (forge cannot name
-        /// it) — delete when clean, else move under the keep root. Both roots share one
-        /// tempdir, so a `rename` is the move.
+        /// recording stand-in for `afkd_system::fs::dispose_run_dir` (this crate cannot
+        /// name it) — delete when clean, else move under the keep root. Both roots share
+        /// one tempdir, so a `rename` is the move.
         fn ephemeral(mut self) -> Self {
             let disposed = Arc::clone(&self.disposed);
             let dispose: DisposeRunDir = Arc::new(move |run_dir, keep_under, clean| {
@@ -1961,7 +1961,7 @@ mod tests {
         // *under* the header rather than escaping it (ADR-0081 §2).
         let brief = std::fs::read_to_string(runner.attempts()[1].join(TASK_FILE)).unwrap();
         assert!(
-            brief.starts_with(&brief::header("scriptforge", "issue", "acme/widgets#7"))
+            brief.starts_with(&brief::header("scriptunits", "issue", "acme/widgets#7"))
                 && brief.contains("修复 #7")
                 && brief.contains("max_backoff")
                 && brief.contains(LATE.trim_end()),
@@ -2866,7 +2866,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join(TASK_FILE)).unwrap(),
             brief::framed(
-                "scriptforge",
+                "scriptunits",
                 "issue",
                 "acme/widgets#7",
                 "修复 #7: the retry storm 🚨\n\n\
@@ -2911,7 +2911,7 @@ mod tests {
         );
 
         assert!(
-            capture.saw("afkd: scriptforge could not prepare scratch for acme/widgets#7:"),
+            capture.saw("afkd: scriptunits could not prepare scratch for acme/widgets#7:"),
             "{:?}",
             capture.texts()
         );
@@ -3679,7 +3679,7 @@ mod tests {
         log: Arc<RenewLog>,
     }
 
-    impl ForgeUnits for RenewUnits {
+    impl UnitsHalf for RenewUnits {
         type Client = Arc<RenewLog>;
         type Config = ScriptCfg;
         type Identity = Me;
@@ -3687,7 +3687,7 @@ mod tests {
         type Error = String;
 
         const RUN_KIND: &'static str = "issue";
-        const VENDOR: &'static str = "renewforge";
+        const VENDOR: &'static str = "renewunits";
 
         fn new(client: Self::Client, _cfg: &Self::Config) -> Self {
             Self { log: client }
@@ -3726,10 +3726,10 @@ mod tests {
             self.log.called();
             assert!(
                 !self.log.panicking.load(Ordering::SeqCst),
-                "mock renewforge panic in renew_claim"
+                "mock renewunits panic in renew_claim"
             );
             if self.log.failing.load(Ordering::SeqCst) {
-                diag.err(&"renewforge edit comment: no response (mock failure)");
+                diag.err(&"renewunits edit comment: no response (mock failure)");
                 return;
             }
             lock(&self.log.renewals).push((
@@ -4022,7 +4022,7 @@ mod tests {
             "the terminal lifecycle never ran"
         );
         assert!(
-            h.capture.saw("renewforge panicked renewing a claim"),
+            h.capture.saw("renewunits panicked renewing a claim"),
             "{:?}",
             h.capture.texts()
         );

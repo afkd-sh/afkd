@@ -23,7 +23,7 @@ use afkd_engine::trigger::{wait_or_poke, RunWait};
 use afkd_lang::DurationSpec;
 
 use crate::claim::is_claim;
-use crate::drive::Diagnostics;
+use crate::spine::Diagnostics;
 
 /// A units half's live view of one claimed unit. It owns a cursor and must never report
 /// the same thing twice, since everything goes straight to an agent on every tick.
@@ -709,7 +709,7 @@ mod tests {
     /// comment it could not read is still news to the claim's next watcher, which is
     /// what keeps this assertion from passing vacuously.
     #[test]
-    fn a_sweep_that_cannot_reach_the_forge_reports_nothing() {
+    fn a_sweep_that_cannot_reach_the_upstream_reports_nothing() {
         let thread = Thread::claimed();
         let memory = ClaimMemory::default();
         let scratch = scratch_with_brief();

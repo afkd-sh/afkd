@@ -17,7 +17,7 @@
 //! ```
 //!
 //! A plugin trigger is the spine's own
-//! [`UnitTrigger<PluginUnits>`](afkd_forge::drive::UnitTrigger), so the cadence, the lane taken
+//! [`UnitTrigger<PluginUnits>`](afkd_drive::spine::UnitTrigger), so the cadence, the lane taken
 //! before anything remote, the claim journal, the attempt bound and the scratch write stay afkd's
 //! by construction. The plugin returns a unit's text as data, and the spine writes it under the
 //! untrusted-text frame: a plugin writing the task file itself would route around it. Each optional
@@ -47,6 +47,10 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use afkd_drive::spine::{
+    ClaimFault, Diagnostics, DisposeRunDir, SpineSettings, UnitOutcome, UnitTrigger, UnitsHalf,
+};
+use afkd_drive::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, WatchedComment};
 use afkd_engine::action::{ActionEnd, ActionHandle, PluginActions, PluginScope};
 use afkd_engine::clock::Clock;
 use afkd_engine::context::RunContext;
@@ -58,10 +62,6 @@ use afkd_engine::signal::Signal;
 use afkd_engine::step::{Body, RunFacts, StepsRunner};
 use afkd_engine::sync::{lock, StopToken};
 use afkd_engine::trigger::{DriveOutcome, Trigger};
-use afkd_forge::drive::{
-    ClaimFault, Diagnostics, DisposeRunDir, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger,
-};
-use afkd_forge::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, WatchedComment};
 use afkd_lang::types::Type;
 use afkd_lang::{
     instance_base, DurationSpec, PluginSchema, SettingsEntry, SettingsError, SettingsTree,
@@ -133,7 +133,7 @@ const UNIT: &str = "it handed over a unit";
 /// is bounded and alphabet-checked at decode.
 const MAX_ID: usize = 64;
 
-/// Everything a plugin trigger needs to talk to its child, its [`ForgeUnits`] `Config`.
+/// Everything a plugin trigger needs to talk to its child, its [`UnitsHalf`] `Config`.
 pub struct PluginSpine {
     /// The plugin providing this kind, named in every sentence.
     plugin: String,
@@ -1165,7 +1165,7 @@ fn decode_comments(reply: &str) -> Result<Option<Vec<WatchedComment>>, String> {
     comments
         .into_iter()
         .map(|c| {
-            let at = afkd_forge::rfc3339::parse_rfc3339(&c.at).ok_or_else(|| {
+            let at = afkd_drive::rfc3339::parse_rfc3339(&c.at).ok_or_else(|| {
                 malformed(&format_args!(
                     "comment `{}` has an `at` that is not RFC 3339: `{}`",
                     c.id, c.at
@@ -1184,7 +1184,7 @@ fn decode_comments(reply: &str) -> Result<Option<Vec<WatchedComment>>, String> {
 }
 
 /// The units half of a plugin trigger, the only place this wire is named: each optional
-/// member forwards to one listed call, or keeps its [`ForgeUnits`] default.
+/// member forwards to one listed call, or keeps its [`UnitsHalf`] default.
 pub struct PluginUnits {
     wire: Arc<Wire>,
     /// The service's trigger hooks.
@@ -1390,7 +1390,7 @@ impl PluginScope for TriggerScope {
     }
 }
 
-impl ForgeUnits for PluginUnits {
+impl UnitsHalf for PluginUnits {
     /// No client: the only peer is its own child.
     type Client = ();
     type Config = PluginSpine;
@@ -3137,7 +3137,7 @@ main = true
         let dir = armed.run_dir();
         assert_eq!(
             std::fs::read_to_string(dir.join("task.md")).expect("the brief was written"),
-            afkd_forge::brief::framed("plugin", "unit", "linear:ENG-421", &body),
+            afkd_drive::brief::framed("plugin", "unit", "linear:ENG-421", &body),
             "the brief is framed by the spine, byte for byte"
         );
         // Every other entry is written verbatim, nested parent and all — framing a second
@@ -4659,7 +4659,7 @@ main = true
             assert_eq!(runner.seen()[0].claim.as_deref(), Some(expected));
             assert_eq!(
                 std::fs::read_to_string(armed.run_dir().join("task.md")).expect("the brief"),
-                afkd_forge::brief::framed("plugin", "unit", expected, "Ship it.")
+                afkd_drive::brief::framed("plugin", "unit", expected, "Ship it.")
             );
             assert_eq!(
                 plugin.call("finish")["key"],
@@ -4713,7 +4713,7 @@ main = true
         assert_eq!(decoded[0].body, "多行\nbody");
         assert_eq!(
             decoded[0].at,
-            afkd_forge::rfc3339::parse_rfc3339("2026-09-25T01:00:00Z").expect("a stamp")
+            afkd_drive::rfc3339::parse_rfc3339("2026-09-25T01:00:00Z").expect("a stamp")
         );
         let refused = decode_comments(
             r#"{"comments":[{"id":"c9","author":"u-7","body":"x","at":"yesterday"}]}"#,
