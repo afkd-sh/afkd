@@ -40,7 +40,24 @@ fn resolve_config_path(path: Option<String>) -> Result<PathBuf> {
     }
 }
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version `--version` and the help screen print: the package version, and on a nightly
+/// release binary the commit it was built from.
+fn version() -> String {
+    version_line(
+        env!("CARGO_PKG_VERSION"),
+        option_env!("AFKD_NIGHTLY_COMMIT"),
+    )
+}
+
+/// Joins the package version and, when there is one, the nightly commit: `0.2.600` or
+/// `0.2.600 (nightly <sha>)`. An empty commit counts as none, as the release build sets the
+/// variable empty on a stable tag.
+fn version_line(version: &str, nightly_commit: Option<&str>) -> String {
+    match nightly_commit {
+        Some(commit) if !commit.is_empty() => format!("{version} (nightly {commit})"),
+        _ => version.to_owned(),
+    }
+}
 
 /// Exits 0 when the mode's question came back clean, 1 when it did not.
 fn verdict(ok: bool) -> Outcome {
@@ -84,11 +101,11 @@ fn run() -> Result<Outcome> {
     }
     match args::parse(words)? {
         Route::Help => {
-            render::help(VERSION);
+            render::help(&version());
             Ok(Outcome::Success)
         }
         Route::Version => {
-            println!("{VERSION}");
+            println!("{}", version());
             Ok(Outcome::Success)
         }
         Route::Unrecognized { words, hint } => {
@@ -751,6 +768,24 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nightly_version_names_its_commit_and_a_stable_one_is_bare() {
+        // A source or stable build carries no commit, and a stable release build sets the
+        // variable empty; a nightly carries the full hash it was built from.
+        let commit = "05da7689bdb7e3bd263843fbb94220bdfa8e56d6";
+        assert_eq!(version_line("0.2.600", None), "0.2.600", "no commit");
+        assert_eq!(
+            version_line("0.2.600", Some("")),
+            "0.2.600",
+            "an empty commit"
+        );
+        assert_eq!(
+            version_line("0.2.600", Some(commit)),
+            format!("0.2.600 (nightly {commit})"),
+            "a nightly commit"
+        );
+    }
 
     /// The uninstall's seven questions with the defaults a terminal session gives them: the unit
     /// and the configuration default to no.

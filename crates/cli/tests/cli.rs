@@ -191,19 +191,23 @@ w :: proc() {
 #[test]
 fn info_flags_ignore_a_broken_config() {
     // Decision 6: the info modes never load a config, so a broken one beside them cannot
-    // perturb them — exit 0, with the usage or the bare version on stdout. The help
-    // screen's contents are pinned in `render.rs`.
-    for (flag, needle) in [
-        ("--help", "afkd [PATH]"),
-        ("-h", "afkd [PATH]"),
-        ("--version", VERSION),
-        ("-V", VERSION),
-    ] {
-        cmd_in(&cwd_with_config("this is { not ) valid config"))
+    // perturb them — exit 0, with the usage or the version line on stdout. The help
+    // screen's contents are pinned in `render.rs`. The version line is the whole of stdout:
+    // the bare version, or on a build stamped as a nightly the version and its commit.
+    let dir = cwd_with_config("this is { not ) valid config");
+    for flag in ["--help", "-h"] {
+        cmd_in(&dir)
             .arg(flag)
             .assert()
             .code(0)
-            .stdout(predicate::str::contains(needle));
+            .stdout(predicate::str::contains("afkd [PATH]"));
+    }
+    let line = match option_env!("AFKD_NIGHTLY_COMMIT") {
+        Some(commit) if !commit.is_empty() => format!("{VERSION} (nightly {commit})\n"),
+        _ => format!("{VERSION}\n"),
+    };
+    for flag in ["--version", "-V"] {
+        cmd_in(&dir).arg(flag).assert().code(0).stdout(line.clone());
     }
 }
 

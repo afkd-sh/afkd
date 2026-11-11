@@ -1465,7 +1465,7 @@ Windows Terminal) and square ends elsewhere, eight columns in all.
 | `--check` | `afkd fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
 | `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes every item but your configuration without asking, `--config` adds the configuration too, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
-| `-V`, `--version` | anywhere | Prints the bare version string and exits `0`. |
+| `-V`, `--version` | anywhere | Prints the version string and exits `0`: `0.2.600`, or on a nightly release binary `0.2.600 (nightly <commit>)` with the full commit hash it was built from. |
 
 `--managed` is run-only, `--log-format` belongs to the run, `validate`, `doctor` and `lint`,
 `--check` to `fmt`, and `--yes`, `--config` and `--dry-run` to `self-uninstall`:

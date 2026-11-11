@@ -15,7 +15,7 @@ use lexopt::prelude::*;
 pub(crate) enum Route {
     /// Prints banner, tagline and usage.
     Help,
-    /// Prints the bare version string.
+    /// Prints the version string, with the commit on a nightly release binary.
     Version,
     /// The working mode, reached by a bare `afkd [PATH]`: load and validate config, then
     /// supervise headlessly.

@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+set -eu
+# The release's own logic, which .github/workflows/release.yml runs: which channel a run
+# publishes, the checksums, the notes, and the `gh` calls that publish the binaries. It lives
+# here, not in the workflow, so the gate's release_tool test drives it with a fake `gh`.
+# Run it from the repo root.
+#
+#   version                          the workspace version, [workspace.package] in Cargo.toml
+#   resolve EVENT REF SHA            channel=, stamp= and expected= lines for $GITHUB_OUTPUT
+#   sums DIR                         writes DIR/SHA256SUMS over the two binaries
+#   notes CHANNEL                    the release notes
+#   publish CHANNEL DIR [--dry-run]  publishes DIR's three files as the CHANNEL release
+#
+# A channel is `nightly`, or a stable tag `vX.Y.Z` that equals `v` and the workspace
+# version, as ADR-0077 gives every commit a version of its own.
+
+bins=(afkd-x86_64-linux afkd-aarch64-linux)
+dry=
+
+usage() {
+  echo "usage: tools/release version | resolve EVENT REF SHA | sums DIR | notes CHANNEL |" \
+    "publish CHANNEL DIR [--dry-run]" >&2
+  exit 2
+}
+
+die() {
+  echo "tools/release: $*" >&2
+  exit 1
+}
+
+# Prints the `version` of `[workspace.package]`, and of no other table.
+workspace_version() {
+  local version
+  version=$(awk '
+    /^\[/ { in_package = ($0 ~ /^\[workspace\.package\][ \t]*(#.*)?$/); next }
+    in_package && /^version[ \t]*=/ && match($0, /"[^"]*"/) {
+      print substr($0, RSTART + 1, RLENGTH - 2)
+      exit
+    }
+  ' Cargo.toml)
+  [ -n "$version" ] || die "Cargo.toml has no [workspace.package] version"
+  printf '%s\n' "$version"
+}
+
+# Refuses a channel that is neither `nightly` nor the stable tag of the workspace version.
+check_channel() {
+  local version
+  [ "$1" = nightly ] && return 0
+  [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "tag $1 is neither nightly nor vX.Y.Z"
+  version=$(workspace_version)
+  [ "$1" = "v$version" ] || die "tag $1 does not match the workspace version $version"
+}
+
+# Tells the run's kinds apart, the one place that does: a push to master is the nightly,
+# stamped with its commit; a tag push is that stable release; a pull request takes the tag's
+# path for the made-up tag of its own version, and publishes nothing.
+resolve() {
+  local event=$1 ref=$2 sha=$3 version channel stamp expected
+  version=$(workspace_version)
+  case "$event $ref" in
+    "push refs/heads/master")
+      [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "the nightly stamp $sha is not a full commit hash"
+      channel=nightly stamp=$sha expected="$version (nightly $sha)"
+      ;;
+    "push refs/tags/"*) channel=${ref#refs/tags/} stamp='' expected=$version ;;
+    "pull_request "*) channel=v$version stamp='' expected=$version ;;
+    *) die "a $event of $ref publishes no release" ;;
+  esac
+  check_channel "$channel"
+  printf 'channel=%s\nstamp=%s\nexpected=%s\n' "$channel" "$stamp" "$expected"
+}
+
+sums() {
+  local dir=$1 bin lines
+  for bin in "${bins[@]}"; do
+    [ -f "$dir/$bin" ] || die "$dir/$bin is missing"
+  done
+  # Bare names, so `sha256sum -c SHA256SUMS` beside the downloaded binaries checks them.
+  lines=$(cd "$dir" && sha256sum "${bins[@]}")
+  printf '%s\n' "$lines" > "$dir/SHA256SUMS"
+}
+
+# Prints the body of CHANGELOG.md's section for version $1, without its heading or the blank
+# lines around it. A section opens at a `## ` heading whose first word is X.Y.Z, vX.Y.Z,
+# [X.Y.Z] or [vX.Y.Z], and runs to the next `## ` heading or the end of the file.
+changelog_section() {
+  [ -f CHANGELOG.md ] || return 0
+  awk -v v="$1" '
+    /^## / {
+      if (found) exit
+      found = ($2 == v || $2 == "v" v || $2 == "[" v "]" || $2 == "[v" v "]")
+      next
+    }
+    !found { next }
+    /^[ \t]*$/ { if (started) blanks++; next }
+    {
+      for (; blanks > 0; blanks--) print ""
+      started = 1
+      print
+    }
+  ' CHANGELOG.md
+}
+
+notes() {
+  local channel=$1 section=
+  check_channel "$channel"
+  [ "$channel" = nightly ] || section=$(changelog_section "${channel#v}")
+  if [ -n "$section" ]; then
+    printf '%s\n' "$section"
+  else
+    printf 'Built from %s: %s\n' "$(git rev-parse HEAD)" "$(git log -1 --format=%s HEAD)"
+  fi
+}
+
+# Prints a command that changes the release, prefixed `+ `, and runs it unless this is a dry
+# run.
+step() {
+  printf '+'
+  printf ' %q' "$@"
+  printf '\n'
+  [ -n "$dry" ] || "$@"
+}
+
+publish() {
+  local channel=$1 dir=$2 file text title flags exists=
+  case "${3-}" in
+    "") ;;
+    --dry-run) dry=1 ;;
+    *) usage ;;
+  esac
+  check_channel "$channel"
+  local files=("$dir/${bins[0]}" "$dir/${bins[1]}" "$dir/SHA256SUMS")
+  for file in "${files[@]}"; do
+    [ -f "$file" ] || die "$file is missing"
+  done
+  text=$(notes "$channel")
+  if [ "$channel" = nightly ]; then
+    title="afkd nightly"
+    flags=(--prerelease --latest=false)
+  else
+    title="afkd ${channel#v}"
+    flags=(--latest)
+  fi
+
+  # Ask before anything changes, in a dry run too, so it takes the branch the real run takes.
+  gh release view "$channel" > /dev/null 2>&1 && exists=1
+
+  # Move the nightly's tag to this commit, the `+` forcing it; a stable tag was pushed by hand
+  # before its run.
+  if [ "$channel" = nightly ]; then
+    step git push origin "+$(git rev-parse HEAD):refs/tags/nightly"
+  fi
+  if [ -n "$exists" ]; then
+    step gh release edit "$channel" --title "$title" --notes "$text" "${flags[@]}"
+    step gh release upload "$channel" "${files[@]}" --clobber
+  else
+    step gh release create "$channel" "${files[@]}" --verify-tag --title "$title" \
+      --notes "$text" "${flags[@]}"
+  fi
+}
+
+[ $# -ge 1 ] || usage
+command=$1
+shift
+case "$command" in
+  version) [ $# -eq 0 ] || usage; workspace_version ;;
+  resolve) [ $# -eq 3 ] || usage; resolve "$@" ;;
+  sums) [ $# -eq 1 ] || usage; sums "$1" ;;
+  notes) [ $# -eq 1 ] || usage; notes "$1" ;;
+  publish) [ $# -eq 2 ] || [ $# -eq 3 ] || usage; publish "$@" ;;
+  *) usage ;;
+esac
