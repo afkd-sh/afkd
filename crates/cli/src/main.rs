@@ -811,6 +811,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
                 lock,
                 managed,
                 Arc::new(Dialer),
+                None,
             )?)
         }
     }
@@ -818,7 +819,8 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
 
 /// The run mode of a machine joined to an organization: the daemon starts from the empty
 /// config and runs none of this machine's files, so a `PATH` naming one is refused. The
-/// default config path only names where a reload would read once the machine leaves.
+/// default config path only names where a reload would read once the machine leaves, and the
+/// daemon warns as it starts when a config is there.
 fn joined_mode(
     path: Option<&str>,
     membership: &afkd_wire::cloud::Membership,
@@ -855,6 +857,7 @@ fn joined_mode(
         lock,
         managed,
         Arc::new(Dialer),
+        Some(membership),
     )?)
 }
 

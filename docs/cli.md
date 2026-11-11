@@ -1434,7 +1434,9 @@ organization to leave first, and sends nothing.
 **What a joined machine runs.** A joined daemon runs none of the config in its files and
 leaves them untouched: it starts with no service, and a reload while it is joined adds none.
 Until it is put in a worker pool, it runs nothing. Started bare, `afkd` names the organization;
-given a config path, it is refused until you leave. On a machine whose daemon is running,
+given a config path, it is refused until you leave. When its config directory still holds a
+`daemon.afkd`, the daemon also warns once as it starts, in the terminal and the daemon log, that
+the config there is not run and that `afkd cloud leave` goes back to it. On a machine whose daemon is running,
 `afkd cloud join` stops each of its services, as `afkd stop` does, so a run in flight finishes
 and no new one starts, and then reloads it. A credential file that cannot be read keeps the
 daemon from starting, and a reload from going live, rather than run the files of a machine

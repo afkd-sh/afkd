@@ -31,6 +31,7 @@ use afkd_system::{
     ChildProcessGroups, SignalListener, SignalObserver, SystemClock, SystemLogClock,
 };
 use afkd_wire::backfill::{RunBases, RunCorpus};
+use afkd_wire::cloud::Membership;
 use afkd_wire::paths::status_file_path;
 use afkd_wire::proto::{ReloadOutcome, ServiceState};
 use afkd_wire::Outcome;
@@ -62,9 +63,10 @@ enum Wake {
 /// `Success`, a forced second interrupt `Interrupted` (exit 130). A service's call made with a
 /// `daemon` goes out through `dialer`.
 ///
-/// A machine joined to an organization starts from the empty config, and each reload builds
-/// the empty config while the credential file is there, so it runs none of its files. A
-/// reload never stops a service, so `afkd cloud join` stops each one before it reloads.
+/// A machine joined to an organization, `joined`, starts from the empty config, and each
+/// reload builds the empty config while the credential file is there, so it runs none of its
+/// files. When `config_path` is a file it warns once, at start, that the config there is not
+/// run. A reload never stops a service, so `afkd cloud join` stops each one before it reloads.
 ///
 /// # Errors
 ///
@@ -77,6 +79,7 @@ pub fn run_headless(
     _lock: InstanceLock,
     managed: bool,
     dialer: Arc<dyn DaemonDialer>,
+    joined: Option<&Membership>,
 ) -> Result<Outcome, ConfigError> {
     // Testing this needs a live supervisor thread and real signals, so the `cli` e2e suite covers
     // it.
@@ -429,6 +432,13 @@ pub fn run_headless(
     // Version, pid, config, and the armed/parked split from the same `autostart` the attach
     // snapshot reads, so the log names what `afkd top` shows.
     daemon.started(env!("CARGO_PKG_VERSION"), std::process::id(), config_path);
+    // A joined machine runs none of its files: one that still holds a config is told so once,
+    // at start, so its operator is not left wondering why an edit does nothing.
+    if let (Some(membership), Some(dir)) = (joined, config_path.parent()) {
+        if config_path.is_file() {
+            daemon.files_not_run(&membership.organization, dir);
+        }
+    }
     let armed: Vec<&str> = config
         .services
         .iter()

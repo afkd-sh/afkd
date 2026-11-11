@@ -43,6 +43,9 @@ const NO_DAEMON_JOINED: &str = "no afkd daemon is running: it runs nothing when 
 /// What a leave says after its line when no daemon runs.
 const NO_DAEMON_LEFT: &str = "no afkd daemon is running: its services start with it\n";
 
+/// The tail of the warning a joined daemon gives at start when its config dir holds a config.
+const NOT_RUN: &str = "is not run; afkd cloud leave goes back to it";
+
 /// How long a daemon may take to bind, run, settle or drain.
 const BUDGET: Duration = Duration::from_secs(20);
 
@@ -138,6 +141,24 @@ fn files_holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// The whole warning a daemon joined to `acme` gives at start beside the files under `home`.
+fn not_run_warning(home: &Path) -> String {
+    format!(
+        "warning: this machine is a worker of acme: the config in {} {NOT_RUN}",
+        config_dir(home).display()
+    )
+}
+
+/// The lines of the current `daemon.log` under `home` that hold [`NOT_RUN`].
+fn not_run_records(home: &Path) -> Vec<String> {
+    fs::read_to_string(daemon_log(home))
+        .expect("read daemon.log")
+        .lines()
+        .filter(|line| line.contains(NOT_RUN))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The URL of a port nothing listens on.
@@ -604,12 +625,75 @@ fn join_and_leave_switch_a_running_daemon_and_leave_its_files_as_they_were() {
     assert_eq!(rows[0].1, "stopped", "{rows:?}");
     assert_ne!(rows[1].1, "stopped", "{rows:?}");
 
-    drain(daemon);
+    let out = drain(daemon);
     assert_eq!(
         snapshot(&config_dir(home.path())),
         files,
         "the machine's files are as they were"
     );
+    // A daemon that started unjoined never warns, not even on the reload the join sends.
+    assert!(!stdout(&out).contains(NOT_RUN), "{}", stdout(&out));
+    assert_eq!(not_run_records(home.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_joined_daemon_beside_its_files_warns_once_naming_the_organization_and_the_directory() {
+    let home = home_with_files();
+    plant_membership(home.path(), &closed_server());
+
+    let daemon = start_daemon(home.path());
+    // A reload is no start: it does not warn again.
+    let out = run_subcommand_args(home.path(), &["reload"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let out = drain(daemon);
+
+    let records = not_run_records(home.path());
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(
+        records[0].ends_with(&not_run_warning(home.path())),
+        "{records:?}"
+    );
+    // The terminal sees it once, and never doubled onto stderr.
+    assert_eq!(
+        stdout(&out).matches(&not_run_warning(home.path())).count(),
+        1,
+        "{}",
+        stdout(&out)
+    );
+    assert!(!stderr(&out).contains(NOT_RUN), "{}", stderr(&out));
+}
+
+#[test]
+fn commands_that_do_not_start_the_daemon_say_nothing_of_the_files() {
+    let home = home_with_files();
+    plant_membership(home.path(), &closed_server());
+    let script = home.path().join("hello.afkd");
+    fs::write(
+        &script,
+        "import \"std:io\"\n\nmain :: proc() {\n  io.println(\"hi ✓\")\n}\n",
+    )
+    .expect("write the script");
+
+    let out = run_subcommand_args(home.path(), &[script.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "hi ✓\n");
+    assert!(!stderr(&out).contains(NOT_RUN), "{}", stderr(&out));
+
+    let config = daemon_afkd(home.path());
+    let dir = config_dir(home.path());
+    for args in [
+        vec!["validate", config.to_str().unwrap()],
+        vec!["fmt", "--check", dir.to_str().unwrap()],
+    ] {
+        let out = run_subcommand_args(home.path(), &args);
+        assert!(
+            !stdout(&out).contains(NOT_RUN) && !stderr(&out).contains(NOT_RUN),
+            "{args:?}: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+    }
+    assert!(!daemon_log(home.path()).exists(), "a daemon started");
 }
 
 #[test]
@@ -679,11 +763,14 @@ fn a_removed_worker_keeps_running_nothing() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(stdout(&out), "Config reloaded · no changes\n");
     assert_eq!(status_settles(home.path(), &[]), Ok(()));
-    drain(daemon);
+    let out = drain(daemon);
     assert!(
         !config_dir(home.path()).exists(),
         "a joined daemon seeded the config dir"
     );
+    // With no config in its files there is nothing to warn of.
+    assert!(!stdout(&out).contains(NOT_RUN), "{}", stdout(&out));
+    assert_eq!(not_run_records(home.path()), Vec::<String>::new());
 }
 
 #[test]

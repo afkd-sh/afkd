@@ -130,6 +130,16 @@ impl DaemonLog {
         ));
     }
 
+    /// A machine joined to `organization` started beside a config in `config_dir`, which it
+    /// does not run: written once, at start, so an edit that does nothing has its reason.
+    pub(crate) fn files_not_run(&self, organization: &str, config_dir: &Path) {
+        self.event(&format!(
+            "warning: this machine is a worker of {organization}: the config in {} is not run; \
+             afkd cloud leave goes back to it",
+            config_dir.display()
+        ));
+    }
+
     /// What loaded: the services that armed at boot and those left parked (autostart off).
     pub(crate) fn loaded(&self, armed: &[&str], parked: &[&str]) {
         self.event(&format!(
@@ -342,6 +352,23 @@ mod tests {
             assert_eq!(file.text(), expected);
             assert_eq!(journal.text(), expected);
         }
+    }
+
+    #[test]
+    fn the_files_not_run_warning_names_the_organization_and_the_directory() {
+        let file = RecordingSink::shared();
+        let journal = RecordingSink::shared();
+        let log = DaemonLog::over(
+            Some(Arc::clone(&file) as Arc<dyn LogSink>),
+            Arc::clone(&journal) as Arc<dyn LogSink>,
+            LogFormat::Console,
+            fixed(),
+        );
+        log.files_not_run("acme", Path::new("/home/ゆき/.config/afkd"));
+        let expected = "260626 17:42:09.123 warning: this machine is a worker of acme: the config \
+                        in /home/ゆき/.config/afkd is not run; afkd cloud leave goes back to it\n";
+        assert_eq!(file.text(), expected);
+        assert_eq!(journal.text(), expected);
     }
 
     #[test]
