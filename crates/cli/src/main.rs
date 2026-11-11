@@ -758,7 +758,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     };
     // A machine joined to an organization runs none of its files, so they are neither seeded
     // nor read. A credential file that does not read refuses the start: taken for none, it
-    // would run the files of a machine meant to be a worker.
+    // would run the files of a machine meant to run an organization's configurations.
     match afkd_wire::cloud::read() {
         Ok(None) => {}
         Ok(Some(membership)) => {
@@ -830,14 +830,14 @@ fn joined_mode(
 ) -> Result<Outcome> {
     let afkd_wire::cloud::Membership {
         organization,
-        worker,
+        machine,
         ..
     } = membership;
     if path.is_some() {
         render::fault(
             "afkd",
             format!(
-                "this machine is a worker of {organization} and runs none of its files; afkd \
+                "this machine is joined to {organization} and runs none of its files; afkd \
                  cloud leave first"
             ),
         );
@@ -846,8 +846,8 @@ fn joined_mode(
     // JSON suppresses the line, as it does the service plan: the stream must be pure JSON.
     if matches!(format, afkd_app::LogFormat::Console) {
         println!(
-            "afkd: {worker} is a worker of {organization}: it runs none of this machine's files \
-             (afkd cloud shows its worker pools)"
+            "afkd: {machine} is joined to {organization}: it runs none of this machine's files \
+             (afkd cloud shows its configurations)"
         );
     }
     Ok(afkd_app::run_headless(

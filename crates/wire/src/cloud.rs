@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::paths::{state_path, DefaultConfigPathError, CLOUD_FILENAME};
 
 /// What the credential file holds: the server the machine joined, the organization and the
-/// worker it is there, and the worker's credential, the bearer token every later request
+/// machine it is there, and the machine's credential, the bearer token every later request
 /// carries.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,9 +23,9 @@ pub struct Membership {
     pub server: String,
     /// The organization's name, as its page's address spells it.
     pub organization: String,
-    /// The worker's name, the machine's hostname when it joined.
-    pub worker: String,
-    /// The worker's credential, `afk_worker_…`, which the server keeps only as a hash.
+    /// The machine's name, its hostname when it joined.
+    pub machine: String,
+    /// The machine's credential, `afk_machine_…`, which the server keeps only as a hash.
     pub credential: String,
 }
 
@@ -35,13 +35,14 @@ impl fmt::Debug for Membership {
         f.debug_struct("Membership")
             .field("server", &self.server)
             .field("organization", &self.organization)
-            .field("worker", &self.worker)
+            .field("machine", &self.machine)
             .finish_non_exhaustive()
     }
 }
 
 /// Why the credential file could not be read. A file that is there and does not read is never
-/// taken for no file: that would run the files of a machine meant to be a worker.
+/// taken for no file: that would run the files of a machine meant to run an organization's
+/// configurations.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadMembershipError {
     /// The state directory that holds the file cannot be named.
@@ -169,14 +170,14 @@ pub fn remove_at(path: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
 
-    /// A membership with a non-ASCII organization and worker, and a credential shaped as the
+    /// A membership with a non-ASCII organization and machine, and a credential shaped as the
     /// server mints one.
     fn membership() -> Membership {
         Membership {
             server: "https://app.afkd.sh".to_owned(),
             organization: "acme".to_owned(),
-            worker: "orbit-日本".to_owned(),
-            credential: "afk_worker_Qm9vZ2xlIGlzIG5vdCBhIGNyZWRlbnRpYWwgYXQgYWxs".to_owned(),
+            machine: "orbit-日本".to_owned(),
+            credential: "afk_machine_Qm9vZ2xlIGlzIG5vdCBhIGNyZWRlbnRpYWwgYXQgYWxs".to_owned(),
         }
     }
 
@@ -256,7 +257,7 @@ mod tests {
     #[test]
     fn debug_leaves_the_credential_out() {
         let shown = format!("{:?}", membership());
-        assert!(!shown.contains("afk_worker_"), "{shown}");
+        assert!(!shown.contains("afk_machine_"), "{shown}");
         assert!(
             shown.contains("orbit-日本") && shown.ends_with(".. }"),
             "{shown}"

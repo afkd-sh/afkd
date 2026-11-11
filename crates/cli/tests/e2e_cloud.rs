@@ -19,20 +19,20 @@ mod common;
 /// names.
 const NO_PROXY: [(&str, &str); 2] = [("NO_PROXY", "127.0.0.1"), ("no_proxy", "127.0.0.1")];
 
-/// A worker's credential, shaped as the server mints one.
-const CREDENTIAL: &str = "afk_worker_Qm9vZ2xlIGlzIG5vdCBhIGNyZWRlbnRpYWwgYXQgYWxs";
+/// A machine's credential, shaped as the server mints one.
+const CREDENTIAL: &str = "afk_machine_Qm9vZ2xlIGlzIG5vdCBhIGNyZWRlbnRpYWwgYXQgYWxs";
 
 /// The organization's join key, shaped as the keys page shows one.
 const KEY: &str = "afk_join_c2VjcmV0LWtleS1mb3ItdHg0Ng";
 
-/// What the server answers a worker asking who it is, in no pool.
-const IDENTITY: &str = r#"{"organization":"acme","worker":"orbit","pools":[]}"#;
+/// What the server answers a machine asking who it is, in no configuration.
+const IDENTITY: &str = r#"{"organization":"acme","machine":"orbit","configurations":[]}"#;
 
 /// What the server answers a credential it no longer knows.
-const REMOVED: &str = r#"{"error":"this machine is no worker: it was removed, or the key it joined with was revoked"}"#;
+const REMOVED: &str = r#"{"error":"this machine was removed from its organization, or the key it joined with was revoked"}"#;
 
-/// The line a join ends with, for the stand-in's organization and worker.
-const JOINED: &str = "orbit joined acme. It runs nothing until it is put in a worker pool.\n";
+/// The line a join ends with, for the stand-in's organization and machine.
+const JOINED: &str = "orbit joined acme. It runs nothing until it is put in a configuration.\n";
 
 /// The line a leave ends with.
 const LEFT: &str = "orbit left acme: afkd runs this machine's own files again.\n";
@@ -108,7 +108,7 @@ fn plant_membership(home: &Path, server: &str) {
     let body = serde_json::json!({
         "server": server,
         "organization": "acme",
-        "worker": "orbit",
+        "machine": "orbit",
         "credential": CREDENTIAL,
     });
     fs::write(&file, body.to_string()).expect("plant the credential file");
@@ -146,7 +146,7 @@ fn files_holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
 /// The whole warning a daemon joined to `acme` gives at start beside the files under `home`.
 fn not_run_warning(home: &Path) -> String {
     format!(
-        "warning: this machine is a worker of acme: the config in {} {NOT_RUN}",
+        "warning: this machine is joined to acme: the config in {} {NOT_RUN}",
         config_dir(home).display()
     )
 }
@@ -170,16 +170,16 @@ fn closed_server() -> String {
 }
 
 #[test]
-fn a_key_joins_and_cloud_names_the_organization_and_the_worker() {
+fn a_key_joins_and_cloud_names_the_organization_and_the_machine() {
     let home = dir_with_config(NEUTRAL);
     let server = Loopback::builder()
         .route(
             "POST",
-            "/api/workers",
+            "/api/machines",
             201,
-            &format!(r#"{{"credential":"{CREDENTIAL}","organization":"acme","worker":"orbit"}}"#),
+            &format!(r#"{{"credential":"{CREDENTIAL}","organization":"acme","machine":"orbit"}}"#),
         )
-        .route("GET", "/api/worker", 200, IDENTITY)
+        .route("GET", "/api/machine", 200, IDENTITY)
         .start();
 
     let out = cloud(home.path(), &["join", "--key", KEY], server.base_url());
@@ -190,7 +190,7 @@ fn a_key_joins_and_cloud_names_the_organization_and_the_worker() {
     assert_eq!(sent.len(), 1, "one request joins: {sent:?}");
     assert_eq!(
         (sent[0].method.as_str(), sent[0].path()),
-        ("POST", "/api/workers")
+        ("POST", "/api/machines")
     );
     assert_eq!(
         sent[0].header("authorization"),
@@ -209,7 +209,7 @@ fn a_key_joins_and_cloud_names_the_organization_and_the_worker() {
         serde_json::from_str(&fs::read_to_string(&file).expect("read it")).expect("JSON");
     assert_eq!(kept["credential"], CREDENTIAL);
     assert_eq!(kept["organization"], "acme");
-    assert_eq!(kept["worker"], "orbit");
+    assert_eq!(kept["machine"], "orbit");
     assert_eq!(kept["server"], server.base_url());
     assert_eq!(
         files_holding(&config_dir(home.path()), CREDENTIAL),
@@ -226,17 +226,17 @@ fn a_key_joins_and_cloud_names_the_organization_and_the_worker() {
     assert_eq!(
         stdout(&out),
         format!(
-            "Organization  acme\n\
-             Worker        orbit\n\
-             Worker pools  none: it runs nothing until it is put in one\n\
-             Server        {}\n",
+            "Organization    acme\n\
+             Machine         orbit\n\
+             Configurations  none: it runs nothing until it is put in one\n\
+             Server          {}\n",
             server.base_url()
         )
     );
     let asked = server.captured();
     assert_eq!(
         (asked[1].method.as_str(), asked[1].path()),
-        ("GET", "/api/worker")
+        ("GET", "/api/machine")
     );
     assert_eq!(
         asked[1].header("authorization"),
@@ -263,7 +263,7 @@ fn the_link_joins_through_the_device_flow() {
             200,
             &format!(
                 r#"{{"access_token":"{CREDENTIAL}","token_type":"Bearer",
-                    "organization":"acme","worker":"orbit"}}"#
+                    "organization":"acme","machine":"orbit"}}"#
             ),
         )
         .start();
@@ -325,10 +325,10 @@ fn a_second_join_is_refused_naming_the_organization() {
 }
 
 #[test]
-fn a_removed_worker_is_told_so() {
+fn a_removed_machine_is_told_so() {
     let home = dir_with_config(NEUTRAL);
     let server = Loopback::builder()
-        .route("GET", "/api/worker", 401, REMOVED)
+        .route("GET", "/api/machine", 401, REMOVED)
         .start();
     plant_membership(home.path(), server.base_url());
 
@@ -344,7 +344,7 @@ fn a_removed_worker_is_told_so() {
     );
     assert!(
         credential_file(home.path()).exists(),
-        "a removed worker stays joined locally"
+        "a removed machine stays joined locally"
     );
 
     // A server that cannot be reached still leaves what the file says on stdout.
@@ -352,7 +352,7 @@ fn a_removed_worker_is_told_so() {
     plant_membership(home.path(), &gone);
     let out = cloud(home.path(), &[], server.base_url());
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(stdout(&out), "Organization  acme\nWorker        orbit\n");
+    assert_eq!(stdout(&out), "Organization  acme\nMachine       orbit\n");
     assert!(
         stderr(&out).starts_with(&format!("afkd cloud: cannot reach {gone}: ")),
         "{}",
@@ -362,11 +362,11 @@ fn a_removed_worker_is_told_so() {
 
 #[test]
 fn leave_deletes_the_credential() {
-    // The server lets the worker go, or no longer has it: either way it has left.
+    // The server lets the machine go, or no longer has it: either way it has left.
     for (status, body) in [(204, ""), (401, REMOVED)] {
         let home = dir_with_config(NEUTRAL);
         let server = Loopback::builder()
-            .route("DELETE", "/api/worker", status, body)
+            .route("DELETE", "/api/machine", status, body)
             .start();
         plant_membership(home.path(), server.base_url());
 
@@ -381,7 +381,7 @@ fn leave_deletes_the_credential() {
         assert_eq!(sent.len(), 1, "{status}: {sent:?}");
         assert_eq!(
             (sent[0].method.as_str(), sent[0].path()),
-            ("DELETE", "/api/worker")
+            ("DELETE", "/api/machine")
         );
         assert_eq!(
             sent[0].header("authorization"),
@@ -553,16 +553,16 @@ fn drain(daemon: Daemon) -> Output {
     out
 }
 
-/// The stand-in for the server: a key joins as `orbit` of `acme`, and the worker leaves.
+/// The stand-in for the server: a key joins as `orbit` of `acme`, and the machine leaves.
 fn joining_server() -> Loopback {
     Loopback::builder()
         .route(
             "POST",
-            "/api/workers",
+            "/api/machines",
             201,
-            &format!(r#"{{"credential":"{CREDENTIAL}","organization":"acme","worker":"orbit"}}"#),
+            &format!(r#"{{"credential":"{CREDENTIAL}","organization":"acme","machine":"orbit"}}"#),
         )
-        .route("DELETE", "/api/worker", 204, "")
+        .route("DELETE", "/api/machine", 204, "")
         .start()
 }
 
@@ -722,8 +722,8 @@ fn a_joined_daemon_starts_running_nothing() {
     let out = drain(daemon);
     assert!(
         stdout(&out).starts_with(
-            "afkd: orbit is a worker of acme: it runs none of this machine's files (afkd cloud \
-             shows its worker pools)\n"
+            "afkd: orbit is joined to acme: it runs none of this machine's files (afkd cloud \
+             shows its configurations)\n"
         ),
         "{}",
         stdout(&out)
@@ -736,17 +736,17 @@ fn a_joined_daemon_starts_running_nothing() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         stderr(&out),
-        "afkd: this machine is a worker of acme and runs none of its files; afkd cloud leave \
+        "afkd: this machine is joined to acme and runs none of its files; afkd cloud leave \
          first\n"
     );
 }
 
 #[test]
-fn a_removed_worker_keeps_running_nothing() {
+fn a_removed_machine_keeps_running_nothing() {
     // A machine with no files of its own: joined, it seeds none either.
     let home = tempfile::TempDir::new().expect("a temp home");
     let server = Loopback::builder()
-        .route("GET", "/api/worker", 401, REMOVED)
+        .route("GET", "/api/machine", 401, REMOVED)
         .start();
     plant_membership(home.path(), server.base_url());
 

@@ -1,7 +1,7 @@
 //! `afkd cloud`: joins this machine to an organization on afkd's server, leaves it, or says
 //! which it is in. A join goes through RFC 8628's device flow, a link a person opens to pick the
 //! organization, or through an organization's join key, with no browser; either way it ends
-//! with the worker's credential, kept in afkd's credential file ([`afkd_wire::cloud`]).
+//! with the machine's credential, kept in afkd's credential file ([`afkd_wire::cloud`]).
 //!
 //! Three layers, each tested on its own: the protocol ([`Api`] and the answer parsers, pure
 //! over a status and a body), the device flow's poll as a pure step ([`next_poll`]) inside a
@@ -38,7 +38,7 @@ use crate::fileinstall::arm_services;
 use crate::reloadclient::request_reload;
 use crate::top::Target;
 
-/// afkd's server, where organizations keep their workers.
+/// afkd's server, where organizations keep their machines.
 const CLOUD_URL: &str = "https://app.afkd.sh";
 
 /// Test-only override of [`CLOUD_URL`] for the e2e suite. Not an operator knob: a machine
@@ -67,21 +67,21 @@ const DEVICE_TOKEN: Endpoint = Endpoint {
 };
 
 /// Joins with a join key.
-const WORKERS: Endpoint = Endpoint {
+const MACHINES: Endpoint = Endpoint {
     method: "POST",
-    path: "/api/workers",
+    path: "/api/machines",
 };
 
-/// Asks who the worker is and which worker pools it is in.
-const WORKER: Endpoint = Endpoint {
+/// Asks who the machine is and which configurations it is in.
+const MACHINE: Endpoint = Endpoint {
     method: "GET",
-    path: "/api/worker",
+    path: "/api/machine",
 };
 
 /// Leaves the organization.
 const LEAVE: Endpoint = Endpoint {
     method: "DELETE",
-    path: "/api/worker",
+    path: "/api/machine",
 };
 
 /// The poll failure for a code that ran out of time.
@@ -157,8 +157,8 @@ impl Answer {
 enum Fault {
     /// No answer came, for the transport's reason.
     Unreachable(String),
-    /// The server refused the worker's credential: the worker was removed, or the key it joined
-    /// with was revoked.
+    /// The server refused the machine's credential: the machine was removed, or the key it
+    /// joined with was revoked.
     Refused,
     /// The server said no, in its own sentence, or answered what afkd cannot read.
     Said(String),
@@ -195,7 +195,7 @@ struct DeviceAuthorization {
     interval: u64,
 }
 
-// The device code redeems the worker's credential once a person approves it.
+// The device code redeems the machine's credential once a person approves it.
 impl fmt::Debug for DeviceAuthorization {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DeviceAuthorization")
@@ -207,29 +207,29 @@ impl fmt::Debug for DeviceAuthorization {
     }
 }
 
-/// An approved code's answer to the token request: the worker's credential as RFC 8628's
+/// An approved code's answer to the token request: the machine's credential as RFC 8628's
 /// access token.
 #[derive(Deserialize)]
 struct Granted {
     access_token: String,
     organization: String,
-    worker: String,
+    machine: String,
 }
 
-/// What either join ends with: the worker's credential, its organization and its name.
+/// What either join ends with: the machine's credential, its organization and its name.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 struct Joined {
     credential: String,
     organization: String,
-    worker: String,
+    machine: String,
 }
 
-// The credential is the worker's whole authority on the server.
+// The credential is the machine's whole authority on the server.
 impl fmt::Debug for Joined {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Joined")
             .field("organization", &self.organization)
-            .field("worker", &self.worker)
+            .field("machine", &self.machine)
             .finish_non_exhaustive()
     }
 }
@@ -241,13 +241,13 @@ enum TokenAnswer {
     Error(String),
 }
 
-/// Who the worker is, as the server knows it.
+/// Who the machine is, as the server knows it.
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct Identity {
     organization: String,
-    worker: String,
-    /// The worker pools it is in, by name.
-    pools: Vec<String>,
+    machine: String,
+    /// The configurations it is in, by name.
+    configurations: Vec<String>,
 }
 
 /// What the device flow does after one token answer.
@@ -310,23 +310,23 @@ impl Api {
     fn join_with_key(&self, key: &str, name: &str) -> Result<Joined, Fault> {
         let response = self
             .agent
-            .post(self.url(WORKERS))
+            .post(self.url(MACHINES))
             .header("Authorization", format!("Bearer {key}"))
             .send_form([("name", name)]);
         parse_key_join(&answered(response)?)
     }
 
-    /// Asks who the worker with `credential` is.
-    fn worker(&self, credential: &str) -> Result<Identity, Fault> {
+    /// Asks who the machine with `credential` is.
+    fn machine(&self, credential: &str) -> Result<Identity, Fault> {
         let response = self
             .agent
-            .get(self.url(WORKER))
+            .get(self.url(MACHINE))
             .header("Authorization", format!("Bearer {credential}"))
             .call();
         parse_identity(&answered(response)?)
     }
 
-    /// Takes the worker with `credential` out of its organization.
+    /// Takes the machine with `credential` out of its organization.
     fn leave(&self, credential: &str) -> Result<(), Fault> {
         let response = self
             .agent
@@ -388,7 +388,7 @@ fn parse_token(answer: &Answer) -> Result<TokenAnswer, Fault> {
         return Ok(TokenAnswer::Granted(Joined {
             credential: granted.access_token,
             organization: granted.organization,
-            worker: granted.worker,
+            machine: granted.machine,
         }));
     }
     match (answer.status, serde_json::from_str::<Problem>(&answer.body)) {
@@ -397,25 +397,25 @@ fn parse_token(answer: &Answer) -> Result<TokenAnswer, Fault> {
     }
 }
 
-/// The answer to [`WORKERS`].
+/// The answer to [`MACHINES`].
 fn parse_key_join(answer: &Answer) -> Result<Joined, Fault> {
     if answer.succeeded() {
-        body(WORKERS, answer)
+        body(MACHINES, answer)
     } else {
-        Err(refusal(WORKERS, answer))
+        Err(refusal(MACHINES, answer))
     }
 }
 
-/// The answer to [`WORKER`]: a `401` is a worker the server no longer has.
+/// The answer to [`MACHINE`]: a `401` is a machine the server no longer has.
 fn parse_identity(answer: &Answer) -> Result<Identity, Fault> {
     match answer.status {
-        _ if answer.succeeded() => body(WORKER, answer),
+        _ if answer.succeeded() => body(MACHINE, answer),
         401 => Err(Fault::Refused),
-        _ => Err(refusal(WORKER, answer)),
+        _ => Err(refusal(MACHINE, answer)),
     }
 }
 
-/// The answer to [`LEAVE`]: a `401` is a worker the server no longer has.
+/// The answer to [`LEAVE`]: a `401` is a machine the server no longer has.
 fn parse_left(answer: &Answer) -> Result<(), Fault> {
     match answer.status {
         _ if answer.succeeded() => Ok(()),
@@ -499,17 +499,17 @@ fn rows(rows: &[(&str, &str)]) -> String {
     out
 }
 
-/// What `afkd cloud` prints for a worker the server answered for.
+/// What `afkd cloud` prints for a machine the server answered for.
 fn show_block(identity: &Identity, server: &str) -> String {
-    let pools = if identity.pools.is_empty() {
+    let configurations = if identity.configurations.is_empty() {
         "none: it runs nothing until it is put in one".to_owned()
     } else {
-        identity.pools.join(", ")
+        identity.configurations.join(", ")
     };
     rows(&[
         ("Organization", identity.organization.as_str()),
-        ("Worker", identity.worker.as_str()),
-        ("Worker pools", pools.as_str()),
+        ("Machine", identity.machine.as_str()),
+        ("Configurations", configurations.as_str()),
         ("Server", server),
     ])
 }
@@ -537,8 +537,8 @@ pub fn run_cloud(
     }
 }
 
-/// `afkd cloud`: the organization, the worker and its pools, as the server answers for the
-/// credential at `path`.
+/// `afkd cloud`: the organization, the machine and its configurations, as the server answers
+/// for the credential at `path`.
 fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
     const VERB: &str = "afkd cloud";
     let membership = match cloud::read_at(path) {
@@ -555,10 +555,10 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
     let Membership {
         server,
         organization,
-        worker,
+        machine,
         credential,
     } = &membership;
-    Ok(match Api::new(server).worker(credential) {
+    Ok(match Api::new(server).machine(credential) {
         Ok(identity) => {
             print!("{}", show_block(&identity, server));
             Outcome::Success
@@ -566,7 +566,7 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
         Err(Fault::Refused) => refuse(
             VERB,
             &format!(
-                "{worker} was removed from {organization} on {server}, or the key it joined \
+                "{machine} was removed from {organization} on {server}, or the key it joined \
                  with was revoked: it runs nothing. afkd cloud leave goes back to this \
                  machine's own files."
             ),
@@ -576,7 +576,7 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
                 "{}",
                 rows(&[
                     ("Organization", organization.as_str()),
-                    ("Worker", worker.as_str())
+                    ("Machine", machine.as_str())
                 ])
             );
             refuse(VERB, &fault.message(server))
@@ -604,10 +604,7 @@ fn join(path: &Path, key: Option<&str>) -> Result<Outcome, DefaultConfigPathErro
     let hostname = SystemHost.hostname();
     let name = hostname.trim();
     if name.is_empty() {
-        return Ok(refuse(
-            VERB,
-            "this machine has no hostname to name its worker by",
-        ));
+        return Ok(refuse(VERB, "this machine has no hostname to be named by"));
     }
     let server = server_url();
     let api = Api::new(&server);
@@ -624,7 +621,7 @@ fn join(path: &Path, key: Option<&str>) -> Result<Outcome, DefaultConfigPathErro
     let membership = Membership {
         server,
         organization: joined.organization,
-        worker: joined.worker,
+        machine: joined.machine,
         credential: joined.credential,
     };
     if let Err(err) = cloud::write_at(path, &membership) {
@@ -633,15 +630,15 @@ fn join(path: &Path, key: Option<&str>) -> Result<Outcome, DefaultConfigPathErro
             &format!(
                 "{} joined {}, but its credential could not be written to {}: {err}; remove \
                  it on the organization's page and join again",
-                membership.worker,
+                membership.machine,
                 membership.organization,
                 path.display()
             ),
         ));
     }
     println!(
-        "{} joined {}. It runs nothing until it is put in a worker pool.",
-        membership.worker, membership.organization
+        "{} joined {}. It runs nothing until it is put in a configuration.",
+        membership.machine, membership.organization
     );
     stop_running_daemon()
 }
@@ -797,8 +794,8 @@ fn join_by_link(api: &Api, name: &str, server: &str) -> Result<Joined, String> {
     poll_token(&mut ask, &code, &thread::sleep)
 }
 
-/// `afkd cloud leave`: takes the worker out of its organization and removes the credential at
-/// `path`. A server that no longer has the worker counts as left; one that cannot be reached
+/// `afkd cloud leave`: takes the machine out of its organization and removes the credential at
+/// `path`. A server that no longer has the machine counts as left; one that cannot be reached
 /// keeps the machine in, so it and the organization's page agree.
 fn leave(
     path: &Path,
@@ -834,7 +831,7 @@ fn leave(
     let Membership {
         server,
         organization,
-        worker,
+        machine,
         credential,
     } = &membership;
     match Api::new(server).leave(credential) {
@@ -853,13 +850,13 @@ fn leave(
         return Ok(refuse(
             VERB,
             &format!(
-                "{worker} left {organization}, but {} could not be removed: {err}; remove it \
+                "{machine} left {organization}, but {} could not be removed: {err}; remove it \
                  by hand",
                 path.display()
             ),
         ));
     }
-    println!("{worker} left {organization}: afkd runs this machine's own files again.");
+    println!("{machine} left {organization}: afkd runs this machine's own files again.");
     arm_running_daemon(file_services)
 }
 
@@ -885,9 +882,9 @@ mod tests {
 
     fn joined() -> Joined {
         Joined {
-            credential: "afk_worker_Qm9vZ2xlIGlzIG5vdCBhIGNyZWRlbnRpYWwgYXQgYWxs".to_owned(),
+            credential: "afk_machine_Qm9vZ2xlIGlzIG5vdCBhIGNyZWRlbnRpYWwgYXQgYWxs".to_owned(),
             organization: "acme".to_owned(),
-            worker: "orbit-日本".to_owned(),
+            machine: "orbit-日本".to_owned(),
         }
     }
 
@@ -934,7 +931,7 @@ mod tests {
                 200,
                 &format!(
                     r#"{{"access_token":"{credential}","token_type":"Bearer",
-                        "organization":"acme","worker":"orbit-日本"}}"#
+                        "organization":"acme","machine":"orbit-日本"}}"#
                 ),
             )),
             Ok(TokenAnswer::Granted(joined()))
@@ -956,7 +953,7 @@ mod tests {
             parse_key_join(&answer(
                 201,
                 &format!(
-                    r#"{{"credential":"{credential}","organization":"acme","worker":"orbit-日本"}}"#
+                    r#"{{"credential":"{credential}","organization":"acme","machine":"orbit-日本"}}"#
                 ),
             )),
             Ok(joined())
@@ -980,21 +977,24 @@ mod tests {
             ))
         );
 
-        for pools in [&[][..], &["nightly", "媒体 builds"]] {
-            let listed = serde_json::to_string(pools).unwrap();
+        for configurations in [&[][..], &["nightly", "媒体 builds"]] {
+            let listed = serde_json::to_string(configurations).unwrap();
             assert_eq!(
                 parse_identity(&answer(
                     200,
-                    &format!(r#"{{"organization":"acme","worker":"orbit","pools":{listed}}}"#)
+                    &format!(
+                        r#"{{"organization":"acme","machine":"orbit","configurations":{listed}}}"#
+                    )
                 )),
                 Ok(Identity {
                     organization: "acme".to_owned(),
-                    worker: "orbit".to_owned(),
-                    pools: pools.iter().map(ToString::to_string).collect(),
+                    machine: "orbit".to_owned(),
+                    configurations: configurations.iter().map(ToString::to_string).collect(),
                 })
             );
         }
-        let removed = r#"{"error":"this machine is no worker"}"#;
+        let removed = "{\"error\":\"this machine was removed from its organization, or the key \
+                       it joined with was revoked\"}";
         assert_eq!(parse_identity(&answer(401, removed)), Err(Fault::Refused));
         assert_eq!(parse_left(&answer(204, "")), Ok(()));
         assert_eq!(parse_left(&answer(401, removed)), Err(Fault::Refused));
@@ -1014,12 +1014,12 @@ mod tests {
         );
         let sentence = unread(parse_key_join(&answer(201, r#"{"credential":"x"}"#)).unwrap_err());
         assert!(
-            sentence.starts_with("POST /api/workers answered 201 with a body afkd cannot read: "),
+            sentence.starts_with("POST /api/machines answered 201 with a body afkd cannot read: "),
             "{sentence}"
         );
         let sentence = unread(parse_identity(&answer(200, "{}")).unwrap_err());
         assert!(
-            sentence.starts_with("GET /api/worker answered 200 "),
+            sentence.starts_with("GET /api/machine answered 200 "),
             "{sentence}"
         );
         // A refusal with no sentence, from a proxy in front of the server, names the status.
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(
             parse_left(&answer(500, "")),
             Err(Fault::Said(
-                "DELETE /api/worker answered 500 with no reason".to_owned()
+                "DELETE /api/machine answered 500 with no reason".to_owned()
             ))
         );
     }
@@ -1150,28 +1150,28 @@ mod tests {
     }
 
     #[test]
-    fn the_show_block_aligns_its_values_and_says_what_no_pool_means() {
-        let identity = |pools: &[&str]| Identity {
+    fn the_show_block_aligns_its_values_and_says_what_no_configuration_means() {
+        let identity = |configurations: &[&str]| Identity {
             organization: "acme".to_owned(),
-            worker: "orbit-日本".to_owned(),
-            pools: pools.iter().map(ToString::to_string).collect(),
+            machine: "orbit-日本".to_owned(),
+            configurations: configurations.iter().map(ToString::to_string).collect(),
         };
         assert_eq!(
             show_block(&identity(&[]), "https://app.afkd.sh"),
-            "Organization  acme\n\
-             Worker        orbit-日本\n\
-             Worker pools  none: it runs nothing until it is put in one\n\
-             Server        https://app.afkd.sh\n"
+            "Organization    acme\n\
+             Machine         orbit-日本\n\
+             Configurations  none: it runs nothing until it is put in one\n\
+             Server          https://app.afkd.sh\n"
         );
         assert_eq!(
             show_block(
                 &identity(&["nightly", "媒体 builds"]),
                 "http://127.0.0.1:8080"
             ),
-            "Organization  acme\n\
-             Worker        orbit-日本\n\
-             Worker pools  nightly, 媒体 builds\n\
-             Server        http://127.0.0.1:8080\n"
+            "Organization    acme\n\
+             Machine         orbit-日本\n\
+             Configurations  nightly, 媒体 builds\n\
+             Server          http://127.0.0.1:8080\n"
         );
     }
 
@@ -1222,7 +1222,7 @@ mod tests {
         ];
         for (shown, secret) in shown
             .iter()
-            .zip(["afk_join_", "afk_worker_", "Zm9vYmFyYmF6"])
+            .zip(["afk_join_", "afk_machine_", "Zm9vYmFyYmF6"])
         {
             assert!(!shown.contains(secret), "{shown}");
         }

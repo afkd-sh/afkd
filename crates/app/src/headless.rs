@@ -588,8 +588,8 @@ fn headless_reload(
     }
     // A machine joined to an organization runs none of its files, so its reload builds the
     // empty config and reads no file and no plugin. A credential file that does not read keeps
-    // the last good config: taken for none, it would run the files of a machine meant to be a
-    // worker.
+    // the last good config: taken for none, it would run the files of a machine meant to run an
+    // organization's configurations.
     let joined = match afkd_wire::cloud::read() {
         Ok(joined) => joined,
         Err(err) => {
@@ -602,7 +602,7 @@ fn headless_reload(
     let (providers, build) = if let Some(membership) = joined {
         log_detail(&format!(
             "joined {} as {}: runs none of this machine's files",
-            membership.organization, membership.worker
+            membership.organization, membership.machine
         ));
         let empty = ReloadBuild::Ready {
             config: Box::default(),

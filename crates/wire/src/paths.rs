@@ -125,7 +125,7 @@ pub const CLAIM_JOURNAL_FILENAME: &str = "claims.json";
 /// The due-journal filename.
 pub const DUE_JOURNAL_FILENAME: &str = "due.json";
 
-/// The credential-file filename: the organization this machine is a worker of, and the
+/// The credential-file filename: the organization this machine is joined to, and the
 /// credential it joined with. Absent while the machine runs its own files.
 pub const CLOUD_FILENAME: &str = "cloud.json";
 

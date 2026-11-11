@@ -134,7 +134,7 @@ impl DaemonLog {
     /// does not run: written once, at start, so an edit that does nothing has its reason.
     pub(crate) fn files_not_run(&self, organization: &str, config_dir: &Path) {
         self.event(&format!(
-            "warning: this machine is a worker of {organization}: the config in {} is not run; \
+            "warning: this machine is joined to {organization}: the config in {} is not run; \
              afkd cloud leave goes back to it",
             config_dir.display()
         ));
@@ -365,7 +365,7 @@ mod tests {
             fixed(),
         );
         log.files_not_run("acme", Path::new("/home/ゆき/.config/afkd"));
-        let expected = "260626 17:42:09.123 warning: this machine is a worker of acme: the config \
+        let expected = "260626 17:42:09.123 warning: this machine is joined to acme: the config \
                         in /home/ゆき/.config/afkd is not run; afkd cloud leave goes back to it\n";
         assert_eq!(file.text(), expected);
         assert_eq!(journal.text(), expected);
