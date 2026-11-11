@@ -11,7 +11,7 @@ pub enum RunKind<'a> {
     Interval,
     /// A manual `t` run: `m` in the attempt slot.
     Manual,
-    /// A unit-driven forge/board run: `-<kind>-<id>-<attempt>`.
+    /// A unit-driven run (an issue, pull request or card): `-<kind>-<id>-<attempt>`.
     Unit {
         /// The trigger's run-id word (`issue`/`pr`/`mr`/`card`, or a plugin kind's
         /// declared `run_kind`).

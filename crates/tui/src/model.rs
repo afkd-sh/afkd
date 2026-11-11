@@ -10223,7 +10223,7 @@ mod tests {
         m.apply(
             ServiceEvent::Errored {
                 service: "selfdev.develop.2".into(),
-                reason: "poll: forge unreachable".into(),
+                reason: "poll: tracker unreachable".into(),
             },
             t + secs(320),
         );
@@ -10246,7 +10246,7 @@ mod tests {
             (last.at, last.outcome),
             (t + secs(310), LastRunOutcome::Failed)
         );
-        assert_eq!(row.last_error.as_deref(), Some("poll: forge unreachable"));
+        assert_eq!(row.last_error.as_deref(), Some("poll: tracker unreachable"));
         assert_eq!(row.breadcrumb, "review › lint");
         assert_eq!(row.next_run_at, Some(t + secs(600)), "the soonest copy's");
         assert_eq!(row.badge, Badge::Idle, "every copy settled");

@@ -131,8 +131,9 @@ pub fn run_headless(
         });
     }
 
-    // The claim journal must exist before services build, since the forge factories read it.
-    // It snapshots the last run's leftover claims as crash victims, released at first poll.
+    // The claim journal must exist before services build, since a unit-driven trigger's factory
+    // reads it. It snapshots the last run's leftover claims as crash victims, released at first
+    // poll.
     if let Ok(path) = afkd_wire::paths::state_path(afkd_wire::paths::CLAIM_JOURNAL_FILENAME) {
         crate::set_claim_journal(Arc::new(crate::FileClaimJournal::load(path)));
     }

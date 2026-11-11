@@ -6374,7 +6374,7 @@ mod tests {
     // ---- a trigger that fails its own service: the crash park's second entry point ----
 
     /// The condition a fatal claim verdict reports, verbatim in shape — an
-    /// operator-facing sentence naming the forge's *definite* answer, with the label's
+    /// operator-facing sentence naming the tracker's *definite* answer, with the label's
     /// own curly quotes and a status in it, not `boom`.
     const DRIVE_FAULT: &str =
         "label “afkd/claimed” cannot be created on acme/widgets: 403 forbidden";
@@ -6512,7 +6512,7 @@ mod tests {
     fn a_drive_fault_parks_the_service_so_a_start_re_arms_it() {
         // The drive side, end to end: the faulted arm announces itself, the supervisor joins
         // it and parks the entry `Stopped`, and a `Start` genuinely re-arms: the operator
-        // fixes the forge permission and starts the service again. Were nothing to join a
+        // fixes the tracker permission and starts the service again. Were nothing to join a
         // trigger that returns, the entry would stay `Running` over a dead handle and refuse
         // every later `Start`.
         let runner = StepLogRunner::new();

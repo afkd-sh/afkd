@@ -9,7 +9,7 @@
 //! no ageing. `init`/`cleanup` never take the lane: a service parked on `init` has not
 //! armed, and a `Restart` would hang for a lane-mate's run.
 //!
-//! A claim-bearing (forge) trigger acquires before it polls, because its beat does
+//! A claim-bearing (unit-driven) trigger acquires before it polls, because its beat does
 //! irreversible remote work, and announces its wait as
 //! [`Reporter::queue_waiting_to_poll`](crate::report::Reporter::queue_waiting_to_poll),
 //! since it has claimed nothing yet. The [`QueuedRunner`] beneath it re-acquires on the
@@ -50,7 +50,7 @@ struct SlotState {
     /// silently wedge the lane shut; a declared 0 is a pause the operator asked for.
     capacity: usize,
     /// The threads the live guards belong to. A second acquire from a thread already here is
-    /// a re-entry, granted a no-op guard with no ticket. This exists only for a forge trigger
+    /// a re-entry, granted a no-op guard with no ticket. This exists only for a unit-driven trigger
     /// that holds the lane above its poll and then runs through [`QueuedRunner`] inline on the
     /// same thread; a runner that handed a run to another thread would park that thread until
     /// the stop. A set, because past capacity 1 several threads hold the lane at once.
@@ -460,7 +460,7 @@ impl QueueRegistry {
 ///
 /// Wired outside the `ReportingRunner` so the wait can be announced before the run: the
 /// run span then excludes the wait, and a run whose wait the stop cuts short returns
-/// [`RunFacts::none`] without reaching the reporter. A forge trigger already holds the
+/// [`RunFacts::none`] without reaching the reporter. A unit-driven trigger already holds the
 /// lane, so its acquire here is a re-entrant no-op; its beat announced both edges.
 pub struct QueuedRunner {
     inner: Arc<dyn StepsRunner + Send + Sync>,
@@ -1410,7 +1410,7 @@ mod tests {
 
     #[test]
     fn a_reentrant_acquire_on_a_wide_lane_takes_no_ticket_and_frees_nothing() {
-        // AC E′: the forge shape — a claim-bearing beat holding the lane above its poll
+        // The unit-driven shape — a claim-bearing beat holding the lane above its poll
         // and running through the decorator beneath it on the same thread — on a lane
         // several threads hold at once. The carve-out now asks the holder SET, so a
         // second holder beside this thread cannot make the re-entry look like a waiter.

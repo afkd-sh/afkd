@@ -2552,8 +2552,9 @@ impl Reporter for RecordingReporter {
     }
     fn check_started(&self, service: &str) {
         // Recorded unconditionally, like `queue_waiting`: the pair fires on every beat of
-        // a poller — an *uncontended* one included — but only ever from a forge trigger's
-        // `drive_poll_loop`, so it still cannot splice into a non-forge exact-match vector.
+        // a poller — an *uncontended* one included — but only ever from a unit-driven
+        // trigger's `drive_poll_loop`, so it still cannot splice into the exact-match vector
+        // of any other trigger.
         self.push(format!("checking:{service}"));
     }
     fn check_finished(&self, service: &str) {

@@ -727,7 +727,7 @@ mod tests {
         )
     }
 
-    /// A realistic provider manifest: a forge-shaped main trigger with two required
+    /// A realistic provider manifest: a unit-driven main trigger with two required
     /// credentials, a `list` filter and a duration-typed poll interval, plus a worker kind
     /// with a duration of its own — the shape a real out-of-tree provider would ship, not a
     /// one-key placeholder.

@@ -3113,7 +3113,7 @@ mod tests {
         // `HomeUnset` fault the CLI renders through the config banner; and all seven
         // per-daemon state files resolve under the state directory and nowhere else, the run
         // corpus moving **with** them. Three of the leaves (`claims.json`,
-        // `codex-sessions.json`, `due.json`) are only materialised by a real forge claim,
+        // `codex-sessions.json`, `due.json`) are only materialised by a real unit claim,
         // codex conversation or `catch_up` timer, so this is where their placement is pinned.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let cfg = load_src(&named_service_src("alpha", "manual", ""));
@@ -3738,7 +3738,7 @@ mod tests {
 
     // --- ADR-0082: kinds resolved from an installed plugin manifest ---------------
 
-    /// A realistic provider manifest for the wiring tests: a forge-shaped main trigger
+    /// A realistic provider manifest for the wiring tests: a unit-driven main trigger
     /// with two required credentials, a `list` filter and a duration-typed poll interval,
     /// plus a worker kind with a duration of its own.
     fn plugin_manifest() -> &'static str {

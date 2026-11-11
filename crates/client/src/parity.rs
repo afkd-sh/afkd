@@ -86,10 +86,10 @@
 //! 16. [`console_tui_and_json_surfaces_neutralize_one_hostile_line_alike`] — one log line is
 //!     rendered by three sibling surfaces: the headless console ([`StdioSink`]), the
 //!     interactive ring (`ChannelLogSink`) and the structured stream (`JsonSink`, which also
-//!     writes `daemon.log`). A line is not always afkd's own text — a forge trigger narrates a
-//!     tracker title a stranger typed — so all three must neutralize it, and the two *render*
-//!     surfaces must do so **identically**. A surface that did not would hand that stranger a
-//!     write primitive on the operator's terminal.
+//!     writes `daemon.log`). A line is not always afkd's own text — a unit-driven trigger
+//!     narrates a tracker title a stranger typed — so all three must neutralize it, and the two
+//!     *render* surfaces must do so **identically**. A surface that did not would hand that
+//!     stranger a write primitive on the operator's terminal.
 //!
 //! 17. [`the_reload_line_a_script_prints_equals_the_one_the_footer_flashes`] — one reload
 //!     outcome is reported by two surfaces: the dashboard footer flashes
@@ -611,8 +611,11 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
 ///   decompose into one entry per physical line),
 /// - an **unterminated** child line mid-run (`printf '%s' …`), which `run.log` must end so
 ///   the record after it is not read back as the same line,
-/// - It carries the `DEL` and the astral codepoint deliberately: without them the JSON
-///   surface's no-exceptions assertion below would hold vacuously,
+/// - a **hostile tracker title** narrated by a unit-driven trigger:
+///   an SGR pair, an OSC introducer with its `BEL`, a bidi override/pop pair, CJK, a
+///   zero-width space, a BOM, a raw `DEL` and an **astral** tag character. It carries the
+///   `DEL` and the astral codepoint deliberately: without them the JSON surface's
+///   no-exceptions assertion below would hold vacuously,
 /// - and a final **unterminated** line (a run killed mid-write).
 fn log_fixture() -> Vec<&'static [u8]> {
     vec![
@@ -629,7 +632,7 @@ fn log_fixture() -> Vec<&'static [u8]> {
     ]
 }
 
-/// The narration shape a forge trigger emits for a work item whose title a stranger typed
+/// The narration shape a unit-driven trigger emits for a work item whose title a stranger typed
 /// into a public board (a tracker plugin's claim line, reproduced here because
 /// that builder lives in the plugin). Written with `\u{…}` escapes so this repo's sources
 /// stay free of literal format characters.
@@ -742,7 +745,7 @@ fn console_tui_and_json_surfaces_neutralize_one_hostile_line_alike() {
     // Criterion 16: one log line is rendered by **three** sibling surfaces — the
     // headless console (`StdioSink`), the interactive ring (`ChannelLogSink`) and the
     // structured stream (`JsonSink`, which also writes `daemon.log`). The line is not always
-    // afkd's own text: a forge trigger narrates a tracker title a stranger typed. A surface
+    // afkd's own text: a unit-driven trigger narrates a tracker title a stranger typed. A surface
     // that did not neutralize it would hand that stranger a write primitive on the
     // operator's terminal.
     //

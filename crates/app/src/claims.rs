@@ -1,10 +1,10 @@
-//! The file-backed claim journal: persists the in-flight forge unit keys to `claims.json`, so
-//! a crash mid-run is recoverable. At load it freezes the persisted set as the crash victims,
-//! and [`in_flight`](FileClaimJournal::in_flight) answers from that snapshot, so a claim made
-//! this run is never reaped, even by a trigger a reload rebuilt. The one writer that grows it
-//! is [`abandon`](FileClaimJournal::abandon), for a unit whose run is already over but whose
-//! terminal state never reached the remote. One journal per process, like the per-home lock.
-//! Owner keys are case-folded, so renaming a service's case reads the same journal back.
+//! The file-backed claim journal: persists the in-flight keys of unit-driven triggers to
+//! `claims.json`, so a crash mid-run is recoverable. At load it freezes the persisted set as the
+//! crash victims, and [`in_flight`](FileClaimJournal::in_flight) answers from that snapshot, so a
+//! claim made this run is never reaped, even by a trigger a reload rebuilt. The one writer that
+//! grows it is [`abandon`](FileClaimJournal::abandon), for a unit whose run is already over but
+//! whose terminal state never reached the remote. One journal per process, like the per-home
+//! lock. Owner keys are case-folded, so renaming a service's case reads the same journal back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

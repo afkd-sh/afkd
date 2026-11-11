@@ -782,7 +782,7 @@ mod tests {
         );
     }
 
-    /// The narration a forge trigger emits for a **hostile** work item, as the raw bytes
+    /// The narration a unit-driven trigger emits for a **hostile** work item, as the raw bytes
     /// the sink receives. It carries
     /// an SGR colour pair, an unterminated-payload OSC introducer with its `BEL`, a bidi
     /// override/pop pair, a zero-width space, a BOM, a raw `DEL`, CJK, and an **astral**

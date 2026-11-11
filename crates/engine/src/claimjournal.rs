@@ -1,4 +1,4 @@
-//! The claim-journal seam (ADR-0059): the port a forge trigger records its in-flight
+//! The claim-journal seam (ADR-0059): the port a unit-driven trigger records its in-flight
 //! claimed work through. A process that dies between a remote claim and the run's end
 //! would leak the claim, so on the next start the trigger releases every unit a previous
 //! run left in flight and retries it from the top. `owner` scopes keys to one service.
@@ -53,7 +53,7 @@ impl ClaimTracker {
     }
 }
 
-/// The port a forge trigger records its in-flight claimed units through. Every method is
+/// The port a unit-driven trigger records its in-flight claimed units through. Every method is
 /// infallible to the caller: a journal I/O fault must never disturb a run.
 pub trait ClaimJournal: Send + Sync {
     /// Records that `key` is now in-flight for `owner`.
