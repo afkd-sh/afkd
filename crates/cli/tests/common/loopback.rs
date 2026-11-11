@@ -31,6 +31,8 @@ pub(crate) struct Captured {
     pub method: String,
     /// The request target (`path?query`).
     pub target: String,
+    /// Each header as sent, its name lowercased, in order.
+    pub headers: Vec<(String, String)>,
     /// The request body (empty when none).
     pub body: String,
 }
@@ -39,6 +41,14 @@ impl Captured {
     /// The path with any `?query` stripped.
     pub(crate) fn path(&self) -> &str {
         self.target.split('?').next().unwrap_or("")
+    }
+
+    /// The value of the header `name`, given lowercased, when the request sent it.
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(sent, _)| sent == name)
+            .map(|(_, value)| value.as_str())
     }
 }
 
@@ -157,6 +167,7 @@ fn handle_conn(
     let method = parts.next().unwrap_or("").to_owned();
     let target = parts.next().unwrap_or("").to_owned();
     let mut content_length = 0usize;
+    let mut headers = Vec::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() {
@@ -166,8 +177,12 @@ fn handle_conn(
         if trimmed.is_empty() {
             break;
         }
-        if let Some(rest) = trimmed.to_ascii_lowercase().strip_prefix("content-length:") {
-            content_length = rest.trim().parse().unwrap_or(0);
+        if let Some((name, value)) = trimmed.split_once(':') {
+            let name = name.trim().to_ascii_lowercase();
+            if name == "content-length" {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+            headers.push((name, value.trim().to_owned()));
         }
     }
     let mut body = vec![0u8; content_length];
@@ -196,6 +211,7 @@ fn handle_conn(
         .push(Captured {
             method,
             target,
+            headers,
             body: String::from_utf8_lossy(&body).into_owned(),
         });
     let _ = stream.write_all(response.as_bytes());

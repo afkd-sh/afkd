@@ -103,6 +103,10 @@ afkd self-update [--nightly | --stable]   replace a release binary with the newe
                                           to the other channel; refuses a source build or a
                                           package manager's binary; AFKD_RELEASES_URL replaces
                                           https://github.com/afkd-sh/afkd/releases
+afkd cloud [join [--key KEY]|leave]       join this host to an organization on app.afkd.sh,
+                                          by a link a person opens or with a join key, leave
+                                          it, or show which it is in; the credential is kept
+                                          in the state dir, never in a .afkd file
 afkd [@host[:port]] runs [SERVICE]        list a daemon's run corpus, newest first; the
                                           <svc>/<run> pair feeds afkd trace
 afkd trace <svc>/<run>                    render a run's tree offline from its

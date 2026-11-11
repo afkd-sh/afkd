@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 
+use afkd_client::CloudAction;
 use afkd_wire::verb::ControlVerb;
 use anyhow::Result;
 use lexopt::prelude::*;
@@ -132,6 +133,9 @@ pub(crate) enum Route {
         /// The target with its sigil stripped; `None` is local or the configured default.
         target: Option<String>,
     },
+    /// Joins this machine to an organization on afkd's server, leaves it, or says which it is
+    /// in. Host-local, so a target is refused.
+    Cloud(CloudAction),
     /// Formats `.afkd` files in place: files, directories to walk, or a lone `-` for stdin.
     Fmt {
         /// The paths as typed; empty is the current directory, and a `-` only arrives alone.
@@ -179,6 +183,8 @@ enum Command {
     /// Not a [`ControlVerb`]: it names a lane, not a service.
     Queue,
     Fmt,
+    /// Its one positional is an action word, `join` or `leave`, never a path or a service.
+    Cloud,
 }
 
 /// The command a bare word names. Every command word is reserved: a config file named
@@ -204,6 +210,7 @@ fn command_word(word: &str) -> Option<Command> {
         "runs" => Command::Runs,
         "queue" => Command::Queue,
         "fmt" => Command::Fmt,
+        "cloud" => Command::Cloud,
         // Not the plain `uninstall`, which is the plugin verb's.
         "self-uninstall" => Command::SelfUninstall,
         "self-update" => Command::SelfUpdate,
@@ -256,6 +263,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // `--install FILE`: whether it was given, and its file, `None` when it had none.
     let mut install_seen = false;
     let mut install_file: Option<String> = None;
+    // `--key KEY`: whether it was given, and its key.
+    let mut key_seen = false;
+    let mut key: Option<String> = None;
     // Flags resolved once the command word is known, so they are position-free.
     let mut abandon_seen = false;
     let mut check_seen = false;
@@ -318,6 +328,18 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 install_seen = true;
                 if let Ok(value) = parser.value() {
                     install_file = Some(value.to_string_lossy().into_owned());
+                }
+            }
+            Long("key") => {
+                // A second `--key`, or one with no key, is refused by name, with no `?` for the
+                // same reason as `--log-format`'s.
+                if key_seen {
+                    unrecognized.push("--key".to_owned());
+                }
+                key_seen = true;
+                match parser.value() {
+                    Ok(value) => key = Some(value.to_string_lossy().into_owned()),
+                    Err(_) => unrecognized.push("--key".to_owned()),
                 }
             }
             Long("abandon") => abandon_seen |= bare(&mut parser, "--abandon", &mut unrecognized),
@@ -399,6 +421,21 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         if seen && !self_uninstall {
             unrecognized.push(flag.to_owned());
         }
+    }
+    // `cloud` takes one action word, `join` or `leave`, and shows without one. `--key` belongs
+    // to `cloud join` alone, refused by name anywhere else.
+    let mut cloud_action = None;
+    if command == Some(Command::Cloud)
+        && positional
+            .as_deref()
+            .is_some_and(|word| !matches!(word, "join" | "leave"))
+    {
+        unrecognized.extend(positional.take());
+        cloud_action = Some("afkd cloud takes join or leave: afkd cloud join");
+    }
+    let joining = command == Some(Command::Cloud) && positional.as_deref() == Some("join");
+    if key_seen && !joining {
+        unrecognized.push("--key".to_owned());
     }
     // `--nightly` and `--stable` belong to `self-update` alone, refused by name anywhere
     // else, and refused together there: each names the one channel to move to.
@@ -524,7 +561,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     }
 
     if !unrecognized.is_empty() {
-        return Ok(match host_local.or(stdin_alone).or(one_channel) {
+        let hint = host_local.or(stdin_alone).or(cloud_action).or(one_channel);
+        return Ok(match hint {
             Some(hint) => Route::Unrecognized {
                 words: unrecognized,
                 hint: Some(hint.to_owned()),
@@ -591,6 +629,12 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             paths: fmt_paths,
             check,
         }),
+        // Any other action word was refused above, so a positional here is `join` or `leave`.
+        Some(Command::Cloud) => Ok(Route::Cloud(match positional.as_deref() {
+            Some("join") => CloudAction::Join { key },
+            Some("leave") => CloudAction::Leave,
+            _ => CloudAction::Show,
+        })),
         Some(Command::SelfUninstall) => Ok(Route::SelfUninstall {
             yes: yes_seen,
             config: config_seen,
@@ -630,8 +674,8 @@ fn remote_config_word(command: Option<Command>) -> Option<&'static str> {
 }
 
 /// The `→` line for a target given to a host-local command: the verbs that act on this
-/// machine's plugins root, `lint`, which reads this machine's config files, and
-/// `self-uninstall` and `self-update`, which act on this machine's own afkd.
+/// machine's plugins root, `lint`, which reads this machine's config files, `self-uninstall`
+/// and `self-update`, which act on this machine's own afkd, and `cloud`.
 fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
     match command {
         Some(Command::Install) => {
@@ -654,6 +698,9 @@ fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
         }
         Some(Command::SelfUpdate) => {
             Some("self-update replaces this host's own afkd: run it on that host instead")
+        }
+        Some(Command::Cloud) => {
+            Some("cloud joins this machine to an organization: run it on that host instead")
         }
         _ => None,
     }
@@ -717,6 +764,7 @@ mod tests {
             "fmt",
             "self-uninstall",
             "self-update",
+            "cloud",
         ] {
             assert!(command_word(word).is_some(), "{word}");
             assert_eq!(script_candidate(&words(&[word, "s.afkd"])), None, "{word}");
@@ -827,6 +875,73 @@ mod tests {
         }
         // Help still wins over a well-formed `--install`.
         assert_eq!(route(&["--install", "a.afkd", "--help"]), Route::Help);
+    }
+
+    #[test]
+    fn cloud_takes_one_action_word_and_its_key_belongs_to_join_alone() {
+        const ACTION: &str = "afkd cloud takes join or leave: afkd cloud join";
+        let join = |key: Option<&str>| Route::Cloud(CloudAction::Join { key: owned(key) });
+        // No action word shows, and the key is position-free in both spellings, as typed.
+        for (argv, want) in [
+            (&["cloud"][..], Route::Cloud(CloudAction::Show)),
+            (&["cloud", "join"], join(None)),
+            (&["cloud", "leave"], Route::Cloud(CloudAction::Leave)),
+            (
+                &["cloud", "join", "--key", "afk_join_Zm9v-Ym_Fy"],
+                join(Some("afk_join_Zm9v-Ym_Fy")),
+            ),
+            (
+                &["--key", "afk_join_k", "cloud", "join"],
+                join(Some("afk_join_k")),
+            ),
+            (
+                &["cloud", "--key=afk_join_k", "join"],
+                join(Some("afk_join_k")),
+            ),
+            (&["cloud", "join", "--key", ""], join(Some(""))),
+            (&["cloud", "join", "--help"], Route::Help),
+        ] {
+            assert_eq!(route(argv), want, "{argv:?}");
+        }
+        for (argv, want) in [
+            // An action word it does not take says which it does, and a surplus refuses.
+            (&["cloud", "frob"][..], hinted(&["frob"], ACTION)),
+            (&["cloud", "./join"], hinted(&["./join"], ACTION)),
+            (
+                &["cloud", "Join", "--key", "k"],
+                hinted(&["Join", "--key"], ACTION),
+            ),
+            (&["cloud", "join", "extra"], refused(&["extra"])),
+            (&["cloud", "leave", "join"], refused(&["join"])),
+            // `--key` beside anything but `cloud join`, with no key, or twice.
+            (&["cloud", "leave", "--key", "k"], refused(&["--key"])),
+            (&["cloud", "--key", "k"], refused(&["--key"])),
+            (&["status", "--key", "k"], refused(&["--key"])),
+            (&["--key", "k"], refused(&["--key"])),
+            (&["cloud", "join", "--key"], refused(&["--key"])),
+            (
+                &["cloud", "join", "--key", "a", "--key", "b"],
+                refused(&["--key"]),
+            ),
+            // The run-only flags, and a target: it joins the machine it runs on.
+            (&["cloud", "--managed"], refused(&["--managed"])),
+            (
+                &["cloud", "join", "--log-format=json"],
+                refused(&["--log-format"]),
+            ),
+            (
+                &["@orion", "cloud"],
+                hinted(
+                    &["@orion"],
+                    "cloud joins this machine to an organization: run it on that host instead",
+                ),
+            ),
+        ] {
+            assert_eq!(route(argv), want, "{argv:?}");
+        }
+        // A reserved word, so a file named `cloud` is spelled `./cloud`.
+        assert_eq!(script_candidate(&words(&["cloud"])), None);
+        assert_eq!(route(&["./cloud"]), run(Some("./cloud")));
     }
 
     #[test]

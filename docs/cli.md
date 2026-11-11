@@ -46,6 +46,9 @@ run; this page is the reference.
 | `afkd reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
 | `afkd queue [NAME] [CAPACITY]` | an optional lane, an optional capacity | Lists a daemon's queue lanes, reads one lane's capacity, or sets it for as long as the daemon lives. |
 | `afkd fmt [PATH...]` | files, directories, or `-` | Rewrites `.afkd` files in the one canonical style, in place; with `--check`, only lists the ones that would change. |
+| `afkd cloud` | nothing | Says which organization on app.afkd.sh this machine is a worker of, as which worker and in which worker pools, or that it runs its own files. |
+| `afkd cloud join [--key KEY]` | an optional join key | Joins this machine to an organization, by a link a person opens or with the organization's join key. |
+| `afkd cloud leave` | nothing | Takes this machine out of its organization and deletes its credential. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/daemon.afkd`). At most one positional argument is accepted:
@@ -66,7 +69,9 @@ The three plugin verbs take the one positional too, and are the only commands wh
 positional is neither a config file nor a service: `install` takes a **required**
 source, `uninstall` a **required** plugin name, and `update` an optional one — omit it
 and every installed plugin is swept. `tool-proxy` takes one **required** positional, the
-socket of the tool server afkd opened for an agent.
+socket of the tool server afkd opened for an agent. `cloud` takes one optional positional,
+an action word, `join` or `leave`, and nothing beyond it; omit it and `cloud` says which
+organization the machine is in.
 
 Every command word is reserved, so a config file that happens to share one of
 their names is spelled with a path: `afkd ./stop` runs a file called `stop`,
@@ -1388,6 +1393,75 @@ It exits `0` when every file is formatted (or already was), `1` when any file di
 parse or could not be read or written, and `1` under `--check` when anything would
 change. To keep a repository formatted, run `afkd fmt --check .` in CI.
 
+### `afkd cloud` — join this machine to an organization
+
+afkd runs in one of two modes. On its own, it runs the config in its files. Joined to an
+organization on [app.afkd.sh](https://app.afkd.sh), it is one of that organization's
+**workers**, named after the machine's hostname. `afkd cloud join` and `afkd cloud leave`
+move the machine between the two, and a bare `afkd cloud` says which it is in:
+
+```text
+Organization  acme
+Worker        orbit
+Worker pools  none: it runs nothing until it is put in one
+Server        https://app.afkd.sh
+```
+
+On its own, it prints `This machine is in no organization: afkd runs its own files,` and the
+path of the config it runs.
+
+**Joining by a link.** `afkd cloud join` prints a link and a short code, the OAuth device flow
+`gh auth login` uses, then waits:
+
+```text
+Open this link to join orbit to an organization:
+  https://app.afkd.sh/device?code=WDJB-MJHT
+Check that the page shows the code WDJB-MJHT. Waiting…
+orbit joined acme. It runs nothing until it is put in a worker pool.
+```
+
+Open the link on any machine, sign in, check that the page shows the same code, and pick one
+of the organizations you are in. The command then ends by naming the organization it joined.
+A code lives 15 minutes; once it expires, run `afkd cloud join` again.
+
+**Joining with a key.** `afkd cloud join --key KEY` joins with a join key from the
+organization's Join keys page, with no browser, so a script can join many machines. Revoking
+the key on that page removes every machine that joined with it.
+
+**One organization at a time.** On a joined machine, `afkd cloud join` is refused, names the
+organization to leave first, and sends nothing.
+
+**What a joined machine runs.** A joined daemon runs none of the config in its files and
+leaves them untouched: it starts with no service, and a reload while it is joined adds none.
+Until it is put in a worker pool, it runs nothing. Started bare, `afkd` names the organization;
+given a config path, it is refused until you leave. On a machine whose daemon is running,
+`afkd cloud join` stops each of its services, as `afkd stop` does, so a run in flight finishes
+and no new one starts, and then reloads it. A credential file that cannot be read keeps the
+daemon from starting, and a reload from going live, rather than run the files of a machine
+meant to be a worker.
+
+**The credential** the machine joined with is kept in afkd's state directory, as
+`~/.local/state/afkd/cloud.json`, readable by you alone, and never in a `.afkd` file. The
+server keeps only its hash.
+
+**Removed on the page.** An owner removes a worker on the organization's Machines page. A
+worker removed there, or one whose key was revoked, is refused at once: `afkd cloud` says it
+was removed and exits `1`. It stays joined on this machine, running nothing, until you leave.
+
+**Leaving.** `afkd cloud leave` takes the machine out of its organization and deletes the
+credential, so afkd goes back to the config in its files. A running daemon reloads them and
+starts the services that start with it, as [`afkd --install`](#afkd---install-file--hand-a-files-services-to-the-daemon)
+does; one with `autostart false` stays stopped. A worker the server has already
+removed counts as left. When the server cannot be reached, the machine stays in and the
+command exits `1`, so the machine and the organization's Machines page agree: remove the worker
+there, then leave. A credential file that cannot be read is removed, and the command says
+that the page may still list the machine.
+
+- **Exit codes.** `0` when the command did what it was asked; `1` when a join or a leave was
+  refused or failed, the server could not be reached, or the worker was removed; `2` for an
+  action word other than `join` or `leave`, a surplus positional, or `--key` beside anything
+  but `cloud join`.
+
 ---
 
 ## The afkd top dashboard
@@ -1529,20 +1603,21 @@ Windows Terminal) and square ends elsewhere, eight columns in all.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `self-update`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The four verbs that read and write this host's own plugins root, `plugins`, `install`, `update` and `uninstall`, then `lint`, which reads this host's config files, and `self-uninstall` and `self-update` say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
+| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `self-update`, `cloud`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The four verbs that read and write this host's own plugins root, `plugins`, `install`, `update` and `uninstall`, then `lint`, which reads this host's config files, `self-uninstall` and `self-update`, and `cloud`, which joins this machine to an organization, say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
 | `--log-format console\|json` | the bare run, `afkd validate`, `afkd doctor` and `afkd lint` | For the run, the format of afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate`, `doctor` and `lint`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
 | `--install FILE` | alone | Copies a `.afkd` file into the daemon's config folder and hands it to a running daemon: [`afkd --install FILE`](#afkd---install-file--hand-a-files-services-to-the-daemon). Beside a command word, a config path, a target or another run option it is unrecognised input. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
 | `--check` | `afkd fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
+| `--key KEY` | `afkd cloud join` only | Joins with the organization's join key, from its Join keys page, with no browser: [`afkd cloud join --key KEY`](#afkd-cloud--join-this-machine-to-an-organization). Anywhere in the arguments; with no key, given twice, or beside any other command it is unrecognised input. |
 | `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes every item but your configuration without asking, `--config` adds the configuration too, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
 | `--nightly`, `--stable` | `afkd self-update` only | Moves afkd to the newest release of that channel: the nightly built from every master push, or the newest stable release. One of the two at most. Anywhere in the arguments; beside any other command they are unrecognised input. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
 | `-V`, `--version` | anywhere | Prints the version string and exits `0`: `0.2.600`, or on a nightly release binary `0.2.600 (nightly <commit>)` with the full commit hash it was built from. |
 
 `--managed` is run-only, `--log-format` belongs to the run, `validate`, `doctor` and `lint`,
-`--check` to `fmt`, `--yes`, `--config` and `--dry-run` to `self-uninstall`, and
-`--nightly` and `--stable` to `self-update`:
+`--check` to `fmt`, `--key` to `cloud join`, `--yes`, `--config` and `--dry-run` to
+`self-uninstall`, and `--nightly` and `--stable` to `self-update`:
 given alongside any other command word they are unrecognised input, refused by name. Any unknown switch, or a switch given a value it does not take (`--managed=1`), is refused the same way,
 even when the rest of the invocation is valid:
 
@@ -1559,7 +1634,7 @@ afkd splits its files across two XDG base directories:
 | Family | Directory | Holds |
 |---|---|---|
 | **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `daemon.afkd` and its packages, your own `skills/`, and any installed `plugins/`, each plugin's settings beside it as `plugins/@scope/name.afkd` |
-| **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, and the run corpus under `runs/<service>/<run>/` |
+| **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, the credential of a machine joined to an organization, `cloud.json`, and the run corpus under `runs/<service>/<run>/` |
 
 The run corpus is transcript history, which is what the XDG spec files under
 state. To put it on another disk on its own, point
@@ -1652,8 +1727,8 @@ prints that transcript where you can see it.
 | Code | Meaning |
 |---|---|
 | `0` | Success — a script whose `main` returned, a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, a `self-update` that replaced the binary or found it already the newest, or a run that drained gracefully. |
-| `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a tool server could not be reached, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a `self-update` refused (a source build, a package manager's binary, a directory it cannot write) or one whose download could not be fetched, matched its checksum or ran, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, a `lint` that found a rule broken, or an unexpected fault escaped. |
-| `2` | Usage error — a script after an option, an unknown switch or one given a value it does not take, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a `tool-proxy` with no socket, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, a `self-update` given both `--nightly` and `--stable`, or a `self-uninstall` off a terminal without `--yes`. |
+| `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a tool server could not be reached, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a `self-update` refused (a source build, a package manager's binary, a directory it cannot write) or one whose download could not be fetched, matched its checksum or ran, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, a `lint` that found a rule broken, a `cloud` join or leave that was refused or failed, a server `cloud` could not reach or that removed this machine's worker, a run or a reload on a machine whose credential file cannot be read, or an unexpected fault escaped. |
+| `2` | Usage error — a script after an option, an unknown switch or one given a value it does not take, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a `tool-proxy` with no socket, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, a config path given to the run on a machine joined to an organization, an action word `cloud` does not take, `--key` beside anything but `cloud join`, a `self-update` given both `--nightly` and `--stable`, or a `self-uninstall` off a terminal without `--yes`. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain, or a script stopped by `Ctrl-C`. |
 

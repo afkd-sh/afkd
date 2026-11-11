@@ -4884,27 +4884,31 @@ fn every_option_the_cli_pages_name_is_accepted() {
     // afkd does not know refuses with exit 2 — which makes this one probe both a green
     // and a red. The trailing `console` feeds `--log-format` its value and is a harmless
     // first positional for everything else. A flag scoped to one command is only accepted
-    // beside it, so the probe hands such a flag its owning command word first — and no
-    // trailing value: every scoped flag is a boolean, and `self-uninstall` and `self-update`
-    // refuse any positional at all.
-    const COMMAND_SCOPED_FLAGS: &[(&str, &str)] = &[
-        ("--abandon", "stop"),
-        ("--check", "fmt"),
-        ("--yes", "self-uninstall"),
-        ("--config", "self-uninstall"),
-        ("--dry-run", "self-uninstall"),
-        ("--nightly", "self-update"),
-        ("--stable", "self-update"),
+    // beside it, so the probe hands such a flag its owning command words first, and its own
+    // value, if it takes one, in place of the trailing value: `self-uninstall` and
+    // `self-update` refuse any positional at all, and `cloud join` any beyond its action word.
+    const COMMAND_SCOPED_FLAGS: &[(&str, &[&str], Option<&str>)] = &[
+        ("--abandon", &["stop"], None),
+        ("--check", &["fmt"], None),
+        ("--yes", &["self-uninstall"], None),
+        ("--config", &["self-uninstall"], None),
+        ("--dry-run", &["self-uninstall"], None),
+        ("--nightly", &["self-update"], None),
+        ("--stable", &["self-update"], None),
+        ("--key", &["cloud", "join"], Some("afk_join_probe")),
     ];
     let dir = dir_with_config(NEUTRAL);
     let probe = |flag: &str| {
-        let owner = COMMAND_SCOPED_FLAGS
+        let scoped = COMMAND_SCOPED_FLAGS
             .iter()
-            .find_map(|(scoped, command)| (*scoped == flag).then_some(*command));
-        let value = owner.is_none().then_some(PROBE_VALUE);
+            .find(|(scoped, _, _)| *scoped == flag);
+        let (owner, value) = match scoped {
+            Some((_, owner, value)) => (*owner, *value),
+            None => (&[][..], Some(PROBE_VALUE)),
+        };
         let args: Vec<&str> = ["--help"]
             .into_iter()
-            .chain(owner)
+            .chain(owner.iter().copied())
             .chain([flag])
             .chain(value)
             .collect();
@@ -4933,7 +4937,7 @@ fn every_option_the_cli_pages_name_is_accepted() {
     );
     // …and a scoped flag is really scoped: away from its command it refuses, so handing it
     // the command above is what the acceptance rests on, not a flag accepted everywhere.
-    for (scoped, _) in COMMAND_SCOPED_FLAGS {
+    for (scoped, _, _) in COMMAND_SCOPED_FLAGS {
         assert_eq!(
             run_subcommand_args(dir.path(), &["--help", scoped, PROBE_VALUE])
                 .status

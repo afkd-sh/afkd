@@ -7,8 +7,9 @@
 //! both transports share ([`transport`]), the engine↔wire trace mapping ([`convert`]) and the
 //! operator verbs ([`verb`]). As documents: the status report ([`status`]), the run listing
 //! ([`runs`]), the validate card ([`card`]) and the readiness report ([`doctor`]). Off disk:
-//! the home layout ([`paths`]) and the run records ([`backfill`], [`tracefile`],
-//! [`logfile`]), which the daemon serves to a TCP client and a local client reads in place.
+//! the home layout ([`paths`]), the credential file of a machine joined to an organization
+//! ([`cloud`]), and the run records ([`backfill`], [`tracefile`], [`logfile`]), which the
+//! daemon serves to a TCP client and a local client reads in place.
 
 #![deny(clippy::expect_used)]
 #![cfg_attr(
@@ -23,6 +24,7 @@ use std::time::Duration;
 
 pub mod backfill;
 pub mod card;
+pub mod cloud;
 pub mod convert;
 pub mod doctor;
 pub mod endpoint;

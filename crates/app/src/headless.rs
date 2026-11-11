@@ -62,6 +62,10 @@ enum Wake {
 /// `Success`, a forced second interrupt `Interrupted` (exit 130). A service's call made with a
 /// `daemon` goes out through `dialer`.
 ///
+/// A machine joined to an organization starts from the empty config, and each reload builds
+/// the empty config while the credential file is there, so it runs none of its files. A
+/// reload never stops a service, so `afkd cloud join` stops each one before it reloads.
+///
 /// # Errors
 ///
 /// Returns the [`ConfigError`] of an installed plugin that fails discovery, or of a wiring fault
@@ -572,10 +576,12 @@ fn headless_reload(
             format!("reload refused: {QUIT_REFUSAL}"),
         );
     }
-    // The reload's one plugin discovery; a manifest fault keeps the last good config, as a
-    // config fault does.
-    let providers = match ProviderRegistry::from_root_strict(plugins_root) {
-        Ok(providers) => providers,
+    // A machine joined to an organization runs none of its files, so its reload builds the
+    // empty config and reads no file and no plugin. A credential file that does not read keeps
+    // the last good config: taken for none, it would run the files of a machine meant to be a
+    // worker.
+    let joined = match afkd_wire::cloud::read() {
+        Ok(joined) => joined,
         Err(err) => {
             return narrate(
                 ReloadOutcome::Failed,
@@ -583,19 +589,43 @@ fn headless_reload(
             );
         }
     };
+    let (providers, build) = if let Some(membership) = joined {
+        log_detail(&format!(
+            "joined {} as {}: runs none of this machine's files",
+            membership.organization, membership.worker
+        ));
+        let empty = ReloadBuild::Ready {
+            config: Box::default(),
+            services: Vec::new(),
+        };
+        (ProviderRegistry::builtin(), Ok(empty))
+    } else {
+        // The reload's one plugin discovery; a manifest fault keeps the last good config, as
+        // a config fault does.
+        let providers = match ProviderRegistry::from_root_strict(plugins_root) {
+            Ok(providers) => providers,
+            Err(err) => {
+                return narrate(
+                    ReloadOutcome::Failed,
+                    format!("Reload failed · {err} · previous config still active"),
+                );
+            }
+        };
+        let build = build_reload(
+            &providers,
+            config_path,
+            process_groups,
+            active_runs,
+            queues,
+            provider_settings,
+            None,
+            Some(Arc::clone(observer)),
+            format,
+        );
+        (providers, build)
+    };
     // The compiled-in kinds' duration keys; a plugin's settings are typed by the checker.
     let schema = BuiltinSchema;
-    let build = build_reload(
-        &providers,
-        config_path,
-        process_groups,
-        active_runs,
-        queues,
-        provider_settings,
-        None,
-        Some(Arc::clone(observer)),
-        format,
-    );
     match build {
         // A malformed reload: keep the last good config.
         Err(err) => narrate(

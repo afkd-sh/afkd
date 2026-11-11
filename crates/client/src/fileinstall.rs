@@ -45,9 +45,16 @@ pub fn install_file_live(
         return Ok(Outcome::Failure);
     }
     println!("{}", report.line);
+    Ok(arm_services(&mut target, arm, parked))
+}
+
+/// Arms each service in `arm` on the daemon at `target`, since a reload parks the services it
+/// adds, and says the `parked` ones, `autostart false`, stay stopped. Prints as `afkd start`
+/// does; a refused start fails.
+pub(crate) fn arm_services(target: &mut Target, arm: &[String], parked: &[String]) -> Outcome {
     let mut outcome = Outcome::Success;
     for name in arm {
-        for report in family_reports(ControlVerb::Start, name, &mut target) {
+        for report in family_reports(ControlVerb::Start, name, target) {
             if report.ok {
                 println!("{}", report.line);
             } else {
@@ -59,5 +66,5 @@ pub fn install_file_live(
     for name in parked {
         println!("{name} stays stopped (autostart false): afkd start {name} arms it");
     }
-    Ok(outcome)
+    outcome
 }

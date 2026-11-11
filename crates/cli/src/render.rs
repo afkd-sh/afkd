@@ -196,6 +196,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "queue [NAME] [CAPACITY]",
             "Read or set a queue lane's capacity on a running daemon.",
         ),
+        (
+            "cloud [join|leave]",
+            "Join this machine to an organization on app.afkd.sh, leave it, or show which it is in.",
+        ),
     ] {
         row(out, label, desc, ITEM_WIDTH)?;
     }
@@ -225,6 +229,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         (
             "--check",
             "With fmt: change nothing; list what would change and exit 1.",
+        ),
+        (
+            "--key KEY",
+            "With cloud join: join with an organization's key, no browser.",
         ),
         (
             "--yes, --config",

@@ -16,8 +16,8 @@ pub enum Family {
     /// `~/.config/afkd`: the operator's own files, never rewritten by afkd beyond the
     /// fill-missing config seed.
     Config,
-    /// `~/.local/state/afkd`: the lock, socket, status and journals, the daemon log, and the
-    /// run corpus under [`RUNS_LEAF`], rewritten live.
+    /// `~/.local/state/afkd`: the lock, socket, status and journals, the daemon log, the
+    /// credential file, and the run corpus under [`RUNS_LEAF`], rewritten live.
     State,
 }
 
@@ -124,6 +124,10 @@ pub const CLAIM_JOURNAL_FILENAME: &str = "claims.json";
 
 /// The due-journal filename.
 pub const DUE_JOURNAL_FILENAME: &str = "due.json";
+
+/// The credential-file filename: the organization this machine is a worker of, and the
+/// credential it joined with. Absent while the machine runs its own files.
+pub const CLOUD_FILENAME: &str = "cloud.json";
 
 /// The codex session-map filename: codex mints its own conversation ids, so resuming one
 /// across runs means remembering it.

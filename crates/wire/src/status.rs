@@ -4,6 +4,7 @@
 //! relative ages with no zone handling.
 
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Milliseconds since the Unix epoch: the one wall-clock read the snapshot needs.
@@ -12,6 +13,14 @@ pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The config path a status document names: the file the daemon that wrote it started on.
+/// `None` for a garbled document or one without the field.
+#[must_use]
+pub fn config_path(snapshot: &str) -> Option<PathBuf> {
+    let value = serde_json::from_str::<serde_json::Value>(snapshot).ok()?;
+    value["config_path"].as_str().map(PathBuf::from)
 }
 
 /// The `afkd status` rendering: the header and one line per service.
@@ -315,6 +324,19 @@ mod tests {
         let line = &render_status(Some(running), Some(4123), 5000, None).lines[1];
         for needle in ["stlkr2", "busy", "[run_agent]", "$18.40"] {
             assert!(line.contains(needle), "{needle}: {line}");
+        }
+    }
+
+    #[test]
+    fn the_config_path_is_read_off_the_document_or_is_none() {
+        let snapshot = r#"{"pid":4123,"config_path":"/home/ゆき/.config/afkd/daemon.afkd",
+            "started_ms":0,"updated_ms":1000,"services":[]}"#;
+        assert_eq!(
+            config_path(snapshot),
+            Some(PathBuf::from("/home/ゆき/.config/afkd/daemon.afkd"))
+        );
+        for garbled in ["", "{", r#"{"pid":9}"#, r#"{"config_path":7}"#] {
+            assert_eq!(config_path(garbled), None, "{garbled}");
         }
     }
 }

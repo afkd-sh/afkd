@@ -25,6 +25,8 @@ serde_json.workspace = true
 # The `afkd queue` listing pads its lane column in terminal **cells**, so a CJK or emoji-bearing
 # lane does not shear the column to its right.
 unicode-width.workspace = true
+# `afkd cloud` joins and leaves an organization on afkd's server over HTTPS.
+ureq.workspace = true
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }

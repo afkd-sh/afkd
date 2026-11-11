@@ -129,11 +129,17 @@ fn pre_report(verb: ControlVerb, pre: &Pre, service: &str) -> Option<Report> {
         ControlVerb::Stop if abandoned => Some(Report::ok(format!(
             "{service}: already stopped (force-abandoned)"
         ))),
-        ControlVerb::Stop if pre.state == "stopped" || pre.state == "crashed" => {
+        ControlVerb::Stop if reads_stopped(&pre.state) => {
             Some(Report::ok(format!("{service}: already stopped")))
         }
         _ => None,
     }
+}
+
+/// Whether a service in the attach snapshot's `state` is already stopped: what a `stop`
+/// has nothing left to do for.
+pub(crate) fn reads_stopped(state: &str) -> bool {
+    matches!(state, "stopped" | "crashed")
 }
 
 /// The line for a `NoOp` the snapshot does not explain: the daemon declined from that state.

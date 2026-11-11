@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use afkd_app::afkd_lang::MAX_QUEUE_CAPACITY;
+use afkd_app::afkd_lang::{Config, MAX_QUEUE_CAPACITY};
 use afkd_app::{plan_run, Item, ItemKind, RunPlan};
 use afkd_client::Dialer;
 use afkd_wire::paths::default_config_path;
@@ -159,6 +159,8 @@ fn run() -> Result<Outcome> {
             target,
         } => queue_mode(queue, capacity, target),
         Route::Fmt { paths, check } => Ok(fmt_mode(&paths, check)),
+        // Its one fallible pre-flight is naming the state directory the credential file is in.
+        Route::Cloud(action) => Ok(afkd_client::run_cloud(action, &file_services)?),
         Route::SelfUninstall {
             yes,
             config,
@@ -754,6 +756,19 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
             return Ok(Outcome::Failure);
         }
     };
+    // A machine joined to an organization runs none of its files, so they are neither seeded
+    // nor read. A credential file that does not read refuses the start: taken for none, it
+    // would run the files of a machine meant to be a worker.
+    match afkd_wire::cloud::read() {
+        Ok(None) => {}
+        Ok(Some(membership)) => {
+            return joined_mode(path.as_deref(), &membership, format, lock, managed)
+        }
+        Err(err) => {
+            render::fault("afkd", err);
+            return Ok(Outcome::Failure);
+        }
+    }
     // Seed `~/.config/afkd/` under the lock, even when an explicit `[PATH]` is given.
     afkd_app::bootstrap_home()?;
     let path = resolve_config_path(path)?;
@@ -799,6 +814,73 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
             )?)
         }
     }
+}
+
+/// The run mode of a machine joined to an organization: the daemon starts from the empty
+/// config and runs none of this machine's files, so a `PATH` naming one is refused. The
+/// default config path only names where a reload would read once the machine leaves.
+fn joined_mode(
+    path: Option<&str>,
+    membership: &afkd_wire::cloud::Membership,
+    format: afkd_app::LogFormat,
+    lock: afkd_app::InstanceLock,
+    managed: bool,
+) -> Result<Outcome> {
+    let afkd_wire::cloud::Membership {
+        organization,
+        worker,
+        ..
+    } = membership;
+    if path.is_some() {
+        render::fault(
+            "afkd",
+            format!(
+                "this machine is a worker of {organization} and runs none of its files; afkd \
+                 cloud leave first"
+            ),
+        );
+        return Ok(Outcome::Usage);
+    }
+    // JSON suppresses the line, as it does the service plan: the stream must be pure JSON.
+    if matches!(format, afkd_app::LogFormat::Console) {
+        println!(
+            "afkd: {worker} is a worker of {organization}: it runs none of this machine's files \
+             (afkd cloud shows its worker pools)"
+        );
+    }
+    Ok(afkd_app::run_headless(
+        Config::default(),
+        &resolve_config_path(None)?,
+        format,
+        lock,
+        managed,
+        Arc::new(Dialer),
+    )?)
+}
+
+/// The services of the files a running daemon reads, split by `autostart` as its boot splits
+/// them, for `afkd cloud leave` to arm: the config its status snapshot names, or the default
+/// config when there is no snapshot.
+fn file_services() -> Result<afkd_client::FileServices, String> {
+    let started_on = afkd_wire::paths::status_file_path()
+        .ok()
+        .and_then(|status| std::fs::read_to_string(status).ok())
+        .and_then(|snapshot| afkd_wire::status::config_path(&snapshot));
+    let path = match started_on {
+        Some(path) => path,
+        None => default_config_path().map_err(|err| err.to_string())?,
+    };
+    let (providers, _) = afkd_app::ProviderRegistry::installed();
+    let config =
+        afkd_app::load(&path, &providers).map_err(|err| format!("{}: {err}", path.display()))?;
+    let (arm, parked): (Vec<_>, Vec<_>) = config
+        .services
+        .into_iter()
+        .partition(|service| service.autostart);
+    Ok(afkd_client::FileServices {
+        arm: arm.into_iter().map(|service| service.name).collect(),
+        parked: parked.into_iter().map(|service| service.name).collect(),
+    })
 }
 
 #[cfg(test)]

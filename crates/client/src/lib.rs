@@ -7,7 +7,9 @@
 //! `validate`. `afkd top` attaches, seeds its dashboard from the snapshot and the on-attach
 //! backfill, and folds the stream that follows. The calls a run makes to a daemon go out
 //! through [`Dialer`], which the binary hands the daemon and a script, and an installed file is
-//! handed to a running daemon by [`install_file_live`].
+//! handed to a running daemon by [`install_file_live`]. `afkd cloud` ([`run_cloud`]) talks to
+//! afkd's server: it joins this machine to an organization and leaves it, and switches a running
+//! daemon to match.
 
 #![deny(clippy::expect_used)]
 #![cfg_attr(
@@ -18,6 +20,7 @@
     )
 )]
 
+pub use cloud::{run_cloud, CloudAction, FileServices};
 pub use control::run_control;
 pub use daemoncall::Dialer;
 pub use doctorclient::{query_doctor, DoctorAnswer};
@@ -30,6 +33,8 @@ pub use top::run_top;
 pub use validateclient::{query_validate, ValidateAnswer};
 
 mod backfill;
+
+mod cloud;
 
 mod control;
 
