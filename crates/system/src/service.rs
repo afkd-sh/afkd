@@ -1625,7 +1625,7 @@ mod tests {
 
     // ---- v2 code, from source to a real `/bin/sh` (lang-v2 §7.11, §14.1) ----
 
-    /// No plugin is installed, so none has a schema.
+    /// No plugin is installed, so none has a schema; the agent kinds are claude's and codex's.
     struct NoPlugins;
     impl afkd_lang::Schemas for NoPlugins {
         fn plugin(&self, _: &str) -> Option<&afkd_lang::PluginSchema> {
@@ -1633,6 +1633,9 @@ mod tests {
         }
         fn has_skill(&self, _: &str) -> bool {
             false
+        }
+        fn agents(&self) -> &'static [afkd_lang::AgentDecl] {
+            afkd_engine::testutil::agents()
         }
     }
 
@@ -1649,7 +1652,7 @@ mod tests {
         let load = afkd_lang::LoadOptions {
             installed: &[],
             by_hand: false,
-            agents: afkd_lang::agent::builtin(),
+            agents: afkd_engine::testutil::agents(),
         };
         let program = afkd_lang::load(&conf.path().join("daemon.afkd"), &load);
         let resolve = afkd_lang::ResolveOptions {

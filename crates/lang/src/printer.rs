@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use crate::agent::AgentDecl;
 use crate::diag::{Diagnostic, Span};
 use crate::lexer::lex;
 use crate::parser::{parse, parse_settings};
@@ -38,14 +39,14 @@ impl fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-/// A package file's canonical text.
+/// A package file's canonical text, in a load that knows the agent kinds `agents`.
 ///
 /// # Errors
 ///
 /// Returns [`FormatError::Syntax`] when `src` does not parse, and [`FormatError::Unsound`] when the
 /// printed text fails the check that guards the printer.
-pub fn format(src: &str) -> Result<String, FormatError> {
-    let parsed = parse(src);
+pub fn format(src: &str, agents: &'static [AgentDecl]) -> Result<String, FormatError> {
+    let parsed = parse(src, agents);
     if !parsed.diagnostics.is_empty() {
         return Err(FormatError::Syntax(parsed.diagnostics));
     }
@@ -53,7 +54,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     canon::apply(&mut file);
     let out = print::file(&file, src);
 
-    let reparsed = parse(&out);
+    let reparsed = parse(&out, agents);
     if !reparsed.diagnostics.is_empty() {
         return Err(unsound("does not parse"));
     }
@@ -75,18 +76,20 @@ pub fn format(src: &str) -> Result<String, FormatError> {
 /// tree the parser recovers, so its procs are found all the same.
 #[must_use]
 pub fn droppable_returns(src: &str) -> Vec<Span> {
-    let mut file = parse(src).file;
+    // Only the tree is read, and the agent kinds feed only a syntax error's hint.
+    let mut file = parse(src, &[]).file;
     canon::apply(&mut file)
 }
 
-/// A settings file's canonical text: a plugin config file.
+/// A settings file's canonical text, a plugin config file, in a load that knows the agent
+/// kinds `agents`.
 ///
 /// # Errors
 ///
 /// Returns [`FormatError::Syntax`] when `src` does not parse, and [`FormatError::Unsound`] when the
 /// printed text fails the check that guards the printer.
-pub fn format_settings(src: &str) -> Result<String, FormatError> {
-    let parsed = parse_settings(src);
+pub fn format_settings(src: &str, agents: &'static [AgentDecl]) -> Result<String, FormatError> {
+    let parsed = parse_settings(src, agents);
     if !parsed.diagnostics.is_empty() {
         return Err(FormatError::Syntax(parsed.diagnostics));
     }
@@ -94,7 +97,7 @@ pub fn format_settings(src: &str) -> Result<String, FormatError> {
     canon::apply_settings(&mut body);
     let out = print::settings(&body, src);
 
-    let reparsed = parse_settings(&out);
+    let reparsed = parse_settings(&out, agents);
     if !reparsed.diagnostics.is_empty() {
         return Err(unsound("does not parse"));
     }

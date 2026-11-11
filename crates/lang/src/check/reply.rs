@@ -646,7 +646,7 @@ fn kind_replies_with_text(kind: &AgentKind) -> String {
         AgentKind::Plugin { .. } => {
             "an agent of a plugin's worker kind replies with text".to_owned()
         }
-        AgentKind::Declared(decl) => format!("{} agent replies with text", article(decl.kind)),
+        AgentKind::Declared(decl) => format!("{} agent replies with text", article(&decl.kind)),
     }
 }
 

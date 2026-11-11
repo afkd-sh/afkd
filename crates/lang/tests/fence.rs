@@ -14,6 +14,8 @@ use afkd_lang::fence::{
 use afkd_lang::{needs_std_import, Diagnostic, FormatError, PluginShape, Schemas, Severity, Span};
 use serde_json::Value;
 
+mod support;
+
 const PLUGINS_MD: &str = include_str!("../../../docs/plugins.md");
 const WEB_UI_MANIFEST: &str =
     include_str!("../../../examples/plugins/@examples/web_ui/afkd-plugin.toml");
@@ -23,7 +25,7 @@ fn the_stand_ins() -> Vec<StandIn> {
 }
 
 fn plugins() -> Plugins {
-    Plugins::new(&the_stand_ins()).unwrap_or_else(|err| panic!("{err}"))
+    Plugins::new(&the_stand_ins(), support::agents()).unwrap_or_else(|err| panic!("{err}"))
 }
 
 fn block(shape: Shape, source: &str) -> Vec<Found> {
@@ -167,7 +169,7 @@ fn an_error_in_the_frame_tail_clamps_to_the_block_s_end() {
     // The frame closes the slot and the service after the block, so a `{` the block leaves
     // open makes the frame's last brace unmatched — an error past the block's text.
     let source = "if run.ok {\n  sh(\"echo — ✓\")\n";
-    let frame = Frame::new(Shape::Steps, source, afkd_lang::agent::builtin());
+    let frame = Frame::new(Shape::Steps, source, support::agents());
     assert!(frame.text.len() > source.len());
     let found = block(Shape::Steps, source);
     let errors = errors_of(&found);
@@ -185,7 +187,7 @@ fn an_error_in_the_frame_tail_clamps_to_the_block_s_end() {
 #[test]
 fn a_label_outside_the_block_loses_its_location_and_one_inside_moves() {
     let source = "reviewer(\"go — 行け\")\n";
-    let frame = Frame::new(Shape::Steps, source, afkd_lang::agent::builtin());
+    let frame = Frame::new(Shape::Steps, source, support::agents());
     let offset = frame
         .text
         .find(source.trim_end())
@@ -213,18 +215,18 @@ fn a_label_outside_the_block_loses_its_location_and_one_inside_moves() {
 fn a_complete_or_whole_file_block_is_its_own_frame() {
     for shape in [Shape::Complete, Shape::File, Shape::Companion] {
         assert_eq!(
-            Frame::new(shape, "port 8080\n", afkd_lang::agent::builtin()).text,
+            Frame::new(shape, "port 8080\n", support::agents()).text,
             "port 8080\n"
         );
         assert_eq!(
-            Frame::new(shape, "port 8080", afkd_lang::agent::builtin()).text,
+            Frame::new(shape, "port 8080", support::agents()).text,
             "port 8080\n"
         );
     }
     let decl = Frame::new(
         Shape::Decl,
         "nightly :: service(manual) {\n  queue heavy\n}\n",
-        afkd_lang::agent::builtin(),
+        support::agents(),
     );
     assert_eq!(
         decl.text,
@@ -246,7 +248,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     let decl = "git :: proc(repo: str) {\n  $ git -C #{repo} fetch\n}\n\n\
                 env := 1\ncodex := 2\nhourly := 3\nimport \"@acme/fs\"\nimport \"service:webhook\" as hook\n\
                 import \"shared\" as time\n";
-    let imports = frame_imports(decl, afkd_lang::agent::builtin());
+    let imports = frame_imports(decl, support::agents());
     for kept in ["\"afkd\"", "\"service:daily\"", "\"agent:claude\""] {
         assert!(imports.contains(kept), "{kept} in {imports}");
     }
@@ -654,7 +656,7 @@ const CANONICAL_STEPS: &str = "// 再確認 — review, then report ✓\n\
 
 #[test]
 fn a_canonical_steps_block_formats_to_itself_without_its_frame() {
-    let formatted = format_block(Shape::Steps, CANONICAL_STEPS).unwrap();
+    let formatted = format_block(Shape::Steps, CANONICAL_STEPS, support::agents()).unwrap();
     assert_eq!(formatted, CANONICAL_STEPS);
     assert!(!formatted.contains("doc :: service"), "{formatted}");
 }
@@ -666,12 +668,12 @@ fn a_steps_block_out_of_style_comes_back_canonical_without_its_frame() {
         .replace("  fail(", "      fail(");
     assert_ne!(misindented, CANONICAL_STEPS);
     assert_eq!(
-        format_block(Shape::Steps, &misindented).unwrap(),
+        format_block(Shape::Steps, &misindented, support::agents()).unwrap(),
         CANONICAL_STEPS
     );
 
     let unaligned = "tries := 3 // the first\nlast_attempt := tries * 2 // and the last ✓\n";
-    let formatted = format_block(Shape::Steps, unaligned).unwrap();
+    let formatted = format_block(Shape::Steps, unaligned, support::agents()).unwrap();
     assert_eq!(
         formatted,
         "tries := 3                // the first\nlast_attempt := tries * 2 // and the last ✓\n"
@@ -684,11 +686,11 @@ fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
     // `coder` is a name the check's frame brings; the formatted block holds none of it,
     // and its imports are sorted above its own service only.
     let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: afkd.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n";
-    assert!(Frame::new(Shape::Decl, block, afkd_lang::agent::builtin())
+    assert!(Frame::new(Shape::Decl, block, support::agents())
         .text
         .contains("coder :: claude.agent()"));
     assert_eq!(
-        format_block(Shape::Decl, block).unwrap(),
+        format_block(Shape::Decl, block, support::agents()).unwrap(),
         "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n"
     );
 }
@@ -697,12 +699,12 @@ fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
 fn a_settings_block_goes_through_the_settings_printer() {
     let companion = "port   8080 // the dashboard\nbind \"127.0.0.1\" // loopback ✓\n";
     assert_eq!(
-        format_block(Shape::Companion, companion).unwrap(),
+        format_block(Shape::Companion, companion, support::agents()).unwrap(),
         "port 8080        // the dashboard\nbind \"127.0.0.1\" // loopback ✓\n"
     );
     let package_only = "coder :: claude.agent(~timeout=1h)\n";
     assert!(matches!(
-        format_block(Shape::Companion, package_only),
+        format_block(Shape::Companion, package_only, support::agents()),
         Err(FormatError::Syntax(_))
     ));
 }
@@ -710,11 +712,21 @@ fn a_settings_block_goes_through_the_settings_printer() {
 #[test]
 fn a_steps_block_that_does_not_parse_is_a_syntax_error_and_a_blank_one_is_empty() {
     assert!(matches!(
-        format_block(Shape::Steps, "reply := reviewer(\nif {\n"),
+        format_block(
+            Shape::Steps,
+            "reply := reviewer(\nif {\n",
+            support::agents()
+        ),
         Err(FormatError::Syntax(_))
     ));
-    assert_eq!(format_block(Shape::Steps, "").unwrap(), "");
-    assert_eq!(format_block(Shape::Steps, "\n  \n").unwrap(), "");
+    assert_eq!(
+        format_block(Shape::Steps, "", support::agents()).unwrap(),
+        ""
+    );
+    assert_eq!(
+        format_block(Shape::Steps, "\n  \n", support::agents()).unwrap(),
+        ""
+    );
 }
 
 #[test]
@@ -722,7 +734,7 @@ fn a_steps_frame_is_the_service_slot_the_formatter_cuts_out() {
     // The check's frame and the formatter's share one text: a block with no names to
     // bring sits right inside the `on_run` slot.
     assert_eq!(
-        Frame::new(Shape::Steps, "x := 1\n", afkd_lang::agent::builtin()).text,
+        Frame::new(Shape::Steps, "x := 1\n", support::agents()).text,
         format!(
             "{FRAME_IMPORTS}\ndoc :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\nx := 1\n  }}\n}}\n"
         )
@@ -737,19 +749,16 @@ fn a_queue_block_frames_its_lane_once() {
     let steps = "with queue(gpu) {\n  $ ./render.sh --scene \"夜景 ✓\" queue(nothing)\n}\n\
                  with queue(ops.heavy) {\n  $ ./build.sh\n}\n";
     assert_eq!(
-        frame_definitions(steps, afkd_lang::agent::builtin()),
+        frame_definitions(steps, support::agents()),
         "gpu :: queue\n"
     );
     let resized = format!("{steps}_ = afkd.set_capacity(\"gpu\", 2)\nwith queue(gpu) {{\n}}\n");
     assert_eq!(
-        frame_definitions(&resized, afkd_lang::agent::builtin()),
+        frame_definitions(&resized, support::agents()),
         "gpu :: queue\n"
     );
     assert_eq!(
-        frame_definitions(
-            "n := afkd.get_capacity(\"gpu\") ?? 0\n",
-            afkd_lang::agent::builtin()
-        ),
+        frame_definitions("n := afkd.get_capacity(\"gpu\") ?? 0\n", support::agents()),
         "gpu :: queue\n"
     );
 }
@@ -767,16 +776,13 @@ fn a_daemon_calls_literal_name_frames_its_service_or_lane() {
                  who := \"夜間\"\n_ = afkd.restart(who)\n\
                  $ echo afkd.run(\"ghost\") → 本番\n";
     assert_eq!(
-        frame_definitions(steps, afkd_lang::agent::builtin()),
+        frame_definitions(steps, support::agents()),
         "develop :: service(manual) {\n  on_run proc(run: afkd.Run) { }\n}\nheavy :: queue\n"
     );
     let found = block(Shape::Steps, steps);
     assert!(errors_of(&found).is_empty(), "{}", rendered(&found));
     assert_eq!(
-        frame_definitions(
-            "_ = afkd.run(\"shared.nightly\")\n",
-            afkd_lang::agent::builtin()
-        ),
+        frame_definitions("_ = afkd.run(\"shared.nightly\")\n", support::agents()),
         "",
         "a qualified name is defined where its package is"
     );
@@ -788,21 +794,18 @@ fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
     // name nothing, as on a `$` line; a `#{…}` inside the command is still read as code.
     let raw = "out := $ echo sandbox(box) && reviewer(x) \\\n  queue lane // 日本\n\
                _ = $ echo afkd.run(ghost)\nreturn $ echo heavy\n";
-    assert_eq!(frame_definitions(raw, afkd_lang::agent::builtin()), "");
+    assert_eq!(frame_definitions(raw, support::agents()), "");
     assert_eq!(
         frame_definitions(
             "out := $ echo #{reviewer(\"p\")} → 本番\n",
-            afkd_lang::agent::builtin()
+            support::agents()
         ),
         "reviewer :: claude.agent()\n"
     );
     // A `$` anywhere takes the rest of its line raw, as the lexer reads it, so nothing
     // after it is framed.
     assert_eq!(
-        frame_definitions(
-            "ok := x == $ || reviewer(\"p\")\n",
-            afkd_lang::agent::builtin()
-        ),
+        frame_definitions("ok := x == $ || reviewer(\"p\")\n", support::agents()),
         ""
     );
 }
@@ -820,10 +823,10 @@ fn a_called_name_nothing_declares_is_framed_as_an_agent() {
                  x := len([1]) + str.len(\"a\") + agents.critic(\"p\").cost\n\
                  tidy :: proc() {\n  $ echo done\n}\n";
     assert_eq!(
-        frame_definitions(steps, afkd_lang::agent::builtin()),
+        frame_definitions(steps, support::agents()),
         "planner :: claude.agent()\nbox :: sandbox { network off }\ngpu :: queue\n"
     );
     let bound = "ask :: proc(a: claude.Agent) {\n  r := a(\"p\")\n  for b in [a] {\n    \
                  _ = b(r.value ?? \"\")\n  }\n  c := a\n  _ = c(\"again\")\n}\n";
-    assert_eq!(frame_definitions(bound, afkd_lang::agent::builtin()), "");
+    assert_eq!(frame_definitions(bound, support::agents()), "");
 }

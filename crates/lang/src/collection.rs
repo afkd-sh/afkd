@@ -57,7 +57,7 @@ impl PackageRef {
     pub fn path(self) -> &'static str {
         match self {
             Self::Std(package) => package.path,
-            Self::Agent(decl) => decl.path,
+            Self::Agent(decl) => &decl.path,
         }
     }
 
@@ -66,7 +66,7 @@ impl PackageRef {
     pub fn binds(self) -> &'static str {
         match self {
             Self::Std(package) => package.binds,
-            Self::Agent(decl) => decl.kind,
+            Self::Agent(decl) => &decl.kind,
         }
     }
 
@@ -90,10 +90,10 @@ impl PackageRef {
 
     /// The types it declares, written `<name>.<Type>`.
     #[must_use]
-    pub fn types(self) -> &'static [&'static str] {
+    pub fn types(self) -> Vec<&'static str> {
         match self {
-            Self::Std(package) => package.types,
-            Self::Agent(decl) => decl.types,
+            Self::Std(package) => package.types.to_vec(),
+            Self::Agent(decl) => decl.types.iter().map(String::as_str).collect(),
         }
     }
 
@@ -395,7 +395,7 @@ pub(crate) fn moved_agent(path: &str, agents: &'static [AgentDecl]) -> Option<&'
 /// `vendor` collection, which the file binds as `alias` when it has one; its hint is the
 /// import to write in its place.
 pub(crate) fn agent_moved(span: Span, decl: &AgentDecl, alias: Option<&str>) -> Diagnostic {
-    Diagnostic::error(span, agent_moved_message(decl)).hint(write_import(decl.path, alias))
+    Diagnostic::error(span, agent_moved_message(decl)).hint(write_import(&decl.path, alias))
 }
 
 /// The message of [`agent_moved`] for `decl`.
@@ -570,7 +570,7 @@ fn declares_only(package: PackageRef, name: &str, agents: &'static [AgentDecl]) 
     } else {
         package.kind().map(|_| format!("service kind {name}"))
     };
-    let types = match package.types() {
+    let types = match package.types().as_slice() {
         [] => None,
         [only] => Some(format!("type {name}.{only}")),
         [first, ..] => Some(format!("types, such as {name}.{first}")),
@@ -769,9 +769,9 @@ impl StdBindings {
         if let Some(package) = self.bound(name) {
             return package.agent().map(|decl| (decl, None));
         }
-        let decl = agent::find(self.agents, name).filter(|d| !plugin && !self.imports(d.path))?;
+        let decl = agent::find(self.agents, name).filter(|d| !plugin && !self.imports(&d.path))?;
         let fix = StdFix::Import {
-            path: decl.path,
+            path: &decl.path,
             what: format!("agent kind {name}"),
         };
         Some((decl, Some(fix)))
@@ -907,7 +907,7 @@ fn type_of(package: PackageRef, ty: &str) -> Option<Type> {
             return match ty {
                 "Agent" => Some(Type::agent(AgentKind::Declared(decl))),
                 "Session" => Some(Type::session(AgentKind::Declared(decl))),
-                "Error" => Some(Type::Error(ErrorOf::Std(decl.kind))),
+                "Error" => Some(Type::Error(ErrorOf::Std(&decl.kind))),
                 EFFORT_TYPE => Type::effort(decl),
                 _ => None,
             };
@@ -927,7 +927,7 @@ fn type_of(package: PackageRef, ty: &str) -> Option<Type> {
 
 /// The hint for `name.ty`, no type of `package`, which the file names `name`.
 fn types_hint(package: PackageRef, name: &str, ty: &str) -> String {
-    match package.types() {
+    match package.types().as_slice() {
         [] => format!("{} declares no types", package.path()),
         [only] => format!("{name}'s only type is {name}.{only}"),
         types => {
@@ -1033,9 +1033,9 @@ mod tests {
     use super::*;
     use crate::types::{AgentKind, AFKD_TYPES};
 
-    /// The compiled-in agent kinds, which these tests' loads declare.
+    /// claude and codex, the kinds these tests' loads declare.
     fn agents() -> &'static [AgentDecl] {
-        agent::builtin()
+        agent::fixture()
     }
 
     /// The std package at `path`, which the collection is known to have.
@@ -1098,11 +1098,11 @@ mod tests {
         );
         let kinds: Vec<&str> = all(agents())
             .filter_map(PackageRef::agent)
-            .map(|d| d.kind)
+            .map(|d| d.kind.as_str())
             .collect();
         let paths: Vec<&str> = all(agents())
             .filter_map(PackageRef::agent)
-            .map(|d| d.path)
+            .map(|d| d.path.as_str())
             .collect();
         assert_eq!(
             (kinds, paths),
@@ -1223,7 +1223,7 @@ mod tests {
             find("agent:codex", Span::default(), agents())
                 .unwrap()
                 .agent()
-                .map(|d| d.kind),
+                .map(|d| d.kind.as_str()),
             Some("codex")
         );
         let gemini = find("agent:gemini", Span::default(), agents()).unwrap_err();
@@ -1502,7 +1502,7 @@ mod tests {
         let kind = |name, plugin| {
             aliased
                 .agent_kind(name, plugin)
-                .map(|(d, fix)| (d.kind, fix))
+                .map(|(d, fix)| (d.kind.as_str(), fix))
         };
         assert_eq!(kind("claude_agent", false), Some(("claude", None)));
         assert_eq!(kind("codex", true), Some(("codex", None)));

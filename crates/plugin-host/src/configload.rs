@@ -7,19 +7,23 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use afkd_engine::host::Host as _;
-use afkd_lang::{Config, ConfigError, Finding, LoadOutcome};
+use afkd_lang::{AgentDecl, Config, ConfigError, Finding, LoadOutcome};
 use afkd_system::host::SystemHost;
 
 use crate::plugins::Plugins;
 
-/// The strict load of the config at `path`: the config, or the first fault. Its lint findings
-/// are dropped: only `afkd lint` prints them.
+/// The strict load of the config at `path`, which knows the agent kinds `agents`: the config,
+/// or the first fault. Its lint findings are dropped: only `afkd lint` prints them.
 ///
 /// # Errors
 ///
 /// Returns the [`ConfigError`] of the first fault that stops the load.
-pub fn strict(path: &Path, plugins: &Plugins) -> Result<Config, ConfigError> {
-    strict_as(path, plugins, false)
+pub fn strict(
+    path: &Path,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+) -> Result<Config, ConfigError> {
+    strict_as(path, plugins, agents, false)
 }
 
 /// [`strict`] for a file run by hand, `afkd FILE` (lang-v2 §3.7).
@@ -27,13 +31,22 @@ pub fn strict(path: &Path, plugins: &Plugins) -> Result<Config, ConfigError> {
 /// # Errors
 ///
 /// Returns the [`ConfigError`] of the first fault that stops the load.
-pub fn strict_script(path: &Path, plugins: &Plugins) -> Result<Config, ConfigError> {
-    strict_as(path, plugins, true)
+pub fn strict_script(
+    path: &Path,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+) -> Result<Config, ConfigError> {
+    strict_as(path, plugins, agents, true)
 }
 
 /// [`strict`], the entry file run by hand when `by_hand`.
-fn strict_as(path: &Path, plugins: &Plugins, by_hand: bool) -> Result<Config, ConfigError> {
-    let outcome = collect(path, plugins, by_hand);
+fn strict_as(
+    path: &Path,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+    by_hand: bool,
+) -> Result<Config, ConfigError> {
+    let outcome = collect(path, plugins, agents, by_hand);
     match outcome.errors.into_iter().next() {
         Some(first) => Err(first.error),
         // A load carries a config exactly when it carries no error.
@@ -54,23 +67,34 @@ fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// The collecting load of the config at `path`, every fault rather than the first.
+/// The collecting load of the config at `path`, which knows the agent kinds `agents`: every
+/// fault rather than the first.
 #[must_use]
-pub fn collecting(path: &Path, plugins: &Plugins) -> LoadOutcome {
-    collect(path, plugins, false)
+pub fn collecting(path: &Path, plugins: &Plugins, agents: &'static [AgentDecl]) -> LoadOutcome {
+    collect(path, plugins, agents, false)
 }
 
 /// [`collecting`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script
 /// even beside services (lang-v2 §3.7).
 #[must_use]
-pub fn collecting_script(path: &Path, plugins: &Plugins) -> LoadOutcome {
-    collect(path, plugins, true)
+pub fn collecting_script(
+    path: &Path,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+) -> LoadOutcome {
+    collect(path, plugins, agents, true)
 }
 
 /// [`collecting`], the entry file run by hand when `by_hand`.
-fn collect(path: &Path, plugins: &Plugins, by_hand: bool) -> LoadOutcome {
+fn collect(
+    path: &Path,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+    by_hand: bool,
+) -> LoadOutcome {
     let installed = plugins.lang_installed();
     let schemas = LangSchemas {
+        agents,
         plugins: plugins.lang_schemas(),
         plugin_skills: plugins.skill_names(),
         time_zones: Some(afkd_system::wallclock::zone_names()).filter(|names| !names.is_empty()),
@@ -87,10 +111,12 @@ fn collect(path: &Path, plugins: &Plugins, by_hand: bool) -> LoadOutcome {
     )
 }
 
-/// afkd's answers to the language's plugin, skill and timezone questions. A skill resolves
-/// when an installed plugin supplies it, what `validate` can prove without disk; a host with
-/// no tzdata lists no zone, and then none is judged.
+/// afkd's answers to the language's plugin, skill, timezone and agent kind questions. A skill
+/// resolves when an installed plugin supplies it, what `validate` can prove without disk; a
+/// host with no tzdata lists no zone, and then none is judged; the agent kinds are the ones the
+/// load was handed.
 struct LangSchemas {
+    agents: &'static [AgentDecl],
     plugins: BTreeMap<String, afkd_lang::PluginSchema>,
     plugin_skills: Vec<String>,
     time_zones: Option<Vec<String>>,
@@ -108,6 +134,10 @@ impl afkd_lang::Schemas for LangSchemas {
     fn time_zones(&self) -> Option<&[String]> {
         self.time_zones.as_deref()
     }
+
+    fn agents(&self) -> &'static [AgentDecl] {
+        self.agents
+    }
 }
 
 #[cfg(test)]
@@ -115,7 +145,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::testutil::{installed_tree, write_tree, V2_MAIN};
+    use crate::testutil::{agents, installed_tree, write_tree, V2_MAIN};
 
     /// The e2e's v2 tree: `main` importing `tools`.
     fn fixture_entry() -> PathBuf {
@@ -139,7 +169,7 @@ mod tests {
             ("absent.conf", false),
         ] {
             let entry = dir.path().join(name);
-            let outcome = collecting(&entry, &plugins);
+            let outcome = collecting(&entry, &plugins, agents());
             assert!(outcome.stopped_early, "{name}");
             assert!(
                 outcome.config.is_none() && outcome.files.is_empty(),
@@ -148,7 +178,7 @@ mod tests {
             let [finding] = outcome.errors.as_slice() else {
                 panic!("{name}: one error, not {:?}", outcome.errors);
             };
-            let strict = strict(&entry, &plugins);
+            let strict = strict(&entry, &plugins, agents());
             if not_afkd {
                 assert!(
                     matches!(&finding.error, ConfigError::NotAfkdFile { path } if *path == entry),
@@ -180,8 +210,8 @@ mod tests {
     #[test]
     fn strict_and_collecting_agree_on_a_v2_tree() {
         let plugins = Plugins::default();
-        let outcome = collecting(&fixture_entry(), &plugins);
-        let config = strict(&fixture_entry(), &plugins).expect("the tree loads");
+        let outcome = collecting(&fixture_entry(), &plugins, agents());
+        let config = strict(&fixture_entry(), &plugins, agents()).expect("the tree loads");
         assert_eq!(Some(&config), outcome.config.as_ref());
 
         let (_dir, broken) = write_tree(&[
@@ -191,9 +221,9 @@ mod tests {
                 "import \"afkd\"; import \"service:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    sya()\n  }\n}\n",
             ),
         ]);
-        let outcome = collecting(&broken, &plugins);
+        let outcome = collecting(&broken, &plugins, agents());
         assert_eq!(outcome.errors.len(), 2, "{:?}", outcome.errors);
-        let first = strict(&broken, &plugins).expect_err("the tree is broken");
+        let first = strict(&broken, &plugins, agents()).expect_err("the tree is broken");
         assert_eq!(first.to_string(), outcome.errors[0].error.to_string());
         assert_eq!(
             first.to_string(),
@@ -204,7 +234,7 @@ mod tests {
     /// Every v2 diagnostic a collecting load of `entry` raised, errors then lint findings, in
     /// the §18.1 text form.
     fn rendered(entry: &Path, plugins: &Plugins) -> String {
-        let outcome = collecting(entry, plugins);
+        let outcome = collecting(entry, plugins, agents());
         let errors = outcome.errors.iter().map(|f| match &f.error {
             ConfigError::Lang { rendered, .. } => rendered.clone(),
             other => format!("{other}\n"),

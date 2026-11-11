@@ -5374,7 +5374,7 @@ impl<'a> Checker<'a> {
                 }
                 self.push(
                     sc.file,
-                    no_agent_field(name.span, ty, field, agent_fields(kind)),
+                    no_agent_field(name.span, ty, field, &agent_fields(kind)),
                 );
                 return (Type::Unknown, false);
             }

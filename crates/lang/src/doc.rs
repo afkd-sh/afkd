@@ -221,7 +221,7 @@ mod tests {
 
     /// The doc of the proc `src` declares first.
     fn doc_of(src: &str) -> ProcDoc {
-        let parsed = parse(src);
+        let parsed = parse(src, crate::agent::fixture());
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let crate::ast::Item::Decl(decl) = &parsed.file.items[0] else {
             panic!("no declaration first");

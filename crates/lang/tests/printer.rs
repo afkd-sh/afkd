@@ -17,11 +17,15 @@ const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
 #[track_caller]
 fn assert_format(before: &str, after: &str) {
     assert_eq!(
-        format(before).as_deref(),
+        format(before, support::agents()).as_deref(),
         Ok(after),
         "formatting {before:?}"
     );
-    assert_eq!(format(after).as_deref(), Ok(after), "formatting {after:?}");
+    assert_eq!(
+        format(after, support::agents()).as_deref(),
+        Ok(after),
+        "formatting {after:?}"
+    );
 }
 
 /// [`assert_format`], and the two parse to the same tree, every string's value
@@ -36,12 +40,12 @@ fn assert_format_keeps_values(before: &str, after: &str) {
 #[track_caller]
 fn assert_settings_format(before: &str, after: &str) {
     assert_eq!(
-        format_settings(before).as_deref(),
+        format_settings(before, support::agents()).as_deref(),
         Ok(after),
         "formatting {before:?}"
     );
     assert_eq!(
-        format_settings(after).as_deref(),
+        format_settings(after, support::agents()).as_deref(),
         Ok(after),
         "formatting {after:?}"
     );
@@ -71,8 +75,12 @@ fn every_v2_file_prints_to_a_fixed_point_and_reparses_equal() {
     }
     for (path, name) in files.iter().zip(&found) {
         let src = fs::read_to_string(path).unwrap();
-        let out = format(&src).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        assert_eq!(format(&out).as_ref(), Ok(&out), "{name} is a fixed point");
+        let out = format(&src, support::agents()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(
+            format(&out, support::agents()).as_ref(),
+            Ok(&out),
+            "{name} is a fixed point"
+        );
         assert_eq!(tree(&out), tree(&src), "{name} reparses to its tree");
     }
 }
@@ -89,7 +97,7 @@ fn every_v2_file_in_the_repo_is_formatted() {
         .iter()
         .filter(|path| {
             let src = fs::read_to_string(path).unwrap();
-            format(&src).as_ref() != Ok(&src)
+            format(&src, support::agents()).as_ref() != Ok(&src)
         })
         .map(|path| {
             let rel = path.strip_prefix(&root).unwrap();
@@ -774,7 +782,7 @@ fn a_jitter_range_written_with_to_is_refused() {
     // The old spelling is an error on the range itself, whose hint writes it the new way.
     let src =
         "import \"service:interval\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";
-    let Err(FormatError::Syntax(diagnostics)) = format(src) else {
+    let Err(FormatError::Syntax(diagnostics)) = format(src, support::agents()) else {
         panic!("a `to` range formats");
     };
     let [diagnostic] = diagnostics.as_slice() else {
@@ -816,7 +824,7 @@ fn an_old_form_slot_is_refused_not_rewritten() {
     // A slot written without its proc is an error (lang-v2 §12.6), and `afkd fmt` leaves
     // the file as written rather than add the proc behind the author's back.
     let src = "go :: service(manual) {\n  // 毎晩 ✓\n  on_run(run: afkd.Run) {\n    $ echo 日本 🚀\n  }\n}\n";
-    let Err(FormatError::Syntax(diagnostics)) = format(src) else {
+    let Err(FormatError::Syntax(diagnostics)) = format(src, support::agents()) else {
         panic!("a slot without its proc formats");
     };
     let [diagnostic] = diagnostics.as_slice() else {
@@ -847,7 +855,7 @@ fn a_queue_written_with_slots_is_refused_not_rewritten() {
     // `slots N` is an error naming `capacity` (lang-v2 §11.1), and `afkd fmt` leaves the
     // file as written rather than rename the key behind the author's back.
     let src = "// 共有 lane ✓\nheavy :: queue {\n  slots 2 // two at once\n}\n";
-    let Err(FormatError::Syntax(diagnostics)) = format(src) else {
+    let Err(FormatError::Syntax(diagnostics)) = format(src, support::agents()) else {
         panic!("a queue's `slots` formats");
     };
     let [diagnostic] = diagnostics.as_slice() else {
@@ -1992,7 +2000,7 @@ nightly :: service(manual) {
 "#;
     let annotated = config_dir(&[MAIN, ("apps/retry.afkd", retry)]);
     assert_eq!(typecheck(annotated.path(), &[], &[]), "");
-    let formatted = format(retry).unwrap();
+    let formatted = format(retry, support::agents()).unwrap();
     for given in [
         "tries := TRIES",
         "~pause := 5s",
@@ -3168,12 +3176,14 @@ panels {
 
 #[test]
 fn a_file_with_a_syntax_error_is_not_formatted() {
-    let Err(FormatError::Syntax(diagnostics)) = format("TOOLS :: [ \"Bash\",\nA :: 1\n") else {
+    let Err(FormatError::Syntax(diagnostics)) =
+        format("TOOLS :: [ \"Bash\",\nA :: 1\n", support::agents())
+    else {
         panic!("a syntax error formats");
     };
     assert_ne!(diagnostics, Vec::<Diagnostic>::new());
     assert!(matches!(
-        format_settings("import \"shared\"\n"),
+        format_settings("import \"shared\"\n", support::agents()),
         Err(FormatError::Syntax(_))
     ));
 }

@@ -38,6 +38,10 @@ pub mod worker;
 /// the default kind.
 pub const WORKER_KIND: &str = "codex";
 
+/// The kind's declaration, its `afkd-plugin.toml`: what the language reads about the kind and
+/// its `agent:codex` package, read by `afkd_lang::manifest::read_agent`.
+pub const MANIFEST: &str = include_str!("../afkd-plugin.toml");
+
 /// The subdirectory, beneath the run's scratch, where afkd stages this provider's skills,
 /// and so the run's whole `CODEX_HOME`: the staged `skills/` is exactly the root codex
 /// discovers skills from. Read by the wiring as data; the engine names no codex literal.

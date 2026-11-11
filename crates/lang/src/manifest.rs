@@ -4,7 +4,8 @@
 //! config, so each is an install refusal too: every declared name must be spellable in a
 //! config, a trigger kind owns the signatures of its run slots, an action's `returns` names
 //! a handle type the manifest declares, and a plugin's kinds, actions, withables and handle
-//! types share one namespace. It names no tracker.
+//! types share one namespace. It names no tracker. [`read_agent`] reads the manifest of an
+//! agent kind, a plugin's header with an `[agent]` table, into its declaration.
 
 use std::collections::BTreeMap;
 
@@ -23,6 +24,10 @@ use crate::schema::{
     Schema, SlotParam, SlotSig, Timing, ValueType, HANDLE_CORE,
 };
 use crate::types::{article, worker_type, Type, AGENT_TYPES};
+
+pub use agent::read_agent;
+
+mod agent;
 
 /// The v2 tables of a manifest, read from the same text as its header. Unknown fields are
 /// tolerated, as in the header's `Manifest`.

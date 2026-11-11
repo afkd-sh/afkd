@@ -9,7 +9,7 @@ mod support;
 
 /// The names the file declares at the top level, in order.
 fn decl_names(src: &str) -> Vec<String> {
-    parse(src)
+    parse(src, support::agents())
         .file
         .items
         .iter()
@@ -94,7 +94,13 @@ fn else_on_the_next_line_is_kept() {
 fn a_package_line_goes_and_a_late_import_is_recorded() {
     // A `;` ends the line's `package` part; what follows it is the file's next line.
     assert_eq!(decl_names("package main; x :: 1\n"), ["x"]);
-    assert_eq!(parse("x :: 1\nimport \"shared\"\n").file.imports.len(), 1);
+    assert_eq!(
+        parse("x :: 1\nimport \"shared\"\n", support::agents())
+            .file
+            .imports
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -105,7 +111,7 @@ fn a_package_line_in_any_line_position_leaves_the_rest_parsed() {
 
     // A definition body's setting line.
     let src = "s :: service(manual) {\n  package main\n  on_run proc(run: afkd.Run) { }\n}\n";
-    let Item::Decl(decl) = &parse(src).file.items[0] else {
+    let Item::Decl(decl) = &parse(src, support::agents()).file.items[0] else {
         panic!("a declaration");
     };
     let DeclValue::Def(def) = &decl.value else {
@@ -118,7 +124,7 @@ fn a_package_line_in_any_line_position_leaves_the_rest_parsed() {
     // The first line of a nested body: the entry after it makes the braces a body, not a
     // block whose settings would each be a broken statement.
     let src = "x :: sandbox {\n  fs {\n    package main\n    read [ \"/x\" ]\n  }\n}\n";
-    let Item::Decl(decl) = &parse(src).file.items[0] else {
+    let Item::Decl(decl) = &parse(src, support::agents()).file.items[0] else {
         panic!("a declaration");
     };
     let DeclValue::Def(def) = &decl.value else {
@@ -156,7 +162,7 @@ ok :: 1
     // A nested one and a range included, a `daemon` block after them still parses.
     let src = "for _ in 0..<3 { for k in KEYS { x[k] :: 1 } }\nfor name in [ \"日本 ✓\" ] { }\ndaemon { }\n";
     assert!(matches!(
-        parse(src).file.items.as_slice(),
+        parse(src, support::agents()).file.items.as_slice(),
         [Item::Daemon(_)]
     ));
 }
@@ -229,7 +235,7 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
 fn an_unclosed_slot_parameter_list_ends_at_the_brace_and_its_block_is_read() {
     let unclosed =
         "x :: service(daily) {\n  at [ \"09:00\" ]\n  on_run proc(run {\n    task(run)\n  }\n}\n";
-    let Item::Decl(decl) = &parse(unclosed).file.items[0] else {
+    let Item::Decl(decl) = &parse(unclosed, support::agents()).file.items[0] else {
         panic!("a declaration");
     };
     let DeclValue::Def(def) = &decl.value else {
@@ -247,7 +253,7 @@ fn a_settings_file_list_ending_in_a_comma_no_item_follows() {
     // the end of the file.
     let settings = "quit \"q\",\n\n";
     let file = SourceFile::new(support::PATH, settings);
-    let rendered: String = parse_settings(settings)
+    let rendered: String = parse_settings(settings, support::agents())
         .diagnostics
         .iter()
         .map(|d| d.render(&file))

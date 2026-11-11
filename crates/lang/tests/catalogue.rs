@@ -130,7 +130,7 @@ impl Case {
             &LoadOptions {
                 installed: &installed,
                 by_hand: self.by_hand,
-                agents: afkd_lang::agent::builtin(),
+                agents: support::agents(),
             },
         );
         let resolved = resolve(&program, &with_env(&installed, &env));

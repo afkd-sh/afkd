@@ -471,11 +471,12 @@ fn install_file_mode(file: Option<String>) -> Result<Outcome> {
 /// gating on it cannot read a partial sweep as success.
 fn update_mode(name: Option<&str>) -> Outcome {
     let mut progress = io::stderr().is_terminal().then(Progress::stderr);
-    let result = afkd_plugin_host::install::update_plugins(name, &|plugin, event| {
-        if let Some(progress) = &progress {
-            progress.update(plugin, &event);
-        }
-    });
+    let result =
+        afkd_plugin_host::install::update_plugins(name, afkd_app::agents(), &|plugin, event| {
+            if let Some(progress) = &progress {
+                progress.update(plugin, &event);
+            }
+        });
     if let Some(progress) = &mut progress {
         progress.finish();
     }
@@ -498,7 +499,7 @@ fn uninstall_mode(name: Option<String>) -> Outcome {
         eprintln!("{}", render::UNINSTALL_USAGE);
         return Outcome::Usage;
     };
-    match afkd_plugin_host::install::uninstall_plugin(&name) {
+    match afkd_plugin_host::install::uninstall_plugin(&name, afkd_app::agents()) {
         Ok(report) => {
             render::uninstall_report(&report);
             Outcome::Success

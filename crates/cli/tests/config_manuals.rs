@@ -379,13 +379,13 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
         ("schema::queue()".to_owned(), names(&schema::queue())),
         ("schema::sandbox()".to_owned(), names(&schema::sandbox())),
     ];
-    for decl in afkd_lang::agent::builtin() {
+    for decl in afkd_app::agents() {
         rows.push((
-            format!("agent::builtin()[{:?}].schema()", decl.kind),
+            format!("afkd_app::agents()[{:?}].schema()", decl.kind),
             names(&decl.schema()),
         ));
     }
-    // The compiled-in kinds' one parameter that is no setting: the procs an agent calls as
+    // The agent kinds' one parameter that is no setting: the procs an agent calls as
     // tools, which no schema holds, since a proc is not data (lang-v2 §9.8).
     rows.push(("lang-v2 §9.8: tools".to_owned(), words(&["tools"])));
     rows.push((
@@ -410,11 +410,11 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
             words(&schema::TRIGGER_KINDS),
         ),
         (
-            "agent::builtin()".to_owned(),
+            "afkd_app::agents()".to_owned(),
             words(
-                &afkd_lang::agent::builtin()
+                &afkd_app::agents()
                     .iter()
-                    .map(|decl| decl.kind)
+                    .map(|decl| decl.kind.as_str())
                     .collect::<Vec<_>>(),
             ),
         ),
@@ -481,7 +481,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
         // not reserved but are the language's own words.
         (
             "lang-v2 §3.4: std package names".to_owned(),
-            words(&afkd_lang::std_names(afkd_lang::agent::builtin())),
+            words(&afkd_lang::std_names(afkd_app::agents())),
         ),
         // lang-v2 §17.1: the word that opens the daemon's settings block, which no schema keys.
         (
@@ -528,11 +528,7 @@ fn language_words() -> BTreeSet<String> {
         schema::claim_common(),
         schema::daemon(),
     ];
-    schemas.extend(
-        afkd_lang::agent::builtin()
-            .iter()
-            .map(afkd_lang::AgentDecl::schema),
-    );
+    schemas.extend(afkd_app::agents().iter().map(afkd_lang::AgentDecl::schema));
     schemas.extend(
         schema::TRIGGER_KINDS
             .iter()
@@ -1001,7 +997,7 @@ fn braces_balance(line: &str) -> bool {
 /// The exact text handed to `afkd validate` for a fence of this `shape`: the [`Frame`]
 /// `afkd_lang::fence` checks it in.
 fn wrapped(shape: Shape, block: &str) -> String {
-    Frame::new(shape, block, afkd_lang::agent::builtin()).text
+    Frame::new(shape, block, afkd_app::agents()).text
 }
 
 /// The failure message for a snippet the binary rejected. `at` names the page and the
@@ -1178,7 +1174,7 @@ fn fmt_failure(at: &str, shape: Shape, written: &str, formatted: &str) -> String
 /// `text` of `shape`, written from page line `first` on, against `afkd fmt`'s text for it:
 /// `None` when the two agree. A fence `afkd fmt` cannot format is a drift no rewrite fixes.
 fn drift_of(at: &str, shape: Shape, text: &str, first: usize) -> Option<Drift> {
-    match fence::format_block(shape, text) {
+    match fence::format_block(shape, text, afkd_app::agents()) {
         Ok(formatted) if formatted == text => None,
         Ok(formatted) => Some(Drift {
             message: fmt_failure(at, shape, text, &formatted),
@@ -1297,7 +1293,7 @@ fn fragment_leg(page: &str, doc: &str, exempt: &[(&str, &str)]) -> Result<Vec<Dr
         let listed = exempt.contains(&(page, first));
         let parses = |shape: &Shape| {
             !matches!(
-                fence::format_block(*shape, &body),
+                fence::format_block(*shape, &body, afkd_app::agents()),
                 Err(FormatError::Syntax(_))
             )
         };
@@ -1518,7 +1514,7 @@ fn every_conf_snippet_passes_afkd_validate() {
 /// The plugins [`seed_v2_plugins`] installs, as [`fence::check`] takes them in process.
 fn in_process_plugins() -> fence::Plugins {
     let stand_ins = stand_ins(PLUGINS_MD, WEB_UI_MANIFEST).unwrap_or_else(|err| panic!("{err}"));
-    fence::Plugins::new(&stand_ins).unwrap_or_else(|err| panic!("{err}"))
+    fence::Plugins::new(&stand_ins, afkd_app::agents()).unwrap_or_else(|err| panic!("{err}"))
 }
 
 /// Checks `input` with [`fence::check`]: `Err` with every error rendered, naming `at`.
@@ -1875,7 +1871,7 @@ fn no_repo_afkd_file_or_fence_writes_a_retired_agent_spelling() {
     // conversation is made by `claude.session` (lang-v2 §3.4, §9.3, §9.5): no fence of a
     // snippet page and no package file the repo ships or tests with writes the old way.
     let retired = found_in_repo(|diagnostic| {
-        afkd_lang::writes_a_retired_agent_spelling(diagnostic, afkd_lang::agent::builtin())
+        afkd_lang::writes_a_retired_agent_spelling(diagnostic, afkd_app::agents())
     });
     assert!(
         retired.is_empty(),
@@ -2549,7 +2545,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     // has that agent, and a second one of the same name would clash with it.
     let bound = "ask :: proc(a: claude.Agent, prompt: str) -> str {\n  r := a(prompt) ?? \"\"\n  \
                  for b in [ a ] {\n    _ = b(r)\n  }\n  return r\n}\n";
-    assert_eq!(frame_definitions(bound, afkd_lang::agent::builtin()), "");
+    assert_eq!(frame_definitions(bound, afkd_app::agents()), "");
 
     // The qualified name is not framed, so this half validates without it.
     let local = text.replace("afkd.run(\"shared.nightly\")\n", "");

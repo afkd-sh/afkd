@@ -101,9 +101,9 @@ impl FmtReport {
 /// printed text fails the check that guards the printer.
 pub fn format_text(name: &str, settings: bool, src: &str) -> Result<String, FmtFault> {
     let printed = if settings {
-        afkd_lang::format_settings(src)
+        afkd_lang::format_settings(src, crate::agents())
     } else {
-        afkd_lang::format(src)
+        afkd_lang::format(src, crate::agents())
     };
     printed.map_err(|err| match err {
         FormatError::Syntax(diagnostics) => {
@@ -365,8 +365,8 @@ mod tests {
         let Err(FmtFault::Syntax(lines)) = format_text("d/broken.afkd", false, src) else {
             panic!("a syntax error");
         };
-        let first =
-            afkd_lang::parse(src).diagnostics[0].render(&SourceFile::new("d/broken.afkd", src));
+        let first = afkd_lang::parse(src, crate::agents()).diagnostics[0]
+            .render(&SourceFile::new("d/broken.afkd", src));
         assert_eq!(lines[0], first);
         assert!(lines[0].starts_with("d/broken.afkd:"), "{}", lines[0]);
 

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::agent::AgentDecl;
 use crate::manifest;
 use crate::package::{InstalledPlugin, PluginShape};
 use crate::schema::{PluginSchema, Schemas};
@@ -667,20 +668,23 @@ pub struct Plugins {
     /// Each plugin's skills, named `@scope/name/skill`.
     skills: Vec<String>,
     time_zones: Option<Vec<String>>,
+    /// The agent kinds a load knows.
+    agents: &'static [AgentDecl],
 }
 
 impl Plugins {
-    /// `stand_ins` installed.
+    /// `stand_ins` installed, beside the agent kinds `agents`.
     ///
     /// # Errors
     ///
     /// `Err` names a manifest [`manifest::read`] refuses.
-    pub fn new(stand_ins: &[StandIn]) -> Result<Self, String> {
+    pub fn new(stand_ins: &[StandIn], agents: &'static [AgentDecl]) -> Result<Self, String> {
         let mut plugins = Self {
             installed: Vec::new(),
             schemas: BTreeMap::new(),
             skills: Vec::new(),
             time_zones: None,
+            agents,
         };
         for stand_in in stand_ins {
             let refused = |problem| format!("the stand-in {} {problem}", stand_in.install);
@@ -731,5 +735,9 @@ impl Schemas for Plugins {
 
     fn time_zones(&self) -> Option<&[String]> {
         self.time_zones.as_deref()
+    }
+
+    fn agents(&self) -> &'static [AgentDecl] {
+        self.agents
     }
 }

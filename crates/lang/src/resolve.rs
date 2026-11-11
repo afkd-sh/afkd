@@ -3171,7 +3171,12 @@ impl<'p> Resolver<'p, '_> {
                     return;
                 }
                 found => {
-                    let declared = self.program.agents.iter().map(|d| d.kind).collect();
+                    let declared = self
+                        .program
+                        .agents
+                        .iter()
+                        .map(|d| d.kind.as_str())
+                        .collect();
                     (declared, found.is_some())
                 }
             },

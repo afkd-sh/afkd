@@ -2189,6 +2189,10 @@ mod tests {
         fn has_skill(&self, _: &str) -> bool {
             false
         }
+
+        fn agents(&self) -> &'static [crate::AgentDecl] {
+            crate::agent::fixture()
+        }
     }
 
     #[test]
@@ -2207,7 +2211,7 @@ mod tests {
                 &LoadOptions {
                     installed: &[],
                     by_hand: false,
-                    agents: crate::agent::builtin(),
+                    agents: crate::agent::fixture(),
                 },
             );
             let env = |_: &str| None;
@@ -2289,7 +2293,7 @@ site :: service(manual) {
             &LoadOptions {
                 installed: &[],
                 by_hand: false,
-                agents: crate::agent::builtin(),
+                agents: crate::agent::fixture(),
             },
         );
         let env = |_: &str| None;

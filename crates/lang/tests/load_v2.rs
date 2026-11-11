@@ -7,11 +7,13 @@
 use std::fs;
 
 use afkd_lang::{
-    load_v2, ConfigError, ImportEdge, Lint, LintFinding, LoadOutcome, PluginSchema, Schemas,
-    V2Options,
+    load_v2, AgentDecl, ConfigError, ImportEdge, Lint, LintFinding, LoadOutcome, PluginSchema,
+    Schemas, V2Options,
 };
 
-/// No plugin is installed; every skill resolves.
+mod support;
+
+/// No plugin is installed; every skill resolves; the agent kinds are claude's and codex's.
 struct NoPlugins;
 
 impl Schemas for NoPlugins {
@@ -21,6 +23,10 @@ impl Schemas for NoPlugins {
 
     fn has_skill(&self, _: &str) -> bool {
         true
+    }
+
+    fn agents(&self) -> &'static [AgentDecl] {
+        support::agents()
     }
 }
 

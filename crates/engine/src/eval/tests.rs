@@ -227,6 +227,10 @@ impl Schemas for Kanban {
     fn has_skill(&self, _: &str) -> bool {
         false
     }
+
+    fn agents(&self) -> &'static [afkd_lang::AgentDecl] {
+        crate::testutil::agents()
+    }
 }
 
 /// `files` in `dir`, `daemon.afkd` its entry, loaded, resolved, checked, built and
@@ -251,7 +255,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
         &LoadOptions {
             installed: &installed,
             by_hand: false,
-            agents: afkd_lang::agent::builtin(),
+            agents: crate::testutil::agents(),
         },
     );
     let resolved = afkd_lang::resolve(

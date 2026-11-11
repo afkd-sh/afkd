@@ -21,6 +21,8 @@ use afkd_lang::{
     SettingsValue, Shape, StripSpans,
 };
 
+mod support;
+
 /// §20.5's v2 half, the fixture `tests/fixtures.rs` type-checks: one copy of it.
 const BEFORE_AFTER_V2: &str = include_str!("fixtures/before_after.afkd");
 const WIDE_V2: &str = include_str!("fixtures/wide_v2.afkd");
@@ -149,6 +151,10 @@ impl Schemas for TestSchemas {
     fn has_skill(&self, _: &str) -> bool {
         true
     }
+
+    fn agents(&self) -> &'static [afkd_lang::AgentDecl] {
+        support::agents()
+    }
 }
 
 fn installed(dir: &Path) -> Vec<InstalledPlugin> {
@@ -191,7 +197,7 @@ fn lower_on(
     let load = LoadOptions {
         installed,
         by_hand: false,
-        agents: afkd_lang::agent::builtin(),
+        agents: support::agents(),
     };
     let program = afkd_lang::load(&dir.join("daemon.afkd"), &load);
     let vars: BTreeMap<String, String> = vars

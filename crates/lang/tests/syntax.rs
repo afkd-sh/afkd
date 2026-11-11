@@ -235,7 +235,7 @@ fn a_jitter_range_is_lo_tilde_hi_with_or_without_spaces() {
     let spaced = "poll :: service(interval) {\n  every 4m ~ 7m\n}\n";
     for src in [tight, spaced] {
         assert_tree(src, "poll :: service(interval)\n  every 4m~7m\n");
-        let parsed = parse(src);
+        let parsed = parse(src, support::agents());
         let Item::Decl(decl) = &parsed.file.items[0] else {
             panic!("poll is a declaration")
         };
@@ -327,7 +327,7 @@ t :: proc(run: afkd.Run, request: webhook.Request) -> List[kanban.Card]
 "##,
     );
     // The slot keeps where its parameter list and the whole slot are, for diagnostics.
-    let parsed = parse(src);
+    let parsed = parse(src, support::agents());
     let Item::Decl(decl) = &parsed.file.items[0] else {
         panic!("a declaration");
     };
@@ -489,7 +489,10 @@ p :: proc(run: afkd.Run) {
 }
 "#;
     assert_eq!(support::tree(keyword), support::tree(call));
-    assert!(matches!(format(keyword), Err(FormatError::Syntax(_))));
+    assert!(matches!(
+        format(keyword, support::agents()),
+        Err(FormatError::Syntax(_))
+    ));
 }
 
 #[test]
@@ -510,7 +513,7 @@ fn several_return_values_and_destructurings() {
 "#,
     );
     // One type in parentheses is the one-value form, multi-line with its trailing `,`.
-    let one = |src: &str| match &parse(src).file.items[0] {
+    let one = |src: &str| match &parse(src, support::agents()).file.items[0] {
         Item::Decl(decl) => decl.value.clone(),
         Item::Daemon(_) => panic!("a declaration"),
     };
@@ -546,7 +549,7 @@ fn optional_types_and_nil() {
     );
     // The mark is part of the type's span, and one `?` wraps it once.
     let src = "f :: proc(x: List[str]?) {\n}\n";
-    let Item::Decl(decl) = &parse(src).file.items[0] else {
+    let Item::Decl(decl) = &parse(src, support::agents()).file.items[0] else {
         panic!("a declaration")
     };
     let DeclValue::Proc(proc) = &decl.value else {
@@ -664,7 +667,7 @@ fn literals_and_interpolation() {
     // An interpolation's expression is parsed in a `"…"`, a backtick string, a `$`
     // line and a `$` value alike.
     let src = "p :: proc() {\n  a := \"x #{m[k] ?? 1}\"\n  b := `\n    日本 #{f(y)}\n    `\n  $ echo #{-n}\n  c := $ echo #{g(\"本番\") ?? z} }\n}\n";
-    let parsed = parse(src);
+    let parsed = parse(src, support::agents());
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let Item::Decl(decl) = &parsed.file.items[0] else {
         panic!("p is a declaration")
@@ -712,7 +715,7 @@ develop :: service(kanban) {
   env { GH_TOKEN: GH_TOKEN }
 }
 "#;
-    let parsed = parse(src);
+    let parsed = parse(src, support::agents());
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let text = |span: Span| &src[span.start..span.end];
     let file = &parsed.file;
@@ -814,7 +817,7 @@ proptest! {
         )
     ) {
         let src: String = pieces.concat();
-        let parsed = parse(&src);
+        let parsed = parse(&src, support::agents());
         let file = SourceFile::new(support::PATH, src.as_str());
         for diag in &parsed.diagnostics {
             prop_assert!(diag.span.end <= src.len(), "{diag:?} in {src:?}");
@@ -901,7 +904,7 @@ fn a_settings_list_reads_bare_as_it_reads_bracketed() {
     );
     assert_eq!(support::tree(bracketed), support::tree(bare));
     // The bare list spans its items, from the first to the last.
-    let file = parse(bare).file;
+    let file = parse(bare, support::agents()).file;
     let Item::Decl(decl) = &file.items[0] else {
         panic!("a declaration");
     };
@@ -974,7 +977,7 @@ p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> boo
 ",
     );
     // What the dump shows, by structure: which type each `?` makes optional.
-    let parsed = parse(src);
+    let parsed = parse(src, support::agents());
     let Item::Decl(decl) = &parsed.file.items[2] else {
         panic!("a declaration");
     };
@@ -1020,7 +1023,7 @@ fn a_written_agent_type_takes_its_reply_type_in_brackets() {
         src,
         "p :: proc(a: claude.Agent[List[Bad_File]?], b: claude.Agent[List[Bad_File]]?, c: proc() -> codex.Session[int]) -> claude.Reply[Bad_File]\n",
     );
-    let parsed = parse(src);
+    let parsed = parse(src, support::agents());
     let Item::Decl(decl) = &parsed.file.items[0] else {
         panic!("a declaration");
     };

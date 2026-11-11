@@ -110,7 +110,7 @@ impl Layout {
             config_dir,
             state_dir,
         };
-        match afkd_plugin_host::install::config_of_record() {
+        match afkd_plugin_host::install::config_of_record(crate::agents()) {
             (Some(config), _) => layout.read_config(&config),
             (None, warnings) if !warnings.is_empty() => {
                 layout.config_unread = Some(layout.config_dir.join(paths::ENTRY_FILENAME));

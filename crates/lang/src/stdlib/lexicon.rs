@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use super::{agent_fns, StdFn, StdParam, StdTy, FUNCTIONS};
-use crate::agent;
+use crate::agent::AgentDecl;
 use crate::collection::{self, PackageRef};
 use crate::types::{show_types, ParamTy, Type};
 
@@ -24,17 +24,17 @@ parameter's default, and in a proc one of them calls ([§5.2](reference.md#52-co
 computing what it computes in a run.
 ";
 
-/// The lexicon of the standard library as one markdown page: the prelude, then every std
-/// package in the collections' order, each with a table of its functions' signatures and
-/// descriptions.
+/// The lexicon of the standard library as one markdown page, for a load that knows the agent
+/// kinds `agents`: the prelude, then every std package in the collections' order, each with a
+/// table of its functions' signatures and descriptions.
 ///
 /// # Errors
 ///
 /// A one-line message naming every function whose description is empty, spans lines or holds
 /// a `|`, which would break its table row; or every function whose namespace no package binds,
 /// which would have no place on the page.
-pub fn std_lexicon() -> Result<String, String> {
-    let packages: Vec<PackageRef> = collection::all(agent::builtin()).collect();
+pub fn std_lexicon(agents: &'static [AgentDecl]) -> Result<String, String> {
+    let packages: Vec<PackageRef> = collection::all(agents).collect();
     render(FUNCTIONS, &packages)
 }
 
@@ -224,15 +224,15 @@ mod tests {
     use super::*;
     use crate::stdlib::{find, fun, SESSION};
 
-    /// Every function the page lists: the table's, then each compiled-in agent package's.
+    /// Every function the page lists: the table's, then each fixture agent package's.
     fn every_function() -> Vec<StdFn> {
-        let own = agent::builtin().iter().flat_map(agent_fns);
+        let own = crate::agent::fixture().iter().flat_map(agent_fns);
         FUNCTIONS.iter().copied().chain(own).collect()
     }
 
-    /// The packages of the page, the compiled-in agent kinds' among them.
+    /// The packages of the page, the fixture agent kinds' among them.
     fn packages() -> Vec<PackageRef> {
-        collection::all(agent::builtin()).collect()
+        collection::all(crate::agent::fixture()).collect()
     }
 
     /// The reference's §14, from its heading to §15's.
@@ -254,7 +254,7 @@ mod tests {
 
     #[test]
     fn lists_every_package_and_every_function() {
-        let page = std_lexicon().unwrap();
+        let page = std_lexicon(crate::agent::fixture()).unwrap();
         let mut expected = vec!["The prelude".to_owned()];
         expected.extend(packages().iter().map(|p| format!("`{}`", p.path())));
         assert_eq!(headings(&page), expected, "{page}");
@@ -269,8 +269,8 @@ mod tests {
                 rows += 1;
                 let name = row.split('(').next().unwrap();
                 let f = match name.split_once('.') {
-                    Some((ns, name)) => find(Some(ns), name, agent::builtin()),
-                    None => find(None, name, agent::builtin()),
+                    Some((ns, name)) => find(Some(ns), name, crate::agent::fixture()),
+                    None => find(None, name, crate::agent::fixture()),
                 };
                 let f = f.unwrap_or_else(|| panic!("a row for no function: {line}"));
                 let home = match f.ns {
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn signatures_write_named_only_marks_and_defaults() {
-        let written_as = |ns, name| written(&find(ns, name, agent::builtin()).unwrap());
+        let written_as = |ns, name| written(&find(ns, name, crate::agent::fixture()).unwrap());
         assert_eq!(
             written_as(None, "sh"),
             "sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := \".\", \

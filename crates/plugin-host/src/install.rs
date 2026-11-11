@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
-use afkd_lang::{nearest_keyword, PluginShape};
+use afkd_lang::{nearest_keyword, AgentDecl, PluginShape};
 use afkd_system::{ChildProcessGroups, SpawnSpec};
 use afkd_wire::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, PLUGINS_SUBDIR_LEAF};
 
@@ -356,13 +356,15 @@ pub fn install_plugin(
 
 /// Re-fetches each installed plugin's recorded source and advances it: `name`, or every plugin
 /// in listing order. Nothing aborts the list: a held plugin whose new version breaks the
-/// config is refused and a failed one left as it was, each placement atomic on its own.
+/// config, loaded knowing the agent kinds `agents`, is refused and a failed one left as it was,
+/// each placement atomic on its own.
 ///
 /// # Errors
 ///
 /// Only no anchor or an unknown name is `Err`.
 pub fn update_plugins(
     name: Option<&str>,
+    agents: &'static [AgentDecl],
     progress: &dyn Fn(&str, InstallProgress),
 ) -> Result<UpdateReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
@@ -375,7 +377,7 @@ pub fn update_plugins(
     };
 
     let groups = ChildProcessGroups::new();
-    let (config, warnings) = config_of_record();
+    let (config, warnings) = config_of_record(agents);
     let mut plugins = Vec::with_capacity(chosen.len());
     for entry in &chosen {
         let observe = |event| progress(&entry.name, event);
@@ -384,6 +386,7 @@ pub fn update_plugins(
             &plugins_root,
             &config_dir,
             config.as_ref(),
+            agents,
             &groups,
             &observe,
         );
@@ -401,11 +404,20 @@ fn advance_one(
     plugins_root: &Path,
     config_dir: &Path,
     config: Option<&afkd_lang::Config>,
+    agents: &'static [AgentDecl],
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
 ) -> UpdateOutcome {
     let holders = config_holders(&entry.name, plugins_root, config);
-    match advance(entry, plugins_root, config_dir, holders, groups, progress) {
+    match advance(
+        entry,
+        plugins_root,
+        config_dir,
+        holders,
+        agents,
+        groups,
+        progress,
+    ) {
         Ok(outcome) => outcome,
         Err(problem) => UpdateOutcome::Failed {
             problem: problem.to_string(),
@@ -420,6 +432,7 @@ fn advance(
     plugins_root: &Path,
     config_dir: &Path,
     holders: Vec<String>,
+    agents: &'static [AgentDecl],
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<UpdateOutcome, PluginVerbError> {
@@ -450,7 +463,7 @@ fn advance(
     // A held plugin advances only if the config still loads against what was staged.
     if !holders.is_empty() {
         let entry_file = config_dir.join(ENTRY_FILENAME);
-        let problems = staged_load_errors(&entry_file, plugins_root, &stage.named());
+        let problems = staged_load_errors(&entry_file, plugins_root, &stage.named(), agents);
         if !problems.is_empty() {
             return Ok(UpdateOutcome::Refused {
                 version: facts.version,
@@ -485,11 +498,16 @@ fn advance(
 /// only when the config of record loaded clean against the installed set, so every error here
 /// is the staged version's. Faults are ignored on both sides: a broken neighbour is not this
 /// verb's business, and the staged plugin has passed [`validate_staged`].
-fn staged_load_errors(entry_file: &Path, plugins_root: &Path, named: &Path) -> Vec<String> {
+fn staged_load_errors(
+    entry_file: &Path,
+    plugins_root: &Path,
+    named: &Path,
+    agents: &'static [AgentDecl],
+) -> Vec<String> {
     let trial = Plugins::load_from(plugins_root)
         .0
         .with_staged(Plugins::load_from(named).0);
-    crate::configload::collecting(entry_file, &trial)
+    crate::configload::collecting(entry_file, &trial, agents)
         .errors
         .iter()
         .map(crate::configload::headline)
@@ -498,19 +516,23 @@ fn staged_load_errors(entry_file: &Path, plugins_root: &Path, named: &Path) -> V
 
 /// Removes the installed plugin `name`'s directory and nothing else, by `rename(2)` into
 /// staging. Refused while the config of record names one of its kinds, includes files from
-/// its directory, or, for a conf pack, imports it, naming the service or file and line.
+/// its directory, or, for a conf pack, imports it, naming the service or file and line. The
+/// config of record is loaded knowing the agent kinds `agents`.
 ///
 /// # Errors
 ///
 /// Returns a [`PluginVerbError`] when no config directory can be named, when no plugin `name` is
 /// installed, when the config of record still holds it, or when its move into staging fails.
-pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> {
+pub fn uninstall_plugin(
+    name: &str,
+    agents: &'static [AgentDecl],
+) -> Result<UninstallReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
     let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
     let installed = installed_under(&plugins_root);
     let entry = find_installed(&installed, name)?.clone();
 
-    let (config, warnings) = config_of_record();
+    let (config, warnings) = config_of_record(agents);
     let holders = config_holders(&entry.name, &plugins_root, config.as_ref());
     if !holders.is_empty() {
         return Err(PluginVerbError::InUse {
@@ -527,6 +549,7 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
                 &install_name(&entry.name),
                 &path,
                 &PluginsRoot::installed().discover().0,
+                agents,
             ),
             Err(_) => Vec::new(),
         };
@@ -938,22 +961,27 @@ fn lexically_normal(path: &Path) -> PathBuf {
 /// The config `update` and `uninstall` check a kind against: the config of record. No daemon
 /// is asked: a running daemon never rescans, so what matters is the config next loaded. An
 /// absent config is no holders; one that does not load warns, and the verb proceeds, since a
-/// refusal from an unreadable config would be unfalsifiable.
+/// refusal from an unreadable config would be unfalsifiable. It is loaded knowing the agent
+/// kinds `agents`.
 #[must_use]
-pub fn config_of_record() -> (Option<afkd_lang::Config>, Vec<String>) {
+pub fn config_of_record(agents: &'static [AgentDecl]) -> (Option<afkd_lang::Config>, Vec<String>) {
     match afkd_wire::paths::default_config_path() {
         // A broken neighbour plugin is not this verb's business.
-        Ok(path) => config_at(&path, &PluginsRoot::installed().discover().0),
+        Ok(path) => config_at(&path, &PluginsRoot::installed().discover().0, agents),
         Err(_) => (None, Vec::new()),
     }
 }
 
 /// [`config_of_record`] over an explicit path, for the tests.
-fn config_at(path: &Path, plugins: &Plugins) -> (Option<afkd_lang::Config>, Vec<String>) {
+fn config_at(
+    path: &Path,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+) -> (Option<afkd_lang::Config>, Vec<String>) {
     if !path.is_file() {
         return (None, Vec::new());
     }
-    match crate::configload::strict(path, plugins) {
+    match crate::configload::strict(path, plugins, agents) {
         Ok(config) => (Some(config), Vec::new()),
         Err(err) => (
             None,
@@ -1052,11 +1080,16 @@ fn config_holders(
 
 /// Every sentence naming a loaded file that imports the conf pack `pack`. The load's errors
 /// are ignored, so an unrelated break cannot silently swallow the refusal.
-fn config_imports(pack: &str, config_path: &Path, plugins: &Plugins) -> Vec<String> {
+fn config_imports(
+    pack: &str,
+    config_path: &Path,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+) -> Vec<String> {
     if !config_path.is_file() {
         return Vec::new();
     }
-    let outcome = crate::configload::collecting(config_path, plugins);
+    let outcome = crate::configload::collecting(config_path, plugins, agents);
     outcome
         .imports
         .iter()
@@ -1528,7 +1561,7 @@ quiet :: service(manual) {
             ("plugins/@other/kanban/afkd-plugin.toml", &other),
             ("daemon.afkd", KANBAN_HOLDING_CONFIG),
         ]);
-        let (config, warnings) = config_at(&entry, &plugins);
+        let (config, warnings) = config_at(&entry, &plugins, crate::testutil::agents());
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(config.is_some(), "the holding config loads");
         let plugins_root = root.path().join(PLUGINS_SUBDIR_LEAF);
@@ -1547,7 +1580,7 @@ quiet :: service(manual) {
         // The negative control: the same plugins under a config that only sends to
         // `claude` hold nothing, so the refusal is not a constant.
         fs::write(&entry, QUIET_CONFIG).expect("rewrite the config");
-        let (config, warnings) = config_at(&entry, &plugins);
+        let (config, warnings) = config_at(&entry, &plugins, crate::testutil::agents());
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(config.is_some(), "the quiet config loads");
         assert_eq!(
@@ -1581,17 +1614,22 @@ quiet :: service(manual) {
         let mut all = V2_CONF_PACK.to_vec();
         all.push(("daemon.afkd", entry));
         let (root, path, plugins) = v2_tree(&all);
-        let outcome = crate::configload::collecting(&path, &plugins);
+        let outcome = crate::configload::collecting(&path, &plugins, crate::testutil::agents());
         assert!(!outcome.errors.is_empty(), "the config does not load");
         assert_eq!(
-            config_imports("@local/notes", &path, &plugins),
+            config_imports("@local/notes", &path, &plugins, crate::testutil::agents()),
             [format!(
                 "`{}:3` imports `@local/notes`",
                 root.path().join("daemon.afkd").display()
             )]
         );
         assert_eq!(
-            config_imports("@local/notes", &root.path().join("absent.afkd"), &plugins),
+            config_imports(
+                "@local/notes",
+                &root.path().join("absent.afkd"),
+                &plugins,
+                crate::testutil::agents(),
+            ),
             [] as [String; 0]
         );
     }
@@ -1753,6 +1791,7 @@ quiet :: service(manual) {
             &plugins_root,
             &root.join("config"),
             holders,
+            crate::testutil::agents(),
             &ChildProcessGroups::new(),
             &|_| {},
         )
@@ -1825,7 +1864,7 @@ quiet :: service(manual) {
         fs::write(&entry_file, KANBAN_HOLDING_CONFIG).expect("write the config");
         let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
         let plugins = Plugins::load_from(&plugins_root).0;
-        let (config, warnings) = config_at(&entry_file, &plugins);
+        let (config, warnings) = config_at(&entry_file, &plugins, crate::testutil::agents());
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(config.is_some(), "the holding config loads against 0.1.0");
         let placed = fs::read(entry.dir.join(MANIFEST_FILENAME)).expect("placed manifest");
@@ -1834,6 +1873,7 @@ quiet :: service(manual) {
             &plugins_root,
             &config_dir,
             config.as_ref(),
+            crate::testutil::agents(),
             &ChildProcessGroups::new(),
             &|_| {},
         );

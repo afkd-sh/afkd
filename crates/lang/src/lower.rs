@@ -305,7 +305,7 @@ fn lower_plugin_config(config: &ir::PluginConfig) -> PluginConfig {
 fn kind_key(kind: &Kind) -> String {
     match kind {
         Kind::Builtin(kind) => kind.clone(),
-        Kind::Agent(decl) => decl.kind.to_owned(),
+        Kind::Agent(decl) => decl.kind.clone(),
         Kind::Plugin { install, kind } => format!("{install}.{kind}"),
     }
 }
@@ -703,9 +703,9 @@ impl Lowering {
         };
         let rules = decl.is_some_and(|decl| decl.rules);
         let bypass = decl.and_then(|decl| decl.bypass.as_ref()).filter(|bypass| {
-            setting(bypass.setting).is_some_and(|set| match &set.value {
+            setting(&bypass.setting).is_some_and(|set| match &set.value {
                 ir::SettingValue::Word(word) | ir::SettingValue::Value(Value::Str(word)) => {
-                    word == bypass.word
+                    *word == bypass.word
                 }
                 _ => false,
             })
@@ -1013,9 +1013,9 @@ mod tests {
         }
     }
 
-    /// The kind of the compiled-in agent kind `kind`.
+    /// The kind of fixture agent kind `kind`.
     fn declared(kind: &str) -> Kind {
-        Kind::Agent(crate::agent::find(crate::agent::builtin(), kind).expect("a compiled-in kind"))
+        Kind::Agent(crate::agent::find(crate::agent::fixture(), kind).expect("a fixture kind"))
     }
 
     fn entry(value: &ir::SettingValue) -> (Option<SettingsEntry>, Vec<LowerError>) {

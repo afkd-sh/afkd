@@ -31,7 +31,7 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 
 #[track_caller]
 fn parse_clean(src: &str) -> Parsed {
-    let parsed = parse(src);
+    let parsed = parse(src, support::agents());
     assert!(
         parsed.diagnostics.is_empty(),
         "{}",

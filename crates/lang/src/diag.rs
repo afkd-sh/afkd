@@ -825,7 +825,7 @@ mod tests {
         let mut seen = 0;
         for source in sources {
             let file = SourceFile::new("t/x.afkd", source);
-            for diagnostic in crate::parse(source).diagnostics {
+            for diagnostic in crate::parse(source, crate::agent::fixture()).diagnostics {
                 let rendered = diagnostic.render(&file);
                 let parts = rendered_parts(&rendered);
                 assert_eq!(

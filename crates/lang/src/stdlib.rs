@@ -1583,7 +1583,7 @@ pub(crate) fn lookup(ns: Option<&str>, name: &str) -> Option<&'static StdFn> {
 /// Function `name` of the `agent` package of `decl` (§9.5).
 pub(crate) fn agent_fn(decl: &'static AgentDecl, name: &str) -> Option<StdFn> {
     (decl.session && name == SESSION).then_some(StdFn {
-        ns: Some(decl.kind),
+        ns: Some(&decl.kind),
         agent: Some(decl),
         ..SESSION_FN
     })
@@ -1757,7 +1757,7 @@ mod tests {
             ]
         );
         assert_eq!(connect.rets, [Type::Daemon]);
-        let agents = agent::builtin();
+        let agents = agent::fixture();
         for kind in ["claude", "codex"] {
             let sig = find(Some(kind), SESSION, agents).unwrap().signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
@@ -1804,7 +1804,7 @@ mod tests {
         assert!(!fail.params[0].named_only);
         assert_eq!(fail.params[0].presence, Presence::Default);
         assert_eq!(fail.rets, [Type::Never]);
-        assert_eq!(namespaces_of("fail", agent::builtin()), Vec::<&str>::new());
+        assert_eq!(namespaces_of("fail", agent::fixture()), Vec::<&str>::new());
     }
 
     #[test]
@@ -1833,7 +1833,7 @@ mod tests {
     #[test]
     fn namespaces_list_their_members() {
         assert_eq!(
-            members("afkd", agent::builtin()),
+            members("afkd", agent::fixture()),
             [
                 "start",
                 "stop",
@@ -1849,11 +1849,11 @@ mod tests {
         );
         assert!(lookup(Some("afkd"), "set_slots").is_none());
         assert_eq!(renamed("afkd", "set_slots"), Some("set_capacity"));
-        assert!(!members("afkd", agent::builtin()).contains(&"set_slots"));
+        assert!(!members("afkd", agent::fixture()).contains(&"set_slots"));
         assert_eq!(renamed("afkd", "reset_slots"), Some("reset_capacity"));
         assert!(lookup(Some("afkd"), "reset_slots").is_none());
         assert_eq!(
-            members("git", agent::builtin()),
+            members("git", agent::fixture()),
             [
                 "fetch",
                 "is_merged",
@@ -1871,10 +1871,10 @@ mod tests {
                 "clone"
             ]
         );
-        assert_eq!(namespaces_of("add", agent::builtin()), ["git", "time"]);
-        assert_eq!(members("env", agent::builtin()), ["get", "vars"]);
+        assert_eq!(namespaces_of("add", agent::fixture()), ["git", "time"]);
+        assert_eq!(members("env", agent::fixture()), ["get", "vars"]);
         assert_eq!(
-            members("time", agent::builtin()),
+            members("time", agent::fixture()),
             [
                 "sleep",
                 "now",
@@ -1891,91 +1891,91 @@ mod tests {
         assert!(lookup(None, "sleep").is_none());
         assert!(lookup(Some("time"), "unix").is_none());
         assert!(lookup(None, "now").is_none());
-        assert_eq!(namespaces_of("sleep", agent::builtin()), ["time"]);
-        assert_eq!(members("int", agent::builtin()), ["from_str", "to_str"]);
-        assert_eq!(members("float", agent::builtin()), ["from_str", "to_str"]);
+        assert_eq!(namespaces_of("sleep", agent::fixture()), ["time"]);
+        assert_eq!(members("int", agent::fixture()), ["from_str", "to_str"]);
+        assert_eq!(members("float", agent::fixture()), ["from_str", "to_str"]);
         assert_eq!(
-            members("bool", agent::builtin()),
+            members("bool", agent::fixture()),
             ["from_str", "to_str", "parse_str"]
         );
         assert!(lookup(None, "from_str").is_none());
         assert_eq!(
-            members("json", agent::builtin()),
+            members("json", agent::fixture()),
             ["string", "int", "float", "bool", "strings", "ints", "decode", "encode"]
         );
         assert!(lookup(None, "strings").is_none());
-        assert_eq!(namespaces_of("decode", agent::builtin()), ["json", "csv"]);
+        assert_eq!(namespaces_of("decode", agent::fixture()), ["json", "csv"]);
         assert_eq!(
-            members("io", agent::builtin()),
+            members("io", agent::fixture()),
             ["read_line", "print", "println", "eprintln"]
         );
         for name in ["read_line", "print", "println", "eprintln"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name, agent::builtin()), ["io"], "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["io"], "{name}");
         }
         assert_eq!(
-            members("os", agent::builtin()),
+            members("os", agent::fixture()),
             ["platform", "hostname", "which"]
         );
         for name in ["platform", "hostname", "which"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name, agent::builtin()), ["os"], "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["os"], "{name}");
         }
-        assert_eq!(members("hash", agent::builtin()), ["sha256", "sha256_file"]);
+        assert_eq!(members("hash", agent::fixture()), ["sha256", "sha256_file"]);
         for name in ["sha256", "sha256_file"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name, agent::builtin()), ["hash"], "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["hash"], "{name}");
         }
         assert_eq!(
-            members("re", agent::builtin()),
+            members("re", agent::fixture()),
             ["match", "find_all", "replace"]
         );
         for name in ["match", "find_all", "replace"] {
             assert!(lookup(None, name).is_none(), "{name}");
             assert!(
-                namespaces_of(name, agent::builtin()).contains(&"re"),
+                namespaces_of(name, agent::fixture()).contains(&"re"),
                 "{name}"
             );
         }
         for name in ["match", "find_all"] {
-            assert_eq!(namespaces_of(name, agent::builtin()), ["re"], "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["re"], "{name}");
         }
         let math = ["round", "floor", "ceil", "abs", "pow", "min", "max", "sum"];
-        assert_eq!(members("math", agent::builtin()), math);
+        assert_eq!(members("math", agent::fixture()), math);
         for name in math {
             assert!(lookup(None, name).is_none(), "{name}");
             assert!(
-                namespaces_of(name, agent::builtin()).contains(&"math"),
+                namespaces_of(name, agent::fixture()).contains(&"math"),
                 "{name}"
             );
         }
         for name in math.into_iter().filter(|name| *name != "abs") {
-            assert_eq!(namespaces_of(name, agent::builtin()), ["math"], "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["math"], "{name}");
         }
         assert_eq!(
-            members("csv", agent::builtin()),
+            members("csv", agent::fixture()),
             ["decode", "decode_rows", "encode"]
         );
         for name in ["decode", "decode_rows", "encode"] {
             assert!(lookup(None, name).is_none(), "{name}");
             assert!(
-                namespaces_of(name, agent::builtin()).contains(&"csv"),
+                namespaces_of(name, agent::fixture()).contains(&"csv"),
                 "{name}"
             );
         }
-        assert_eq!(namespaces_of("decode_rows", agent::builtin()), ["csv"]);
-        assert_eq!(namespaces_of("encode", agent::builtin()), ["json", "csv"]);
+        assert_eq!(namespaces_of("decode_rows", agent::fixture()), ["csv"]);
+        assert_eq!(namespaces_of("encode", agent::fixture()), ["json", "csv"]);
         assert_eq!(
-            members("path", agent::builtin()),
+            members("path", agent::fixture()),
             ["join", "base", "dir", "ext", "abs", "home"]
         );
         for name in ["join", "base", "dir", "ext", "home"] {
             assert!(lookup(None, name).is_none(), "{name}");
         }
         for name in ["base", "dir", "ext", "home"] {
-            assert_eq!(namespaces_of(name, agent::builtin()), ["path"], "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["path"], "{name}");
         }
-        assert_eq!(namespaces_of("abs", agent::builtin()), ["math", "path"]);
+        assert_eq!(namespaces_of("abs", agent::fixture()), ["math", "path"]);
         let text = [
             "split",
             "join",
@@ -1988,7 +1988,7 @@ mod tests {
             "lower",
             "upper",
         ];
-        assert_eq!(members("str", agent::builtin()), text);
+        assert_eq!(members("str", agent::fixture()), text);
         for name in text.into_iter().filter(|name| *name != "contains") {
             assert!(lookup(None, name).is_none(), "{name}");
         }
@@ -1997,36 +1997,36 @@ mod tests {
             .into_iter()
             .filter(|name| !["join", "replace"].contains(name))
         {
-            assert_eq!(namespaces_of(name, agent::builtin()), ["str"], "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["str"], "{name}");
         }
-        assert_eq!(namespaces_of("join", agent::builtin()), ["path", "str"]);
-        assert_eq!(namespaces_of("replace", agent::builtin()), ["re", "str"]);
+        assert_eq!(namespaces_of("join", agent::fixture()), ["path", "str"]);
+        assert_eq!(namespaces_of("replace", agent::fixture()), ["re", "str"]);
         assert_eq!(
-            members("http", agent::builtin()),
+            members("http", agent::fixture()),
             ["get", "post", "request"]
         );
         for name in ["post", "request"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name, agent::builtin()), ["http"], "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["http"], "{name}");
         }
-        assert_eq!(namespaces_of("get", agent::builtin()), ["env", "http"]);
-        assert_eq!(members("svc", agent::builtin()), Vec::<&str>::new());
-        assert_eq!(members("queue", agent::builtin()), Vec::<&str>::new());
-        assert_eq!(members("daemon", agent::builtin()), Vec::<&str>::new());
-        assert_eq!(members("core", agent::builtin()), Vec::<&str>::new());
-        assert_eq!(namespaces_of("reload", agent::builtin()), ["afkd"]);
-        assert_eq!(namespaces_of("run", agent::builtin()), ["afkd"]);
-        assert_eq!(namespaces_of("set_capacity", agent::builtin()), ["afkd"]);
+        assert_eq!(namespaces_of("get", agent::fixture()), ["env", "http"]);
+        assert_eq!(members("svc", agent::fixture()), Vec::<&str>::new());
+        assert_eq!(members("queue", agent::fixture()), Vec::<&str>::new());
+        assert_eq!(members("daemon", agent::fixture()), Vec::<&str>::new());
+        assert_eq!(members("core", agent::fixture()), Vec::<&str>::new());
+        assert_eq!(namespaces_of("reload", agent::fixture()), ["afkd"]);
+        assert_eq!(namespaces_of("run", agent::fixture()), ["afkd"]);
+        assert_eq!(namespaces_of("set_capacity", agent::fixture()), ["afkd"]);
         assert_eq!(
-            namespaces_of("session", agent::builtin()),
+            namespaces_of("session", agent::fixture()),
             ["claude", "codex"]
         );
-        assert_eq!(members("claude", agent::builtin()), ["session"]);
+        assert_eq!(members("claude", agent::fixture()), ["session"]);
         assert!(
-            session_of("fs", SESSION_OPEN, agent::builtin()).is_none(),
+            session_of("fs", SESSION_OPEN, agent::fixture()).is_none(),
             "fs has no session"
         );
-        assert_eq!(namespaces_of("sh", agent::builtin()), Vec::<&str>::new());
+        assert_eq!(namespaces_of("sh", agent::fixture()), Vec::<&str>::new());
         assert!(lookup(Some("fs"), "sh").is_none());
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();
         assert_eq!(is_merged.params[1].presence, Presence::Required);
@@ -2086,7 +2086,7 @@ mod tests {
             assert_eq!(sig.rets, rets, "fs.{name}");
         }
         assert_eq!(
-            members("fs", agent::builtin()),
+            members("fs", agent::fixture()),
             [
                 "read_file",
                 "write_file",
@@ -2117,7 +2117,7 @@ mod tests {
             "lock",
         ] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name, agent::builtin()), ["fs"], "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["fs"], "{name}");
         }
         let with: Vec<String> = withables();
         assert!(
@@ -2188,7 +2188,7 @@ mod tests {
         assert_eq!(renamed("fs", "read"), Some("read_file"));
         assert_eq!(renamed("fs", "read_file"), None);
         assert!(lookup(None, "read").is_none());
-        assert!(!members("fs", agent::builtin()).contains(&"read"));
+        assert!(!members("fs", agent::fixture()).contains(&"read"));
     }
 
     #[test]
@@ -2223,7 +2223,7 @@ mod tests {
             "{:?}",
             name.ty
         );
-        assert!(namespaces_of("get", agent::builtin()).contains(&"env"));
+        assert!(namespaces_of("get", agent::fixture()).contains(&"env"));
     }
 
     #[test]

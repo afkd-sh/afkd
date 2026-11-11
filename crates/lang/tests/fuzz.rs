@@ -406,7 +406,7 @@ fn doc_fences() -> Vec<String> {
                     let _ = writeln!(out, "{line}");
                     out
                 });
-            fences.push(Frame::new(shape, &block, afkd_lang::agent::builtin()).text);
+            fences.push(Frame::new(shape, &block, conformance_cases::agents()).text);
             at = close + 1;
         }
     }
@@ -1519,7 +1519,9 @@ fn the_grammar_generator_writes_programs_the_checker_reaches() {
     for _ in 0..samples {
         let program = strategy.new_tree(&mut runner).unwrap().current();
         let text = Writer::program(&program);
-        let clean_parse = parse(&text).diagnostics.is_empty();
+        let clean_parse = parse(&text, conformance_cases::agents())
+            .diagnostics
+            .is_empty();
         parsed += usize::from(clean_parse);
         let tree = vec![(ENTRY_FILE.to_owned(), text)];
         let (found, ir) = build_tree(&tree, &PLUGINS, &env);

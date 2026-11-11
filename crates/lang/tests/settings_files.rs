@@ -6,6 +6,8 @@
 use afkd_lang::ast::{ExprKind, SettingValue};
 use afkd_lang::{load_settings, parse_settings, Diagnostic, SourceFile};
 
+mod support;
+
 /// The path the fixtures are displayed as.
 const PATH: &str = "plugins/@examples/web_ui.afkd";
 
@@ -28,7 +30,7 @@ panels {
 /// Every diagnostic `parse_settings` raises for `src`, rendered against [`PATH`].
 fn diagnostics(src: &str) -> String {
     let file = SourceFile::new(PATH, src);
-    parse_settings(src)
+    parse_settings(src, support::agents())
         .diagnostics
         .iter()
         .map(|d| d.render(&file))
@@ -43,7 +45,7 @@ fn assert_diagnostics(src: &str, expected: &str) {
 #[test]
 fn a_plugin_config_file_parses_clean() {
     assert_diagnostics(WEB_UI, "");
-    let body = parse_settings(WEB_UI).body;
+    let body = parse_settings(WEB_UI, support::agents()).body;
     let keys: Vec<&str> = body.settings.iter().map(|s| s.key.name.as_str()).collect();
     assert_eq!(keys, ["port", "token", "theme", "panels"]);
     assert_eq!(body.span.end, WEB_UI.len());
@@ -71,16 +73,16 @@ fn a_plugin_config_file_parses_clean() {
 fn load_settings_reads_a_file_or_finds_none() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("web_ui.afkd");
-    assert!(load_settings(&path, PATH).is_none());
+    assert!(load_settings(&path, PATH, support::agents()).is_none());
 
     std::fs::write(&path, WEB_UI).unwrap();
-    let file = load_settings(&path, PATH).expect("the file is there");
+    let file = load_settings(&path, PATH, support::agents()).expect("the file is there");
     assert_eq!(file.source.path(), PATH);
     assert_eq!(file.diagnostics, Vec::<Diagnostic>::new());
     assert_eq!(file.body.settings.len(), 4);
 
     std::fs::write(&path, b"theme dark\n// caf\xe9\n").unwrap();
-    let file = load_settings(&path, PATH).expect("the file is there");
+    let file = load_settings(&path, PATH, support::agents()).expect("the file is there");
     let rendered: Vec<String> = file
         .diagnostics
         .iter()

@@ -1,13 +1,14 @@
 //! The crate's own tests load a config the way the app does: a v2 tree written to disk
-//! and read through [`load_v2`], with no plugin installed and every skill resolving.
+//! and read through [`load_v2`], with no plugin installed, every skill resolving and claude's
+//! and codex's agent kinds declared.
 
 use std::fs;
 
 use crate::loader::{load_v2, V2Options};
 use crate::model::Config;
-use crate::{PluginSchema, Schemas};
+use crate::{AgentDecl, PluginSchema, Schemas};
 
-/// No plugin is installed; every skill resolves.
+/// No plugin is installed; every skill resolves; the agent kinds are the fixture's.
 struct NoPlugins;
 
 impl Schemas for NoPlugins {
@@ -17,6 +18,10 @@ impl Schemas for NoPlugins {
 
     fn has_skill(&self, _: &str) -> bool {
         true
+    }
+
+    fn agents(&self) -> &'static [AgentDecl] {
+        crate::agent::fixture()
     }
 }
 

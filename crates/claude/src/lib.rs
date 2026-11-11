@@ -32,6 +32,10 @@ pub mod worker;
 /// never spells it.
 pub const WORKER_KIND: &str = "claude";
 
+/// The kind's declaration, its `afkd-plugin.toml`: what the language reads about the kind and
+/// its `agent:claude` package, read by `afkd_lang::manifest::read_agent`.
+pub const MANIFEST: &str = include_str!("../afkd-plugin.toml");
+
 /// The subdirectory, beneath the run's scratch, where afkd stages this provider's skills
 /// as a plugin the CLI is pointed at with `--plugin-dir`: never `.claude/`, never the
 /// working tree. The one vendor-specific input skill staging needs, read by the wiring as

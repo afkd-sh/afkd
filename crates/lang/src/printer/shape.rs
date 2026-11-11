@@ -432,7 +432,7 @@ mod tests {
     use crate::parse;
 
     fn same_src(a: &str, b: &str) -> bool {
-        let (a, b) = (parse(a), parse(b));
+        let (a, b) = (parse(a, &[]), parse(b, &[]));
         assert!(a.diagnostics.is_empty() && b.diagnostics.is_empty());
         same(&a.file, &b.file)
     }

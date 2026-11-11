@@ -18,7 +18,7 @@ use crate::collection::{self, PackageRef};
 use crate::diag::{Diagnostic, Lint, Severity, SourceFile, Span};
 use crate::lexer::is_identifier;
 use crate::naming::{is_package_name, Case};
-use crate::parser::{parse, parse_in, parse_settings_in, Parsed};
+use crate::parser::{parse, parse_settings, Parsed};
 use crate::resolve::is_reserved_word;
 use crate::suggest::nearest;
 
@@ -361,11 +361,15 @@ pub struct SettingsFile {
 }
 
 /// Reads the settings-only file at `path`, displayed in diagnostics as `display`, or
-/// `None` when there is no file there. A file that cannot be read is an error at its
-/// start.
+/// `None` when there is no file there, in a load that knows the agent kinds `agents`. A file
+/// that cannot be read is an error at its start.
 #[must_use]
-pub fn load_settings(path: &Path, display: &str) -> Option<SettingsFile> {
-    load_settings_in(Tree::Disk, path, display, agent::builtin())
+pub fn load_settings(
+    path: &Path,
+    display: &str,
+    agents: &'static [AgentDecl],
+) -> Option<SettingsFile> {
+    load_settings_in(Tree::Disk, path, display, agents)
 }
 
 /// [`load_settings`] from `files`, in a load that knows the agent kinds `agents`.
@@ -378,7 +382,7 @@ fn load_settings_in(
     let (source, body, diagnostics) = match files.read(path) {
         Ok(text) => {
             let source = SourceFile::new(display, text);
-            let parsed = parse_settings_in(source.text(), agents);
+            let parsed = parse_settings(source.text(), agents);
             (source, parsed.body, parsed.diagnostics)
         }
         Err(unread) if unread.missing => return None,
@@ -486,7 +490,8 @@ fn read_entry(path: &Path) -> Option<ast::File> {
         return None;
     }
     let text = Tree::Disk.read(path).ok()?;
-    Some(parse(&text).file)
+    // Only the tree is kept, and the agent kinds feed only a syntax error's hint.
+    Some(parse(&text, &[]).file)
 }
 
 /// The largest config file afkd reads, in bytes: 4 MiB (§2.1).
@@ -667,7 +672,7 @@ impl<'a> Loader<'a> {
         let display = self.display(path);
         match self.files.read(path) {
             Ok(text) => {
-                let parsed = parse_in(&text, self.opts.agents);
+                let parsed = parse(&text, self.opts.agents);
                 Some((self.add_source(SourceFile::new(display, text)), parsed))
             }
             Err(unread) => {

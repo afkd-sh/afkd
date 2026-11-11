@@ -5,7 +5,7 @@
 //! not be read, so nothing cascades. The decisions the spec leaves to the parser are
 //! pinned by its tests.
 
-use crate::agent::{self, AgentDecl};
+use crate::agent::AgentDecl;
 use crate::ast::{
     self, agent_callee, AliasDecl, Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue,
     DefKind, Definition, Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File,
@@ -265,14 +265,9 @@ pub struct Parsed {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Parses one package file's text, which knows the agent kinds afkd compiles in.
+/// Parses one package file's text, in a load that knows the agent kinds `agents`.
 #[must_use]
-pub fn parse(src: &str) -> Parsed {
-    parse_in(src, agent::builtin())
-}
-
-/// [`parse`], in a load that knows the agent kinds `agents`.
-pub(crate) fn parse_in(src: &str, agents: &'static [AgentDecl]) -> Parsed {
+pub fn parse(src: &str, agents: &'static [AgentDecl]) -> Parsed {
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "`Parser::file` names one parser lifetime; `run` takes a step for any"
@@ -294,15 +289,10 @@ pub struct ParsedSettings {
 }
 
 /// Parses a settings-only file's text, a plugin config file (§16.4), which holds `key value`
-/// settings and no `package` line, import, declaration or code. It knows the agent kinds
-/// afkd compiles in.
+/// settings and no `package` line, import, declaration or code, in a load that knows the agent
+/// kinds `agents`.
 #[must_use]
-pub fn parse_settings(src: &str) -> ParsedSettings {
-    parse_settings_in(src, agent::builtin())
-}
-
-/// [`parse_settings`], in a load that knows the agent kinds `agents`.
-pub(crate) fn parse_settings_in(src: &str, agents: &'static [AgentDecl]) -> ParsedSettings {
+pub fn parse_settings(src: &str, agents: &'static [AgentDecl]) -> ParsedSettings {
     let (mut body, diagnostics, rest) = run(src, agents, |parser| {
         let body = parser.settings_file();
         reject_code(&body, &mut parser.diags);

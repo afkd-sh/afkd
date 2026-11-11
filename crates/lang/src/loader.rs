@@ -57,7 +57,7 @@ impl std::fmt::Debug for V2Options<'_> {
 /// set.
 ///
 /// ```
-/// use afkd_lang::{load_v2, PluginSchema, Schemas, V2Options};
+/// use afkd_lang::{load_v2, AgentDecl, PluginSchema, Schemas, V2Options};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// struct NoPlugins;
@@ -67,6 +67,9 @@ impl std::fmt::Debug for V2Options<'_> {
 ///     }
 ///     fn has_skill(&self, _: &str) -> bool {
 ///         true
+///     }
+///     fn agents(&self) -> &'static [AgentDecl] {
+///         &[]
 ///     }
 /// }
 ///

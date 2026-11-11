@@ -188,14 +188,15 @@ pub fn lint_files(
     findings.extend(report.lints.iter().cloned());
     // Run by hand, a file with `main` skips its services. The rest of that load is the
     // script's, which `validate` did not ask about.
-    let by_hand = configload::collecting_script(root, &providers.plugins);
+    let by_hand = configload::collecting_script(root, &providers.plugins, crate::agents());
     findings.extend(
         by_hand
             .lints
             .into_iter()
             .filter(|finding| finding.lint == Lint::SkippedService),
     );
-    let config = configload::strict(root, &providers.plugins).map_err(|err| err.to_string())?;
+    let config = configload::strict(root, &providers.plugins, crate::agents())
+        .map_err(|err| err.to_string())?;
     for rule in LINT_RULES {
         let Check::Config(check) = rule.check else {
             continue;

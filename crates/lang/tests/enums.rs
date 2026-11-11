@@ -28,9 +28,9 @@ const SHARED: &str = include_str!("conformance/types/enums_card/shared/stage.afk
 fn the_enum_program_formats_as_written_and_folds_to_names() {
     let dir = config_dir(&CASE);
     let installed = [provider(dir.path(), "@test/kanban")];
-    assert_eq!(format(CARD).as_deref(), Ok(CARD));
+    assert_eq!(format(CARD, support::agents()).as_deref(), Ok(CARD));
     assert_eq!(
-        format(SHARED.trim_start()).as_deref(),
+        format(SHARED.trim_start(), support::agents()).as_deref(),
         Ok(SHARED.trim_start())
     );
 

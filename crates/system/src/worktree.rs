@@ -493,6 +493,9 @@ mod tests {
             fn has_skill(&self, _: &str) -> bool {
                 true
             }
+            fn agents(&self) -> &'static [afkd_lang::AgentDecl] {
+                afkd_engine::testutil::agents()
+            }
         }
         let dir = tempfile::tempdir().expect("a temp dir");
         std::fs::write(dir.path().join("daemon.afkd"), "\n\nimport \"selfdev\"\n")

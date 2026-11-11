@@ -55,6 +55,7 @@ use afkd_wire::card::ValidationReport;
 use afkd_wire::paths::{ephemeral_runs_base, read_lock_pid};
 
 pub use afkd_lang::{declares_main, is_script, service_names, Lint, LintFinding};
+pub use agents::agents;
 pub use bootstrap::{bootstrap_home, BootstrapError};
 pub(crate) use claims::set_claim_journal;
 pub use claims::FileClaimJournal;
@@ -90,6 +91,8 @@ pub use afkd_system::cgroup::MemoryCeilings;
 pub use afkd_system::{ProbeFinding, ProbeOutcome, ReadinessReport};
 // Re-exported so `afkd tool-proxy`, the bridge to an agent's tools, runs through this façade.
 pub use afkd_system::tools::proxy as tool_proxy;
+
+mod agents;
 
 mod bootstrap;
 
@@ -187,7 +190,7 @@ const MANUAL_KIND: &str = "manual";
 ///
 /// Returns the [`ConfigError`] of the first fault that stops the load.
 pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Config, ConfigError> {
-    configload::strict(path.as_ref(), &providers.plugins)
+    configload::strict(path.as_ref(), &providers.plugins, agents())
 }
 
 /// [`load`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script even
@@ -200,7 +203,7 @@ pub fn load_script(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
 ) -> Result<Config, ConfigError> {
-    configload::strict_script(path.as_ref(), &providers.plugins)
+    configload::strict_script(path.as_ref(), &providers.plugins, agents())
 }
 
 /// Stamps `problem` with the `path:line` of `key` in the wiring-layer `bind { }` block,
@@ -252,9 +255,9 @@ fn validate_report_as(
     by_hand: bool,
 ) -> ValidationReport {
     let outcome: LoadOutcome = if by_hand {
-        configload::collecting_script(path, &providers.plugins)
+        configload::collecting_script(path, &providers.plugins, agents())
     } else {
-        configload::collecting(path, &providers.plugins)
+        configload::collecting(path, &providers.plugins, agents())
     };
 
     // The wiring pass is not attempted over an incomplete config.
@@ -465,7 +468,7 @@ fn load_and_build(
     providers: &ProviderRegistry,
     path: impl AsRef<Path>,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
-    let config = configload::strict(path.as_ref(), &providers.plugins)?;
+    let config = configload::strict(path.as_ref(), &providers.plugins, agents())?;
     // Construction never spawns, so no confiner is needed or probed.
     let process_groups = ChildProcessGroups::new();
     build_services(
@@ -705,7 +708,7 @@ pub(crate) fn build_reload(
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
-    let config = configload::strict(path.as_ref(), &providers.plugins)?;
+    let config = configload::strict(path.as_ref(), &providers.plugins, agents())?;
     match select_confiner(&config) {
         ConfinerSelection::Refused(why) => Ok(ReloadBuild::Refused(why.message())),
         // Refuse rather than half-apply: a confiner cannot be hot-swapped.
@@ -2415,7 +2418,7 @@ mod tests {
         required.insert(afkd_lang::IMPORT_AS.to_owned());
         required.insert("daemon".to_owned());
         let mut allowed = required.clone();
-        for name in afkd_lang::std_names(afkd_lang::agent::builtin()) {
+        for name in afkd_lang::std_names(agents()) {
             allowed.insert(name.to_owned());
         }
 
@@ -4084,7 +4087,7 @@ develop :: service(kanban) {
             ),
             ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
         ]);
-        let outcome = configload::collecting(&entry, &plugins);
+        let outcome = configload::collecting(&entry, &plugins, agents());
         assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
         let config = outcome.config.expect("the config lowers");
         let develop = config

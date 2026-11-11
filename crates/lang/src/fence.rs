@@ -249,26 +249,31 @@ impl Frame {
     }
 }
 
-/// `block` of `shape` in `afkd fmt`'s style, only the block's own lines handed back. A
-/// `decl` block is formatted alone, since the printer only parses and its import hoisting
-/// would interleave the frame's definitions. A `steps` block is formatted in its slot,
-/// indented first so a `$` line's continuation comes back as written. A blank block is
-/// `Ok("")`; a syntax error is [`FormatError::Syntax`], spanned in the framed text.
+/// `block` of `shape` in `afkd fmt`'s style, only the block's own lines handed back, in a load
+/// that knows the agent kinds `agents`. A `decl` block is formatted alone, since the printer
+/// only parses and its import hoisting would interleave the frame's definitions. A `steps`
+/// block is formatted in its slot, indented first so a `$` line's continuation comes back as
+/// written. A blank block is `Ok("")`; a syntax error is [`FormatError::Syntax`], spanned in
+/// the framed text.
 ///
 /// # Errors
 ///
 /// Returns [`FormatError::Syntax`], spanned in the framed text, when the block does not parse, and
 /// [`FormatError::Unsound`] when the printed text fails the check that guards the printer.
-pub fn format_block(shape: Shape, block: &str) -> Result<String, FormatError> {
+pub fn format_block(
+    shape: Shape,
+    block: &str,
+    agents: &'static [AgentDecl],
+) -> Result<String, FormatError> {
     match shape {
-        Shape::Complete | Shape::Decl | Shape::File => printer::format(block),
-        Shape::Companion => printer::format_settings(block),
-        Shape::Steps => format_steps(block),
+        Shape::Complete | Shape::Decl | Shape::File => printer::format(block, agents),
+        Shape::Companion => printer::format_settings(block, agents),
+        Shape::Steps => format_steps(block, agents),
     }
 }
 
 /// [`format_block`] for a `steps` block.
-fn format_steps(block: &str) -> Result<String, FormatError> {
+fn format_steps(block: &str, agents: &'static [AgentDecl]) -> Result<String, FormatError> {
     if block.trim().is_empty() {
         return Ok(String::new());
     }
@@ -284,7 +289,7 @@ fn format_steps(block: &str) -> Result<String, FormatError> {
         })
         .collect();
     let framed = format!("{STEPS_OPEN}{}{STEPS_CLOSE}", indented.join("\n"));
-    let printed = printer::format(&framed)?;
+    let printed = printer::format(&framed, agents)?;
     let outside =
         || FormatError::Unsound("does not keep the block inside the steps frame".to_owned());
     let slot = printed

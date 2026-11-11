@@ -183,7 +183,7 @@ impl Type {
     #[must_use]
     pub fn effort(decl: &AgentDecl) -> Option<Self> {
         let members = decl.words_of(EFFORT)?;
-        let kind = decl.kind;
+        let kind = &decl.kind;
         Some(Self::Enum(Arc::new(EnumType {
             name: Some((kind.to_owned(), format!("{kind}.{EFFORT_TYPE}"))),
             local: None,
@@ -578,7 +578,7 @@ impl AgentKind {
     #[must_use]
     pub fn error(&self) -> ErrorOf {
         match self {
-            Self::Declared(decl) => ErrorOf::Std(decl.kind),
+            Self::Declared(decl) => ErrorOf::Std(&decl.kind),
             Self::Plugin { install, .. } => ErrorOf::Plugin {
                 install: install.clone(),
             },
@@ -895,10 +895,10 @@ const PLUGIN_AGENT_FIELDS: [&str; 1] = ["duration"];
 
 /// The fields an agent or a session of `kind` has: what its sends have spent this run
 /// (§9.3, §9.5).
-pub(crate) fn agent_fields(kind: &AgentKind) -> &'static [&'static str] {
+pub(crate) fn agent_fields(kind: &AgentKind) -> Vec<&'static str> {
     match kind {
-        AgentKind::Declared(decl) => decl.spend,
-        AgentKind::Plugin { .. } => &PLUGIN_AGENT_FIELDS,
+        AgentKind::Declared(decl) => decl.spend.iter().map(String::as_str).collect(),
+        AgentKind::Plugin { .. } => PLUGIN_AGENT_FIELDS.to_vec(),
     }
 }
 
@@ -1096,9 +1096,9 @@ mod tests {
         }
     }
 
-    /// The kind `kind` of the compiled-in agent kinds.
+    /// The kind `kind` of the fixture agent kinds.
     fn declared(kind: &str) -> AgentKind {
-        AgentKind::Declared(crate::agent::find(crate::agent::builtin(), kind).unwrap())
+        AgentKind::Declared(crate::agent::find(crate::agent::fixture(), kind).unwrap())
     }
 
     fn claude_kind() -> AgentKind {
@@ -1763,11 +1763,11 @@ mod tests {
         ] {
             let src = format!("p :: proc(t: {written}) {{ }}\n");
             assert_eq!(
-                crate::format(&src).as_deref(),
+                crate::format(&src, crate::agent::fixture()).as_deref(),
                 Ok(src.as_str()),
                 "fmt keeps {written}"
             );
-            let parsed = crate::parse(&src);
+            let parsed = crate::parse(&src, crate::agent::fixture());
             let ast::Item::Decl(decl) = &parsed.file.items[0] else {
                 panic!("a declaration");
             };
@@ -1800,7 +1800,7 @@ mod tests {
     /// declares it.
     fn written_param(written: &str) -> (String, Type) {
         let src = format!("p :: proc(t: {written}) {{ }}\n");
-        let parsed = crate::parse(&src);
+        let parsed = crate::parse(&src, crate::agent::fixture());
         let ast::Item::Decl(decl) = &parsed.file.items[0] else {
             panic!("a declaration");
         };
@@ -1827,7 +1827,7 @@ mod tests {
         ] {
             let (src, checked) = written_param(written);
             assert_eq!(
-                crate::format(&src).as_deref(),
+                crate::format(&src, crate::agent::fixture()).as_deref(),
                 Ok(src.as_str()),
                 "fmt keeps {written}"
             );

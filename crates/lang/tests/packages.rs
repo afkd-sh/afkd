@@ -51,7 +51,7 @@ fn load_tree(dir: &TempDir, installed: &[InstalledPlugin]) -> Program {
     let opts = LoadOptions {
         installed,
         by_hand: false,
-        agents: afkd_lang::agent::builtin(),
+        agents: support::agents(),
     };
     load(&dir.path().join("daemon.afkd"), &opts)
 }
@@ -102,7 +102,7 @@ fn the_selfdev_fixture_loads_clean() {
     let opts = LoadOptions {
         installed: &installed,
         by_hand: false,
-        agents: afkd_lang::agent::builtin(),
+        agents: support::agents(),
     };
     let program = load(&entry, &opts);
     assert_eq!(program.render_diagnostics(), "");
@@ -133,7 +133,7 @@ fn the_selfdev_fixture_loads_clean() {
         &LoadOptions {
             installed: &[],
             by_hand: false,
-            agents: afkd_lang::agent::builtin(),
+            agents: support::agents(),
         },
     );
     assert_eq!(
@@ -687,7 +687,7 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
         &LoadOptions {
             installed: &memory_installed,
             by_hand: false,
-            agents: afkd_lang::agent::builtin(),
+            agents: support::agents(),
         },
     );
 
@@ -770,7 +770,7 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
         &LoadOptions {
             installed: &[],
             by_hand: false,
-            agents: afkd_lang::agent::builtin(),
+            agents: support::agents(),
         },
     );
     assert!(program.has_errors(), "{}", program.render_diagnostics());
@@ -782,7 +782,7 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
         &LoadOptions {
             installed: &[],
             by_hand: false,
-            agents: afkd_lang::agent::builtin(),
+            agents: support::agents(),
         },
     );
     assert!(program
@@ -830,7 +830,7 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
             &LoadOptions {
             installed: &[],
             by_hand: false,
-            agents: afkd_lang::agent::builtin(),
+            agents: support::agents(),
         },
         );
         assert_eq!(memory.render_diagnostics(), expected, "{bytes} bytes in memory");
@@ -887,7 +887,7 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
         let opts = LoadOptions {
             installed: &[],
             by_hand,
-            agents: afkd_lang::agent::builtin(),
+            agents: support::agents(),
         };
         assert_eq!(load(&at("both.afkd"), &opts).script, by_hand);
     }
@@ -904,7 +904,7 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     let opts = LoadOptions {
         installed: &[],
         by_hand: false,
-        agents: afkd_lang::agent::builtin(),
+        agents: support::agents(),
     };
     let program = load(&tree.path().join("s.afkd"), &opts);
     assert!(program.script);
@@ -933,7 +933,7 @@ fn an_afkd_directory_under_the_root_is_reported_at_its_first_package_file() {
     let opts = LoadOptions {
         installed: &[],
         by_hand: false,
-        agents: afkd_lang::agent::builtin(),
+        agents: support::agents(),
     };
     let packaged = tree(&[
         ("daemon.afkd", service),

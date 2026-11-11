@@ -114,7 +114,7 @@ staging :: Target { host = "staging.example.com", notify = nil, retries = 3 } sl
     );
     // `afkd fmt` aligns an instance's keys and keeps a blank line around its slot, and
     // a schema's fields print one per line, as a struct's do.
-    let formatted = format(src).expect("the example formats");
+    let formatted = format(src, support::agents()).expect("the example formats");
     assert_text(
         &formatted,
         r#"import "afkd"
@@ -156,7 +156,10 @@ ship_all :: proc() {
 }
 "#,
     );
-    assert_eq!(format(&formatted).as_ref(), Ok(&formatted));
+    assert_eq!(
+        format(&formatted, support::agents()).as_ref(),
+        Ok(&formatted)
+    );
     assert_eq!(tree(&formatted), tree(src));
 }
 

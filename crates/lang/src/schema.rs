@@ -443,11 +443,9 @@ pub trait Schemas {
         None
     }
 
-    /// The agent kinds a load knows (§9.2), each with its `agent` package: afkd's
-    /// compiled-in ones unless the host declares others.
-    fn agents(&self) -> &'static [AgentDecl] {
-        crate::agent::builtin()
-    }
+    /// The agent kinds a load knows (§9.2), each with its `agent` package. Every host
+    /// declares its own: lang compiles in none.
+    fn agents(&self) -> &'static [AgentDecl];
 }
 
 fn str_value(text: &str) -> Value {
@@ -2006,7 +2004,7 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
 mod tests {
     use super::*;
 
-    /// Every compiled-in schema, by name.
+    /// Every compiled-in schema and each fixture agent kind's, by name.
     fn all() -> Vec<(String, Schema)> {
         let mut out = vec![
             ("queue".to_owned(), queue()),
@@ -2015,8 +2013,8 @@ mod tests {
             ("claims".to_owned(), claim_common()),
             ("daemon".to_owned(), daemon()),
         ];
-        for decl in crate::agent::builtin() {
-            out.push((decl.kind.to_owned(), decl.schema()));
+        for decl in crate::agent::fixture() {
+            out.push((decl.kind.clone(), decl.schema()));
         }
         for kind in TRIGGER_KINDS {
             out.push((kind.to_owned(), trigger(kind).unwrap().settings));
@@ -2121,7 +2119,7 @@ mod tests {
     #[test]
     fn agent_effort_sets_follow_the_kind() {
         let agent =
-            |kind: &str| crate::agent::find(crate::agent::builtin(), kind).map(AgentDecl::schema);
+            |kind: &str| crate::agent::find(crate::agent::fixture(), kind).map(AgentDecl::schema);
         let effort = |kind: &str| agent(kind).unwrap().key("effort").unwrap().ty.clone();
         assert_eq!(
             effort("claude"),

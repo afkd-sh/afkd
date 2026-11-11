@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use afkd_lang::schema::{
     self, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType, PluginSchema,
@@ -22,11 +23,32 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types;
 use afkd_lang::{
-    lex, load, parse, parse_settings, resolve, CheckOptions, FileDiagnostic, InstalledPlugin,
-    LoadOptions, PluginShape, Program, ResolveOptions, Resolved, Segment, SourceFile, Span, Token,
-    TokenKind,
+    lex, load, manifest, parse, parse_settings, resolve, AgentDecl, CheckOptions, FileDiagnostic,
+    InstalledPlugin, LoadOptions, PluginShape, Program, ResolveOptions, Resolved, Segment,
+    SourceFile, Span, Token, TokenKind,
 };
 use tempfile::TempDir;
+
+/// claude's and codex's declarations, read from their crates' manifests: the agent kinds every
+/// test load knows.
+pub(crate) fn agents() -> &'static [AgentDecl] {
+    static AGENTS: LazyLock<Vec<AgentDecl>> = LazyLock::new(|| {
+        [
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../claude/afkd-plugin.toml"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../codex/afkd-plugin.toml"
+            )),
+        ]
+        .into_iter()
+        .map(|text| manifest::read_agent(text).expect("a crate's agent manifest reads"))
+        .collect()
+    });
+    &AGENTS
+}
 
 /// The path fixtures render their diagnostics against.
 pub(crate) const PATH: &str = "kanban/kanban.afkd";
@@ -93,7 +115,7 @@ pub(crate) fn diagnostics(src: &str) -> String {
 /// text form, back to back.
 pub(crate) fn parse_diagnostics(src: &str) -> String {
     let file = SourceFile::new(PATH, src);
-    parse(src)
+    parse(src, agents())
         .diagnostics
         .iter()
         .map(|d| d.render(&file))
@@ -105,14 +127,14 @@ pub(crate) fn parse_diagnostics(src: &str) -> String {
 /// shows precedence at a glance: `(a || (b && (c == d)))`.
 pub(crate) fn tree(src: &str) -> String {
     let mut out = String::new();
-    dump_file(&parse(src).file, &mut out);
+    dump_file(&parse(src, agents()).file, &mut out);
     out
 }
 
 /// The settings `parse_settings` reads from `src`, dumped as [`tree`] dumps a body.
 pub(crate) fn settings_tree(src: &str) -> String {
     let mut out = String::new();
-    dump_settings(&parse_settings(src).body, 0, &mut out);
+    dump_settings(&parse_settings(src, agents()).body, 0, &mut out);
     out
 }
 
@@ -814,13 +836,13 @@ pub(crate) fn comments<'a>(holders: &[Holder<'a>]) -> Vec<Attached<'a>> {
 /// of its text, an `end` as `{…}` around the line its braces open on, and the file's
 /// own `end` as `<file>`.
 pub(crate) fn attachments(src: &str) -> String {
-    let parsed = parse(src);
+    let parsed = parse(src, agents());
     render_attachments(src, &holders(&parsed.file))
 }
 
 /// [`attachments`] for a settings file.
 pub(crate) fn settings_attachments(src: &str) -> String {
-    let parsed = parse_settings(src);
+    let parsed = parse_settings(src, agents());
     render_attachments(src, &settings_holders(&parsed.body))
 }
 
@@ -1150,7 +1172,7 @@ pub(crate) fn load_dir_as(dir: &Path, installed: &[InstalledPlugin], by_hand: bo
     let opts = LoadOptions {
         installed,
         by_hand,
-        agents: afkd_lang::agent::builtin(),
+        agents: agents(),
     };
     load(&dir.join("daemon.afkd"), &opts)
 }
@@ -1454,6 +1476,10 @@ impl Schemas for TestSchemas {
 
     fn time_zones(&self) -> Option<&[String]> {
         Some(&self.zones)
+    }
+
+    fn agents(&self) -> &'static [AgentDecl] {
+        agents()
     }
 }
 

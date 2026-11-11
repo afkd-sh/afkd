@@ -62,7 +62,7 @@ pub(crate) fn reload_src(old: &str, new: &str) -> (Config, Config) {
 /// The config `entry` loads to under `providers`, panicking with every error's headline
 /// when it does not load.
 pub(crate) fn load_entry(entry: &Path, providers: &ProviderRegistry) -> Config {
-    let outcome = configload::collecting(entry, &providers.plugins);
+    let outcome = configload::collecting(entry, &providers.plugins, crate::agents());
     if !outcome.errors.is_empty() {
         let errors: Vec<String> = outcome
             .errors

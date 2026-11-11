@@ -30,7 +30,7 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 /// its comments and blank lines as `expected` shows them.
 #[track_caller]
 fn assert_attached(src: &str, expected: &str) {
-    let parsed = parse(src);
+    let parsed = parse(src, support::agents());
     assert_eq!(support::parse_diagnostics(src), "", "for {src:?}");
     assert_each_comment_once(src, &holders(&parsed.file), "the source");
     assert_eq!(attachments(src), expected, "for {src:?}");
@@ -82,7 +82,7 @@ fn every_comment_in_every_v2_file_is_in_the_tree_once() {
     let mut total = 0;
     for (path, name) in files.iter().zip(&found) {
         let src = fs::read_to_string(path).unwrap();
-        let parsed = parse(&src);
+        let parsed = parse(&src, support::agents());
         assert_eq!(parsed.diagnostics, [], "{name} parses clean");
         assert_each_comment_once(&src, &holders(&parsed.file), name);
 
@@ -111,7 +111,10 @@ fn every_comment_in_every_v2_file_is_in_the_tree_once() {
     // Not vacuous: the seeded config's walkthrough is 243 comment lines, all in the tree.
     let seeded = fs::read_to_string(root.join("crates/app/assets/default-config.afkd")).unwrap();
     assert_eq!(lex(&seeded).comments.len(), 243);
-    assert_eq!(comments(&holders(&parse(&seeded).file)).len(), 243);
+    assert_eq!(
+        comments(&holders(&parse(&seeded, support::agents()).file)).len(),
+        243
+    );
     assert!(total > 243, "{total} comments over {found:?}");
 }
 
@@ -262,7 +265,7 @@ keys {
 }
 // the end of the settings
 ";
-    let parsed = parse_settings(settings);
+    let parsed = parse_settings(settings, support::agents());
     assert_eq!(parsed.diagnostics, []);
     assert_each_comment_once(settings, &settings_holders(&parsed.body), "settings");
     assert_eq!(
@@ -335,7 +338,7 @@ fn a_comment_inside_an_expression_trails_its_innermost_node() {
         r#"trailing "a" <- "// before the operator" blank=0
 "#,
     );
-    let parsed = parse(src);
+    let parsed = parse(src, support::agents());
     let Item::Decl(decl) = &parsed.file.items[0] else {
         panic!("a declaration");
     };
@@ -399,7 +402,7 @@ blank=1 {"p :: proc() {"}
 
     // A node at the very start has none, and one starting mid-line has none; neither
     // holds anything.
-    let parsed = parse("X :: 1\n");
+    let parsed = parse("X :: 1\n", support::agents());
     let Item::Decl(decl) = &parsed.file.items[0] else {
         panic!("a declaration");
     };
@@ -475,7 +478,7 @@ Target :: schema {
 
 #[test]
 fn a_doc_comment_describes_the_struct_enum_or_field_below_it() {
-    let parsed = parse(DESCRIBED);
+    let parsed = parse(DESCRIBED, support::agents());
     assert_eq!(support::parse_diagnostics(DESCRIBED), "");
     assert_each_comment_once(DESCRIBED, &holders(&parsed.file), "the source");
     assert_eq!(
@@ -512,7 +515,7 @@ p :: proc() {
   $ echo // no /* no */
 }
 ";
-    let parsed = parse(src);
+    let parsed = parse(src, support::agents());
     assert_eq!(lex(src).comments, Vec::<Span>::new());
     let holders = holders(&parsed.file);
     assert!(holders.iter().all(|h| h.trivia.leading().is_empty()));
@@ -528,7 +531,7 @@ fn shell_lines_and_backtick_strings_keep_their_raw_text() {
     let mut seen = 0;
     for path in &files {
         let src = fs::read_to_string(path).unwrap();
-        for lit in string_literals(&parse(&src).file) {
+        for lit in string_literals(&parse(&src, support::agents()).file) {
             let raw = &src[lit.span.start..lit.span.end];
             match lit.kind {
                 // From the `$` to the end of its last line, a CRLF's `\r` left out.
@@ -561,7 +564,7 @@ fn shell_lines_and_backtick_strings_keep_their_raw_text() {
         .position(|line| line.trim_start().starts_with('$') && line.ends_with('\\'))
         .expect("a continued `$` line");
     let expected = format!("{}\n{}", lines[first].trim_start(), lines[first + 1]);
-    let shell: Vec<&str> = string_literals(&parse(selfdev).file)
+    let shell: Vec<&str> = string_literals(&parse(selfdev, support::agents()).file)
         .iter()
         .filter(|lit| lit.kind == StrKind::Shell)
         .map(|lit| &selfdev[lit.span.start..lit.span.end])
@@ -572,7 +575,7 @@ fn shell_lines_and_backtick_strings_keep_their_raw_text() {
     );
 
     let crlf = "p :: proc() {\r\n  $ echo hi // é\r\n}\r\n";
-    let lits = string_literals(&parse(crlf).file);
+    let lits = string_literals(&parse(crlf, support::agents()).file);
     assert_eq!(
         &crlf[lits[0].span.start..lits[0].span.end],
         "$ echo hi // é"

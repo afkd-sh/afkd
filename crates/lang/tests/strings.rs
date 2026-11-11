@@ -218,7 +218,7 @@ fn an_interpolation_nested_past_the_bound_is_one_error_and_the_next_line_lexes()
             ]
         );
 
-        let parsed = parse(&src);
+        let parsed = parse(&src, support::agents());
         assert_eq!(parsed.diagnostics, lexed.diagnostics);
         let names: Vec<_> = parsed
             .file
@@ -245,7 +245,7 @@ fn an_interpolation_nested_past_the_bound_is_one_error_and_the_next_line_lexes()
             ),
         ] {
             let (crossing, _) = src.match_indices("#{").nth(255).unwrap();
-            let parsed = parse(&src);
+            let parsed = parse(&src, support::agents());
             let [diag] = parsed.diagnostics.as_slice() else {
                 panic!("{:?}", parsed.diagnostics);
             };

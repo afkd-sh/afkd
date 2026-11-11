@@ -5,80 +5,84 @@
 //! which has almost nothing.
 
 use std::fs;
+use std::sync::LazyLock;
 
-use afkd_lang::agent::{AgentDecl, AgentSetting, Bypass, SettingType};
+use afkd_lang::agent::AgentDecl;
+use afkd_lang::manifest::read_agent;
 use afkd_lang::{load_v2, ConfigError, LoadOutcome, PluginSchema, Schemas, V2Options};
 
 /// A kind with a session, a reply, rules, a bypass word, tools and a word its worker spells
 /// otherwise.
-const MOCK: AgentDecl = AgentDecl {
-    path: "agent:mock",
-    kind: "mock",
-    types: &["Agent", "Session", "Error", "Effort"],
-    settings: &[
-        AgentSetting {
-            name: "model",
-            ty: SettingType::Str,
-        },
-        AgentSetting {
-            name: "effort",
-            ty: SettingType::Words(&["low", "high"]),
-        },
-        AgentSetting {
-            name: "mode",
-            ty: SettingType::Words(&["fast", "slow"]),
-        },
-        AgentSetting {
-            name: "allow",
-            ty: SettingType::StrList,
-        },
-        AgentSetting {
-            name: "deny",
-            ty: SettingType::StrList,
-        },
-    ],
-    session: true,
-    reply: true,
-    spend: &["turns", "duration"],
-    words: &[("fast", "Fast")],
-    rules: true,
-    bypass: Some(Bypass {
-        setting: "mode",
-        word: "slow",
-    }),
-    tools: true,
-};
+const MOCK: &str = r#"
+name = "agent:mock"
+proto = 2
+shape = "provider"
+
+[agent]
+types = ["Agent", "Session", "Error", "Effort"]
+session = true
+reply = true
+spend = ["turns", "duration"]
+rules = true
+bypass = { setting = "mode", word = "slow" }
+tools = true
+
+[agent.words]
+fast = "Fast"
+
+[[agent.setting]]
+name = "model"
+type = "str"
+
+[[agent.setting]]
+name = "effort"
+type = "enum"
+values = ["low", "high"]
+
+[[agent.setting]]
+name = "mode"
+type = "enum"
+values = ["fast", "slow"]
+
+[[agent.setting]]
+name = "allow"
+type = "List[str]"
+
+[[agent.setting]]
+name = "deny"
+type = "List[str]"
+"#;
 
 /// A kind with no session, no reply, no rules, no bypass and no tools.
-const STUB: AgentDecl = AgentDecl {
-    path: "agent:stub",
-    kind: "stub",
-    types: &["Agent", "Error"],
-    settings: &[
-        AgentSetting {
-            name: "model",
-            ty: SettingType::Str,
-        },
-        AgentSetting {
-            name: "region",
-            ty: SettingType::Str,
-        },
-        AgentSetting {
-            name: "allow",
-            ty: SettingType::StrList,
-        },
-    ],
-    session: false,
-    reply: false,
-    spend: &["duration"],
-    words: &[],
-    rules: false,
-    bypass: None,
-    tools: false,
-};
+const STUB: &str = r#"
+name = "agent:stub"
+proto = 2
+shape = "provider"
+
+[agent]
+types = ["Agent", "Error"]
+spend = ["duration"]
+
+[[agent.setting]]
+name = "model"
+type = "str"
+
+[[agent.setting]]
+name = "region"
+type = "str"
+
+[[agent.setting]]
+name = "allow"
+type = "List[str]"
+"#;
 
 /// The fixture kinds, in the order the host declares them.
-static FIXTURES: [AgentDecl; 2] = [MOCK, STUB];
+static FIXTURES: LazyLock<Vec<AgentDecl>> = LazyLock::new(|| {
+    [MOCK, STUB]
+        .into_iter()
+        .map(|text| read_agent(text).expect("a fixture manifest reads"))
+        .collect()
+});
 
 /// A host that declares the fixture kinds, installs no plugin, and resolves every skill.
 struct FixtureSchemas;
@@ -198,7 +202,7 @@ fn a_declared_kind_loads_from_the_seam() {
         .agents
         .iter()
         .map(|agent| {
-            let declared = agent.declared.map(|decl| decl.kind);
+            let declared = agent.declared.map(|decl| decl.kind.as_str());
             (agent.worker_kind.as_str(), declared)
         })
         .collect();

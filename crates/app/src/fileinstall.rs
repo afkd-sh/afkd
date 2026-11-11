@@ -169,7 +169,7 @@ fn install_file_into(
             report: Box::new(report),
         });
     }
-    let config = match configload::strict(entry, &providers.plugins) {
+    let config = match configload::strict(entry, &providers.plugins, crate::agents()) {
         Ok(config) => config,
         Err(source) => return refused(InstallFileError::Load { source }),
     };

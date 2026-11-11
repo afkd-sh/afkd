@@ -72,10 +72,11 @@ const BROKEN: &str = "// 媒体 ✓ 夜間ビルド\nTOOLS :: [ \"Bash\",\nA :: 
 
 /// [`MESSY_SETTINGS`] as `afkd fmt` must write it, checked to differ and to be a fixed point.
 fn canonical_settings() -> String {
-    let out = afkd_lang::format_settings(MESSY_SETTINGS).expect("MESSY_SETTINGS formats");
+    let out = afkd_lang::format_settings(MESSY_SETTINGS, afkd_app::agents())
+        .expect("MESSY_SETTINGS formats");
     assert_ne!(out, MESSY_SETTINGS, "the fixture is out of style");
     assert_eq!(
-        afkd_lang::format_settings(&out).as_deref(),
+        afkd_lang::format_settings(&out, afkd_app::agents()).as_deref(),
         Ok(out.as_str()),
         "a fixed point"
     );
@@ -84,9 +85,13 @@ fn canonical_settings() -> String {
 
 /// [`MESSY`] as `afkd fmt` must write it, checked to differ and to be a fixed point.
 fn canonical() -> String {
-    let out = afkd_lang::format(MESSY).expect("MESSY formats");
+    let out = afkd_lang::format(MESSY, afkd_app::agents()).expect("MESSY formats");
     assert_ne!(out, MESSY, "the fixture must need formatting");
-    assert_eq!(afkd_lang::format(&out).as_ref(), Ok(&out), "a fixed point");
+    assert_eq!(
+        afkd_lang::format(&out, afkd_app::agents()).as_ref(),
+        Ok(&out),
+        "a fixed point"
+    );
     assert!(out.contains(JOINED_ENV), "{out}");
     out
 }

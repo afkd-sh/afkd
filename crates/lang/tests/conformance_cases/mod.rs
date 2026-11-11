@@ -11,14 +11,36 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use afkd_lang::fence::{build_tree, stand_ins, Found, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
-use afkd_lang::{PluginShape, Severity};
+use afkd_lang::{manifest, AgentDecl, PluginShape, Severity};
 
 /// Where the cases live, from either crate that runs them, and how a failure shows that
 /// path.
 pub(crate) const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../lang/tests/conformance");
 pub(crate) const SHOWN_ROOT: &str = "tests/conformance";
+
+/// claude's and codex's declarations, read from their crates' manifests: the agent kinds every
+/// case is checked with.
+pub(crate) fn agents() -> &'static [AgentDecl] {
+    static AGENTS: LazyLock<Vec<AgentDecl>> = LazyLock::new(|| {
+        [
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../claude/afkd-plugin.toml"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../codex/afkd-plugin.toml"
+            )),
+        ]
+        .into_iter()
+        .map(|text| manifest::read_agent(text).expect("a crate's agent manifest reads"))
+        .collect()
+    });
+    &AGENTS
+}
 
 /// The topic folder of hostile inputs, which [`cases`] leaves out: the cli crate's
 /// `tests/adversarial.rs` runs each as a child `afkd validate` under a time and memory
@@ -823,7 +845,7 @@ pub(crate) fn installed(shared: &[StandIn], own: &[StandIn]) -> Result<Plugins, 
         .chain(own)
         .cloned()
         .collect();
-    Plugins::new(&merged).map(|plugins| plugins.with_time_zones(TEST_ZONES))
+    Plugins::new(&merged, agents()).map(|plugins| plugins.with_time_zones(TEST_ZONES))
 }
 
 /// Checks `case` with `plugins` installed, under its environment: `HOME` is

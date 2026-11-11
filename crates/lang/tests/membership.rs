@@ -4,6 +4,8 @@
 
 use afkd_lang::format;
 
+mod support;
+
 /// The case `has_key_and_contains`: both calls over every kind of map and list a program
 /// holds, `.member` taking the list's enum, an empty `[ ]` its item type from the item,
 /// and `!` negating either without parentheses, in conditions, assignments and arguments.
@@ -11,5 +13,5 @@ const CALLS: &str = include_str!("conformance/calls/has_key_and_contains/apps/ca
 
 #[test]
 fn has_key_and_contains_format_as_written() {
-    assert_eq!(format(CALLS).as_deref(), Ok(CALLS));
+    assert_eq!(format(CALLS, support::agents()).as_deref(), Ok(CALLS));
 }

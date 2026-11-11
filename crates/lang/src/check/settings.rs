@@ -542,7 +542,7 @@ pub(super) fn agent_params(found: &FoundKind, agents: &[AgentDecl]) -> Signature
     let other = declared
         .and_then(|decl| agents.iter().find(|other| other.kind != decl.kind))
         .map(|other| {
-            let kind = other.kind;
+            let kind = other.kind.as_str();
             OtherKind {
                 params: other
                     .schema()
@@ -910,9 +910,9 @@ impl<'a> Checker<'a> {
         };
         let rules = decl.is_some_and(|decl| decl.rules);
         let bypass = decl.and_then(|decl| decl.bypass.as_ref()).filter(|bypass| {
-            arg(bypass.setting).is_some_and(|value| {
-                is_member(value, bypass.word)
-                    || self.load_value(sc, value) == Some(Value::Str(bypass.word.into()))
+            arg(&bypass.setting).is_some_and(|value| {
+                is_member(value, &bypass.word)
+                    || self.load_value(sc, value) == Some(Value::Str(bypass.word.clone()))
             })
         });
         for fault in schema::tool_faults(shown, rules, &allow, &deny, bypass) {
@@ -2383,7 +2383,7 @@ mod tests {
     }
 
     fn builtin(kind: &str) -> FoundKind {
-        let decl = agent::find(agent::builtin(), kind).expect("a compiled-in agent kind");
+        let decl = agent::find(agent::fixture(), kind).expect("a fixture agent kind");
         FoundKind {
             kind: ir::Kind::Agent(decl),
             schema: KindSchema {
@@ -2397,7 +2397,7 @@ mod tests {
     fn an_agents_arguments_are_its_kinds_settings_by_name() {
         use Presence::{Default, Optional, Required};
         let strings = "List[str]".to_owned();
-        let claude = agent_params(&builtin("claude"), agent::builtin());
+        let claude = agent_params(&builtin("claude"), agent::fixture());
         assert_eq!(
             shown(&claude),
             [
@@ -2436,7 +2436,7 @@ mod tests {
             ["timeout", "skills", "session", "model", "effort"]
         );
 
-        let codex = agent_params(&builtin("codex"), agent::builtin());
+        let codex = agent_params(&builtin("codex"), agent::fixture());
         let effort = codex.params.iter().find(|p| p.name == "effort");
         assert_eq!(
             effort.map(|p| p.ty.ty().to_string()).as_deref(),
@@ -2470,7 +2470,7 @@ mod tests {
                 },
                 schema: schema::plugin_kind(&manifest, true),
             },
-            agent::builtin(),
+            agent::fixture(),
         );
         assert_eq!(
             shown(&plugin)[3..],

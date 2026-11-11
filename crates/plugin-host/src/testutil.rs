@@ -1,6 +1,7 @@
 //! The fixtures the plugin host's and the daemon's tests share: realistic proto 2 manifests
-//! ([`manifest_v2`]) and a config tree written to disk ([`write_tree`], [`installed_tree`]),
-//! since the loader reads only from disk (lang-v2 §20.3: a package is a directory).
+//! ([`manifest_v2`]), a config tree written to disk ([`write_tree`], [`installed_tree`]),
+//! since the loader reads only from disk (lang-v2 §20.3: a package is a directory), and the
+//! agent kinds a load knows ([`agents`]).
 
 #![allow(
     clippy::expect_used,
@@ -9,10 +10,35 @@
 )]
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use afkd_lang::AgentDecl;
 
 use crate::plugins::Plugins;
 
 pub mod manifest_v2;
+
+/// claude's and codex's declarations, read from their crates' manifests: the agent kinds the
+/// tests' loads know. The plugin host links neither crate, so it reads their files.
+#[must_use]
+pub fn agents() -> &'static [AgentDecl] {
+    static AGENTS: LazyLock<Vec<AgentDecl>> = LazyLock::new(|| {
+        [
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../claude/afkd-plugin.toml"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../codex/afkd-plugin.toml"
+            )),
+        ]
+        .into_iter()
+        .map(|text| afkd_lang::manifest::read_agent(text).expect("a crate's agent manifest reads"))
+        .collect()
+    });
+    &AGENTS
+}
 
 /// `files`, each a `(path relative to the dir, text)`, written verbatim under a fresh
 /// temp dir; the dir and the path of its `daemon.afkd`. Keep the dir for as long as a
