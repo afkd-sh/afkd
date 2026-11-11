@@ -34,13 +34,18 @@ afkd-wire.workspace = true
 # protocols a service built over a plugin kind runs through.
 afkd-plugin-host.workspace = true
 libc.workspace = true
+# The TLS of the link a joined daemon keeps to its server (`wss://`), on the ring provider
+# ureq already links, so no second provider comes in; the webpki roots are what it trusts.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 # `afkd self-update`'s check of a release binary against its `SHA256SUMS`.
 sha2.workspace = true
 thiserror.workspace = true
+tungstenite.workspace = true
 # `afkd self-update`'s download of the release files: anonymous GETs, each body capped.
 ureq.workspace = true
+webpki-roots = "1"
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }

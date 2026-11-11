@@ -14,7 +14,7 @@ use crate::model::Config;
 use crate::report::{Finding, ImportEdge, LintFinding, LoadOutcome};
 use crate::{
     CheckOptions, Diagnostic, FileDiagnostic, FileId, InstalledPlugin, LoadOptions, LoadedFile,
-    Program, ResolveOptions, Schemas, Severity, SourceFile, Span,
+    Program, ResolveOptions, Schemas, Severity, SourceFile, Span, Tree,
 };
 
 /// The extension every config file ends in (lang-v2 §2.1).
@@ -55,6 +55,8 @@ impl std::fmt::Debug for V2Options<'_> {
 /// [`ConfigError::ReadMainConfig`], and one not named `.afkd` is
 /// [`ConfigError::NotAfkdFile`]. Either is the load's one finding, with `stopped_early`
 /// set.
+///
+/// It reads the disk; [`load_v2_from`] reads another [`Tree`].
 ///
 /// ```
 /// use afkd_lang::{load_v2, AgentDecl, PluginSchema, Schemas, V2Options};
@@ -100,7 +102,15 @@ impl std::fmt::Debug for V2Options<'_> {
 /// ```
 #[must_use]
 pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
-    let refusal = if !entry.is_file() {
+    load_v2_from(Tree::Disk, entry, opts)
+}
+
+/// Loads the v2 tree whose entry file is `entry` as [`load_v2`] does, reading every file
+/// and directory from `files`. A [`Tree::Memory`] load never reads the disk: its entry is
+/// a key of the map, such as `daemon.afkd`, and its packages are the map's directories.
+#[must_use]
+pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
+    let refusal = if !files.is_file(entry) {
         Some(ConfigError::ReadMainConfig {
             path: entry.to_path_buf(),
         })
@@ -126,7 +136,7 @@ pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
         by_hand: opts.by_hand,
         agents: opts.schemas.agents(),
     };
-    let program = crate::load(entry, &load);
+    let program = crate::load_from(files, entry, &load);
     let resolve = ResolveOptions {
         installed: opts.installed,
         env: opts.env,

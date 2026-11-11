@@ -33,7 +33,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.604"
+version = "0.2.605"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 homepage = "https://afkd.sh"
@@ -170,6 +170,10 @@ unicode-width = "0.2"
 # The HTTP client of the plugin tarball fetch (ADR-0082 §11) and of `std:http`'s requests
 # (lang-v2 §14.17).
 ureq = "3"
+# The WebSocket a joined daemon keeps to its server, framing and handshake only: afkd opens
+# the TCP and TLS under it, so the crate brings no TLS stack of its own. The tests' stand-in
+# server speaks it too.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 # Name-based (v5) uuids for the claude `session` derivation (ADR-0067 §3): a
 # deterministic namespace+name → uuid, so no key→id map has to be persisted.
 uuid = { version = "1", features = ["v5"] }

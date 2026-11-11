@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::{Clock, WaitOutcome};
-use afkd_engine::control::{control_channel, ControlSender, ServiceControl, QUIT_REFUSAL};
+use afkd_engine::control::{
+    control_channel, ControlRequest, ControlScope, ControlSender, ServiceControl, QUIT_REFUSAL,
+};
 use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::queue::QueueRegistry;
@@ -37,6 +39,9 @@ use afkd_wire::proto::{ReloadOutcome, ServiceState};
 use afkd_wire::Outcome;
 
 use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
+use crate::cloud::link::LinkEvent;
+use crate::cloud::transport::{Connect, Tungstenite};
+use crate::cloud::{Applied, ConfigSource, Daemon as CloudDaemon, Machine};
 use crate::companion::{Companions, Limits};
 use crate::factories::{companion_specs, BuiltinSchema, ProviderRegistry};
 use crate::host::SocketHost;
@@ -44,9 +49,9 @@ use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
 use crate::runtimes::DaemonRunTimes;
 use crate::status::{StatusHandle, PARKED_STATE};
 use crate::{
-    build_first, build_reload, sandbox_registry, uses_in_sandbox, DaemonLog, FirstBuild,
-    InstanceLock, LogFormat, ReloadBuild, DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND,
-    MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
+    build_first, build_reload_config, joined_confiner, sandbox_registry, select_confiner,
+    uses_in_sandbox, DaemonLog, FirstBuild, InstanceLock, LogFormat, ReloadBuild, DAILY_KIND,
+    FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
 use afkd_plugin_host::plugincall::ProviderSettings;
 use afkd_plugin_host::plugins::PluginsRoot;
@@ -57,16 +62,29 @@ enum Wake {
     Reload,
     /// The supervisor thread returned; the run is over.
     Done,
+    /// A joined daemon's link heard something.
+    Cloud {
+        /// The generation of the link that heard it.
+        generation: u64,
+        /// What it heard.
+        event: LinkEvent,
+    },
 }
+
+/// How often a joined daemon looks whether a drained configuration's services have settled, while
+/// an assignment waits for them.
+const SETTLE_TICK: Duration = Duration::from_secs(1);
 
 /// Runs the configured services headlessly, returning the exit intent: a graceful drain is
 /// `Success`, a forced second interrupt `Interrupted` (exit 130). A service's call made with a
 /// `daemon` goes out through `dialer`.
 ///
-/// A machine joined to an organization, `joined`, starts from the empty config, and each
-/// reload builds the empty config while the credential file is there, so it runs none of its
-/// files. When `config_path` is a file it warns once, at start, that the config there is not
-/// run. A reload never stops a service, so `afkd cloud join` stops each one before it reloads.
+/// A machine joined to an organization, `joined`, runs none of its files: it starts from the empty
+/// config, keeps a link to its server and runs the configuration the server assigns it, held in
+/// memory only. When `config_path` is a file it warns once, at start, that the config there is not
+/// run. Each reload re-reads the credential file: one that appears starts the link, one that goes
+/// stops it and the configuration's services and reloads the files. A local reload never stops a
+/// service, so `afkd cloud join` stops each one before it reloads.
 ///
 /// # Errors
 ///
@@ -271,9 +289,15 @@ pub fn run_headless(
 
     // Built once; the chokepoint and services are kept for reload's reconcile. The `?` is
     // defensive: `run_mode` already validated this config.
+    // A joined daemon's chokepoint confines what the configurations it later runs declare.
+    let confiner = match joined {
+        Some(_) => joined_confiner(),
+        None => select_confiner(&config),
+    };
     let (process_groups, active_runs, queues, provider_settings, services) = match build_first(
         &providers,
         &config,
+        confiner,
         None,
         Some(Arc::clone(&observer)),
         format,
@@ -459,10 +483,28 @@ pub fn run_headless(
         orphan_defs: orphans,
     };
 
-    // Block until the drain, servicing reloads.
-    while matches!(wake_rx.recv(), Ok(Wake::Reload)) {
+    // A joined daemon's link, which reaches the main loop as a wake.
+    let link_events = |wake: mpsc::Sender<Wake>| {
+        move |generation: u64, event: LinkEvent| {
+            let _ = wake.send(Wake::Cloud { generation, event });
+        }
+    };
+    let connect = joined.and_then(|_| link_connector(&daemon));
+    let mut generation = 0;
+    let mut machine = joined.map(|membership| {
+        Machine::start(
+            membership.clone(),
+            generation,
+            connect.clone(),
+            Arc::new(SystemClock),
+            link_events(wake_tx.clone()),
+        )
+    });
+
+    // Every reload, the machine's files or a configuration, goes through one closure.
+    let mut reload = |source: ConfigSource<'_>| {
         headless_reload(
-            config_path,
+            source,
             &plugins_root,
             &process_groups,
             &active_runs,
@@ -477,8 +519,83 @@ pub fn run_headless(
             &daemon,
             &autoscale,
             companions.as_deref(),
-        );
+        )
+    };
+
+    // Block until the drain, servicing reloads and the link. While an assignment waits for a
+    // drain, look every tick whether it has settled.
+    loop {
+        let wake = if machine.as_ref().is_some_and(Machine::is_pending) {
+            match wake_rx.recv_timeout(SETTLE_TICK) {
+                Ok(wake) => Some(wake),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match wake_rx.recv() {
+                Ok(wake) => Some(wake),
+                Err(mpsc::RecvError) => break,
+            }
+        };
+        let mut side = MachineSide {
+            reload: &mut reload,
+            control: &control_sender,
+            reporter: &reporter,
+            daemon: &daemon,
+        };
+        match wake {
+            Some(Wake::Done) => break,
+            Some(Wake::Reload) => match afkd_wire::cloud::read() {
+                // A credential file that does not read keeps the last good config: taken for
+                // none, it would run the files of a machine meant to be a machine.
+                Err(err) => narrate_reload(
+                    &daemon,
+                    socket_host.as_deref(),
+                    ReloadOutcome::Failed,
+                    format!("Reload failed · {err} · previous config still active"),
+                ),
+                Ok(Some(membership)) => {
+                    // A new membership, or a first one, gets a link of its own.
+                    if machine
+                        .as_ref()
+                        .is_none_or(|current| *current.membership() != membership)
+                    {
+                        if let Some(old) = machine.take() {
+                            old.leave(&side);
+                        }
+                        generation += 1;
+                        machine = Some(Machine::start(
+                            membership,
+                            generation,
+                            connect.clone().or_else(|| link_connector(&daemon)),
+                            Arc::new(SystemClock),
+                            link_events(wake_tx.clone()),
+                        ));
+                    }
+                    if let Some(current) = &mut machine {
+                        current.reapply(&mut side);
+                    }
+                }
+                Ok(None) => {
+                    if let Some(old) = machine.take() {
+                        old.leave(&side);
+                    }
+                    side.reload(ConfigSource::Files(config_path));
+                }
+            },
+            Some(Wake::Cloud { generation, event }) => {
+                if let Some(machine) = &mut machine {
+                    machine.on_event(generation, event, &mut side);
+                }
+            }
+            None => {}
+        }
+        if let Some(machine) = &mut machine {
+            machine.settle(&mut side);
+        }
     }
+    // The link goes before the drain completes, so no assignment lands on a stopping daemon.
+    drop(machine);
 
     let shutdown = handle.join().unwrap_or(Shutdown::Graceful);
 
@@ -537,17 +654,19 @@ fn sample_host_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
     }
 }
 
-/// Applies a config reload, from a SIGHUP or a wire `reload`: rebuilds against the retained
+/// Applies a config reload from `source`: a SIGHUP or a wire `reload` reads the machine's
+/// files, a joined daemon its configuration or none. Rebuilds against the retained
 /// chokepoint, reconciles against the running set, and applies. A build fault or refusal keeps
-/// the last good config and touches nothing running. On a change, added services insert
-/// parked, a changed running service keeps its old recipe until restarted, a changed stopped
-/// one arms from the new recipe, and the config of record swaps.
+/// the last good config, touches nothing running and returns `None`. On a change, added
+/// services insert parked, a changed running service keeps its old recipe until restarted, a
+/// changed stopped one arms from the new recipe, and the config of record swaps; what changed
+/// is returned, for a machine to arm and stop what no operator will.
 #[expect(
     clippy::too_many_arguments,
     reason = "one collaborator per concern: a wiring seam, not a data clump worth a struct"
 )]
 fn headless_reload(
-    config_path: &Path,
+    source: ConfigSource<'_>,
     plugins_root: &PluginsRoot,
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
@@ -562,16 +681,12 @@ fn headless_reload(
     daemon: &Arc<DaemonLog>,
     autoscale: &Arc<Autoscale>,
     companions: Option<&Companions>,
-) {
+) -> Option<Applied> {
     // The reporter here is the one every built service reports through, so a reload-added
     // service's countdown reaches attached clients. Each outcome goes to stderr, the daemon
     // log and the clients' footer, its `outcome` beside the prose for a scripted reload.
     let narrate = |outcome: ReloadOutcome, msg: String| {
-        eprintln!("afkd: {msg}");
-        daemon.reload(&msg);
-        if let Some(host) = host {
-            host.broadcast_reload(outcome, msg);
-        }
+        narrate_reload(daemon, host, outcome, msg);
     };
     // A reconcile detail: stderr and the daemon log, never a client footer.
     let log_detail = |msg: &str| {
@@ -581,76 +696,101 @@ fn headless_reload(
     // A quitting daemon reconciles nothing: a service added mid-quit would belong to no quit
     // stage. What reaches here is a SIGHUP, which has no caller to answer.
     if reporter.is_quitting() {
-        return narrate(
+        narrate(
             ReloadOutcome::Failed,
             format!("reload refused: {QUIT_REFUSAL}"),
         );
+        return None;
     }
-    // A machine joined to an organization runs none of its files, so its reload builds the
-    // empty config and reads no file and no plugin. A credential file that does not read keeps
-    // the last good config: taken for none, it would run the files of a machine meant to run an
-    // organization's configurations.
-    let joined = match afkd_wire::cloud::read() {
-        Ok(joined) => joined,
-        Err(err) => {
-            return narrate(
+    let build = |providers: &ProviderRegistry, config: Result<Config, ConfigError>| {
+        config.and_then(|config| {
+            build_reload_config(
+                providers,
+                config,
+                process_groups,
+                active_runs,
+                queues,
+                provider_settings,
+                None,
+                Some(Arc::clone(observer)),
+                format,
+            )
+        })
+    };
+    // The reload's one plugin discovery; a manifest fault keeps the last good config, as a
+    // config fault does.
+    let discover = || {
+        ProviderRegistry::from_root_strict(plugins_root).map_err(|err| {
+            narrate(
                 ReloadOutcome::Failed,
                 format!("Reload failed · {err} · previous config still active"),
             );
-        }
+        })
     };
-    let (providers, build) = if let Some(membership) = joined {
-        log_detail(&format!(
-            "joined {} as {}: runs none of this machine's files",
-            membership.organization, membership.machine
-        ));
-        let empty = ReloadBuild::Ready {
-            config: Box::default(),
-            services: Vec::new(),
-        };
-        (ProviderRegistry::builtin(), Ok(empty))
-    } else {
-        // The reload's one plugin discovery; a manifest fault keeps the last good config, as
-        // a config fault does.
-        let providers = match ProviderRegistry::from_root_strict(plugins_root) {
-            Ok(providers) => providers,
-            Err(err) => {
-                return narrate(
-                    ReloadOutcome::Failed,
-                    format!("Reload failed · {err} · previous config still active"),
-                );
-            }
-        };
-        let build = build_reload(
-            &providers,
-            config_path,
-            process_groups,
-            active_runs,
-            queues,
-            provider_settings,
-            None,
-            Some(Arc::clone(observer)),
-            format,
-        );
-        (providers, build)
+    let (providers, build) = match source {
+        // A joined machine in no configuration runs none of its files: the empty config, which
+        // reads no file and no plugin.
+        ConfigSource::Nothing(membership) => {
+            log_detail(&format!(
+                "joined {} as {}: runs none of this machine's files",
+                membership.organization, membership.machine
+            ));
+            let empty = ReloadBuild::Ready {
+                config: Box::default(),
+                services: Vec::new(),
+            };
+            (ProviderRegistry::builtin(), Ok(empty))
+        }
+        ConfigSource::Files(path) => {
+            let providers = discover().ok()?;
+            let build = build(&providers, crate::load(path, &providers));
+            (providers, build)
+        }
+        // A configuration loads from memory against this machine's plugins.
+        ConfigSource::Cloud {
+            name,
+            server,
+            files,
+        } => {
+            log_detail(&format!("configuration {name}: config from {server}"));
+            let providers = discover().ok()?;
+            let build = build(&providers, crate::load_memory(files, &providers));
+            (providers, build)
+        }
     };
     // The compiled-in kinds' duration keys; a plugin's settings are typed by the checker.
     let schema = BuiltinSchema;
     match build {
         // A malformed reload: keep the last good config.
-        Err(err) => narrate(
-            ReloadOutcome::Failed,
-            format!("Reload failed · {err} · previous config still active"),
-        ),
+        Err(err) => {
+            narrate(
+                ReloadOutcome::Failed,
+                format!("Reload failed · {err} · previous config still active"),
+            );
+            None
+        }
         // An unhonorable sandbox: keep the last good config.
-        Ok(ReloadBuild::Refused(why)) => narrate(
-            ReloadOutcome::Failed,
-            format!("{why} · previous config still active"),
-        ),
+        Ok(ReloadBuild::Refused(why)) => {
+            narrate(
+                ReloadOutcome::Failed,
+                format!("{why} · previous config still active"),
+            );
+            None
+        }
         Ok(ReloadBuild::Ready {
             config: new,
             services,
         }) => {
+            let mut applied = Applied {
+                services: new.services.iter().map(|svc| svc.name.clone()).collect(),
+                autostart: new
+                    .services
+                    .iter()
+                    .filter(|svc| svc.autostart)
+                    .map(|svc| svc.name.clone())
+                    .collect(),
+                ..Applied::default()
+            };
             // Put every lane back to its declared capacity, above the no-op fast path: an
             // operator's runtime `+` leaves the file untouched, so the reload meant to undo
             // it is exactly one that behaves and renders the same. Only the two failure arms
@@ -668,7 +808,7 @@ fn headless_reload(
                     ReloadOutcome::Applied,
                     reload_summary(0, 0, 0, 0, 0, lanes, false),
                 );
-                return;
+                return Some(applied);
             }
             let recipes: HashMap<String, SupervisedService> = services
                 .iter()
@@ -820,6 +960,9 @@ fn headless_reload(
             // `auto` copy is in no config and would sink to the bottom, so each ephemeral is
             // spliced after its base, read after the hand-off above.
             let order: Vec<String> = autoscale.live_order(&new);
+            applied.added.clone_from(&result.added);
+            applied.orphaned.clone_from(&result.orphaned);
+            applied.stale.clone_from(&result.stale);
             // Field-wise: the stash is the `Arc` the reporter also holds.
             cor.config = *new;
             cor.orphan_defs.install(result.orphan_defs);
@@ -839,7 +982,87 @@ fn headless_reload(
                     &order,
                 );
             }
+            Some(applied)
         }
+    }
+}
+
+/// The connector a joined daemon opens its link with, trusting the webpki roots; `None`,
+/// said in the daemon log, when its TLS cannot be set up.
+fn link_connector(daemon: &DaemonLog) -> Option<Arc<dyn Connect>> {
+    match Tungstenite::webpki() {
+        Ok(connect) => Some(Arc::new(connect)),
+        Err(err) => {
+            let line = format!("cloud: cannot set up the link's TLS ({err}); it runs nothing");
+            eprintln!("afkd: {line}");
+            daemon.reload(&line);
+            None
+        }
+    }
+}
+
+/// The daemon as a [`Machine`] drives it: the one reload closure, the control channel and the
+/// running set.
+struct MachineSide<'a> {
+    reload: &'a mut dyn FnMut(ConfigSource<'_>) -> Option<Applied>,
+    control: &'a ControlSender,
+    reporter: &'a HeadlessReporter,
+    daemon: &'a DaemonLog,
+}
+
+impl CloudDaemon for MachineSide<'_> {
+    fn reload(&mut self, source: ConfigSource<'_>) -> Option<Applied> {
+        (self.reload)(source)
+    }
+
+    fn live(&self) -> HashSet<String> {
+        self.reporter.running_snapshot()
+    }
+
+    fn start(&self, service: &str) {
+        self.control.send(ServiceControl::Start {
+            name: service.to_owned(),
+            recipe: None,
+        });
+    }
+
+    fn stop(&self, service: &str) {
+        self.control.send_request(ControlRequest {
+            command: ServiceControl::Stop(service.to_owned()),
+            ack: None,
+            scope: ControlScope::Family,
+        });
+    }
+
+    fn restart(&self, service: &str) {
+        self.control.send(ServiceControl::Restart {
+            name: service.to_owned(),
+        });
+    }
+
+    fn forget(&self, service: &str) {
+        self.control
+            .send(ServiceControl::Remove(service.to_owned()));
+        self.reporter.drop_status(service);
+    }
+
+    fn note(&self, line: &str) {
+        eprintln!("afkd: {line}");
+        self.daemon.reload(line);
+    }
+}
+
+/// Says a reload's verdict on stderr, in the daemon log and on every client's footer.
+fn narrate_reload(
+    daemon: &DaemonLog,
+    host: Option<&SocketHost>,
+    outcome: ReloadOutcome,
+    msg: String,
+) {
+    eprintln!("afkd: {msg}");
+    daemon.reload(&msg);
+    if let Some(host) = host {
+        host.broadcast_reload(outcome, msg);
     }
 }
 
@@ -2539,7 +2762,7 @@ mod tests {
         let (control, control_rx) = control_channel();
         let mut cor = ConfigOfRecord::default();
         headless_reload(
-            &path,
+            ConfigSource::Files(&path),
             &PluginsRoot::default(),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -2573,6 +2796,7 @@ mod tests {
         match build_first(
             &ProviderRegistry::builtin(),
             &config,
+            select_confiner(&config),
             None,
             Some(Arc::clone(observer)),
             LogFormat::Console,
@@ -2712,7 +2936,7 @@ mod tests {
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
         headless_reload(
-            &path,
+            ConfigSource::Files(&path),
             plugins,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -2762,7 +2986,7 @@ mod tests {
         let (control, _control_rx) = control_channel();
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         headless_reload(
-            &path,
+            ConfigSource::Files(&path),
             &PluginsRoot::default(),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -2947,7 +3171,7 @@ mod tests {
         };
         let reload = |queues: &Arc<QueueRegistry>, cor: &mut ConfigOfRecord| {
             headless_reload(
-                &path,
+                ConfigSource::Files(&path),
                 &PluginsRoot::default(),
                 &ChildProcessGroups::new(),
                 &ActiveRuns::new(),
@@ -3153,7 +3377,7 @@ mod tests {
         };
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         headless_reload(
-            &path,
+            ConfigSource::Files(&path),
             &PluginsRoot::default(),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -3250,7 +3474,7 @@ mod tests {
         };
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         headless_reload(
-            &path,
+            ConfigSource::Files(&path),
             &PluginsRoot::default(),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
@@ -3759,7 +3983,7 @@ mod tests {
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
         headless_reload(
-            &config_path,
+            ConfigSource::Files(&config_path),
             &PluginsRoot::default(),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),

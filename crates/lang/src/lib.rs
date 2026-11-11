@@ -64,7 +64,7 @@ pub use lexer::{
     is_identifier, lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind,
 };
 #[cfg(not(target_family = "wasm"))]
-pub use loader::{load_v2, V2Options};
+pub use loader::{load_v2, load_v2_from, V2Options};
 pub use lower::{agent_for_call, lower, lower_agent, v2_trigger_key, LowerError};
 pub use model::{
     instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,

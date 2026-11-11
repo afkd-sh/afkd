@@ -11,8 +11,9 @@
 //! A join and a leave also switch a running daemon, with the wire verbs it already takes: a
 //! reload alone neither stops a service the new config leaves out nor starts one it adds. A
 //! join stops each live service, letting a run in flight finish, then reloads, which reads the
-//! credential file and drops them all. A leave reloads the files, then arms the services that
-//! start with the daemon, as `afkd --install` does.
+//! credential file, drops them all and opens the daemon's link to the server, over which it is
+//! sent its configuration. A leave reloads the files, then arms the services that start
+//! with the daemon, as `afkd --install` does.
 
 use std::fmt::{self, Write as _};
 use std::path::Path;

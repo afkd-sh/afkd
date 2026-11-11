@@ -32,4 +32,6 @@ serde_json.workspace = true
 # The `SHA256SUMS` a self-update e2e serves beside its release binary.
 sha2.workspace = true
 tempfile.workspace = true
+# The stand-in server a joined daemon's link e2e opens its WebSocket to.
+tungstenite.workspace = true
 vt100 = "0.16"

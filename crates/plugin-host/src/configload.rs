@@ -1,14 +1,15 @@
-//! The one place afkd loads a config: the entry file through [`afkd_lang::load_v2`] against
-//! the installed plugins, for daemon start, reload, `validate`, `doctor` and the install
-//! verbs. It sits with the plugins it reads, so the install verbs load the operator's config
-//! the way the daemon does.
+//! The one place afkd loads a config: the entry file through [`afkd_lang::load_v2_from`]
+//! against the installed plugins, for daemon start, reload, `validate`, `doctor` and the
+//! install verbs, and a configuration's files held in memory. It sits with the plugins it reads,
+//! so the install verbs load the operator's config the way the daemon does.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use afkd_engine::host::Host as _;
-use afkd_lang::{AgentDecl, Config, ConfigError, Finding, LoadOutcome};
+use afkd_lang::{AgentDecl, Config, ConfigError, Finding, LoadOutcome, Tree};
 use afkd_system::host::SystemHost;
+use afkd_wire::paths::ENTRY_FILENAME;
 
 use crate::plugins::Plugins;
 
@@ -39,6 +40,28 @@ pub fn strict_script(
     strict_as(path, plugins, agents, true)
 }
 
+/// The strict load of a config held in memory, `files` keyed by their `/`-separated path from
+/// the config root, whose entry is `daemon.afkd`: a configuration's files as the server sends
+/// them. Its imports resolve among `files` alone, and nothing is read from disk but the
+/// installed plugins.
+///
+/// # Errors
+///
+/// Returns the [`ConfigError`] of the first fault that stops the load.
+pub fn strict_memory(
+    files: &BTreeMap<String, String>,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+) -> Result<Config, ConfigError> {
+    first_fault(collect(
+        Tree::Memory(files),
+        Path::new(ENTRY_FILENAME),
+        plugins,
+        agents,
+        false,
+    ))
+}
+
 /// [`strict`], the entry file run by hand when `by_hand`.
 fn strict_as(
     path: &Path,
@@ -46,7 +69,11 @@ fn strict_as(
     agents: &'static [AgentDecl],
     by_hand: bool,
 ) -> Result<Config, ConfigError> {
-    let outcome = collect(path, plugins, agents, by_hand);
+    first_fault(collect(Tree::Disk, path, plugins, agents, by_hand))
+}
+
+/// The strict reading of `outcome`: its config, or its first fault.
+fn first_fault(outcome: LoadOutcome) -> Result<Config, ConfigError> {
     match outcome.errors.into_iter().next() {
         Some(first) => Err(first.error),
         // A load carries a config exactly when it carries no error.
@@ -71,7 +98,7 @@ fn process_env(name: &str) -> Option<String> {
 /// fault rather than the first.
 #[must_use]
 pub fn collecting(path: &Path, plugins: &Plugins, agents: &'static [AgentDecl]) -> LoadOutcome {
-    collect(path, plugins, agents, false)
+    collect(Tree::Disk, path, plugins, agents, false)
 }
 
 /// [`collecting`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script
@@ -82,11 +109,12 @@ pub fn collecting_script(
     plugins: &Plugins,
     agents: &'static [AgentDecl],
 ) -> LoadOutcome {
-    collect(path, plugins, agents, true)
+    collect(Tree::Disk, path, plugins, agents, true)
 }
 
-/// [`collecting`], the entry file run by hand when `by_hand`.
+/// [`collecting`] over `files`, the entry file run by hand when `by_hand`.
 fn collect(
+    files: Tree<'_>,
     path: &Path,
     plugins: &Plugins,
     agents: &'static [AgentDecl],
@@ -99,7 +127,8 @@ fn collect(
         plugin_skills: plugins.skill_names(),
         time_zones: Some(afkd_system::wallclock::zone_names()).filter(|names| !names.is_empty()),
     };
-    afkd_lang::load_v2(
+    afkd_lang::load_v2_from(
+        files,
         path,
         &afkd_lang::V2Options {
             installed: &installed,
@@ -225,6 +254,37 @@ mod tests {
         assert_eq!(outcome.errors.len(), 2, "{:?}", outcome.errors);
         let first = strict(&broken, &plugins, agents()).expect_err("the tree is broken");
         assert_eq!(first.to_string(), outcome.errors[0].error.to_string());
+        assert_eq!(
+            first.to_string(),
+            "tools/tools.afkd:4:3: error: unknown setting \"evrey\" for service(interval)"
+        );
+    }
+
+    #[test]
+    fn strict_memory_loads_a_good_tree_and_gives_the_first_fault_of_a_broken_one() {
+        let plugins = Plugins::default();
+        let tree = |tools: &str| -> BTreeMap<String, String> {
+            BTreeMap::from([
+                (
+                    "daemon.afkd".to_owned(),
+                    "\n\nimport \"tools\"\n".to_owned(),
+                ),
+                ("tools/tools.afkd".to_owned(), tools.to_owned()),
+            ])
+        };
+        let good = tree("import \"afkd\"; import \"service:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n");
+        let config = strict_memory(&good, &plugins, agents()).expect("the tree loads");
+        assert_eq!(
+            config
+                .services
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["tools.beat"]
+        );
+
+        let broken = tree("import \"afkd\"; import \"service:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    sya()\n  }\n}\n");
+        let first = strict_memory(&broken, &plugins, agents()).expect_err("the tree is broken");
         assert_eq!(
             first.to_string(),
             "tools/tools.afkd:4:3: error: unknown setting \"evrey\" for service(interval)"

@@ -59,6 +59,7 @@ pub use agents::agents;
 pub use bootstrap::{bootstrap_home, BootstrapError};
 pub(crate) use claims::set_claim_journal;
 pub use claims::FileClaimJournal;
+pub(crate) use confinement::joined_confiner;
 pub use confinement::{
     bwrap_available, select_confiner, ConfinementUnavailable, ConfinerSelection,
 };
@@ -117,6 +118,8 @@ mod factories;
 mod reconcile;
 
 mod confinement;
+
+mod cloud;
 
 mod daemonlog;
 
@@ -197,6 +200,19 @@ const MANUAL_KIND: &str = "manual";
 /// Returns the [`ConfigError`] of the first fault that stops the load.
 pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Config, ConfigError> {
     configload::strict(path.as_ref(), &providers.plugins, agents())
+}
+
+/// [`load`] for a config held in memory, `files` keyed by their path from the config root and
+/// entered at `daemon.afkd`: a configuration's files, whose imports resolve among themselves.
+///
+/// # Errors
+///
+/// Returns the [`ConfigError`] of the first fault that stops the load.
+pub fn load_memory(
+    files: &BTreeMap<String, String>,
+    providers: &ProviderRegistry,
+) -> Result<Config, ConfigError> {
+    configload::strict_memory(files, &providers.plugins, agents())
 }
 
 /// [`load`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script even
@@ -624,18 +640,21 @@ pub(crate) enum FirstBuild {
     Refused(String),
 }
 
-/// Selects the chokepoint for `config` and builds its services through it, the start-up
-/// core of [`run_headless`], factored so reload retention and start-up cannot drift. The
-/// chokepoint caps every child with `ceilings`, the verdict detected at start.
+/// Builds `config`'s services through a chokepoint confined by `confiner`, the start-up core
+/// of [`run_headless`], factored so reload retention and start-up cannot drift. A daemon
+/// running its files passes [`select_confiner`] of `config`; a joined one passes
+/// [`joined_confiner`], since the configurations it runs arrive later. The chokepoint caps every
+/// child with `ceilings`, the verdict detected at start.
 pub(crate) fn build_first(
     providers: &ProviderRegistry,
     config: &Config,
+    confiner: ConfinerSelection,
     sink_for: Option<SinkFor<'_>>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
     ceilings: Arc<MemoryCeilings>,
 ) -> Result<FirstBuild, ConfigError> {
-    let process_groups = match select_confiner(config) {
+    let process_groups = match confiner {
         ConfinerSelection::Unconfined => ChildProcessGroups::build(None, ceilings),
         // One stateless confiner serves every policy-carrying spawn.
         ConfinerSelection::Confiner(confiner) => {
@@ -693,12 +712,9 @@ const RELOAD_NEEDS_CONFINER: &str =
      confiner installed; restart afkd to adopt it (a confiner cannot be hot-swapped \
      onto a running supervisor - keeping the previous configuration)";
 
-/// Builds a cold reload: loads the config at `path`, reconciles its confinement
-/// need against the running chokepoint, and builds through the start-up path against the
-/// retained `process_groups`, `active_runs` and `queues`: a reloaded service must spawn
-/// where `kill_all` reaches, registers where Force reads, and share its lanes, or it would
-/// survive a `Q`, dodge a force-stop, or overlap the service it must not. The reload's
-/// provider settings are written into the retained table only once applied.
+/// Builds a cold reload: loads the config at `path` and builds it as [`build_reload_config`]
+/// does.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per daemon-wide registry the built services share"
@@ -715,6 +731,40 @@ pub(crate) fn build_reload(
     format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
     let config = configload::strict(path.as_ref(), &providers.plugins, agents())?;
+    build_reload_config(
+        providers,
+        config,
+        process_groups,
+        active_runs,
+        queues,
+        provider_settings,
+        sink_for,
+        reporter,
+        format,
+    )
+}
+
+/// Builds a cold reload of `config`: reconciles its confinement need against the running
+/// chokepoint, and builds through the start-up path against the retained `process_groups`,
+/// `active_runs` and `queues`: a reloaded service must spawn where `kill_all` reaches,
+/// registers where Force reads, and share its lanes, or it would survive a `Q`, dodge a
+/// force-stop, or overlap the service it must not. The reload's provider settings are written
+/// into the retained table only once applied.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per daemon-wide registry the built services share"
+)]
+pub(crate) fn build_reload_config(
+    providers: &ProviderRegistry,
+    config: Config,
+    process_groups: &Arc<ChildProcessGroups>,
+    active_runs: &Arc<ActiveRuns>,
+    queues: &Arc<QueueRegistry>,
+    provider_settings: &Arc<ProviderSettings>,
+    sink_for: Option<SinkFor<'_>>,
+    reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
+    format: LogFormat,
+) -> Result<ReloadBuild, ConfigError> {
     match select_confiner(&config) {
         ConfinerSelection::Refused(why) => Ok(ReloadBuild::Refused(why.message())),
         // Refuse rather than half-apply: a confiner cannot be hot-swapped.
@@ -3590,6 +3640,7 @@ mod tests {
         let queues = match build_first(
             &ProviderRegistry::builtin(),
             &config,
+            select_confiner(&config),
             None,
             None,
             LogFormat::Console,
@@ -3618,6 +3669,7 @@ mod tests {
         let (queues, first) = match build_first(
             &ProviderRegistry::builtin(),
             &config,
+            select_confiner(&config),
             None,
             None,
             LogFormat::Console,

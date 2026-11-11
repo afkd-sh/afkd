@@ -1432,15 +1432,38 @@ the key on that page removes every machine that joined with it.
 organization to leave first, and sends nothing.
 
 **What a joined machine runs.** A joined daemon runs none of the config in its files and
-leaves them untouched: it starts with no service, and a reload while it is joined adds none.
-Until it is put in a configuration, it runs nothing. Started bare, `afkd` names the organization;
-given a config path, it is refused until you leave. When its config directory still holds a
-`daemon.afkd`, the daemon also warns once as it starts, in the terminal and the daemon log, that
-the config there is not run and that `afkd cloud leave` goes back to it. On a machine whose daemon is running,
-`afkd cloud join` stops each of its services, as `afkd stop` does, so a run in flight finishes
-and no new one starts, and then reloads it. A credential file that cannot be read keeps the
-daemon from starting, and a reload from going live, rather than run the files of a machine
-meant to run an organization's configurations.
+leaves them untouched. It keeps one link open to [app.afkd.sh](https://app.afkd.sh), a
+WebSocket over TLS that it opens itself, so a machine behind NAT needs no open port. Until an
+owner puts it in a configuration on the configuration's settings page, it runs nothing. Put in
+one, it is sent the configuration's files over the link and runs them; every change saved in
+the configuration is sent the moment it is saved, so nothing polls. The files are held in
+memory only: they are validated and loaded there, their imports resolved among the
+configuration's own files, against the plugins this machine has installed, and no file of
+them is ever written on the machine.
+
+A change saved in the configuration reloads as a local reload does: the services it adds are
+added, a service it changes takes its new config, and one it removes goes. On a joined machine
+no one stands by to start what a reload leaves stopped, so the daemon does it: it starts the
+added services that start with the daemon, and it stops a changed or removed service as
+`afkd stop` does, so a build in flight keeps going to its end, then starts the changed one
+again on its new config. Taken out of the configuration, or with the configuration deleted,
+the machine lets its runs finish and drops that config; moved to another configuration, it
+starts the new one's services once the old ones have stopped.
+
+A link that drops is opened again after a pause that grows from one second to a minute, and
+the machine is sent its configuration anew once it is back; the services it runs keep running
+meanwhile. A daemon that restarts fetches its config again, since none was kept, and runs
+nothing until it is sent one. A credential the server refuses runs nothing until the server
+takes it again.
+
+Started bare, `afkd` names the organization; given a config path, it is refused until you
+leave. When its config directory still holds a `daemon.afkd`, the daemon also warns once as it
+starts, in the terminal and the daemon log, that the config there is not run and that
+`afkd cloud leave` goes back to it. On a machine whose daemon is running, `afkd cloud join`
+stops each of its services, as `afkd stop` does, so a run in flight finishes and no new one
+starts, and then reloads it. A credential file that cannot be read keeps the daemon from
+starting, and a reload from going live, rather than run the files of a machine meant to run an
+organization's configurations.
 
 **The credential** the machine joined with is kept in afkd's state directory, as
 `~/.local/state/afkd/cloud.json`, readable by you alone, and never in a `.afkd` file. The
@@ -1451,8 +1474,9 @@ machine removed there, or one whose key was revoked, is refused at once: `afkd c
 was removed and exits `1`. It stays joined on this machine, running nothing, until you leave.
 
 **Leaving.** `afkd cloud leave` takes the machine out of its organization and deletes the
-credential, so afkd goes back to the config in its files. A running daemon reloads them and
-starts the services that start with it, as [`afkd --install`](#afkd---install-file--hand-a-files-services-to-the-daemon)
+credential, so afkd goes back to the config in its files. A running daemon closes its link,
+stops its configuration's services so a run in flight finishes, reloads its files and starts
+the services that start with it, as [`afkd --install`](#afkd---install-file--hand-a-files-services-to-the-daemon)
 does; one with `autostart false` stays stopped. A machine the server has already
 removed counts as left. When the server cannot be reached, the machine stays in and the
 command exits `1`, so the machine and the organization's Machines page agree: remove the machine

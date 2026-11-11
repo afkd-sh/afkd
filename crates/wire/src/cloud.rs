@@ -1,8 +1,10 @@
 //! The machine's membership of an organization on afkd's server: the credential file,
 //! `<state dir>/cloud.json`, that `afkd cloud join` writes, `afkd cloud leave` removes, and the
 //! daemon reads to know whether it runs its own files. It lives in the state directory and
-//! never in a `.afkd` file, readable by its owner alone.
+//! never in a `.afkd` file, readable by its owner alone. A joined daemon's link to the server,
+//! [`LINK_PATH`], carries the [`Assignment`] it runs.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
@@ -38,6 +40,72 @@ impl fmt::Debug for Membership {
             .field("machine", &self.machine)
             .finish_non_exhaustive()
     }
+}
+
+/// The path of the WebSocket a joined daemon opens to its server, which pushes it an
+/// [`Assignment`] on open and again whenever what it runs changes.
+pub const LINK_PATH: &str = "/api/machine/link";
+
+/// The close code the server ends a link with when its credential no longer names a machine.
+pub const REFUSED_CLOSE: u16 = 4401;
+
+/// What a machine runs, as one link frame carries it whole: the configuration it is in, its run
+/// limit and the configuration's files. A frame is the whole assignment, never a change to the
+/// last one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assignment {
+    /// The configuration's name, `None` for a machine in no configuration.
+    pub configuration: Option<String>,
+    /// How many runs the machine runs at once, 1 to 64.
+    pub limit: u32,
+    /// The configuration's files, keyed by their `/`-separated path from the config root,
+    /// whose entry is `daemon.afkd`. Empty for a machine in no configuration.
+    pub files: BTreeMap<String, String>,
+}
+
+// A config's text would bury a log line; its paths and sizes say which config it is.
+impl fmt::Debug for Assignment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let files: BTreeMap<&str, usize> = self
+            .files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.len()))
+            .collect();
+        f.debug_struct("Assignment")
+            .field("configuration", &self.configuration)
+            .field("limit", &self.limit)
+            .field("files", &files)
+            .finish()
+    }
+}
+
+/// Why a server's address names no link.
+#[derive(Debug, thiserror::Error)]
+#[error("the server {server} is not an http:// or https:// address")]
+pub struct LinkUrlError {
+    /// The server's address as the credential file holds it.
+    pub server: String,
+}
+
+/// The link's URL on `server`, a base URL as [`Membership::server`] holds it: `https` becomes
+/// `wss`, `http` becomes `ws`, and [`LINK_PATH`] follows.
+///
+/// # Errors
+///
+/// Returns [`LinkUrlError`] when `server` is neither an `http://` nor an `https://` address.
+pub fn link_url(server: &str) -> Result<String, LinkUrlError> {
+    let base = server.trim_end_matches('/');
+    let socket = if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        return Err(LinkUrlError {
+            server: server.to_owned(),
+        });
+    };
+    Ok(format!("{socket}{LINK_PATH}"))
 }
 
 /// Why the credential file could not be read. A file that is there and does not read is never
@@ -251,6 +319,61 @@ mod tests {
                 path.display()
             )),
             "{err}"
+        );
+    }
+
+    const FRAME: &str = r#"{"configuration":"develop","limit":2,"files":{"daemon.afkd":"import \"jobs\"\n// 監視 — the configuration\n","jobs/jobs.afkd":"// ジョブ\n"}}"#;
+
+    #[test]
+    fn the_link_frame_parses_whole_and_debug_prints_no_file_text() {
+        let frame: Assignment = serde_json::from_str(FRAME).unwrap();
+        assert_eq!(frame.configuration.as_deref(), Some("develop"));
+        assert_eq!(frame.limit, 2);
+        assert_eq!(
+            frame.files.get("daemon.afkd").map(String::as_str),
+            Some("import \"jobs\"\n// 監視 — the configuration\n")
+        );
+        assert_eq!(
+            frame.files.get("jobs/jobs.afkd").map(String::as_str),
+            Some("// ジョブ\n")
+        );
+        let shown = format!("{frame:?}");
+        assert!(
+            !shown.contains("監視") && !shown.contains("ジョブ"),
+            "{shown}"
+        );
+        assert!(shown.contains("\"jobs/jobs.afkd\": 13"), "{shown}");
+
+        let none: Assignment =
+            serde_json::from_str(r#"{"configuration":null,"limit":1,"files":{}}"#).unwrap();
+        assert_eq!(
+            none,
+            Assignment {
+                configuration: None,
+                limit: 1,
+                files: BTreeMap::new(),
+            }
+        );
+        assert!(
+            serde_json::from_str::<Assignment>(r#"{"configuration":null,"limit":1}"#).is_err(),
+            "a frame without its files is not a whole assignment"
+        );
+    }
+
+    #[test]
+    fn the_link_url_follows_the_servers_scheme() {
+        assert_eq!(
+            link_url("https://app.afkd.sh").unwrap(),
+            "wss://app.afkd.sh/api/machine/link"
+        );
+        assert_eq!(
+            link_url("http://127.0.0.1:4321/").unwrap(),
+            "ws://127.0.0.1:4321/api/machine/link"
+        );
+        let err = link_url("ftp://app.afkd.sh").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the server ftp://app.afkd.sh is not an http:// or https:// address"
         );
     }
 

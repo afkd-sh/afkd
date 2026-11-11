@@ -87,6 +87,19 @@ pub fn select_confiner(config: &Config) -> ConfinerSelection {
     )
 }
 
+/// The chokepoint confiner of a joined daemon, chosen before any config it runs is known: the
+/// `bwrap` backend when it is available, so a configuration that declares a sandbox can be
+/// confined when it arrives, and none otherwise, so such a config is refused at its reload.
+/// An empty policy composes to identity on it, so an unsandboxed service runs as on any
+/// chokepoint.
+pub(crate) fn joined_confiner() -> ConfinerSelection {
+    if bwrap_available() {
+        ConfinerSelection::Confiner(Box::new(afkd_bwrap::BwrapConfiner))
+    } else {
+        ConfinerSelection::Unconfined
+    }
+}
+
 /// The pure selection over the host facts: the first sandboxed service, if any, and whether
 /// a backend exists. A declared sandbox with no backend is always `Refused`.
 fn decide_confiner(

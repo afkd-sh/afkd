@@ -2981,6 +2981,7 @@ mod tests {
                 match crate::build_first(
                     &providers,
                     config,
+                    crate::select_confiner(config),
                     None,
                     Some(Arc::clone(&observer)),
                     LogFormat::Console,

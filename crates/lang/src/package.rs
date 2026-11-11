@@ -1740,6 +1740,14 @@ impl Tree<'_> {
             .collect())
     }
 
+    /// Whether `path` is a file: on disk symlinks followed, in memory a key of the map.
+    pub(crate) fn is_file(self, path: &Path) -> bool {
+        match self {
+            Tree::Disk => path.is_file(),
+            Tree::Memory(files) => memory_key(path).is_some_and(|key| files.contains_key(&key)),
+        }
+    }
+
     /// Whether `path` is a directory.
     fn is_dir(self, path: &Path) -> bool {
         match self {

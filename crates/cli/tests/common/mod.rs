@@ -69,6 +69,8 @@ use tempfile::TempDir;
 
 pub(crate) mod loopback;
 
+pub(crate) mod cloudlink;
+
 /// The marker every guarded config touches **last**; its appearance means the
 /// run's observable work has fully completed.
 pub(crate) const DONE: &str = "done.marker";

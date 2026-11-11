@@ -4,11 +4,13 @@
 //! they write. An entry that is missing or not named `.afkd` is refused before anything
 //! is read.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use afkd_lang::{
-    load_v2, AgentDecl, ConfigError, ImportEdge, Lint, LintFinding, LoadOutcome, PluginSchema,
-    Schemas, V2Options,
+    load_v2, load_v2_from, AgentDecl, ConfigError, ImportEdge, Lint, LintFinding, LoadOutcome,
+    PluginSchema, Schemas, Tree, V2Options,
 };
 
 mod support;
@@ -65,6 +67,26 @@ fn load_entry_as(
         },
     );
     (dir, outcome)
+}
+
+/// `files` held in memory, keyed by their path from the config root, loaded from `entry`.
+fn load_memory(files: &[(&str, &str)], entry: &str) -> LoadOutcome {
+    let files: BTreeMap<String, String> = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect();
+    let env = |_: &str| None;
+    load_v2_from(
+        Tree::Memory(&files),
+        Path::new(entry),
+        &V2Options {
+            installed: &[],
+            schemas: &NoPlugins,
+            env: &env,
+            hostname: &|| "build-01".to_owned(),
+            by_hand: false,
+        },
+    )
 }
 
 /// The one finding a refused entry gives: the error, and that nothing was read.
@@ -737,5 +759,68 @@ fn other_duplicates_in_package_main_are_still_declared_twice() {
         ],
         "a.afkd",
         case,
+    );
+}
+
+#[test]
+fn a_tree_held_in_memory_loads_with_its_imports_resolved_among_its_own_files() {
+    let outcome = load_memory(
+        &[
+            (
+                "daemon.afkd",
+                "import \"afkd\"; import \"service:manual\"\nimport \"jobs\"\n\n// 監視 — the configuration\ncloud_ticker :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo \"監視 #{run.id}\"\n  }\n}\n",
+            ),
+            (
+                "jobs/jobs.afkd",
+                "import \"afkd\"; import \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
+            ),
+        ],
+        "daemon.afkd",
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let config = outcome.config.expect("the tree loads");
+    let mut names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["cloud_ticker", "jobs.nightly"]);
+    assert_eq!(
+        outcome.files,
+        [
+            PathBuf::from("daemon.afkd"),
+            PathBuf::from("jobs/jobs.afkd")
+        ]
+    );
+}
+
+#[test]
+fn a_tree_held_in_memory_never_reads_the_disk() {
+    // No entry in the map is one refusal, though the process's directory may hold anything.
+    let missing = refused(load_memory(
+        &[("jobs/jobs.afkd", "// ジョブ\n")],
+        "daemon.afkd",
+    ));
+    assert!(
+        matches!(&missing, ConfigError::ReadMainConfig { path } if path == Path::new("daemon.afkd")),
+        "{missing:?}"
+    );
+    // This crate's own fixture is on disk beside the test, and still not read.
+    let fixture = "tests/fixtures/wide_v2.afkd";
+    assert!(Path::new(fixture).is_file(), "the fixture is on disk");
+    assert!(matches!(
+        refused(load_memory(&[], fixture)),
+        ConfigError::ReadMainConfig { .. }
+    ));
+    // A package that is only on disk is not found from memory.
+    let outcome = load_memory(
+        &[("tests/daemon.afkd", "import \"fixtures\"\n")],
+        "tests/daemon.afkd",
+    );
+    let headlines: Vec<String> = outcome
+        .errors
+        .iter()
+        .map(|finding| finding.error.to_string())
+        .collect();
+    assert!(
+        headlines.iter().any(|line| line.contains("\"fixtures\"")),
+        "{headlines:?}"
     );
 }
