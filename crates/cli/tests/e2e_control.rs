@@ -65,6 +65,15 @@ fn gated_block(port: u16) -> String {
     format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n")
 }
 
+/// A `ticker` service for the `lunchbox` package that touches `marker` every 100ms, so a
+/// reload that changes the marker changes the step and nothing else.
+fn ticker(marker: &str) -> String {
+    format!(
+        "ticker :: service(interval) {{\n  every 100ms\n\n  on_run proc(run: afkd.Run) {{\n    \
+         $ touch {marker}\n  }}\n}}\n"
+    )
+}
+
 /// The five service verbs as the operator types them, swept by the cases that must hold for
 /// every one: four are a single word, and `abandon` is `stop` with its flag (ADR-0083 §1.4).
 const CONTROL_VERBS: [&[&str]; 5] = [
@@ -875,5 +884,72 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
         "the line says which config is running; stderr=\n{err}"
     );
     // Last-good really is still active: the daemon it left behind drains cleanly.
+    drain(daemon);
+}
+
+/// A stopped service that one reload drops and a later reload adds back with a changed step
+/// arms that step on its next `start`. The drop leaves the supervisor's parked entry behind,
+/// so the re-add has to replace its recipe: the old step's marker never comes back, and the
+/// new step's comes on every beat.
+#[test]
+fn a_service_a_reload_drops_and_adds_back_runs_its_new_step() {
+    let (dir, daemon) = daemon_with("", &format!("{DEVELOP}\n{}", ticker("tick.marker")));
+    let (old_step, new_step) = (
+        dir.path().join("tick.marker"),
+        dir.path().join("tock.marker"),
+    );
+    assert!(
+        wait_for(&old_step, BUDGET),
+        "the first step never ran; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = control(dir.path(), &["stop", "lunchbox.ticker"]);
+    assert_eq!(code, Some(0), "the stop exits 0; stderr=\n{err}");
+    assert_eq!(out, "lunchbox.ticker: stopped");
+    // The stop settled on the joined thread, so no run is left that could touch it again.
+    std::fs::remove_file(&old_step).expect("remove the first step's marker");
+
+    write_tree(dir.path(), "", &[("lunchbox", DEVELOP)]);
+    let (code, out, err) = control(dir.path(), &["reload"]);
+    assert_eq!(code, Some(0), "the dropping reload exits 0; stderr=\n{err}");
+    assert!(
+        out.starts_with("Config reloaded · 1 removed"),
+        "the reload drops the stopped service; stdout=\n{out}"
+    );
+
+    write_tree(
+        dir.path(),
+        "",
+        &[("lunchbox", &format!("{DEVELOP}\n{}", ticker("tock.marker")))],
+    );
+    let (code, out, err) = control(dir.path(), &["reload"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the re-adding reload exits 0; stderr=\n{err}"
+    );
+    assert!(
+        out.starts_with("Config reloaded · 1 added"),
+        "the reload adds the service back; stdout=\n{out}"
+    );
+
+    let (code, out, err) = control(dir.path(), &["start", "lunchbox.ticker"]);
+    assert_eq!(code, Some(0), "the start exits 0; stderr=\n{err}");
+    assert_eq!(out, "lunchbox.ticker: armed");
+    // Two beats of the new step, so the old one had a beat of its own to show up in.
+    for beat in 1..=2 {
+        assert!(
+            wait_for(&new_step, BUDGET),
+            "beat {beat} of the new step never ran; log=\n{}",
+            log(dir.path())
+        );
+        std::fs::remove_file(&new_step).expect("remove the new step's marker");
+    }
+    assert!(
+        !old_step.exists(),
+        "the re-added service ran the step it had before the drop"
+    );
+
     drain(daemon);
 }

@@ -8,6 +8,7 @@
 //! letting each in-flight run finish; Forced kills every process group. The engine
 //! reports the outcome and the binary maps it to an exit code.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -1152,7 +1153,7 @@ fn dispatch_family(
 /// - `Crashed`: join the thread whose `init` or trigger loop faulted or panicked and park
 ///   it via [`finish_stop`].
 ///   Guarded on the thread's identity, so a notice that lands after a re-arm is dropped.
-/// - `Insert`: park a new service `Stopped` with its recipe.
+/// - `Insert`: park a new service `Stopped` with its recipe, or replace a parked one's.
 /// - `Restage`: park a recipe beside the live one; the next re-arm adopts it.
 ///
 /// A second `Stop` on `Stopping` (or `Restart` on `Restarting`) joins the in-flight
@@ -1386,20 +1387,27 @@ fn dispatch_control(
             resolve_ack(ack, LifecycleOutcome::Completed);
         }
         ServiceControl::Insert(svc) => {
-            // Park a reload-added service `Stopped`; a later `Start` arms it. Its ack is
-            // always `None`; resolved only for totality.
-            if !services.contains_key(&svc.name) {
-                let name = svc.name.clone();
-                let spec = build_retained(*svc, reporter, sender);
-                services.insert(
-                    name,
-                    Service {
+            // Park a reload-added service `Stopped`; a later `Start` arms it. A name still
+            // held parked (a service a reload dropped, or an orphan that stopped) takes the
+            // new recipe, and any staged one goes, so that `Start` arms what the config now
+            // says. A live entry is never touched. Its ack is always `None`; resolved only
+            // for totality.
+            match services.entry(svc.name.clone()) {
+                Entry::Vacant(slot) => {
+                    slot.insert(Service {
                         forget_due_on_settle: false,
-                        spec,
+                        spec: build_retained(*svc, reporter, sender),
                         staged: None,
                         state: ServiceState::Stopped,
-                    },
-                );
+                    });
+                }
+                Entry::Occupied(mut slot) => {
+                    let service = slot.get_mut();
+                    if matches!(service.state, ServiceState::Stopped) {
+                        service.spec = build_retained(*svc, reporter, sender);
+                        service.staged = None;
+                    }
+                }
             }
             resolve_ack(ack, LifecycleOutcome::NoOp);
         }
@@ -3422,10 +3430,10 @@ mod tests {
     }
 
     #[test]
-    fn insert_on_an_existing_name_is_a_noop() {
-        // `Insert` naming an EXISTING service is a defensive no-op: it does not replace
-        // or double-arm. The running service is untouched; the duplicate recipe is
-        // dropped without its init ever running.
+    fn insert_on_a_live_name_is_a_noop() {
+        // `Insert` naming a LIVE service is a defensive no-op: it does not replace or
+        // double-arm. The running service is untouched; the duplicate recipe is dropped
+        // without its init ever running.
         let original_runner = RecordingRunner::new();
         let original_log = original_runner.log();
         let svc = recording_service(
@@ -3469,7 +3477,7 @@ mod tests {
         barrier(&sender, &events);
         assert!(
             dup_log.lock().unwrap().is_empty(),
-            "Insert on an existing name is a no-op: the duplicate recipe never runs"
+            "Insert on a live name is a no-op: the duplicate recipe never runs"
         );
 
         signals.release();
@@ -7702,6 +7710,84 @@ mod tests {
 
         signals.release();
         assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn insert_on_a_parked_name_takes_its_new_recipe() {
+        // A reload that drops a stopped service leaves its entry parked, and a later reload
+        // that adds it back sends `Insert`. That `Insert` replaces the parked recipe, and the
+        // one a `Restage` staged while it was parked, so the next `Start` arms the newest.
+        let stop = StopToken::new();
+        let old_runner = RecordingRunner::new();
+        let old_log = old_runner.log();
+        let svc = recording_service(
+            "svc",
+            old_runner,
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        let (sender, events, signals, run) = spawn_run(vec![svc, probe_service()]);
+        wait_for(&events, "armed:svc");
+        assert_eq!(
+            awaited(&sender, ServiceControl::Stop("svc".into()), &stop),
+            LifecycleOutcome::Completed,
+        );
+        wait_for_count(&old_log, "cleanup", 1);
+
+        let staged_runner = RecordingRunner::new();
+        let staged_log = staged_runner.log();
+        sender.send(ServiceControl::Restage {
+            name: "svc".into(),
+            recipe: Box::new(recording_service(
+                "svc",
+                staged_runner,
+                vec![Tick::UntilStop],
+                RecordingRunner::body("init-staged"),
+                RecordingRunner::body("cleanup-staged"),
+                SandboxStack::default(),
+            )),
+        });
+        let new_runner = RecordingRunner::new();
+        let new_log = new_runner.log();
+        sender.send(ServiceControl::Insert(Box::new(recording_service(
+            "svc",
+            new_runner,
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init-new"),
+            RecordingRunner::body("cleanup-new"),
+            SandboxStack::default(),
+        ))));
+        assert_eq!(
+            awaited(
+                &sender,
+                ServiceControl::Start {
+                    name: "svc".into(),
+                    recipe: None,
+                },
+                &stop
+            ),
+            LifecycleOutcome::Completed,
+        );
+        wait_for_count(&new_log, "init-new", 1);
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+        assert_eq!(
+            *old_log.lock().unwrap(),
+            ["init", "cleanup"],
+            "the parked recipe never arms again"
+        );
+        assert!(
+            staged_log.lock().unwrap().is_empty(),
+            "the recipe staged while parked is replaced too"
+        );
+        assert_eq!(
+            new_log.lock().unwrap().first().map(String::as_str),
+            Some("init-new"),
+            "the re-added recipe is the one that arms"
+        );
     }
 
     #[test]

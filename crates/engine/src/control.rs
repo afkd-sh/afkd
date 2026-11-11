@@ -54,7 +54,8 @@ pub enum ServiceControl {
         /// The crashed arm's own thread, so a stale notice cannot park a fresh one.
         thread: std::thread::ThreadId,
     },
-    /// Parks a reload-added service `Stopped` with its recipe; a no-op if the name exists.
+    /// Parks a reload-added service `Stopped` with its recipe. A parked entry of that name takes
+    /// the recipe; a no-op on a live one.
     Insert(Box<SupervisedService>),
     /// Drops a stopped service's entry, the second half of an `instances auto` retire. A no-op
     /// unless the entry is `Stopped`, so it can never race a live thread or strand an

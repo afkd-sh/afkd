@@ -736,7 +736,7 @@ fn headless_reload(
             }
 
             // An orphan keeps running until it stops on its own; a dropped one's parked
-            // entry stays inert.
+            // entry stays inert until a re-add's `Insert` replaces its recipe.
             for name in &result.orphaned {
                 log_detail(&format!(
                     "service `{name}` removed from config; \
@@ -3536,7 +3536,7 @@ mod tests {
             .into_iter()
             .map(|(rel, text)| (rel, text.replace("mongo ::", "discuss ::")))
             .collect();
-        let rows: [(&str, Tree, Tree, Names, Names); 6] = [
+        let rows: [(&str, Tree, Tree, Names, Names); 7] = [
             // A service that drifted while NOT running is in `changed` and in none of
             // `added`/`stale`/`orphaned`/`dropped`; the parked entry is staged onto its new
             // recipe, or it keeps its boot-time one until the daemon restarts.
@@ -3591,6 +3591,17 @@ mod tests {
                 drift_fixture(false, OLD_INIT),
                 drift_fixture(true, OLD_INIT),
                 &["infra.keeper", "infra.mongo"],
+                &[],
+            ),
+            // A drop sends nothing: the parked entry stays, inert. A later reload that adds
+            // the service back sends the plain `Insert` the added row pins, and that `Insert`
+            // replaces the parked recipe, so the next `Start` arms the new definition
+            // (`insert_on_a_parked_name_takes_its_new_recipe` in the supervisor).
+            (
+                "a dropped stopped service",
+                drift_fixture(false, OLD_INIT),
+                main_file("\n"),
+                &[],
                 &[],
             ),
         ];

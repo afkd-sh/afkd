@@ -115,7 +115,7 @@ struct Pool {
     members: BTreeMap<usize, Member>,
     /// Every index not to mint onto: the members', plus a live name the pool does not own (a
     /// leaked force-abandoned ex-member, a copy an `instances N → auto` reload left running).
-    /// `Insert` is a no-op on an existing name, so minting there would wedge the pool.
+    /// `Insert` is a no-op on a live name, so minting there would wedge the pool.
     taken: BTreeSet<usize>,
     /// The copy being minted, until it arms, faults or crashes: two overlapping mints would
     /// take capacity nobody asked for.
@@ -1380,7 +1380,7 @@ mod tests {
                 Some(Action::Retire(1)),
             ),
             // A force-abandoned copy's index stays `taken` while its leaked thread lives;
-            // `Insert` is a no-op on an existing name, so minting onto it would wedge.
+            // `Insert` is a no-op on a live name, so minting onto it would wedge.
             (
                 "a taken but memberless index is stepped over",
                 edited(pool_with(&[(0, Member::Busy)]), |p| p.taken.extend([1, 2])),
@@ -2167,7 +2167,7 @@ mod tests {
         assert_eq!((said("bosse.1"), said("bosse.2")), (1, 1));
 
         // Releasing the slot does not release the *name*. The wedged copies are still
-        // live, and `Insert` is a no-op on an existing name, so each keeps its index in
+        // live, and `Insert` is a no-op on a live name, so each keeps its index in
         // `taken` and its `Retiring` state, and the mint the base's next run asks for
         // steps over both.
         h.autoscale.run_started("bosse.0");
@@ -2885,7 +2885,7 @@ mod tests {
     fn a_newly_auto_service_gets_a_pool_that_cannot_collide_with_its_live_copies() {
         // The `instances N → auto` edit: the previous config's copies are still running
         // under the very names the fresh pool would mint, and `Insert` is a documented
-        // no-op on an existing name — so a mint onto one would silently wedge the pool.
+        // no-op on a live name — so a mint onto one would silently wedge the pool.
         // The fresh pool's `taken` is pre-loaded from the running set and the new config.
         let h = Harness::new(
             "import \"afkd\"; import \"service:interval\"\n\nbosse :: service(interval) {\n  every 50ms\n  instances 2\n  \
