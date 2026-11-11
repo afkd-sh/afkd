@@ -80,6 +80,38 @@ impl fmt::Debug for Assignment {
     }
 }
 
+/// Where a joined daemon's link to its server stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkState {
+    /// The link is being opened for the first time.
+    Connecting,
+    /// The link is open.
+    Connected,
+    /// The link could not be opened or dropped, and is opened again after a pause.
+    Waiting,
+    /// The server refused the machine's credential.
+    Refused,
+}
+
+/// What a joined daemon says of its link in `status.json`'s `cloud` block, which a daemon
+/// running its own files leaves out. `afkd cloud` reads it for its `Daemon` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudStatus {
+    /// The server the machine joined, as the credential file holds it.
+    pub server: String,
+    /// Where the link stands.
+    pub link: LinkState,
+    /// The configuration whose config the daemon runs, `None` for none.
+    pub configuration: Option<String>,
+    /// The run limit the daemon holds, `None` before the server sent one.
+    pub limit: Option<u32>,
+    /// Why the link is waiting, as the last failed open or drop said it.
+    pub reason: Option<String>,
+    /// When the link came to this state (epoch ms).
+    pub since_ms: u64,
+}
+
 /// Why a server's address names no link.
 #[derive(Debug, thiserror::Error)]
 #[error("the server {server} is not an http:// or https:// address")]

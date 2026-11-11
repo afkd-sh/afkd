@@ -8,7 +8,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use afkd_engine::clock::Clock;
-use afkd_wire::cloud::{Assignment, Membership};
+use afkd_wire::cloud::{Assignment, CloudStatus, LinkState, Membership};
+use afkd_wire::status::now_ms;
 
 use self::link::{Link, LinkEvent};
 use self::transport::Connect;
@@ -66,6 +67,8 @@ pub(crate) trait Daemon {
     fn forget(&self, service: &str);
     /// Writes one line about the link to stderr and the daemon log.
     fn note(&self, line: &str);
+    /// Sets the machine's run limit to `limit` runs at once, `None` to clear it.
+    fn set_limit(&self, limit: Option<u32>);
 }
 
 /// What to do with an assignment.
@@ -131,14 +134,21 @@ struct Pending {
     draining: Vec<String>,
 }
 
-/// A joined daemon's cloud side: its membership, the link, the last assignment the server
-/// sent, the configuration whose config runs and an assignment waiting on a drain.
+/// A joined daemon's cloud side: its membership, the link and where it stands, the last
+/// assignment the server sent, the run limit it set, the configuration whose config runs and
+/// an assignment waiting on a drain.
 #[derive(Debug)]
 pub(crate) struct Machine {
     membership: Membership,
     generation: u64,
     link: Option<Link>,
+    state: LinkState,
+    /// Why the link waits, while it does.
+    reason: Option<String>,
+    /// When the link came to `state` (epoch ms).
+    since_ms: u64,
     held: Option<Assignment>,
+    limit: Option<u32>,
     applied_configuration: Option<String>,
     applied_services: Vec<String>,
     pending: Option<Pending>,
@@ -147,6 +157,7 @@ pub(crate) struct Machine {
 impl Machine {
     /// A machine of `membership` whose link, of `generation`, opens through `connect` and
     /// tells `events` what it hears. It runs nothing until the server sends its configuration.
+    /// With no `connect`, its TLS could not be set up, and it waits with nothing to wait for.
     pub(crate) fn start(
         membership: Membership,
         generation: u64,
@@ -156,11 +167,22 @@ impl Machine {
     ) -> Self {
         let link =
             connect.map(|connect| Link::start(&membership, generation, connect, clock, events));
+        let (state, reason) = match link {
+            Some(_) => (LinkState::Connecting, None),
+            None => (
+                LinkState::Waiting,
+                Some("the link's TLS could not be set up".to_owned()),
+            ),
+        };
         Self {
             membership,
             generation,
             link,
+            state,
+            reason,
+            since_ms: now_ms(),
             held: None,
+            limit: None,
             applied_configuration: None,
             applied_services: Vec::new(),
             pending: None,
@@ -170,6 +192,19 @@ impl Machine {
     /// The membership the machine links with.
     pub(crate) fn membership(&self) -> &Membership {
         &self.membership
+    }
+
+    /// What `status.json`'s `cloud` block says of the machine: its link, the configuration it
+    /// runs and its run limit.
+    pub(crate) fn status(&self) -> CloudStatus {
+        CloudStatus {
+            server: self.membership.server.clone(),
+            link: self.state,
+            configuration: self.applied_configuration.clone(),
+            limit: self.limit,
+            reason: self.reason.clone(),
+            since_ms: self.since_ms,
+        }
     }
 
     /// Whether an assignment waits for a drain, so the daemon looks again soon.
@@ -185,14 +220,19 @@ impl Machine {
         }
         let server = &self.membership.server;
         match event {
-            LinkEvent::Connected => daemon.note(&format!("cloud: linked to {server}")),
+            LinkEvent::Connected => {
+                daemon.note(&format!("cloud: linked to {server}"));
+                self.link_to(LinkState::Connected, None);
+            }
             LinkEvent::Lost(why) => {
                 daemon.note(&format!("cloud: no link to {server} ({why}); trying again"));
+                self.link_to(LinkState::Waiting, Some(why));
             }
             LinkEvent::Refused => {
                 daemon.note(&format!(
                     "cloud: {server} refused this machine's credential; it runs nothing"
                 ));
+                self.link_to(LinkState::Refused, None);
                 self.take(no_configuration(), false, daemon);
             }
             LinkEvent::Assignment(frame) => self.take(frame, false, daemon),
@@ -229,12 +269,13 @@ impl Machine {
         }
     }
 
-    /// Leaves the organization: stops the link and the configuration's live services, each run
-    /// finishing first.
+    /// Leaves the organization: stops the link, clears the run limit and stops the
+    /// configuration's live services, each run finishing first.
     pub(crate) fn leave(self, daemon: &dyn Daemon) {
         if let Some(link) = self.link {
             link.stop();
         }
+        daemon.set_limit(None);
         let live = daemon.live();
         for service in &self.applied_services {
             if live.iter().any(|name| of_family(name, service)) {
@@ -243,10 +284,13 @@ impl Machine {
         }
     }
 
-    /// Takes `frame` as the server's word: applies it now, or once a drain settles. `again`
-    /// applies it even when it matches the last one. During a drain the frame only replaces
-    /// the one waiting.
+    /// Takes `frame` as the server's word: sets its run limit, and applies its config now, or
+    /// once a drain settles. `again` applies it even when it matches the last one. During a
+    /// drain the frame only replaces the one waiting.
     fn take(&mut self, frame: Assignment, again: bool, daemon: &mut dyn Daemon) {
+        // The limit is the machine's, not the configuration's, so it holds at once, a drain
+        // or not. The server sends 1 to 64; a 0 would pause every run with nothing to say why.
+        self.limit_to(frame.limit.max(1), daemon);
         // A frame during a drain waits for it too: the drained services are still live, and the
         // config applied meanwhile is the empty one, so a decision now would re-adopt them.
         if let Some(pending) = &mut self.pending {
@@ -278,6 +322,24 @@ impl Machine {
                 });
             }
             apply => self.apply(&frame, &apply, daemon),
+        }
+    }
+
+    /// Moves the link to `state` for `reason`, stamping the time only when the state changes,
+    /// so a link that keeps failing reads as waiting since its first failure.
+    fn link_to(&mut self, state: LinkState, reason: Option<String>) {
+        if self.state != state {
+            self.state = state;
+            self.since_ms = now_ms();
+        }
+        self.reason = reason;
+    }
+
+    /// Sets the run limit to `limit`, when it is not that already.
+    fn limit_to(&mut self, limit: u32, daemon: &dyn Daemon) {
+        if self.limit != Some(limit) {
+            daemon.set_limit(Some(limit));
+            self.limit = Some(limit);
         }
     }
 
@@ -335,6 +397,7 @@ mod tests {
 
     use afkd_engine::testutil::FakeClock;
 
+    use super::transport::{OpenFault, Session};
     use super::*;
 
     fn frame(configuration: Option<&str>, daemon: &str) -> Assignment {
@@ -479,6 +542,14 @@ mod tests {
         }
 
         fn note(&self, _: &str) {}
+
+        fn set_limit(&self, limit: Option<u32>) {
+            let call = match limit {
+                Some(limit) => format!("limit {limit}"),
+                None => "limit none".to_owned(),
+            };
+            self.calls.lock().unwrap().push(call);
+        }
     }
 
     fn machine() -> Machine {
@@ -515,6 +586,7 @@ mod tests {
         assert_eq!(
             daemon.calls(),
             [
+                "limit 1",
                 "reload configuration develop Some(\"// 監視\\n\")",
                 "start ticker"
             ]
@@ -659,6 +731,7 @@ mod tests {
         assert_eq!(
             daemon.calls(),
             [
+                "limit 1",
                 "reload configuration develop Some(\"a\")",
                 "start builder",
                 "stop builder",
@@ -740,7 +813,11 @@ mod tests {
         };
         let mut machine = machine();
         machine.reapply(&mut daemon);
-        assert_eq!(daemon.calls(), ["reload nothing"], "no configuration yet");
+        assert_eq!(
+            daemon.calls(),
+            ["limit 1", "reload nothing"],
+            "no configuration yet"
+        );
         machine.on_event(
             3,
             LinkEvent::Assignment(frame(Some("develop"), "a")),
@@ -749,5 +826,182 @@ mod tests {
         daemon.calls();
         machine.reapply(&mut daemon);
         assert_eq!(daemon.calls(), ["reload configuration develop Some(\"a\")"]);
+    }
+
+    /// A recorder whose reloads apply `ticker`, armed at start.
+    fn ticking() -> Recorder {
+        Recorder {
+            applies: Some(Applied {
+                services: names(&["ticker"]),
+                autostart: names(&["ticker"]),
+                added: names(&["ticker"]),
+                ..Applied::default()
+            }),
+            ..Recorder::default()
+        }
+    }
+
+    /// `frame` with the run limit `limit`.
+    fn limited(frame: Assignment, limit: u32) -> Assignment {
+        Assignment { limit, ..frame }
+    }
+
+    #[test]
+    fn a_frame_sets_the_limit_before_its_config_reloads() {
+        let mut daemon = ticking();
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(limited(frame(Some("develop"), "// 監視\n"), 2)),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [
+                "limit 2",
+                "reload configuration develop Some(\"// 監視\\n\")",
+                "start ticker"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_frame_that_changes_only_the_limit_retunes_it_and_reloads_nothing() {
+        let mut daemon = ticking();
+        let mut machine = machine();
+        let develop = frame(Some("develop"), "// 監視\n");
+        machine.on_event(3, LinkEvent::Assignment(develop.clone()), &mut daemon);
+        daemon.calls();
+        daemon.live = live(&["ticker"]);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(limited(develop.clone(), 3)),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), ["limit 3"]);
+        // The same limit again is no news, and a limit of 0 is taken as 1.
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(limited(develop.clone(), 3)),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        machine.on_event(3, LinkEvent::Assignment(limited(develop, 0)), &mut daemon);
+        assert_eq!(daemon.calls(), ["limit 1"]);
+    }
+
+    #[test]
+    fn a_limit_during_a_drain_applies_at_once() {
+        let (mut machine, mut daemon) = draining_builder();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(limited(frame(Some("nightly"), "n"), 2)),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), ["limit 2"]);
+        assert!(machine.is_pending(), "the limit ended the drain");
+    }
+
+    #[test]
+    fn leaving_clears_the_limit() {
+        let mut daemon = ticking();
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(limited(frame(Some("develop"), "a"), 4)),
+            &mut daemon,
+        );
+        daemon.calls();
+        daemon.live = live(&["ticker"]);
+        machine.leave(&daemon);
+        assert_eq!(daemon.calls(), ["limit none", "stop ticker"]);
+    }
+
+    /// A server no open reaches.
+    struct NoServer;
+
+    impl Connect for NoServer {
+        fn open(&self, _: &str, _: &str) -> Result<Box<dyn Session>, OpenFault> {
+            Err(OpenFault::Unreachable(
+                "Connection refused (os error 111)".to_owned(),
+            ))
+        }
+    }
+
+    #[test]
+    fn the_status_follows_the_link() {
+        // A link that could not be set up waits from the start, and says why.
+        let unset = machine().status();
+        assert_eq!(unset.link, LinkState::Waiting);
+        assert_eq!(
+            unset.reason.as_deref(),
+            Some("the link's TLS could not be set up")
+        );
+
+        let mut daemon = ticking();
+        let mut machine = Machine::start(
+            machine().membership,
+            3,
+            Some(Arc::new(NoServer)),
+            Arc::new(FakeClock::new([])),
+            |_, _| {},
+        );
+        assert_eq!(
+            machine.status(),
+            CloudStatus {
+                server: "https://app.afkd.sh".to_owned(),
+                link: LinkState::Connecting,
+                configuration: None,
+                limit: None,
+                reason: None,
+                since_ms: machine.since_ms,
+            }
+        );
+
+        // A second failure keeps the time the link began to wait, and says the newer reason.
+        machine.on_event(
+            3,
+            LinkEvent::Lost("Connection refused (os error 111)".to_owned()),
+            &mut daemon,
+        );
+        assert_eq!(machine.status().link, LinkState::Waiting);
+        machine.since_ms = 1;
+        machine.on_event(
+            3,
+            LinkEvent::Lost("the server closed the link: 媒体 restarting".to_owned()),
+            &mut daemon,
+        );
+        let waiting = machine.status();
+        assert_eq!(
+            waiting.reason.as_deref(),
+            Some("the server closed the link: 媒体 restarting")
+        );
+        assert_eq!(waiting.since_ms, 1);
+
+        // Linked, the reason goes; the frame gives the configuration and the limit.
+        machine.on_event(3, LinkEvent::Connected, &mut daemon);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(limited(frame(Some("媒体 builds"), "// 監視\n"), 2)),
+            &mut daemon,
+        );
+        let linked = machine.status();
+        assert_eq!(
+            (linked.link, linked.reason.as_deref(), linked.since_ms > 1),
+            (LinkState::Connected, None, true)
+        );
+        assert_eq!(
+            (linked.configuration.as_deref(), linked.limit),
+            (Some("媒体 builds"), Some(2))
+        );
+
+        // An event of a replaced link changes nothing.
+        machine.on_event(2, LinkEvent::Refused, &mut daemon);
+        assert_eq!(machine.status(), linked);
+
+        daemon.live = live(&["ticker"]);
+        machine.on_event(3, LinkEvent::Refused, &mut daemon);
+        let refused = machine.status();
+        assert_eq!((refused.link, refused.reason), (LinkState::Refused, None));
     }
 }

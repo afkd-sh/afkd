@@ -20,6 +20,19 @@
 //! Every taker counts alike: a run on a member service, a claim-bearing poll and a
 //! `with queue(…)` block each hold a place or wait for one. [`QueueRegistry::readings`] is
 //! the one census of the declared lanes the daemon's clients read.
+//!
+//! A machine joined to an organization also holds a run limit: one slot, as wide as the limit
+//! the server sends, above every service. A service on a declared lane runs under it, and a
+//! service on no lane has it as its one slot. A run or a claim-bearing poll takes the limit
+//! first and then its own lane, holding nothing while it waits on the limit; a `with queue(…)`
+//! block takes a declared lane and never the limit. So a waiter on the limit holds no place
+//! anyone waits for, and every wait-for edge a limit holder adds ends on a declared lane, where
+//! the lanes' own rules apply: no new cycle. The other order, its own lane and then the limit,
+//! deadlocks a limit of 1: a run holding `heavy` waits on the limit, whose holder waits on
+//! `heavy` in a `with queue(heavy)` block. A run held by the limit is announced on its own
+//! lane, [`RUN_LIMIT`] for a service on no lane, since a front-end draws the announced lane as
+//! the service's. The registry keeps the limit out of its name map, so no operator verb that
+//! names a lane can reach it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -32,6 +45,23 @@ use crate::report::ReportHandle;
 use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken, STOP_POLL};
+
+/// The name of the machine's run limit: the lane a run on no lane is announced on.
+pub const RUN_LIMIT: &str = "";
+
+/// How the daemon's narration, log and status name the machine's run limit.
+pub const RUN_LIMIT_WORDS: &str = "the machine's run limit";
+
+/// What a run announced on `lane` waits for, as narration and status say it: `queue heavy`,
+/// or the machine's run limit.
+#[must_use]
+pub fn waiting_for(lane: &str) -> String {
+    if lane == RUN_LIMIT {
+        RUN_LIMIT_WORDS.to_owned()
+    } else {
+        format!("queue {lane}")
+    }
+}
 
 /// One lane: a counted mutual-exclusion slot, `capacity` holders wide, with a priority
 /// waiting line granted by level and then arrival rather than OS wake order.
@@ -323,17 +353,32 @@ impl Drop for QueueGuard<'_> {
 }
 
 /// One service's place on a lane: the shared slot plus the level it waits at, so no seam
-/// can carry the slot without the level. Cloning shares the slot.
+/// can carry the slot without the level, and the machine's run limit above it. Cloning shares
+/// the slots.
 #[derive(Clone, Debug)]
 pub struct Lane {
     slot: Arc<QueueSlot>,
     priority: QueuePriority,
+    /// The machine's run limit, taken before `slot`. `None` on a machine with no limit, and for
+    /// a service on no lane, whose `slot` is the limit.
+    limit: Option<Arc<QueueSlot>>,
 }
 
 impl Lane {
-    /// A place on `slot` at `priority`.
+    /// A place on `slot` at `priority`, under no limit.
     pub fn new(slot: Arc<QueueSlot>, priority: QueuePriority) -> Self {
-        Self { slot, priority }
+        Self {
+            slot,
+            priority,
+            limit: None,
+        }
+    }
+
+    /// This place under the machine's run limit `limit`, or under none.
+    #[must_use]
+    pub fn under(mut self, limit: Option<Arc<QueueSlot>>) -> Self {
+        self.limit = limit;
+        self
     }
 
     /// The shared slot, the identity two lane-mates have in common.
@@ -354,19 +399,39 @@ impl Lane {
         self.slot.name()
     }
 
-    /// Takes the lane at this service's own level.
+    /// Takes the limit and then the lane at this service's own level.
     #[must_use]
-    pub fn acquire(&self, stop: &StopToken) -> Option<QueueGuard<'_>> {
-        self.slot.acquire(self.priority, stop)
+    pub fn acquire(&self, stop: &StopToken) -> Option<LaneGuard<'_>> {
+        self.acquire_notifying(stop, || {})
     }
 
-    /// Takes the lane at this service's own level, announcing a real wait.
+    /// Takes the limit and then the lane at this service's own level, announcing a real wait
+    /// once, at whichever door it waits.
+    ///
+    /// A stop that cuts the wait on the lane gives the limit back: nothing is held past a
+    /// `None`.
     pub fn acquire_notifying(
         &self,
         stop: &StopToken,
         on_wait: impl FnOnce(),
-    ) -> Option<QueueGuard<'_>> {
-        self.slot.acquire_notifying(self.priority, stop, on_wait)
+    ) -> Option<LaneGuard<'_>> {
+        let mut on_wait = Some(on_wait);
+        let mut announce = || {
+            if let Some(on_wait) = on_wait.take() {
+                on_wait();
+            }
+        };
+        let limit = match &self.limit {
+            Some(limit) => Some(limit.acquire_notifying(self.priority, stop, &mut announce)?),
+            None => None,
+        };
+        let own = self
+            .slot
+            .acquire_notifying(self.priority, stop, &mut announce)?;
+        Some(LaneGuard {
+            _own: own,
+            _limit: limit,
+        })
     }
 }
 
@@ -375,6 +440,16 @@ impl From<Arc<QueueSlot>> for Lane {
     fn from(slot: Arc<QueueSlot>) -> Self {
         Self::new(slot, QueuePriority::default())
     }
+}
+
+/// A run's places on its lane and on the machine's run limit, released on drop.
+#[derive(Debug)]
+pub struct LaneGuard<'a> {
+    /// The place on the run's own lane. Declared first, so it drops first and the limit frees
+    /// last.
+    _own: QueueGuard<'a>,
+    /// The place on the limit, `None` under no limit.
+    _limit: Option<QueueGuard<'a>>,
 }
 
 /// The process-wide name → lane registry. Minted once at the composition root and
@@ -386,6 +461,11 @@ pub struct QueueRegistry {
     /// The lanes the last [`apply_capacity`](Self::apply_capacity) declared, which
     /// `afkd.reset_capacity` restores from.
     declared: Mutex<Vec<afkd_lang::Queue>>,
+    /// The machine's run limit, `None` on a machine with no limit. Kept out of `slots`, so
+    /// [`existing`](Self::existing), [`readings`](Self::readings) and
+    /// [`apply_capacity`](Self::apply_capacity), and every operator verb that names a lane
+    /// through them, cannot reach it.
+    limit: Mutex<Option<Arc<QueueSlot>>>,
 }
 
 impl QueueRegistry {
@@ -453,6 +533,43 @@ impl QueueRegistry {
         readings.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         readings
     }
+
+    /// Sets the machine's run limit to `limit` runs at once, minting it on first use; a raise
+    /// admits its waiters at once, and a cut ends no run. `None` clears it: the registry
+    /// forgets it, so no service built after is under it, and it is widened past any count,
+    /// so a service built before is bounded by nothing.
+    pub fn set_limit(&self, limit: Option<usize>) {
+        let mut held = lock(&self.limit);
+        let (slot, capacity) = if let Some(capacity) = limit {
+            let slot = held.get_or_insert_with(|| QueueSlot::with_capacity(RUN_LIMIT, capacity));
+            (Arc::clone(slot), capacity)
+        } else {
+            let Some(slot) = held.take() else {
+                return;
+            };
+            (slot, usize::MAX)
+        };
+        // Retuned with this lock dropped: `set_capacity` notifies waiters.
+        drop(held);
+        slot.set_capacity(capacity);
+    }
+
+    /// The machine's run limit, `None` on a machine with no limit.
+    pub fn limit(&self) -> Option<Arc<QueueSlot>> {
+        lock(&self.limit).as_ref().map(Arc::clone)
+    }
+
+    /// The place a service declaring `queue` runs on: its declared lane under the machine's run
+    /// limit, the limit alone for a service on no lane, or `None` for a service on no lane on a
+    /// machine with no limit. Keyed on the canonical name alone, so spellings and levels share
+    /// one slot.
+    pub fn service_lane(&self, queue: Option<&afkd_lang::QueueRef>) -> Option<Lane> {
+        let limit = self.limit();
+        match queue {
+            Some(queue) => Some(Lane::new(self.slot(&queue.name), queue.priority).under(limit)),
+            None => limit.map(Lane::from),
+        }
+    }
 }
 
 /// A [`StepsRunner`] decorator that runs the service's runs through one [`Lane`];
@@ -495,7 +612,7 @@ impl QueuedRunner {
 
     /// Takes the lane for a run at the service's level, announcing the wait once if it
     /// actually parks; the reporter's `run_started` beneath is the matching close.
-    fn acquire(&self, base: &RunContext) -> Option<QueueGuard<'_>> {
+    fn acquire(&self, base: &RunContext) -> Option<LaneGuard<'_>> {
         self.lane
             .acquire_notifying(&base.stop, || self.report.queue_waiting(self.lane.name()))
     }
@@ -1573,5 +1690,347 @@ mod tests {
         registry.apply_capacity(&[declared("重い.heavy", 0)]);
         assert_eq!(registry.readings(), [reading("重い.heavy", 0, 0, 0)]);
         assert!(registry.existing("gpu").is_some());
+    }
+
+    // --- the machine's run limit ------------------------------------------------
+
+    /// A service's reference to the lane `name`, at the default level.
+    fn on(name: &str) -> afkd_lang::QueueRef {
+        afkd_lang::QueueRef {
+            name: name.to_owned(),
+            priority: QueuePriority::Normal,
+        }
+    }
+
+    /// A registry declaring `lanes`, each at its capacity, under a run limit of `limit`.
+    fn limited(lanes: &[(&str, usize)], limit: usize) -> Arc<QueueRegistry> {
+        let registry = QueueRegistry::new();
+        let declared: Vec<afkd_lang::Queue> = lanes
+            .iter()
+            .map(|(name, capacity)| declared(name, *capacity))
+            .collect();
+        registry.apply_capacity(&declared);
+        registry.set_limit(Some(limit));
+        registry
+    }
+
+    /// The registry's limit, which the test set.
+    fn the_limit(registry: &QueueRegistry) -> Arc<QueueSlot> {
+        registry.limit().expect("the test set a limit")
+    }
+
+    #[test]
+    fn two_lanes_under_a_limit_of_one_never_run_two_runs_at_once() {
+        // Two services on lanes of their own, each lane a place wide: alone, each lane would
+        // let its run beside the other's. The limit of 1 above both lets one run at a time, and
+        // the shared `Recorder` panics on the second, however brief the overlap.
+        let registry = limited(&[("ops.媒体-a", 1), ("b", 1)], 1);
+        let inner = Arc::new(Recorder::new());
+        let runs = Arc::clone(&inner.runs);
+        let runner = |lane: &str| {
+            QueuedRunner::new(
+                Arc::clone(&inner) as Arc<_>,
+                registry
+                    .service_lane(Some(&on(lane)))
+                    .expect("a declared lane"),
+                ReportHandle::noop(),
+            )
+        };
+        let (a, b) = (runner("ops.媒体-a"), runner("b"));
+        thread::scope(|scope| {
+            for runner in [&a, &b] {
+                scope.spawn(move || {
+                    for _ in 0..30 {
+                        runner.run_once(&base());
+                    }
+                });
+            }
+        });
+        assert_eq!(lock(&runs).len(), 60, "a run was dropped");
+        assert_eq!(
+            the_limit(&registry).held(),
+            0,
+            "a place on the limit was kept"
+        );
+    }
+
+    #[test]
+    fn a_limit_of_two_does_not_widen_a_lane_of_one() {
+        // Both services on `heavy`, a place wide, under a limit of 2: the second run takes the
+        // limit's second place and still waits at `heavy`'s door.
+        let registry = limited(&[("heavy", 1)], 2);
+        let heavy = registry.existing("heavy").expect("a declared lane");
+        let limit = the_limit(&registry);
+        let inner = Arc::new(GatedRecorder::new());
+        let max = Arc::clone(&inner.max);
+        let runners: Vec<QueuedRunner> = (0..2)
+            .map(|_| {
+                QueuedRunner::new(
+                    Arc::clone(&inner) as Arc<_>,
+                    registry
+                        .service_lane(Some(&on("heavy")))
+                        .expect("a declared lane"),
+                    ReportHandle::noop(),
+                )
+            })
+            .collect();
+        thread::scope(|scope| {
+            for runner in &runners {
+                scope.spawn(move || runner.run_once_facts(&base()));
+            }
+            wait_until(|| heavy.held() == 1 && heavy.waiting() == 1);
+            assert_eq!(
+                limit.held(),
+                2,
+                "the waiter at `heavy` holds the limit's second place"
+            );
+            // Several poll slices, so a second grant would have had its chance.
+            thread::sleep(STOP_POLL * 2);
+            assert_eq!(heavy.waiting(), 1, "the lane of one let its waiter in");
+            inner.release();
+        });
+        assert_eq!(max.load(Ordering::SeqCst), 1, "two runs held a lane of one");
+        assert_eq!((limit.held(), heavy.held()), (0, 0), "a place was kept");
+    }
+
+    #[test]
+    fn a_service_on_no_lane_waits_on_the_limit_alone() {
+        let registry = QueueRegistry::new();
+        assert!(
+            registry.service_lane(None).is_none(),
+            "a service on no lane, on a machine with no limit, waits on nothing"
+        );
+        registry.apply_capacity(&[declared("heavy", 1)]);
+        registry.set_limit(Some(1));
+        let limit = the_limit(&registry);
+        let lane = registry.service_lane(None).expect("the limit");
+        assert!(
+            Arc::ptr_eq(lane.slot(), &limit),
+            "its one slot is the limit"
+        );
+        assert!(lane.limit.is_none(), "it takes the limit once");
+        assert_eq!(lane.name(), RUN_LIMIT);
+        // No verb that names a lane reaches the limit.
+        assert!(registry.existing(RUN_LIMIT).is_none());
+        assert!(registry.existing(RUN_LIMIT_WORDS).is_none());
+        assert_eq!(
+            registry
+                .readings()
+                .into_iter()
+                .map(|reading| reading.name)
+                .collect::<Vec<_>>(),
+            ["heavy"]
+        );
+        registry.apply_capacity(&[declared("heavy", 3)]);
+        assert_eq!(limit.capacity(), 1, "a lane's apply moved the limit");
+
+        // A re-entry on the holding thread, the claim-bearing beat's runner beneath it, takes
+        // no second place on either slot.
+        let heavy = registry.existing("heavy").expect("a declared lane");
+        let declared_lane = registry.service_lane(Some(&on("heavy"))).expect("a lane");
+        let outer = declared_lane
+            .acquire(&StopToken::new())
+            .expect("free slots");
+        let inner = declared_lane
+            .acquire(&StopToken::new())
+            .expect("a re-entry");
+        assert_eq!(
+            (limit.held(), heavy.held()),
+            (1, 1),
+            "the re-entry took a place"
+        );
+        drop(inner);
+        assert_eq!(
+            (limit.held(), heavy.held()),
+            (1, 1),
+            "the re-entry freed a place"
+        );
+        drop(outer);
+        assert_eq!((limit.held(), heavy.held()), (0, 0));
+
+        // Held elsewhere, the limit parks the lane-less run at its door.
+        let script = Arc::new(ScriptRunner::proceeding());
+        let runner = QueuedRunner::new(Arc::clone(&script) as Arc<_>, lane, ReportHandle::noop());
+        let held = limit.hold();
+        thread::scope(|scope| {
+            let run = scope.spawn(|| runner.run_once_facts(&base()));
+            wait_until(|| limit.waiting() == 1);
+            assert_eq!(script.runs(), 0, "the run went past the limit");
+            drop(held);
+            run.join().unwrap();
+        });
+        assert_eq!(script.runs(), 1, "the freed limit never let the run in");
+    }
+
+    #[test]
+    fn raising_the_limit_admits_a_waiter_at_once() {
+        // The raise retunes the live slot, whose widen wakes the line: the waiter starts now,
+        // not a poll slice later. The minimum of several samples, as the lane's own widen test.
+        let mut best = Duration::from_secs(60);
+        for _ in 0..5 {
+            let registry = limited(&[], 1);
+            let limit = the_limit(&registry);
+            let lane = registry.service_lane(None).expect("the limit");
+            let granted: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+            let held = limit.hold();
+            thread::scope(|scope| {
+                {
+                    let granted = Arc::clone(&granted);
+                    let lane = &lane;
+                    scope.spawn(move || {
+                        let _guard = lane.acquire(&StopToken::new()).expect("an un-flipped stop");
+                        *lock(&granted) = Some(Instant::now());
+                    });
+                }
+                wait_until(|| limit.waiting() == 1);
+                thread::sleep(Duration::from_millis(5));
+                let raised = Instant::now();
+                registry.set_limit(Some(2));
+                wait_until(|| lock(&granted).is_some());
+                best = best.min(lock(&granted).expect("just observed") - raised);
+            });
+            assert!(
+                Arc::ptr_eq(&limit, &the_limit(&registry)),
+                "the raise minted a new slot"
+            );
+            assert_eq!(limit.capacity(), 2);
+            drop(held);
+        }
+        assert!(
+            best < STOP_POLL / 2,
+            "the fastest raise took {best:?}, i.e. the waiter sat out a poll slice"
+        );
+    }
+
+    #[test]
+    fn a_stop_that_cuts_a_wait_gives_back_every_slot_taken() {
+        // `heavy` is held by a `with queue(heavy)` block, which never takes the limit. The run
+        // takes the free limit, parks at `heavy`, and the stop cuts it there: the limit's place
+        // is given back with the wait.
+        let registry = limited(&[("heavy", 1)], 1);
+        let heavy = registry.existing("heavy").expect("a declared lane");
+        let limit = the_limit(&registry);
+        let lane = registry.service_lane(Some(&on("heavy"))).expect("a lane");
+        let block = heavy.hold();
+        assert_eq!(limit.held(), 0, "a block took the limit");
+        let stop = StopToken::new();
+        thread::scope(|scope| {
+            let waiter = scope.spawn(|| lane.acquire(&stop).is_none());
+            wait_until(|| heavy.waiting() == 1);
+            assert_eq!(
+                limit.held(),
+                1,
+                "the run waits at `heavy` holding the limit"
+            );
+            stop.stop();
+            assert!(waiter.join().unwrap(), "the stop-cut wait took the lane");
+        });
+        assert_eq!(
+            limit.reading().held,
+            0,
+            "the cut wait kept its place on the limit"
+        );
+        assert_eq!(
+            (limit.waiting(), heavy.waiting()),
+            (0, 0),
+            "a ticket was left"
+        );
+        drop(block);
+
+        // Cut at the limit's own door, it took nothing at `heavy` either.
+        let held = limit.hold();
+        let stop = StopToken::new();
+        thread::scope(|scope| {
+            let waiter = scope.spawn(|| lane.acquire(&stop).is_none());
+            wait_until(|| limit.waiting() == 1);
+            stop.stop();
+            assert!(waiter.join().unwrap(), "the stop-cut wait took the limit");
+        });
+        assert_eq!((limit.held(), heavy.held()), (1, 0));
+        assert_eq!(
+            (limit.waiting(), heavy.waiting()),
+            (0, 0),
+            "a ticket was left"
+        );
+        drop(held);
+    }
+
+    #[test]
+    fn a_run_held_by_the_limit_is_announced_once_on_its_own_lane() {
+        // The run waits at both doors in turn, the limit's and then its lane's, and names its
+        // own lane once: a front-end draws the announced lane as the service's.
+        let registry = limited(&[("ops.媒体-heavy", 1)], 1);
+        let heavy = registry
+            .existing("ops.媒体-heavy")
+            .expect("a declared lane");
+        let limit = the_limit(&registry);
+        for (lane, door) in [
+            (
+                registry.service_lane(Some(&on("ops.媒体-heavy"))),
+                Some(&heavy),
+            ),
+            (registry.service_lane(None), None),
+        ] {
+            let reporter = RecordingReporter::shared();
+            let runner = QueuedRunner::new(
+                Arc::new(ScriptRunner::proceeding()) as Arc<_>,
+                lane.expect("a lane"),
+                ReportHandle::new(Arc::clone(&reporter) as Arc<dyn Reporter>, "svc"),
+            );
+            let held_limit = limit.hold();
+            let held_lane = door.map(|slot| slot.hold());
+            thread::scope(|scope| {
+                let run = scope.spawn(|| runner.run_once_facts(&base()));
+                wait_until(|| limit.waiting() == 1);
+                thread::sleep(STOP_POLL * 2);
+                drop(held_limit);
+                if let Some(slot) = door {
+                    wait_until(|| slot.waiting() == 1);
+                    thread::sleep(STOP_POLL * 2);
+                }
+                drop(held_lane);
+                run.join().unwrap();
+            });
+            let own = door.map_or(RUN_LIMIT, |slot| slot.name());
+            assert_eq!(reporter.snapshot(), [format!("queued:svc:{own}")]);
+        }
+    }
+
+    #[test]
+    fn leaving_clears_the_limit_and_frees_a_kept_lane() {
+        let registry = limited(&[("heavy", 1)], 1);
+        let kept = registry.service_lane(None).expect("the limit");
+        registry.set_limit(None);
+        assert!(registry.limit().is_none());
+        assert!(
+            registry.service_lane(None).is_none(),
+            "a new service is under no limit"
+        );
+        let heavy = registry
+            .service_lane(Some(&on("heavy")))
+            .expect("a declared lane");
+        assert!(
+            heavy.limit.is_none(),
+            "a new service on a lane is under no limit"
+        );
+
+        // A service a reload kept still has the old slot, widened past any count.
+        let first = kept.slot().hold();
+        thread::scope(|scope| {
+            scope.spawn(|| drop(kept.slot().hold()));
+        });
+        drop(first);
+        assert_eq!(kept.slot().capacity(), usize::MAX);
+
+        // A later join mints a limit of its own.
+        registry.set_limit(Some(2));
+        assert!(!Arc::ptr_eq(kept.slot(), &the_limit(&registry)));
+        assert_eq!(the_limit(&registry).capacity(), 2);
+    }
+
+    #[test]
+    fn a_run_on_no_lane_waits_for_the_machines_run_limit() {
+        assert_eq!(waiting_for(RUN_LIMIT), "the machine's run limit");
+        assert_eq!(waiting_for("ops.媒体-heavy"), "queue ops.媒体-heavy");
     }
 }

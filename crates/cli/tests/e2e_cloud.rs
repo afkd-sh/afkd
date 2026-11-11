@@ -229,7 +229,8 @@ fn a_key_joins_and_cloud_names_the_organization_and_the_machine() {
             "Organization    acme\n\
              Machine         orbit\n\
              Configurations  none: it runs nothing until it is put in one\n\
-             Server          {}\n",
+             Server          {}\n\
+             Daemon          not running\n",
             server.base_url()
         )
     );
@@ -352,7 +353,10 @@ fn a_removed_machine_is_told_so() {
     plant_membership(home.path(), &gone);
     let out = cloud(home.path(), &[], server.base_url());
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(stdout(&out), "Organization  acme\nMachine       orbit\n");
+    assert_eq!(
+        stdout(&out),
+        "Organization  acme\nMachine       orbit\nDaemon        not running\n"
+    );
     assert!(
         stderr(&out).starts_with(&format!("afkd cloud: cannot reach {gone}: ")),
         "{}",
@@ -535,6 +539,32 @@ fn status_settles(home: &Path, want: &[(&str, &str)]) -> Result<(), Vec<(String,
     }
 }
 
+/// The `cloud` block of the daemon's `status.json` under `home`, `None` when it has none.
+fn cloud_block(home: &Path) -> Option<serde_json::Value> {
+    let text = fs::read_to_string(state_dir(home).join("status.json")).expect("read status.json");
+    let status: serde_json::Value = serde_json::from_str(&text).expect("status.json parses");
+    status.get("cloud").cloned()
+}
+
+/// Waits until the `cloud` block under `home` is one `want` takes; the block it last read when
+/// it never is.
+fn cloud_settles(
+    home: &Path,
+    want: impl Fn(&Option<serde_json::Value>) -> bool,
+) -> Result<Option<serde_json::Value>, Option<serde_json::Value>> {
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let block = cloud_block(home);
+        if want(&block) {
+            return Ok(block);
+        }
+        if Instant::now() >= deadline {
+            return Err(block);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Starts a daemon under `home` and waits for its control socket.
 fn start_daemon(home: &Path) -> Daemon {
     let daemon = spawn_headless(home, &[]);
@@ -572,6 +602,7 @@ fn join_and_leave_switch_a_running_daemon_and_leave_its_files_as_they_were() {
     let files = snapshot(&config_dir(home.path()));
     let daemon = start_daemon(home.path());
     assert!(ticks_past(home.path(), 1), "ticker never ran");
+    assert_eq!(cloud_block(home.path()), None, "a machine of its own");
     let server = joining_server();
 
     // The join stops the running service and reloads into running nothing. The parked one
@@ -585,6 +616,11 @@ fn join_and_leave_switch_a_running_daemon_and_leave_its_files_as_they_were() {
     assert!(lines[2].starts_with("Config reloaded · "), "{said}");
     assert_eq!(lines.len(), 3, "{said}");
     assert_eq!(status_settles(home.path(), &[]), Ok(()));
+    let block = cloud_settles(home.path(), Option::is_some)
+        .ok()
+        .flatten()
+        .expect("no cloud block after the join");
+    assert_eq!(block["server"], server.base_url(), "{block}");
     let after_join = ticks(home.path());
     std::thread::sleep(QUIET);
     assert_eq!(
@@ -611,6 +647,11 @@ fn join_and_leave_switch_a_running_daemon_and_leave_its_files_as_they_were() {
     assert!(
         ticks_past(home.path(), after_join),
         "ticker never ran again"
+    );
+    assert_eq!(
+        cloud_settles(home.path(), Option::is_none),
+        Ok(None),
+        "a leave drops the block"
     );
     // Both are back, the parked one stopped; the rows list in the order the reload added them.
     let mut rows = status_rows(home.path());
@@ -739,6 +780,50 @@ fn a_joined_daemon_starts_running_nothing() {
         "afkd: this machine is joined to acme and runs none of its files; afkd cloud leave \
          first\n"
     );
+}
+
+#[test]
+fn a_machine_that_cannot_reach_its_server_says_it_is_waiting_and_runs_nothing() {
+    let home = home_with_files();
+    let gone = closed_server();
+    plant_membership(home.path(), &gone);
+
+    let daemon = start_daemon(home.path());
+    let block = cloud_settles(home.path(), |block| {
+        block
+            .as_ref()
+            .is_some_and(|block| block["link"] == "waiting")
+    })
+    .expect("the link never waited")
+    .expect("a cloud block");
+    assert_eq!(block["server"], gone.as_str(), "{block}");
+    assert_eq!(block["configuration"], serde_json::Value::Null, "{block}");
+    assert_eq!(block["limit"], serde_json::Value::Null, "{block}");
+    let reason = block["reason"].as_str().expect("a reason");
+    assert!(!reason.is_empty(), "{block}");
+    assert!(block["since_ms"].is_u64(), "{block}");
+
+    // `afkd cloud` cannot ask the server either, and says what its daemon is doing.
+    let out = cloud(home.path(), &[], &gone);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "Organization  acme\n\
+             Machine       orbit\n\
+             Daemon        waiting for {gone} ({reason}): it runs nothing\n"
+        )
+    );
+    assert!(
+        stderr(&out).starts_with(&format!("afkd cloud: cannot reach {gone}: ")),
+        "{}",
+        stderr(&out)
+    );
+
+    assert_eq!(status_settles(home.path(), &[]), Ok(()));
+    std::thread::sleep(QUIET);
+    assert_eq!(ticks(home.path()), 0, "a waiting machine ran its files");
+    drain(daemon);
 }
 
 #[test]

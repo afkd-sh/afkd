@@ -22,7 +22,7 @@ use afkd_engine::control::{
 };
 use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
-use afkd_engine::queue::QueueRegistry;
+use afkd_engine::queue::{QueueRegistry, RUN_LIMIT, RUN_LIMIT_WORDS};
 use afkd_engine::report::Reporter;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
@@ -33,7 +33,7 @@ use afkd_system::{
     ChildProcessGroups, SignalListener, SignalObserver, SystemClock, SystemLogClock,
 };
 use afkd_wire::backfill::{RunBases, RunCorpus};
-use afkd_wire::cloud::Membership;
+use afkd_wire::cloud::{CloudStatus, Membership};
 use afkd_wire::paths::status_file_path;
 use afkd_wire::proto::{ReloadOutcome, ServiceState};
 use afkd_wire::Outcome;
@@ -525,6 +525,8 @@ pub fn run_headless(
     // Block until the drain, servicing reloads and the link. While an assignment waits for a
     // drain, look every tick whether it has settled.
     loop {
+        // Say how the link stands and what it runs before blocking: only a wake changes either.
+        reporter.set_cloud(machine.as_ref().map(Machine::status));
         let wake = if machine.as_ref().is_some_and(Machine::is_pending) {
             match wake_rx.recv_timeout(SETTLE_TICK) {
                 Ok(wake) => Some(wake),
@@ -542,6 +544,7 @@ pub fn run_headless(
             control: &control_sender,
             reporter: &reporter,
             daemon: &daemon,
+            queues: &queues,
         };
         match wake {
             Some(Wake::Done) => break,
@@ -1008,6 +1011,7 @@ struct MachineSide<'a> {
     control: &'a ControlSender,
     reporter: &'a HeadlessReporter,
     daemon: &'a DaemonLog,
+    queues: &'a QueueRegistry,
 }
 
 impl CloudDaemon for MachineSide<'_> {
@@ -1049,6 +1053,10 @@ impl CloudDaemon for MachineSide<'_> {
     fn note(&self, line: &str) {
         eprintln!("afkd: {line}");
         self.daemon.reload(line);
+    }
+
+    fn set_limit(&self, limit: Option<u32>) {
+        self.queues.set_limit(limit.map(|n| n as usize));
     }
 }
 
@@ -1488,6 +1496,14 @@ impl HeadlessReporter {
         let _ = self.status.set(status);
     }
 
+    /// Says what a joined daemon's link and configuration are in the status snapshot, `None`
+    /// for a daemon running its own files.
+    pub(crate) fn set_cloud(&self, cloud: Option<CloudStatus>) {
+        if let Some(status) = self.status.get() {
+            status.set_cloud(cloud);
+        }
+    }
+
     /// Attaches the queue lanes (idempotent).
     pub(crate) fn set_lanes(&self, lanes: Arc<QueueRegistry>) {
         let _ = self.lanes.set(lanes);
@@ -1559,8 +1575,14 @@ impl Reporter for HeadlessReporter {
         if let Some(status) = self.status.get() {
             status.queued(service, queue);
         }
-        // The one per-beat verb in the transcript; see `DaemonLog::service`.
-        self.daemon.service(service, "queued", Some(queue));
+        // The one per-beat verb in the transcript; see `DaemonLog::service`. A run on no lane
+        // waits for the machine's run limit, which has no name of its own.
+        let waits_for = if queue == RUN_LIMIT {
+            RUN_LIMIT_WORDS
+        } else {
+            queue
+        };
+        self.daemon.service(service, "queued", Some(waits_for));
     }
 
     fn run_queue_waiting(&self, service: &str, queue: &str) {

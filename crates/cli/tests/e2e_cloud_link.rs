@@ -110,13 +110,39 @@ added :: service(interval) {
 }
 "#;
 
-/// The frame assigning `configuration` its `files`, each with `@HOME@` and `@MARKER@` filled in.
-fn frame(home: &Path, configuration: Option<&str>, files: &[(&str, &str)]) -> String {
+/// Two services on no lane, due together: each run writes its name to `started`, then waits for
+/// the file `gate`.
+const CLOUD_PAIR: &str = r#"import "afkd"; import "service:interval"
+
+// @MARKER@ — two at once
+first :: service(interval) {
+  every    200ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo first >> started; while [ ! -f gate ]; do sleep 0.1; done"
+  }
+}
+
+second :: service(interval) {
+  every    200ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo second >> started; while [ ! -f gate ]; do sleep 0.1; done"
+  }
+}
+"#;
+
+/// The frame assigning `configuration` its `files`, each with `@HOME@` and `@MARKER@` filled in,
+/// at most `limit` runs at once.
+fn frame(home: &Path, configuration: Option<&str>, limit: u32, files: &[(&str, &str)]) -> String {
     let files: BTreeMap<&str, String> = files
         .iter()
         .map(|(path, text)| (*path, fill(home, text)))
         .collect();
-    serde_json::json!({ "configuration": configuration, "limit": 1, "files": files }).to_string()
+    serde_json::json!({ "configuration": configuration, "limit": limit, "files": files })
+        .to_string()
 }
 
 /// `text` with the home and the marker in.
@@ -125,10 +151,11 @@ fn fill(home: &Path, text: &str) -> String {
         .replace("@MARKER@", MARKER)
 }
 
-/// The `long` configuration, its build ending with `end`, `extra` after it.
-fn long_configuration(home: &Path, end: &str, extra: &str) -> String {
+/// The `long` configuration, its build ending with `end`, `extra` after it, at most `limit` runs
+/// at once.
+fn long_configuration(home: &Path, end: &str, extra: &str, limit: u32) -> String {
     let daemon = CLOUD_LONG.replace("@END@", end).replace("@EXTRA@", extra);
-    frame(home, Some("develop"), &[("daemon.afkd", &daemon)])
+    frame(home, Some("develop"), limit, &[("daemon.afkd", &daemon)])
 }
 
 /// A home holding the machine's own files, joined to `server`.
@@ -264,6 +291,7 @@ fn a_machine_put_in_a_configuration_runs_its_config_from_memory_and_writes_none_
     server.set(&frame(
         home.path(),
         Some("develop"),
+        1,
         &[
             ("daemon.afkd", CLOUD_DAEMON),
             ("jobs/jobs.afkd", CLOUD_JOBS),
@@ -314,14 +342,15 @@ fn a_machine_put_in_a_configuration_runs_its_config_from_memory_and_writes_none_
 fn a_change_saved_in_the_configuration_reloads_it_and_a_running_build_keeps_going() {
     let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
     let home = joined_home(server.base_url());
-    server.set(&long_configuration(home.path(), "finished", ""));
+    server.set(&long_configuration(home.path(), "finished", "", 2));
     let daemon = start_daemon(home.path());
     eventually("the build starts", || {
         lines(home.path(), "long-log") == ["started"]
     });
 
-    // The saved change edits the running service and adds one that starts with the daemon.
-    server.set(&long_configuration(home.path(), "finished-v2", ADDED));
+    // The saved change edits the running service and adds one that starts with the daemon, and
+    // runs beside the build under a limit of 2.
+    server.set(&long_configuration(home.path(), "finished-v2", ADDED, 2));
     eventually("the added service runs", || {
         !lines(home.path(), "added-ticks").is_empty()
     });
@@ -347,7 +376,7 @@ fn a_change_saved_in_the_configuration_reloads_it_and_a_running_build_keeps_goin
 fn taking_the_machine_out_lets_its_run_finish_and_drops_the_config() {
     let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
     let home = joined_home(server.base_url());
-    server.set(&long_configuration(home.path(), "finished", ""));
+    server.set(&long_configuration(home.path(), "finished", "", 1));
     let daemon = start_daemon(home.path());
     eventually("the build starts", || {
         lines(home.path(), "long-log") == ["started"]
@@ -387,7 +416,7 @@ fn taking_the_machine_out_lets_its_run_finish_and_drops_the_config() {
 fn a_machine_put_back_while_its_run_finishes_runs_the_configuration_again_after_it() {
     let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
     let home = joined_home(server.base_url());
-    let long = long_configuration(home.path(), "finished", "");
+    let long = long_configuration(home.path(), "finished", "", 1);
     server.set(&long);
     let daemon = start_daemon(home.path());
     eventually("the build starts", || {
@@ -426,6 +455,7 @@ fn a_dropped_link_is_opened_again_and_the_config_fetched_anew() {
     server.set(&frame(
         home.path(),
         Some("develop"),
+        1,
         &[
             ("daemon.afkd", CLOUD_DAEMON),
             ("jobs/jobs.afkd", CLOUD_JOBS),
@@ -443,6 +473,7 @@ fn a_dropped_link_is_opened_again_and_the_config_fetched_anew() {
     server.set(&frame(
         home.path(),
         Some("develop"),
+        1,
         &[("daemon.afkd", &changed), ("jobs/jobs.afkd", CLOUD_JOBS)],
     ));
     eventually("the changed configuration runs", || {
@@ -464,6 +495,7 @@ fn a_restarted_machine_fetches_its_config_again() {
     server.set(&frame(
         home.path(),
         Some("develop"),
+        1,
         &[
             ("daemon.afkd", CLOUD_DAEMON),
             ("jobs/jobs.afkd", CLOUD_JOBS),
@@ -483,4 +515,76 @@ fn a_restarted_machine_fetches_its_config_again() {
     assert_eq!(server.upgrades(), 2, "one link per start");
     drain(daemon);
     assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_machine_runs_at_most_its_limit_at_once_and_a_raised_limit_reloads_nothing() {
+    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let home = joined_home(server.base_url());
+    let pair = |limit| {
+        frame(
+            home.path(),
+            Some("develop"),
+            limit,
+            &[("daemon.afkd", CLOUD_PAIR)],
+        )
+    };
+    server.set(&pair(1));
+    let daemon = start_daemon(home.path());
+
+    // Two services due together under a limit of 1: one runs, and the other waits for it.
+    eventually("a run starts", || !lines(home.path(), "started").is_empty());
+    std::thread::sleep(QUIET);
+    let started = lines(home.path(), "started");
+    assert_eq!(started.len(), 1, "two runs ran at once: {started:?}");
+    let other = if started[0] == "first" {
+        "second"
+    } else {
+        "first"
+    };
+    let status = run_subcommand_args(home.path(), &["status"]);
+    let status = String::from_utf8_lossy(&status.stdout).into_owned();
+    let row = status
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(other))
+        .unwrap_or_else(|| panic!("no `{other}` row in\n{status}"));
+    assert!(
+        row.contains("queued") && row.contains("[the machine's run limit]"),
+        "{status}"
+    );
+    assert!(
+        log(home.path()).contains(&format!(
+            "service {other}: queued (the machine's run limit)"
+        )),
+        "{}",
+        log(home.path())
+    );
+
+    // A frame raising the limit to 2 lets the held run start beside the first, which goes on.
+    server.set(&pair(2));
+    eventually("the held run starts", || {
+        let mut started = lines(home.path(), "started");
+        started.sort();
+        started == ["first", "second"]
+    });
+    let reloads = log(home.path())
+        .matches("configuration develop: config from")
+        .count();
+    assert_eq!(reloads, 1, "the raised limit reloaded the config");
+
+    // `afkd cloud` says what the daemon runs, and at what limit. The stand-in answers no
+    // identity request, so the rows are the ones a server that cannot be asked leaves.
+    let cloud = || {
+        let out = run_subcommand_args_with_env(
+            home.path(),
+            &["cloud"],
+            &[("NO_PROXY", "127.0.0.1"), ("no_proxy", "127.0.0.1")],
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    eventually("afkd cloud names the raised limit", || {
+        cloud().contains("\nDaemon        runs develop, at most 2 runs at once\n")
+    });
+    fs::write(home.path().join("gate"), "").expect("open the gate");
+    drain(daemon);
 }

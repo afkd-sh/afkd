@@ -46,7 +46,7 @@ run; this page is the reference.
 | `afkd reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
 | `afkd queue [NAME] [CAPACITY]` | an optional lane, an optional capacity | Lists a daemon's queue lanes, reads one lane's capacity, or sets it for as long as the daemon lives. |
 | `afkd fmt [PATH...]` | files, directories, or `-` | Rewrites `.afkd` files in the one canonical style, in place; with `--check`, only lists the ones that would change. |
-| `afkd cloud` | nothing | Says which organization on app.afkd.sh this machine is joined to, as which machine and in which configurations, or that it runs its own files. |
+| `afkd cloud` | nothing | Says which organization on app.afkd.sh this machine is joined to, as which machine and in which configurations, and what its daemon runs, or that it runs its own files. |
 | `afkd cloud join [--key KEY]` | an optional join key | Joins this machine to an organization, by a link a person opens or with the organization's join key. |
 | `afkd cloud leave` | nothing | Takes this machine out of its organization and deletes its credential. |
 
@@ -1403,9 +1403,18 @@ move the machine between the two, and a bare `afkd cloud` says which it is in:
 ```text
 Organization    acme
 Machine         orbit
-Configurations  none: it runs nothing until it is put in one
+Configurations  develop
 Server          https://app.afkd.sh
+Daemon          runs develop, at most 2 runs at once
 ```
+
+`Configurations` is what the server says the machine is in, `none: it runs nothing until it is
+put in one` when it is in none. `Daemon` is what this machine's daemon runs and how its link
+stands: `not running`; `connecting to` the server; `linked to` the server with `no
+configuration sent yet`; `runs develop, at most 2 runs at once`; `in no configuration: it runs
+nothing`; `waiting for` the server, with the reason, while it `runs nothing` or `still runs`
+the configuration it was sent; `refused by` the server; or, on a daemon not reloaded since the
+join, `runs this machine's own files: afkd reload links it`.
 
 On its own, it prints `This machine is in no organization: afkd runs its own files,` and the
 path of the config it runs.
@@ -1450,11 +1459,40 @@ again on its new config. Taken out of the configuration, or with the configurati
 the machine lets its runs finish and drops that config; moved to another configuration, it
 starts the new one's services once the old ones have stopped.
 
+**The run limit.** A joined machine runs at most its run limit's runs at once: 1 until an
+owner raises it on the organization's Machines page, up to 64. The configuration's
+[queues](configuration.md#queues) hold within it: a run takes its place under the limit first
+and then its place on its queue, so a queue of capacity 3 on a machine with a limit of 2 runs
+two at a time. A run the limit holds shows as queued on its own queue in `afkd status` and
+`afkd top`, and one on no queue as `queued [the machine's run limit]`; a service that claims
+its work from a tracker says `afkd: waiting for the machine's run limit` before it asks for
+any. A changed limit takes effect at once and reloads nothing: a raise starts a waiting run
+the moment it lands, and a cut ends no run in flight, admitting nothing new until the runs
+are back under it. `afkd queue`, `afkd.set_capacity(...)` and `afkd top`'s `+` / `-` move a
+queue, never the limit.
+
 A link that drops is opened again after a pause that grows from one second to a minute, and
 the machine is sent its configuration anew once it is back; the services it runs keep running
 meanwhile. A daemon that restarts fetches its config again, since none was kept, and runs
 nothing until it is sent one. A credential the server refuses runs nothing until the server
 takes it again.
+
+**Waiting for the server.** A machine that cannot reach its server keeps trying, and
+`afkd cloud`'s `Daemon` row says so, with the reason the last try gave:
+
+```text
+Organization  acme
+Machine       orbit
+Daemon        waiting for https://app.afkd.sh (cannot connect to app.afkd.sh:443: Connection refused (os error 111)): it runs nothing
+```
+
+It runs nothing until the server sends it a configuration, or keeps running the one it was
+sent before the link dropped. `afkd cloud` itself exits `1` there, since it could not ask the
+server either. A joined daemon's `status.json` carries the same state in a `cloud` block:
+`server`, `link` (`connecting`, `connected`, `waiting` or `refused`), the `configuration` it
+runs and its run `limit`, each `null` until it is sent one, the `reason` it waits for, and
+`since_ms`, when the link came to that state. A daemon that runs its own files has no `cloud`
+block.
 
 Started bare, `afkd` names the organization; given a config path, it is refused until you
 leave. When its config directory still holds a `daemon.afkd`, the daemon also warns once as it

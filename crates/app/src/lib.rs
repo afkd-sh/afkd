@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::log::stdio_sink;
-use afkd_engine::queue::{Lane, QueueRegistry};
+use afkd_engine::queue::QueueRegistry;
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::run_ref;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
@@ -1091,13 +1091,10 @@ fn build_service(
         None => afkd_engine::report::ReportHandle::noop(),
     };
 
-    // Resolved before the trigger is built: the engine is handed a lane, never a name.
-    // Keyed on the canonical name alone, so spellings and levels share one slot, and the
-    // retained registry hands a reload that same slot.
-    let queue = service
-        .queue
-        .as_ref()
-        .map(|lane| Lane::new(queues.slot(&lane.name), lane.priority));
+    // Resolved before the trigger is built: the engine is handed a lane, never a name. The
+    // retained registry hands a reload the same slot, and a joined machine's run limit rides
+    // on it, the one slot of a service on no lane.
+    let queue = queues.service_lane(service.queue.as_ref());
 
     let ctx = ServiceCtx {
         root: service.root.clone(),

@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use afkd_engine::queue::waiting_for;
 use afkd_engine::sync::lock;
+use afkd_wire::cloud::CloudStatus;
 use afkd_wire::status::now_ms;
 
 /// The last completed run of a service, for the status view.
@@ -63,6 +65,8 @@ struct StatusModel {
     exit_reason: Option<String>,
     /// Per-service state, name-ordered so the output is stable.
     services: BTreeMap<String, ServiceState>,
+    /// A joined daemon's link and what it runs, `None` on a machine running its own files.
+    cloud: Option<CloudStatus>,
 }
 
 /// The state a parked service reads as on `afkd status` and the `afkd top` seed. Boot seeds
@@ -93,6 +97,7 @@ impl StatusModel {
             exited_ms: None,
             exit_reason: None,
             services,
+            cloud: None,
         }
     }
 
@@ -132,7 +137,7 @@ impl StatusModel {
                 })
             })
             .collect();
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "pid": self.pid,
             "config_path": self.config_path,
             "started_ms": self.started_ms,
@@ -140,7 +145,15 @@ impl StatusModel {
             "exited_ms": self.exited_ms,
             "exit_reason": self.exit_reason,
             "services": services,
-        })
+        });
+        // A machine running its own files has no block at all, so a reader cannot take it for
+        // a joined one.
+        if let (Some(cloud), Some(document)) = (&self.cloud, value.as_object_mut()) {
+            if let Ok(block) = serde_json::to_value(cloud) {
+                document.insert("cloud".to_owned(), block);
+            }
+        }
+        value
     }
 }
 
@@ -200,18 +213,29 @@ impl StatusHandle {
             .map(|run| run.duration_ms)
     }
 
+    /// Says what a joined daemon's link and configuration are, `None` for a daemon running
+    /// its own files. The file is rewritten only when the block changed, so a caller may say
+    /// it on every wake.
+    pub(crate) fn set_cloud(&self, cloud: Option<CloudStatus>) {
+        if lock(&self.model).cloud == cloud {
+            return;
+        }
+        self.update(|m| m.cloud = cloud);
+    }
+
     /// The service armed (`init` succeeded, trigger about to poll): now idle.
     pub(crate) fn armed(&self, service: &str) {
         self.update(|m| "idle".clone_into(&mut m.service_mut(service).state));
     }
 
-    /// A run is parked at a lane's door, the lane as its breadcrumb. The run clock does not
-    /// start until the run does.
+    /// A run is parked at a lane's door, what it waits for as its breadcrumb: the lane, or the
+    /// machine's run limit for a run on no lane. The run clock does not start until the run
+    /// does.
     pub(crate) fn queued(&self, service: &str, queue: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
             "queued".clone_into(&mut s.state);
-            s.breadcrumb = Some(format!("queue {queue}"));
+            s.breadcrumb = Some(waiting_for(queue));
         });
     }
 
@@ -396,6 +420,8 @@ impl StatusHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use afkd_engine::queue::RUN_LIMIT;
+    use afkd_wire::cloud::LinkState;
     use afkd_wire::status::render_status;
 
     #[test]
@@ -557,6 +583,83 @@ mod tests {
         let done = read_service(&path, "reindexer").expect("present");
         assert_eq!(done["state"], "idle");
         assert_eq!(done["busy_ms"], 1_200, "only the body is billed");
+    }
+
+    #[test]
+    fn a_run_on_no_lane_held_by_the_limit_reads_queued_for_the_machines_run_limit() {
+        // A joined machine's service on no lane is announced on the empty lane, which `afkd
+        // status` says in words; a service on a lane keeps its lane, limit or not.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &["second".to_owned(), "媒体.builder".to_owned()],
+        );
+        handle.armed("second");
+        handle.queued("second", RUN_LIMIT);
+        handle.queued("媒体.builder", "ops.heavy");
+        let waiting = read_service(&path, "second").expect("second present");
+        assert_eq!(waiting["state"], "queued");
+        assert_eq!(waiting["breadcrumb"], "the machine's run limit");
+        let laned = read_service(&path, "媒体.builder").expect("builder present");
+        assert_eq!(laned["breadcrumb"], "queue ops.heavy");
+
+        let snapshot = std::fs::read_to_string(&path).unwrap();
+        let report = render_status(Some(&snapshot), Some(7), now_ms(), None);
+        let line = report
+            .lines
+            .iter()
+            .find(|l| l.contains("second"))
+            .expect("the service line");
+        assert!(line.contains("queued"), "{line:?}");
+        assert!(line.contains("[the machine's run limit]"), "{line:?}");
+    }
+
+    #[test]
+    fn the_cloud_block_is_there_only_while_the_daemon_is_joined() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(path.clone(), Path::new("/h/.config/afkd/afkd.conf"), &[]);
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("status written"))
+                .expect("valid json")
+        };
+        assert!(read().get("cloud").is_none(), "a machine of its own");
+
+        let waiting = CloudStatus {
+            server: "https://app.afkd.sh".to_owned(),
+            link: LinkState::Waiting,
+            configuration: Some("媒体 builds".to_owned()),
+            limit: Some(2),
+            reason: Some("Connection refused (os error 111)".to_owned()),
+            since_ms: 1_762_900_000_000,
+        };
+        handle.set_cloud(Some(waiting.clone()));
+        assert_eq!(
+            read()["cloud"],
+            serde_json::json!({
+                "server": "https://app.afkd.sh",
+                "link": "waiting",
+                "configuration": "媒体 builds",
+                "limit": 2,
+                "reason": "Connection refused (os error 111)",
+                "since_ms": 1_762_900_000_000_u64,
+            })
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&handle.compact_json()).unwrap()["cloud"],
+            read()["cloud"],
+            "the wire answer carries the same block"
+        );
+
+        // The same block again is no change: the file is not rewritten.
+        lock(&handle.model).updated_ms = 1;
+        handle.set_cloud(Some(waiting));
+        assert_eq!(lock(&handle.model).updated_ms, 1);
+
+        handle.set_cloud(None);
+        assert!(read().get("cloud").is_none(), "a leave drops the block");
     }
 
     #[test]

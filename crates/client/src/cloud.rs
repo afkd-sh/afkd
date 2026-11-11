@@ -23,9 +23,10 @@ use std::time::Duration;
 use afkd_engine::host::Host as _;
 use afkd_lang::instance_base;
 use afkd_system::SystemHost;
-use afkd_wire::cloud::{self, Membership};
+use afkd_wire::cloud::{self, CloudStatus, LinkState, Membership};
 use afkd_wire::paths::{
-    default_config_path, running_instance_pid, socket_path, DefaultConfigPathError,
+    default_config_path, running_instance_pid, socket_path, status_file_path,
+    DefaultConfigPathError,
 };
 use afkd_wire::proto::ServiceState;
 use afkd_wire::verb::ControlVerb;
@@ -500,8 +501,8 @@ fn rows(rows: &[(&str, &str)]) -> String {
     out
 }
 
-/// What `afkd cloud` prints for a machine the server answered for.
-fn show_block(identity: &Identity, server: &str) -> String {
+/// What `afkd cloud` prints for a machine the server answered for, `daemon` its daemon's row.
+fn show_block(identity: &Identity, server: &str, daemon: &str) -> String {
     let configurations = if identity.configurations.is_empty() {
         "none: it runs nothing until it is put in one".to_owned()
     } else {
@@ -512,7 +513,61 @@ fn show_block(identity: &Identity, server: &str) -> String {
         ("Machine", identity.machine.as_str()),
         ("Configurations", configurations.as_str()),
         ("Server", server),
+        ("Daemon", daemon),
     ])
+}
+
+/// The `Daemon` row: whether a daemon runs, and, joined, how its link stands and what it runs,
+/// from `status.json`'s `cloud` block. A running daemon with no block runs this machine's own
+/// files, since it has not reloaded since the join.
+fn daemon_row(running: bool, cloud: Option<&CloudStatus>) -> String {
+    if !running {
+        return "not running".to_owned();
+    }
+    let Some(cloud) = cloud else {
+        return "runs this machine's own files: afkd reload links it".to_owned();
+    };
+    let server = &cloud.server;
+    match (cloud.link, cloud.configuration.as_deref(), cloud.limit) {
+        (LinkState::Connecting, ..) => format!("connecting to {server}"),
+        (LinkState::Connected, _, None) => {
+            format!("linked to {server}: no configuration sent yet")
+        }
+        (LinkState::Connected, Some(configuration), Some(limit)) => {
+            let runs = if limit == 1 { "run" } else { "runs" };
+            format!("runs {configuration}, at most {limit} {runs} at once")
+        }
+        (LinkState::Connected, None, Some(_)) => "in no configuration: it runs nothing".to_owned(),
+        (LinkState::Waiting, configuration, _) => {
+            let why = cloud
+                .reason
+                .as_deref()
+                .map_or_else(String::new, |reason| format!(" ({reason})"));
+            let runs = configuration.map_or_else(
+                || "it runs nothing".to_owned(),
+                |configuration| format!("it still runs {configuration}"),
+            );
+            format!("waiting for {server}{why}: {runs}")
+        }
+        (LinkState::Refused, ..) => format!("refused by {server}: it runs nothing"),
+    }
+}
+
+/// Whether a daemon runs on this machine, and the `cloud` block of its status file. A file
+/// that cannot be read, or whose block does not parse, reads as no block.
+fn daemon_now() -> (bool, Option<CloudStatus>) {
+    if running_instance_pid().is_none() {
+        return (false, None);
+    }
+    let cloud = status_file_path()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|mut status| {
+            let block = status.get_mut("cloud")?.take();
+            serde_json::from_value(block).ok()
+        });
+    (true, cloud)
 }
 
 /// Joins this machine to an organization, leaves it, or says which it is in, and switches a
@@ -539,7 +594,7 @@ pub fn run_cloud(
 }
 
 /// `afkd cloud`: the organization, the machine and its configurations, as the server answers
-/// for the credential at `path`.
+/// for the credential at `path`, and what its daemon runs.
 fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
     const VERB: &str = "afkd cloud";
     let membership = match cloud::read_at(path) {
@@ -559,9 +614,11 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
         machine,
         credential,
     } = &membership;
+    let (running, block) = daemon_now();
+    let daemon = daemon_row(running, block.as_ref());
     Ok(match Api::new(server).machine(credential) {
         Ok(identity) => {
-            print!("{}", show_block(&identity, server));
+            print!("{}", show_block(&identity, server, &daemon));
             Outcome::Success
         }
         Err(Fault::Refused) => refuse(
@@ -577,7 +634,8 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
                 "{}",
                 rows(&[
                     ("Organization", organization.as_str()),
-                    ("Machine", machine.as_str())
+                    ("Machine", machine.as_str()),
+                    ("Daemon", daemon.as_str()),
                 ])
             );
             refuse(VERB, &fault.message(server))
@@ -1158,22 +1216,114 @@ mod tests {
             configurations: configurations.iter().map(ToString::to_string).collect(),
         };
         assert_eq!(
-            show_block(&identity(&[]), "https://app.afkd.sh"),
+            show_block(&identity(&[]), "https://app.afkd.sh", "not running"),
             "Organization    acme\n\
              Machine         orbit-日本\n\
              Configurations  none: it runs nothing until it is put in one\n\
-             Server          https://app.afkd.sh\n"
+             Server          https://app.afkd.sh\n\
+             Daemon          not running\n"
         );
         assert_eq!(
             show_block(
                 &identity(&["nightly", "媒体 builds"]),
-                "http://127.0.0.1:8080"
+                "http://127.0.0.1:8080",
+                "runs 媒体 builds, at most 2 runs at once"
             ),
             "Organization    acme\n\
              Machine         orbit-日本\n\
              Configurations  nightly, 媒体 builds\n\
-             Server          http://127.0.0.1:8080\n"
+             Server          http://127.0.0.1:8080\n\
+             Daemon          runs 媒体 builds, at most 2 runs at once\n"
         );
+    }
+
+    #[test]
+    fn the_daemon_row_says_what_the_daemon_runs_and_how_it_links() {
+        let block = |link: LinkState,
+                     configuration: Option<&str>,
+                     limit: Option<u32>,
+                     reason: Option<&str>| CloudStatus {
+            server: "https://app.afkd.sh".to_owned(),
+            link,
+            configuration: configuration.map(str::to_owned),
+            limit,
+            reason: reason.map(str::to_owned),
+            since_ms: 1_762_900_000_000,
+        };
+        let refused = "Connection refused (os error 111)";
+        let cases = [
+            (false, None, "not running"),
+            (
+                false,
+                Some(block(LinkState::Connected, Some("develop"), Some(1), None)),
+                "not running",
+            ),
+            (
+                true,
+                None,
+                "runs this machine's own files: afkd reload links it",
+            ),
+            (
+                true,
+                Some(block(LinkState::Connecting, None, None, None)),
+                "connecting to https://app.afkd.sh",
+            ),
+            (
+                true,
+                Some(block(LinkState::Connected, None, None, None)),
+                "linked to https://app.afkd.sh: no configuration sent yet",
+            ),
+            (
+                true,
+                Some(block(LinkState::Connected, Some("develop"), Some(1), None)),
+                "runs develop, at most 1 run at once",
+            ),
+            (
+                true,
+                Some(block(
+                    LinkState::Connected,
+                    Some("媒体 builds"),
+                    Some(2),
+                    None,
+                )),
+                "runs 媒体 builds, at most 2 runs at once",
+            ),
+            (
+                true,
+                Some(block(LinkState::Connected, None, Some(1), None)),
+                "in no configuration: it runs nothing",
+            ),
+            (
+                true,
+                Some(block(LinkState::Waiting, None, None, Some(refused))),
+                "waiting for https://app.afkd.sh (Connection refused (os error 111)): it runs \
+                 nothing",
+            ),
+            (
+                true,
+                Some(block(
+                    LinkState::Waiting,
+                    Some("媒体 builds"),
+                    Some(2),
+                    Some(refused),
+                )),
+                "waiting for https://app.afkd.sh (Connection refused (os error 111)): it still \
+                 runs 媒体 builds",
+            ),
+            (
+                true,
+                Some(block(LinkState::Waiting, Some("develop"), Some(1), None)),
+                "waiting for https://app.afkd.sh: it still runs develop",
+            ),
+            (
+                true,
+                Some(block(LinkState::Refused, None, Some(1), None)),
+                "refused by https://app.afkd.sh: it runs nothing",
+            ),
+        ];
+        for (running, cloud, want) in cases {
+            assert_eq!(daemon_row(running, cloud.as_ref()), want, "{cloud:?}");
+        }
     }
 
     #[test]
