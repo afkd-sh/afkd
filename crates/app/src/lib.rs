@@ -76,6 +76,10 @@ pub use selfuninstall::{
     remove_item, stop_daemon, survey_self_uninstall, sweep_state_dir, Item, ItemKind, Removal,
     StopRefusal, Survey,
 };
+pub use selfupdate::{
+    ask_to_restart, self_update, Build, Channel, CopyKind, Done, Request, RunningCopy,
+    SelfUpdateFault,
+};
 
 // Reached as `paths::config_dir()` etc., so a call site's family is visible where used.
 use afkd_wire::paths::{self, Family, SKILLS_SUBDIR_LEAF};
@@ -103,6 +107,8 @@ mod lint;
 mod fileinstall;
 
 mod selfuninstall;
+
+mod selfupdate;
 
 mod companion;
 

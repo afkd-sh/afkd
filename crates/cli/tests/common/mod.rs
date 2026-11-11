@@ -994,8 +994,9 @@ pub(crate) fn spawn_headless_with_env(
     spawn_headless_from(&bin_path(), dir, args, extra_env)
 }
 
-/// Like [`spawn_headless_with_env`], but runs the afkd binary at `bin`, such as a copy a
-/// test replaces while the daemon runs.
+/// Like [`spawn_headless_with_env`], but runs the afkd binary at `bin`, such as a copy a test
+/// replaces while the daemon runs. [`spawn_headless_with_env`] delegates here with
+/// [`bin_path`].
 pub(crate) fn spawn_headless_from(
     bin: &Path,
     dir: &Path,

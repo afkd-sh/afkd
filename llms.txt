@@ -90,14 +90,19 @@ afkd install SOURCE                       fetch a plugin from a local path, a gi
                                           validate it, and place it under plugins/; a scoped
                                           @scope/leaf name is a plugin, never an @host target
 afkd update [NAME]                        advance one installed plugin, or every one of them,
-                                          from its recorded source — it updates plugins, never
-                                          afkd itself
+                                          from its recorded source — it updates plugins; afkd
+                                          itself is afkd self-update
 afkd uninstall NAME                       remove an installed plugin: its directory under
                                           plugins/
 afkd self-uninstall [--yes [--config]] [--dry-run]
                                           remove everything afkd left on this host, asking per
                                           item; --yes keeps only your config, --config takes it
                                           too, --dry-run only lists
+afkd self-update [--nightly | --stable]   replace a release binary with the newest one of its
+                                          channel, checked against SHA256SUMS; a flag moves it
+                                          to the other channel; refuses a source build or a
+                                          package manager's binary; AFKD_RELEASES_URL replaces
+                                          https://github.com/afkd-sh/afkd/releases
 afkd [@host[:port]] runs [SERVICE]        list a daemon's run corpus, newest first; the
                                           <svc>/<run> pair feeds afkd trace
 afkd trace <svc>/<run>                    render a run's tree offline from its

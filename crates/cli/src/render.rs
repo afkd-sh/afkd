@@ -5,8 +5,8 @@
 use afkd_app::afkd_lang::diag::{rendered_parts, Role};
 use afkd_app::afkd_lang::{ConfigError, Finding, LabelKind, Severity, MAX_QUEUE_CAPACITY};
 use afkd_app::{
-    BootstrapError, FmtFault, InstalledFile, LintFinding, ProbeFinding, ProbeOutcome,
-    ReadinessReport, Removal, ServiceDescription, Survey,
+    BootstrapError, Done, FmtFault, InstalledFile, LintFinding, ProbeFinding, ProbeOutcome,
+    ReadinessReport, Removal, RunningCopy, ServiceDescription, Survey,
 };
 use afkd_plugin_host::install::{
     InstallReport, PluginUpdate, UninstallReport, UpdateOutcome, UpdateReport,
@@ -145,7 +145,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "update [NAME]",
-            "Advance one installed plugin, or every one of them. Not afkd's own update.",
+            "Advance one installed plugin, or every one of them; afkd itself: self-update.",
         ),
         (
             "uninstall NAME",
@@ -154,6 +154,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         (
             "self-uninstall",
             "Remove everything afkd left on this machine, asking per item; keeps your config.",
+        ),
+        (
+            "self-update",
+            "Replace this afkd with the newest release of its channel, nightly or stable.",
         ),
         (
             "trace [PATH]",
@@ -229,6 +233,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         (
             "--dry-run",
             "With self-uninstall: list what would be removed, and change nothing.",
+        ),
+        (
+            "--nightly, --stable",
+            "With self-update: move to that channel's newest release.",
         ),
         ("-h, --help", "Show this help."),
         ("-V, --version", "Print the version."),
@@ -590,6 +598,75 @@ pub(crate) fn self_uninstall_removal(removal: &Removal) {
 pub(crate) const SELF_UNINSTALL_USAGE: &str =
     "afkd: self-uninstall asks before it removes anything, and there is no terminal to ask on: \
      re-run with --yes (add --config to remove your configuration too)";
+
+/// The line before the release binary's download, on stderr beside the install progress.
+pub(crate) fn self_update_downloading(url: &str) {
+    eprintln!("Downloading {url}");
+}
+
+/// Prints how `afkd self-update` ended, on stdout.
+pub(crate) fn self_update_done(done: &Done) {
+    println!("{}", self_update_done_line(done));
+}
+
+/// The exact line for how `afkd self-update` ended: already the newest, or replaced.
+pub(crate) fn self_update_done_line(done: &Done) -> String {
+    match done {
+        Done::Newest { channel, version } => {
+            format!("afkd {version} is the newest {channel} release: nothing to update.")
+        }
+        Done::Updated {
+            exe,
+            channel,
+            from,
+            to,
+            ..
+        } => format!("Updated {}: afkd {from} → {to} ({channel}).", exe.display()),
+    }
+}
+
+/// Prints the restart of a daemon a process manager runs, on stdout.
+pub(crate) fn self_update_restarting(pid: u32) {
+    println!("{}", self_update_restarting_line(pid));
+}
+
+/// The exact line for a daemon asked to drain so its process manager starts the new binary.
+pub(crate) fn self_update_restarting_line(pid: u32) -> String {
+    format!(
+        "Restarting the daemon (pid {pid}): it drains its runs, and its process manager starts \
+         the new afkd."
+    )
+}
+
+/// Renders a daemon that could not be asked to restart, to stderr. The binary was replaced,
+/// so the caller still exits 0.
+pub(crate) fn self_update_restart_failed(pid: u32, err: &io::Error) {
+    fault(
+        "afkd",
+        format_args!(
+            "could not restart the daemon (pid {pid}): {err}; restart it yourself, e.g. \
+             systemctl restart afkd"
+        ),
+    );
+}
+
+/// Prints a process left running the replaced binary, on stdout.
+pub(crate) fn self_update_left_running(copy: &RunningCopy) {
+    println!("{}", self_update_left_running_line(copy));
+}
+
+/// The exact line for a process nothing would start again, which runs the old binary until
+/// it is restarted: its pid and the command it was started as.
+pub(crate) fn self_update_left_running_line(copy: &RunningCopy) -> String {
+    let command = std::iter::once("afkd")
+        .chain(copy.args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "pid {} ({command}) runs the old afkd until it is restarted.",
+        copy.pid
+    )
+}
 
 /// The `afkd trace` usage line, for a missing run; the caller exits 2.
 pub(crate) fn trace_usage() {
@@ -1094,6 +1171,70 @@ mod tests {
     // ones that were always there, with no expectation edited.
     use afkd_wire::card::{card_rows, checked_files_lines, invalid_verdict};
     use termcolor::{Ansi, NoColor};
+
+    #[test]
+    fn the_self_update_lines_read_the_way_the_manual_prints_them() {
+        use afkd_app::{Channel, CopyKind};
+        let cli_md = include_str!("../../../docs/cli.md");
+        let updated = Done::Updated {
+            exe: PathBuf::from("/home/you/.local/bin/afkd"),
+            channel: Channel::Stable,
+            from: "0.2.600".to_owned(),
+            to: "0.2.612".to_owned(),
+            copies: Vec::new(),
+        };
+        let newest = Done::Newest {
+            channel: Channel::Stable,
+            version: "0.2.612".to_owned(),
+        };
+        let hand_run = RunningCopy {
+            pid: 41207,
+            args: Vec::new(),
+            kind: CopyKind::Other,
+        };
+        // The manual's transcripts quote each line whole.
+        for line in [
+            self_update_done_line(&updated),
+            self_update_done_line(&newest),
+            self_update_left_running_line(&hand_run),
+            self_update_restarting_line(1312),
+        ] {
+            assert!(
+                cli_md.lines().any(|quoted| quoted == line),
+                "docs/cli.md quotes {line:?}"
+            );
+        }
+
+        // A nightly names its commit, a path keeps its spaces and wide glyphs, and a copy is
+        // named by the command it was started as.
+        let nightly = Done::Updated {
+            exe: PathBuf::from("/opt/my tools/夜間/afkd"),
+            channel: Channel::Nightly,
+            from: "0.2.597 (nightly 1c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ff)".to_owned(),
+            to: "0.2.598 (nightly d6dc0f4e8a1b2c3d4e5f60718293a4b5c6d7e8f9)".to_owned(),
+            copies: Vec::new(),
+        };
+        assert_eq!(
+            self_update_done_line(&nightly),
+            "Updated /opt/my tools/夜間/afkd: afkd 0.2.597 (nightly \
+             1c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ff) → 0.2.598 (nightly \
+             d6dc0f4e8a1b2c3d4e5f60718293a4b5c6d7e8f9) (nightly)."
+        );
+        let script = RunningCopy {
+            pid: 7,
+            args: vec![
+                "--log-format".into(),
+                "json".into(),
+                "./ops/夜間 job.afkd".into(),
+            ],
+            kind: CopyKind::Other,
+        };
+        assert_eq!(
+            self_update_left_running_line(&script),
+            "pid 7 (afkd --log-format json ./ops/夜間 job.afkd) runs the old afkd until it is \
+             restarted."
+        );
+    }
 
     #[test]
     fn the_plugin_verb_lines_read_the_way_the_manual_prints_them() {

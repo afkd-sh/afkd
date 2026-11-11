@@ -29,5 +29,7 @@ assert_cmd = "2"
 libc.workspace = true
 predicates = "3"
 serde_json.workspace = true
+# The `SHA256SUMS` a self-update e2e serves beside its release binary.
+sha2.workspace = true
 tempfile.workspace = true
 vt100 = "0.16"

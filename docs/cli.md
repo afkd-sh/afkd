@@ -32,9 +32,10 @@ run; this page is the reference.
 | `afkd top` | nothing | Attaches the live dashboard to a running daemon — the local socket, or the daemon an `@host` target names. |
 | `afkd plugins` | nothing | Lists the plugins installed under your config directory — name, version, shape, the kinds each provides, and where it came from. |
 | `afkd install SOURCE` | a name, a path or a URL | Fetches a plugin from a local path, a git URL, a tarball URL, or a name — flat or scoped `@scope/leaf` — looked up in afkd's published index, validates it, and places it under your config directory. |
-| `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself. |
+| `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself: that is `afkd self-update`. |
 | `afkd uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root. |
 | `afkd self-uninstall` | nothing | Removes everything afkd left on this machine, asking per item, and keeps your configuration unless told otherwise. |
+| `afkd self-update` | nothing | Replaces this afkd with the newest release binary of its channel, nightly or stable, after checking its checksum. `--nightly` or `--stable` moves it to that channel. |
 | `afkd trace [PATH]` | a run to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
 | `afkd tool-proxy SOCKET` | the socket of a tool server | The bridge afkd starts for an agent given procs as tools: its CLI runs it as an MCP server. Not one you run by hand. |
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
@@ -49,7 +50,7 @@ run; this page is the reference.
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/daemon.afkd`). At most one positional argument is accepted:
 a second one is a usage error, and so is any positional at all after `status`,
-`top`, `plugins`, `reload` or `self-uninstall`, which act on the whole directory or on
+`top`, `plugins`, `reload`, `self-uninstall` or `self-update`, which act on the whole directory or on
 a named daemon rather than on one file. `runs` takes one optional positional too, but a
 *service* rather than a file — omit it and every service with runs is listed. The
 five *service* control verbs take one positional too, but a **required** one — the
@@ -1030,9 +1031,10 @@ whole archive.
 
 ### `afkd update [NAME]` — advance installed plugins
 
-**This updates your plugins, not afkd itself.** afkd's own update is a `git pull` and
-a rebuild — see [getting started](getting-started.md) — while this verb re-fetches
-each installed plugin's recorded source and advances it.
+**This updates your plugins, not afkd itself.** A release binary updates itself with
+[`afkd self-update`](#afkd-self-update--replace-afkd-with-the-newest-release), and a source
+build with a `git pull` and a rebuild — see [getting started](getting-started.md) — while
+this verb re-fetches each installed plugin's recorded source and advances it.
 
 With a name it advances that one plugin; with none it sweeps every installed plugin:
 
@@ -1215,6 +1217,75 @@ takes the directory itself. The shared base directories — `~/.config`,
 `~/.local/state`, `~/.local/bin`, `~/.config/systemd/user` — always stay. The binary is
 the file the running `afkd` was started from: a symlink to it (say in `~/.local/bin`) is
 left dangling, to remove yourself.
+
+### `afkd self-update` — replace afkd with the newest release
+
+Replaces the running `afkd` binary with the newest release binary of its channel. A
+nightly release binary updates to the newest nightly, and a stable one to the newest
+stable release. `--nightly` or `--stable` moves it to that channel instead, and the new
+binary stays on it from then on: the next plain `self-update` follows the channel the
+binary itself was built for. Naming both is a usage error.
+
+```text
+$ afkd self-update
+Downloading https://github.com/afkd-sh/afkd/releases/latest/download/afkd-x86_64-linux
+Updated /home/you/.local/bin/afkd: afkd 0.2.600 → 0.2.612 (stable).
+pid 41207 (afkd) runs the old afkd until it is restarted.
+$ afkd self-update
+afkd 0.2.612 is the newest stable release: nothing to update.
+```
+
+**Where it downloads from.** The same anonymous URLs as the install script, under the
+base `https://github.com/afkd-sh/afkd/releases`:
+
+| Channel | `SHA256SUMS` | Binary |
+|---|---|---|
+| stable | `<base>/latest/download/SHA256SUMS` | `<base>/latest/download/afkd-<arch>-linux` |
+| nightly | `<base>/download/nightly/SHA256SUMS` | `<base>/download/nightly/afkd-<arch>-linux` |
+
+`<arch>` is `x86_64` or `aarch64`. `latest` is the release GitHub marks latest, which is
+never the nightly. Set `AFKD_RELEASES_URL` to replace the base, say to a folder of
+release files served on loopback (`http://127.0.0.1:8000`, holding
+`download/nightly/…` and `latest/download/…`). It must be an `http://` or `https://` URL.
+The first of `ALL_PROXY`, `HTTPS_PROXY` and `HTTP_PROXY` that is set names the proxy it
+goes through, and `NO_PROXY` is honoured.
+
+**What it checks.** It reads the channel's `SHA256SUMS` first. When the installed binary
+already hashes to the sum listed for this machine's binary, it says so and fetches
+nothing else. Otherwise it downloads the binary beside the installed one, prints
+`Downloading <url>` on stderr as it starts, and checks the download against that sum.
+It runs the download's `--version` to read the new version and to prove it runs here,
+and only then renames it over the installed binary. A sum that does not match, a
+download that does not run, or a failed request replaces nothing. With no stable release
+published yet, `afkd self-update --stable` says so and names `--nightly`.
+
+**What it refuses.** Each refusal is made before any request, exits `1` and says how the
+binary is updated instead:
+
+- **a source build** — `cargo`, `cargo xtask install`, `tools/install`, or a distro's
+  own build. It carries no release stamp, and is updated the way it was built: `git pull
+  --ff-only && cargo xtask install` in its checkout;
+- **a binary in a package manager's directory** — `/usr/bin`, `/usr/sbin`, `/bin`,
+  `/sbin`, `/usr/lib`, `/usr/libexec`, `/nix/store`, `/snap` or
+  `/home/linuxbrew/.linuxbrew`. That package manager updates it. `/usr/local/bin` is not
+  one of them;
+- **a directory it cannot write** — the binary belongs to another user or to a package
+  manager. It is refused even when it is already the newest.
+
+**A running daemon.** Before the swap, it finds every other process running the binary.
+A daemon started with `--managed`, as the
+[packaged unit](#running-under-a-service-manager) starts it, is sent the same `SIGTERM`
+drain `systemctl restart` sends. Its process manager then starts the new binary, and its
+services carry on as after a manual restart:
+
+```text
+Restarting the daemon (pid 1312): it drains its runs, and its process manager starts the new afkd.
+```
+
+Any other copy, such as a daemon started by hand, `afkd top` or a script, is left
+running the old binary and named, as in the transcript above. Restart it yourself to
+move it to the new one. The bridge a daemon starts for an agent's tools, `afkd
+tool-proxy`, ends with its agent and is left alone.
 
 ### `afkd trace [PATH]` — re-render a run
 
@@ -1458,18 +1529,20 @@ Windows Terminal) and square ends elsewhere, eight columns in all.
 
 | Option | Where | What it does |
 |---|---|---|
-| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The four verbs that read and write this host's own plugins root, `plugins`, `install`, `update` and `uninstall`, then `lint`, which reads this host's config files, and `self-uninstall` say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
+| `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `self-update`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The four verbs that read and write this host's own plugins root, `plugins`, `install`, `update` and `uninstall`, then `lint`, which reads this host's config files, and `self-uninstall` and `self-update` say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
 | `--log-format console\|json` | the bare run, `afkd validate`, `afkd doctor` and `afkd lint` | For the run, the format of afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate`, `doctor` and `lint`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
 | `--install FILE` | alone | Copies a `.afkd` file into the daemon's config folder and hands it to a running daemon: [`afkd --install FILE`](#afkd---install-file--hand-a-files-services-to-the-daemon). Beside a command word, a config path, a target or another run option it is unrecognised input. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
 | `--check` | `afkd fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
 | `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes every item but your configuration without asking, `--config` adds the configuration too, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
+| `--nightly`, `--stable` | `afkd self-update` only | Moves afkd to the newest release of that channel: the nightly built from every master push, or the newest stable release. One of the two at most. Anywhere in the arguments; beside any other command they are unrecognised input. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
 | `-V`, `--version` | anywhere | Prints the version string and exits `0`: `0.2.600`, or on a nightly release binary `0.2.600 (nightly <commit>)` with the full commit hash it was built from. |
 
 `--managed` is run-only, `--log-format` belongs to the run, `validate`, `doctor` and `lint`,
-`--check` to `fmt`, and `--yes`, `--config` and `--dry-run` to `self-uninstall`:
+`--check` to `fmt`, `--yes`, `--config` and `--dry-run` to `self-uninstall`, and
+`--nightly` and `--stable` to `self-update`:
 given alongside any other command word they are unrecognised input, refused by name. Any unknown switch, or a switch given a value it does not take (`--managed=1`), is refused the same way,
 even when the rest of the invocation is valid:
 
@@ -1578,9 +1651,9 @@ prints that transcript where you can see it.
 
 | Code | Meaning |
 |---|---|
-| `0` | Success — a script whose `main` returned, a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, or a run that drained gracefully. |
-| `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a tool server could not be reached, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, a `lint` that found a rule broken, or an unexpected fault escaped. |
-| `2` | Usage error — a script after an option, an unknown switch or one given a value it does not take, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a `tool-proxy` with no socket, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, or a `self-uninstall` off a terminal without `--yes`. |
+| `0` | Success — a script whose `main` returned, a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, a `self-update` that replaced the binary or found it already the newest, or a run that drained gracefully. |
+| `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a tool server could not be reached, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a `self-update` refused (a source build, a package manager's binary, a directory it cannot write) or one whose download could not be fetched, matched its checksum or ran, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, a `lint` that found a rule broken, or an unexpected fault escaped. |
+| `2` | Usage error — a script after an option, an unknown switch or one given a value it does not take, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a `tool-proxy` with no socket, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, a `self-update` given both `--nightly` and `--stable`, or a `self-uninstall` off a terminal without `--yes`. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain, or a script stopped by `Ctrl-C`. |
 

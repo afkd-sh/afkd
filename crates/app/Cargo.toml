@@ -36,7 +36,11 @@ afkd-plugin-host.workspace = true
 libc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+# `afkd self-update`'s check of a release binary against its `SHA256SUMS`.
+sha2.workspace = true
 thiserror.workspace = true
+# `afkd self-update`'s download of the release files: anonymous GETs, each body capped.
+ureq.workspace = true
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }

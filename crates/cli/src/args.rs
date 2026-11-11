@@ -88,6 +88,11 @@ pub(crate) enum Route {
         /// Whether `--dry-run` was given: list, and change nothing.
         dry_run: bool,
     },
+    /// Replaces this afkd with the newest release binary of its channel.
+    SelfUpdate {
+        /// The channel `--nightly` or `--stable` moves it to; `None` keeps the binary's own.
+        channel: Option<afkd_app::Channel>,
+    },
     /// Renders a finished run's tree from its `trace.jsonl`, offline: a path, a run directory
     /// or a `<service>/<run>`. `None` is a usage refusal.
     Trace(Option<String>),
@@ -163,6 +168,7 @@ enum Command {
     Update,
     Uninstall,
     SelfUninstall,
+    SelfUpdate,
     Trace,
     ToolProxy,
     /// One of the five control verbs; `stop --abandon` is [`ControlVerb::Abandon`].
@@ -200,6 +206,7 @@ fn command_word(word: &str) -> Option<Command> {
         "fmt" => Command::Fmt,
         // Not the plain `uninstall`, which is the plugin verb's.
         "self-uninstall" => Command::SelfUninstall,
+        "self-update" => Command::SelfUpdate,
         _ => return None,
     })
 }
@@ -255,6 +262,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let mut yes_seen = false;
     let mut config_seen = false;
     let mut dry_run_seen = false;
+    let mut nightly_seen = false;
+    let mut stable_seen = false;
     let mut unrecognized: Vec<String> = Vec::new();
 
     loop {
@@ -316,6 +325,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             Long("yes") => yes_seen |= bare(&mut parser, "--yes", &mut unrecognized),
             Long("config") => config_seen |= bare(&mut parser, "--config", &mut unrecognized),
             Long("dry-run") => dry_run_seen |= bare(&mut parser, "--dry-run", &mut unrecognized),
+            Long("nightly") => nightly_seen |= bare(&mut parser, "--nightly", &mut unrecognized),
+            Long("stable") => stable_seen |= bare(&mut parser, "--stable", &mut unrecognized),
             Value(val) => {
                 let word = val.to_string_lossy().into_owned();
                 // A target is an address or a DNS name and can never hold a `/`, while
@@ -387,6 +398,20 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     ] {
         if seen && !self_uninstall {
             unrecognized.push(flag.to_owned());
+        }
+    }
+    // `--nightly` and `--stable` belong to `self-update` alone, refused by name anywhere
+    // else, and refused together there: each names the one channel to move to.
+    let self_update = command == Some(Command::SelfUpdate);
+    let mut one_channel = None;
+    if !self_update || (nightly_seen && stable_seen) {
+        for (seen, flag) in [(nightly_seen, "--nightly"), (stable_seen, "--stable")] {
+            if seen {
+                unrecognized.push(flag.to_owned());
+            }
+        }
+        if self_update {
+            one_channel = Some("self-update moves to one channel: --nightly or --stable");
         }
     }
     // `fmt -` writes the formatted text to stdout, so it formats stdin alone: beside a path
@@ -466,6 +491,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::Plugins
                 | Command::Reload
                 | Command::SelfUninstall
+                | Command::SelfUpdate
         )
     ) || (matches!(command, Some(Command::Doctor | Command::Validate)) && target.is_some())
     {
@@ -498,7 +524,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     }
 
     if !unrecognized.is_empty() {
-        return Ok(match host_local.or(stdin_alone) {
+        return Ok(match host_local.or(stdin_alone).or(one_channel) {
             Some(hint) => Route::Unrecognized {
                 words: unrecognized,
                 hint: Some(hint.to_owned()),
@@ -570,6 +596,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             config: config_seen,
             dry_run: dry_run_seen,
         }),
+        Some(Command::SelfUpdate) => Ok(Route::SelfUpdate {
+            channel: match (nightly_seen, stable_seen) {
+                (true, _) => Some(afkd_app::Channel::Nightly),
+                (_, true) => Some(afkd_app::Channel::Stable),
+                _ => None,
+            },
+        }),
     }
 }
 
@@ -598,7 +631,7 @@ fn remote_config_word(command: Option<Command>) -> Option<&'static str> {
 
 /// The `→` line for a target given to a host-local command: the verbs that act on this
 /// machine's plugins root, `lint`, which reads this machine's config files, and
-/// `self-uninstall`.
+/// `self-uninstall` and `self-update`, which act on this machine's own afkd.
 fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
     match command {
         Some(Command::Install) => {
@@ -618,6 +651,9 @@ fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
         }
         Some(Command::SelfUninstall) => {
             Some("self-uninstall removes this host's own afkd: run it on that host instead")
+        }
+        Some(Command::SelfUpdate) => {
+            Some("self-update replaces this host's own afkd: run it on that host instead")
         }
         _ => None,
     }
@@ -680,6 +716,7 @@ mod tests {
             "queue",
             "fmt",
             "self-uninstall",
+            "self-update",
         ] {
             assert!(command_word(word).is_some(), "{word}");
             assert_eq!(script_candidate(&words(&[word, "s.afkd"])), None, "{word}");
@@ -758,6 +795,10 @@ mod tests {
         }
     }
 
+    fn self_update(channel: Option<afkd_app::Channel>) -> Route {
+        Route::SelfUpdate { channel }
+    }
+
     /// The plain refusal of `words`, with no `→` line.
     fn refused(words: &[&str]) -> Route {
         Route::unrecognized(words.iter().map(ToString::to_string).collect())
@@ -790,6 +831,7 @@ mod tests {
 
     #[test]
     fn every_accepted_argv_routes_where_the_manual_says() {
+        use afkd_app::Channel;
         use ControlVerb::{Abandon, Restart, Run, Start, Stop};
         let rows: Vec<(&[&str], Route)> = vec![
             // The implicit run (ADR-0029): a lone non-reserved value is its PATH — a typo
@@ -1033,6 +1075,25 @@ mod tests {
                 &["--dry-run", "self-uninstall", "--yes"],
                 self_uninstall(true, false, true),
             ),
+            // `self-update` keeps the binary's own channel, and either flag, on either side
+            // of the word, names the one to move to.
+            (&["self-update"], self_update(None)),
+            (
+                &["self-update", "--nightly"],
+                self_update(Some(Channel::Nightly)),
+            ),
+            (
+                &["--nightly", "self-update"],
+                self_update(Some(Channel::Nightly)),
+            ),
+            (
+                &["self-update", "--stable"],
+                self_update(Some(Channel::Stable)),
+            ),
+            (
+                &["--stable", "self-update"],
+                self_update(Some(Channel::Stable)),
+            ),
             // The plugin verbs (ADR-0082 §10) take their one positional as typed — a scoped
             // `@scope/leaf` included, which is a name and not a target (ADR-0079 §2i) — and a
             // missing one crosses as `None`.
@@ -1059,6 +1120,7 @@ mod tests {
             "install writes this host's own plugins root: run it on that host instead";
         const STDIN: &str = "stdin is formatted alone: afkd fmt -";
         const LINT: &str = "lint reads this host's own files: run it on that host instead";
+        const ONE_CHANNEL: &str = "self-update moves to one channel: --nightly or --stable";
         let rows: Vec<(&[&str], Route)> = vec![
             // Unknown switches — `-i` among them since ADR-0060 removed it — and a surplus
             // value refuse, even beside valid words. Only the first bare value is a command
@@ -1092,6 +1154,8 @@ mod tests {
             (&["--yes=1", "self-uninstall"], refused(&["--yes=1"])),
             (&["--abandon=1", "stop", "svc"], refused(&["--abandon=1"])),
             (&["--yes=1"], refused(&["--yes=1"])),
+            (&["self-update", "--nightly=1"], refused(&["--nightly=1"])),
+            (&["--stable=", "self-update"], refused(&["--stable="])),
             (&["status", "--managed=1"], refused(&["--managed=1"])),
             (&["--managed="], refused(&["--managed="])),
             (&["-z=1"], refused(&["-z=1"])),
@@ -1145,6 +1209,10 @@ mod tests {
                 &["self-uninstall", "--yes", "@orion"],
                 hinted(&["@orion"], "self-uninstall removes this host's own afkd: run it on that host instead"),
             ),
+            (
+                &["@orion", "self-update"],
+                hinted(&["@orion"], "self-update replaces this host's own afkd: run it on that host instead"),
+            ),
             (&["lint", "@orion"], hinted(&["@orion"], LINT)),
             (&["@orion", "lint", "x.afkd"], hinted(&["@orion"], LINT)),
             (&["@münchen.example:9000", "install", "linear"], hinted(&["@münchen.example:9000"], INSTALL)),
@@ -1182,6 +1250,8 @@ mod tests {
             (&["plugins", "x.conf"], refused(&["x.conf"])),
             (&["@orion", "reload", "other.conf"], refused(&["other.conf"])),
             (&["self-uninstall", "daemon.afkd"], refused(&["daemon.afkd"])),
+            (&["self-update", "extra"], refused(&["extra"])),
+            (&["self-update", "--nightly", "afkd-x86_64-linux"], refused(&["afkd-x86_64-linux"])),
             (&["stop", "a", "b"], refused(&["b"])),
             (&["trace", "a", "b"], refused(&["b"])),
             (&["tool-proxy", "a", "b"], refused(&["b"])),
@@ -1197,6 +1267,12 @@ mod tests {
             (&["--yes"], refused(&["--yes"])),
             (&["fmt", "--config"], refused(&["--config"])),
             (&["uninstall", "x", "--dry-run"], refused(&["--dry-run"])),
+            (&["update", "--nightly"], refused(&["--nightly"])),
+            (&["--stable"], refused(&["--stable"])),
+            (&["self-uninstall", "--stable", "--nightly"], refused(&["--nightly", "--stable"])),
+            // `self-update` moves to one channel, so both flags are refused, with the spelling.
+            (&["self-update", "--nightly", "--stable"], hinted(&["--nightly", "--stable"], ONE_CHANNEL)),
+            (&["--stable", "self-update", "--nightly"], hinted(&["--nightly", "--stable"], ONE_CHANNEL)),
             // `fmt -` formats stdin alone: every other value is refused, with the spelling.
             (&["fmt", "-", "a.afkd"], hinted(&["a.afkd"], STDIN)),
             (&["fmt", "a.afkd", "-", "b"], hinted(&["a.afkd", "b"], STDIN)),

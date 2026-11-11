@@ -49,6 +49,12 @@ fn version() -> String {
     )
 }
 
+/// What this binary is, read from the same `AFKD_NIGHTLY_COMMIT` stamp as [`version`]: unset
+/// on a source build, empty on a stable release binary and the commit on a nightly.
+fn build() -> afkd_app::Build {
+    afkd_app::Build::from_stamp(option_env!("AFKD_NIGHTLY_COMMIT"))
+}
+
 /// Joins the package version and, when there is one, the nightly commit: `0.2.600` or
 /// `0.2.600 (nightly <sha>)`. An empty commit counts as none, as the release build sets the
 /// variable empty on a stable tag.
@@ -158,7 +164,37 @@ fn run() -> Result<Outcome> {
             config,
             dry_run,
         } => self_uninstall_mode(yes, config, dry_run),
+        Route::SelfUpdate { channel } => Ok(self_update_mode(channel)),
     }
+}
+
+/// The `afkd self-update` mode: replace this binary with the newest release of its channel,
+/// or of the one `channel` names, then restart each daemon a process manager runs from it and
+/// name every other process left on the old binary.
+fn self_update_mode(channel: Option<afkd_app::Channel>) -> Outcome {
+    let done = afkd_app::Request::from_env(build(), channel, version())
+        .and_then(|req| afkd_app::self_update(&req, &render::self_update_downloading));
+    let done = match done {
+        Ok(done) => done,
+        Err(fault) => {
+            render::fault("afkd self-update", fault);
+            return Outcome::Failure;
+        }
+    };
+    render::self_update_done(&done);
+    if let afkd_app::Done::Updated { copies, .. } = &done {
+        for copy in copies {
+            match copy.kind {
+                afkd_app::CopyKind::Managed => match afkd_app::ask_to_restart(copy.pid) {
+                    Ok(()) => render::self_update_restarting(copy.pid),
+                    // The binary is replaced either way, so the update still succeeded.
+                    Err(err) => render::self_update_restart_failed(copy.pid, &err),
+                },
+                afkd_app::CopyKind::Other => render::self_update_left_running(copy),
+            }
+        }
+    }
+    Outcome::Success
 }
 
 /// The `afkd self-uninstall` mode: list everything afkd left on this machine, decide what
