@@ -1741,6 +1741,7 @@ impl Tree<'_> {
     }
 
     /// Whether `path` is a file: on disk symlinks followed, in memory a key of the map.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn is_file(self, path: &Path) -> bool {
         match self {
             Tree::Disk => path.is_file(),
