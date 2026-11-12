@@ -39,8 +39,8 @@ use crate::command::{
 };
 use crate::context::{RunContext, RunToken};
 use crate::control::{
-    control_channel, ControlHandle, ControlRequest, ControlScope, LifecycleOutcome, ServiceControl,
-    QUIT_REFUSAL,
+    control_channel, ControlHandle, ControlRequest, ControlScope, LifecycleOutcome, Roster,
+    ServiceControl, QUIT_REFUSAL,
 };
 use crate::daemoncall::Daemon;
 use crate::filesystem::FileSystem;
@@ -464,6 +464,9 @@ struct Harness {
     /// The per-call seam the interpreter is given, when a test wires one; `None` leaves
     /// the interpreter's faulting default.
     calls: Option<RecordingCalls>,
+    /// The services the daemon runs, which the run's control handle judges a name against:
+    /// the program's own, unless a test adds some.
+    daemon_services: Vec<String>,
 }
 
 impl Harness {
@@ -492,6 +495,7 @@ impl Harness {
             .iter()
             .map(|s| (s.name.clone(), SandboxPolicy::new(s.policy.clone())))
             .collect();
+        let daemon_services = config.services.iter().map(|s| s.name.clone()).collect();
         Self {
             dir,
             config,
@@ -512,6 +516,7 @@ impl Harness {
             sandboxes,
             skill_prep: SkillPrep::default(),
             calls: None,
+            daemon_services,
         }
     }
 
@@ -527,6 +532,12 @@ impl Harness {
             .sandboxes
             .iter()
             .map(|s| (s.name.clone(), SandboxPolicy::new(s.policy.clone())))
+            .collect();
+        self.daemon_services = self
+            .config
+            .services
+            .iter()
+            .map(|s| s.name.clone())
             .collect();
         self
     }
@@ -568,11 +579,18 @@ impl Harness {
             .with_report(self.reporter.handle("site"))
     }
 
-    /// [`Self::ctx`] with a control handle on a fresh channel, and the channel's
-    /// receiving end, where the supervisor would be.
+    /// [`Self::ctx`] with a control handle on a fresh channel onto a daemon running
+    /// `daemon_services`, and the channel's receiving end, where the supervisor would be.
     fn controlled(&self) -> (RunContext, Receiver<ControlRequest>) {
         let (sender, rx) = control_channel();
-        (self.ctx().with_control(ControlHandle::new(sender)), rx)
+        let roster = Roster::default();
+        for name in &self.daemon_services {
+            roster.insert(name.clone());
+        }
+        (
+            self.ctx().with_control(ControlHandle::new(sender, roster)),
+            rx,
+        )
     }
 
     fn run(&self) -> Signal {
@@ -6739,6 +6757,62 @@ fn calls_that_do_not_wait_never_use_the_default() {
 }
 
 #[test]
+fn a_computed_name_the_daemon_has_no_service_by_is_a_no_op() {
+    // §14.3: each verb on a computed name the daemon runs no service by returns `nil` and
+    // changes nothing. Nothing reaches the supervisor, so it reports no state for the name,
+    // and a waiting call starts no wait (one would time out at once here). The call is still
+    // the `Lifecycle` node it opened, closed ok.
+    for verb in ["start", "stop", "restart", "run"] {
+        for wait in [false, true] {
+            let mut h = Harness::new(
+                &format!(
+                    "who := \"nosuch\"\nr := afkd.{verb}(\"#{{who}}\", ~wait={wait})\n$ echo #{{r == nil}}"
+                ),
+                WEB,
+            );
+            h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);
+            let (ctx, rx) = h.controlled();
+            let label = format!("afkd.{verb} wait={wait}");
+            assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed, "{label}");
+            assert_eq!(h.commands.seen(), ["echo 'true'"], "{label}");
+            let sent: Vec<ControlRequest> = rx.try_iter().collect();
+            assert!(sent.is_empty(), "{label}: sent {sent:?}");
+            assert_eq!(h.clock.inner.waits(), [] as [Duration; 0], "{label}");
+            assert_eq!(
+                h.closed(&format!("afkd.{verb} nosuch")).0,
+                NodeStatus::Ok,
+                "{label}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_computed_name_of_a_service_the_daemon_runs_still_reaches_it() {
+    // A computed name the daemon runs a service by is sent as a literal one is: `web`
+    // itself, the base of `pool`'s live copies, and one copy by its own name, each to its
+    // whole family.
+    let mut h = Harness::new(
+        "w := \"web\"\nafkd.stop(\"#{w}\")\np := \"pool\"\nafkd.restart(\"#{p}\")\ni := 1\nafkd.run(\"pool.#{i}\")",
+        WEB,
+    );
+    h.daemon_services
+        .extend(["pool.0".to_owned(), "pool.1".to_owned()]);
+    let (ctx, rx) = h.controlled();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    let sent: Vec<ControlRequest> = rx.try_iter().collect();
+    assert!(
+        matches!(&sent[..], [
+        ControlRequest { command: ServiceControl::Stop(stop), scope: ControlScope::Family, .. },
+        ControlRequest { command: ServiceControl::Restart { name: restart }, scope: ControlScope::Family, .. },
+        ControlRequest { command: ServiceControl::Run { name: run }, scope: ControlScope::Family, .. },
+    ] if stop == "web" && restart == "pool" && run == "pool.1"),
+        "{sent:?}"
+    );
+    assert!(sent.iter().all(|r| r.ack.is_none()));
+}
+
+#[test]
 fn a_call_waits_only_when_it_says_wait_true() {
     // Another service, without `~wait=true`, is sent to its whole family and not waited on:
     // the next line runs, and no clock wait starts…
@@ -7342,22 +7416,20 @@ fn lifecycle_names(sent: &[ControlRequest]) -> Vec<String> {
 fn a_configurations_run_resolves_every_name_within_its_configuration() {
     // Under `develop`, every name the run writes is `develop`'s: the service and the lane
     // `ops` declares too are never reached, and `ops/builder` names `develop`'s
-    // `ops/builder`, which is nothing.
-    let h = Harness::new(NAMED_WITHIN[0], NAMED_WITHIN[1]).under("develop");
+    // `ops/builder`, which is nothing, so its stop is a no-op the supervisor never sees.
+    let mut h = Harness::new(NAMED_WITHIN[0], NAMED_WITHIN[1]).under("develop");
+    h.daemon_services.push("ops/builder".to_owned());
     h.worker.push(RunOutcome::finished());
     let (signal, sent) = run_controlled(&h, "develop/site");
     // The proc and the sandbox resolved: an unknown one fails the run.
     assert_eq!(signal, Signal::Proceed);
     assert_eq!(
         lifecycle_names(&sent),
-        [
-            "start develop/builder",
-            "stop develop/ops/builder",
-            "restart develop/site",
-        ]
+        ["start develop/builder", "restart develop/site"]
     );
-    assert_eq!(sent[2].scope, ControlScope::One);
+    assert_eq!(sent[1].scope, ControlScope::One);
     assert_eq!(h.closed("afkd.start develop/builder").0, NodeStatus::Ok);
+    assert_eq!(h.closed("afkd.stop develop/ops/builder").0, NodeStatus::Ok);
     let requested: Vec<String> = h
         .reporter
         .snapshot()
@@ -7390,10 +7462,8 @@ fn a_configurations_run_resolves_every_name_within_its_configuration() {
     h.worker.push(RunOutcome::finished());
     let (signal, sent) = run_controlled(&h, "site");
     assert_eq!(signal, Signal::Proceed);
-    assert_eq!(
-        lifecycle_names(&sent),
-        ["start builder", "stop ops/builder", "restart site"]
-    );
+    assert_eq!(lifecycle_names(&sent), ["start builder", "restart site"]);
+    assert_eq!(h.closed("afkd.stop ops/builder").0, NodeStatus::Ok);
     assert!(h.reporter.saw("queue_capacity_requested:site:heavy:3"));
     assert_eq!(h.worker.tasks()[0].agent_name, "reviewer");
 }

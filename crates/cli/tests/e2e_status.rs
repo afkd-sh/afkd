@@ -326,3 +326,114 @@ fn a_busy_service_reports_its_run_in_flight_and_drops_it_once_idle() {
 
     drain(daemon);
 }
+
+// --- a lifecycle call on a name the daemon has no service by ---------------------------
+
+/// A run's four lifecycle calls on a computed name the daemon has no service by. Each returns
+/// `nil` once, guarded by a marker so later runs return at once, and each waits, so its
+/// verdict is in before the run writes its line.
+const PROBER: &str = r##"import "afkd"; import "service:interval"; import "std:fs"
+
+prober :: service(interval) {
+  every 200ms
+
+  on_run proc(run: afkd.Run) {
+    if fs.is_file("probed") {
+      return
+    }
+    _ = fs.write_file("probed", "1")
+    who := "nosuch"
+    stopped := afkd.stop("#{who}", ~wait=true)
+    _ = fs.append_file("probe.log", "stop: #{stopped == nil}\n")
+    started := afkd.start("#{who}", ~wait=true)
+    _ = fs.append_file("probe.log", "start: #{started == nil}\n")
+    restarted := afkd.restart("#{who}", ~wait=true)
+    _ = fs.append_file("probe.log", "restart: #{restarted == nil}\n")
+    ran := afkd.run("#{who}", ~wait=true)
+    _ = fs.append_file("probe.log", "run: #{ran == nil}\n")
+  }
+}
+"##;
+
+/// `prober`'s `runs` in the daemon's `status.json`, or 0 while it has none.
+fn prober_runs(dir: &std::path::Path) -> u64 {
+    let text = std::fs::read_to_string(state_dir(dir).join("status.json")).unwrap_or_default();
+    let Ok(status) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return 0;
+    };
+    status["services"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["name"] == "prober")
+        .and_then(|s| s["runs"].as_u64())
+        .unwrap_or(0)
+}
+
+/// `afkd.stop`, `start`, `restart` and `run` of a name the daemon has no service by are a
+/// no-op returning `nil`: the daemon logs no state for the name, and neither `afkd status`
+/// nor `status.json` grows a row for it.
+#[test]
+fn a_runs_lifecycle_calls_on_a_name_the_daemon_has_no_service_by_add_no_row() {
+    let dir = dir_with_config(PROBER);
+    let daemon = spawn_headless(dir.path(), &[]);
+    let dir = dir.path();
+    let probe = dir.join("probe.log");
+    let deadline = std::time::Instant::now() + BUDGET;
+    let lines = loop {
+        let body = std::fs::read_to_string(&probe).unwrap_or_default();
+        let lines: Vec<String> = body.lines().map(str::to_owned).collect();
+        if lines.len() >= 4 || std::time::Instant::now() >= deadline {
+            break lines;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        lines,
+        ["stop: true", "start: true", "restart: true", "run: true"],
+        "each call returns nil; log=\n{}",
+        log(dir)
+    );
+
+    // A second run has folded after the first one's calls, and a stop's report comes before
+    // its answer, so anything the calls reported is in the snapshot by now.
+    let deadline = std::time::Instant::now() + BUDGET;
+    while prober_runs(dir) < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "prober never ran twice; status.json=\n{}",
+            std::fs::read_to_string(state_dir(dir).join("status.json")).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let (code, out, err) = afkd(dir, &["status"]);
+    assert_eq!(code, Some(0), "a running daemon exits 0; stderr=\n{err}");
+    let rows: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(rows.len(), 1, "one header + prober alone; stdout=\n{out}");
+    assert!(rows[0].contains("prober"), "{out}");
+    assert!(!out.contains("nosuch"), "{out}");
+
+    let status: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(state_dir(dir).join("status.json")).unwrap())
+            .unwrap();
+    let names: Vec<&str> = status["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    assert_eq!(names, ["prober"], "{status}");
+
+    let transcript = log(dir);
+    assert!(
+        transcript.contains("service prober: armed"),
+        "the positive control: {transcript}"
+    );
+    assert!(
+        !transcript.contains("service nosuch"),
+        "the daemon logged a state for a name it has no service by: {transcript}"
+    );
+
+    drain(daemon);
+}

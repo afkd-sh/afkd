@@ -14,14 +14,14 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 
-use afkd_lang::{fold_name, instance_family};
+use afkd_lang::instance_family;
 
 use crate::active_runs::ActiveRuns;
 use crate::clock::Clock;
 use crate::context::RunContext;
 use crate::control::{
-    control_channel, AckSender, AckWaiter, ControlHandle, ControlRequest, ControlScope,
-    ControlSender, LifecycleOutcome, ServiceControl, QUIT_REFUSAL,
+    control_channel, fans_out, AckSender, AckWaiter, ControlHandle, ControlRequest, ControlScope,
+    ControlSender, LifecycleOutcome, Roster, ServiceControl, QUIT_REFUSAL,
 };
 use crate::duejournal::DueJournal;
 use crate::interrupt::{Interrupt, SignalSource};
@@ -460,8 +460,10 @@ impl Supervisor {
         // returns, every clone drops and its forwarder exits.
         let (self_tx, self_rx) = control_channel();
 
+        // The names the table holds, which every run's handle judges a name against.
+        let roster = Roster::default();
         let due = self.due.as_deref();
-        let mut services = arm_all(self.services, &self.reporter, &self_tx, due);
+        let mut services = arm_all(self.services, &self.reporter, &self_tx, &roster, due);
 
         spawn_forwarders(&tx, signals, self.control, self_rx);
 
@@ -470,6 +472,7 @@ impl Supervisor {
             tx: &tx,
             reporter: &self.reporter,
             control: &self_tx,
+            roster: &roster,
             groups,
             active_runs: &self.active_runs,
             due,
@@ -494,17 +497,25 @@ impl Supervisor {
 
 /// Builds the run's single service table. An `autostart false` service is seeded parked
 /// `Stopped` with no due record, so its first `Start` anchors a fresh period.
+///
+/// Every name goes on `roster` before any service is armed: a service armed early can run
+/// while later ones are still being armed, and its run must already find each of them, as
+/// a command it sends is dispatched only once the whole table is built.
 fn arm_all(
     services: Vec<SupervisedService>,
     reporter: &Arc<dyn Reporter>,
     control: &ControlSender,
+    roster: &Roster,
     due: Option<&dyn DueJournal>,
 ) -> HashMap<String, Service> {
+    for service in &services {
+        roster.insert(service.name.clone());
+    }
     let mut table: HashMap<String, Service> = HashMap::new();
     for service in services {
         let name = service.name.clone();
         let autostart = service.autostart;
-        let spec = build_retained(service, reporter, control);
+        let spec = build_retained(service, reporter, control, roster);
         let state = if autostart {
             let (handle, stop) = spec.arm();
             ServiceState::Running { stop, handle }
@@ -536,12 +547,14 @@ fn clear_due(due: Option<&dyn DueJournal>, name: &str) {
 }
 
 /// Wraps one recipe into a retained spec: binds the observer to the service's name and wraps
-/// the runner in the [`ReportingRunner`]. The single home for spec construction, so a
-/// reload-inserted service is seeded exactly like a boot-armed one.
+/// the runner in the [`ReportingRunner`], whose runs judge a name against `roster`. The single
+/// home for spec construction, so a reload-inserted service is seeded exactly like a
+/// boot-armed one.
 fn build_retained(
     service: SupervisedService,
     reporter: &Arc<dyn Reporter>,
     control: &ControlSender,
+    roster: &Roster,
 ) -> Arc<RetainedSpec> {
     #[expect(
         clippy::unneeded_field_pattern,
@@ -569,7 +582,7 @@ fn build_retained(
         runner,
         report.clone(),
         Arc::clone(&sink),
-        ControlHandle::new(control.clone()),
+        ControlHandle::new(control.clone(), roster.clone()),
         name.clone(),
         trace,
         stop_on_error,
@@ -658,6 +671,7 @@ struct Dispatch<'a> {
     tx: &'a mpsc::Sender<Event>,
     reporter: &'a Arc<dyn Reporter>,
     control: &'a ControlSender,
+    roster: &'a Roster,
     groups: &'a dyn ProcessGroups,
     active_runs: &'a Arc<ActiveRuns>,
     due: Option<&'a dyn DueJournal>,
@@ -1162,7 +1176,9 @@ fn dispatch_family(
 /// installed only after `prev` has been matched, so a restore arm can never drop it.
 ///
 /// A [`Family`](ControlScope::Family) request fans out first, re-dispatched once per member
-/// as a [`One`](ControlScope::One).
+/// as a [`One`](ControlScope::One). One that does not fan out ([`fans_out`]) and names no
+/// entry in the table acks `NoOp` and does nothing else: only a run mints it, and a name the
+/// daemon has no service by must not read as a service that stopped.
 fn dispatch_control(
     request: ControlRequest,
     services: &mut HashMap<String, Service>,
@@ -1172,6 +1188,7 @@ fn dispatch_control(
         tx,
         reporter,
         control: sender,
+        roster,
         groups,
         active_runs,
         due,
@@ -1184,12 +1201,14 @@ fn dispatch_control(
     if scope == ControlScope::Family {
         if let Some((base, fan)) = fanned(&command) {
             let members = instance_family(base, services.keys().map(String::as_str));
-            // A family is anchored on its copy 0, so no members means the command falls
-            // through to the single dispatch and its unknown-name `NoOp`. An `auto` pool
-            // whose only live copy is `bosse.0` still fans out.
-            let alone = members.len() == 1 && fold_name(&members[0]) == fold_name(base);
-            if !members.is_empty() && !alone {
+            if fans_out(base, &members) {
                 dispatch_family(fan, ack, members, services, cx);
+                return;
+            }
+            // A run's name the table has no service by is a no-op: nothing is reported or
+            // cleared, so it never reads as a service that stopped.
+            if !services.contains_key(base) {
+                resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
             }
         }
@@ -1379,7 +1398,7 @@ fn dispatch_control(
             // the current config; it is the newest generation, so it also discards any staged
             // one that `rearm` would otherwise adopt over it.
             if let Some(recipe) = recipe {
-                service.spec = build_retained(*recipe, reporter, sender);
+                service.spec = build_retained(*recipe, reporter, sender, roster);
                 service.staged = None;
             }
             // `Completed` means armed, not that `init` finished.
@@ -1394,9 +1413,10 @@ fn dispatch_control(
             // for totality.
             match services.entry(svc.name.clone()) {
                 Entry::Vacant(slot) => {
+                    roster.insert(svc.name.clone());
                     slot.insert(Service {
                         forget_due_on_settle: false,
-                        spec: build_retained(*svc, reporter, sender),
+                        spec: build_retained(*svc, reporter, sender, roster),
                         staged: None,
                         state: ServiceState::Stopped,
                     });
@@ -1404,7 +1424,7 @@ fn dispatch_control(
                 Entry::Occupied(mut slot) => {
                     let service = slot.get_mut();
                     if matches!(service.state, ServiceState::Stopped) {
-                        service.spec = build_retained(*svc, reporter, sender);
+                        service.spec = build_retained(*svc, reporter, sender, roster);
                         service.staged = None;
                     }
                 }
@@ -1420,6 +1440,7 @@ fn dispatch_control(
             );
             if removed {
                 services.remove(&name);
+                roster.remove(&name);
                 // Pool copy names are recycled: without this a re-created copy would inherit
                 // the retired one's due instant and run at once.
                 clear_due(due, &name);
@@ -1438,7 +1459,7 @@ fn dispatch_control(
             // trigger and so a fresh `RunGate`, and the running thread is parked on the old
             // one, so overwriting `spec` would drop an operator `Run` until a restart.
             if let Some(service) = services.get_mut(&name) {
-                service.staged = Some(build_retained(*recipe, reporter, sender));
+                service.staged = Some(build_retained(*recipe, reporter, sender, roster));
             }
             resolve_ack(ack, LifecycleOutcome::NoOp);
         }
@@ -2325,7 +2346,7 @@ mod tests {
             inner,
             ReportHandle::new(reporter, "svc"),
             stdio_sink(),
-            ControlHandle::new(control),
+            ControlHandle::new(control, Roster::default()),
             "svc".to_owned(),
             TraceHandle::noop(),
             false,
@@ -2425,7 +2446,7 @@ mod tests {
             inner,
             reporter.handle("svc"),
             Arc::clone(&sink) as Arc<dyn LogSink>,
-            ControlHandle::new(control),
+            ControlHandle::new(control, Roster::default()),
             "svc".to_owned(),
             TraceHandle::noop(),
             stop_on_error,
@@ -5535,6 +5556,7 @@ mod tests {
                 tx,
                 reporter,
                 control: sender,
+                roster: &Roster::default(),
                 groups: &MockProcessGroups::new(),
                 active_runs: &ActiveRuns::new(),
                 due: Some(due),
@@ -5551,7 +5573,12 @@ mod tests {
     ) -> HashMap<String, Service> {
         let mut services = HashMap::new();
         for name in names {
-            let spec = build_retained(self_terminating_service(name), reporter, sender);
+            let spec = build_retained(
+                self_terminating_service(name),
+                reporter,
+                sender,
+                &Roster::default(),
+            );
             let (handle, stop) = spec.arm();
             services.insert(
                 (*name).to_owned(),
@@ -5640,7 +5667,12 @@ mod tests {
             let mut services = if running {
                 armed_table(&[DUE_OWNER], &reporter, &sender)
             } else {
-                let spec = build_retained(self_terminating_service(DUE_OWNER), &reporter, &sender);
+                let spec = build_retained(
+                    self_terminating_service(DUE_OWNER),
+                    &reporter,
+                    &sender,
+                    &Roster::default(),
+                );
                 HashMap::from([(
                     DUE_OWNER.to_owned(),
                     Service {
@@ -5672,7 +5704,13 @@ mod tests {
                 Edge::Seed => {
                     let mut parked = service(DUE_OWNER, vec![Tick::Interrupted]);
                     parked.autostart = false;
-                    services = arm_all(vec![parked], &reporter, &sender, Some(due.as_ref()));
+                    services = arm_all(
+                        vec![parked],
+                        &reporter,
+                        &sender,
+                        &Roster::default(),
+                        Some(due.as_ref()),
+                    );
                     assert!(matches!(services[DUE_OWNER].state, ServiceState::Stopped));
                     None
                 }
@@ -5783,7 +5821,7 @@ mod tests {
             let loop_stop = runner.loop_stop();
 
             let mut services = armed_table(&[DUE_SIBLING], reporter, sender);
-            let spec = build_retained(build(runner), reporter, sender);
+            let spec = build_retained(build(runner), reporter, sender, &Roster::default());
             let (handle, stop) = spec.arm();
             services.insert(
                 DUE_OWNER.to_owned(),
@@ -5914,6 +5952,7 @@ mod tests {
                 tx,
                 reporter: &reporter,
                 control: &control,
+                roster: &Roster::default(),
                 groups,
                 active_runs: &ActiveRuns::new(),
                 due,
@@ -6112,6 +6151,7 @@ mod tests {
                 tx,
                 reporter,
                 control: sender,
+                roster: &Roster::default(),
                 groups: &MockProcessGroups::new(),
                 active_runs: &ActiveRuns::new(),
                 due: None,
@@ -6288,6 +6328,7 @@ mod tests {
                 tx,
                 reporter,
                 control: sender,
+                roster: &Roster::default(),
                 groups: &MockProcessGroups::new(),
                 active_runs: &ActiveRuns::new(),
                 due: None,
@@ -6636,6 +6677,7 @@ mod tests {
             self_terminating_service("lunchbox.develop"),
             &reporter,
             &sender,
+            &Roster::default(),
         );
         let (handle, stop) = spec.arm();
         let armed = handle.thread().id();
@@ -6730,6 +6772,7 @@ mod tests {
             self_terminating_service("lunchbox.develop"),
             &reporter,
             &sender,
+            &Roster::default(),
         );
         let (handle, stop) = spec.arm();
         let armed = handle.thread().id();
@@ -6807,7 +6850,12 @@ mod tests {
         let (sender, _inbox) = control_channel();
         let (tx, _rx) = mpsc::channel();
 
-        let spec = build_retained(self_terminating_service("svc"), &reporter, &sender);
+        let spec = build_retained(
+            self_terminating_service("svc"),
+            &reporter,
+            &sender,
+            &Roster::default(),
+        );
         let mut services = HashMap::new();
         services.insert(
             "svc".to_owned(),
@@ -6866,7 +6914,12 @@ mod tests {
         let (sender, _inbox) = control_channel();
         let (tx, _rx) = mpsc::channel();
 
-        let spec = build_retained(self_terminating_service("svc"), &reporter, &sender);
+        let spec = build_retained(
+            self_terminating_service("svc"),
+            &reporter,
+            &sender,
+            &Roster::default(),
+        );
         let mut services = HashMap::new();
         services.insert(
             "svc".to_owned(),
@@ -6938,7 +6991,12 @@ mod tests {
             "slow".to_owned(),
             Service {
                 forget_due_on_settle: false,
-                spec: build_retained(self_terminating_service("slow"), &reporter, &sender),
+                spec: build_retained(
+                    self_terminating_service("slow"),
+                    &reporter,
+                    &sender,
+                    &Roster::default(),
+                ),
                 staged: None,
                 state: ServiceState::Stopping {
                     acks: Vec::new(),
@@ -6950,7 +7008,12 @@ mod tests {
             "ghost".to_owned(),
             Service {
                 forget_due_on_settle: false,
-                spec: build_retained(self_terminating_service("ghost"), &reporter, &sender),
+                spec: build_retained(
+                    self_terminating_service("ghost"),
+                    &reporter,
+                    &sender,
+                    &Roster::default(),
+                ),
                 staged: None,
                 state: ServiceState::Abandoned,
             },
@@ -8440,7 +8503,8 @@ mod tests {
         // answer `NoOp`; the family dispatch reaches copy 0 and parks it). The fall-through
         // the fan-out rests on: an ordinary service is a family of one, its verb behaving
         // byte for byte as it does without a family, and a name no service carries still resolves
-        // `NoOp` at once rather than hanging the step.
+        // `NoOp` at once rather than hanging the step, and reports nothing, as
+        // `a_family_operand_no_service_carries_reports_nothing` pins.
         let stop = StopToken::new();
         let (copy0, _log) = family_member("bosse.0");
         let (sender, events, signals, run) =
@@ -8473,6 +8537,209 @@ mod tests {
     }
 
     #[test]
+    fn a_family_operand_no_service_carries_reports_nothing() {
+        // A run's computed name the daemon has no service by: every verb acks `NoOp`, and none
+        // reports a state for it, so the name never becomes a stopped row in `afkd status`.
+        // `SVC` folds to the live `svc`, whose family of one is `svc` itself, so the exact
+        // dispatch would miss it too: it is a name no service carries either.
+        let stop = StopToken::new();
+        let (copy0, _log) = family_member("bosse.0");
+        let (sender, events, signals, run) =
+            spawn_run(vec![copy0, service("svc", vec![Tick::UntilStop])]);
+        wait_for(&events, "armed:bosse.0");
+        wait_for(&events, "armed:svc");
+
+        let commands = [
+            ServiceControl::Stop("ghost".into()),
+            ServiceControl::Stop("SVC".into()),
+            ServiceControl::Start {
+                name: "ghost".into(),
+                recipe: None,
+            },
+            ServiceControl::Restart {
+                name: "ghost".into(),
+            },
+            ServiceControl::Run {
+                name: "ghost".into(),
+            },
+        ];
+        for command in commands {
+            let label = format!("{command:?}");
+            assert_eq!(
+                family_awaited(&sender, command, &stop),
+                LifecycleOutcome::NoOp,
+                "{label}"
+            );
+        }
+        dispatched(&sender);
+
+        let seen = events.lock().unwrap().clone();
+        assert!(
+            !seen
+                .iter()
+                .any(|e| e.starts_with("paused:ghost:") || e.starts_with("paused:SVC:")),
+            "a name no service carries reported a state: {seen:?}",
+        );
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    /// Keeps the control handle each run was stamped with, so a test judges names through
+    /// the very handle a run's lifecycle call reads.
+    #[derive(Default)]
+    struct HandleRunner {
+        handles: Mutex<Vec<ControlHandle>>,
+    }
+
+    impl StepsRunner for HandleRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.handles.lock().unwrap().push(base.control.clone());
+            Signal::Proceed
+        }
+
+        fn run_body(&self, _base: &RunContext, _body: &Body) -> Signal {
+            Signal::Proceed
+        }
+    }
+
+    #[test]
+    fn a_runs_handle_judges_names_against_the_table_as_it_changes() {
+        // The roster a run judges a name against is the table's: the boot services, a
+        // service a reload inserts, and not one `Remove` dropped.
+        let stop = StopToken::new();
+        let runner = Arc::new(HandleRunner::default());
+        let pool = SupervisedService {
+            runner: Arc::clone(&runner) as Arc<dyn StepsRunner + Send + Sync>,
+            ..service("pool_1", vec![Tick::Elapsed, Tick::UntilStop])
+        };
+        let (sender, events, signals, run) = spawn_run(vec![pool, probe_service()]);
+        wait_for(&events, "armed:pool_1");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let handle = loop {
+            if let Some(handle) = runner.handles.lock().unwrap().first() {
+                break handle.clone();
+            }
+            assert!(std::time::Instant::now() < deadline, "pool_1 never ran");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!handle.lacks_service("pool_1"), "a boot service");
+        assert!(!handle.lacks_service("probe"), "its boot sibling");
+        assert!(handle.lacks_service("late"), "not inserted yet");
+        assert!(handle.lacks_service("ghost"), "a name no service carries");
+
+        let late = service("late", vec![Tick::UntilStop]);
+        assert_eq!(
+            awaited(&sender, ServiceControl::Insert(Box::new(late)), &stop),
+            LifecycleOutcome::NoOp,
+        );
+        assert!(!handle.lacks_service("late"), "a reload-inserted service");
+
+        assert_eq!(
+            awaited(&sender, ServiceControl::Stop("pool_1".into()), &stop),
+            LifecycleOutcome::Completed,
+        );
+        assert!(
+            !handle.lacks_service("pool_1"),
+            "a stopped service is still the table's"
+        );
+        assert_eq!(
+            awaited(&sender, ServiceControl::Remove("pool_1".into()), &stop),
+            LifecycleOutcome::Completed,
+        );
+        assert!(handle.lacks_service("pool_1"), "a removed service");
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    /// Sends, from its run, whether its handle judges `last` a name the daemon lacks.
+    struct JudgingRunner(mpsc::Sender<bool>);
+
+    impl StepsRunner for JudgingRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            let _ = self.0.send(base.control.lacks_service("last"));
+            Signal::Proceed
+        }
+
+        fn run_body(&self, _base: &RunContext, _body: &Body) -> Signal {
+            Signal::Proceed
+        }
+    }
+
+    /// A reporter that holds the arming at `gate`'s parked report, which `arm_all` makes on
+    /// the supervisor thread, until a run's judgement arrives on `judged` (bounded), and then
+    /// passes it on to `verdict`: `None` when no run judged in time.
+    struct ParkGate {
+        judged: Mutex<mpsc::Receiver<bool>>,
+        verdict: mpsc::Sender<Option<bool>>,
+    }
+
+    impl Reporter for ParkGate {
+        fn service_armed(&self, _service: &str) {}
+        fn service_paused(&self, service: &str, paused: bool) {
+            if service == "gate" && paused {
+                let judged = self.judged.lock().unwrap();
+                let _ = self
+                    .verdict
+                    .send(judged.recv_timeout(Duration::from_secs(5)).ok());
+            }
+        }
+        fn service_stopping(&self, _service: &str) {}
+        fn run_started(&self, _service: &str) {}
+        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+        fn run_ok(&self, _service: &str, _elapsed: Duration) {}
+        fn run_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+        fn agent_finished(
+            &self,
+            _service: &str,
+            _turns: Option<u32>,
+            _tokens: Option<u64>,
+            _cost: Option<f64>,
+        ) {
+        }
+        fn service_error(&self, _service: &str, _reason: &str) {}
+        fn service_crashed(&self, _service: &str, _reason: &str) {}
+    }
+
+    #[test]
+    fn every_boot_name_is_on_the_roster_before_the_first_service_runs() {
+        // `first` is armed, and runs, while the arming is held at `gate`, before `last` is
+        // armed. Its run already finds `last`: a command it sent would be dispatched once
+        // the whole table is built, so its judgement must not miss a boot sibling.
+        let (judged_tx, judged) = mpsc::channel();
+        let (verdict_tx, verdict) = mpsc::channel();
+        let first = SupervisedService {
+            runner: Arc::new(JudgingRunner(judged_tx)),
+            ..service("first", vec![Tick::Elapsed, Tick::UntilStop])
+        };
+        let gate = SupervisedService {
+            autostart: false,
+            ..service("gate", vec![Tick::UntilStop])
+        };
+        let last = service("last", vec![Tick::UntilStop]);
+        let supervisor =
+            Supervisor::new(vec![first, gate, last]).with_reporter(Arc::new(ParkGate {
+                judged: Mutex::new(judged),
+                verdict: verdict_tx,
+            }));
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let run =
+            thread::spawn(move || supervisor.run(&sig_for_run, &MockProcessGroups::new(), &|_| {}));
+
+        assert_eq!(
+            verdict.recv_timeout(Duration::from_secs(10)),
+            Ok(Some(false)),
+            "`first`'s run judged `last` before it was armed",
+        );
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
     fn the_family_fan_in_terminates_when_the_members_states_drop() {
         // The termination argument as a **bounded** assertion. The fan-in holds a token
         // nothing ever flips, so it can only end by resolution — and resolution is total
@@ -8497,6 +8764,7 @@ mod tests {
                     tx: &tx,
                     reporter: &reporter,
                     control: &sender,
+                    roster: &Roster::default(),
                     groups: &MockProcessGroups::new(),
                     active_runs: &ActiveRuns::new(),
                     due: None,

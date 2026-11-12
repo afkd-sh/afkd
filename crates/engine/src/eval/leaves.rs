@@ -276,8 +276,9 @@ impl Interpreter<'_> {
 
     /// Sends the lifecycle `action` to another service `name`, every live copy of it, and
     /// waits for the supervisor's answer when `wait` is true, bounded by `timeout`: `None`
-    /// when it was queued without waiting. A call on the running service's own family
-    /// never comes here: `service_action` defers it until the code has ended.
+    /// when it was queued without waiting. A name the supervisor has no service by is sent
+    /// nowhere and answers `NoOp`, waiting or not. A call on the running service's own
+    /// family never comes here: `service_action` defers it until the code has ended.
     pub(super) fn lifecycle(
         &self,
         action: LifecycleAction,
@@ -287,6 +288,12 @@ impl Interpreter<'_> {
         ctx: &RunContext,
     ) -> Option<LifecycleOutcome> {
         let keyword = action.keyword();
+        // A name the daemon has no service by is a no-op: nothing reaches the supervisor, so
+        // it reports no state for a service it does not run.
+        if ctx.control.lacks_service(name) {
+            Self::narrate_outcome(keyword, name, LifecycleOutcome::NoOp, timeout, ctx);
+            return Some(LifecycleOutcome::NoOp);
+        }
         let command = control_of(action, name.to_owned());
         if !wait {
             // One `OK` line: the action hands the command off and returns.
@@ -338,7 +345,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::control::{control_channel, ControlHandle, ControlScope};
+    use crate::control::{control_channel, ControlHandle, ControlScope, Roster};
     use crate::eval::fixture::{ctx, Parts};
     use crate::log::{CapturedOutput, LogSink};
     use crate::testutil::RecordingSink;
@@ -366,8 +373,8 @@ mod tests {
     }
 
     /// Sends `action` on `name` (as a family, waiting per `wait`) against an attached
-    /// handle, **draining** the control channel on a helper thread that resolves every ack
-    /// with `resolved`.
+    /// handle onto a daemon that runs `db` and `bosse`'s two copies, **draining** the control
+    /// channel on a helper thread that resolves every ack with `resolved`.
     ///
     /// Draining is what lets a waiting send finish at all: its request's `AckSender`
     /// would otherwise sit in the mpsc buffer, neither resolved nor dropped, and the send
@@ -395,9 +402,13 @@ mod tests {
             }
             (sent, scopes, awaited)
         });
+        let roster = Roster::default();
+        for service in ["db", "bosse.0", "bosse.1"] {
+            roster.insert(service.into());
+        }
         let captured = RecordingSink::shared();
         let c = ctx()
-            .with_control(ControlHandle::new(tx))
+            .with_control(ControlHandle::new(tx, roster))
             .with_narration(Some(CapturedOutput {
                 sink: Arc::clone(&captured) as Arc<dyn LogSink>,
                 prefix: Arc::from(&b"[svc] "[..]),
@@ -457,6 +468,27 @@ mod tests {
             "got {:?}",
             d.sent
         );
+    }
+
+    /// A name the daemon has no service by never reaches the supervisor, so it reports no
+    /// state for a service it does not run: each verb, waiting or not, sends nothing and
+    /// narrates the supervisor's own `no-op` verdict.
+    #[test]
+    fn a_name_the_daemon_has_no_service_by_is_sent_nowhere() {
+        use LifecycleAction::{Restart, Start, Stop, Trigger};
+        for action in [Start, Stop, Restart, Trigger] {
+            for wait in [false, true] {
+                let d = dispatched_resolving(action, "ghost", wait, LifecycleOutcome::Completed);
+                let label = format!("{} wait={wait}", action.keyword());
+                assert!(d.sent.is_empty(), "{label}: sent {:?}", d.sent);
+                assert_eq!(d.outcome, Some(LifecycleOutcome::NoOp), "{label}");
+                assert_eq!(
+                    d.lines,
+                    [format!("[svc] [OK] {} ghost (no-op)", action.keyword())],
+                    "{label}"
+                );
+            }
+        }
     }
 
     /// A control leaf narrates exactly one line per outcome, never a `RUN`/`OK` pair (there

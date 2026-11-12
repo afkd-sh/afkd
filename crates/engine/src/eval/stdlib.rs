@@ -1016,7 +1016,8 @@ impl Evaluator<'_, '_> {
     /// send as a `Lifecycle` node, or, on the running service, the action deferred until the
     /// code ends. `s` is the service's name, or `self`. A call with a `daemon` goes to that
     /// daemon, and a script, which has no supervisor, goes to its own: the daemon reached
-    /// judges the name.
+    /// judges the name. In a daemon's run, the run's control handle judges it against the
+    /// daemon's services, so a name it has no service by is a no-op.
     fn service_action(
         &self,
         frame: &mut Frame,

@@ -5,8 +5,11 @@
 //! resolves [`LifecycleOutcome::Undelivered`], so a request that dies undispatched never
 //! hangs its service thread.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use afkd_lang::{fold_name, instance_family};
 
 use crate::clock::{Clock, WaitOutcome};
 use crate::schedule::MAX_WAIT;
@@ -265,6 +268,48 @@ pub enum ControlScope {
     Family,
 }
 
+/// Whether a family-scoped command naming `name` fans out over `members`, its live instance
+/// family (`instance_family`): any member but `name` itself, folded. A family of one that is
+/// the name itself is the single service it spells, dispatched by its exact name. A family is
+/// anchored on its copy 0, so an `auto` pool whose only live copy is `bosse.0` still fans out.
+pub(crate) fn fans_out(name: &str, members: &[String]) -> bool {
+    match members {
+        [] => false,
+        [only] => fold_name(only) != fold_name(name),
+        _ => true,
+    }
+}
+
+/// The names of the services a supervisor's table holds, kept by the supervisor as its table
+/// changes and read through every run's [`ControlHandle`], so a name a run computes is judged
+/// before it is sent. Clones share one set.
+#[derive(Clone, Debug, Default)]
+pub struct Roster(Arc<Mutex<HashSet<String>>>);
+
+impl Roster {
+    /// Adds `name`, a service the table now holds.
+    pub(crate) fn insert(&self, name: String) {
+        lock(&self.0).insert(name);
+    }
+
+    /// Drops `name`, a service the table no longer holds.
+    pub(crate) fn remove(&self, name: &str) {
+        lock(&self.0).remove(name);
+    }
+
+    /// Whether a family-scoped command naming `name` reaches a service here: the entry spelt
+    /// `name`, or a family it fans out over ([`fans_out`]), as the supervisor's dispatch
+    /// reaches one.
+    pub(crate) fn reaches(&self, name: &str) -> bool {
+        let names = lock(&self.0);
+        names.contains(name)
+            || fans_out(
+                name,
+                &instance_family(name, names.iter().map(String::as_str)),
+            )
+    }
+}
+
 /// One command on the wire, with the optional single-shot handle the supervisor resolves
 /// it through; `None` is fire-and-forget.
 #[derive(Debug)]
@@ -307,20 +352,28 @@ impl ControlSender {
 pub struct ControlHandle {
     /// `None` is the detached Null Object; `Some` is the supervisor's own sender.
     sender: Option<ControlSender>,
+    /// The services the supervisor's table holds, which a name is judged against before it
+    /// is sent.
+    roster: Roster,
 }
 
 impl ControlHandle {
     /// A detached handle: [`send`](Self::send) is inert.
     #[must_use]
     pub fn noop() -> Self {
-        Self { sender: None }
+        Self {
+            sender: None,
+            roster: Roster::default(),
+        }
     }
 
-    /// An attached handle writing onto the supervisor's own control channel.
+    /// An attached handle writing onto the supervisor's own control channel, judging names
+    /// against `roster`, the services that supervisor's table holds.
     #[must_use]
-    pub fn new(sender: ControlSender) -> Self {
+    pub fn new(sender: ControlSender, roster: Roster) -> Self {
         Self {
             sender: Some(sender),
+            roster,
         }
     }
 
@@ -329,6 +382,13 @@ impl ControlHandle {
     #[must_use]
     pub fn is_attached(&self) -> bool {
         self.sender.is_some()
+    }
+
+    /// Whether the supervisor this handle reaches has no service `name` addresses
+    /// ([`Roster::reaches`]), so a lifecycle command naming it would change nothing. `false`
+    /// when detached: there is no supervisor to judge it, and a send goes nowhere anyway.
+    pub(crate) fn lacks_service(&self, name: &str) -> bool {
+        self.sender.is_some() && !self.roster.reaches(name)
     }
 
     /// Enqueues `control` and returns; a no-op when detached. Never re-entrant, but not
@@ -535,10 +595,46 @@ mod tests {
         // process; a handle that outlives its supervisor still says it was given one.
         assert!(!ControlHandle::noop().is_attached());
         let (sender, rx) = control_channel();
-        let handle = ControlHandle::new(sender);
+        let handle = ControlHandle::new(sender, Roster::default());
         assert!(handle.is_attached());
         drop(rx);
         assert!(handle.is_attached());
+    }
+
+    #[test]
+    fn a_roster_reaches_what_the_family_dispatch_reaches() {
+        // The run's judgement and the supervisor's family dispatch read one rule: the entry
+        // spelt as the name, or a family anchored on its copy 0 that the name fans out over.
+        // A fold of a lone service is neither, so the supervisor would not reach it either.
+        let roster = Roster::default();
+        for name in ["web", "pool.0", "pool.1", "lone.1", "ops/builder"] {
+            roster.insert(name.into());
+        }
+        let rows = [
+            ("web", true),
+            ("WEB", false),
+            ("pool", true),
+            ("POOL", true),
+            ("pool.1", true),
+            ("lone", false),
+            ("lone.1", true),
+            ("ops/builder", true),
+            ("develop/ops/builder", false),
+            ("nosuch", false),
+        ];
+        for (name, reached) in rows {
+            assert_eq!(roster.reaches(name), reached, "{name}");
+        }
+
+        let (sender, _rx) = control_channel();
+        let handle = ControlHandle::new(sender, roster.clone());
+        assert!(!handle.lacks_service("web"), "a clone shares the set");
+        roster.remove("web");
+        assert!(handle.lacks_service("web"), "a removed service is lacked");
+        assert!(
+            !ControlHandle::noop().lacks_service("nosuch"),
+            "a detached handle has no supervisor to judge a name"
+        );
     }
 
     #[test]
@@ -547,7 +643,7 @@ mod tests {
         // request it carries back — and with it the ack, which releases the waiter.
         let stop = StopToken::new();
         let (sender, rx) = control_channel();
-        let handle = ControlHandle::new(sender);
+        let handle = ControlHandle::new(sender, Roster::default());
         drop(rx);
         let waiter = handle
             .send_family_awaiting(ServiceControl::Stop("svc".into()), &stop)

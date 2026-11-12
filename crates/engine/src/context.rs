@@ -485,7 +485,7 @@ mod tests {
     /// reaches the supervisor and knows which service it is.
     #[test]
     fn every_stamped_handle_survives_the_other_builders() {
-        use crate::control::{control_channel, ControlHandle, ServiceControl};
+        use crate::control::{control_channel, ControlHandle, Roster, ServiceControl};
         use crate::testutil::RecordingReporter;
         use crate::trace::{NodeKind, TraceEvent, TraceHandle, TraceSink};
         use std::sync::{Arc, Mutex};
@@ -506,7 +506,7 @@ mod tests {
                 Arc::new(crate::logclock::EpochLogClock),
             ))
             .with_node(7)
-            .with_control(ControlHandle::new(sender))
+            .with_control(ControlHandle::new(sender, Roster::default()))
             .with_service("svc")
             .with_stop(StopToken::new())
             .with_pushed_sandbox(SandboxPolicy::new(afkd_lang::SettingsTree::default()));

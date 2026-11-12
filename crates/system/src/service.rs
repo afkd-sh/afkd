@@ -1432,7 +1432,7 @@ mod tests {
         // lifecycle verb holds a detached handle and an unresolvable `self`. The send's
         // breadcrumb reaches the recorder, and `afkd.stop(self)` arrives on the channel
         // as `Stop("svc")`, sent when the code ends.
-        use afkd_engine::control::{control_channel, ControlHandle, ServiceControl};
+        use afkd_engine::control::{control_channel, ControlHandle, Roster, ServiceControl};
         use afkd_engine::testutil::RecordingReporter;
 
         let dir = TempDir::new().unwrap();
@@ -1463,7 +1463,7 @@ mod tests {
         let (tx, rx) = control_channel();
         let base = base_in(&dir)
             .with_report(rec.handle("svc"))
-            .with_control(ControlHandle::new(tx))
+            .with_control(ControlHandle::new(tx, Roster::default()))
             .with_service("svc");
         assert_eq!(runner.run_once(&base), Signal::Proceed);
         assert_eq!(rec.snapshot(), vec!["step:svc:▶ coder".to_owned()]);
@@ -2027,7 +2027,7 @@ mod tests {
     /// reload's new capacity is the one a long-lived runner restores.
     #[test]
     fn reset_capacity_restores_the_declared_capacity_on_both_entries() {
-        use afkd_engine::control::{control_channel, ControlHandle};
+        use afkd_engine::control::{control_channel, ControlHandle, Roster};
         use afkd_engine::testutil::{RecordingReporter, RecordingSink};
 
         let config = v2_config(&resetting_site(2));
@@ -2053,7 +2053,7 @@ mod tests {
             base_in(work)
                 .with_trace(handle)
                 .with_report(rec.handle("site"))
-                .with_control(ControlHandle::new(sender))
+                .with_control(ControlHandle::new(sender, Roster::default()))
         };
         let lane_lines = |narration: &RecordingSink| -> Vec<String> {
             narration
