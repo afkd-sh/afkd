@@ -310,9 +310,9 @@ struct Edge {
     span: Span,
 }
 
-/// An agent's `session per_claim` (§7.5, §9.4): the file and span of the word, and the
+/// An agent's `session per_item` (§7.5, §9.4): the file and span of the word, and the
 /// `<package>.session` a hint can name, which only a kind declared with sessions has.
-struct PerClaim {
+struct PerItem {
     file: FileId,
     span: Span,
     session: Option<String>,
@@ -380,9 +380,9 @@ struct Checker<'a> {
     defaulted_reads: HashMap<(FileId, Span), (String, String)>,
     /// Each agent a slot or proc names, and where the name is read.
     agent_refs: Vec<(Owner, DeclKey, Span)>,
-    /// Each agent whose `session` is `per_claim`: where that word is, and the
+    /// Each agent whose `session` is `per_item`: where that word is, and the
     /// `session` call its kind's package has.
-    agent_per_claim: HashMap<DeclKey, PerClaim>,
+    agent_per_item: HashMap<DeclKey, PerItem>,
     /// The constants, locals and parameters already reported as the wrong type for a
     /// use, by declaration file and start and the type the use expected.
     mistyped: HashSet<(FileId, usize, String)>,
@@ -812,7 +812,7 @@ impl<'a> Checker<'a> {
             slot_called: None,
             defaulted_reads: HashMap::new(),
             agent_refs: Vec::new(),
-            agent_per_claim: HashMap::new(),
+            agent_per_item: HashMap::new(),
             mistyped: HashSet::new(),
             reads: resolved.reads,
             charged: HashSet::new(),

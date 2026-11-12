@@ -2709,7 +2709,7 @@ builder :: claude.agent(
   timeout=45m,
   model="opus",
   permission_mode=.bypass_permissions,
-  session=.per_claim,
+  session=.per_item,
 )
 
 critic :: claude.agent(
@@ -2744,7 +2744,7 @@ build_and_review :: proc(run: afkd.Run) {
 }
 ```
 
-- `session=.per_claim` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
+- `session=.per_item` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
 - The critic may read and run what it likes, but `deny` takes away editing and committing, so it can only judge.
 - `break` leaves the loop as soon as the verdict file exists. The run's directory is new for each attempt, so a verdict from an earlier attempt never counts.
 - The agents run inside a sandbox, through the service's `sandbox` setting. An agent's command-line tool needs the network and its own files, so this sandbox gives it the host's network and binds its configuration, unlike chapter 7's `build_jail`. The plugin's actions run in the plugin's own process, outside it.
@@ -2794,7 +2794,7 @@ builder :: claude.agent(
   timeout=45m,
   model="opus",
   permission_mode=.bypass_permissions,
-  session=.per_claim,
+  session=.per_item,
 )
 
 critic :: claude.agent(

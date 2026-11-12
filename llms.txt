@@ -360,7 +360,7 @@ enum's member, `.high`, and a list as a list, `allow=[ "Bash", "Read" ]`.
 |-------------------|---------------|-------------------------------------------|--------------|
 | `timeout`         | all           | `duration`                                | `1h`         |
 | `skills`          | all           | `List[str]` (Skills, below)               | `[ ]`        |
-| `session`         | all           | `.fresh`, `.per_claim`, `.shared`         | `.fresh`     |
+| `session`         | all           | `.fresh`, `.per_item`, `.shared`          | `.fresh`     |
 | `model`           | claude, codex | `str`, forwarded verbatim                 | the vendor's |
 | `effort`          | claude        | `.low` to `.max` (a `claude.Effort`)      | the vendor's |
 | `effort`          | codex         | `.minimal` to `.xhigh` (a `codex.Effort`) | the vendor's |
@@ -429,7 +429,7 @@ is missing, not a string`. A proc takes or returns a typed agent as messages pri
 one fits its own `[T]` or `[T?]`, never a plain `claude.Agent`, which replies with text.
 `claude.Agent[T]?` is an optional one.
 
-**Sessions.** `session=.fresh`, the default, makes every call a cold start. `.per_claim`
+**Sessions.** `session=.fresh`, the default, makes every call a cold start. `.per_item`
 gives each claimed card, issue or merge request its own conversation, resumed whenever
 that item comes back — valid only under a claim-bearing trigger, so an agent with it used
 by a service whose trigger claims nothing is an error. `.shared` keeps one conversation
@@ -1161,7 +1161,7 @@ import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 
-coder :: claude.agent(timeout=2h, model="opus", session=.per_claim)
+coder :: claude.agent(timeout=2h, model="opus", session=.per_item)
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
@@ -1373,7 +1373,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   short of its typed signature or with too many parameters, `self` outside a service's
   slots.
 - **agents, scopes, daemon and plugins**: the old `agent(kind) { … }` form, an argument
-  invalid for the kind, `session=.per_claim` under a trigger that claims nothing, a
+  invalid for the kind, `session=.per_item` under a trigger that claims nothing, a
   non-scope after `with`, every slot wrapped in one sandbox, a `daemon` block outside
   `main`, `listen` without `password`,
   `password none`, an empty password, a password that is `nil` at load or falls back to
@@ -1592,7 +1592,7 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
 3. **A relative `work_dir`.** If you write the key, the value must be absolute — even
    `"."` is an error — and under a sandbox it must also be bound, or the commands start
    somewhere that does not exist in the box (an `afkd lint` finding).
-4. **`session=.per_claim` under a trigger that claims nothing.** It needs a tracker; on a
+4. **`session=.per_item` under a trigger that claims nothing.** It needs a tracker; on a
    clock, watch or webhook service it is an error. Use `session=.shared` for one
    conversation per service.
 5. **Blocking in `on_run`.** A foreground command that never returns holds its run, and

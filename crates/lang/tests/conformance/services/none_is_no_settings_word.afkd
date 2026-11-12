@@ -11,11 +11,11 @@ jail :: sandbox {
 
 cold :: claude.agent(
   model="opus",
-  session=.none, // error: enum { fresh, per_claim, shared } has no member "none" // hint: its members are .fresh, .per_claim and .shared
+  session=.none, // error: enum { fresh, per_item, shared } has no member "none" // hint: its members are .fresh, .per_item and .shared
 )
 
 dotted :: codex.agent(
-  session=none, // error: unknown name "none" // note: an enum value is written with a leading dot // hint: write one of .fresh, .per_claim or .shared
+  session=none, // error: unknown name "none" // note: an enum value is written with a leading dot // hint: write one of .fresh, .per_item or .shared
 )
 
 develop :: service(manual) {

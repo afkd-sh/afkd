@@ -356,7 +356,7 @@ pub struct KindSchema {
     /// What a trigger's `on_run` is passed; empty for a worker.
     pub on_run: Vec<SlotParam>,
     /// A trigger that takes one card, issue or merge request per run, so afkd's claim
-    /// keys and `session per_claim` apply.
+    /// keys and `session per_item` apply.
     pub claims: bool,
     /// A worker's reply fields beyond the core ones, by name: a manifest's.
     pub reply: BTreeMap<String, ValueType>,
@@ -495,7 +495,7 @@ pub fn worker_common() -> Schema {
         Key::new("skills", ValueType::list(ValueType::string())).default(Value::List(Vec::new())),
         Key::new(
             "session",
-            ValueType::words(&["fresh", "per_claim", "shared"]),
+            ValueType::words(&["fresh", "per_item", "shared"]),
         )
         .default(str_value("fresh")),
     ])
@@ -2137,7 +2137,7 @@ mod tests {
         assert_eq!(&claude.names()[..3], ["timeout", "skills", "session"]);
         assert_eq!(
             claude.key("session").unwrap().ty,
-            ValueType::words(&["fresh", "per_claim", "shared"])
+            ValueType::words(&["fresh", "per_item", "shared"])
         );
     }
 
@@ -2155,7 +2155,7 @@ mod tests {
             diag.labels[0].message.clone()
         };
         assert_eq!(
-            hint("session", "none", &["fresh", "per_claim", "shared"]),
+            hint("session", "none", &["fresh", "per_item", "shared"]),
             "write session fresh"
         );
         assert_eq!(
@@ -2168,7 +2168,7 @@ mod tests {
             "write one of its words, such as network wired"
         );
         assert_eq!(
-            hint("session", "nope", &["fresh", "per_claim", "shared"]),
+            hint("session", "nope", &["fresh", "per_item", "shared"]),
             "write one of its words, such as session fresh"
         );
     }

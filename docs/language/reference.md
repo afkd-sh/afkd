@@ -3105,7 +3105,7 @@ The call's arguments are the agent's settings, each named-only:
 | --- | --- | --- | --- | --- |
 | `timeout` | every kind | `duration` | `1h` | the deadline of one call; above `0s` |
 | `skills` | every kind | `List[str]` | `[ ]` | skill names, resolved as below |
-| `session` | every kind | `.fresh`, `.per_claim` or `.shared` | `.fresh` | which conversation a call to the agent continues (§7.5) |
+| `session` | every kind | `.fresh`, `.per_item` or `.shared` | `.fresh` | which conversation a call to the agent continues (§7.5) |
 | `model` | `claude`, `codex` | `str` | the vendor's | passed to the vendor as written |
 | `effort` | `claude` | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh` or `.max` | the vendor's | |
 | `effort` | `codex` | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high` or `.xhigh` | the vendor's | |
@@ -3153,7 +3153,7 @@ critic :: claude.agent(
 - `echoer.deep_agent takes no rules in allow`, or `in deny`, at a rule given a plugin kind. Hint: `write the tool's name alone: "Bash"`.
 - `model is named-only`, for a positional argument a setting takes, as in `claude.agent("sonnet")`. Hint: `pass it by name: model="sonnet"`. One no setting takes, such as `claude.agent([ 1 ])`, is `claude.agent takes 0 positional arguments` (§3.7).
 - `missing argument budget of kanban.fast_agent`, for a setting the manifest marks `required`.
-- `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh`, or `did you mean .high?`. A `session` or `permission_mode` member names its enum by its members: `enum { fresh, per_claim, shared } has no member "none"`.
+- `codex.Effort has no member "max"`. Hint: `its members are .minimal, .low, .medium, .high and .xhigh`, or `did you mean .high?`. A `session` or `permission_mode` member names its enum by its members: `enum { fresh, per_item, shared } has no member "none"`.
 - `expected claude.Effort, found codex.Effort`, with the note `parameter effort of claude.agent takes a claude.Effort`.
 - `unknown name "high"`, for a member written without its dot, with the note `an enum value is written with a leading dot`. Hint: `write .high`.
 - `expected List[str], found str`, for `skills="review"`, with the note `parameter skills of claude.agent takes a List[str]`. Hint: `write [ "review" ]`.
@@ -3364,17 +3364,17 @@ The `session` setting says which conversation a call to the agent continues:
 | `session` | A call to the agent |
 | --- | --- |
 | `.fresh` | starts a new conversation, every time |
-| `.per_claim` | continues the conversation of the claimed item the run works on, resumed whenever that item comes back |
+| `.per_item` | continues the conversation of the claimed item the run works on, resumed whenever that item comes back |
 | `.shared` | continues one conversation of this agent in this service |
 
 - Conversations are always scoped by the service and the agent, so two services, or two agents of one service, never share one.
-- `.per_claim` is valid only where every service that calls the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `.per_claim` (§18.1). Making a session with the agent, as in `claude.session(coder)`, is not a use either rule counts, since a call on the session continues the session's own conversation. A call to the agent, or the agent passed to a proc, still is.
+- `.per_item` is valid only where every service that calls the agent, directly or through procs, has a trigger that claims work (§11.9). A script claims nothing, so an agent its `main` reaches, directly or through procs, takes no `.per_item` (§18.1). Making a session with the agent, as in `claude.session(coder)`, is not a use either rule counts, since a call on the session continues the session's own conversation. A call to the agent, or the agent passed to a proc, still is.
 
 **Session values.** Code that picks which calls share a conversation makes one with a call, its kind's package's `session`, as `claude.agent` names the call that makes an agent:
 
 - `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]`, and `codex.session(agent: codex.Agent[T], ~key: str? = nil) -> codex.Session[T]`. The session replies as its agent does.
 - **No key** makes a new conversation that lasts as long as the run. Nothing else can name it.
-- **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, key=card.key)` is what `per_claim` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
+- **A key** resumes the conversation stored under it for this service and agent, or starts it when there is none, and it carries across runs. The key is the `session` setting's key space: `claude.session(coder, key=card.key)` is what `per_item` does, with the key written. `key` is named-only, so `claude.session(coder, "notes")` is §3.7's argument error. An empty key fails the run.
 - **A local agent** (§7.1) keeps no conversation across runs, so a session made on one takes no key; with none it is a conversation that lasts the run, as any keyless session is.
 - **Calling.** `chat(prompt)` is a call to the session's agent, with its reply type, timeout, argument and failure rules (§7.3), that continues the session's conversation whatever the agent's `session` setting. It takes the settings a call sets for itself too, `chat(prompt, effort=.high)`, and keeps the conversation with them. A call to the agent itself stays governed by the setting.
 - **A handle.** A session is passed, returned, and stored in locals, lists, maps and struct fields; a copy names the same conversation (§2.12). Its fields are its kind's spend, summed over the calls on its conversation this run (§7.4), and it does not interpolate. `==` is true when two name the same conversation, so two `claude.session(coder)` are never equal.
@@ -3386,7 +3386,7 @@ import "afkd"
 import "agent:claude"
 import "@acme/kanban"
 
-coder :: claude.agent(model="opus", session=.per_claim)
+coder :: claude.agent(model="opus", session=.per_item)
 
 develop :: service(kanban) {
   board     "Engineering — エンジニアリング"
@@ -3422,9 +3422,9 @@ The call to `coder` continues the card's own conversation, `chat` one that ends 
 
 **Errors**
 
-- `session=.per_claim needs a trigger that claims work`, at the argument, with the note `agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing`. Hint: `drop session=.per_claim, or use the agent only under a claiming trigger`.
-- `session=.per_claim needs a trigger that claims work`, at the argument, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session=.shared, or make a session with claude.session(…)`, or `write session=.shared` for a plugin kind.
-- `enum { fresh, per_claim, shared } has no member "none"`. Hint: `its members are .fresh, .per_claim and .shared` (§7.2).
+- `session=.per_item needs a trigger that claims work`, at the argument, with the note `agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing`. Hint: `drop session=.per_item, or use the agent only under a claiming trigger`.
+- `session=.per_item needs a trigger that claims work`, at the argument, for an agent a script's `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session=.shared, or make a session with claude.session(…)`, or `write session=.shared` for a plugin kind.
+- `enum { fresh, per_item, shared } has no member "none"`. Hint: `its members are .fresh, .per_item and .shared` (§7.2).
 - `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session takes a claude.Agent`.
 - `expected str?, found int`, with the note `parameter key of claude.session takes a str?`.
 - `key is named-only`, for a key passed by position. Hint: `pass it by name: key="notes"` (§3.7).
@@ -3494,7 +3494,7 @@ comment :: proc(card: kanban.Card, text: str) {
   if err != nil { fail("kanban.comment: #{err.message}") }
 }
 
-creator :: claude.agent(model="sonnet", session=.per_claim)
+creator :: claude.agent(model="sonnet", session=.per_item)
 
 groom :: service(kanban) {
   board     "Engineering — エンジニアリング"
@@ -4116,7 +4116,7 @@ The compiled-in kinds' slots:
 | `fswatch` | `on_run` | `run: afkd.Run, changes: List[str]` |
 | `webhook` | `on_run` | `run: afkd.Run, request: webhook.Request` |
 
-A compiled-in kind claims nothing, so none of them takes `session=.per_claim` agents (§7.5) or grows an `instances auto` pool (§10.6).
+A compiled-in kind claims nothing, so none of them takes `session=.per_item` agents (§7.5) or grows an `instances auto` pool (§10.6).
 
 **Errors**
 
@@ -6645,7 +6645,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; recursion; expression statements | §4.2, §4.3, §4.8, §6 |
 | Statements | assignment; `if`, `for`, `break` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
-| Agents | the retired form; arguments of another kind; `timeout`; `session=.per_claim` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
+| Agents | the retired form; arguments of another kind; `timeout`; `session=.per_item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; `priority` without a lane | §8, §9 |
 | Services | kinds and their imports; `on_run`; slot signatures; `instances`, `icon` and `description`; `self` | §10, §11 |
 | Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; a service or lane named by its value, and a literal one the config does not declare; `self` with a `daemon`, and a literal endpoint that is not a `host[:port]`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
@@ -6879,7 +6879,7 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afkd` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
 - It declares constants, structs, enums, schemas, type aliases, procs, agents and sandboxes. A queue or a `daemon` block is an error. A service is skipped, as above.
-- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=.per_claim` (§7.5). Write `session=.shared`, or make a session with the kind's `session`, `claude.session(…)`.
+- A script claims nothing, so an agent its `main` reaches, directly or through procs, cannot be `session=.per_item` (§7.5). Write `session=.shared`, or make a session with the kind's `session`, `claude.session(…)`.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 
 ### 18.2 `main`
@@ -6956,7 +6956,7 @@ main :: proc() {
 - `a script's main takes no run`, at `main`, for a `main` with an `afkd.Run` parameter, with the note `the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line`. Hint: `write main :: proc(args: List[str])`, or `write main :: proc()` when the run is its only parameter.
 - `a script's main takes () or (args: List[str])`, at `main`, for any other signature. Hint: `write main :: proc()` for a `main` that declares no parameter, else `write main :: proc(args: List[str])`.
 - `a script cannot name the service <name>, which it skips`, at the name, for code outside the services that names one, when a file with `main` and services runs by hand. Hint: `name it from a service's code, or delete main to make this file a daemon config`.
-- `session=.per_claim needs a trigger that claims work`, at the argument, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session=.shared, or make a session with claude.session(…)`, or `write session=.shared` for a plugin kind.
+- `session=.per_item needs a trigger that claims work`, at the argument, for an agent `main` reaches, with the note `agent "coder" is used by the script's main (kiwi.afkd:9), and a script claims nothing`. Hint: `write session=.shared, or make a session with claude.session(…)`, or `write session=.shared` for a plugin kind.
 
 **Warnings**
 

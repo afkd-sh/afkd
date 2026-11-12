@@ -2631,16 +2631,16 @@ daemon.afkd:8:17: error: on_claim under service(kanban) takes no run: it runs be
   on_claim proc(run: afkd.Run, card: kanban.Card) {
                 ^^^^^^^^^^^^^
   hint: write on_claim proc(card: kanban.Card)
-== settings/session_per_claim ==
-daemon.afkd:3:11: error: session=.per_claim needs a trigger that claims work
-  session=.per_claim,
-          ^^^^^^^^^^
+== settings/session_per_item ==
+daemon.afkd:3:11: error: session=.per_item needs a trigger that claims work
+  session=.per_item,
+          ^^^^^^^^^
   note: agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing
-  hint: drop session=.per_claim, or use the agent only under a claiming trigger
-== settings/session_per_claim_in_a_script ==
-daemon.afkd:3:11: error: session=.per_claim needs a trigger that claims work
-  session=.per_claim,
-          ^^^^^^^^^^
+  hint: drop session=.per_item, or use the agent only under a claiming trigger
+== settings/session_per_item_in_a_script ==
+daemon.afkd:3:11: error: session=.per_item needs a trigger that claims work
+  session=.per_item,
+          ^^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afkd:6), and a script claims nothing
   hint: write session=.shared, or make a session with claude.session(…)
 == settings/plugin_setting_without_a_file ==

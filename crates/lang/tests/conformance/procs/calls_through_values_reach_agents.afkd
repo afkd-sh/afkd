@@ -5,7 +5,7 @@
 import "afkd"; import "service:daily"; import "agent:claude"
 
 groomer :: claude.agent(
-  session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afkd:17), and service(daily) claims nothing // hint: drop session=.per_claim, or use the agent only under a claiming trigger
+  session=.per_item, // error: session=.per_item needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afkd:17), and service(daily) claims nothing // hint: drop session=.per_item, or use the agent only under a claiming trigger
 )
 
 groom :: proc() {

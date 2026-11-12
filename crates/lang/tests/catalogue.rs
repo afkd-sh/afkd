@@ -2844,14 +2844,14 @@ fn cases() -> Vec<Case> {
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
-            "settings/session_per_claim",
-            "session=.per_claim needs a trigger that claims work",
-            "import \"afkd\"; import \"service:daily\"; import \"agent:claude\"\ngroomer :: claude.agent(\n  session=.per_claim,\n)\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
+            "settings/session_per_item",
+            "session=.per_item needs a trigger that claims work",
+            "import \"afkd\"; import \"service:daily\"; import \"agent:claude\"\ngroomer :: claude.agent(\n  session=.per_item,\n)\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
         ),
         main_case(
-            "settings/session_per_claim_in_a_script",
-            "session=.per_claim needs a trigger that claims work",
-            "import \"agent:claude\"\ncoder :: claude.agent(\n  session=.per_claim,\n)\n\nmain :: proc(args: List[str]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
+            "settings/session_per_item_in_a_script",
+            "session=.per_item needs a trigger that claims work",
+            "import \"agent:claude\"\ncoder :: claude.agent(\n  session=.per_item,\n)\n\nmain :: proc(args: List[str]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
         ),
         main_case(
             "settings/plugin_setting_without_a_file",

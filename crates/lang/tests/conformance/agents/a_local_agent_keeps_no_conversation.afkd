@@ -7,7 +7,7 @@ import "agent:claude"
 
 talk :: proc(model: str) {
   shared := claude.agent(model=model, session=.shared) // error: a local agent cannot keep a conversation // hint: declare it with ::, as in shared :: claude.agent(model=model, session=.shared)
-  claimed := claude.agent(session=.per_claim) // error: a local agent cannot keep a conversation // hint: declare it with ::, as in claimed :: claude.agent(session=.per_claim)
+  claimed := claude.agent(session=.per_item) // error: a local agent cannot keep a conversation // hint: declare it with ::, as in claimed :: claude.agent(session=.per_item)
   fresh := claude.agent(model=model, session=.fresh)
   writer := claude.agent(model=model)
   kept := claude.session(writer, key="notes") // error: a local agent cannot keep a conversation // hint: declare it with ::, as in writer :: claude.agent(model=model)

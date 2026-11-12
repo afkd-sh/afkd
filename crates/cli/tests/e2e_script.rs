@@ -2464,13 +2464,13 @@ fn a_scripts_service_error_is_reported_by_hand() {
 }
 
 #[test]
-fn a_scripts_per_claim_agent_is_refused_before_it_runs() {
-    // A script claims nothing, so a `session per_claim` agent its main sends to has no
+fn a_scripts_per_item_agent_is_refused_before_it_runs() {
+    // A script claims nothing, so a `session per_item` agent its main sends to has no
     // conversation to keep: the load refuses it, and no agent is called.
     let place = Place::new();
     let file = place.write(
         "kiwi.afkd",
-        "import \"agent:claude\"\nimport \"std:io\"\n\ncoder :: claude.agent(\n  model=\"haiku\",\n  session=.per_claim,\n)\n\nmain :: proc(args: List[str]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
+        "import \"agent:claude\"\nimport \"std:io\"\n\ncoder :: claude.agent(\n  model=\"haiku\",\n  session=.per_item,\n)\n\nmain :: proc(args: List[str]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
     );
     let path = file.to_str().unwrap();
     for argv in [vec![path], vec!["validate", path]] {
@@ -2478,7 +2478,7 @@ fn a_scripts_per_claim_agent_is_refused_before_it_runs() {
         let report = text(&out.stdout) + &text(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{argv:?}: {report}");
         for want in [
-            "session=.per_claim needs a trigger that claims work",
+            "session=.per_item needs a trigger that claims work",
             "agent \"coder\" is used by the script's main (",
             "kiwi.afkd:9), and a script claims nothing",
             "write session=.shared, or make a session with claude.session(…)",

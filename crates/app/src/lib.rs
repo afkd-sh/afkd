@@ -474,8 +474,8 @@ fn collect_claim_refs(
                 key: entry.key.clone(),
                 line: entry.line,
                 problem: format!(
-                    "a `per_claim` session keys the conversation by the claimed unit, \
-                     but the `{kind}` trigger claims none — drop `session=.per_claim`, or \
+                    "a `per_item` session keys the conversation by the claimed unit, \
+                     but the `{kind}` trigger claims none — drop `session=.per_item`, or \
                      use the agent only under a claiming trigger"
                 ),
             });
@@ -3976,10 +3976,10 @@ role = "worker"
     }
 
     /// The keyless-gate refusal speaks v2: the only source of a `@{run:thread}` in a
-    /// setting is `session=.per_claim`, so the message names that session, never the
+    /// setting is `session=.per_item`, so the message names that session, never the
     /// internal session-key template it lowers to.
     #[test]
-    fn a_per_claim_session_under_a_keyless_trigger_names_the_v2_session() {
+    fn a_per_item_session_under_a_keyless_trigger_names_the_v2_session() {
         use afkd_lang::SettingsEntry;
 
         let agent = Agent {
@@ -4012,20 +4012,20 @@ role = "worker"
             "{error:?}"
         );
         let text = error.to_string();
-        assert!(text.contains("a `per_claim` session"), "{text}");
+        assert!(text.contains("a `per_item` session"), "{text}");
         assert!(text.contains("the `daily` trigger claims none"), "{text}");
-        assert!(text.contains("drop `session=.per_claim`"), "{text}");
+        assert!(text.contains("drop `session=.per_item`"), "{text}");
         assert!(!text.contains("run:thread"), "{text}");
     }
 
     /// §7.5: a send to a session continues that session, so a claim-less service that only
-    /// opens sessions with a `per_claim` agent, bare and parenthesised, keyed and not,
+    /// opens sessions with a `per_item` agent, bare and parenthesised, keyed and not,
     /// builds: the keyless gate counts no `@{run:thread}` it never resolves.
     #[test]
-    fn a_claimless_service_that_only_opens_a_per_claim_agents_session_validates() {
+    fn a_claimless_service_that_only_opens_a_per_item_agents_session_validates() {
         let src = format!(
             "{}; import \"agent:claude\"\n\n\
-             groomer :: claude.agent(session=.per_claim)\n\n\
+             groomer :: claude.agent(session=.per_item)\n\n\
              nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
              on_run proc(run: afkd.Run) {{\n    \
              chat := claude.session(groomer)\n    \

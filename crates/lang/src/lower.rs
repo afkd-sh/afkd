@@ -48,8 +48,8 @@ const RUN_REF: &str = "@{run:";
 /// The run's scratch dir, which the runtime binds into every sandbox (§10.1).
 const SCRATCH_BIND: &str = "@{run:scratch_dir}";
 
-/// The key a `per_claim` session is kept under: the claimed item's thread (§9.4).
-const CLAIM_SESSION: &str = "@{run:thread}";
+/// The key a `per_item` session is kept under: the claimed item's thread (§9.4).
+const ITEM_SESSION: &str = "@{run:thread}";
 
 /// Trigger keys v1 spells differently, by kind (§20.2).
 const TRIGGER_KEYS: [(&str, &str, &str); 2] =
@@ -963,7 +963,7 @@ fn bind_scratch(policy: &SettingsTree, line: usize) -> SettingsTree {
 }
 
 /// An agent's settings with `session`'s word as the key the worker keeps its
-/// conversation under (§9.4): no key for `fresh`, the claim's thread for `per_claim`,
+/// conversation under (§9.4): no key for `fresh`, the claim's thread for `per_item`,
 /// and `shared` as it is.
 fn session_key(settings: &SettingsTree) -> SettingsTree {
     let entries = settings
@@ -976,7 +976,7 @@ fn session_key(settings: &SettingsTree) -> SettingsTree {
             };
             let key = match word {
                 "fresh" => return None,
-                "per_claim" => CLAIM_SESSION,
+                "per_item" => ITEM_SESSION,
                 other => other,
             };
             Some(SettingsEntry {
@@ -1417,7 +1417,7 @@ mod tests {
                 .map(str::to_owned)
         };
         assert_eq!(session("fresh"), None);
-        assert_eq!(session("per_claim").as_deref(), Some(CLAIM_SESSION));
+        assert_eq!(session("per_item").as_deref(), Some(ITEM_SESSION));
         assert_eq!(session("shared").as_deref(), Some("shared"));
         let kept = session_key(&tree_of(&[("model", &["opus"]), ("session", &["fresh"])]));
         assert_eq!(kept, tree_of(&[("model", &["opus"])]));

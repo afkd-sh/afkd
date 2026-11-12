@@ -226,7 +226,7 @@ discusser :: claude.agent(
   skills=[ "@test/kanban/kanban" ],
   allow=[ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch" ],
   deny=GIT_WRITES,
-  session=.per_claim,
+  session=.per_item,
 )
 
 // Fetches refs in the shared checkout, read inside a throwaway worktree.

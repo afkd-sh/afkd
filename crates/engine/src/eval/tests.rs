@@ -73,7 +73,7 @@ use super::{Evaluator, Fault, Interpreter, Val};
 mod parity;
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
-/// work, so an agent of a service of it may keep a `per_claim` session, and has a
+/// work, so an agent of a service of it may keep a `per_item` session, and has a
 /// pre-run hook `on_claim`, passed the card alone, and post-run hooks `on_done`, `on_fail`
 /// and `on_park`, each passed the run, the card and the outcome. Its worker kind `scorer` replies
 /// four fields beyond the core ones, one of them a `turns` of its own. It declares the
@@ -4795,9 +4795,9 @@ fn a_failed_send_never_fails_the_run() {
 /// §9.4's three modes, as the key each agent's worker keeps its conversation under and
 /// the `(service, agent, claim)` triple the claude and codex workers fold it with
 /// (`plan_session`, whose own tests pin the folding per mode): `fresh` has no key, a cold
-/// start every send; `per_claim` is the claim's thread; `shared` is one constant key.
+/// start every send; `per_item` is the claim's thread; `shared` is one constant key.
 #[test]
-fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
+fn session_fresh_per_item_and_shared_key_by_service_and_agent() {
     let src = service(
         "a := cold(\"one\")\nb := groomer(\"two\")\nc := keeper(\"three\")\n$ echo #{a ?? \"\"} #{b ?? \"\"} #{c ?? \"\"}",
         "",
@@ -4813,7 +4813,7 @@ fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
         "on_run proc(run: afkd.Run, card: kanban.Card)",
         1,
     )
-        + "\ncold :: claude.agent(\n  session=.fresh,\n)\n\ngroomer :: claude.agent(\n  session=.per_claim,\n)\n\nkeeper :: codex.agent(\n  session=.shared,\n)\n";
+        + "\ncold :: claude.agent(\n  session=.fresh,\n)\n\ngroomer :: claude.agent(\n  session=.per_item,\n)\n\nkeeper :: codex.agent(\n  session=.shared,\n)\n";
     let h = Harness::files(&[("daemon.afkd", &src)]);
     let session = |name: &str| {
         let agent = h.config.agents.iter().find(|a| a.name == name).unwrap();

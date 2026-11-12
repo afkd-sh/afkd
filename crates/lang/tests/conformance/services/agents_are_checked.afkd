@@ -18,7 +18,7 @@ zero :: claude.agent(
 )
 
 sessioned :: claude.agent(
-  session=.per_claim, // error: session=.per_claim needs a trigger that claims work // note: agent "sessioned" is used by service "ticker" (daemon.afkd:58), and service(interval) claims nothing // hint: drop session=.per_claim, or use the agent only under a claiming trigger
+  session=.per_item, // error: session=.per_item needs a trigger that claims work // note: agent "sessioned" is used by service "ticker" (daemon.afkd:58), and service(interval) claims nothing // hint: drop session=.per_item, or use the agent only under a claiming trigger
 )
 
 fast :: kanban.fast_agent(

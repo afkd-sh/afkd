@@ -1551,7 +1551,7 @@ Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 
 ### Sessions
 
-`session=.fresh`, the default, starts every call cold. `session=.shared` keeps one conversation for the agent in each service that uses it. `session=.per_claim` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work.
+`session=.fresh`, the default, starts every call cold. `session=.shared` keeps one conversation for the agent in each service that uses it. `session=.per_item` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work.
 
 ```afkd
 import "afkd"
@@ -1559,7 +1559,7 @@ import "agent:claude"
 import "service:manual"
 import "@acme/kanban"
 
-worker :: claude.agent(timeout=2h, session=.per_claim)
+worker :: claude.agent(timeout=2h, session=.per_item)
 
 pairing :: claude.agent(timeout=30m, session=.shared)
 
@@ -2285,7 +2285,7 @@ import "agent:claude"
 import "std:fs"
 import "@acme/kanban"
 
-coder :: claude.agent(timeout=2h, session=.per_claim)
+coder :: claude.agent(timeout=2h, session=.per_item)
 
 work :: proc(run: afkd.Run, card: kanban.Card) {
   task := ""

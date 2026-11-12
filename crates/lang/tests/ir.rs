@@ -509,7 +509,7 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         panic!("read_write is a list: {jail:?}");
     };
     assert_eq!(binds[3], text("/home/user/.cargo/"));
-    // `session per_claim` is the enum word.
+    // `session per_item` is the enum word.
     let discusser = program
         .agents
         .iter()
@@ -517,7 +517,7 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         .expect("the discusser agent");
     assert_eq!(
         discusser.settings.get("session"),
-        Some(&SettingValue::Word("per_claim".into()))
+        Some(&SettingValue::Word("per_item".into()))
     );
     // Each slot names everything its kind passes: the run, except to `on_claim`, which
     // runs before it.

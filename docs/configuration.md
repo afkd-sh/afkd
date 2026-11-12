@@ -85,7 +85,7 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 |-------------------|----------------|-------------------------------------------------------|-------------------------|
 | `timeout`         | all            | `duration`                                            | `1h`                    |
 | `skills`          | all            | `List[str]`, resolved as [Skills](#skills) says       | `[ ]`                   |
-| `session`         | all            | `.fresh`, `.per_claim` or `.shared` ([Sessions](#sessions)) | `.fresh`         |
+| `session`         | all            | `.fresh`, `.per_item` or `.shared` ([Sessions](#sessions)) | `.fresh`           |
 | `model`           | claude, codex  | `str`, forwarded verbatim                             | the vendor's            |
 | `effort`          | claude         | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh`, `.max` | the vendor's    |
 | `effort`          | codex          | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high`, `.xhigh` | the vendor's |
@@ -263,7 +263,7 @@ audit :: proc() -> int {
 
 ### Sessions
 
-`session=.fresh`, the default, makes every call a cold start. `session=.per_claim` gives each
+`session=.fresh`, the default, makes every call a cold start. `session=.per_item` gives each
 claimed card, issue or merge request its own conversation, resumed whenever that item comes
 back — valid only under a claim-bearing trigger, so an agent with it used by a service
 whose trigger claims nothing is an error. `session=.shared` keeps one conversation for this
@@ -1321,7 +1321,7 @@ import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 
-coder :: claude.agent(timeout=2h, model="opus", session=.per_claim)
+coder :: claude.agent(timeout=2h, model="opus", session=.per_item)
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
@@ -1653,7 +1653,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | procs | a path that ends neither on its value nor on `return`, a last line that gives nothing in a proc with `-> T`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
-| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_claim` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
+| agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_item` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
 
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |

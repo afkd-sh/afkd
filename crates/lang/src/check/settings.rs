@@ -1,14 +1,14 @@
 //! The checker's half of the settings checks (lang-v2 §9-§13, §16.3, §16.4, §17.1,
 //! §18.2, §18.3): which schema each body is checked against, and the rules that need more
 //! than one body: a plugin's kinds through the file's imports, a service's lane and
-//! sandbox, which service or script reaches which agent for `session per_claim`, and the
+//! sandbox, which service or script reaches which agent for `session per_item`, and the
 //! plugins' config files. Value checks judge only values known at load and skip the rest.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    and_list, key, param_local, terminates, Checker, Code, FieldKind, Local, Node, Owner, PerClaim,
+    and_list, key, param_local, terminates, Checker, Code, FieldKind, Local, Node, Owner, PerItem,
     SchemaFieldOf, Scope, Site, Slot, To, Why, Words, VALUE,
 };
 use crate::agent::{self, AgentDecl};
@@ -59,7 +59,7 @@ struct Service<'a> {
     claims: bool,
 }
 
-/// Code that runs with no claimed item, where a `session per_claim` agent has no
+/// Code that runs with no claimed item, where a `session per_item` agent has no
 /// conversation to key (§7.5).
 #[derive(Clone, Copy)]
 enum Claimless<'s> {
@@ -791,14 +791,14 @@ impl<'a> Checker<'a> {
             let value = &arg.value;
             self.agent_arg_rules(sc, &found, &param.name, value);
             match param.name.as_str() {
-                "session" if is_member(value, "per_claim") => {
+                "session" if is_member(value, "per_item") => {
                     // A plugin worker kind has no sessions to open (§7.5), nor has a kind
                     // declared without them.
                     let call = matches!(found.kind, ir::Kind::Agent(decl) if decl.session)
                         .then(|| format!("{}.{}", kind.segments[0].name, crate::stdlib::SESSION));
-                    self.agent_per_claim.insert(
+                    self.agent_per_item.insert(
                         key(decl),
-                        PerClaim {
+                        PerItem {
                             file: sc.file,
                             span: value.span,
                             session: call,
@@ -2032,7 +2032,7 @@ impl<'a> Checker<'a> {
             .map(|(name, _)| name.as_str())
     }
 
-    /// §9.4, §13.8, §18.1: an agent whose `session` is `per_claim`, used by code a
+    /// §9.4, §13.8, §18.1: an agent whose `session` is `per_item`, used by code a
     /// script's `main` or a slot of a service whose trigger claims nothing reaches,
     /// directly or through other procs. A name passed as a compiled-in kind's
     /// `session` agent is no use (§7.5). Each is reported once, noting the script's
@@ -2078,10 +2078,10 @@ impl<'a> Checker<'a> {
                 if !owners.contains(owner) {
                     continue;
                 }
-                let Some(per_claim) = self.agent_per_claim.get(agent) else {
+                let Some(per_item) = self.agent_per_item.get(agent) else {
                     continue;
                 };
-                if !reported.insert((per_claim.file, per_claim.span.start)) {
+                if !reported.insert((per_item.file, per_item.span.start)) {
                     continue;
                 }
                 let agent_name = &self.sites[agent].decl.name.name;
@@ -2091,7 +2091,7 @@ impl<'a> Checker<'a> {
                             "agent \"{agent_name}\" is used by the script's main {}, and a script claims nothing",
                             self.at(file, decl.name.span)
                         ),
-                        match &per_claim.session {
+                        match &per_item.session {
                             Some(session) => {
                                 format!("write session=.shared, or make a session with {session}(…)")
                             }
@@ -2105,17 +2105,17 @@ impl<'a> Checker<'a> {
                             self.at(slot.file, slot.service.name.span),
                             slot.kind
                         ),
-                        "drop session=.per_claim, or use the agent only under a claiming trigger"
+                        "drop session=.per_item, or use the agent only under a claiming trigger"
                             .to_owned(),
                     ),
                 };
                 let diag = Diagnostic::error(
-                    per_claim.span,
-                    "session=.per_claim needs a trigger that claims work",
+                    per_item.span,
+                    "session=.per_item needs a trigger that claims work",
                 )
                 .note(note)
                 .hint(hint);
-                diags.push((per_claim.file, diag));
+                diags.push((per_item.file, diag));
             }
         }
         for (file, diag) in diags {
@@ -2405,7 +2405,7 @@ mod tests {
                 ("skills", strings.clone(), true, Default),
                 (
                     "session",
-                    "enum { fresh, per_claim, shared }".to_owned(),
+                    "enum { fresh, per_item, shared }".to_owned(),
                     true,
                     Default
                 ),

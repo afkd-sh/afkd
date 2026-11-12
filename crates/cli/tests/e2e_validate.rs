@@ -216,8 +216,8 @@ fn none_is_no_settings_word_and_password_nil_stays() {
         "error: network has no value \"none\"",
         "hint: write network off",
         "note: network takes off, loopback or host",
-        "error: enum { fresh, per_claim, shared } has no member \"none\"",
-        "hint: its members are .fresh, .per_claim and .shared",
+        "error: enum { fresh, per_item, shared } has no member \"none\"",
+        "hint: its members are .fresh, .per_item and .shared",
     ] {
         assert!(stderr.contains(line), "{line}:\n{stderr}");
     }

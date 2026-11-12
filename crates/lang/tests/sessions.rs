@@ -5,7 +5,7 @@
 //! compares with `==`, and does not interpolate. No plugin worker kind has sessions. What
 //! loads and what each mistake reports are the cases in `conformance/agents/`; these tests
 //! pin the IR a call of a session and `claude.session` lower to, and what a file run by
-//! hand reports for a `session per_claim` agent, which a script, claiming nothing, cannot
+//! hand reports for a `session per_item` agent, which a script, claiming nothing, cannot
 //! use.
 
 use afkd_lang::ast::DefKind;
@@ -119,13 +119,13 @@ notes :: proc() -> {name}.Session {{
 }
 
 #[test]
-fn a_script_run_by_hand_takes_a_per_claim_agent_only_its_services_use() {
+fn a_script_run_by_hand_takes_a_per_item_agent_only_its_services_use() {
     let (dir, installed) = tree(
         r#"import "afkd"; import "agent:claude"
 import "@test/kanban"
 
 coder :: claude.agent(
-  session=.per_claim,
+  session=.per_item,
 )
 
 notes :: claude.agent(
@@ -154,12 +154,12 @@ cards :: service(kanban) {
 }
 
 #[test]
-fn a_per_claim_agent_main_and_a_claimless_service_reach_is_reported_once_for_main() {
+fn a_per_item_agent_main_and_a_claimless_service_reach_is_reported_once_for_main() {
     let (dir, installed) = tree(
         r#"import "afkd"; import "service:daily"; import "agent:claude"
 
 coder :: claude.agent(
-  session=.per_claim,
+  session=.per_item,
 )
 
 ask :: proc(what: str) {
@@ -180,9 +180,9 @@ nightly :: service(daily) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r#"daemon.afkd:4:11: error: session=.per_claim needs a trigger that claims work
-  session=.per_claim,
-          ^^^^^^^^^^
+        r#"daemon.afkd:4:11: error: session=.per_item needs a trigger that claims work
+  session=.per_item,
+          ^^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afkd:11), and a script claims nothing
   hint: write session=.shared, or make a session with claude.session(…)
 daemon.afkd:15:1: warning: nightly is a service and is skipped when the file runs as a script
@@ -193,12 +193,12 @@ nightly :: service(daily) {
 }
 
 #[test]
-fn a_plugin_kinds_per_claim_agent_in_a_script_is_told_to_share_its_session() {
+fn a_plugin_kinds_per_item_agent_in_a_script_is_told_to_share_its_session() {
     let (dir, installed) = tree(
         r#"import "@test/scribe"
 
 writer :: scribe.agent(
-  session=.per_claim,
+  session=.per_item,
 )
 
 main :: proc(args: List[str]) {
@@ -208,9 +208,9 @@ main :: proc(args: List[str]) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r#"daemon.afkd:4:11: error: session=.per_claim needs a trigger that claims work
-  session=.per_claim,
-          ^^^^^^^^^^
+        r#"daemon.afkd:4:11: error: session=.per_item needs a trigger that claims work
+  session=.per_item,
+          ^^^^^^^^^
   note: agent "writer" is used by the script's main (daemon.afkd:7), and a script claims nothing
   hint: write session=.shared
 "#,
