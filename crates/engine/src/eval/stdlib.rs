@@ -885,13 +885,17 @@ impl Evaluator<'_, '_> {
                     }
                     Err(error) => return Ok(daemon_error("", error)),
                 }
-                Ok(if let Some(declared) = self.declared_lane(&queue) {
-                    let capacity = i64::try_from(declared.capacity).unwrap_or(i64::MAX);
-                    self.set_capacity(&declared.name, capacity, None, ctx)
-                } else {
-                    let error = format!("no queue {queue} is declared");
-                    daemon_error("", error)
-                })
+                // The load bounds a declared capacity, so it is set as it is.
+                Ok(
+                    if let Some(declared) = self.declared_lane(&ctx.qualified(&queue)) {
+                        self.seams
+                            .set_queue_capacity(&declared.name, declared.capacity, ctx);
+                        Val::Nil
+                    } else {
+                        let error = format!("no queue {queue} is declared");
+                        daemon_error("", error)
+                    },
+                )
             }
             (Some("afkd"), "connect") => {
                 let [endpoint, password] = self.bind(frame, args, ["endpoint", "password"], ctx)?;
@@ -1029,6 +1033,11 @@ impl Evaluator<'_, '_> {
             // `self`.
             service => def(frame, service, DefKind::Service)?,
         };
+        // The service its configuration declares, unless another daemon judges the name.
+        let name = match daemon {
+            Some(_) => name,
+            None => ctx.qualified(&name),
+        };
         let wait = match wait {
             None => false,
             Some(Val::Bool(wait)) => wait,
@@ -1141,7 +1150,7 @@ impl Evaluator<'_, '_> {
                 Err(error) => Val::Err(Box::new(daemon_error("", error))),
             };
         }
-        let Some(declared) = self.declared_lane(queue) else {
+        let Some(declared) = self.declared_lane(&ctx.qualified(queue)) else {
             let error = format!("no queue {queue} is declared");
             return Val::Err(Box::new(daemon_error("", error)));
         };
@@ -1185,9 +1194,10 @@ impl Evaluator<'_, '_> {
             }
             Err(error) => return daemon_error("", error),
         }
+        let queue = ctx.qualified(queue);
         let queue = self
-            .declared_lane(queue)
-            .map_or(queue, |declared| &declared.name);
+            .declared_lane(&queue)
+            .map_or(queue.as_str(), |declared| &declared.name);
         self.seams.set_queue_capacity(queue, places, ctx);
         Val::Nil
     }
@@ -1212,7 +1222,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// The declared lane `written` names, matched as `afkd queue` matches one, case aside,
-    /// as the load check matched it.
+    /// as the load check matched it. A run passes the name its configuration declares.
     fn declared_lane(&self, written: &str) -> Option<&Queue> {
         let written = fold_name(written);
         self.seams

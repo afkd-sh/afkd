@@ -1,5 +1,5 @@
 //! End to end through the real binary: a joined daemon keeps a link to a loopback stand-in for
-//! afkd's server and runs the configuration the stand-in assigns it, held in
+//! afkd's server and runs the configurations the stand-in assigns it, held in
 //! memory only. Each run is under a temp `$HOME` whose credential file names the stand-in.
 
 use std::collections::BTreeMap;
@@ -54,14 +54,15 @@ writer :: service(interval) {
 "#;
 
 /// A configuration's `daemon.afkd`, importing the configuration's own `jobs`: `cloud_ticker` writes
-/// `cloud-ticks`.
+/// `cloud-ticks`, and keeps every run.
 const CLOUD_DAEMON: &str = r#"import "afkd"; import "service:interval"
 import "jobs"
 
 // @MARKER@ — the configuration's own config
 cloud_ticker :: service(interval) {
-  every    300ms
-  work_dir "@HOME@"
+  every     300ms
+  work_dir  "@HOME@"
+  keep_runs always
 
   on_run proc(run: afkd.Run) {
     $ sh -c "echo 監視 >> cloud-ticks"
@@ -134,15 +135,23 @@ second :: service(interval) {
 }
 "#;
 
-/// The frame assigning `configuration` its `files`, each with `@HOME@` and `@MARKER@` filled in,
-/// at most `limit` runs at once.
-fn frame(home: &Path, configuration: Option<&str>, limit: u32, files: &[(&str, &str)]) -> String {
-    let files: BTreeMap<&str, String> = files
+/// The frame of a machine in no configuration, one run at once.
+const NO_CONFIGURATION: &str = r#"{"limit":1,"configurations":{}}"#;
+
+/// The frame assigning each configuration its files, each with `@HOME@` and `@MARKER@` filled
+/// in, at most `limit` runs at once over them all.
+fn frame(home: &Path, configurations: &[(&str, &[(&str, &str)])], limit: u32) -> String {
+    let configurations: BTreeMap<&str, BTreeMap<&str, String>> = configurations
         .iter()
-        .map(|(path, text)| (*path, fill(home, text)))
+        .map(|(name, files)| {
+            let files = files
+                .iter()
+                .map(|(path, text)| (*path, fill(home, text)))
+                .collect();
+            (*name, files)
+        })
         .collect();
-    serde_json::json!({ "configuration": configuration, "limit": limit, "files": files })
-        .to_string()
+    serde_json::json!({ "limit": limit, "configurations": configurations }).to_string()
 }
 
 /// `text` with the home and the marker in.
@@ -155,7 +164,7 @@ fn fill(home: &Path, text: &str) -> String {
 /// at once.
 fn long_configuration(home: &Path, end: &str, extra: &str, limit: u32) -> String {
     let daemon = CLOUD_LONG.replace("@END@", end).replace("@EXTRA@", extra);
-    frame(home, Some("develop"), limit, &[("daemon.afkd", &daemon)])
+    frame(home, &[("develop", &[("daemon.afkd", &daemon)])], limit)
 }
 
 /// A home holding the machine's own files, joined to `server`.
@@ -285,7 +294,7 @@ fn status_names(home: &Path) -> Vec<String> {
 
 #[test]
 fn a_machine_put_in_a_configuration_runs_its_config_from_memory_and_writes_none_of_it() {
-    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
     let own = snapshot(&config_dir(home.path()));
     let daemon = start_daemon(home.path());
@@ -300,12 +309,14 @@ fn a_machine_put_in_a_configuration_runs_its_config_from_memory_and_writes_none_
     );
     server.set(&frame(
         home.path(),
-        Some("develop"),
+        &[(
+            "develop",
+            &[
+                ("daemon.afkd", CLOUD_DAEMON),
+                ("jobs/jobs.afkd", CLOUD_JOBS),
+            ],
+        )],
         1,
-        &[
-            ("daemon.afkd", CLOUD_DAEMON),
-            ("jobs/jobs.afkd", CLOUD_JOBS),
-        ],
     ));
     eventually("the configuration's ticker runs", || {
         lines(home.path(), "cloud-ticks").len() >= 2
@@ -317,7 +328,21 @@ fn a_machine_put_in_a_configuration_runs_its_config_from_memory_and_writes_none_
     assert_eq!(lines(home.path(), "cloud-jobs")[0], "ジョブ");
     let mut names = status_names(home.path());
     names.sort();
-    assert_eq!(names, ["cloud_ticker", "jobs.writer"], "{names:?}");
+    assert_eq!(
+        names,
+        ["develop/cloud_ticker", "develop/jobs.writer"],
+        "{names:?}"
+    );
+    // Its runs are kept under the configuration's own root, and listed under its name.
+    let ticker_runs = state_dir(home.path()).join("runs/develop/cloud_ticker");
+    assert!(ticker_runs.is_dir(), "no {}", ticker_runs.display());
+    let runs = run_subcommand_args(home.path(), &["runs"]);
+    let runs = String::from_utf8_lossy(&runs.stdout).into_owned();
+    assert!(
+        runs.lines()
+            .any(|line| line.split_whitespace().next() == Some("develop/cloud_ticker")),
+        "{runs}"
+    );
 
     drain(daemon);
     assert!(
@@ -350,7 +375,7 @@ fn a_machine_put_in_a_configuration_runs_its_config_from_memory_and_writes_none_
 
 #[test]
 fn a_change_saved_in_the_configuration_reloads_it_and_a_running_build_keeps_going() {
-    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
     server.set(&long_configuration(home.path(), "finished", "", 2));
     let daemon = start_daemon(home.path());
@@ -365,7 +390,8 @@ fn a_change_saved_in_the_configuration_reloads_it_and_a_running_build_keeps_goin
         !lines(home.path(), "added-ticks").is_empty()
     });
     assert!(
-        log(home.path()).contains("Service `long` config changed; staged (restart to adopt)"),
+        log(home.path())
+            .contains("Service `develop/long` config changed; staged (restart to adopt)"),
         "{}",
         log(home.path())
     );
@@ -384,7 +410,7 @@ fn a_change_saved_in_the_configuration_reloads_it_and_a_running_build_keeps_goin
 
 #[test]
 fn taking_the_machine_out_lets_its_run_finish_and_drops_the_config() {
-    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
     server.set(&long_configuration(home.path(), "finished", "", 1));
     let daemon = start_daemon(home.path());
@@ -392,7 +418,7 @@ fn taking_the_machine_out_lets_its_run_finish_and_drops_the_config() {
         lines(home.path(), "long-log") == ["started"]
     });
 
-    server.set(r#"{"configuration":null,"limit":1,"files":{}}"#);
+    server.set(NO_CONFIGURATION);
     eventually("the take-out reloads", || {
         log(home.path()).contains("runs none of this machine's files")
     });
@@ -424,7 +450,7 @@ fn taking_the_machine_out_lets_its_run_finish_and_drops_the_config() {
 
 #[test]
 fn a_machine_put_back_while_its_run_finishes_runs_the_configuration_again_after_it() {
-    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
     let long = long_configuration(home.path(), "finished", "", 1);
     server.set(&long);
@@ -434,7 +460,7 @@ fn a_machine_put_back_while_its_run_finishes_runs_the_configuration_again_after_
     });
 
     // Taken out mid-build, then put back before the build ends.
-    server.set(r#"{"configuration":null,"limit":1,"files":{}}"#);
+    server.set(NO_CONFIGURATION);
     eventually("the take-out reloads", || {
         log(home.path()).contains("runs none of this machine's files")
     });
@@ -454,22 +480,24 @@ fn a_machine_put_back_while_its_run_finishes_runs_the_configuration_again_after_
             "started".to_owned(),
         ])
     });
-    assert_eq!(status_names(home.path()), ["long"]);
+    assert_eq!(status_names(home.path()), ["develop/long"]);
     drain(daemon);
 }
 
 #[test]
 fn a_dropped_link_is_opened_again_and_the_config_fetched_anew() {
-    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
     server.set(&frame(
         home.path(),
-        Some("develop"),
+        &[(
+            "develop",
+            &[
+                ("daemon.afkd", CLOUD_DAEMON),
+                ("jobs/jobs.afkd", CLOUD_JOBS),
+            ],
+        )],
         1,
-        &[
-            ("daemon.afkd", CLOUD_DAEMON),
-            ("jobs/jobs.afkd", CLOUD_JOBS),
-        ],
     ));
     let daemon = start_daemon(home.path());
     eventually("the configuration runs", || {
@@ -482,9 +510,11 @@ fn a_dropped_link_is_opened_again_and_the_config_fetched_anew() {
     let changed = CLOUD_DAEMON.replace("cloud-ticks", "cloud-ticks-2");
     server.set(&frame(
         home.path(),
-        Some("develop"),
+        &[(
+            "develop",
+            &[("daemon.afkd", &changed), ("jobs/jobs.afkd", CLOUD_JOBS)],
+        )],
         1,
-        &[("daemon.afkd", &changed), ("jobs/jobs.afkd", CLOUD_JOBS)],
     ));
     eventually("the changed configuration runs", || {
         !lines(home.path(), "cloud-ticks-2").is_empty()
@@ -500,16 +530,18 @@ fn a_dropped_link_is_opened_again_and_the_config_fetched_anew() {
 
 #[test]
 fn a_restarted_machine_fetches_its_config_again() {
-    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
     server.set(&frame(
         home.path(),
-        Some("develop"),
+        &[(
+            "develop",
+            &[
+                ("daemon.afkd", CLOUD_DAEMON),
+                ("jobs/jobs.afkd", CLOUD_JOBS),
+            ],
+        )],
         1,
-        &[
-            ("daemon.afkd", CLOUD_DAEMON),
-            ("jobs/jobs.afkd", CLOUD_JOBS),
-        ],
     ));
     let daemon = start_daemon(home.path());
     eventually("the configuration runs", || {
@@ -529,14 +561,13 @@ fn a_restarted_machine_fetches_its_config_again() {
 
 #[test]
 fn a_machine_runs_at_most_its_limit_at_once_and_a_raised_limit_reloads_nothing() {
-    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
     let pair = |limit| {
         frame(
             home.path(),
-            Some("develop"),
+            &[("develop", &[("daemon.afkd", CLOUD_PAIR)])],
             limit,
-            &[("daemon.afkd", CLOUD_PAIR)],
         )
     };
     server.set(&pair(1));
@@ -548,9 +579,9 @@ fn a_machine_runs_at_most_its_limit_at_once_and_a_raised_limit_reloads_nothing()
     let started = lines(home.path(), "started");
     assert_eq!(started.len(), 1, "two runs ran at once: {started:?}");
     let other = if started[0] == "first" {
-        "second"
+        "develop/second"
     } else {
-        "first"
+        "develop/first"
     };
     let status = run_subcommand_args(home.path(), &["status"]);
     let status = String::from_utf8_lossy(&status.stdout).into_owned();
@@ -597,6 +628,229 @@ fn a_machine_runs_at_most_its_limit_at_once_and_a_raised_limit_reloads_nothing()
     });
     fs::write(home.path().join("gate"), "").expect("open the gate");
     drain(daemon);
+}
+
+// --- a joined machine runs several configurations side by side ---
+
+/// A configuration's `daemon.afkd` as `@NAME@`: its `builder`, on its own lane `heavy` of one and
+/// in the working dir its configuration gives it, writes `@NAME@/builder` to `started` and its
+/// working dir to `@NAME@-pwd`, then waits for the file `gate`. `@EXTRA@` is more of the file.
+const CLOUD_LANED: &str = r#"import "afkd"; import "service:interval"
+
+// @MARKER@ — 重い, the lane @NAME@'s builds take turns on
+heavy :: queue { capacity 1 }
+
+builder :: service(interval) {
+  every     200ms
+  queue     heavy
+  keep_runs always
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo @NAME@/builder >> @HOME@/started; pwd >> @HOME@/@NAME@-pwd; while [ ! -f @HOME@/gate ]; do sleep 0.1; done"
+  }
+}
+@EXTRA@"#;
+
+/// A `tester` on the same lane as [`CLOUD_LANED`]'s `builder`, writing `@NAME@/tester`.
+const LANED_TESTER: &str = r#"
+// 試験 — takes turns with the builder
+tester :: service(interval) {
+  every 200ms
+  queue heavy
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo @NAME@/tester >> @HOME@/started; while [ ! -f @HOME@/gate ]; do sleep 0.1; done"
+  }
+}
+"#;
+
+/// [`CLOUD_LANED`] as `name`, `extra` after it.
+fn laned(name: &str, extra: &str) -> String {
+    CLOUD_LANED
+        .replace("@EXTRA@", extra)
+        .replace("@NAME@", name)
+}
+
+/// The lanes `afkd queue` lists under `home`, each its name and capacity.
+fn lanes(home: &Path) -> Vec<(String, String)> {
+    let out = run_subcommand_args(home, &["queue"]);
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(
+            |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+                [name, "capacity", capacity] => Some((name.to_owned(), capacity.to_owned())),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// The row `afkd status` prints under `home` for the service `name`, empty for none.
+fn status_row(home: &Path, name: &str) -> String {
+    let out = run_subcommand_args(home, &["status"]);
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(name))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The `name` lines of `started` under `home`.
+fn runs_of(home: &Path, name: &str) -> usize {
+    lines(home, "started")
+        .iter()
+        .filter(|line| *line == name)
+        .count()
+}
+
+#[test]
+fn two_configurations_in_one_frame_run_apart_under_one_limit() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let develop = laned("develop", "");
+    let ops = laned("ops", "");
+    server.set(&frame(
+        home.path(),
+        &[
+            ("develop", &[("daemon.afkd", &develop)]),
+            ("ops", &[("daemon.afkd", &ops)]),
+        ],
+        1,
+    ));
+    let daemon = start_daemon(home.path());
+
+    // Both declare `builder` on `heavy`, and both run, each under its own name on its own lane.
+    eventually_logged(home.path(), "a builder runs", || {
+        !lines(home.path(), "started").is_empty()
+    });
+    let mut names = status_names(home.path());
+    names.sort();
+    assert_eq!(names, ["develop/builder", "ops/builder"]);
+    assert_eq!(
+        lanes(home.path()),
+        [
+            ("develop/heavy".to_owned(), "1".to_owned()),
+            ("ops/heavy".to_owned(), "1".to_owned())
+        ]
+    );
+
+    // Under a limit of 1, one runs at a time across the two: the other waits for the machine.
+    std::thread::sleep(QUIET);
+    let started = lines(home.path(), "started");
+    assert_eq!(started.len(), 1, "two ran at once: {started:?}");
+    let (other, lane) = if started[0] == "develop/builder" {
+        ("ops/builder", "ops/heavy")
+    } else {
+        ("develop/builder", "develop/heavy")
+    };
+    // A run the limit holds is announced on its own lane, its configuration's.
+    assert!(
+        log(home.path()).contains(&format!("service {other}: queued ({lane})")),
+        "{}",
+        log(home.path())
+    );
+    assert!(
+        status_row(home.path(), other).contains("queued"),
+        "{}",
+        status_row(home.path(), other)
+    );
+
+    // A frame raising the limit to 3 and adding `develop`'s `tester` on its `heavy`: ops's
+    // builder runs beside one of develop's, and develop's other waits on `develop/heavy` though
+    // the limit has a place for it.
+    let tester = laned("develop", LANED_TESTER);
+    server.set(&frame(
+        home.path(),
+        &[
+            ("develop", &[("daemon.afkd", &tester)]),
+            ("ops", &[("daemon.afkd", &ops)]),
+        ],
+        3,
+    ));
+    eventually_logged(home.path(), "a run of each configuration", || {
+        let started = lines(home.path(), "started");
+        started.contains(&"ops/builder".to_owned())
+            && started.iter().any(|line| line.starts_with("develop/"))
+    });
+    std::thread::sleep(QUIET);
+    let started = lines(home.path(), "started");
+    assert_eq!(
+        started.len(),
+        2,
+        "develop's two ran at once on a lane of one: {started:?}"
+    );
+    let waiting = ["develop/builder", "develop/tester"]
+        .into_iter()
+        .find(|name| !started.iter().any(|line| line == name))
+        .expect("one of develop's waits");
+    let row = status_row(home.path(), waiting);
+    assert!(
+        row.contains("queued") && row.contains("develop/heavy"),
+        "{row}"
+    );
+
+    // `afkd stop ops/builder` stops ops's alone: once the gate opens, develop's go on, and ops's
+    // runs no more.
+    let stop = run_subcommand_args(home.path(), &["stop", "ops/builder"]);
+    assert_eq!(
+        stop.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    fs::write(home.path().join("gate"), "").expect("open the gate");
+    eventually_logged(home.path(), "develop runs on", || {
+        runs_of(home.path(), "develop/tester") >= 1 && runs_of(home.path(), "develop/builder") >= 2
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        runs_of(home.path(), "ops/builder"),
+        1,
+        "ops's builder ran after its stop"
+    );
+
+    // Each configuration's runs are kept under its own root, and its builder worked in that
+    // root's working dir; neither root holds the other's.
+    let runs = state_dir(home.path()).join("runs");
+    for (name, other) in [("develop", "ops"), ("ops", "develop")] {
+        let kept = runs.join(name).join("builder");
+        let held = fs::read_dir(&kept).map_or(0, Iterator::count);
+        assert!(
+            held >= 1,
+            "no run of {name}'s builder in {}",
+            kept.display()
+        );
+        let work = fs::canonicalize(runs.join(name).join(".work")).expect("the working dir");
+        let pwd = lines(home.path(), &format!("{name}-pwd"));
+        assert!(
+            !pwd.is_empty() && pwd.iter().all(|dir| Path::new(dir) == work),
+            "{name} worked in {pwd:?}, not {}",
+            work.display()
+        );
+        assert_eq!(
+            files_holding(&runs.join(name), &format!("{other}/")),
+            Vec::<PathBuf>::new(),
+            "{name}'s root holds {other}'s"
+        );
+        assert!(!runs.join(name).join(other).exists());
+    }
+    let listed = run_subcommand_args(home.path(), &["runs"]);
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    for name in ["develop/builder", "ops/builder"] {
+        assert!(
+            listed
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(name)),
+            "no {name} row in\n{listed}"
+        );
+    }
+
+    drain(daemon);
+    assert_eq!(
+        files_holding(home.path(), MARKER),
+        Vec::<PathBuf>::new(),
+        "a configuration file reached the disk"
+    );
 }
 
 // --- a joined machine installs the plugins its configuration imports ---
@@ -675,7 +929,7 @@ fn importing(home: &Path, plugin: &str, ticks: &str) -> String {
     let daemon = CLOUD_IMPORTING
         .replace("@PLUGIN@", plugin)
         .replace("@TICKS@", ticks);
-    frame(home, Some("develop"), 1, &[("daemon.afkd", &daemon)])
+    frame(home, &[("develop", &[("daemon.afkd", &daemon)])], 1)
 }
 
 /// Starts a daemon under `home` reading its plugin index at `index`, and waits for its control
@@ -733,19 +987,21 @@ fn a_save_importing_a_plugin_no_machine_has_installs_it_and_runs_it() {
         eprintln!("SKIP: git is not on PATH");
         return;
     }
-    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
     let sources = tempfile::tempdir().expect("a sources dir");
     let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
     let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
     server.set(&frame(
         home.path(),
-        Some("develop"),
+        &[(
+            "develop",
+            &[
+                ("daemon.afkd", CLOUD_DAEMON),
+                ("jobs/jobs.afkd", CLOUD_JOBS),
+            ],
+        )],
         1,
-        &[
-            ("daemon.afkd", CLOUD_DAEMON),
-            ("jobs/jobs.afkd", CLOUD_JOBS),
-        ],
     ));
     let daemon = start_daemon_indexed(home.path(), &index.url);
     eventually_logged(home.path(), "the configuration runs", || {
@@ -802,7 +1058,7 @@ fn a_machine_joining_a_configuration_whose_plugin_it_lacks_installs_it_first() {
         eprintln!("SKIP: git is not on PATH");
         return;
     }
-    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
     let sources = tempfile::tempdir().expect("a sources dir");
     let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
@@ -837,7 +1093,7 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
         eprintln!("SKIP: git is not on PATH");
         return;
     }
-    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
     let home = joined_home(server.base_url());
     let sources = tempfile::tempdir().expect("a sources dir");
     let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
@@ -846,12 +1102,14 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
     let first = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
     server.set(&frame(
         home.path(),
-        Some("develop"),
+        &[(
+            "develop",
+            &[
+                ("daemon.afkd", CLOUD_DAEMON),
+                ("jobs/jobs.afkd", CLOUD_JOBS),
+            ],
+        )],
         1,
-        &[
-            ("daemon.afkd", CLOUD_DAEMON),
-            ("jobs/jobs.afkd", CLOUD_JOBS),
-        ],
     ));
     let daemon = start_daemon_indexed(home.path(), &first.url);
     eventually_logged(home.path(), "the configuration runs", || {

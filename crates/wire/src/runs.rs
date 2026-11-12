@@ -344,6 +344,41 @@ mod tests {
         assert_eq!(rows[4].ok, Some(true), "a skipped root is a successful run");
     }
 
+    /// A joined daemon's services list under their configuration's root, `develop/builder`,
+    /// beside a daemon's bare one. Neither a run dir, a half-copied run, the configuration's
+    /// `.work` nor a dot dir lists as a service of its own.
+    #[test]
+    fn a_configurations_services_list_under_its_root() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let ran = [
+            opened(1, None, NodeKind::Cmd, "./build.sh — ビルド", ""),
+            closed(1, NodeStatus::Ok, 40, None, None, None, None),
+        ];
+        let bare = "260905-101831-card-DW0mkCWQ-1";
+        let half = "260905-101900-card-Up7Cr4Pl-1";
+        let under = "261112-020603-unit-4AK7KNpS-1";
+        write_corpus_run(home.path(), "builder", bare, &ran, 60);
+        write_corpus_run(home.path(), "builder", half, &[], 50);
+        write_corpus_run(home.path(), "develop/builder", under, &ran, 40);
+        std::fs::create_dir_all(base(&home).join("develop/.work/.afkd")).expect("a work dir");
+        std::fs::create_dir_all(base(&home).join(".hidden/x")).expect("a dot dir");
+        let bases = RunBases::kept(base(&home));
+
+        assert_eq!(
+            backfill::service_segments(&bases),
+            ["builder", "develop", "develop/builder"]
+        );
+        let rows = collect(&bases, None, RUNS_LIMIT).expect("the corpus lists");
+        let named: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.service.as_str(), row.run.as_str()))
+            .collect();
+        assert_eq!(named, [("develop/builder", under), ("builder", bare)]);
+        let rows = collect(&bases, Some("develop/builder"), RUNS_LIMIT).expect("it lists");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].run, under);
+    }
+
     #[test]
     fn collect_narrows_to_one_service() {
         // Every spelling of one service is one query — the name as the operator knows

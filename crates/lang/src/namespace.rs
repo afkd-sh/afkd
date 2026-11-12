@@ -1,5 +1,6 @@
-//! The one home for a name's identity key ([`fold_name`]) and its on-disk and on-ref
-//! segment ([`name_segment`]), which the run dir and the worktree branch both use.
+//! The one home for a name's identity key ([`fold_name`]), its on-disk and on-ref segment
+//! ([`name_segment`]), which the run dir and the worktree branch both use, and the
+//! configuration a name is declared under ([`qualified`]).
 
 /// A service's identity as a path- and ref-safe segment: the case fold and nothing else,
 /// so `Selfdev.Develop.1` writes `…/runs/selfdev.develop.1`. A v2 identifier joined by
@@ -17,6 +18,37 @@ pub fn name_segment(name: &str) -> String {
 #[must_use]
 pub fn fold_name(name: &str) -> String {
     name.to_lowercase()
+}
+
+/// The character between a configuration's name and a name it declares, `develop/builder`.
+/// No identifier holds it, so a name with one is a configuration's, and its first one ends the
+/// configuration's name.
+pub const CONFIGURATION_SEPARATOR: char = '/';
+
+/// `name` as the configuration `configuration` declares it, `develop/builder`, or `name` itself
+/// for none: a daemon running its own files, or a script.
+#[must_use]
+pub fn qualified(configuration: Option<&str>, name: &str) -> String {
+    match configuration {
+        Some(configuration) => format!("{configuration}{CONFIGURATION_SEPARATOR}{name}"),
+        None => name.to_owned(),
+    }
+}
+
+/// The configuration a [`qualified`] name is declared under, `develop` for
+/// `develop/ops::worker.3`, or `None` for a bare name.
+#[must_use]
+pub fn configuration_of(name: &str) -> Option<&str> {
+    name.split_once(CONFIGURATION_SEPARATOR)
+        .map(|(configuration, _)| configuration)
+}
+
+/// The name a [`qualified`] name's configuration wrote, `ops::worker.3` for
+/// `develop/ops::worker.3`, or the whole of a bare name.
+#[must_use]
+pub fn unqualified(name: &str) -> &str {
+    name.split_once(CONFIGURATION_SEPARATOR)
+        .map_or(name, |(_, declared)| declared)
 }
 
 #[cfg(test)]
@@ -48,6 +80,31 @@ mod tests {
             // (`runs.rs`), so `f(f(x))` must be `f(x)`.
             assert_eq!(name_segment(segment), segment, "idempotence: {name}");
         }
+    }
+
+    /// A name under a configuration splits at its first separator, and a bare one, whatever
+    /// namespace or instance suffix it carries, belongs to no configuration.
+    #[test]
+    fn a_qualified_name_splits_back_into_its_configuration_and_name() {
+        let cases = [
+            (None, "builder", "builder"),
+            (None, "ops::worker", "ops::worker"),
+            (None, "worker.3", "worker.3"),
+            (Some("develop"), "builder", "develop/builder"),
+            (Some("develop"), "ops::worker.3", "develop/ops::worker.3"),
+            (Some("nightly-2"), "監視", "nightly-2/監視"),
+        ];
+        for (configuration, name, full) in cases {
+            assert_eq!(qualified(configuration, name), full, "{full}");
+            assert_eq!(configuration_of(full), configuration, "{full}");
+            assert_eq!(unqualified(full), name, "{full}");
+        }
+        // A name written with a separator of its own, as a string can be, keeps all of it
+        // after the first one: `ops/builder` from `develop` names `develop`'s `ops/builder`.
+        let foreign = qualified(Some("develop"), "ops/builder");
+        assert_eq!(foreign, "develop/ops/builder");
+        assert_eq!(configuration_of(&foreign), Some("develop"));
+        assert_eq!(unqualified(&foreign), "ops/builder");
     }
 
     /// The fold is simple lowercasing, and its two non-goals are pinned so a later reader does not

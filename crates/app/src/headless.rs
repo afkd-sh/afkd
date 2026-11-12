@@ -45,6 +45,7 @@ use crate::cloud::{
     Applied, ConfigSource, Daemon as CloudDaemon, InstallOutcome, Installed, Machine,
 };
 use crate::companion::{Companions, Limits};
+use crate::configurations::{self, Admitted, Candidate};
 use crate::factories::{companion_specs, BuiltinSchema, ProviderRegistry};
 use crate::host::SocketHost;
 use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
@@ -494,6 +495,7 @@ pub fn run_headless(
     let mut cor = ConfigOfRecord {
         config,
         orphan_defs: orphans,
+        ..ConfigOfRecord::default()
     };
 
     // A joined daemon's link, which reaches the main loop as a wake.
@@ -514,11 +516,14 @@ pub fn run_headless(
         )
     });
 
-    // Every reload, the machine's files or a configuration, goes through one closure.
+    // Every reload, the machine's files or a configuration, goes through one closure. A
+    // configuration's runs are kept under the state dir.
+    let state_dir = afkd_wire::paths::state_dir();
     let mut reload = |source: ConfigSource<'_>| {
         headless_reload(
             source,
             &plugins_root,
+            state_dir.as_deref(),
             &process_groups,
             &active_runs,
             &queues,
@@ -683,12 +688,13 @@ fn sample_host_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
 }
 
 /// Applies a config reload from `source`: a SIGHUP or a wire `reload` reads the machine's
-/// files, a joined daemon its configuration or none. Rebuilds against the retained
-/// chokepoint, reconciles against the running set, and applies. A build fault or refusal keeps
-/// the last good config, touches nothing running and returns why. On a change, added
-/// services insert parked, a changed running service keeps its old recipe until restarted, a
-/// changed stopped one arms from the new recipe, and the config of record swaps; what changed
-/// is returned, for a machine to arm and stop what no operator will.
+/// files, a joined daemon its configurations, each kept under `state_dir`, or none. Rebuilds
+/// against the retained chokepoint, reconciles against the running set, and applies. A build
+/// fault or refusal keeps the last good config, touches nothing running and returns why; a
+/// configuration that does not run as sent is its own fault, in what is returned. On a change,
+/// added services insert parked, a changed running service keeps its old recipe until
+/// restarted, a changed stopped one arms from the new recipe, and the config of record swaps;
+/// what changed is returned, for a machine to arm and stop what no operator will.
 #[expect(
     clippy::too_many_arguments,
     reason = "one collaborator per concern: a wiring seam, not a data clump worth a struct"
@@ -696,6 +702,7 @@ fn sample_host_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
 fn headless_reload(
     source: ConfigSource<'_>,
     plugins_root: &PluginsRoot,
+    state_dir: Option<&Path>,
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
@@ -756,6 +763,9 @@ fn headless_reload(
             err.to_string()
         })
     };
+    // Each configuration a joined daemon runs, as this reload admits them, with why each one
+    // that does not run as it was sent does not; none for a daemon on its own files.
+    let mut admitted = Admitted::default();
     let (providers, build) = match source {
         // A joined machine in no configuration runs none of its files: the empty config, which
         // reads no file and no plugin.
@@ -775,15 +785,49 @@ fn headless_reload(
             let build = build(&providers, crate::load(path, &providers));
             (providers, build)
         }
-        // A configuration loads from memory against this machine's plugins.
+        // Each configuration loads from memory against this machine's plugins, apart from the
+        // others, and runs beside them only if it builds there; one that does not keeps its
+        // last good config, or runs nothing, and is its fault alone.
         ConfigSource::Cloud {
-            name,
             server,
-            files,
+            configurations: sent,
+            refused,
         } => {
-            log_detail(&format!("configuration {name}: config from {server}"));
             let providers = discover()?;
-            let build = build(&providers, crate::load_memory(files, &providers));
+            let Some(state_dir) = state_dir else {
+                let why = format!(
+                    "a configuration's runs need a state dir: {}",
+                    afkd_wire::paths::anchor_unset(afkd_wire::paths::Family::State)
+                );
+                narrate(
+                    ReloadOutcome::Failed,
+                    format!("Reload failed · {why} · previous config still active"),
+                );
+                return Err(why);
+            };
+            let candidates = sent
+                .iter()
+                .map(|(name, files)| {
+                    log_detail(&format!("configuration {name}: config from {server}"));
+                    let new = match refused.get(name) {
+                        Some(why) => Err(why.clone()),
+                        None => configurations::prepare(
+                            name,
+                            files,
+                            &providers,
+                            process_groups.has_confiner(),
+                            state_dir,
+                        ),
+                    };
+                    Candidate {
+                        name: name.clone(),
+                        new,
+                        last_good: cor.configurations.get(name).cloned(),
+                    }
+                })
+                .collect();
+            admitted = configurations::admit(&providers, candidates);
+            let build = build(&providers, Ok(std::mem::take(&mut admitted.config)));
             (providers, build)
         }
     };
@@ -818,8 +862,11 @@ fn headless_reload(
                     .filter(|svc| svc.autostart)
                     .map(|svc| svc.name.clone())
                     .collect(),
+                faults: admitted.faults,
                 ..Applied::default()
             };
+            // What each configuration runs now is its fallback at the next reload.
+            cor.configurations = admitted.configurations;
             // Put every lane back to its declared capacity, above the no-op fast path: an
             // operator's runtime `+` leaves the file untouched, so the reload meant to undo
             // it is exactly one that behaves and renders the same. Only the two failure arms
@@ -2857,6 +2904,7 @@ mod tests {
         let _ = headless_reload(
             ConfigSource::Files(&path),
             &PluginsRoot::default(),
+            None,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
@@ -3031,6 +3079,7 @@ mod tests {
         let _ = headless_reload(
             ConfigSource::Files(&path),
             plugins,
+            None,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
@@ -3081,6 +3130,7 @@ mod tests {
         let _ = headless_reload(
             ConfigSource::Files(&path),
             &PluginsRoot::default(),
+            None,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             queues,
@@ -3095,6 +3145,233 @@ mod tests {
             &test_autoscale(&reporter, &control, &daemon),
             None,
         );
+    }
+
+    /// A configuration's `daemon.afkd`: its `builder` echoes, confined to `strict` when
+    /// `sandboxed`.
+    fn configuration_src(sandboxed: bool) -> String {
+        let (policy, confined) = if sandboxed {
+            (
+                "strict :: sandbox { network off }\n\n",
+                "  sandbox strict\n",
+            )
+        } else {
+            ("", "")
+        };
+        format!(
+            "import \"afkd\"; import \"service:interval\"\n\n{policy}\
+             // 監視 — the configuration's builder\n\
+             builder :: service(interval) {{\n\
+             \x20 every 1h\n{confined}\
+             \x20 on_run proc(run: afkd.Run) {{\n\
+             \x20   $ echo \"ビルド\"\n\
+             \x20 }}\n\
+             }}\n"
+        )
+    }
+
+    /// Reloads the configurations `sent`, each `(name, daemon.afkd)`, onto `cor` as a joined
+    /// daemon does, its state dir `state`, on a chokepoint built with no confiner.
+    fn cloud_reload(
+        cor: &mut ConfigOfRecord,
+        sent: &[(&str, &str)],
+        state: &Path,
+    ) -> Result<Applied, String> {
+        let daemon = Arc::new(DaemonLog::disabled());
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+            Arc::new(NoDialer),
+        ));
+        // Held, not dropped: the apply path sends each added service's `Insert` down it.
+        let (control, _control_rx) = control_channel();
+        let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
+        let configurations: BTreeMap<String, BTreeMap<String, String>> = sent
+            .iter()
+            .map(|(name, src)| {
+                let files = BTreeMap::from([("daemon.afkd".to_owned(), (*src).to_owned())]);
+                ((*name).to_owned(), files)
+            })
+            .collect();
+        headless_reload(
+            ConfigSource::Cloud {
+                server: "https://app.afkd.example",
+                configurations: &configurations,
+                refused: &BTreeMap::new(),
+            },
+            &PluginsRoot::default(),
+            Some(state),
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            &ProviderSettings::new(BTreeMap::new()),
+            &control,
+            &reporter,
+            &observer,
+            cor,
+            LogFormat::Console,
+            None,
+            &daemon,
+            &test_autoscale(&reporter, &control, &daemon),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_configuration_that_does_not_run_keeps_its_last_good_config_or_runs_nothing() {
+        let state = tempfile::tempdir().expect("a state dir");
+        let mut cor = ConfigOfRecord::default();
+        let good = configuration_src(false);
+        let broken = good.replace("every 1h", "every soon");
+
+        // A first config that does not load runs nothing, and the reload says why it alone.
+        let applied = cloud_reload(&mut cor, &[("develop", &broken)], state.path())
+            .expect("the reload applies");
+        assert_eq!(applied.services, Vec::<String>::new());
+        let fault = &applied.faults["develop"];
+        assert!(!fault.kept);
+        assert!(fault.why.contains("daemon.afkd"), "{}", fault.why);
+
+        // One that loads runs under its name.
+        let applied =
+            cloud_reload(&mut cor, &[("develop", &good)], state.path()).expect("it applies");
+        assert_eq!(applied.services, ["develop/builder"]);
+        assert!(applied.faults.is_empty(), "{:?}", applied.faults);
+        assert_eq!(cor.configurations.keys().collect::<Vec<_>>(), ["develop"]);
+
+        // A save that does not load keeps it running.
+        let applied =
+            cloud_reload(&mut cor, &[("develop", &broken)], state.path()).expect("it applies");
+        assert_eq!(applied.services, ["develop/builder"]);
+        assert!(applied.faults["develop"].kept);
+        let names: Vec<&str> = cor
+            .config
+            .services
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(names, ["develop/builder"]);
+    }
+
+    #[test]
+    fn a_configurations_sandbox_the_chokepoint_cannot_confine_is_its_own_fault() {
+        // The chokepoint here was built with no confiner, so a sandbox is never confinable:
+        // with `bwrap` on the host it needs a restart, without it there is no backend.
+        let expected = |why: &str| {
+            if crate::bwrap_available() {
+                why == crate::RELOAD_NEEDS_CONFINER
+            } else {
+                why.contains("sandbox tool is not installed")
+            }
+        };
+        let state = tempfile::tempdir().expect("a state dir");
+        let mut cor = ConfigOfRecord::default();
+        let confined = configuration_src(true);
+
+        let applied = cloud_reload(&mut cor, &[("develop", &confined)], state.path())
+            .expect("a configuration's sandbox refuses no reload");
+        let fault = &applied.faults["develop"];
+        assert!(expected(&fault.why), "{}", fault.why);
+        assert!(!fault.kept);
+        assert_eq!(applied.services, Vec::<String>::new());
+
+        // Once it runs unconfined, a save that adds the sandbox keeps the one before.
+        let plain = configuration_src(false);
+        cloud_reload(&mut cor, &[("develop", &plain)], state.path()).expect("it applies");
+        let applied =
+            cloud_reload(&mut cor, &[("develop", &confined)], state.path()).expect("it applies");
+        let fault = &applied.faults["develop"];
+        assert!(expected(&fault.why), "{}", fault.why);
+        assert!(fault.kept);
+        assert_eq!(applied.services, ["develop/builder"]);
+    }
+
+    #[test]
+    fn one_configurations_failed_save_keeps_its_last_good_config_beside_anothers_edit() {
+        let state = tempfile::tempdir().expect("a state dir");
+        let mut cor = ConfigOfRecord::default();
+        let good = configuration_src(false);
+        let edited = good.replace("every 1h", "every 2h");
+        let broken = good.replace("every 1h", "every soon");
+
+        cloud_reload(
+            &mut cor,
+            &[("develop", &good), ("ops", &good)],
+            state.path(),
+        )
+        .expect("both apply");
+        let ops_before = cor.configurations["ops"].clone();
+
+        // `develop`'s edit applies, `ops`'s save does not load and its last good config runs on.
+        let applied = cloud_reload(
+            &mut cor,
+            &[("develop", &edited), ("ops", &broken)],
+            state.path(),
+        )
+        .expect("the reload applies");
+        assert_eq!(applied.services, ["develop/builder", "ops/builder"]);
+        assert_eq!(applied.faults.keys().collect::<Vec<_>>(), ["ops"]);
+        let fault = &applied.faults["ops"];
+        assert!(fault.kept);
+        assert!(fault.why.contains("daemon.afkd"), "{}", fault.why);
+        assert_eq!(cor.configurations["ops"], ops_before);
+        // The two ran one config; now `develop`'s runs its edit and `ops`'s the one before.
+        let settings = |name: &str| {
+            let service = cor.config.services.iter().find(|s| s.name == name);
+            service.map(|s| s.trigger.settings.clone())
+        };
+        assert_eq!(
+            settings("ops/builder").as_ref(),
+            Some(&ops_before.services[0].trigger.settings)
+        );
+        assert_ne!(settings("develop/builder"), settings("ops/builder"));
+    }
+
+    #[test]
+    fn a_sandbox_in_one_configuration_faults_it_alone_and_the_other_runs() {
+        // As above: the chokepoint here has no confiner, so the host decides the line.
+        let expected = |why: &str| {
+            if crate::bwrap_available() {
+                why == crate::RELOAD_NEEDS_CONFINER
+            } else {
+                why.contains("sandbox tool is not installed")
+            }
+        };
+        let state = tempfile::tempdir().expect("a state dir");
+        let mut cor = ConfigOfRecord::default();
+        let plain = configuration_src(false);
+        let confined = configuration_src(true);
+
+        let applied = cloud_reload(
+            &mut cor,
+            &[("develop", &plain), ("ops", &confined)],
+            state.path(),
+        )
+        .expect("one configuration's sandbox refuses no reload");
+        assert_eq!(applied.services, ["develop/builder"]);
+        assert_eq!(applied.faults.keys().collect::<Vec<_>>(), ["ops"]);
+        let fault = &applied.faults["ops"];
+        assert!(expected(&fault.why), "{}", fault.why);
+        assert!(!fault.kept);
+
+        // A later frame edits `develop` and still confines `ops`: the edit applies, `ops` is
+        // still its own fault.
+        let before = cor.configurations["develop"].clone();
+        let edited = plain.replace("every 1h", "every 2h");
+        let applied = cloud_reload(
+            &mut cor,
+            &[("develop", &edited), ("ops", &confined)],
+            state.path(),
+        )
+        .expect("it applies");
+        assert_eq!(applied.services, ["develop/builder"]);
+        assert!(!applied.faults["ops"].kept);
+        assert_ne!(
+            cor.configurations["develop"], before,
+            "the edit did not apply"
+        );
+        assert_eq!(cor.configurations.keys().collect::<Vec<_>>(), ["develop"]);
     }
 
     /// [`lane_src`] with the service's body confined, so `select_confiner` picks a confiner
@@ -3266,6 +3543,7 @@ mod tests {
             let _ = headless_reload(
                 ConfigSource::Files(&path),
                 &PluginsRoot::default(),
+                None,
                 &ChildProcessGroups::new(),
                 &ActiveRuns::new(),
                 queues,
@@ -3472,6 +3750,7 @@ mod tests {
         let _ = headless_reload(
             ConfigSource::Files(&path),
             &PluginsRoot::default(),
+            None,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
@@ -3569,6 +3848,7 @@ mod tests {
         let _ = headless_reload(
             ConfigSource::Files(&path),
             &PluginsRoot::default(),
+            None,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),
@@ -4078,6 +4358,7 @@ mod tests {
         let _ = headless_reload(
             ConfigSource::Files(&config_path),
             &PluginsRoot::default(),
+            None,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
             &QueueRegistry::new(),

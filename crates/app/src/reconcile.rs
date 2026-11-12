@@ -5,26 +5,29 @@
 //! reaches, and the global `runs_dir`, span-stripped, so drift means semantic drift and a
 //! reflowed comment costs no restart. The `reconcile_matrix` child is the specification.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use afkd_engine::sync::lock;
 use afkd_lang::{
     Agent, Config, RunsDirSetting, Sandbox, Service, SettingsSchema, StripSpans, Workflow,
 };
-use afkd_plugin_host::reach::{collect_reachable_refs, push_unique, ReachableRefs};
+use afkd_plugin_host::reach::{collect_reachable_refs, push_unique, ReachableRefs, Within};
 
 // The reload-staleness spec, the Axis 1–6 matrix over `reconcile` and `effective_def`, in a
 // file of its own since it is long.
 #[cfg(test)]
 mod reconcile_matrix;
 
-/// The config-of-record: the last-good [`Config`] and the shared orphan stash, swapped on a
-/// successful reload.
+/// The config-of-record: the last-good [`Config`], each configuration's part of it and the
+/// shared orphan stash, swapped on a successful reload.
 #[derive(Default)]
 pub(crate) struct ConfigOfRecord {
     /// The last-good config, the reconcile baseline.
     pub config: Config,
+    /// Each configuration a joined daemon runs, its last good config under its name, which a
+    /// save that does not run falls back to; empty on a daemon running its own files.
+    pub configurations: BTreeMap<String, Config>,
     /// The orphan stash, shared with the host's reporter so the reload path and an orphan's
     /// stop edge mutate one map. Only ever installed into, never swapped.
     pub orphan_defs: Arc<OrphanStash>,
@@ -99,14 +102,15 @@ impl EffectiveDef {
 /// reaches, once each, and snapshots what they reference, plus the global `runs_dir`. Pure.
 pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef {
     let mut refs = ReachableRefs::default();
-    let mut seen_workflows: Vec<&str> = Vec::new();
+    let mut seen_workflows = Vec::new();
+    let within = Within::service(config, service);
     // The whole-service `sandbox NAME` wraps every slot later, so the code never names it,
     // but an edit to that policy still changes the service and must drift.
     if let Some(name) = &service.sandbox {
-        push_unique(&mut refs.sandboxes, name);
+        push_unique(&mut refs.sandboxes, &within.named(name));
     }
     for body in service.bodies() {
-        collect_reachable_refs(body, config, &mut refs, &mut seen_workflows);
+        collect_reachable_refs(body, within, &mut refs, &mut seen_workflows);
     }
     EffectiveDef {
         service: service.clone().stripped(),
@@ -353,9 +357,10 @@ mod tests {
         ));
         let service = &config.services[0];
         let mut refs = ReachableRefs::default();
-        let mut seen_workflows: Vec<&str> = Vec::new();
+        let mut seen_workflows = Vec::new();
         for body in service.bodies() {
-            collect_reachable_refs(body, &config, &mut refs, &mut seen_workflows);
+            let within = Within::service(&config, service);
+            collect_reachable_refs(body, within, &mut refs, &mut seen_workflows);
         }
         let sorted = |mut names: Vec<String>| {
             names.sort();
@@ -385,9 +390,10 @@ mod tests {
         ));
         let service = &config.services[0];
         let mut refs = ReachableRefs::default();
-        let mut seen_workflows: Vec<&str> = Vec::new();
+        let mut seen_workflows = Vec::new();
         for body in service.bodies() {
-            collect_reachable_refs(body, &config, &mut refs, &mut seen_workflows);
+            let within = Within::service(&config, service);
+            collect_reachable_refs(body, within, &mut refs, &mut seen_workflows);
         }
         let sorted = |mut names: Vec<String>| {
             names.sort();
@@ -447,9 +453,10 @@ mod tests {
         ));
         let service = &config.services[0];
         let mut refs = ReachableRefs::default();
-        let mut seen_workflows: Vec<&str> = Vec::new();
+        let mut seen_workflows = Vec::new();
         for body in service.bodies() {
-            collect_reachable_refs(body, &config, &mut refs, &mut seen_workflows);
+            let within = Within::service(&config, service);
+            collect_reachable_refs(body, within, &mut refs, &mut seen_workflows);
         }
         refs.workflows.sort();
         assert_eq!(refs.workflows, ["pick", "slow"]);
@@ -717,6 +724,7 @@ mod tests {
         ConfigOfRecord {
             config: new,
             orphan_defs: Arc::new(OrphanStash::new(result.orphan_defs)),
+            ..ConfigOfRecord::default()
         }
     }
 

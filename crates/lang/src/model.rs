@@ -2,7 +2,7 @@
 //! settings stay in an uninterpreted [`SettingsTree`] each provider reads itself; the
 //! model holds no logic, does no I/O and names no vendor.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,6 +39,50 @@ pub struct Config {
     /// The host-side `bind { … }` block, where the afkd server listens. Opaque here: the
     /// address parsing and binding are the wiring layer's.
     pub bind: Option<BindSetting>,
+}
+
+impl Config {
+    /// This config as the configuration `configuration` runs it, beside others on one daemon:
+    /// each service, lane, agent, sandbox and proc it declares named under it
+    /// ([`qualified`](crate::qualified)), so two configurations that both declare a `builder`
+    /// run two, and each service's lane renamed with its queue. A service whose working dir is
+    /// relative works under `work_root`. The code, the namespaces and a service's `sandbox`
+    /// keep the names the configuration wrote, which a run resolves within its own
+    /// configuration. `runs_dir` and `bind` are left as they are: a daemon refuses a
+    /// configuration that sets either before it gets here.
+    #[must_use]
+    pub fn under(mut self, configuration: &str, work_root: &Path) -> Self {
+        let rename = |name: &mut String| *name = crate::qualified(Some(configuration), name);
+        for service in &mut self.services {
+            rename(&mut service.name);
+            if let Some(queue) = &mut service.queue {
+                rename(&mut queue.name);
+            }
+            if service.root.is_relative() {
+                let mut root = work_root.to_path_buf();
+                root.extend(
+                    service
+                        .root
+                        .components()
+                        .filter(|part| *part != Component::CurDir),
+                );
+                service.root = root;
+            }
+        }
+        for queue in &mut self.queues {
+            rename(&mut queue.name);
+        }
+        for agent in &mut self.agents {
+            rename(&mut agent.name);
+        }
+        for sandbox in &mut self.sandboxes {
+            rename(&mut sandbox.name);
+        }
+        for workflow in &mut self.workflows {
+            rename(&mut workflow.name);
+        }
+        self
+    }
 }
 
 /// A top-level `bind { … }` block: the server's listen settings, opaque, and the block's
@@ -493,6 +537,66 @@ mod tests {
             !printed.contains("lin_api_9fQ2vX7tR4kLmN8pZ3wY"),
             "{printed}"
         );
+    }
+
+    /// Every definition a configuration declares reads under its name, and the lane a service
+    /// takes with it. What its code wrote, its namespaces and a service's `sandbox` stay as
+    /// written, the default working dir moves under the configuration's own root, and an
+    /// absolute one stays.
+    #[test]
+    fn a_config_under_a_configuration_names_each_definition_under_it() {
+        let src = r#"import "afkd"; import "service:interval"; import "agent:claude"
+
+// 監視 — the lane both builders share
+heavy :: queue { capacity 2 }
+strict :: sandbox { network off }
+reviewer :: claude.agent(~model="opus")
+
+helper :: proc() {
+  _ = reviewer("レビュー — look again")
+}
+
+builder :: service(interval) {
+  every   1m
+  queue   heavy
+  sandbox strict
+  on_run proc(run: afkd.Run) {
+    helper()
+  }
+}
+
+nightly :: service(interval) {
+  every    1h
+  work_dir "/srv/repo"
+  on_run proc(run: afkd.Run) {
+    $ echo "ジョブ"
+  }
+}
+"#;
+        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let work_root = Path::new("/var/lib/afkd/runs/develop/.work");
+        let under = config.clone().under("develop", work_root);
+
+        let services: Vec<_> = under.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(services, ["develop/builder", "develop/nightly"]);
+        let builder = &under.services[0];
+        assert_eq!(
+            builder.queue.as_ref().map(|queue| queue.name.as_str()),
+            Some("develop/heavy")
+        );
+        assert_eq!(builder.sandbox.as_deref(), Some("strict"));
+        assert_eq!(builder.root, work_root);
+        assert_eq!(builder.on_trigger, config.services[0].on_trigger);
+        let nightly = &under.services[1];
+        assert_eq!(nightly.root, Path::new("/srv/repo"));
+        assert_eq!(nightly.group, config.services[1].group);
+        assert_eq!(under.queues[0].name, "develop/heavy");
+        assert_eq!(under.queues[0].namespace, config.queues[0].namespace);
+        assert_eq!(under.sandboxes[0].name, "develop/strict");
+        assert_eq!(under.agents[0].name, "develop/reviewer");
+        assert_eq!(under.workflows[0].name, "develop/helper");
+        assert_eq!(under.workflows[0].code, config.workflows[0].code);
+        assert_eq!(under.runs_dir, config.runs_dir);
     }
 
     #[test]

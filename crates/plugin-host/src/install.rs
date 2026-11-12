@@ -35,7 +35,7 @@ use crate::plugins::{
     install_name, manifest_facts, same_plugin, InstalledPlugin, ManifestFacts, Plugins,
     PluginsRoot, MANIFEST_FILENAME,
 };
-use crate::reach::{collect_reachable_refs, ReachableRefs};
+use crate::reach::{collect_reachable_refs, ReachableRefs, Within};
 
 /// The staging root's leaf, under the config directory rather than the plugins root, where
 /// a concurrent `afkd plugins` would report a staged manifest; the same filesystem, so the
@@ -1061,9 +1061,9 @@ fn config_holders(
             continue;
         }
         let mut refs = ReachableRefs::default();
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen = Vec::new();
         for body in service.bodies() {
-            collect_reachable_refs(body, config, &mut refs, &mut seen);
+            collect_reachable_refs(body, Within::service(config, service), &mut refs, &mut seen);
         }
         for name in &refs.agents {
             if let Some((agent, kind)) = workers.iter().find(|(agent, _)| agent == name) {

@@ -44,7 +44,7 @@ use afkd_lang::{
 };
 use afkd_plugin_host::configload;
 use afkd_plugin_host::plugins::PluginsRoot;
-use afkd_plugin_host::reach::{collect_reachable_refs, ReachableRefs};
+use afkd_plugin_host::reach::{collect_reachable_refs, ReachableRefs, Within};
 use afkd_sandbox::Confiner;
 use afkd_system::service::ScratchPolicy;
 use afkd_system::{
@@ -120,6 +120,8 @@ mod reconcile;
 mod confinement;
 
 mod cloud;
+
+mod configurations;
 
 mod daemonlog;
 
@@ -437,9 +439,10 @@ fn build_trigger(
 /// [`run_ref::mentions_pre_run`], never a raw string scan.
 fn claim_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<ConfigError> {
     let mut refs = ReachableRefs::default();
-    let mut seen_workflows: Vec<&str> = Vec::new();
+    let mut seen_workflows = Vec::new();
+    let within = Within::service(config, service);
     for body in service.bodies() {
-        collect_reachable_refs(body, config, &mut refs, &mut seen_workflows);
+        collect_reachable_refs(body, within, &mut refs, &mut seen_workflows);
     }
     let mut errors = Vec::new();
     for name in &refs.used_agents {
@@ -491,11 +494,21 @@ fn load_and_build(
     path: impl AsRef<Path>,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
     let config = configload::strict(path.as_ref(), &providers.plugins, agents())?;
+    build_hermetic(providers, &config)
+}
+
+/// Builds `config`'s services and drops nothing into the world: no confiner, and throwaway
+/// registries, so nothing is taken or called. What `validate` builds, and what a joined
+/// daemon tries a configuration with before it runs it.
+pub(crate) fn build_hermetic(
+    providers: &ProviderRegistry,
+    config: &Config,
+) -> Result<Vec<SupervisedService>, ConfigError> {
     // Construction never spawns, so no confiner is needed or probed.
     let process_groups = ChildProcessGroups::new();
     build_services(
         providers,
-        &config,
+        config,
         &process_groups,
         &ActiveRuns::new(),
         // Throwaway registries: this build constructs and drops, so nothing is taken or
@@ -765,30 +778,39 @@ pub(crate) fn build_reload_config(
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
-    match select_confiner(&config) {
-        ConfinerSelection::Refused(why) => Ok(ReloadBuild::Refused(why.message())),
+    if let Some(why) = confinement_fault(select_confiner(&config), process_groups.has_confiner()) {
+        return Ok(ReloadBuild::Refused(why));
+    }
+    let services = build_services(
+        providers,
+        &config,
+        process_groups,
+        active_runs,
+        queues,
+        provider_settings,
+        sink_for,
+        reporter,
+        format,
+    )?;
+    Ok(ReloadBuild::Ready {
+        config: Box::new(config),
+        services,
+    })
+}
+
+/// Why a config whose confinement `selection` decided cannot be reloaded onto a running
+/// chokepoint that `has_confiner` or not, or `None` when it can: a declared sandbox with no
+/// backend, or one the chokepoint was built without, since a confiner cannot be hot-swapped.
+pub(crate) fn confinement_fault(
+    selection: ConfinerSelection,
+    has_confiner: bool,
+) -> Option<String> {
+    match selection {
+        ConfinerSelection::Refused(why) => Some(why.message()),
         // Refuse rather than half-apply: a confiner cannot be hot-swapped.
-        ConfinerSelection::Confiner(_) if !process_groups.has_confiner() => {
-            Ok(ReloadBuild::Refused(RELOAD_NEEDS_CONFINER.to_owned()))
-        }
+        ConfinerSelection::Confiner(_) if !has_confiner => Some(RELOAD_NEEDS_CONFINER.to_owned()),
         // An empty policy composes to identity on any chokepoint.
-        ConfinerSelection::Unconfined | ConfinerSelection::Confiner(_) => {
-            let services = build_services(
-                providers,
-                &config,
-                process_groups,
-                active_runs,
-                queues,
-                provider_settings,
-                sink_for,
-                reporter,
-                format,
-            )?;
-            Ok(ReloadBuild::Ready {
-                config: Box::new(config),
-                services,
-            })
-        }
+        ConfinerSelection::Unconfined | ConfinerSelection::Confiner(_) => None,
     }
 }
 
@@ -1441,13 +1463,14 @@ pub(crate) fn confinable_stacks(
 ) -> Vec<(String, SandboxStack)> {
     let mut names: Vec<String> = Vec::new();
     let mut refs = ReachableRefs::default();
-    let mut seen_workflows: Vec<&str> = Vec::new();
+    let mut seen_workflows = Vec::new();
+    let within = Within::service(config, service);
     // A service confined only via the property still applies the policy, so fold it in.
     if let Some(name) = &service.sandbox {
-        names.push(name.clone());
+        names.push(within.named(name));
     }
     for body in service.bodies() {
-        collect_reachable_refs(body, config, &mut refs, &mut seen_workflows);
+        collect_reachable_refs(body, within, &mut refs, &mut seen_workflows);
     }
     for name in refs.sandboxes {
         if !names.contains(&name) {

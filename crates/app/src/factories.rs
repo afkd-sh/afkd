@@ -657,6 +657,14 @@ fn shared_webhook_registry(addr: SocketAddr) -> Arc<WebhookRegistry> {
     )
 }
 
+/// The route a `webhook` trigger's `settings` register on the shared server, its bind address
+/// and its id, as [`webhook_trigger_factory`] resolves them; `None` for settings that do not
+/// validate, which the factory refuses.
+pub(crate) fn webhook_route(settings: &SettingsTree) -> Option<(SocketAddr, String)> {
+    let cfg = webhook_config(settings).ok()?;
+    Some((cfg.listen.unwrap_or(DEFAULT_WEBHOOK_LISTEN), cfg.id))
+}
+
 /// A [`WebhookSource`] that blocks until `stop`: the hermetic build's, so a webhook trigger
 /// can be constructed, its settings checked, without binding a socket.
 struct DetachedWebhookSource;

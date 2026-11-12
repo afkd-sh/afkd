@@ -143,7 +143,9 @@ impl Evaluator<'_, '_> {
                 name: "queue",
             } => {
                 let [queue] = self.bind(frame, args, ["q"], ctx)?;
-                Ok(Withable::Queue(def(frame, queue, DefKind::Queue)?))
+                let lane = def(frame, queue, DefKind::Queue)?;
+                // The lane its configuration declares, the one the daemon's registry holds.
+                Ok(Withable::Queue(ctx.qualified(&lane)))
             }
             Callee::Std {
                 ns: Some("git"),
@@ -459,7 +461,8 @@ impl Interpreter<'_> {
         // meet of every enclosing scope and an http refusal names its sandbox. `validate`
         // resolved the name at load, so a miss is a wiring bug: fault rather than silently
         // run unconfined.
-        let Some((_, policy)) = self.sandboxes.iter().find(|(n, _)| n == name) else {
+        let declared = ctx.qualified(name);
+        let Some((_, policy)) = self.sandboxes.iter().find(|(n, _)| *n == declared) else {
             return Flow::of(Signal::Fault(format!("unknown sandbox '{name}'")));
         };
         Self::narrate(ctx, "sbox", &format!("enter {name}"));

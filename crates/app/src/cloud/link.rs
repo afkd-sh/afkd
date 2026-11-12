@@ -415,15 +415,15 @@ mod tests {
 
     fn frame(configuration: &str) -> String {
         format!(
-            r#"{{"configuration":"{configuration}","limit":1,"files":{{"daemon.afkd":"// 監視\n"}}}}"#
+            r#"{{"limit":1,"configurations":{{"{configuration}":{{"daemon.afkd":"// 監視\n"}}}}}}"#
         )
     }
 
     fn assignment(configuration: &str) -> Assignment {
+        let files = BTreeMap::from([("daemon.afkd".to_owned(), "// 監視\n".to_owned())]);
         Assignment {
-            configuration: Some(configuration.to_owned()),
             limit: 1,
-            files: BTreeMap::from([("daemon.afkd".to_owned(), "// 監視\n".to_owned())]),
+            configurations: BTreeMap::from([(configuration.to_owned(), files)]),
         }
     }
 
@@ -527,7 +527,7 @@ mod tests {
     #[test]
     fn a_malformed_frame_reopens_and_a_refusal_waits_the_longest_pause() {
         let connect = Scripted::new([
-            Opened::Session(vec![Ok(Received::Frame("{\"configuration\":".to_owned()))]),
+            Opened::Session(vec![Ok(Received::Frame("{\"configurations\":".to_owned()))]),
             Opened::Fault(OpenFault::Refused),
             Opened::Session(vec![Err(LinkFault::Refused)]),
         ]);

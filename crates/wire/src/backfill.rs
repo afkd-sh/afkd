@@ -362,21 +362,43 @@ pub fn run_listing(service_runs: &ServiceRuns, n: usize) -> Vec<RunEntry> {
 
 /// The services with a run corpus: the on-disk segments under either base, sorted and each
 /// once. Not registry names, since the fold is not reversible, which is what lets a pool copy
-/// list.
+/// list. A configuration's services sit one level down, under the configuration's root
+/// (`develop/builder`): a dir that holds no run may be one, so its child dirs are segments too,
+/// and one of them that holds no run lists no row. A dot dir is no service at either level,
+/// such as a configuration's `.work`.
 pub(crate) fn service_segments(bases: &RunBases) -> Vec<String> {
-    let mut segments: Vec<String> = [&bases.kept, &bases.live]
-        .into_iter()
-        .flatten()
-        .filter_map(|base| std::fs::read_dir(base).ok())
-        .flat_map(|read| {
-            read.flatten()
-                .filter(|entry| entry.path().is_dir())
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        })
-        .collect();
+    let mut segments = Vec::new();
+    for base in [&bases.kept, &bases.live].into_iter().flatten() {
+        for dir in child_dirs(base) {
+            let parent = base.join(&dir);
+            let children = child_dirs(&parent);
+            if !children
+                .iter()
+                .any(|child| is_real_run_dir(&parent.join(child)))
+            {
+                let under = children
+                    .iter()
+                    .map(|child| afkd_lang::qualified(Some(&dir), child));
+                segments.extend(under);
+            }
+            segments.push(dir);
+        }
+    }
     segments.sort();
     segments.dedup();
     segments
+}
+
+/// The names of `dir`'s child dirs, dot dirs left out; none when it does not read.
+fn child_dirs(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.'))
+        .collect()
 }
 
 /// One service's run history off its run dirs: the four counters the attach snapshot carries.

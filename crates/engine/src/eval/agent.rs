@@ -57,7 +57,8 @@ impl Evaluator<'_, '_> {
             }
         };
         let prompt = self.text(frame, prompt, ctx)?;
-        let declared = || self.seams.agents.iter().find(|a| a.name == identity);
+        let declared_name = ctx.qualified(&identity);
+        let declared = || self.seams.agents.iter().find(|a| a.name == declared_name);
         let (values, tools) = self.args_and_tools(frame, settings, tools, ctx)?;
         // The call's tools take the place of the agent's for this call (§9.8).
         let tools = match (tools, &made) {
@@ -416,10 +417,11 @@ impl Interpreter<'_> {
             end = ended;
             flow
         });
+        let declared = ctx.qualified(agent);
         let blank_fields = self
             .agents
             .iter()
-            .find(|a| a.name == agent)
+            .find(|a| a.name == declared)
             .map(|a| self.worker.blank_reply_fields(&a.worker_kind))
             .unwrap_or_default();
         Sent {
@@ -449,7 +451,8 @@ impl Interpreter<'_> {
     ) -> (Flow, AgentEnd) {
         // Breadcrumb for an attached observer.
         ctx.report.step_entered(&format!("▶ {name}"));
-        let declared = || self.agents.iter().find(|a| a.name == name);
+        let declared_name = ctx.qualified(name);
+        let declared = || self.agents.iter().find(|a| a.name == declared_name);
         let Some(agent) = made.map(|made| &**made).or_else(declared) else {
             let flow = Flow::of(Signal::Fault(format!(
                 "agent '{name}' did not finish its run: unknown agent"

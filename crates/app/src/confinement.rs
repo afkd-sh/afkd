@@ -150,6 +150,30 @@ mod tests {
     use super::*;
     use crate::testconfig::load_src;
 
+    /// Whether a reload can run each selection on a chokepoint with a confiner and on one
+    /// without: no backend is never runnable, a confiner only where the chokepoint has one,
+    /// and an unconfined config anywhere.
+    #[test]
+    fn a_reload_runs_a_sandbox_only_on_a_chokepoint_that_confines() {
+        let fault = |selection, has_confiner| crate::confinement_fault(selection, has_confiner);
+        assert_eq!(fault(ConfinerSelection::Unconfined, false), None);
+        assert_eq!(fault(ConfinerSelection::Unconfined, true), None);
+        let confiner = || decide_confiner(Some("develop/builder".to_owned()), true);
+        assert_eq!(fault(confiner(), true), None);
+        assert_eq!(
+            fault(confiner(), false).as_deref(),
+            Some(crate::RELOAD_NEEDS_CONFINER)
+        );
+        for has_confiner in [false, true] {
+            let refused = decide_confiner(Some("develop/builder".to_owned()), false);
+            let why = fault(refused, has_confiner).expect("no backend never runs");
+            assert!(
+                why.contains("service `develop/builder` declares a sandbox"),
+                "{why}"
+            );
+        }
+    }
+
     #[test]
     fn a_with_sandbox_scope_alone_selects_a_backend_or_fails_closed() {
         // No `sandbox` setting, only a `with sandbox(…)` scope after an unconfined command.

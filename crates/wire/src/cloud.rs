@@ -50,40 +50,44 @@ pub const LINK_PATH: &str = "/api/machine/link";
 /// The close code the server ends a link with when its credential no longer names a machine.
 pub const REFUSED_CLOSE: u16 = 4401;
 
-/// What a machine runs, as one link frame carries it whole: the configuration it is in, its run
-/// limit and the configuration's files. A frame is the whole assignment, never a change to the
-/// last one.
+/// What a machine runs, as one link frame carries it whole: its run limit and the
+/// configurations it is in, each with its files. A frame is the whole assignment, never a change
+/// to the last one.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
-    /// The configuration's name, `None` for a machine in no configuration.
-    pub configuration: Option<String>,
-    /// How many runs the machine runs at once, 1 to 64.
+    /// How many runs the machine runs at once, 1 to 64, over every configuration together.
     pub limit: u32,
-    /// The configuration's files, keyed by their `/`-separated path from the config root,
-    /// whose entry is `daemon.afkd`. Empty for a machine in no configuration.
-    pub files: BTreeMap<String, String>,
+    /// Each configuration's files by its name, keyed by their `/`-separated path from the
+    /// configuration's root, whose entry is `daemon.afkd`. Empty for a machine in no
+    /// configuration.
+    pub configurations: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-// A config's text would bury a log line; its paths and sizes say which config it is.
+// A config's text would bury a log line; its names, paths and sizes say which config it is.
 impl fmt::Debug for Assignment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let files: BTreeMap<&str, usize> = self
-            .files
+        let configurations: BTreeMap<&str, BTreeMap<&str, usize>> = self
+            .configurations
             .iter()
-            .map(|(path, text)| (path.as_str(), text.len()))
+            .map(|(name, files)| {
+                let sizes = files
+                    .iter()
+                    .map(|(path, text)| (path.as_str(), text.len()))
+                    .collect();
+                (name.as_str(), sizes)
+            })
             .collect();
         f.debug_struct("Assignment")
-            .field("configuration", &self.configuration)
             .field("limit", &self.limit)
-            .field("files", &files)
+            .field("configurations", &configurations)
             .finish()
     }
 }
 
 /// What a machine tells its server over the link, as one text frame carries it whole: why the
-/// config of the configuration it was last sent does not run, `None` when it runs. The server
-/// shows it on the machine's row.
+/// configs of the configurations it was last sent do not run, `None` when they all run. The
+/// server shows it on the machine's row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     /// The line `status.json`'s [`CloudStatus::fault`] holds, word for word.
@@ -112,7 +116,8 @@ pub struct CloudStatus {
     pub server: String,
     /// Where the link stands.
     pub link: LinkState,
-    /// The configuration whose config the daemon runs, `None` for none.
+    /// The configurations whose configs the daemon runs, their names joined by `, `, `None`
+    /// for none.
     pub configuration: Option<String>,
     /// The run limit the daemon holds, `None` before the server sent one.
     pub limit: Option<u32>,
@@ -120,19 +125,19 @@ pub struct CloudStatus {
     pub reason: Option<String>,
     /// When the link came to this state (epoch ms).
     pub since_ms: u64,
-    /// Why the config of the configuration the server last sent does not run, the plugin it
-    /// could not install named; `None` when it runs.
+    /// Why the configs of the configurations the server last sent do not run, one line each,
+    /// joined by `; `, a plugin that could not be installed named; `None` when they all run.
     #[serde(default)]
     pub fault: Option<String>,
-    /// The plugins a configuration waits for before its config loads, while they install.
+    /// The plugins the configurations wait for before their configs load, while they install.
     #[serde(default)]
     pub installing: Option<CloudInstall>,
 }
 
-/// The plugins a joined daemon installs before it loads a configuration's config.
+/// The plugins a joined daemon installs before it loads the configurations' configs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudInstall {
-    /// The configuration that imports them.
+    /// The configurations that import them, their names joined by `, `.
     pub configuration: String,
     /// Their names, `@scope/leaf`, as the configuration imports them.
     pub plugins: Vec<String>,
@@ -380,41 +385,65 @@ mod tests {
         );
     }
 
-    const FRAME: &str = r#"{"configuration":"develop","limit":2,"files":{"daemon.afkd":"import \"jobs\"\n// 監視 — the configuration\n","jobs/jobs.afkd":"// ジョブ\n"}}"#;
+    const FRAME: &str = r#"{"limit":2,"configurations":{"develop":{"daemon.afkd":"import \"jobs\"\n// 監視 — the configuration\n","jobs/jobs.afkd":"// ジョブ\n"},"ops":{"daemon.afkd":"// 運用\n"}}}"#;
 
     #[test]
     fn the_link_frame_parses_whole_and_debug_prints_no_file_text() {
         let frame: Assignment = serde_json::from_str(FRAME).unwrap();
-        assert_eq!(frame.configuration.as_deref(), Some("develop"));
         assert_eq!(frame.limit, 2);
         assert_eq!(
-            frame.files.get("daemon.afkd").map(String::as_str),
+            frame.configurations.keys().collect::<Vec<_>>(),
+            ["develop", "ops"]
+        );
+        let develop = &frame.configurations["develop"];
+        assert_eq!(
+            develop.get("daemon.afkd").map(String::as_str),
             Some("import \"jobs\"\n// 監視 — the configuration\n")
         );
         assert_eq!(
-            frame.files.get("jobs/jobs.afkd").map(String::as_str),
+            develop.get("jobs/jobs.afkd").map(String::as_str),
             Some("// ジョブ\n")
+        );
+        assert_eq!(
+            frame.configurations["ops"]
+                .get("daemon.afkd")
+                .map(String::as_str),
+            Some("// 運用\n")
+        );
+        assert_eq!(
+            serde_json::to_string(&frame).unwrap(),
+            FRAME,
+            "the frame round-trips as the server sends it"
         );
         let shown = format!("{frame:?}");
         assert!(
-            !shown.contains("監視") && !shown.contains("ジョブ"),
+            !shown.contains("監視") && !shown.contains("ジョブ") && !shown.contains("運用"),
             "{shown}"
         );
-        assert!(shown.contains("\"jobs/jobs.afkd\": 13"), "{shown}");
+        assert!(
+            shown.contains("\"develop\": {\"daemon.afkd\": 46, \"jobs/jobs.afkd\": 13}"),
+            "{shown}"
+        );
+        assert!(shown.contains("\"ops\": {\"daemon.afkd\": 10}"), "{shown}");
 
-        let none: Assignment =
-            serde_json::from_str(r#"{"configuration":null,"limit":1,"files":{}}"#).unwrap();
+        let none: Assignment = serde_json::from_str(r#"{"limit":1,"configurations":{}}"#).unwrap();
         assert_eq!(
             none,
             Assignment {
-                configuration: None,
                 limit: 1,
-                files: BTreeMap::new(),
+                configurations: BTreeMap::new(),
             }
         );
         assert!(
-            serde_json::from_str::<Assignment>(r#"{"configuration":null,"limit":1}"#).is_err(),
-            "a frame without its files is not a whole assignment"
+            serde_json::from_str::<Assignment>(r#"{"limit":1}"#).is_err(),
+            "a frame without its configurations is not a whole assignment"
+        );
+        assert!(
+            serde_json::from_str::<Assignment>(
+                r#"{"configuration":"develop","limit":2,"files":{"daemon.afkd":"// 監視\n"}}"#
+            )
+            .is_err(),
+            "a frame of one configuration's files alone is not one this machine reads"
         );
     }
 

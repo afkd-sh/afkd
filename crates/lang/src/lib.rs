@@ -72,7 +72,9 @@ pub use model::{
     RunsDirSetting, Sandbox, Service, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
     MAX_INSTANCES, MAX_QUEUE_CAPACITY,
 };
-pub use namespace::{fold_name, name_segment};
+pub use namespace::{
+    configuration_of, fold_name, name_segment, qualified, unqualified, CONFIGURATION_SEPARATOR,
+};
 pub use naming::Case;
 pub use package::{
     declares_main, is_script, load, load_from, load_settings, service_names, FileDiagnostic,

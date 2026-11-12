@@ -1455,6 +1455,17 @@ memory only: they are validated and loaded there, their imports resolved among t
 configuration's own files, against the plugins this machine has installed, and no file of
 them is ever written on the machine.
 
+**Names under the configuration.** A joined daemon names what a configuration declares under
+the configuration's name: its service `builder` is `develop/builder` in `afkd status`, `afkd
+top`, `afkd runs`, `status.json` and the daemon log, and `afkd start`, `afkd stop` and `afkd
+queue` take it so, as `afkd queue develop/heavy`. Its code still writes the names it declares:
+`afkd.start("builder")` or `with queue(heavy)` in a run of `develop` reaches `develop/builder`
+and `develop/heavy`, never another configuration's. Its runs are kept under its own root,
+`runs/develop/<service>/<run>/` in the state directory, and a service with no `work_dir` works
+in `runs/develop/.work`. `runs_dir` and the `daemon` block's `listen` and `password` are the
+machine's own: a configuration that sets one does not run, and says why. A daemon on its own
+files keeps the bare names.
+
 **Plugins it lacks.** A configuration may import a plugin this machine has not installed.
 Before it loads the configuration's files, when it is put in the configuration, on each change
 saved there and when its daemon restarts, the machine installs each such plugin as `afkd install
@@ -1495,8 +1506,10 @@ starts the new one's services once the old ones have stopped.
 owner raises it on the organization's Machines page, up to 64. The configuration's
 [queues](configuration.md#queues) hold within it: a run takes its place under the limit first
 and then its place on its queue, so a queue of capacity 3 on a machine with a limit of 2 runs
-two at a time. A run the limit holds shows as queued on its own queue in `afkd status` and
-`afkd top`, and one on no queue as `queued [the machine's run limit]`; a service that claims
+two at a time. A machine in several configurations holds one limit over the runs of them all,
+and each configuration's queues hold within it. A run the limit holds shows as queued on its own
+queue in `afkd status` and `afkd top`, and one on no queue as
+`queued [the machine's run limit]`; a service that claims
 its work from a tracker says `afkd: waiting for the machine's run limit` before it asks for
 any. A changed limit takes effect at once and reloads nothing: a raise starts a waiting run
 the moment it lands, and a cut ends no run in flight, admitting nothing new until the runs
@@ -1731,7 +1744,7 @@ afkd splits its files across two XDG base directories:
 | Family | Directory | Holds |
 |---|---|---|
 | **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `daemon.afkd` and its packages, your own `skills/`, and any installed `plugins/`, each plugin's settings beside it as `plugins/@scope/name.afkd` |
-| **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, the credential of a machine joined to an organization, `cloud.json`, and the run corpus under `runs/<service>/<run>/` |
+| **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, the credential of a machine joined to an organization, `cloud.json`, and the run corpus under `runs/<service>/<run>/`, a configuration's under `runs/<configuration>/` |
 
 The run corpus is transcript history, which is what the XDG spec files under
 state. To put it on another disk on its own, point

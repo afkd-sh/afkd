@@ -847,11 +847,12 @@ impl Evaluator<'_, '_> {
         mut named: BTreeMap<String, Val>,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
+        let declared = ctx.qualified(identity);
         let code = self
             .seams
             .procs
             .iter()
-            .find(|workflow| workflow.name == identity)
+            .find(|workflow| workflow.name == declared)
             .map(|workflow| &workflow.code)
             .ok_or_else(|| frame.fault(format!("unknown proc {identity}")))?;
         let mut positional = positional.into_iter();
@@ -1247,12 +1248,13 @@ pub fn spelled(span: Duration) -> String {
     Value::Duration(ms(span)).to_string()
 }
 
-/// The service `self` names (§8.4), which the run's context carries.
+/// The service `self` names (§8.4), which the run's context carries, as its configuration
+/// wrote it: a name the run uses resolves within its configuration again.
 fn self_ref(ctx: &RunContext) -> Option<Val> {
-    ctx.service.as_ref().map(|identity| {
+    ctx.service.as_deref().map(|identity| {
         Val::Def(ir::DefRef {
             kind: DefKind::Service,
-            identity: identity.clone(),
+            identity: afkd_lang::unqualified(identity).to_owned(),
         })
     })
 }

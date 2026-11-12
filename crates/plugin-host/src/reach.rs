@@ -9,9 +9,38 @@
 use afkd_lang::ast::DefKind;
 use afkd_lang::consts::{BoundProc, Instance, ProcRef};
 use afkd_lang::ir;
-use afkd_lang::{Config, Value};
+use afkd_lang::{configuration_of, qualified, Config, Service, Value};
 
-/// The distinct shared-resource names a service reaches.
+/// A loaded config as a service of the configuration `configuration` reads it: a name its code
+/// writes resolves to that configuration's definition, [`qualified`]. `None` for a config of no
+/// configuration, a daemon's own files or a script, whose names are as written.
+#[derive(Debug, Clone, Copy)]
+pub struct Within<'a> {
+    /// The config the names resolve in.
+    pub config: &'a Config,
+    /// The configuration the names are declared under, or `None`.
+    pub configuration: Option<&'a str>,
+}
+
+impl<'a> Within<'a> {
+    /// `config` as `service` reads it, within the configuration its name is under.
+    #[must_use]
+    pub fn service(config: &'a Config, service: &'a Service) -> Self {
+        Self {
+            config,
+            configuration: configuration_of(&service.name),
+        }
+    }
+
+    /// The name of the definition the code's `name` resolves to.
+    #[must_use]
+    pub fn named(self, name: &str) -> String {
+        qualified(self.configuration, name)
+    }
+}
+
+/// The distinct shared-resource names a service reaches, each as the config names the
+/// definition: under the service's configuration, when it has one.
 #[derive(Debug, Default)]
 pub struct ReachableRefs {
     /// Each proc reached, called or held.
@@ -28,34 +57,38 @@ pub struct ReachableRefs {
 
 /// Reaches the proc `name` once: records it and walks its code; a seen name is skipped, which
 /// terminates a reference cycle.
-fn reach_workflow<'a>(
-    name: &'a str,
-    config: &'a Config,
+fn reach_workflow(
+    name: &str,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
-    if !seen_workflows.contains(&name) {
-        push_unique(&mut refs.workflows, name);
-        seen_workflows.push(name);
-        if let Some(wf) = config.workflows.iter().find(|w| w.name == name) {
-            collect_reachable_refs(&wf.code, config, refs, seen_workflows);
-        }
+    let name = config.named(name);
+    if seen_workflows.contains(&name) {
+        return;
+    }
+    push_unique(&mut refs.workflows, &name);
+    let workflow = config.config.workflows.iter().find(|w| w.name == name);
+    seen_workflows.push(name);
+    if let Some(wf) = workflow {
+        collect_reachable_refs(&wf.code, config, refs, seen_workflows);
     }
 }
 
 /// Walks a code body for the shared resources it names: agents and sandboxes by identity, and
-/// each proc it calls or holds, in turn. Syntactic: a reference in a branch that never runs
-/// still counts. Deliberately exhaustive, no `_ =>` and no `..`: staleness must have no
-/// false negatives, so a new IR form does not build until it is classified.
+/// each proc it calls or holds, in turn, each resolved within `config`'s configuration.
+/// Syntactic: a reference in a branch that never runs still counts. Deliberately exhaustive, no
+/// `_ =>` and no `..`: staleness must have no false negatives, so a new IR form does not build
+/// until it is classified.
 #[expect(
     clippy::unneeded_field_pattern,
     reason = "the destructure is exhaustive, so a new field does not build until it is handled"
 )]
-pub fn collect_reachable_refs<'a>(
-    code: &'a ir::Code,
-    config: &'a Config,
+pub fn collect_reachable_refs(
+    code: &ir::Code,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     let ir::Code {
         file: _,
@@ -82,11 +115,11 @@ pub fn collect_reachable_refs<'a>(
     clippy::unneeded_field_pattern,
     reason = "the destructure is exhaustive, so a new field does not build until it is handled"
 )]
-fn block_refs<'a>(
-    block: &'a ir::Block,
-    config: &'a Config,
+fn block_refs(
+    block: &ir::Block,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     let ir::Block { stmts } = block;
     for ir::Stmt { kind, line: _ } in stmts {
@@ -98,11 +131,11 @@ fn block_refs<'a>(
     clippy::unneeded_field_pattern,
     reason = "the destructure is exhaustive, so a new field does not build until it is handled"
 )]
-fn stmt_refs<'a>(
-    stmt: &'a ir::StmtKind,
-    config: &'a Config,
+fn stmt_refs(
+    stmt: &ir::StmtKind,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     match stmt {
         ir::StmtKind::Let { name: _, value }
@@ -160,11 +193,11 @@ fn stmt_refs<'a>(
     }
 }
 
-fn if_refs<'a>(
-    stmt: &'a ir::If,
-    config: &'a Config,
+fn if_refs(
+    stmt: &ir::If,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     let ir::If { cond, then, else_ } = stmt;
     expr_refs(cond, config, refs, seen_workflows);
@@ -180,11 +213,11 @@ fn if_refs<'a>(
     clippy::unneeded_field_pattern,
     reason = "the destructure is exhaustive, so a new field does not build until it is handled"
 )]
-fn for_refs<'a>(
-    stmt: &'a ir::For,
-    config: &'a Config,
+fn for_refs(
+    stmt: &ir::For,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     let ir::For {
         binds: _,
@@ -205,11 +238,11 @@ fn for_refs<'a>(
     clippy::unneeded_field_pattern,
     reason = "the destructure is exhaustive, so a new field does not build until it is handled"
 )]
-fn expr_refs<'a>(
-    expr: &'a ir::Expr,
-    config: &'a Config,
+fn expr_refs(
+    expr: &ir::Expr,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     match expr {
         ir::Expr::Value(value) => value_refs(value, config, refs, seen_workflows),
@@ -218,8 +251,9 @@ fn expr_refs<'a>(
         ir::Expr::Agent(made) => {
             let ir::MadeAgent { base, args, tools } = &**made;
             tool_item_refs(tools.as_ref(), config, refs, seen_workflows);
-            push_unique(&mut refs.agents, &base.origin.identity);
-            push_unique(&mut refs.used_agents, &base.origin.identity);
+            let agent = config.named(&base.origin.identity);
+            push_unique(&mut refs.agents, &agent);
+            push_unique(&mut refs.used_agents, &agent);
             for ir::MadeArg {
                 key: _,
                 line: _,
@@ -280,7 +314,7 @@ fn expr_refs<'a>(
             callee_refs(callee, config, refs, seen_workflows);
             let rest = match opened_agent(callee, args) {
                 Some(identity) => {
-                    push_unique(&mut refs.agents, identity);
+                    push_unique(&mut refs.agents, &config.named(identity));
                     agent_tool_refs(identity, config, refs, seen_workflows);
                     &args[1..]
                 }
@@ -342,11 +376,11 @@ fn expr_refs<'a>(
     clippy::unneeded_field_pattern,
     reason = "the destructure is exhaustive, so a new field does not build until it is handled"
 )]
-fn callee_refs<'a>(
-    callee: &'a ir::Callee,
-    config: &'a Config,
+fn callee_refs(
+    callee: &ir::Callee,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     match callee {
         ir::Callee::Proc(identity) => reach_workflow(identity, config, refs, seen_workflows),
@@ -361,11 +395,11 @@ fn callee_refs<'a>(
     }
 }
 
-fn part_refs<'a>(
-    parts: &'a [ir::Part],
-    config: &'a Config,
+fn part_refs(
+    parts: &[ir::Part],
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     for part in parts {
         match part {
@@ -381,11 +415,11 @@ fn part_refs<'a>(
     clippy::unneeded_field_pattern,
     reason = "the destructure is exhaustive, so a new field does not build until it is handled"
 )]
-fn value_refs<'a>(
-    value: &'a Value,
-    config: &'a Config,
+fn value_refs(
+    value: &Value,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     match value {
         Value::Proc(ProcRef::Named(identity)) => {
@@ -467,43 +501,49 @@ fn opened_agent<'a>(callee: &ir::Callee, args: &'a [ir::Arg]) -> Option<&'a str>
 
 /// Records a definition named in code, and an agent's tools reach their procs (§9.8). A queue
 /// or service reference is daemon control, which no effective def closes over.
-fn def_ref<'a>(
+fn def_ref(
     def: &ir::DefRef,
-    config: &'a Config,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     let ir::DefRef { kind, identity } = def;
     match kind {
         DefKind::Agent => {
-            push_unique(&mut refs.agents, identity);
-            push_unique(&mut refs.used_agents, identity);
+            let agent = config.named(identity);
+            push_unique(&mut refs.agents, &agent);
+            push_unique(&mut refs.used_agents, &agent);
             agent_tool_refs(identity, config, refs, seen_workflows);
         }
-        DefKind::Sandbox => push_unique(&mut refs.sandboxes, identity),
+        DefKind::Sandbox => push_unique(&mut refs.sandboxes, &config.named(identity)),
         DefKind::Queue | DefKind::Service => {}
     }
 }
 
 /// Walks the procs agent `identity` calls as tools (§9.8), each with the values a `bind` set.
-fn agent_tool_refs<'a>(
+fn agent_tool_refs(
     identity: &str,
-    config: &'a Config,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
-    let tools = config.agents.iter().filter(|agent| agent.name == identity);
+    let name = config.named(identity);
+    let tools = config
+        .config
+        .agents
+        .iter()
+        .filter(|agent| agent.name == name);
     for tool in tools.flat_map(|agent| &agent.tools) {
         value_refs(&tool.proc, config, refs, seen_workflows);
     }
 }
 
 /// Walks the procs of `tools`, a `~tools` written in code (§9.8).
-fn tool_item_refs<'a>(
-    tools: Option<&'a ir::ToolList>,
-    config: &'a Config,
+fn tool_item_refs(
+    tools: Option<&ir::ToolList>,
+    config: Within<'_>,
     refs: &mut ReachableRefs,
-    seen_workflows: &mut Vec<&'a str>,
+    seen_workflows: &mut Vec<String>,
 ) {
     // A tool's definition names nothing: only its proc reaches code.
     for item in tools.into_iter().flat_map(|tools| &tools.items) {
@@ -515,5 +555,83 @@ fn tool_item_refs<'a>(
 pub fn push_unique(out: &mut Vec<String>, name: &str) {
     if !out.iter().any(|n| n == name) {
         out.push(name.to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use super::*;
+    use crate::plugins::Plugins;
+
+    /// A proc that sends to an agent inside a sandbox, called from a service's run.
+    const HELPER: &str = r#"import "afkd"; import "service:interval"; import "agent:claude"
+
+strict :: sandbox { network off }
+reviewer :: claude.agent(~model="opus")
+
+helper :: proc() {
+  with sandbox(strict) {
+    _ = reviewer("レビュー — once more")
+  }
+}
+
+builder :: service(interval) {
+  every 1m
+  on_run proc(run: afkd.Run) {
+    helper()
+  }
+}
+"#;
+
+    /// What `config`'s first service reaches, read within `configuration`.
+    fn reached(config: &Config, configuration: Option<&str>) -> ReachableRefs {
+        let within = Within {
+            config,
+            configuration,
+        };
+        let mut refs = ReachableRefs::default();
+        let mut seen = Vec::new();
+        for body in config.services[0].bodies() {
+            collect_reachable_refs(body, within, &mut refs, &mut seen);
+        }
+        refs
+    }
+
+    /// A service of a configuration reaches its configuration's definitions: the proc it
+    /// calls, and through it the agent and the sandbox the proc names, each under the
+    /// configuration's name. With no configuration the names are as written.
+    #[test]
+    fn a_walk_within_a_configuration_names_what_it_reaches_under_it() {
+        let files = BTreeMap::from([("daemon.afkd".to_owned(), HELPER.to_owned())]);
+        let agents = crate::testutil::agents();
+        let config = crate::configload::strict_memory(&files, &Plugins::default(), agents)
+            .expect("the config loads");
+
+        let plain = reached(&config, None);
+        assert_eq!(plain.workflows, ["helper"]);
+        assert_eq!(plain.agents, ["reviewer"]);
+        assert_eq!(plain.used_agents, ["reviewer"]);
+        assert_eq!(plain.sandboxes, ["strict"]);
+
+        let develop = config.under("develop", Path::new("/w"));
+        let within = reached(&develop, Some("develop"));
+        assert_eq!(within.workflows, ["develop/helper"]);
+        assert_eq!(within.agents, ["develop/reviewer"]);
+        assert_eq!(within.used_agents, ["develop/reviewer"]);
+        assert_eq!(within.sandboxes, ["develop/strict"]);
+        assert_eq!(
+            Within::service(&develop, &develop.services[0]).configuration,
+            Some("develop")
+        );
+
+        // Read as no configuration's, the renamed config holds no `helper`, so the walk
+        // stops at the call: it is the proc found under `develop` that reaches the rest.
+        let outside = reached(&develop, None);
+        assert_eq!(outside.workflows, ["helper"]);
+        assert!(outside.agents.is_empty(), "{:?}", outside.agents);
+        assert!(outside.sandboxes.is_empty(), "{:?}", outside.sandboxes);
     }
 }

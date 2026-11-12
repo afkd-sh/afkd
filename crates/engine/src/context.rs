@@ -333,6 +333,24 @@ impl RunContext {
         self
     }
 
+    /// The configuration the run's service is declared under, `develop` for
+    /// `develop/builder`; `None` outside a supervised service and for a service of no
+    /// configuration.
+    #[must_use]
+    pub fn configuration(&self) -> Option<&str> {
+        self.service
+            .as_deref()
+            .and_then(afkd_lang::configuration_of)
+    }
+
+    /// The name of the definition the run's code names `name`: the one its configuration
+    /// declares ([`afkd_lang::qualified`]), so a run never reaches another configuration's,
+    /// and `name` itself outside one.
+    #[must_use]
+    pub fn qualified(&self, name: &str) -> String {
+        afkd_lang::qualified(self.configuration(), name)
+    }
+
     /// A copy of this context carrying `service` as the name of the service it belongs to.
     #[must_use]
     pub fn with_service(mut self, service: impl Into<String>) -> Self {

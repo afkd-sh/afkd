@@ -295,7 +295,7 @@ mod tests {
     const KEY: &[u8] = include_bytes!("../../tests/fixtures/link-tls/key.der");
 
     /// The link frame as the server knows it.
-    const FRAME: &str = r#"{"configuration":"develop","limit":2,"files":{"daemon.afkd":"import \"jobs\"\n// 監視 — the configuration\n","jobs/jobs.afkd":"// ジョブ\n"}}"#;
+    const FRAME: &str = r#"{"limit":2,"configurations":{"develop":{"daemon.afkd":"import \"jobs\"\n// 監視 — the configuration\n","jobs/jobs.afkd":"// ジョブ\n"}}}"#;
 
     /// A loopback `wss://` server that takes `links` connections: each completes TLS and the
     /// WebSocket handshake, reports its `Authorization` header, waits `quiet`, then sends

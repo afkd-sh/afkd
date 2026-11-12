@@ -515,6 +515,22 @@ impl Harness {
         }
     }
 
+    /// This harness's program as the configuration `configuration` runs it beside others:
+    /// its definitions, and so its registries and lanes, named under the configuration.
+    fn under(mut self, configuration: &str) -> Self {
+        self.config = self.config.under(configuration, Path::new("/work"));
+        self.queues = self.config.queues.clone();
+        self.lanes = QueueRegistry::new();
+        self.lanes.apply_capacity(&self.queues);
+        self.sandboxes = self
+            .config
+            .sandboxes
+            .iter()
+            .map(|s| (s.name.clone(), SandboxPolicy::new(s.policy.clone())))
+            .collect();
+        self
+    }
+
     /// This harness taking its `with queue(…)` places on `lanes`, at `priority`.
     fn on_lanes(mut self, lanes: &Arc<QueueRegistry>, priority: QueuePriority) -> Self {
         self.lanes = Arc::clone(lanes);
@@ -7291,6 +7307,95 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
         ["echo [''] 'no queue heavy is declared'", "echo after"]
     );
     assert!(!h.reporter.saw("queue_capacity_requested"));
+}
+
+/// What a configuration's run names: a service and a lane both configurations declare, a
+/// name spelling another configuration's, itself, and a proc that sends to an agent in a
+/// sandbox.
+const NAMED_WITHIN: [&str; 2] = [
+    "afkd.start(\"builder\")\nother := \"ops/builder\"\nafkd.stop(other)\nafkd.set_capacity(\"heavy\", 3)\nn := afkd.get_capacity(\"heavy\") ?? -1\nr := afkd.reset_capacity(\"heavy\")\nwith queue(heavy) {\n  helper()\n}\nafkd.restart(self)\n$ echo #{n} #{r == nil}",
+    "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nheavy :: queue {\n  capacity 2\n}\n\nstrict :: sandbox {\n  network off\n}\n\nreviewer :: claude.agent(\n  ~timeout=5m,\n)\n\nhelper :: proc() {\n  with sandbox(strict) {\n    _ = reviewer(\"レビュー — 見直し\")\n  }\n}\n",
+];
+
+/// Runs `h`'s service `service` with a control handle: its signal, and every control request
+/// it sent, the deferred ones last.
+fn run_controlled(h: &Harness, service: &str) -> (Signal, Vec<ControlRequest>) {
+    let (ctx, rx) = h.controlled();
+    let body = Harness::slot(h.service(service).on_trigger.as_ref());
+    let signal = h.run_body(&h.commands, &body, &ctx.with_service(service));
+    (signal, rx.try_iter().collect())
+}
+
+/// The `name` of each lifecycle command in `sent`, as `stop develop/ops/builder`.
+fn lifecycle_names(sent: &[ControlRequest]) -> Vec<String> {
+    sent.iter()
+        .map(|request| match &request.command {
+            ServiceControl::Start { name, .. } => format!("start {name}"),
+            ServiceControl::Stop(name) => format!("stop {name}"),
+            ServiceControl::Restart { name } => format!("restart {name}"),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_configurations_run_resolves_every_name_within_its_configuration() {
+    // Under `develop`, every name the run writes is `develop`'s: the service and the lane
+    // `ops` declares too are never reached, and `ops/builder` names `develop`'s
+    // `ops/builder`, which is nothing.
+    let h = Harness::new(NAMED_WITHIN[0], NAMED_WITHIN[1]).under("develop");
+    h.worker.push(RunOutcome::finished());
+    let (signal, sent) = run_controlled(&h, "develop/site");
+    // The proc and the sandbox resolved: an unknown one fails the run.
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(
+        lifecycle_names(&sent),
+        [
+            "start develop/builder",
+            "stop develop/ops/builder",
+            "restart develop/site",
+        ]
+    );
+    assert_eq!(sent[2].scope, ControlScope::One);
+    assert_eq!(h.closed("afkd.start develop/builder").0, NodeStatus::Ok);
+    let requested: Vec<String> = h
+        .reporter
+        .snapshot()
+        .into_iter()
+        .filter(|e| e.starts_with("queue_capacity_requested"))
+        .collect();
+    assert_eq!(
+        requested,
+        [
+            "queue_capacity_requested:site:develop/heavy:3",
+            "queue_capacity_requested:site:develop/heavy:2",
+        ]
+    );
+    // The capacity read is `develop/heavy`'s, and the block took its place on that lane,
+    // making no lane of the bare name.
+    assert_eq!(h.commands.seen(), ["echo '2' 'true'"]);
+    assert!(h.lanes.existing("heavy").is_none());
+    let tasks = h.worker.tasks();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].agent_name, "develop/reviewer");
+    let strict = h
+        .sandboxes
+        .iter()
+        .find(|(name, _)| name == "develop/strict")
+        .map(|(_, policy)| policy.clone().named("strict"));
+    assert_eq!(tasks[0].sandbox.0, Vec::from_iter(strict));
+
+    // A daemon on its own files runs the same code on the names as written.
+    let h = Harness::new(NAMED_WITHIN[0], NAMED_WITHIN[1]);
+    h.worker.push(RunOutcome::finished());
+    let (signal, sent) = run_controlled(&h, "site");
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(
+        lifecycle_names(&sent),
+        ["start builder", "stop ops/builder", "restart site"]
+    );
+    assert!(h.reporter.saw("queue_capacity_requested:site:heavy:3"));
+    assert_eq!(h.worker.tasks()[0].agent_name, "reviewer");
 }
 
 #[test]

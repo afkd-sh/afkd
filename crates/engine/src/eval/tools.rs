@@ -100,11 +100,12 @@ impl ToolCalls for Evaluator<'_, '_> {
         let def = &tool.def;
         let named = json::arguments(arguments, &def.input, &def.required)
             .map_err(|why| format!("the arguments do not fit {}: {why}", def.name))?;
+        let declared = ctx.qualified(&tool.proc);
         let code = self
             .seams
             .procs
             .iter()
-            .find(|workflow| workflow.name == tool.proc)
+            .find(|workflow| workflow.name == declared)
             .map(|workflow| &workflow.code)
             .ok_or_else(|| format!("unknown proc {}", tool.proc))?;
         let frame = Frame::new(code.file.clone(), code.line);
