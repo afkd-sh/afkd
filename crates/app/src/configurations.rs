@@ -342,10 +342,10 @@ kick :: service(manual) {
             .collect()
     }
 
-    /// A joined daemon running `sent`'s configurations at most `limit` runs at once, wired as
-    /// `run_headless` wires one: booted on the empty config, its limit set, then the merged
-    /// config built against the retained registries as a reload builds it, under a supervisor
-    /// whose reporter applies a run's capacity requests to the lanes.
+    /// A joined daemon running `sent`'s configurations, wired as `run_headless` wires one: booted
+    /// on the empty config, then the merged config built against the retained registries as a
+    /// reload builds it, under a supervisor whose reporter applies a run's capacity requests to the
+    /// lanes.
     struct Joined {
         queues: Arc<QueueRegistry>,
         control: ControlSender,
@@ -355,11 +355,7 @@ kick :: service(manual) {
     }
 
     impl Joined {
-        fn start(
-            home: tempfile::TempDir,
-            sent: &[(&str, BTreeMap<String, String>)],
-            limit: Option<usize>,
-        ) -> Self {
+        fn start(home: tempfile::TempDir, sent: &[(&str, BTreeMap<String, String>)]) -> Self {
             let providers = ProviderRegistry::builtin();
             let admitted = admit(&providers, candidates(&providers, home.path(), sent));
             assert!(admitted.faults.is_empty(), "{:?}", admitted.faults);
@@ -395,7 +391,6 @@ kick :: service(manual) {
             else {
                 panic!("the empty config does not build");
             };
-            queues.set_limit(limit);
             reporter.set_lanes(Arc::clone(&queues));
             let built = build_reload_config(
                 &providers,
@@ -728,8 +723,9 @@ kick :: service(manual) {
     }
 
     #[test]
-    fn one_limit_holds_across_configurations_and_each_lane_within_its_own() {
-        // Limit 1, a builder due in each configuration: one runs, the other waits for it.
+    fn each_configuration_runs_on_its_own_lanes_and_nothing_holds_them_together() {
+        // A builder due in each configuration, each on its own `heavy` of 1: both run at once,
+        // each held until the runs are released.
         let home = tempfile::tempdir().expect("a home");
         let work = home.path().to_path_buf();
         let run = Joined::start(
@@ -738,32 +734,16 @@ kick :: service(manual) {
                 ("develop", configuration("develop", &work, true, false)),
                 ("ops", configuration("ops", &work, true, false)),
             ],
-            Some(1),
         );
-        let deadline = Instant::now() + BUDGET;
-        while run.started().is_empty() {
-            assert!(Instant::now() < deadline, "no run started");
-            thread::sleep(Duration::from_millis(20));
-        }
-        thread::sleep(QUIET);
-        let started = run.started();
-        assert_eq!(
-            started.len(),
-            1,
-            "two ran at once under a limit of 1: {started:?}"
-        );
+        run.wait_started(&["develop/builder", "ops/builder"]);
         // Each configuration's lane is its own, and no lane of the bare name was made.
         assert_eq!(run.capacity("develop/heavy"), Some(1));
         assert_eq!(run.capacity("ops/heavy"), Some(1));
         assert_eq!(run.capacity("heavy"), None);
-        std::fs::write(work.join("release"), "").expect("release the run");
-        run.wait_started(&["develop/builder", "ops/builder"]);
         run.finish();
 
-        // Limit 3, develop's builder and tester on its lane of 1 and ops's builder: ops's runs
-        // beside one of develop's, and develop's other waits on develop's lane though the limit
-        // has a place for it. A run takes the limit before its lane and holds it while it waits
-        // there, so under a limit of 2 that waiter could take ops's place.
+        // develop's builder and tester on its lane of 1 and ops's builder: ops's runs beside one
+        // of develop's, and develop's other waits on develop's lane.
         let home = tempfile::tempdir().expect("a home");
         let work = home.path().to_path_buf();
         let run = Joined::start(
@@ -772,7 +752,6 @@ kick :: service(manual) {
                 ("develop", configuration("develop", &work, true, true)),
                 ("ops", configuration("ops", &work, true, false)),
             ],
-            Some(3),
         );
         run.wait_started(&["ops/builder"]);
         let deadline = Instant::now() + BUDGET;
@@ -805,7 +784,6 @@ kick :: service(manual) {
                 ("develop", configuration("develop", &work, false, false)),
                 ("ops", configuration("ops", &work, false, false)),
             ],
-            None,
         );
         run.control.send(ServiceControl::Run {
             name: "develop/kick".to_owned(),

@@ -109,8 +109,6 @@ pub(crate) trait Daemon {
     fn forget(&self, service: &str);
     /// Writes one line about the link to stderr and the daemon log.
     fn note(&self, line: &str);
-    /// Sets the machine's run limit to `limit` runs at once, `None` to clear it.
-    fn set_limit(&self, limit: Option<u32>);
 }
 
 /// What to do with an assignment.
@@ -131,9 +129,9 @@ pub(crate) enum Apply {
 }
 
 /// Decides how to apply `frame`, given the last frame `held`, the configurations of the frame last
-/// applied, by name, their services and the services `live` now. A frame that changes only the
-/// limit changes no config. The frame is applied whole: one of the same configurations is an
-/// edit of them all, and one that adds or drops a configuration switches every one.
+/// applied, by name, their services and the services `live` now. The frame is applied whole: one
+/// of the same configurations is an edit of them all, and one that adds or drops a configuration
+/// switches every one.
 pub(crate) fn plan(
     held: Option<&Assignment>,
     applied_configurations: &[String],
@@ -194,12 +192,11 @@ struct Waiting {
     plugins: Vec<String>,
 }
 
-/// A joined daemon's cloud side: its membership, the link and where it stands, the last
-/// assignment the server sent, the run limit it set, the configurations it applied and the ones
-/// whose config runs, an assignment waiting on a drain, the plugins it tried to install and the
-/// install in flight, why each configuration it was last sent that does not run does not, whether
-/// the organization is paid for, and the plugins installed for the configurations it could not
-/// remove.
+/// A joined daemon's cloud side: its membership, the link and where it stands, the last assignment
+/// the server sent, the configurations it applied and the ones whose config runs, an assignment
+/// waiting on a drain, the plugins it tried to install and the install in flight, why each
+/// configuration it was last sent that does not run does not, whether the organization is paid
+/// for, and the plugins installed for the configurations it could not remove.
 #[derive(Debug)]
 pub(crate) struct Machine {
     membership: Membership,
@@ -211,7 +208,6 @@ pub(crate) struct Machine {
     /// When the link came to `state` (epoch ms).
     since_ms: u64,
     held: Option<Assignment>,
-    limit: Option<u32>,
     /// The configurations of the frame last applied, by name.
     applied_configurations: Vec<String>,
     /// Of those, the ones whose config runs, as sent or their last good one.
@@ -262,7 +258,6 @@ impl Machine {
             reason,
             since_ms: now_ms(),
             held: None,
-            limit: None,
             applied_configurations: Vec::new(),
             running: Vec::new(),
             applied_services: Vec::new(),
@@ -282,15 +277,15 @@ impl Machine {
     }
 
     /// What `status.json`'s `cloud` block says of the machine: its link, the configurations it
-    /// runs, its run limit, why the configurations it was sent do not run, what it installs for
-    /// them and whether the organization is paid for. Several configurations' names are joined
-    /// by `, `.
+    /// runs, whether it was sent any, why the configurations it was sent do not run, what it
+    /// installs for them and whether the organization is paid for. Several configurations' names
+    /// are joined by `, `.
     pub(crate) fn status(&self) -> CloudStatus {
         CloudStatus {
             server: self.membership.server.clone(),
             link: self.state,
             configuration: (!self.running.is_empty()).then(|| self.running.join(", ")),
-            limit: self.limit,
+            assigned: self.held.is_some(),
             reason: self.reason.clone(),
             since_ms: self.since_ms,
             fault: self.fault_line(),
@@ -438,13 +433,12 @@ impl Machine {
         }
     }
 
-    /// Leaves the organization: stops the link, clears the run limit and stops the
-    /// configurations' live services, each run finishing first.
+    /// Leaves the organization: stops the link and stops the configurations' live services, each
+    /// run finishing first.
     pub(crate) fn leave(self, daemon: &dyn Daemon) {
         if let Some(link) = self.link {
             link.stop();
         }
-        daemon.set_limit(None);
         let live = daemon.live();
         for service in &self.applied_services {
             if live.iter().any(|name| of_family(name, service)) {
@@ -453,16 +447,12 @@ impl Machine {
         }
     }
 
-    /// Takes `frame` as the server's word: sets its run limit, and applies its config now, once
-    /// a drain settles, or once the plugins it waits for are installed. `again` applies it even
-    /// when it matches the last one. During a drain, or an install for its configurations, the
-    /// frame only replaces the one waiting. A frame of an organization not paid for is one of no
-    /// configuration, and once nothing of the configurations runs, the plugins installed for them
-    /// go.
+    /// Takes `frame` as the server's word: applies its config now, once a drain settles, or once
+    /// the plugins it waits for are installed. `again` applies it even when it matches the last
+    /// one. During a drain, or an install for its configurations, the frame only replaces the one
+    /// waiting. A frame of an organization not paid for is one of no configuration, and once
+    /// nothing of the configurations runs, the plugins installed for them go.
     fn take(&mut self, mut frame: Assignment, again: bool, daemon: &mut dyn Daemon) {
-        // The limit is the machine's, not the configuration's, so it holds at once, a drain
-        // or not. The server sends 1 to 64; a 0 would pause every run with nothing to say why.
-        self.limit_to(frame.limit.max(1), daemon);
         // An organization not paid for runs nothing, whatever the frame's configurations hold.
         if frame.unpaid {
             frame.configurations.clear();
@@ -611,14 +601,6 @@ impl Machine {
             self.since_ms = now_ms();
         }
         self.reason = reason;
-    }
-
-    /// Sets the run limit to `limit`, when it is not that already.
-    fn limit_to(&mut self, limit: u32, daemon: &dyn Daemon) {
-        if self.limit != Some(limit) {
-            daemon.set_limit(Some(limit));
-            self.limit = Some(limit);
-        }
     }
 
     /// Reloads `frame`'s configurations and does what no operator will: arms the added services
@@ -824,7 +806,6 @@ fn fault_of(name: &str, why: &str, kept: bool) -> String {
 /// The assignment of a machine in no configuration.
 fn no_configuration() -> Assignment {
     Assignment {
-        limit: 1,
         configurations: BTreeMap::new(),
         unpaid: false,
     }
@@ -839,10 +820,9 @@ mod tests {
     use super::transport::{OpenFault, Session};
     use super::*;
 
-    /// The frame of `configurations`, each a `(name, daemon.afkd)`, one run at once.
+    /// The frame of `configurations`, each a `(name, daemon.afkd)`.
     fn frame(configurations: &[(&str, &str)]) -> Assignment {
         Assignment {
-            limit: 1,
             configurations: configurations
                 .iter()
                 .map(|(name, daemon)| {
@@ -867,23 +847,17 @@ mod tests {
         let develop = frame(&[("develop", "// 監視 one\n")]);
         let services = names(&["ticker", "builder"]);
 
-        // The same config, again or with only its limit changed, runs what runs.
-        let raised = Assignment {
-            limit: 3,
-            ..develop.clone()
-        };
-        for again in [&develop, &raised] {
-            assert_eq!(
-                plan(
-                    Some(&develop),
-                    &names(&["develop"]),
-                    &services,
-                    &live(&[]),
-                    again
-                ),
-                Apply::Nothing
-            );
-        }
+        // The same config again runs what runs.
+        assert_eq!(
+            plan(
+                Some(&develop),
+                &names(&["develop"]),
+                &services,
+                &live(&[]),
+                &develop
+            ),
+            Apply::Nothing
+        );
         // No configuration after no configuration runs nothing either.
         let none = no_configuration();
         assert_eq!(plan(None, &[], &[], &live(&[]), &none), Apply::Nothing);
@@ -1063,14 +1037,6 @@ mod tests {
         fn note(&self, line: &str) {
             self.notes.lock().unwrap().push(line.to_owned());
         }
-
-        fn set_limit(&self, limit: Option<u32>) {
-            let call = match limit {
-                Some(limit) => format!("limit {limit}"),
-                None => "limit none".to_owned(),
-            };
-            self.calls.lock().unwrap().push(call);
-        }
     }
 
     fn machine() -> Machine {
@@ -1107,7 +1073,6 @@ mod tests {
         assert_eq!(
             daemon.calls(),
             [
-                "limit 1",
                 "reload configuration develop Some(\"// 監視\\n\")",
                 "start ticker"
             ]
@@ -1253,7 +1218,6 @@ mod tests {
         assert_eq!(
             daemon.calls(),
             [
-                "limit 1",
                 "reload configuration develop Some(\"a\")",
                 "start builder",
                 "stop builder",
@@ -1335,11 +1299,7 @@ mod tests {
         };
         let mut machine = machine();
         machine.reapply(&mut daemon);
-        assert_eq!(
-            daemon.calls(),
-            ["limit 1", "reload nothing"],
-            "no configuration yet"
-        );
+        assert_eq!(daemon.calls(), ["reload nothing"], "no configuration yet");
         machine.on_event(
             3,
             LinkEvent::Assignment(frame(&[("develop", "a")])),
@@ -1363,80 +1323,19 @@ mod tests {
         }
     }
 
-    /// `frame` with the run limit `limit`.
-    fn limited(frame: Assignment, limit: u32) -> Assignment {
-        Assignment { limit, ..frame }
-    }
-
     #[test]
-    fn a_frame_sets_the_limit_before_its_config_reloads() {
+    fn leaving_stops_the_live_services() {
         let mut daemon = ticking();
         let mut machine = machine();
         machine.on_event(
             3,
-            LinkEvent::Assignment(limited(frame(&[("develop", "// 監視\n")]), 2)),
-            &mut daemon,
-        );
-        assert_eq!(
-            daemon.calls(),
-            [
-                "limit 2",
-                "reload configuration develop Some(\"// 監視\\n\")",
-                "start ticker"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_frame_that_changes_only_the_limit_retunes_it_and_reloads_nothing() {
-        let mut daemon = ticking();
-        let mut machine = machine();
-        let develop = frame(&[("develop", "// 監視\n")]);
-        machine.on_event(3, LinkEvent::Assignment(develop.clone()), &mut daemon);
-        daemon.calls();
-        daemon.live = live(&["ticker"]);
-        machine.on_event(
-            3,
-            LinkEvent::Assignment(limited(develop.clone(), 3)),
-            &mut daemon,
-        );
-        assert_eq!(daemon.calls(), ["limit 3"]);
-        // The same limit again is no news, and a limit of 0 is taken as 1.
-        machine.on_event(
-            3,
-            LinkEvent::Assignment(limited(develop.clone(), 3)),
-            &mut daemon,
-        );
-        assert_eq!(daemon.calls(), Vec::<String>::new());
-        machine.on_event(3, LinkEvent::Assignment(limited(develop, 0)), &mut daemon);
-        assert_eq!(daemon.calls(), ["limit 1"]);
-    }
-
-    #[test]
-    fn a_limit_during_a_drain_applies_at_once() {
-        let (mut machine, mut daemon) = draining_builder();
-        machine.on_event(
-            3,
-            LinkEvent::Assignment(limited(frame(&[("nightly", "n")]), 2)),
-            &mut daemon,
-        );
-        assert_eq!(daemon.calls(), ["limit 2"]);
-        assert!(machine.is_pending(), "the limit ended the drain");
-    }
-
-    #[test]
-    fn leaving_clears_the_limit() {
-        let mut daemon = ticking();
-        let mut machine = machine();
-        machine.on_event(
-            3,
-            LinkEvent::Assignment(limited(frame(&[("develop", "a")]), 4)),
+            LinkEvent::Assignment(frame(&[("develop", "a")])),
             &mut daemon,
         );
         daemon.calls();
         daemon.live = live(&["ticker"]);
         machine.leave(&daemon);
-        assert_eq!(daemon.calls(), ["limit none", "stop ticker"]);
+        assert_eq!(daemon.calls(), ["stop ticker"]);
     }
 
     /// [`ticking`], whose `daemon.afkd` texts `jobs` and `jobs-2` import `@acme/jobs` and `notes`
@@ -1551,7 +1450,7 @@ mod tests {
             LinkEvent::Assignment(frame(&[("develop", "jobs")])),
             &mut daemon,
         );
-        assert_eq!(daemon.calls(), ["limit 1", "install 3.1 @acme/jobs"]);
+        assert_eq!(daemon.calls(), ["install 3.1 @acme/jobs"]);
         let status = machine.status();
         assert_eq!(status.configuration, None);
         assert_eq!(
@@ -1672,7 +1571,7 @@ mod tests {
             LinkEvent::Assignment(frame(&[("develop", "jobs")])),
             &mut daemon,
         );
-        assert_eq!(daemon.calls(), ["limit 1", "install 3.1 @acme/jobs"]);
+        assert_eq!(daemon.calls(), ["install 3.1 @acme/jobs"]);
 
         // Nothing is live, so the move switches at once, and its own plugin waits for the
         // thread in flight rather than starting a second one.
@@ -1927,17 +1826,6 @@ mod tests {
             ),
             Apply::Edit
         );
-        // Only the limit changed: nothing reloads.
-        assert_eq!(
-            plan(
-                Some(&both),
-                &configurations,
-                &services,
-                &live(&["ops/builder"]),
-                &limited(both.clone(), 4)
-            ),
-            Apply::Nothing
-        );
         // A configuration dropped while a service is live: the whole set drains.
         let develop = frame(&[("develop", "// 監視 one\n")]);
         assert_eq!(
@@ -1992,7 +1880,6 @@ mod tests {
         assert_eq!(
             daemon.calls(),
             [
-                "limit 1",
                 "reload configuration develop Some(\"// 監視\\n\"); reload configuration ops \
                  Some(\"soon\")",
                 "start develop/builder"
@@ -2059,7 +1946,7 @@ mod tests {
             LinkEvent::Assignment(frame(&[("develop", "a"), ("ops", "jobs")])),
             &mut daemon,
         );
-        assert_eq!(daemon.calls(), ["limit 1", "install 3.1 @acme/jobs"]);
+        assert_eq!(daemon.calls(), ["install 3.1 @acme/jobs"]);
         assert_eq!(
             installing(&machine),
             Some(("ops".to_owned(), names(&["@acme/jobs"])))
@@ -2107,10 +1994,7 @@ mod tests {
             LinkEvent::Assignment(frame(&[("develop", "notes"), ("ops", "jobs")])),
             &mut daemon,
         );
-        assert_eq!(
-            daemon.calls(),
-            ["limit 1", "install 3.1 @acme/jobs @acme/notes"]
-        );
+        assert_eq!(daemon.calls(), ["install 3.1 @acme/jobs @acme/notes"]);
         assert_eq!(
             installing(&machine),
             Some((
@@ -2165,7 +2049,6 @@ mod tests {
         assert_eq!(
             daemon.calls(),
             [
-                "limit 1",
                 "install 3.1 @acme/jobs",
                 "reload configuration develop Some(\"jobs\")",
                 "start ticker"
@@ -2237,7 +2120,7 @@ mod tests {
             LinkEvent::Assignment(frame(&[("develop", "jobs")])),
             &mut daemon,
         );
-        assert_eq!(daemon.calls(), ["limit 1", "install 3.1 @acme/jobs"]);
+        assert_eq!(daemon.calls(), ["install 3.1 @acme/jobs"]);
 
         // Nothing runs yet, so nothing drains, and the install is waited for no more.
         machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
@@ -2311,7 +2194,7 @@ mod tests {
         machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
         assert_eq!(
             daemon.calls(),
-            ["limit 1", "uninstall @acme/jobs", "uninstall @acme/pinned"]
+            ["uninstall @acme/jobs", "uninstall @acme/pinned"]
         );
         assert_eq!(
             daemon.notes(),
@@ -2385,7 +2268,7 @@ mod tests {
                 server: "https://app.afkd.sh".to_owned(),
                 link: LinkState::Connecting,
                 configuration: None,
-                limit: None,
+                assigned: false,
                 reason: None,
                 since_ms: machine.since_ms,
                 fault: None,
@@ -2414,11 +2297,12 @@ mod tests {
         );
         assert_eq!(waiting.since_ms, 1);
 
-        // Linked, the reason goes; the frame gives the configuration and the limit.
+        // Linked, the reason goes; the frame gives the configuration.
         machine.on_event(3, LinkEvent::Connected, &mut daemon);
+        assert!(!machine.status().assigned, "linked, but sent nothing yet");
         machine.on_event(
             3,
-            LinkEvent::Assignment(limited(frame(&[("媒体 builds", "// 監視\n")]), 2)),
+            LinkEvent::Assignment(frame(&[("媒体 builds", "// 監視\n")])),
             &mut daemon,
         );
         let linked = machine.status();
@@ -2427,8 +2311,8 @@ mod tests {
             (LinkState::Connected, None, true)
         );
         assert_eq!(
-            (linked.configuration.as_deref(), linked.limit),
-            (Some("媒体 builds"), Some(2))
+            (linked.configuration.as_deref(), linked.assigned),
+            (Some("媒体 builds"), true)
         );
 
         // An event of a replaced link changes nothing.

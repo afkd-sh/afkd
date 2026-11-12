@@ -414,15 +414,12 @@ mod tests {
     }
 
     fn frame(configuration: &str) -> String {
-        format!(
-            r#"{{"limit":1,"configurations":{{"{configuration}":{{"daemon.afkd":"// 監視\n"}}}}}}"#
-        )
+        format!(r#"{{"configurations":{{"{configuration}":{{"daemon.afkd":"// 監視\n"}}}}}}"#)
     }
 
     fn assignment(configuration: &str) -> Assignment {
         let files = BTreeMap::from([("daemon.afkd".to_owned(), "// 監視\n".to_owned())]);
         Assignment {
-            limit: 1,
             configurations: BTreeMap::from([(configuration.to_owned(), files)]),
             unpaid: false,
         }

@@ -50,14 +50,12 @@ pub const LINK_PATH: &str = "/api/machine/link";
 /// The close code the server ends a link with when its credential no longer names a machine.
 pub const REFUSED_CLOSE: u16 = 4401;
 
-/// What a machine runs, as one link frame carries it whole: its run limit, the configurations it
-/// is in, each with its files, and whether its organization is not paid for. A frame is the
-/// whole assignment, never a change to the last one.
+/// What a machine runs, as one link frame carries it whole: the configurations it is in, each
+/// with its files, and whether its organization is not paid for. A frame is the whole
+/// assignment, never a change to the last one.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
-    /// How many runs the machine runs at once, 1 to 64, over every configuration together.
-    pub limit: u32,
     /// Each configuration's files by its name, keyed by their `/`-separated path from the
     /// configuration's root, whose entry is `daemon.afkd`. Empty for a machine in no
     /// configuration.
@@ -84,7 +82,6 @@ impl fmt::Debug for Assignment {
             })
             .collect();
         f.debug_struct("Assignment")
-            .field("limit", &self.limit)
             .field("configurations", &configurations)
             .field("unpaid", &self.unpaid)
             .finish()
@@ -125,8 +122,9 @@ pub struct CloudStatus {
     /// The configurations whose configs the daemon runs, their names joined by `, `, `None`
     /// for none.
     pub configuration: Option<String>,
-    /// The run limit the daemon holds, `None` before the server sent one.
-    pub limit: Option<u32>,
+    /// Whether the daemon has taken an assignment since it started: a frame the server sent, or
+    /// none in its place once the server refused it or a reload came first; `false` until then.
+    pub assigned: bool,
     /// Why the link is waiting, as the last failed open or drop said it.
     pub reason: Option<String>,
     /// When the link came to this state (epoch ms).
@@ -394,12 +392,11 @@ mod tests {
         );
     }
 
-    const FRAME: &str = r#"{"limit":2,"configurations":{"develop":{"daemon.afkd":"import \"jobs\"\n// 監視 — the configuration\n","jobs/jobs.afkd":"// ジョブ\n"},"ops":{"daemon.afkd":"// 運用\n"}}}"#;
+    const FRAME: &str = r#"{"configurations":{"develop":{"daemon.afkd":"import \"jobs\"\n// 監視 — the configuration\n","jobs/jobs.afkd":"// ジョブ\n"},"ops":{"daemon.afkd":"// 運用\n"}}}"#;
 
     #[test]
     fn the_link_frame_parses_whole_and_debug_prints_no_file_text() {
         let frame: Assignment = serde_json::from_str(FRAME).unwrap();
-        assert_eq!(frame.limit, 2);
         assert_eq!(
             frame.configurations.keys().collect::<Vec<_>>(),
             ["develop", "ops"]
@@ -435,22 +432,25 @@ mod tests {
         );
         assert!(shown.contains("\"ops\": {\"daemon.afkd\": 10}"), "{shown}");
 
-        let none: Assignment = serde_json::from_str(r#"{"limit":1,"configurations":{}}"#).unwrap();
+        let none: Assignment = serde_json::from_str(r#"{"configurations":{}}"#).unwrap();
         assert_eq!(
             none,
             Assignment {
-                limit: 1,
                 configurations: BTreeMap::new(),
                 unpaid: false,
             }
         );
         assert!(
-            serde_json::from_str::<Assignment>(r#"{"limit":1}"#).is_err(),
+            serde_json::from_str::<Assignment>("{}").is_err(),
             "a frame without its configurations is not a whole assignment"
         );
         assert!(
+            serde_json::from_str::<Assignment>(r#"{"limit":1,"configurations":{}}"#).is_err(),
+            "a machine takes no run limit from its server"
+        );
+        assert!(
             serde_json::from_str::<Assignment>(
-                r#"{"configuration":"develop","limit":2,"files":{"daemon.afkd":"// 監視\n"}}"#
+                r#"{"configuration":"develop","files":{"daemon.afkd":"// 監視\n"}}"#
             )
             .is_err(),
             "a frame of one configuration's files alone is not one this machine reads"
@@ -458,7 +458,7 @@ mod tests {
     }
 
     /// The frame the server sends a machine of an organization not paid for.
-    const UNPAID: &str = r#"{"limit":1,"configurations":{},"unpaid":true}"#;
+    const UNPAID: &str = r#"{"configurations":{},"unpaid":true}"#;
 
     #[test]
     fn an_unpaid_frame_is_no_configuration_and_the_flag_is_absent_while_paid() {
@@ -466,7 +466,6 @@ mod tests {
         assert_eq!(
             unpaid,
             Assignment {
-                limit: 1,
                 configurations: BTreeMap::new(),
                 unpaid: true,
             }
@@ -488,7 +487,7 @@ mod tests {
 
         // A block written before a daemon had it to say reads as paid for.
         let block: CloudStatus = serde_json::from_str(
-            r#"{"server":"https://app.afkd.sh","link":"connected","configuration":null,"limit":1,"reason":null,"since_ms":1762900000000,"fault":null,"installing":null}"#,
+            r#"{"server":"https://app.afkd.sh","link":"connected","configuration":null,"assigned":true,"reason":null,"since_ms":1762900000000,"fault":null,"installing":null}"#,
         )
         .unwrap();
         assert!(!block.unpaid);
@@ -508,7 +507,7 @@ mod tests {
     fn a_cloud_block_without_a_fault_or_an_install_reads_as_neither() {
         // The block a daemon writes that has never had either to say.
         let block: CloudStatus = serde_json::from_str(
-            r#"{"server":"https://app.afkd.sh","link":"connected","configuration":"媒体 builds","limit":2,"reason":null,"since_ms":1762900000000}"#,
+            r#"{"server":"https://app.afkd.sh","link":"connected","configuration":"媒体 builds","assigned":true,"reason":null,"since_ms":1762900000000}"#,
         )
         .unwrap();
         assert_eq!(

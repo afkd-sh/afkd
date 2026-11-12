@@ -17,7 +17,7 @@ use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileLog, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::payload::Payload;
-use afkd_engine::queue::{waiting_for, Lane};
+use afkd_engine::queue::Lane;
 use afkd_engine::recover::panic_message;
 use afkd_engine::report::ReportHandle;
 use afkd_engine::run::RunGate;
@@ -1101,7 +1101,7 @@ impl<U: UnitsHalf> Trigger for UnitTrigger<U> {
                     Some(lane) => match lane.acquire_notifying(stop, || {
                         self.diag.report().queue_waiting_to_poll(lane.name());
                         self.diag
-                            .narrate(&format!("afkd: waiting for {}", waiting_for(lane.name())));
+                            .narrate(&format!("afkd: waiting for queue {}", lane.name()));
                     }) {
                         Some(guard) => Some(guard),
                         // The stop won the wait: poll and claim nothing. No check window opens,
@@ -1171,7 +1171,7 @@ mod tests {
     use afkd_engine::control::ControlHandle;
     use afkd_engine::log::RUN_LOG_FILE;
     use afkd_engine::payload::Item;
-    use afkd_engine::queue::{QueueSlot, QueuedRunner, RUN_LIMIT};
+    use afkd_engine::queue::{QueueSlot, QueuedRunner};
     use afkd_engine::supervisor::ReportingRunner;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trace::TraceHandle;
@@ -3528,58 +3528,6 @@ mod tests {
             "an uncontended beat did not bracket its upstream window: {:?}",
             hf.recorder.snapshot()
         );
-    }
-
-    #[test]
-    fn a_beat_on_no_lane_narrates_its_wait_for_the_machines_run_limit() {
-        // A unit-driven service on no lane, on a joined machine: its one slot is the run limit,
-        // which the beat names in words, since its lane name is empty.
-        let limit = QueueSlot::new(RUN_LIMIT);
-        let script = Script::shared();
-        script.queue([ScriptUnit::new("acme/widgets", 7)]);
-        let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&limit))));
-        let runner = ScriptRunner::new([Signal::Proceed]);
-        thread::scope(|scope| {
-            let held = limit.hold();
-            scope.spawn(|| {
-                trigger.drive(
-                    &runner,
-                    &FakeClock::interrupting([Tick::Elapsed]),
-                    &StopToken::new(),
-                )
-            });
-            wait_until("the beat parks on the held limit before polling", || {
-                limit.waiting() == 1
-            });
-            thread::sleep(Duration::from_millis(300));
-            drop(held);
-        });
-        let waits: Vec<_> = h
-            .capture
-            .stream_texts()
-            .into_iter()
-            .filter(|(_, text)| text.contains("waiting for"))
-            .collect();
-        assert_eq!(
-            waits,
-            vec![(
-                LogStream::Stdout,
-                "afkd: waiting for the machine's run limit\n".to_owned()
-            )],
-            "the whole capture was {:?}",
-            h.capture.stream_texts()
-        );
-        assert_eq!(
-            lane_edges(h.recorder.snapshot()),
-            vec![
-                "queued_to_poll:svc:".to_owned(),
-                "checking:svc".to_owned(),
-                "check_done:svc".to_owned(),
-            ],
-            "the limit's wait was reported on another lane"
-        );
-        assert_eq!(script.finished().len(), 1, "the beat never ran its unit");
     }
 
     #[test]

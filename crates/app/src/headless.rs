@@ -22,7 +22,7 @@ use afkd_engine::control::{
 };
 use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
-use afkd_engine::queue::{QueueRegistry, RUN_LIMIT, RUN_LIMIT_WORDS};
+use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
@@ -565,7 +565,6 @@ pub fn run_headless(
             control: &control_sender,
             reporter: &reporter,
             daemon: &daemon,
-            queues: &queues,
             wake: &wake_tx,
         };
         match wake {
@@ -1088,7 +1087,6 @@ struct MachineSide<'a> {
     control: &'a ControlSender,
     reporter: &'a HeadlessReporter,
     daemon: &'a DaemonLog,
-    queues: &'a QueueRegistry,
     wake: &'a mpsc::Sender<Wake>,
 }
 
@@ -1168,10 +1166,6 @@ impl CloudDaemon for MachineSide<'_> {
     fn note(&self, line: &str) {
         eprintln!("afkd: {line}");
         self.daemon.reload(line);
-    }
-
-    fn set_limit(&self, limit: Option<u32>) {
-        self.queues.set_limit(limit.map(|n| n as usize));
     }
 }
 
@@ -1707,14 +1701,8 @@ impl Reporter for HeadlessReporter {
         if let Some(status) = self.status.get() {
             status.queued(service, queue);
         }
-        // The one per-beat verb in the transcript; see `DaemonLog::service`. A run on no lane
-        // waits for the machine's run limit, which has no name of its own.
-        let waits_for = if queue == RUN_LIMIT {
-            RUN_LIMIT_WORDS
-        } else {
-            queue
-        };
-        self.daemon.service(service, "queued", Some(waits_for));
+        // The one per-beat verb in the transcript; see `DaemonLog::service`.
+        self.daemon.service(service, "queued", Some(queue));
     }
 
     fn run_queue_waiting(&self, service: &str, queue: &str) {

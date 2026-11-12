@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use afkd_engine::queue::waiting_for;
 use afkd_engine::sync::lock;
 use afkd_wire::cloud::CloudStatus;
 use afkd_wire::status::now_ms;
@@ -228,14 +227,13 @@ impl StatusHandle {
         self.update(|m| "idle".clone_into(&mut m.service_mut(service).state));
     }
 
-    /// A run is parked at a lane's door, what it waits for as its breadcrumb: the lane, or the
-    /// machine's run limit for a run on no lane. The run clock does not start until the run
-    /// does.
+    /// A run is parked at a lane's door, the lane as its breadcrumb. The run clock does not
+    /// start until the run does.
     pub(crate) fn queued(&self, service: &str, queue: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
             "queued".clone_into(&mut s.state);
-            s.breadcrumb = Some(waiting_for(queue));
+            s.breadcrumb = Some(format!("queue {queue}"));
         });
     }
 
@@ -420,7 +418,6 @@ impl StatusHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_engine::queue::RUN_LIMIT;
     use afkd_wire::cloud::LinkState;
     use afkd_wire::status::render_status;
 
@@ -586,37 +583,6 @@ mod tests {
     }
 
     #[test]
-    fn a_run_on_no_lane_held_by_the_limit_reads_queued_for_the_machines_run_limit() {
-        // A joined machine's service on no lane is announced on the empty lane, which `afkd
-        // status` says in words; a service on a lane keeps its lane, limit or not.
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let path = dir.path().join("status.json");
-        let handle = StatusHandle::new(
-            path.clone(),
-            Path::new("/h/.config/afkd/afkd.conf"),
-            &["second".to_owned(), "媒体.builder".to_owned()],
-        );
-        handle.armed("second");
-        handle.queued("second", RUN_LIMIT);
-        handle.queued("媒体.builder", "ops.heavy");
-        let waiting = read_service(&path, "second").expect("second present");
-        assert_eq!(waiting["state"], "queued");
-        assert_eq!(waiting["breadcrumb"], "the machine's run limit");
-        let laned = read_service(&path, "媒体.builder").expect("builder present");
-        assert_eq!(laned["breadcrumb"], "queue ops.heavy");
-
-        let snapshot = std::fs::read_to_string(&path).unwrap();
-        let report = render_status(Some(&snapshot), Some(7), now_ms(), None);
-        let line = report
-            .lines
-            .iter()
-            .find(|l| l.contains("second"))
-            .expect("the service line");
-        assert!(line.contains("queued"), "{line:?}");
-        assert!(line.contains("[the machine's run limit]"), "{line:?}");
-    }
-
-    #[test]
     fn the_cloud_block_is_there_only_while_the_daemon_is_joined() {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("status.json");
@@ -631,7 +597,7 @@ mod tests {
             server: "https://app.afkd.sh".to_owned(),
             link: LinkState::Waiting,
             configuration: Some("媒体 builds".to_owned()),
-            limit: Some(2),
+            assigned: true,
             reason: Some("Connection refused (os error 111)".to_owned()),
             since_ms: 1_762_900_000_000,
             fault: Some(
@@ -649,7 +615,7 @@ mod tests {
                 "server": "https://app.afkd.sh",
                 "link": "waiting",
                 "configuration": "媒体 builds",
-                "limit": 2,
+                "assigned": true,
                 "reason": "Connection refused (os error 111)",
                 "since_ms": 1_762_900_000_000_u64,
                 "fault": "媒体 builds's last save does not run, so it keeps running the one \

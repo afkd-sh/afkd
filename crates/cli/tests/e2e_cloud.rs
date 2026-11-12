@@ -798,7 +798,7 @@ fn a_machine_that_cannot_reach_its_server_says_it_is_waiting_and_runs_nothing() 
     .expect("a cloud block");
     assert_eq!(block["server"], gone.as_str(), "{block}");
     assert_eq!(block["configuration"], serde_json::Value::Null, "{block}");
-    assert_eq!(block["limit"], serde_json::Value::Null, "{block}");
+    assert_eq!(block["assigned"], false, "{block}");
     let reason = block["reason"].as_str().expect("a reason");
     assert!(!reason.is_empty(), "{block}");
     assert!(block["since_ms"].is_u64(), "{block}");

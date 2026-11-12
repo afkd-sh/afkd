@@ -530,19 +530,16 @@ fn daemon_row(running: bool, cloud: Option<&CloudStatus>, organization: &str) ->
     };
     let server = &cloud.server;
     let mut installing = cloud.installing.as_ref();
-    let mut row = match (cloud.link, cloud.configuration.as_deref(), cloud.limit) {
+    let mut row = match (cloud.link, cloud.configuration.as_deref(), cloud.assigned) {
         (LinkState::Connecting, ..) => format!("connecting to {server}"),
-        (LinkState::Connected, _, None) => {
+        (LinkState::Connected, _, false) => {
             format!("linked to {server}: no configuration sent yet")
         }
-        (LinkState::Connected, Some(configuration), Some(limit)) => {
-            let runs = if limit == 1 { "run" } else { "runs" };
-            format!("runs {configuration}, at most {limit} {runs} at once")
-        }
-        (LinkState::Connected, None, Some(_)) if cloud.unpaid => {
+        (LinkState::Connected, Some(configuration), true) => format!("runs {configuration}"),
+        (LinkState::Connected, None, true) if cloud.unpaid => {
             format!("{organization} is not paid for: it runs nothing until an owner pays for it")
         }
-        (LinkState::Connected, None, Some(_)) => match (installing.take(), &cloud.fault) {
+        (LinkState::Connected, None, true) => match (installing.take(), &cloud.fault) {
             (Some(install), _) => format!(
                 "in {}, installing {} first: it runs nothing yet",
                 install.configuration,
@@ -1254,13 +1251,13 @@ mod tests {
             show_block(
                 &identity(&["nightly", "媒体 builds"]),
                 "http://127.0.0.1:8080",
-                "runs 媒体 builds, at most 2 runs at once"
+                "runs 媒体 builds"
             ),
             "Organization    acme\n\
              Machine         orbit-日本\n\
              Configurations  nightly, 媒体 builds\n\
              Server          http://127.0.0.1:8080\n\
-             Daemon          runs 媒体 builds, at most 2 runs at once\n"
+             Daemon          runs 媒体 builds\n"
         );
     }
 
@@ -1268,12 +1265,12 @@ mod tests {
     fn the_daemon_row_says_what_the_daemon_runs_and_how_it_links() {
         let block = |link: LinkState,
                      configuration: Option<&str>,
-                     limit: Option<u32>,
+                     assigned: bool,
                      reason: Option<&str>| CloudStatus {
             server: "https://app.afkd.sh".to_owned(),
             link,
             configuration: configuration.map(str::to_owned),
-            limit,
+            assigned,
             reason: reason.map(str::to_owned),
             since_ms: 1_762_900_000_000,
             fault: None,
@@ -1285,7 +1282,7 @@ mod tests {
             (false, None, "not running"),
             (
                 false,
-                Some(block(LinkState::Connected, Some("develop"), Some(1), None)),
+                Some(block(LinkState::Connected, Some("develop"), true, None)),
                 "not running",
             ),
             (
@@ -1295,37 +1292,32 @@ mod tests {
             ),
             (
                 true,
-                Some(block(LinkState::Connecting, None, None, None)),
+                Some(block(LinkState::Connecting, None, false, None)),
                 "connecting to https://app.afkd.sh",
             ),
             (
                 true,
-                Some(block(LinkState::Connected, None, None, None)),
+                Some(block(LinkState::Connected, None, false, None)),
                 "linked to https://app.afkd.sh: no configuration sent yet",
             ),
             (
                 true,
-                Some(block(LinkState::Connected, Some("develop"), Some(1), None)),
-                "runs develop, at most 1 run at once",
+                Some(block(LinkState::Connected, Some("develop"), true, None)),
+                "runs develop",
             ),
             (
                 true,
-                Some(block(
-                    LinkState::Connected,
-                    Some("媒体 builds"),
-                    Some(2),
-                    None,
-                )),
-                "runs 媒体 builds, at most 2 runs at once",
+                Some(block(LinkState::Connected, Some("媒体 builds"), true, None)),
+                "runs 媒体 builds",
             ),
             (
                 true,
-                Some(block(LinkState::Connected, None, Some(1), None)),
+                Some(block(LinkState::Connected, None, true, None)),
                 "in no configuration: it runs nothing",
             ),
             (
                 true,
-                Some(block(LinkState::Waiting, None, None, Some(refused))),
+                Some(block(LinkState::Waiting, None, false, Some(refused))),
                 "waiting for https://app.afkd.sh (Connection refused (os error 111)): it runs \
                  nothing",
             ),
@@ -1334,7 +1326,7 @@ mod tests {
                 Some(block(
                     LinkState::Waiting,
                     Some("媒体 builds"),
-                    Some(2),
+                    true,
                     Some(refused),
                 )),
                 "waiting for https://app.afkd.sh (Connection refused (os error 111)): it still \
@@ -1342,12 +1334,12 @@ mod tests {
             ),
             (
                 true,
-                Some(block(LinkState::Waiting, Some("develop"), Some(1), None)),
+                Some(block(LinkState::Waiting, Some("develop"), true, None)),
                 "waiting for https://app.afkd.sh: it still runs develop",
             ),
             (
                 true,
-                Some(block(LinkState::Refused, None, Some(1), None)),
+                Some(block(LinkState::Refused, None, true, None)),
                 "refused by https://app.afkd.sh: it runs nothing",
             ),
         ];
@@ -1376,7 +1368,7 @@ mod tests {
             (
                 CloudStatus {
                     installing: installing("媒体 builds"),
-                    ..block(LinkState::Connected, None, Some(1), None)
+                    ..block(LinkState::Connected, None, true, None)
                 },
                 "in 媒体 builds, installing @acme/jobs, @acme/notes first: it runs nothing yet"
                     .to_owned(),
@@ -1384,16 +1376,14 @@ mod tests {
             (
                 CloudStatus {
                     installing: installing("媒体 builds"),
-                    ..block(LinkState::Connected, Some("develop"), Some(2), None)
+                    ..block(LinkState::Connected, Some("develop"), true, None)
                 },
-                "runs develop, at most 2 runs at once; installing @acme/jobs, @acme/notes for \
-                 媒体 builds"
-                    .to_owned(),
+                "runs develop; installing @acme/jobs, @acme/notes for 媒体 builds".to_owned(),
             ),
             (
                 CloudStatus {
                     installing: installing("develop"),
-                    ..block(LinkState::Waiting, Some("develop"), Some(1), Some(refused))
+                    ..block(LinkState::Waiting, Some("develop"), true, Some(refused))
                 },
                 "waiting for https://app.afkd.sh (Connection refused (os error 111)): it still \
                  runs develop; installing @acme/jobs, @acme/notes for develop"
@@ -1402,21 +1392,21 @@ mod tests {
             (
                 CloudStatus {
                     fault: Some(fault.to_owned()),
-                    ..block(LinkState::Connected, Some("媒体 builds"), Some(2), None)
+                    ..block(LinkState::Connected, Some("媒体 builds"), true, None)
                 },
-                format!("runs 媒体 builds, at most 2 runs at once; {fault}"),
+                format!("runs 媒体 builds; {fault}"),
             ),
             (
                 CloudStatus {
                     fault: Some(first.to_owned()),
-                    ..block(LinkState::Connected, None, Some(1), None)
+                    ..block(LinkState::Connected, None, true, None)
                 },
                 format!("runs nothing; {first}"),
             ),
             (
                 CloudStatus {
                     fault: Some(fault.to_owned()),
-                    ..block(LinkState::Waiting, Some("媒体 builds"), Some(2), None)
+                    ..block(LinkState::Waiting, Some("媒体 builds"), true, None)
                 },
                 format!("waiting for https://app.afkd.sh: it still runs 媒体 builds; {fault}"),
             ),
@@ -1428,7 +1418,7 @@ mod tests {
         // An organization not paid for: the daemon runs nothing, whatever its link last said.
         let unpaid = |link: LinkState| CloudStatus {
             unpaid: true,
-            ..block(link, None, Some(1), None)
+            ..block(link, None, true, None)
         };
         let cases = [
             (

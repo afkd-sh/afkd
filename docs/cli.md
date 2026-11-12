@@ -1408,19 +1408,18 @@ Organization    acme
 Machine         orbit
 Configurations  develop
 Server          https://app.afkd.sh
-Daemon          runs develop, at most 2 runs at once
+Daemon          runs develop
 ```
 
-`Configurations` is what the server says the machine is in, `none: it runs nothing until it is
-put in one` when it is in none. `Daemon` is what this machine's daemon runs and how its link
-stands: `not running`; `connecting to` the server; `linked to` the server with `no
-configuration sent yet`; `runs develop, at most 2 runs at once`; `in no configuration: it runs
-nothing`; `acme is not paid for: it runs nothing until an owner pays for it`, naming the
-organization; `waiting for` the server, with the reason, while it `runs nothing` or `still runs`
-the configuration it was sent; `refused by` the server; or, on a daemon not reloaded since the
-join, `runs this machine's own files: afkd reload links it`. While a configuration's plugins
-install, the row adds `installing` them `for` that configuration, and once the configuration it
-was sent does not run, it adds why.
+`Configurations` is what the server says the machine is in, `none: it runs nothing until it is put
+in one` when it is in none. `Daemon` is what this machine's daemon runs and how its link stands:
+`not running`; `connecting to` the server; `linked to` the server with `no configuration sent yet`;
+`runs develop`; `in no configuration: it runs nothing`; `acme is not paid for: it runs nothing until
+an owner pays for it`, naming the organization; `waiting for` the server, with the reason, while it
+`runs nothing` or `still runs` the configuration it was sent; `refused by` the server; or, on a
+daemon not reloaded since the join, `runs this machine's own files: afkd reload links it`. While a
+configuration's plugins install, the row adds `installing` them `for` that configuration, and once
+the configuration it was sent does not run, it adds why.
 
 On its own, it prints `This machine is in no organization: afkd runs its own files,` and the
 path of the config it runs.
@@ -1476,7 +1475,7 @@ is, so two machines of one configuration can run different versions of it. While
 installs, the machine runs what it ran, and `afkd cloud` says so:
 
 ```text
-Daemon          runs develop, at most 2 runs at once; installing @acme/jobs for develop
+Daemon          runs develop; installing @acme/jobs for develop
 Daemon          in develop, installing @acme/jobs first: it runs nothing yet
 ```
 
@@ -1486,7 +1485,7 @@ machine sends the same line to the server over its link, and the organization's 
 on app.afkd.sh shows it on the machine's row, under Problem, until the configuration runs:
 
 ```text
-Daemon          runs develop, at most 2 runs at once; develop's last save does not run, so it keeps running the one before: plugin `@acme/notes` could not be installed: no plugin named `@acme/notes` is listed in the index at https://afkd.sh/plugins.json
+Daemon          runs develop; develop's last save does not run, so it keeps running the one before: plugin `@acme/notes` could not be installed: no plugin named `@acme/notes` is listed in the index at https://afkd.sh/plugins.json
 ```
 
 Each plugin is tried once: the next change saved in the configuration, or `afkd reload` on the
@@ -1521,19 +1520,10 @@ The configurations, their files and the machines in them stay on the server, so 
 pays, the machine is sent its configurations again, installs their plugins anew and runs them,
 with nothing to set up again.
 
-**The run limit.** A joined machine runs at most its run limit's runs at once: 1 until an
-owner raises it on the organization's Machines page, up to 64. The configuration's
-[queues](configuration.md#queues) hold within it: a run takes its place under the limit first
-and then its place on its queue, so a queue of capacity 3 on a machine with a limit of 2 runs
-two at a time. A machine in several configurations holds one limit over the runs of them all,
-and each configuration's queues hold within it. A run the limit holds shows as queued on its own
-queue in `afkd status` and `afkd top`, and one on no queue as
-`queued [the machine's run limit]`; a service that claims
-its work from a tracker says `afkd: waiting for the machine's run limit` before it asks for
-any. A changed limit takes effect at once and reloads nothing: a raise starts a waiting run
-the moment it lands, and a cut ends no run in flight, admitting nothing new until the runs
-are back under it. `afkd queue`, `afkd.set_capacity(...)` and `afkd top`'s `+` / `-` move a
-queue, never the limit.
+**Runs at once.** A joined machine runs as much at once as its configurations'
+[queues](configuration.md#queues) let it, as a daemon running its own files does: each
+configuration's queues hold within it, and nothing holds one configuration's runs against
+another's.
 
 A link that drops is opened again after a pause that grows from one second to a minute, and
 the machine is sent its configuration anew once it is back; the services it runs keep running
@@ -1550,15 +1540,15 @@ Machine       orbit
 Daemon        waiting for https://app.afkd.sh (cannot connect to app.afkd.sh:443: Connection refused (os error 111)): it runs nothing
 ```
 
-It runs nothing until the server sends it a configuration, or keeps running the one it was
-sent before the link dropped. `afkd cloud` itself exits `1` there, since it could not ask the
-server either. A joined daemon's `status.json` carries the same state in a `cloud` block:
-`server`, `link` (`connecting`, `connected`, `waiting` or `refused`), the `configuration` it
-runs and its run `limit`, each `null` until it is sent one, the `reason` it waits for,
-`since_ms`, when the link came to that state, the `fault` that says why the configuration it was
-last sent does not run, what it is `installing`: the `configuration` and its `plugins`, and
-`unpaid`, `true` while the organization is not paid for. A daemon that runs its own files has no
-`cloud` block.
+It runs nothing until the server sends it a configuration, or keeps running the one it was sent
+before the link dropped. `afkd cloud` itself exits `1` there, since it could not ask the server
+either. A joined daemon's `status.json` carries the same state in a `cloud` block: `server`, `link`
+(`connecting`, `connected`, `waiting` or `refused`), the `configuration` it runs, `null` until it is
+sent one, `assigned`, whether it has taken an assignment since it started, the server's or none once
+refused or reloaded first, the `reason` it waits for, `since_ms`, when the link came to that state,
+the `fault` that says why the configuration it was last sent does not run, what it is
+`installing`: the `configuration` and its `plugins`, and `unpaid`, `true` while the organization
+is not paid for. A daemon that runs its own files has no `cloud` block.
 
 Started bare, `afkd` names the organization; given a config path, it is refused until you
 leave. When its config directory still holds a `daemon.afkd`, the daemon also warns once as it

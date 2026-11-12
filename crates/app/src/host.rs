@@ -2210,7 +2210,6 @@ mod tests {
     use afkd_engine::control::{control_channel, ControlRequest};
     use afkd_engine::log::RUN_LOG_FILE;
     use afkd_engine::logclock::StampTime;
-    use afkd_engine::queue::{RUN_LIMIT, RUN_LIMIT_WORDS};
     use afkd_engine::report::NoopReporter;
     use afkd_engine::testutil::RecordingSink;
     use afkd_engine::trace::{
@@ -6112,54 +6111,6 @@ mod tests {
                 capacity: 2,
             })
         );
-        drop(host);
-    }
-
-    #[test]
-    fn the_machines_run_limit_is_no_lane_an_operator_can_name() {
-        // The limit is the server's to set: `afkd top`'s `+`/`-`, a scripted client and
-        // `afkd.set_capacity` all end in `set_lane_capacity`, which finds no lane by the limit's
-        // name or its words, and the lanes table the dashboard steps lists declared lanes only.
-        let lane = "heavy";
-        let (host, path, queues, _dir) = started_with_lanes(&[(lane, 1)]);
-        queues.apply_capacity(&[afkd_lang::Queue {
-            name: lane.to_owned(),
-            namespace: String::new(),
-            capacity: 1,
-            line: 1,
-            file: PathBuf::new(),
-            order: 0,
-        }]);
-        queues.set_limit(Some(3));
-        let limit = queues.limit().expect("the limit just set");
-        for name in [RUN_LIMIT, RUN_LIMIT_WORDS] {
-            assert_eq!(
-                set_lane_capacity(&queues, name, 5),
-                None,
-                "`{name}` was a lane"
-            );
-        }
-        assert_eq!(
-            lane_states(&queues)
-                .into_iter()
-                .map(|state| state.name)
-                .collect::<Vec<_>>(),
-            [lane]
-        );
-
-        let mut asker = TestClient::connect(&path);
-        asker.attach();
-        asker.send(&Frame::Command(Command::QueueCapacity {
-            queue: RUN_LIMIT.into(),
-            capacity: 5,
-        }));
-        assert_eq!(
-            asker.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "Queue  does not exist".into(),
-            })
-        );
-        assert_eq!(limit.capacity(), 3, "an operator moved the limit");
         drop(host);
     }
 
