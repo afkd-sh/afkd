@@ -1,15 +1,15 @@
 //! The link a joined daemon keeps to its server: one thread that opens it, hands on each
-//! assignment the server pushes, and opens it again after a growing pause when it drops. It
-//! never polls: the server sends a frame on open and on every change.
+//! assignment the server pushes, sends the machine's [`Report`] back, and opens it again after a
+//! growing pause when it drops. It never polls: each side sends a frame on open and on every
+//! change.
 
-use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::sync::StopToken;
-use afkd_wire::cloud::{link_url, Assignment, Membership};
+use afkd_wire::cloud::{link_url, Assignment, Membership, Report};
 
 use super::transport::{Connect, LinkFault, OpenFault, Received, Session};
 
@@ -46,9 +46,18 @@ pub(crate) fn next_pause(previous: Option<Duration>) -> Duration {
     previous.map_or(FIRST_PAUSE, |pause| (pause * 2).min(LONGEST_PAUSE))
 }
 
-/// A running link: its thread, and the token that stops it.
+/// The report the machine last made, and how many times it changed, so the link's thread sends
+/// each change once.
+#[derive(Debug, Default)]
+struct Reported {
+    version: u64,
+    fault: Option<String>,
+}
+
+/// A running link: its thread, the token that stops it, and the report its thread sends.
 pub(crate) struct Link {
     stop: StopToken,
+    report: Arc<Mutex<Reported>>,
     /// Disconnected once the thread has returned: the thread holds the sender.
     exited: mpsc::Receiver<()>,
     thread: Option<JoinHandle<()>>,
@@ -74,9 +83,11 @@ impl Link {
         events: impl Fn(u64, LinkEvent) + Send + 'static,
     ) -> Self {
         let stop = StopToken::new();
+        let report = Arc::new(Mutex::new(Reported::default()));
         let (exited_tx, exited) = mpsc::channel::<()>();
         let thread = {
             let stop = stop.clone();
+            let report = Arc::clone(&report);
             let server = membership.server.clone();
             let credential = membership.credential.clone();
             thread::spawn(move || {
@@ -92,7 +103,7 @@ impl Link {
                         &credential,
                         connect.as_ref(),
                         clock.as_ref(),
-                        &stop,
+                        (&stop, &report),
                         &send,
                     ),
                     Err(err) => send(LinkEvent::Lost(err.to_string())),
@@ -101,8 +112,19 @@ impl Link {
         };
         Self {
             stop,
+            report,
             exited,
             thread: Some(thread),
+        }
+    }
+
+    /// Makes `fault` what the machine reports: sent on every open, and now if a link is open and
+    /// it differs from the last.
+    pub(crate) fn report(&self, fault: Option<String>) {
+        let mut reported = self.report.lock().unwrap_or_else(PoisonError::into_inner);
+        if reported.fault != fault {
+            reported.version += 1;
+            reported.fault = fault;
         }
     }
 
@@ -132,13 +154,14 @@ impl Drop for Link {
     }
 }
 
-/// The link's loop: open, read until the link ends, pause, and open again, until `stop`.
+/// The link's loop: open, read until the link ends while sending each `report`, pause, and open
+/// again, until `stop`.
 fn run(
     url: &str,
     credential: &str,
     connect: &dyn Connect,
     clock: &dyn Clock,
-    stop: &StopToken,
+    (stop, report): (&StopToken, &Mutex<Reported>),
     send: &dyn Fn(LinkEvent),
 ) {
     let mut pause = None;
@@ -146,7 +169,7 @@ fn run(
         pause = match connect.open(url, credential) {
             Ok(session) => {
                 send(LinkEvent::Connected);
-                let (fault, delivered) = read(session, stop, send);
+                let (fault, delivered) = read(session, stop, report, send);
                 // A link that delivered a frame worked, so the pauses start over.
                 let previous = if delivered { None } else { pause };
                 match fault {
@@ -178,16 +201,21 @@ fn run(
     }
 }
 
-/// Reads `session` until it ends or `stop`: the fault that ended it (`None` for a stop), and
-/// whether it delivered an assignment.
+/// Reads `session` until it ends or `stop`, sending `report` first and again on each change: the
+/// fault that ended it (`None` for a stop), and whether it delivered an assignment.
 fn read(
     mut session: Box<dyn Session>,
     stop: &StopToken,
+    report: &Mutex<Reported>,
     send: &dyn Fn(LinkEvent),
 ) -> (Option<LinkFault>, bool) {
     let mut delivered = false;
     let mut heard = Instant::now();
+    let mut reported = None;
     while !stop.is_stopped() {
+        if let Err(fault) = send_report(session.as_mut(), report, &mut reported) {
+            return (Some(fault), delivered);
+        }
         match session.next() {
             Ok(Received::Frame(text)) => {
                 heard = Instant::now();
@@ -214,10 +242,30 @@ fn read(
     (None, delivered)
 }
 
+/// Sends `report` over `session` unless `sent` holds its version, the one sent last, and notes it
+/// sent.
+fn send_report(
+    session: &mut dyn Session,
+    report: &Mutex<Reported>,
+    sent: &mut Option<u64>,
+) -> Result<(), LinkFault> {
+    let (version, fault) = {
+        let reported = report.lock().unwrap_or_else(PoisonError::into_inner);
+        (reported.version, reported.fault.clone())
+    };
+    if *sent == Some(version) {
+        return Ok(());
+    }
+    let text = serde_json::to_string(&Report { fault })
+        .map_err(|err| LinkFault::Broken(format!("the report does not serialize: {err}")))?;
+    session.send(&text)?;
+    *sent = Some(version);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
-    use std::sync::{Mutex, PoisonError};
 
     use afkd_engine::testutil::{FakeClock, Tick};
 
@@ -233,13 +281,19 @@ mod tests {
         Blocks(Duration),
         /// The open gives a session that answers quiet until stopped.
         Quiet,
+        /// The open gives a session that answers quiet, and whose every send breaks it.
+        Unwritable,
     }
 
+    /// What the sessions sent: the number of the open that gave each, from 1, and its text.
+    type Sent = Arc<Mutex<Vec<(usize, String)>>>;
+
     /// A [`Connect`] that answers each open from its script, and once the script runs dry
-    /// fails each open unreachable.
+    /// fails each open unreachable. Its sessions record what they are sent.
     struct Scripted {
         opens: Mutex<VecDeque<Opened>>,
         credentials: Mutex<Vec<(String, String)>>,
+        sent: Sent,
     }
 
     impl Scripted {
@@ -247,11 +301,34 @@ mod tests {
             Arc::new(Self {
                 opens: Mutex::new(opens.into_iter().collect()),
                 credentials: Mutex::new(Vec::new()),
+                sent: Sent::default(),
             })
+        }
+
+        fn sent(&self) -> Vec<(usize, String)> {
+            self.sent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
         }
     }
 
-    struct ScriptedSession(VecDeque<Result<Received, LinkFault>>);
+    /// The open numbered `open` and what its session sent.
+    struct Sends {
+        open: usize,
+        sent: Sent,
+    }
+
+    impl Sends {
+        fn record(&self, text: &str) {
+            self.sent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((self.open, text.to_owned()));
+        }
+    }
+
+    struct ScriptedSession(VecDeque<Result<Received, LinkFault>>, Sends);
 
     impl Session for ScriptedSession {
         fn next(&mut self) -> Result<Received, LinkFault> {
@@ -259,23 +336,49 @@ mod tests {
                 .pop_front()
                 .unwrap_or_else(|| Err(LinkFault::Closed("the script ran dry".to_owned())))
         }
+
+        fn send(&mut self, text: &str) -> Result<(), LinkFault> {
+            self.1.record(text);
+            Ok(())
+        }
     }
 
-    struct QuietSession;
+    /// A session that answers quiet until stopped, and whose sends break it when `writable` is
+    /// false.
+    struct QuietSession {
+        sends: Sends,
+        writable: bool,
+    }
 
     impl Session for QuietSession {
         fn next(&mut self) -> Result<Received, LinkFault> {
             thread::sleep(Duration::from_millis(10));
             Ok(Received::Quiet)
         }
+
+        fn send(&mut self, text: &str) -> Result<(), LinkFault> {
+            if !self.writable {
+                return Err(LinkFault::Broken("the socket is gone".to_owned()));
+            }
+            self.sends.record(text);
+            Ok(())
+        }
     }
 
     impl Connect for Scripted {
         fn open(&self, url: &str, credential: &str) -> Result<Box<dyn Session>, OpenFault> {
-            self.credentials
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((url.to_owned(), credential.to_owned()));
+            let open = {
+                let mut credentials = self
+                    .credentials
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                credentials.push((url.to_owned(), credential.to_owned()));
+                credentials.len()
+            };
+            let sends = Sends {
+                open,
+                sent: Arc::clone(&self.sent),
+            };
             let next = self
                 .opens
                 .lock()
@@ -283,12 +386,19 @@ mod tests {
                 .pop_front();
             match next {
                 Some(Opened::Fault(fault)) => Err(fault),
-                Some(Opened::Session(reads)) => Ok(Box::new(ScriptedSession(reads.into()))),
+                Some(Opened::Session(reads)) => Ok(Box::new(ScriptedSession(reads.into(), sends))),
                 Some(Opened::Blocks(dur)) => {
                     thread::sleep(dur);
                     Err(OpenFault::Unreachable("it blocked".to_owned()))
                 }
-                Some(Opened::Quiet) => Ok(Box::new(QuietSession)),
+                Some(Opened::Quiet) => Ok(Box::new(QuietSession {
+                    sends,
+                    writable: true,
+                })),
+                Some(Opened::Unwritable) => Ok(Box::new(QuietSession {
+                    sends,
+                    writable: false,
+                })),
                 None => Err(OpenFault::Unreachable("no one listens".to_owned())),
             }
         }
@@ -485,5 +595,111 @@ mod tests {
             1,
             "no second open"
         );
+    }
+
+    /// A fault line as a machine reports it: backticks, quotes and a name past ASCII.
+    const FAULT: &str =
+        "媒体 builds's last save does not run, so it keeps running the one before: \
+                         plugin `@acme/jobs` could not be installed: \"no\"";
+
+    /// The frame that reports `fault`.
+    fn reported(fault: Option<&str>) -> String {
+        serde_json::to_string(&Report {
+            fault: fault.map(str::to_owned),
+        })
+        .unwrap()
+    }
+
+    /// Waits until `connect`'s sessions sent `n` frames, and returns them.
+    fn after_sends(connect: &Scripted, n: usize) -> Vec<(usize, String)> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let sent = connect.sent();
+            if sent.len() >= n {
+                return sent;
+            }
+            assert!(Instant::now() < deadline, "only {sent:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Waits until `connect` was asked for its first open, and makes `fault` the report while
+    /// that open blocks.
+    fn report_during_the_first_open(connect: &Scripted, link: &Link, fault: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while connect.credentials.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "the link never opened");
+            thread::sleep(Duration::from_millis(5));
+        }
+        link.report(Some(fault.to_owned()));
+    }
+
+    #[test]
+    fn the_fault_is_sent_on_open_and_on_each_change() {
+        let connect = Scripted::new([Opened::Blocks(Duration::from_millis(300)), Opened::Quiet]);
+        let clock = Arc::new(FakeClock::new([Tick::Elapsed]));
+        let (link, _) = started(&connect, &clock);
+        report_during_the_first_open(&connect, &link, FAULT);
+        assert_eq!(
+            after_sends(&connect, 1),
+            [(2, reported(Some(FAULT)))],
+            "the report made before the open is the first frame sent"
+        );
+
+        // The same line again sends nothing, so the next frame is the next change.
+        link.report(Some(FAULT.to_owned()));
+        let other = "媒体 builds does not run: plugin `@acme/notes` is not installed";
+        link.report(Some(other.to_owned()));
+        assert_eq!(
+            after_sends(&connect, 2)[1],
+            (2, reported(Some(other))),
+            "a change is sent on the open link"
+        );
+        link.report(None);
+        assert_eq!(
+            after_sends(&connect, 3)[2],
+            (2, reported(None)),
+            "a fault that clears is sent as null"
+        );
+        link.stop();
+    }
+
+    #[test]
+    fn a_reopened_link_sends_the_fault_again() {
+        let connect = Scripted::new([
+            Opened::Blocks(Duration::from_millis(300)),
+            Opened::Session(vec![
+                Ok(Received::Quiet),
+                Err(LinkFault::Closed("the server closed the link".to_owned())),
+            ]),
+            Opened::Quiet,
+        ]);
+        let clock = Arc::new(FakeClock::new([Tick::Elapsed; 2]));
+        let (link, _) = started(&connect, &clock);
+        report_during_the_first_open(&connect, &link, FAULT);
+        let sent = after_sends(&connect, 2);
+        link.stop();
+        assert_eq!(
+            sent,
+            [(2, reported(Some(FAULT))), (3, reported(Some(FAULT)))],
+            "each open sends the report once"
+        );
+    }
+
+    #[test]
+    fn a_send_that_fails_ends_the_link_as_broken() {
+        let connect = Scripted::new([Opened::Unwritable]);
+        let clock = Arc::new(FakeClock::new([]));
+        let (link, recorded) = started(&connect, &clock);
+        let events = after_pauses(&clock, 1, &recorded);
+        link.stop();
+        assert_eq!(
+            events,
+            [
+                LinkEvent::Connected,
+                LinkEvent::Lost("the socket is gone".to_owned())
+            ]
+        );
+        assert_eq!(secs(&clock.waits()), [1], "and it is opened again");
     }
 }

@@ -1,6 +1,7 @@
 //! Turning a plugin name into the source its author publishes. The index is one static file
 //! on afkd.sh mapping names to git or tarball URLs elsewhere: afkd hosts names, not code, and
-//! listing is neither review nor endorsement. Only `afkd install` calls it, for a bare name;
+//! listing is neither review nor endorsement. Only an install calls it, for a bare name:
+//! `afkd install`, or a joined daemon installing a plugin its configuration imports;
 //! `update` advances the recorded source, so an edit to an entry cannot re-point a live
 //! service's provider. "Not listed", "did not answer" and "did not parse" are
 //! [`IndexFault`]'s three variants, each pointing the operator at a different machine.

@@ -518,8 +518,9 @@ fn show_block(identity: &Identity, server: &str, daemon: &str) -> String {
 }
 
 /// The `Daemon` row: whether a daemon runs, and, joined, how its link stands and what it runs,
-/// from `status.json`'s `cloud` block. A running daemon with no block runs this machine's own
-/// files, since it has not reloaded since the join.
+/// from `status.json`'s `cloud` block, then the plugins it installs for a configuration and why
+/// the configuration it was sent does not run. A running daemon with no block runs this
+/// machine's own files, since it has not reloaded since the join.
 fn daemon_row(running: bool, cloud: Option<&CloudStatus>) -> String {
     if !running {
         return "not running".to_owned();
@@ -528,7 +529,8 @@ fn daemon_row(running: bool, cloud: Option<&CloudStatus>) -> String {
         return "runs this machine's own files: afkd reload links it".to_owned();
     };
     let server = &cloud.server;
-    match (cloud.link, cloud.configuration.as_deref(), cloud.limit) {
+    let mut installing = cloud.installing.as_ref();
+    let mut row = match (cloud.link, cloud.configuration.as_deref(), cloud.limit) {
         (LinkState::Connecting, ..) => format!("connecting to {server}"),
         (LinkState::Connected, _, None) => {
             format!("linked to {server}: no configuration sent yet")
@@ -537,7 +539,15 @@ fn daemon_row(running: bool, cloud: Option<&CloudStatus>) -> String {
             let runs = if limit == 1 { "run" } else { "runs" };
             format!("runs {configuration}, at most {limit} {runs} at once")
         }
-        (LinkState::Connected, None, Some(_)) => "in no configuration: it runs nothing".to_owned(),
+        (LinkState::Connected, None, Some(_)) => match (installing.take(), &cloud.fault) {
+            (Some(install), _) => format!(
+                "in {}, installing {} first: it runs nothing yet",
+                install.configuration,
+                install.plugins.join(", ")
+            ),
+            (None, Some(_)) => "runs nothing".to_owned(),
+            (None, None) => "in no configuration: it runs nothing".to_owned(),
+        },
         (LinkState::Waiting, configuration, _) => {
             let why = cloud
                 .reason
@@ -550,7 +560,19 @@ fn daemon_row(running: bool, cloud: Option<&CloudStatus>) -> String {
             format!("waiting for {server}{why}: {runs}")
         }
         (LinkState::Refused, ..) => format!("refused by {server}: it runs nothing"),
+    };
+    if let Some(install) = installing {
+        let _ = write!(
+            row,
+            "; installing {} for {}",
+            install.plugins.join(", "),
+            install.configuration
+        );
     }
+    if let Some(fault) = &cloud.fault {
+        let _ = write!(row, "; {fault}");
+    }
+    row
 }
 
 /// Whether a daemon runs on this machine, and the `cloud` block of its status file. A file
@@ -930,6 +952,8 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
+    use afkd_wire::cloud::CloudInstall;
+
     use super::*;
 
     fn answer(status: u16, body: &str) -> Answer {
@@ -1249,6 +1273,8 @@ mod tests {
             limit,
             reason: reason.map(str::to_owned),
             since_ms: 1_762_900_000_000,
+            fault: None,
+            installing: None,
         };
         let refused = "Connection refused (os error 111)";
         let cases = [
@@ -1323,6 +1349,72 @@ mod tests {
         ];
         for (running, cloud, want) in cases {
             assert_eq!(daemon_row(running, cloud.as_ref()), want, "{cloud:?}");
+        }
+
+        // While a configuration's plugins install, and once one could not be.
+        let installing = |configuration: &str| {
+            Some(CloudInstall {
+                configuration: configuration.to_owned(),
+                plugins: vec!["@acme/jobs".to_owned(), "@acme/notes".to_owned()],
+            })
+        };
+        let fault = "媒体 builds's last save does not run, so it keeps running the one before: \
+                     plugin `@acme/jobs` could not be installed: no plugin named `@acme/jobs` is \
+                     listed in the index at https://afkd.sh/plugins.json";
+        let first = "媒体 builds does not run: plugin `@acme/jobs` could not be installed: the \
+                     index resolves `@acme/jobs` to file:///srv/ジョブ.git, which could not be \
+                     fetched";
+        let cases = [
+            (
+                CloudStatus {
+                    installing: installing("媒体 builds"),
+                    ..block(LinkState::Connected, None, Some(1), None)
+                },
+                "in 媒体 builds, installing @acme/jobs, @acme/notes first: it runs nothing yet"
+                    .to_owned(),
+            ),
+            (
+                CloudStatus {
+                    installing: installing("媒体 builds"),
+                    ..block(LinkState::Connected, Some("develop"), Some(2), None)
+                },
+                "runs develop, at most 2 runs at once; installing @acme/jobs, @acme/notes for \
+                 媒体 builds"
+                    .to_owned(),
+            ),
+            (
+                CloudStatus {
+                    installing: installing("develop"),
+                    ..block(LinkState::Waiting, Some("develop"), Some(1), Some(refused))
+                },
+                "waiting for https://app.afkd.sh (Connection refused (os error 111)): it still \
+                 runs develop; installing @acme/jobs, @acme/notes for develop"
+                    .to_owned(),
+            ),
+            (
+                CloudStatus {
+                    fault: Some(fault.to_owned()),
+                    ..block(LinkState::Connected, Some("媒体 builds"), Some(2), None)
+                },
+                format!("runs 媒体 builds, at most 2 runs at once; {fault}"),
+            ),
+            (
+                CloudStatus {
+                    fault: Some(first.to_owned()),
+                    ..block(LinkState::Connected, None, Some(1), None)
+                },
+                format!("runs nothing; {first}"),
+            ),
+            (
+                CloudStatus {
+                    fault: Some(fault.to_owned()),
+                    ..block(LinkState::Waiting, Some("媒体 builds"), Some(2), None)
+                },
+                format!("waiting for https://app.afkd.sh: it still runs 媒体 builds; {fault}"),
+            ),
+        ];
+        for (cloud, want) in cases {
+            assert_eq!(daemon_row(true, Some(&cloud)), want, "{cloud:?}");
         }
     }
 

@@ -2,7 +2,7 @@
 //! `<state dir>/cloud.json`, that `afkd cloud join` writes, `afkd cloud leave` removes, and the
 //! daemon reads to know whether it runs its own files. It lives in the state directory and
 //! never in a `.afkd` file, readable by its owner alone. A joined daemon's link to the server,
-//! [`LINK_PATH`], carries the [`Assignment`] it runs.
+//! [`LINK_PATH`], carries the [`Assignment`] it runs, and the machine's [`Report`] back.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -43,7 +43,8 @@ impl fmt::Debug for Membership {
 }
 
 /// The path of the WebSocket a joined daemon opens to its server, which pushes it an
-/// [`Assignment`] on open and again whenever what it runs changes.
+/// [`Assignment`] on open and again whenever what it runs changes. The machine sends its
+/// [`Report`] on each open and again whenever it changes.
 pub const LINK_PATH: &str = "/api/machine/link";
 
 /// The close code the server ends a link with when its credential no longer names a machine.
@@ -80,6 +81,15 @@ impl fmt::Debug for Assignment {
     }
 }
 
+/// What a machine tells its server over the link, as one text frame carries it whole: why the
+/// config of the configuration it was last sent does not run, `None` when it runs. The server
+/// shows it on the machine's row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// The line `status.json`'s [`CloudStatus::fault`] holds, word for word.
+    pub fault: Option<String>,
+}
+
 /// Where a joined daemon's link to its server stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,6 +120,22 @@ pub struct CloudStatus {
     pub reason: Option<String>,
     /// When the link came to this state (epoch ms).
     pub since_ms: u64,
+    /// Why the config of the configuration the server last sent does not run, the plugin it
+    /// could not install named; `None` when it runs.
+    #[serde(default)]
+    pub fault: Option<String>,
+    /// The plugins a configuration waits for before its config loads, while they install.
+    #[serde(default)]
+    pub installing: Option<CloudInstall>,
+}
+
+/// The plugins a joined daemon installs before it loads a configuration's config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudInstall {
+    /// The configuration that imports them.
+    pub configuration: String,
+    /// Their names, `@scope/leaf`, as the configuration imports them.
+    pub plugins: Vec<String>,
 }
 
 /// Why a server's address names no link.
@@ -389,6 +415,51 @@ mod tests {
         assert!(
             serde_json::from_str::<Assignment>(r#"{"configuration":null,"limit":1}"#).is_err(),
             "a frame without its files is not a whole assignment"
+        );
+    }
+
+    #[test]
+    fn a_cloud_block_without_a_fault_or_an_install_reads_as_neither() {
+        // The block a daemon writes that has never had either to say.
+        let block: CloudStatus = serde_json::from_str(
+            r#"{"server":"https://app.afkd.sh","link":"connected","configuration":"媒体 builds","limit":2,"reason":null,"since_ms":1762900000000}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (block.fault, block.installing),
+            (None, None),
+            "the two fields default"
+        );
+
+        let installing = CloudStatus {
+            fault: Some("媒体 builds does not run: plugin `@acme/jobs` could not be installed: no plugin named `@acme/jobs` is listed in the index at https://afkd.sh/plugins.json".to_owned()),
+            installing: Some(CloudInstall {
+                configuration: "媒体 builds".to_owned(),
+                plugins: vec!["@acme/jobs".to_owned()],
+            }),
+            ..block
+        };
+        let text = serde_json::to_string(&installing).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CloudStatus>(&text).unwrap(),
+            installing
+        );
+    }
+
+    #[test]
+    fn a_report_is_the_fault_or_null() {
+        let fault = "媒体 builds does not run: plugin `@acme/jobs` could not be installed: \"no\"";
+        let report = Report {
+            fault: Some(fault.to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_string(&report).unwrap(),
+            r#"{"fault":"媒体 builds does not run: plugin `@acme/jobs` could not be installed: \"no\""}"#,
+            "the server's tests parse this frame"
+        );
+        assert_eq!(
+            serde_json::to_string(&Report { fault: None }).unwrap(),
+            r#"{"fault":null}"#
         );
     }
 

@@ -5,7 +5,7 @@
 //! operator's `r` rather than bouncing its work. `afkd_quit` drains and exits 0, and the
 //! process manager relaunches into the new binary.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,7 +41,9 @@ use afkd_wire::Outcome;
 use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
 use crate::cloud::link::LinkEvent;
 use crate::cloud::transport::{Connect, Tungstenite};
-use crate::cloud::{Applied, ConfigSource, Daemon as CloudDaemon, Machine};
+use crate::cloud::{
+    Applied, ConfigSource, Daemon as CloudDaemon, InstallOutcome, Installed, Machine,
+};
 use crate::companion::{Companions, Limits};
 use crate::factories::{companion_specs, BuiltinSchema, ProviderRegistry};
 use crate::host::SocketHost;
@@ -53,6 +55,8 @@ use crate::{
     uses_in_sandbox, DaemonLog, FirstBuild, InstanceLock, LogFormat, ReloadBuild, DAILY_KIND,
     FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
+use afkd_plugin_host::configload;
+use afkd_plugin_host::install::{install_plugin, PluginVerbError};
 use afkd_plugin_host::plugincall::ProviderSettings;
 use afkd_plugin_host::plugins::PluginsRoot;
 
@@ -68,6 +72,15 @@ enum Wake {
         generation: u64,
         /// What it heard.
         event: LinkEvent,
+    },
+    /// A joined daemon's install of a configuration's plugins ended.
+    Installed {
+        /// The generation of the link whose machine asked for it.
+        generation: u64,
+        /// The install's ticket.
+        ticket: u64,
+        /// How each plugin fared.
+        results: Vec<Installed>,
     },
 }
 
@@ -541,10 +554,12 @@ pub fn run_headless(
         };
         let mut side = MachineSide {
             reload: &mut reload,
+            plugins_root: &plugins_root,
             control: &control_sender,
             reporter: &reporter,
             daemon: &daemon,
             queues: &queues,
+            wake: &wake_tx,
         };
         match wake {
             Some(Wake::Done) => break,
@@ -583,12 +598,22 @@ pub fn run_headless(
                     if let Some(old) = machine.take() {
                         old.leave(&side);
                     }
-                    side.reload(ConfigSource::Files(config_path));
+                    // A refused reload says why itself, and keeps the last good config.
+                    let _ = side.reload(ConfigSource::Files(config_path));
                 }
             },
             Some(Wake::Cloud { generation, event }) => {
                 if let Some(machine) = &mut machine {
                     machine.on_event(generation, event, &mut side);
+                }
+            }
+            Some(Wake::Installed {
+                generation,
+                ticket,
+                results,
+            }) => {
+                if let Some(machine) = &mut machine {
+                    machine.on_installed(generation, ticket, results, &mut side);
                 }
             }
             None => {}
@@ -660,7 +685,7 @@ fn sample_host_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
 /// Applies a config reload from `source`: a SIGHUP or a wire `reload` reads the machine's
 /// files, a joined daemon its configuration or none. Rebuilds against the retained
 /// chokepoint, reconciles against the running set, and applies. A build fault or refusal keeps
-/// the last good config, touches nothing running and returns `None`. On a change, added
+/// the last good config, touches nothing running and returns why. On a change, added
 /// services insert parked, a changed running service keeps its old recipe until restarted, a
 /// changed stopped one arms from the new recipe, and the config of record swaps; what changed
 /// is returned, for a machine to arm and stop what no operator will.
@@ -684,7 +709,7 @@ fn headless_reload(
     daemon: &Arc<DaemonLog>,
     autoscale: &Arc<Autoscale>,
     companions: Option<&Companions>,
-) -> Option<Applied> {
+) -> Result<Applied, String> {
     // The reporter here is the one every built service reports through, so a reload-added
     // service's countdown reaches attached clients. Each outcome goes to stderr, the daemon
     // log and the clients' footer, its `outcome` beside the prose for a scripted reload.
@@ -703,7 +728,7 @@ fn headless_reload(
             ReloadOutcome::Failed,
             format!("reload refused: {QUIT_REFUSAL}"),
         );
-        return None;
+        return Err(QUIT_REFUSAL.to_owned());
     }
     let build = |providers: &ProviderRegistry, config: Result<Config, ConfigError>| {
         config.and_then(|config| {
@@ -728,6 +753,7 @@ fn headless_reload(
                 ReloadOutcome::Failed,
                 format!("Reload failed · {err} · previous config still active"),
             );
+            err.to_string()
         })
     };
     let (providers, build) = match source {
@@ -745,7 +771,7 @@ fn headless_reload(
             (ProviderRegistry::builtin(), Ok(empty))
         }
         ConfigSource::Files(path) => {
-            let providers = discover().ok()?;
+            let providers = discover()?;
             let build = build(&providers, crate::load(path, &providers));
             (providers, build)
         }
@@ -756,7 +782,7 @@ fn headless_reload(
             files,
         } => {
             log_detail(&format!("configuration {name}: config from {server}"));
-            let providers = discover().ok()?;
+            let providers = discover()?;
             let build = build(&providers, crate::load_memory(files, &providers));
             (providers, build)
         }
@@ -770,7 +796,7 @@ fn headless_reload(
                 ReloadOutcome::Failed,
                 format!("Reload failed · {err} · previous config still active"),
             );
-            None
+            Err(err.to_string())
         }
         // An unhonorable sandbox: keep the last good config.
         Ok(ReloadBuild::Refused(why)) => {
@@ -778,7 +804,7 @@ fn headless_reload(
                 ReloadOutcome::Failed,
                 format!("{why} · previous config still active"),
             );
-            None
+            Err(why)
         }
         Ok(ReloadBuild::Ready {
             config: new,
@@ -811,7 +837,7 @@ fn headless_reload(
                     ReloadOutcome::Applied,
                     reload_summary(0, 0, 0, 0, 0, lanes, false),
                 );
-                return Some(applied);
+                return Ok(applied);
             }
             let recipes: HashMap<String, SupervisedService> = services
                 .iter()
@@ -985,7 +1011,7 @@ fn headless_reload(
                     &order,
                 );
             }
-            Some(applied)
+            Ok(applied)
         }
     }
 }
@@ -1004,19 +1030,48 @@ fn link_connector(daemon: &DaemonLog) -> Option<Arc<dyn Connect>> {
     }
 }
 
-/// The daemon as a [`Machine`] drives it: the one reload closure, the control channel and the
-/// running set.
+/// The daemon as a [`Machine`] drives it: the one reload closure, the plugins it reloads
+/// against, the control channel, the running set and the main loop's wake, which an install's
+/// end reaches it by.
 struct MachineSide<'a> {
-    reload: &'a mut dyn FnMut(ConfigSource<'_>) -> Option<Applied>,
+    reload: &'a mut dyn FnMut(ConfigSource<'_>) -> Result<Applied, String>,
+    plugins_root: &'a PluginsRoot,
     control: &'a ControlSender,
     reporter: &'a HeadlessReporter,
     daemon: &'a DaemonLog,
     queues: &'a QueueRegistry,
+    wake: &'a mpsc::Sender<Wake>,
 }
 
 impl CloudDaemon for MachineSide<'_> {
-    fn reload(&mut self, source: ConfigSource<'_>) -> Option<Applied> {
+    fn reload(&mut self, source: ConfigSource<'_>) -> Result<Applied, String> {
         (self.reload)(source)
+    }
+
+    fn missing_plugins(&self, files: &BTreeMap<String, String>) -> Vec<String> {
+        // A manifest that does not discover is the reload's fault to say, not a missing plugin.
+        let (plugins, _) = self.plugins_root.discover();
+        configload::missing_plugins(files, &plugins, crate::agents())
+    }
+
+    fn install(&self, generation: u64, ticket: u64, plugins: Vec<String>) {
+        // Detached: a fetch takes minutes at worst, and a quit does not wait for it. A wake
+        // sent after the loop ended goes nowhere.
+        let wake = self.wake.clone();
+        thread::spawn(move || {
+            let results = plugins
+                .into_iter()
+                .map(|plugin| {
+                    let outcome = install_imported(&plugin);
+                    Installed { plugin, outcome }
+                })
+                .collect();
+            let _ = wake.send(Wake::Installed {
+                generation,
+                ticket,
+                results,
+            });
+        });
     }
 
     fn live(&self) -> HashSet<String> {
@@ -1057,6 +1112,22 @@ impl CloudDaemon for MachineSide<'_> {
 
     fn set_limit(&self, limit: Option<u32>) {
         self.queues.set_limit(limit.map(|n| n as usize));
+    }
+}
+
+/// Installs the plugin a configuration imports as `plugin`, as `afkd install <plugin>` does. A
+/// source that declares another plugin leaves `plugin` missing, so it fails rather than being
+/// fetched again; one an operator installed meanwhile is there.
+fn install_imported(plugin: &str) -> InstallOutcome {
+    match install_plugin(plugin, &|_| {}) {
+        Ok(report) if report.name == plugin => InstallOutcome::Placed(report.version),
+        Ok(report) => {
+            InstallOutcome::Failed(format!("its source declares the plugin `{}`", report.name))
+        }
+        Err(PluginVerbError::AlreadyInstalled { name, .. }) if name == plugin => {
+            InstallOutcome::Present
+        }
+        Err(err) => InstallOutcome::Failed(err.to_string()),
     }
 }
 
@@ -2783,7 +2854,7 @@ mod tests {
         ));
         let (control, control_rx) = control_channel();
         let mut cor = ConfigOfRecord::default();
-        headless_reload(
+        let _ = headless_reload(
             ConfigSource::Files(&path),
             &PluginsRoot::default(),
             &ChildProcessGroups::new(),
@@ -2957,7 +3028,7 @@ mod tests {
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
-        headless_reload(
+        let _ = headless_reload(
             ConfigSource::Files(&path),
             plugins,
             &ChildProcessGroups::new(),
@@ -3007,7 +3078,7 @@ mod tests {
         // channel, and this harness reads the registry rather than the commands.
         let (control, _control_rx) = control_channel();
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
-        headless_reload(
+        let _ = headless_reload(
             ConfigSource::Files(&path),
             &PluginsRoot::default(),
             &ChildProcessGroups::new(),
@@ -3192,7 +3263,7 @@ mod tests {
             ..ConfigOfRecord::default()
         };
         let reload = |queues: &Arc<QueueRegistry>, cor: &mut ConfigOfRecord| {
-            headless_reload(
+            let _ = headless_reload(
                 ConfigSource::Files(&path),
                 &PluginsRoot::default(),
                 &ChildProcessGroups::new(),
@@ -3398,7 +3469,7 @@ mod tests {
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
-        headless_reload(
+        let _ = headless_reload(
             ConfigSource::Files(&path),
             &PluginsRoot::default(),
             &ChildProcessGroups::new(),
@@ -3495,7 +3566,7 @@ mod tests {
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
-        headless_reload(
+        let _ = headless_reload(
             ConfigSource::Files(&path),
             &PluginsRoot::default(),
             &ChildProcessGroups::new(),
@@ -4004,7 +4075,7 @@ mod tests {
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
-        headless_reload(
+        let _ = headless_reload(
             ConfigSource::Files(&config_path),
             &PluginsRoot::default(),
             &ChildProcessGroups::new(),

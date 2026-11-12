@@ -74,6 +74,13 @@ pub(crate) trait Session: Send {
     ///
     /// Returns the [`LinkFault`] that ended the link.
     fn next(&mut self) -> Result<Received, LinkFault>;
+
+    /// Sends `text` to the server as one text frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LinkFault::Broken`] when the frame could not be written.
+    fn send(&mut self, text: &str) -> Result<(), LinkFault>;
 }
 
 /// The real [`Connect`]: a `tungstenite` WebSocket over a `TcpStream`, inside rustls for a
@@ -263,6 +270,12 @@ impl Session for Open {
             Err(err) => Err(LinkFault::Broken(err.to_string())),
         }
     }
+
+    fn send(&mut self, text: &str) -> Result<(), LinkFault> {
+        self.socket
+            .send(Message::text(text))
+            .map_err(|err| LinkFault::Broken(err.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -286,8 +299,8 @@ mod tests {
 
     /// A loopback `wss://` server that takes `links` connections: each completes TLS and the
     /// WebSocket handshake, reports its `Authorization` header, waits `quiet`, then sends
-    /// [`FRAME`] and holds the link until the client goes. A connection whose handshake fails
-    /// is passed over.
+    /// [`FRAME`] and holds the link until the client goes, reporting each text frame the client
+    /// sends after the header. A connection whose handshake fails is passed over.
     fn serve(links: usize, quiet: Duration) -> (u16, mpsc::Receiver<String>) {
         let tls =
             ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -309,6 +322,7 @@ mod tests {
                 let stream =
                     StreamOwned::new(ServerConnection::new(Arc::clone(&tls)).unwrap(), tcp);
                 let seen_tx = seen_tx.clone();
+                let heard_tx = seen_tx.clone();
                 #[expect(
                     clippy::result_large_err,
                     reason = "tungstenite's handshake callback answers with its own error response"
@@ -328,7 +342,11 @@ mod tests {
                 };
                 thread::sleep(quiet);
                 socket.send(Message::text(FRAME)).unwrap();
-                while socket.read().is_ok() {}
+                while let Ok(message) = socket.read() {
+                    if let Message::Text(text) = message {
+                        let _ = heard_tx.send(text.as_str().to_owned());
+                    }
+                }
             }
         });
         (port, seen)
@@ -357,6 +375,14 @@ mod tests {
         };
         assert!(quiet >= 2, "the frame came after {quiet} quiet reads");
         assert_eq!(frame, FRAME);
+
+        let report = r#"{"fault":"develop does not run: plugin `@acme/媒体` is not installed"}"#;
+        session.send(report).unwrap();
+        assert_eq!(
+            seen.recv_timeout(Duration::from_secs(5)).unwrap(),
+            report,
+            "the report reaches the server whole"
+        );
     }
 
     #[test]

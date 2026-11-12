@@ -1,14 +1,16 @@
 //! The daemon's side of a machine joined to an organization: the [`Machine`] keeps the
 //! [`link`] to the server open and runs the configuration the server assigns it,
 //! held in memory only. Each assignment is the whole truth, so applying one is a decision
-//! between it, the last one and what runs, made by [`plan`].
+//! between it, the last one and what runs, made by [`plan`]. A configuration that imports a
+//! plugin the machine lacks installs it first, while the config before it keeps running. Why a
+//! configuration's config does not run goes back over the link, for the machine's row.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use afkd_engine::clock::Clock;
-use afkd_wire::cloud::{Assignment, CloudStatus, LinkState, Membership};
+use afkd_wire::cloud::{Assignment, CloudInstall, CloudStatus, LinkState, Membership};
 use afkd_wire::status::now_ms;
 
 use self::link::{Link, LinkEvent};
@@ -50,11 +52,37 @@ pub(crate) struct Applied {
     pub stale: Vec<String>,
 }
 
-/// The daemon a [`Machine`] drives: its reload, its running set and its control channel.
+/// How one plugin a configuration imports fared when the machine installed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstallOutcome {
+    /// It was placed, at the version its manifest declares.
+    Placed(String),
+    /// It was installed already when the install looked, by another hand.
+    Present,
+    /// It is not installed, and why.
+    Failed(String),
+}
+
+/// One plugin a machine installed for a configuration, and how it fared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Installed {
+    /// The plugin, `@scope/leaf`, as the configuration imports it.
+    pub plugin: String,
+    /// How its install fared.
+    pub outcome: InstallOutcome,
+}
+
+/// The daemon a [`Machine`] drives: its reload, its plugins, its running set and its control
+/// channel.
 pub(crate) trait Daemon {
-    /// Reloads from `source`, as a local reload does: `None` when nothing was applied, the
+    /// Reloads from `source`, as a local reload does: what it applied, or why nothing was, the
     /// last good config kept.
-    fn reload(&mut self, source: ConfigSource<'_>) -> Option<Applied>;
+    fn reload(&mut self, source: ConfigSource<'_>) -> Result<Applied, String>;
+    /// The plugins a configuration's `files` import that are not installed, sorted, each once.
+    fn missing_plugins(&self, files: &BTreeMap<String, String>) -> Vec<String>;
+    /// Installs `plugins` off the caller's thread, as `afkd install <name>` does each, and hands
+    /// what each did to [`Machine::on_installed`] with `generation` and `ticket`.
+    fn install(&self, generation: u64, ticket: u64, plugins: Vec<String>);
     /// The services armed now, `instances auto` copies under their own names.
     fn live(&self) -> HashSet<String>;
     /// Arms `service`.
@@ -134,9 +162,19 @@ struct Pending {
     draining: Vec<String>,
 }
 
+/// The install in flight, one at a time: its ticket, and the configuration that waits for it
+/// with the plugins it waits for. `waiting` is `None` once nothing waits: the machine left that
+/// configuration, and the install only records what it did.
+#[derive(Debug)]
+struct Install {
+    ticket: u64,
+    waiting: Option<(String, Vec<String>)>,
+}
+
 /// A joined daemon's cloud side: its membership, the link and where it stands, the last
-/// assignment the server sent, the run limit it set, the configuration whose config runs and
-/// an assignment waiting on a drain.
+/// assignment the server sent, the run limit it set, the configuration whose config runs, an
+/// assignment waiting on a drain, the plugins it tried to install and the install in flight,
+/// and why the configuration it was last sent does not run.
 #[derive(Debug)]
 pub(crate) struct Machine {
     membership: Membership,
@@ -152,6 +190,14 @@ pub(crate) struct Machine {
     applied_configuration: Option<String>,
     applied_services: Vec<String>,
     pending: Option<Pending>,
+    /// Each plugin installed for this assignment, and why it is not installed when it is not:
+    /// tried once, until the next save, move or reapply.
+    attempted: BTreeMap<String, Option<String>>,
+    install: Option<Install>,
+    /// The last install ticket handed out.
+    tickets: u64,
+    /// The configuration whose config does not run, and the line that says why.
+    fault: Option<(String, String)>,
 }
 
 impl Machine {
@@ -186,6 +232,10 @@ impl Machine {
             applied_configuration: None,
             applied_services: Vec::new(),
             pending: None,
+            attempted: BTreeMap::new(),
+            install: None,
+            tickets: 0,
+            fault: None,
         }
     }
 
@@ -195,7 +245,8 @@ impl Machine {
     }
 
     /// What `status.json`'s `cloud` block says of the machine: its link, the configuration it
-    /// runs and its run limit.
+    /// runs, its run limit, why the configuration it was sent does not run and what it
+    /// installs for one.
     pub(crate) fn status(&self) -> CloudStatus {
         CloudStatus {
             server: self.membership.server.clone(),
@@ -204,7 +255,22 @@ impl Machine {
             limit: self.limit,
             reason: self.reason.clone(),
             since_ms: self.since_ms,
+            fault: self.fault_line().map(str::to_owned),
+            installing: self
+                .install
+                .as_ref()
+                .and_then(|install| install.waiting.clone())
+                .map(|(configuration, plugins)| CloudInstall {
+                    configuration,
+                    plugins,
+                }),
         }
+    }
+
+    /// Why the configuration the server last sent does not run, one line naming it, `None` when
+    /// it runs or is still being installed for.
+    pub(crate) fn fault_line(&self) -> Option<&str> {
+        self.fault.as_ref().map(|(_, line)| line.as_str())
     }
 
     /// Whether an assignment waits for a drain, so the daemon looks again soon.
@@ -239,10 +305,54 @@ impl Machine {
         }
     }
 
-    /// Applies the last assignment again, as a local reload re-reads its files.
+    /// Applies the last assignment again, as a local reload re-reads its files, and tries again
+    /// each plugin that could not be installed.
     pub(crate) fn reapply(&mut self, daemon: &mut dyn Daemon) {
+        self.attempted.clear();
         let frame = self.held.clone().unwrap_or_else(no_configuration);
         self.take(frame, true, daemon);
+    }
+
+    /// Takes what the install of `generation` and `ticket` did: records how each plugin fared,
+    /// then applies the last assignment again if a configuration waited for it. An install of a
+    /// link already replaced, or not the one in flight, is dropped.
+    pub(crate) fn on_installed(
+        &mut self,
+        generation: u64,
+        ticket: u64,
+        results: Vec<Installed>,
+        daemon: &mut dyn Daemon,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        let Some(install) = self.install.take_if(|install| install.ticket == ticket) else {
+            return;
+        };
+        for Installed { plugin, outcome } in results {
+            let problem = match outcome {
+                InstallOutcome::Placed(version) => {
+                    daemon.note(&format!("cloud: installed {plugin} {version}"));
+                    None
+                }
+                InstallOutcome::Present => {
+                    daemon.note(&format!("cloud: {plugin} is installed already"));
+                    None
+                }
+                InstallOutcome::Failed(problem) => {
+                    daemon.note(&format!(
+                        "cloud: {plugin} could not be installed: {problem}"
+                    ));
+                    Some(problem)
+                }
+            };
+            self.attempted.insert(plugin, problem);
+        }
+        if install.waiting.is_some() {
+            if let Some(held) = self.held.clone() {
+                self.take(held, true, daemon);
+            }
+        }
     }
 
     /// Forgets the drained services once none of them is live, then applies the assignment
@@ -284,19 +394,53 @@ impl Machine {
         }
     }
 
-    /// Takes `frame` as the server's word: sets its run limit, and applies its config now, or
-    /// once a drain settles. `again` applies it even when it matches the last one. During a
-    /// drain the frame only replaces the one waiting.
+    /// Takes `frame` as the server's word: sets its run limit, and applies its config now, once
+    /// a drain settles, or once the plugins it waits for are installed. `again` applies it even
+    /// when it matches the last one. During a drain, or an install for its configuration, the
+    /// frame only replaces the one waiting.
     fn take(&mut self, frame: Assignment, again: bool, daemon: &mut dyn Daemon) {
         // The limit is the machine's, not the configuration's, so it holds at once, a drain
         // or not. The server sends 1 to 64; a 0 would pause every run with nothing to say why.
         self.limit_to(frame.limit.max(1), daemon);
+        // A save or a move tries each plugin again; the same frame, as a reconnect resends it,
+        // does not.
+        let changed = self.held.as_ref().is_none_or(|held| {
+            held.configuration != frame.configuration || held.files != frame.files
+        });
+        if changed {
+            self.attempted.clear();
+        }
+        // A fault is the word on one configuration, moot once the server sends another.
+        if self
+            .fault
+            .as_ref()
+            .is_some_and(|(name, _)| frame.configuration.as_ref() != Some(name))
+        {
+            self.fault_to(None);
+        }
         // A frame during a drain waits for it too: the drained services are still live, and the
         // config applied meanwhile is the empty one, so a decision now would re-adopt them.
         if let Some(pending) = &mut self.pending {
             pending.frame.clone_from(&frame);
             self.held = Some(frame);
             return;
+        }
+        if let Some(install) = &mut self.install {
+            if let Some((waiting, _)) = &install.waiting {
+                // The newest frame of the configuration being installed for is the one it
+                // loads once the install ends.
+                if frame.configuration.as_ref() == Some(waiting) {
+                    self.held = Some(frame);
+                    return;
+                }
+                // Any other frame is applied now, so a revoked key or a move stops what runs
+                // at once; the install only records what it did.
+                daemon.note(&format!(
+                    "cloud: {waiting} is no longer this machine's configuration; its plugin \
+                     install is not waited for"
+                ));
+                install.waiting = None;
+            }
         }
         let held = if again { None } else { self.held.as_ref() };
         let decision = plan(
@@ -346,18 +490,33 @@ impl Machine {
     /// Reloads `frame`'s config and does what no operator will: arms the added services that
     /// `autostart` on an edit and every one on a switch, restarts each running service whose
     /// config an edit changed, its run finishing first, and stops the services an edit removed.
+    /// A configuration importing a plugin not installed first installs it, and reloads nothing
+    /// until the install ends; one whose plugin could not be installed, or whose reload is
+    /// refused, keeps what runs and says why.
     fn apply(&mut self, frame: &Assignment, apply: &Apply, daemon: &mut dyn Daemon) {
         let source = match &frame.configuration {
-            Some(name) => ConfigSource::Cloud {
-                name,
-                server: &self.membership.server,
-                files: &frame.files,
-            },
+            Some(name) => {
+                if !self.has_plugins(name, &frame.files, daemon) {
+                    return;
+                }
+                ConfigSource::Cloud {
+                    name,
+                    server: &self.membership.server,
+                    files: &frame.files,
+                }
+            }
             None => ConfigSource::Nothing(&self.membership),
         };
-        let Some(applied) = daemon.reload(source) else {
-            return;
+        let applied = match daemon.reload(source) {
+            Ok(applied) => applied,
+            Err(why) => {
+                if let Some(name) = &frame.configuration {
+                    self.fail(name, &why, daemon);
+                }
+                return;
+            }
         };
+        self.fault_to(None);
         let arm: Vec<&String> = match apply {
             Apply::Edit => applied
                 .added
@@ -379,6 +538,83 @@ impl Machine {
         }
         self.applied_configuration.clone_from(&frame.configuration);
         self.applied_services = applied.services;
+    }
+
+    /// Whether every plugin the configuration `name`'s `files` import is installed. When one
+    /// that was not tried yet is missing, it installs those and waits for them, or for the
+    /// install already in flight; when only plugins that could not be installed are missing,
+    /// the configuration fails, naming them.
+    fn has_plugins(
+        &mut self,
+        name: &str,
+        files: &BTreeMap<String, String>,
+        daemon: &dyn Daemon,
+    ) -> bool {
+        let missing = daemon.missing_plugins(files);
+        let untried: Vec<String> = missing
+            .iter()
+            .filter(|plugin| !self.attempted.contains_key(*plugin))
+            .cloned()
+            .collect();
+        if !untried.is_empty() {
+            let (which, them) = match untried.as_slice() {
+                [_] => ("which is", "it"),
+                _ => ("which are", "them"),
+            };
+            daemon.note(&format!(
+                "cloud: {name} imports {}, {which} not installed; installing {them}",
+                untried.join(", ")
+            ));
+            let waiting = Some((name.to_owned(), untried.clone()));
+            // One install at a time: two of one plugin would race for its place. This one waits
+            // for the install in flight, and starts its own once that ends.
+            if let Some(install) = &mut self.install {
+                install.waiting = waiting;
+            } else {
+                self.tickets += 1;
+                daemon.install(self.generation, self.tickets, untried);
+                self.install = Some(Install {
+                    ticket: self.tickets,
+                    waiting,
+                });
+            }
+            return false;
+        }
+        if missing.is_empty() {
+            return true;
+        }
+        let why: Vec<String> = missing
+            .iter()
+            .map(|plugin| match self.attempted.get(plugin) {
+                Some(Some(problem)) => {
+                    format!("plugin `{plugin}` could not be installed: {problem}")
+                }
+                _ => format!("plugin `{plugin}` is not installed"),
+            })
+            .collect();
+        self.fail(name, &why.join("; "), daemon);
+        false
+    }
+
+    /// Records that the configuration `name` does not run, for `why`, and says so: a save of the
+    /// configuration that runs keeps the one before running.
+    fn fail(&mut self, name: &str, why: &str, daemon: &dyn Daemon) {
+        let line = if self.applied_configuration.as_deref() == Some(name) {
+            format!("{name}'s last save does not run, so it keeps running the one before: {why}")
+        } else {
+            format!("{name} does not run: {why}")
+        };
+        daemon.note(&format!("cloud: {line}"));
+        self.fault_to(Some((name.to_owned(), line)));
+    }
+
+    /// Sets the configuration whose config does not run and why, and reports the line to the
+    /// server, which shows it on the machine's row; the link sends only a change.
+    fn fault_to(&mut self, fault: Option<(String, String)>) {
+        self.fault = fault;
+        if let Some(link) = &self.link {
+            link.report(self.fault_line().map(str::to_owned));
+        }
     }
 }
 
@@ -491,19 +727,29 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         live: HashSet<String>,
-        /// What the next reload applies; `None` refuses it.
+        /// What the next reload applies; `None` refuses it for `refusal`.
         applies: Option<Applied>,
+        refusal: String,
+        /// The plugins each `daemon.afkd` text imports.
+        imports: BTreeMap<String, Vec<String>>,
+        /// The plugins installed.
+        installed: HashSet<String>,
         calls: Mutex<Vec<String>>,
+        notes: Mutex<Vec<String>>,
     }
 
     impl Recorder {
         fn calls(&self) -> Vec<String> {
             std::mem::take(&mut *self.calls.lock().unwrap())
         }
+
+        fn notes(&self) -> Vec<String> {
+            std::mem::take(&mut *self.notes.lock().unwrap())
+        }
     }
 
     impl Daemon for Recorder {
-        fn reload(&mut self, source: ConfigSource<'_>) -> Option<Applied> {
+        fn reload(&mut self, source: ConfigSource<'_>) -> Result<Applied, String> {
             let call = match source {
                 ConfigSource::Files(path) => format!("reload files {}", path.display()),
                 ConfigSource::Cloud { name, files, .. } => {
@@ -513,9 +759,27 @@ mod tests {
             };
             self.calls.lock().unwrap().push(call);
             match source {
-                ConfigSource::Nothing(_) => Some(Applied::default()),
-                _ => self.applies.clone(),
+                ConfigSource::Nothing(_) => Ok(Applied::default()),
+                _ => self.applies.clone().ok_or_else(|| self.refusal.clone()),
             }
+        }
+
+        fn missing_plugins(&self, files: &BTreeMap<String, String>) -> Vec<String> {
+            files
+                .get("daemon.afkd")
+                .and_then(|text| self.imports.get(text))
+                .into_iter()
+                .flatten()
+                .filter(|plugin| !self.installed.contains(*plugin))
+                .cloned()
+                .collect()
+        }
+
+        fn install(&self, generation: u64, ticket: u64, plugins: Vec<String>) {
+            self.calls.lock().unwrap().push(format!(
+                "install {generation}.{ticket} {}",
+                plugins.join(" ")
+            ));
         }
 
         fn live(&self) -> HashSet<String> {
@@ -541,7 +805,9 @@ mod tests {
             self.calls.lock().unwrap().push(format!("forget {service}"));
         }
 
-        fn note(&self, _: &str) {}
+        fn note(&self, line: &str) {
+            self.notes.lock().unwrap().push(line.to_owned());
+        }
 
         fn set_limit(&self, limit: Option<u32>) {
             let call = match limit {
@@ -917,6 +1183,431 @@ mod tests {
         assert_eq!(daemon.calls(), ["limit none", "stop ticker"]);
     }
 
+    /// [`ticking`], whose `daemon.afkd` texts `jobs` and `jobs-2` import `@acme/jobs` and `notes`
+    /// imports `@acme/notes`, neither installed.
+    fn importing() -> Recorder {
+        let imports = [
+            ("jobs", "@acme/jobs"),
+            ("jobs-2", "@acme/jobs"),
+            ("notes", "@acme/notes"),
+        ];
+        Recorder {
+            imports: imports
+                .into_iter()
+                .map(|(text, plugin)| (text.to_owned(), vec![plugin.to_owned()]))
+                .collect(),
+            ..ticking()
+        }
+    }
+
+    /// An install that placed `plugin`.
+    fn placed(plugin: &str) -> Vec<Installed> {
+        vec![Installed {
+            plugin: plugin.to_owned(),
+            outcome: InstallOutcome::Placed("1.2.0".to_owned()),
+        }]
+    }
+
+    /// An install of `plugin` that failed for `problem`.
+    fn failed(plugin: &str, problem: &str) -> Vec<Installed> {
+        vec![Installed {
+            plugin: plugin.to_owned(),
+            outcome: InstallOutcome::Failed(problem.to_owned()),
+        }]
+    }
+
+    /// What the machine says it installs: the configuration and the plugins.
+    fn installing(machine: &Machine) -> Option<(String, Vec<String>)> {
+        machine
+            .status()
+            .installing
+            .map(|install| (install.configuration, install.plugins))
+    }
+
+    /// The index's word on a name it does not list.
+    const UNLISTED: &str =
+        "no plugin named `@acme/jobs` is listed in the index at https://afkd.sh/plugins.json";
+
+    #[test]
+    fn a_save_importing_a_missing_plugin_installs_it_before_it_reloads() {
+        let mut daemon = importing();
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("develop"), "a")),
+            &mut daemon,
+        );
+        daemon.calls();
+        daemon.live = live(&["ticker"]);
+
+        // The save asks for the install and reloads nothing: `ticker` runs on.
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("develop"), "jobs")),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), ["install 3.1 @acme/jobs"]);
+        assert_eq!(
+            installing(&machine),
+            Some(("develop".to_owned(), names(&["@acme/jobs"])))
+        );
+        assert_eq!(machine.status().configuration.as_deref(), Some("develop"));
+        assert_eq!(
+            daemon.notes(),
+            ["cloud: develop imports @acme/jobs, which is not installed; installing it"]
+        );
+
+        // A save during the install waits for it, and is the one reloaded once it ends.
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("develop"), "jobs-2")),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        daemon.installed.insert("@acme/jobs".to_owned());
+        daemon.applies = Some(Applied {
+            services: names(&["ticker", "nightly"]),
+            autostart: names(&["ticker", "nightly"]),
+            added: names(&["nightly"]),
+            stale: names(&["ticker"]),
+            ..Applied::default()
+        });
+        machine.on_installed(3, 1, placed("@acme/jobs"), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "reload configuration develop Some(\"jobs-2\")",
+                "start nightly",
+                "restart ticker"
+            ]
+        );
+        assert_eq!(daemon.notes(), ["cloud: installed @acme/jobs 1.2.0"]);
+        assert_eq!((installing(&machine), machine.status().fault), (None, None));
+    }
+
+    #[test]
+    fn a_machine_whose_first_frame_imports_a_missing_plugin_installs_it_then_arms_it() {
+        // A machine that joins, or a daemon that restarts, starts from no configuration.
+        let mut daemon = importing();
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("develop"), "jobs")),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), ["limit 1", "install 3.1 @acme/jobs"]);
+        let status = machine.status();
+        assert_eq!(status.configuration, None);
+        assert_eq!(
+            installing(&machine),
+            Some(("develop".to_owned(), names(&["@acme/jobs"])))
+        );
+
+        daemon.installed.insert("@acme/jobs".to_owned());
+        machine.on_installed(3, 1, placed("@acme/jobs"), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "reload configuration develop Some(\"jobs\")",
+                "start ticker"
+            ]
+        );
+        assert_eq!(installing(&machine), None);
+        assert_eq!(machine.status().configuration.as_deref(), Some("develop"));
+    }
+
+    #[test]
+    fn a_configuration_put_in_after_a_drain_installs_its_plugin_once_it_settles() {
+        let (mut machine, mut daemon) = draining_builder();
+        daemon
+            .imports
+            .insert("nightly-jobs".to_owned(), vec!["@acme/jobs".to_owned()]);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("nightly"), "nightly-jobs")),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), Vec::<String>::new(), "builder still runs");
+
+        daemon.live = live(&[]);
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), ["forget builder", "install 3.1 @acme/jobs"]);
+        daemon.installed.insert("@acme/jobs".to_owned());
+        machine.on_installed(3, 1, placed("@acme/jobs"), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "reload configuration nightly Some(\"nightly-jobs\")",
+                "start builder"
+            ]
+        );
+        assert_eq!(machine.applied_configuration.as_deref(), Some("nightly"));
+    }
+
+    #[test]
+    fn a_refused_credential_during_an_install_stops_the_services_at_once() {
+        // A revoked key, a frame for no configuration and a move each stop `ticker` at once, as
+        // without an install.
+        let switched = [
+            "forget ticker",
+            "reload configuration nightly Some(\"b\")",
+            "start ticker",
+        ];
+        let events = [
+            (LinkEvent::Refused, &["forget ticker"][..]),
+            (
+                LinkEvent::Assignment(no_configuration()),
+                &["forget ticker"][..],
+            ),
+            (
+                LinkEvent::Assignment(frame(Some("nightly"), "b")),
+                &switched[..],
+            ),
+        ];
+        for (event, settled) in events {
+            let shown = format!("{event:?}");
+            let mut daemon = importing();
+            let mut machine = machine();
+            machine.on_event(
+                3,
+                LinkEvent::Assignment(frame(Some("develop"), "a")),
+                &mut daemon,
+            );
+            daemon.live = live(&["ticker"]);
+            machine.on_event(
+                3,
+                LinkEvent::Assignment(frame(Some("develop"), "jobs")),
+                &mut daemon,
+            );
+            daemon.calls();
+            daemon.notes();
+
+            machine.on_event(3, event, &mut daemon);
+            assert_eq!(daemon.calls(), ["stop ticker", "reload nothing"], "{shown}");
+            assert!(
+                daemon.notes().contains(
+                    &"cloud: develop is no longer this machine's configuration; its plugin \
+                      install is not waited for"
+                        .to_owned()
+                ),
+                "{shown}"
+            );
+            assert_eq!(installing(&machine), None, "{shown}");
+
+            // Once `ticker` settles, a move runs `nightly`, which needs no plugin.
+            daemon.live = live(&[]);
+            machine.settle(&mut daemon);
+            assert_eq!(daemon.calls(), settled, "{shown}");
+
+            // The install ends later: it reloads and starts nothing, and only records.
+            daemon.installed.insert("@acme/jobs".to_owned());
+            machine.on_installed(3, 1, placed("@acme/jobs"), &mut daemon);
+            assert_eq!(daemon.calls(), Vec::<String>::new(), "{shown}");
+            assert_eq!(machine.attempted.get("@acme/jobs"), Some(&None), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_move_during_an_install_waits_for_the_thread_and_then_installs_its_own() {
+        let mut daemon = importing();
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("develop"), "jobs")),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), ["limit 1", "install 3.1 @acme/jobs"]);
+
+        // Nothing is live, so the move switches at once, and its own plugin waits for the
+        // thread in flight rather than starting a second one.
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("nightly"), "notes")),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        assert_eq!(
+            installing(&machine),
+            Some(("nightly".to_owned(), names(&["@acme/notes"])))
+        );
+
+        machine.on_installed(3, 1, placed("@acme/jobs"), &mut daemon);
+        assert_eq!(daemon.calls(), ["install 3.2 @acme/notes"]);
+        daemon.installed.insert("@acme/notes".to_owned());
+        machine.on_installed(3, 2, placed("@acme/notes"), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "reload configuration nightly Some(\"notes\")",
+                "start ticker"
+            ]
+        );
+    }
+
+    /// A machine running `媒体 builds`, whose save importing `@acme/jobs` failed to install it.
+    fn failed_install() -> (Machine, Recorder) {
+        let mut daemon = importing();
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("媒体 builds"), "a")),
+            &mut daemon,
+        );
+        daemon.live = live(&["ticker"]);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("媒体 builds"), "jobs")),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls().last().map(String::as_str),
+            Some("install 3.1 @acme/jobs")
+        );
+        machine.on_installed(3, 1, failed("@acme/jobs", UNLISTED), &mut daemon);
+        (machine, daemon)
+    }
+
+    #[test]
+    fn a_plugin_that_fails_to_install_is_named_and_not_fetched_again() {
+        let (mut machine, mut daemon) = failed_install();
+        // The config before runs on: no reload, no stop, no restart.
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        let fault = format!(
+            "媒体 builds's last save does not run, so it keeps running the one before: plugin \
+             `@acme/jobs` could not be installed: {UNLISTED}"
+        );
+        assert_eq!(machine.status().fault.as_deref(), Some(fault.as_str()));
+        assert_eq!(
+            machine.status().configuration.as_deref(),
+            Some("媒体 builds")
+        );
+        assert!(daemon.notes().contains(&format!("cloud: {fault}")));
+
+        // A reconnect resends the same frame: nothing is fetched again.
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("媒体 builds"), "jobs")),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        assert_eq!(machine.status().fault.as_deref(), Some(fault.as_str()));
+    }
+
+    #[test]
+    fn a_new_save_or_a_reload_tries_a_failed_plugin_again() {
+        let (mut machine, mut daemon) = failed_install();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("媒体 builds"), "jobs-2")),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), ["install 3.2 @acme/jobs"]);
+        machine.on_installed(3, 2, failed("@acme/jobs", UNLISTED), &mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+
+        machine.reapply(&mut daemon);
+        assert_eq!(daemon.calls(), ["install 3.3 @acme/jobs"]);
+    }
+
+    #[test]
+    fn a_source_that_installs_another_name_is_not_fetched_again() {
+        // The install says it placed a plugin, and the import still misses: a fault, no loop.
+        for outcome in [
+            InstallOutcome::Placed("1.2.0".to_owned()),
+            InstallOutcome::Present,
+        ] {
+            let mut daemon = importing();
+            let mut machine = machine();
+            machine.on_event(
+                3,
+                LinkEvent::Assignment(frame(Some("develop"), "jobs")),
+                &mut daemon,
+            );
+            daemon.calls();
+            let results = vec![Installed {
+                plugin: "@acme/jobs".to_owned(),
+                outcome: outcome.clone(),
+            }];
+            machine.on_installed(3, 1, results, &mut daemon);
+            assert_eq!(daemon.calls(), Vec::<String>::new(), "{outcome:?}");
+            assert_eq!(
+                machine.status().fault.as_deref(),
+                Some("develop does not run: plugin `@acme/jobs` is not installed"),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_reload_is_the_fault_and_a_good_one_clears_it() {
+        let refusal = "tools/tools.afkd:4:3: error: unknown setting \"evrey\" for \
+                       service(interval)";
+        let mut daemon = Recorder {
+            refusal: refusal.to_owned(),
+            ..Recorder::default()
+        };
+        let mut machine = machine();
+        let develop = |text: &str| LinkEvent::Assignment(frame(Some("develop"), text));
+
+        // A first configuration that does not load does not run.
+        machine.on_event(3, develop("a"), &mut daemon);
+        assert_eq!(
+            machine.status().fault,
+            Some(format!("develop does not run: {refusal}"))
+        );
+        // Taken out of it, the word on it goes, though nothing reloads.
+        machine.on_event(3, LinkEvent::Assignment(no_configuration()), &mut daemon);
+        assert_eq!(machine.status().fault, None);
+
+        // A save that loads clears it; one that does not keeps the one before running.
+        machine.on_event(3, develop("a"), &mut daemon);
+        assert!(machine.status().fault.is_some());
+        daemon.applies = ticking().applies;
+        machine.on_event(3, develop("b"), &mut daemon);
+        assert_eq!(machine.status().fault, None);
+        daemon.applies = None;
+        machine.on_event(3, develop("c"), &mut daemon);
+        assert_eq!(
+            machine.status().fault,
+            Some(format!(
+                "develop's last save does not run, so it keeps running the one before: \
+                 {refusal}"
+            ))
+        );
+        // A frame for no configuration applies, and clears it.
+        machine.on_event(3, LinkEvent::Assignment(no_configuration()), &mut daemon);
+        assert_eq!(machine.status().fault, None);
+    }
+
+    #[test]
+    fn an_install_that_ends_after_a_leave_or_of_an_old_ticket_is_dropped() {
+        let mut daemon = importing();
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(Some("develop"), "jobs")),
+            &mut daemon,
+        );
+        daemon.calls();
+        daemon.installed.insert("@acme/jobs".to_owned());
+
+        // Of a link already replaced, or a ticket not in flight: nothing is taken.
+        machine.on_installed(2, 1, placed("@acme/jobs"), &mut daemon);
+        machine.on_installed(3, 7, placed("@acme/jobs"), &mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        assert!(installing(&machine).is_some());
+        assert!(machine.attempted.is_empty());
+
+        machine.on_installed(3, 1, placed("@acme/jobs"), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "reload configuration develop Some(\"jobs\")",
+                "start ticker"
+            ]
+        );
+    }
+
     /// A server no open reaches.
     struct NoServer;
 
@@ -955,6 +1646,8 @@ mod tests {
                 limit: None,
                 reason: None,
                 since_ms: machine.since_ms,
+                fault: None,
+                installing: None,
             }
         );
 

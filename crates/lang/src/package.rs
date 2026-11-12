@@ -1137,6 +1137,10 @@ impl<'a> Loader<'a> {
             self.pack_names.insert(index, None);
             return false;
         }
+        // A pack installed on disk is read from there, even under a config held in memory: its
+        // directory is the caller's, never a path the config names.
+        let config = self.files;
+        self.files = config.holding(&dir);
         let paths: Vec<PathBuf> = self
             .list(&dir)
             .unwrap_or_default()
@@ -1145,6 +1149,7 @@ impl<'a> Loader<'a> {
             .map(|entry| entry.path)
             .collect();
         let files = self.read_package(paths);
+        self.files = config;
         self.first_import.insert(leaf.clone(), (id, span));
         self.pack_names.insert(index, Some(leaf.clone()));
         self.packs.insert(
@@ -1660,6 +1665,16 @@ pub enum Tree<'a> {
 }
 
 impl Tree<'_> {
+    /// The tree an installed plugin's directory `dir` is read from: the disk for an absolute
+    /// one, where afkd installs plugins, else this tree, as a browser's stand-ins sit in it.
+    fn holding(self, dir: &Path) -> Self {
+        if dir.is_absolute() {
+            Tree::Disk
+        } else {
+            self
+        }
+    }
+
     /// Reads `path` as UTF-8 text.
     fn read(self, path: &Path) -> Result<String, Unread> {
         let cannot = |err: io::Error| Unread {

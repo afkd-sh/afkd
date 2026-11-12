@@ -1690,8 +1690,9 @@ default branch.
 **There is no signing and no verification.** afkd checks no signature, no checksum and no
 publisher identity, and your plugin runs with the operator's daemon privileges. The one
 thing between them and your code is that they typed your source themselves — no config key
-triggers a fetch, no daemon path installs anything, and a reload never installs. Write
-accordingly, and expect to be read.
+triggers a fetch, a daemon on its own files installs nothing, and a reload never installs. A
+machine joined to an organization installs what its configuration imports, so there the
+organization's members choose your plugin for it. Write accordingly, and expect to be read.
 
 ### Getting listed, so `afkd install <your-name>` works
 

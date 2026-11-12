@@ -634,6 +634,12 @@ mod tests {
             limit: Some(2),
             reason: Some("Connection refused (os error 111)".to_owned()),
             since_ms: 1_762_900_000_000,
+            fault: Some(
+                "媒体 builds's last save does not run, so it keeps running the one before: \
+                 plugin `@acme/jobs` could not be installed: it is not listed"
+                    .to_owned(),
+            ),
+            installing: None,
         };
         handle.set_cloud(Some(waiting.clone()));
         assert_eq!(
@@ -645,6 +651,9 @@ mod tests {
                 "limit": 2,
                 "reason": "Connection refused (os error 111)",
                 "since_ms": 1_762_900_000_000_u64,
+                "fault": "媒体 builds's last save does not run, so it keeps running the one \
+                          before: plugin `@acme/jobs` could not be installed: it is not listed",
+                "installing": null,
             })
         );
         assert_eq!(

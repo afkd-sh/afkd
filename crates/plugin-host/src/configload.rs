@@ -62,6 +62,34 @@ pub fn strict_memory(
     ))
 }
 
+/// The plugins `files`, a configuration's files as [`strict_memory`] takes them, import that
+/// `plugins` does not hold, sorted and each once: what a joined machine installs before it
+/// loads them. A file that does not load still names its imports.
+#[must_use]
+pub fn missing_plugins(
+    files: &BTreeMap<String, String>,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+) -> Vec<String> {
+    let outcome = collect(
+        Tree::Memory(files),
+        Path::new(ENTRY_FILENAME),
+        plugins,
+        agents,
+        false,
+    );
+    let installed = plugins.lang_installed();
+    let mut missing: Vec<String> = outcome
+        .imports
+        .into_iter()
+        .map(|edge| edge.plugin)
+        .filter(|plugin| !installed.iter().any(|have| have.name == *plugin))
+        .collect();
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
 /// [`strict`], the entry file run by hand when `by_hand`.
 fn strict_as(
     path: &Path,
@@ -288,6 +316,39 @@ mod tests {
         assert_eq!(
             first.to_string(),
             "tools/tools.afkd:4:3: error: unknown setting \"evrey\" for service(interval)"
+        );
+    }
+
+    #[test]
+    fn missing_plugins_names_each_uninstalled_import_once() {
+        let (_dir, _, plugins) = installed_tree(&[]);
+        let tree = |files: &[(&str, &str)]| -> BTreeMap<String, String> {
+            files
+                .iter()
+                .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+                .collect()
+        };
+        // The entry and a package both import `@acme/jobs`; `@acme/kanban` is installed.
+        let files = tree(&[
+            (
+                "daemon.afkd",
+                "import \"afkd\"; import \"service:manual\"\nimport \"@acme/jobs\"\nimport \"@acme/kanban\"\nimport \"jobs\"\n\n// 監視 — the configuration\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
+            ),
+            (
+                "jobs/jobs.afkd",
+                "import \"afkd\"; import \"service:manual\"\nimport \"@acme/jobs\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            ),
+        ]);
+        assert_eq!(missing_plugins(&files, &plugins, agents()), ["@acme/jobs"]);
+
+        // No files, or a config that imports no plugin, misses none.
+        assert_eq!(
+            missing_plugins(&BTreeMap::new(), &plugins, agents()),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            missing_plugins(&tree(&[("daemon.afkd", V2_MAIN)]), &plugins, agents()),
+            Vec::<String>::new()
         );
     }
 

@@ -217,6 +217,16 @@ fn eventually(what: &str, holds: impl Fn() -> bool) {
     }
 }
 
+/// Waits until `holds`, within [`BUDGET`], and shows the daemon log under `home` if it never
+/// does.
+fn eventually_logged(home: &Path, what: &str, holds: impl Fn() -> bool) {
+    let deadline = Instant::now() + BUDGET;
+    while !holds() {
+        assert!(Instant::now() < deadline, "never: {what}\n{}", log(home));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// The daemon log under `home`.
 fn log(home: &Path) -> String {
     fs::read_to_string(daemon_log(home)).unwrap_or_default()
@@ -587,4 +597,372 @@ fn a_machine_runs_at_most_its_limit_at_once_and_a_raised_limit_reloads_nothing()
     });
     fs::write(home.path().join("gate"), "").expect("open the gate");
     drain(daemon);
+}
+
+// --- a joined machine installs the plugins its configuration imports ---
+
+/// A conf pack's `jobs.afkd`: its `packer` writes `@TICKS@`.
+const PACK_JOBS: &str = r#"import "afkd"; import "service:interval"
+
+// ジョブ — the pack's own service
+packer :: service(interval) {
+  every    300ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo パック >> @TICKS@"
+  }
+}
+"#;
+
+/// A configuration's `daemon.afkd` importing the plugin `@PLUGIN@`, beside a `cloud_ticker`
+/// writing `@TICKS@`.
+const CLOUD_IMPORTING: &str = r#"import "afkd"; import "service:interval"
+import "@PLUGIN@"
+
+// @MARKER@ — a configuration importing a plugin
+cloud_ticker :: service(interval) {
+  every    300ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo 監視 >> @TICKS@"
+  }
+}
+"#;
+
+/// The conf pack `@acme/<leaf>` at `version`, as its author publishes it: a git repository at
+/// `<root>/<leaf>`, whose service writes `ticks` under `home`. Returns the repository.
+fn pack_source(root: &Path, home: &Path, leaf: &str, version: &str, ticks: &str) -> PathBuf {
+    let source = root.join(leaf);
+    fs::create_dir_all(&source).expect("mk the pack's source");
+    fs::write(
+        source.join("afkd-plugin.toml"),
+        pack_manifest(leaf, version),
+    )
+    .expect("write the pack's manifest");
+    let jobs = PACK_JOBS
+        .replace("@HOME@", &home.display().to_string())
+        .replace("@TICKS@", ticks);
+    fs::write(source.join(format!("{leaf}.afkd")), jobs).expect("write the pack's file");
+    git_repo(&source);
+    source
+}
+
+/// The manifest of the conf pack `@acme/<leaf>` at `version`.
+fn pack_manifest(leaf: &str, version: &str) -> String {
+    format!(
+        "name = \"@acme/{leaf}\"\nversion = \"{version}\"\nproto = 2\nshape = \"conf-pack\"\n\
+         source = \"https://github.com/acme/afkd-{leaf}\"\n"
+    )
+}
+
+/// The plugin index listing each `(name, repository)`.
+fn index_listing(plugins: &[(&str, &Path)]) -> String {
+    let plugins: serde_json::Map<String, serde_json::Value> = plugins
+        .iter()
+        .map(|(name, repo)| {
+            let source = format!("file://{}", repo.display());
+            ((*name).to_owned(), serde_json::json!({ "source": source }))
+        })
+        .collect();
+    serde_json::json!({ "index": 1, "plugins": plugins }).to_string()
+}
+
+/// The configuration `develop`, whose `daemon.afkd` imports `plugin` and whose ticker writes
+/// `ticks`.
+fn importing(home: &Path, plugin: &str, ticks: &str) -> String {
+    let daemon = CLOUD_IMPORTING
+        .replace("@PLUGIN@", plugin)
+        .replace("@TICKS@", ticks);
+    frame(home, Some("develop"), 1, &[("daemon.afkd", &daemon)])
+}
+
+/// Starts a daemon under `home` reading its plugin index at `index`, and waits for its control
+/// socket.
+fn start_daemon_indexed(home: &Path, index: &str) -> Daemon {
+    let daemon = spawn_headless_with_env(home, &[], &[("AFKD_PLUGIN_INDEX_URL", index)]);
+    assert!(
+        wait_for(&socket_path(home), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    daemon
+}
+
+/// The `cloud` block of the daemon's `status.json` under `home`.
+fn cloud_block(home: &Path) -> serde_json::Value {
+    fs::read_to_string(state_dir(home).join("status.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .map(|status| status["cloud"].clone())
+        .unwrap_or_default()
+}
+
+/// The version the installed plugin `name`'s manifest under `home` declares.
+fn installed_version(home: &Path, name: &str) -> Option<String> {
+    let manifest = fs::read_to_string(manifest_path(home, name)).ok()?;
+    manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("version = "))
+        .map(|version| version.trim_matches('"').to_owned())
+}
+
+/// What `afkd cloud` prints under `home`: the stand-in answers no identity request, so its
+/// rows are the ones a server that cannot be asked leaves.
+fn cloud_rows(home: &Path) -> String {
+    let out = run_subcommand_args_with_env(
+        home,
+        &["cloud"],
+        &[("NO_PROXY", "127.0.0.1"), ("no_proxy", "127.0.0.1")],
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The last report the machine sent `server`, as JSON; `null` before any.
+fn last_report(server: &CloudLink) -> serde_json::Value {
+    server
+        .reports()
+        .last()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_save_importing_a_plugin_no_machine_has_installs_it_and_runs_it() {
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let home = joined_home(server.base_url());
+    let sources = tempfile::tempdir().expect("a sources dir");
+    let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
+    let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
+    server.set(&frame(
+        home.path(),
+        Some("develop"),
+        1,
+        &[
+            ("daemon.afkd", CLOUD_DAEMON),
+            ("jobs/jobs.afkd", CLOUD_JOBS),
+        ],
+    ));
+    let daemon = start_daemon_indexed(home.path(), &index.url);
+    eventually_logged(home.path(), "the configuration runs", || {
+        !lines(home.path(), "cloud-ticks").is_empty()
+    });
+
+    // A save importing a plugin this machine lacks: it is installed, then the save runs.
+    server.set(&importing(home.path(), "@acme/jobs", "cloud-ticks"));
+    eventually_logged(home.path(), "the plugin's service runs", || {
+        lines(home.path(), "pack-ticks").len() >= 2
+    });
+    assert_eq!(lines(home.path(), "pack-ticks")[0], "パック");
+    let listed = run_subcommand_args(home.path(), &["plugins"]);
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(listed.contains("@acme/jobs"), "{listed}");
+    assert_eq!(index.hits(), 1, "one lookup for one missing plugin");
+    let log_text = log(home.path());
+    for line in [
+        "cloud: develop imports @acme/jobs, which is not installed; installing it",
+        "cloud: installed @acme/jobs 1.2.0",
+    ] {
+        assert!(log_text.contains(line), "no `{line}` in\n{log_text}");
+    }
+
+    // The source moves on, and a later save imports the plugin still: the one installed is
+    // left as it is, and the index is not asked again.
+    fs::write(
+        jobs.join("afkd-plugin.toml"),
+        pack_manifest("jobs", "1.3.0"),
+    )
+    .expect("bump the pack");
+    git_commit(&jobs, "1.3.0");
+    server.set(&importing(home.path(), "@acme/jobs", "cloud-ticks-2"));
+    eventually_logged(home.path(), "the later save runs", || {
+        !lines(home.path(), "cloud-ticks-2").is_empty()
+    });
+    assert_eq!(index.hits(), 1, "an installed plugin is not fetched again");
+    assert_eq!(
+        installed_version(home.path(), "@acme/jobs").as_deref(),
+        Some("1.2.0")
+    );
+
+    drain(daemon);
+    assert_eq!(
+        files_holding(home.path(), MARKER),
+        Vec::<PathBuf>::new(),
+        "a configuration file reached the disk"
+    );
+}
+
+#[test]
+fn a_machine_joining_a_configuration_whose_plugin_it_lacks_installs_it_first() {
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let home = joined_home(server.base_url());
+    let sources = tempfile::tempdir().expect("a sources dir");
+    let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
+    let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
+    // The very first frame the machine is sent imports the plugin.
+    server.set(&importing(home.path(), "@acme/jobs", "cloud-ticks"));
+    let daemon = start_daemon_indexed(home.path(), &index.url);
+
+    eventually_logged(home.path(), "the plugin's service runs", || {
+        !lines(home.path(), "pack-ticks").is_empty()
+    });
+    eventually_logged(home.path(), "the configuration's own service runs", || {
+        !lines(home.path(), "cloud-ticks").is_empty()
+    });
+    assert_eq!(index.hits(), 1);
+    let log_text = log(home.path());
+    for line in [
+        "cloud: develop imports @acme/jobs, which is not installed; installing it",
+        "cloud: installed @acme/jobs 1.2.0",
+    ] {
+        assert!(log_text.contains(line), "no `{line}` in\n{log_text}");
+    }
+    eventually_logged(home.path(), "afkd cloud names the configuration", || {
+        cloud_rows(home.path()).contains("\nDaemon        runs develop, at most 1 run at once\n")
+    });
+    drain(daemon);
+}
+
+#[test]
+fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running() {
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let server = CloudLink::start(CREDENTIAL, r#"{"configuration":null,"limit":1,"files":{}}"#);
+    let home = joined_home(server.base_url());
+    let sources = tempfile::tempdir().expect("a sources dir");
+    let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
+    let notes = pack_source(sources.path(), home.path(), "notes", "0.4.0", "notes-ticks");
+    // The index lists `@acme/jobs` alone.
+    let first = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
+    server.set(&frame(
+        home.path(),
+        Some("develop"),
+        1,
+        &[
+            ("daemon.afkd", CLOUD_DAEMON),
+            ("jobs/jobs.afkd", CLOUD_JOBS),
+        ],
+    ));
+    let daemon = start_daemon_indexed(home.path(), &first.url);
+    eventually_logged(home.path(), "the configuration runs", || {
+        !lines(home.path(), "cloud-ticks").is_empty()
+    });
+
+    // A save imports `@acme/notes`, which the index does not list: the save is refused, named
+    // with the plugin, and the config before it runs on.
+    server.set(&importing(home.path(), "@acme/notes", "cloud-ticks-2"));
+    let fault = format!(
+        "develop's last save does not run, so it keeps running the one before: plugin \
+         `@acme/notes` could not be installed: no plugin named `@acme/notes` is listed in the \
+         index at {}",
+        first.url
+    );
+    eventually_logged(home.path(), "status.json names the fault", || {
+        cloud_block(home.path())["fault"] == fault.as_str()
+    });
+    let before = lines(home.path(), "cloud-ticks").len();
+    eventually_logged(home.path(), "the config before keeps running", || {
+        lines(home.path(), "cloud-ticks").len() > before + 1
+    });
+    assert!(
+        lines(home.path(), "cloud-ticks-2").is_empty(),
+        "the save ran"
+    );
+    assert!(
+        log(home.path()).contains(&format!("cloud: {fault}")),
+        "{}",
+        log(home.path())
+    );
+    eventually_logged(home.path(), "afkd cloud names the fault", || {
+        cloud_rows(home.path()).contains(&format!(
+            "\nDaemon        runs develop, at most 1 run at once; {fault}\n"
+        ))
+    });
+    // The server is told the same line status.json holds, for the machine's row.
+    eventually_logged(home.path(), "the server is told the fault", || {
+        last_report(&server)["fault"] == cloud_block(home.path())["fault"]
+    });
+    assert_eq!(last_report(&server), serde_json::json!({ "fault": fault }));
+    drain(daemon);
+
+    // Restarted, against an index that lists it, the machine is sent the same configuration
+    // and installs the plugin.
+    let second = serve_index(&index_listing(&[
+        ("@acme/jobs", &jobs),
+        ("@acme/notes", &notes),
+    ]));
+    let daemon = start_daemon_indexed(home.path(), &second.url);
+    eventually_logged(home.path(), "the plugin's service runs", || {
+        !lines(home.path(), "notes-ticks").is_empty()
+    });
+    eventually_logged(home.path(), "the save runs", || {
+        !lines(home.path(), "cloud-ticks-2").is_empty()
+    });
+    assert_eq!(second.hits(), 1);
+    eventually_logged(home.path(), "the fault is gone", || {
+        cloud_block(home.path())["fault"].is_null()
+    });
+    eventually_logged(home.path(), "the server is told it is gone", || {
+        server.reports().last().map(String::as_str) == Some(r#"{"fault":null}"#)
+    });
+    drain(daemon);
+}
+
+#[test]
+fn a_daemon_on_its_own_files_never_installs_an_imported_plugin() {
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let home = dir_with_config(NEUTRAL);
+    let sources = tempfile::tempdir().expect("a sources dir");
+    let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
+    let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
+    let daemon = start_daemon_indexed(home.path(), &index.url);
+
+    // The operator's own config imports a plugin that is not installed: the reload is refused,
+    // and nothing asks the index.
+    let own = NEUTRAL.replacen("\n\n", "\nimport \"@acme/jobs\"\n\n", 1);
+    fs::write(daemon_afkd(home.path()), &own).expect("import the plugin");
+    let reload = run_subcommand_args(home.path(), &["reload"]);
+    let err = String::from_utf8_lossy(&reload.stderr).into_owned();
+    assert_eq!(reload.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("plugin \"@acme/jobs\" is not installed"),
+        "{err}"
+    );
+    drain(daemon);
+
+    // Started on that config, the daemon is refused the same way.
+    let refused = spawn_headless_with_env(
+        home.path(),
+        &[],
+        &[("AFKD_PLUGIN_INDEX_URL", index.url.as_str())],
+    );
+    let out = wait_or_kill(refused, BUDGET);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_ne!(out.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains("plugin \"@acme/jobs\" is not installed"),
+        "{err}"
+    );
+
+    assert_eq!(index.hits(), 0, "a daemon on its own files asked the index");
+    let placed = fs::read_dir(plugins_root(home.path())).map_or(0, Iterator::count);
+    assert_eq!(placed, 0, "a plugin was placed");
+    assert_eq!(
+        lines(home.path(), "pack-ticks"),
+        Vec::<String>::new(),
+        "the plugin's service ran"
+    );
 }

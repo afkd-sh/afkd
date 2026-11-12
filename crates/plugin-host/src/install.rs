@@ -1,16 +1,17 @@
-//! The three install verbs: `afkd install`, `afkd update` and `afkd uninstall`, the only
-//! writer of the plugins tree, reachable from an operator's terminal alone: no daemon path,
-//! config key or reload calls here. Placement is atomic: every fetch lands in a staging
-//! directory, is validated there, and arrives by one `rename(2)`; any early return, a panic
-//! included, drops [`StagingDir`] and clears it. A plugin arrives finished, holding only what
-//! it runs, and nothing on this host compiles it: a manifest declaring `build` is refused.
-//! Installing places a stranger's executable, and nothing but the operator typing the source
-//! stands in the way. A bare name resolves through the index first, once, and never for
-//! `uninstall`; `update` uses the recorded source, save the one bounded lookup that moves a
-//! plugin an older afkd installed as source onto its finished release ([`legacy_source`]).
-//! An unscoped plugin installs under `@local`. `update` refuses a held plugin only when the
-//! config would not load against its new version; `uninstall` refuses while a service holds
-//! one of the plugin's kinds.
+//! The three install verbs: `afkd install`, `afkd update` and `afkd uninstall`, the only writer of
+//! the plugins tree. They are reachable from an operator's terminal, and [`install_plugin`] from a
+//! daemon joined to an organization, for each plugin its configuration imports that is not
+//! installed; no config key, and no reload of a daemon on its own files, calls here. Placement is
+//! atomic: every fetch lands in a staging directory, is validated there, and arrives by one
+//! `rename(2)`; any early return, a panic included, drops [`StagingDir`] and clears it. A plugin
+//! arrives finished, holding only what it runs, and nothing on this host compiles it: a manifest
+//! declaring `build` is refused. Installing places a stranger's executable, and nothing but the
+//! operator typing the source, or joining an organization whose members write the imports, stands
+//! in the way. A bare name resolves through the index first, once, and never for `uninstall`;
+//! `update` uses the recorded source, save the one bounded lookup that moves a plugin an older afkd
+//! installed as source onto its finished release ([`legacy_source`]). An unscoped plugin installs
+//! under `@local`. `update` refuses a held plugin only when the config would not load against its
+//! new version; `uninstall` refuses while a service holds one of the plugin's kinds.
 
 use std::fmt::Write as _;
 use std::fs;

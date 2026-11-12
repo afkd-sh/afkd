@@ -1,7 +1,8 @@
 //! A loopback stand-in for afkd's server as a joined daemon's link meets it: it completes the
 //! WebSocket handshake on the link's path for the right bearer credential, sends each link the
-//! current assignment frame, pushes every [`CloudLink::set`] to every open link, and can drop
-//! every link at once. Plain `ws://`, since the daemon opens `ws://` for an `http://` server.
+//! current assignment frame, pushes every [`CloudLink::set`] to every open link, records each
+//! text frame a machine sends, and can drop every link at once. Plain `ws://`, since the daemon
+//! opens `ws://` for an `http://` server.
 // A `tests/common` module is compiled into every integration-test binary in the crate, and only
 // the link's e2e uses this one, so the others read it as dead.
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
@@ -23,10 +24,11 @@ const LINK_PATH: &str = "/api/machine/link";
 /// How often an open link looks for a new frame or a drop.
 const TICK: Duration = Duration::from_millis(50);
 
-/// What every link shares: the frame and its version, how many drops were asked for, and the
-/// credential a link must present.
+/// What every link shares: the frame and its version, what the machines sent, how many drops were
+/// asked for, and the credential a link must present.
 struct Shared {
     frame: Mutex<(u64, String)>,
+    reports: Mutex<Vec<String>>,
     drops: AtomicU64,
     upgrades: AtomicUsize,
     credential: String,
@@ -49,6 +51,7 @@ impl CloudLink {
             .port();
         let shared = Arc::new(Shared {
             frame: Mutex::new((0, frame.to_owned())),
+            reports: Mutex::new(Vec::new()),
             drops: AtomicU64::new(0),
             upgrades: AtomicUsize::new(0),
             credential: credential.to_owned(),
@@ -91,6 +94,15 @@ impl CloudLink {
     /// Drops every open link without a close, as a lost connection does.
     pub(crate) fn drop_links(&self) {
         self.shared.drops.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Each text frame a machine sent so far, oldest first, across every link.
+    pub(crate) fn reports(&self) -> Vec<String> {
+        self.shared
+            .reports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// How many links were opened so far.
@@ -152,6 +164,11 @@ fn serve(tcp: TcpStream, shared: &Shared) {
             sent = Some(version);
         }
         match socket.read() {
+            Ok(Message::Text(text)) => shared
+                .reports
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(text.as_str().to_owned()),
             Ok(_) => {}
             Err(tungstenite::Error::Io(err))
                 if matches!(

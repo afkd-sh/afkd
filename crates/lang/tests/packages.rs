@@ -790,6 +790,42 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
         .contains("cannot read the file: entity not found"));
 }
 
+#[test]
+fn a_memory_tree_reads_a_conf_pack_installed_on_disk() {
+    // A joined machine's config is held in memory, and the conf pack it imports is installed
+    // under the machine's plugins directory: the pack's files are read from there.
+    let installed_on = tree(&[(
+        "plugins/@acme/jobs/jobs.afkd",
+        "// ジョブ — the pack\nnightly :: 1\n",
+    )]);
+    let held = std::collections::BTreeMap::from([(
+        "daemon.afkd".to_owned(),
+        "import \"@acme/jobs\"\n// 監視\n".to_owned(),
+    )]);
+    let installed = [InstalledPlugin {
+        name: "@acme/jobs".into(),
+        dir: installed_on.path().join("plugins/@acme/jobs"),
+        shape: PluginShape::ConfPack,
+    }];
+    let program = load_from(
+        Tree::Memory(&held),
+        Path::new("daemon.afkd"),
+        &LoadOptions {
+            installed: &installed,
+            by_hand: false,
+            agents: support::agents(),
+        },
+    );
+    assert!(!program.has_errors(), "{}", program.render_diagnostics());
+    assert_eq!(packages(&program), ["jobs", "main"]);
+    let pack = &program.packages["jobs"];
+    assert_eq!(pack.files.len(), 1);
+    assert_eq!(
+        pack.files[0].path,
+        installed_on.path().join("plugins/@acme/jobs/jobs.afkd")
+    );
+}
+
 /// An entry file of exactly `bytes` bytes that loads clean: a declaration, then
 /// comment lines of wide and bidi text, the last one padded to the size.
 fn file_of(bytes: usize) -> String {

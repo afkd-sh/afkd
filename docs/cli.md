@@ -1025,9 +1025,12 @@ behalf.
 
 **There is no signing and no verification.** afkd checks no signature, no checksum
 and no publisher identity, and a plugin runs with your daemon's privileges. The one
-thing between you and a stranger's code is that you typed the source yourself:
-nothing here is reachable from a running daemon, no config key triggers a fetch, and
-a reload never installs anything. Read what you install.
+thing between you and a stranger's code is that you typed the source yourself: a daemon
+running its own files never installs anything, no config key triggers a fetch, and a reload
+never installs. A machine joined to an organization is the one exception: it installs the
+plugins its configuration imports ([what a joined machine
+runs](#afkd-cloud--join-this-machine-to-an-organization)), so joining lets the organization's
+members choose what it fetches. Read what you install.
 
 **Bounds.** A clone is given 120 seconds, after which its whole process group is ended
 and the install fails saying so. A tarball's body is capped at 64 MiB while it streams,
@@ -1414,7 +1417,9 @@ stands: `not running`; `connecting to` the server; `linked to` the server with `
 configuration sent yet`; `runs develop, at most 2 runs at once`; `in no configuration: it runs
 nothing`; `waiting for` the server, with the reason, while it `runs nothing` or `still runs`
 the configuration it was sent; `refused by` the server; or, on a daemon not reloaded since the
-join, `runs this machine's own files: afkd reload links it`.
+join, `runs this machine's own files: afkd reload links it`. While a configuration's plugins
+install, the row adds `installing` them `for` that configuration, and once the configuration it
+was sent does not run, it adds why.
 
 On its own, it prints `This machine is in no organization: afkd runs its own files,` and the
 path of the config it runs.
@@ -1449,6 +1454,33 @@ the configuration is sent the moment it is saved, so nothing polls. The files ar
 memory only: they are validated and loaded there, their imports resolved among the
 configuration's own files, against the plugins this machine has installed, and no file of
 them is ever written on the machine.
+
+**Plugins it lacks.** A configuration may import a plugin this machine has not installed.
+Before it loads the configuration's files, when it is put in the configuration, on each change
+saved there and when its daemon restarts, the machine installs each such plugin as `afkd install
+<name>` does: it looks the name up in the plugin index, fetches what the plugin's source holds
+at that moment and places it in its plugins directory. A plugin installed already is left as it
+is, so two machines of one configuration can run different versions of it. While a plugin
+installs, the machine runs what it ran, and `afkd cloud` says so:
+
+```text
+Daemon          runs develop, at most 2 runs at once; installing @acme/jobs for develop
+Daemon          in develop, installing @acme/jobs first: it runs nothing yet
+```
+
+A plugin that cannot be fetched, or a config that still does not load once it is installed,
+does not run. The machine keeps running the config it ran before, and the row says why. The
+machine sends the same line to the server over its link, and the organization's Machines page
+on app.afkd.sh shows it on the machine's row, under Problem, until the configuration runs:
+
+```text
+Daemon          runs develop, at most 2 runs at once; develop's last save does not run, so it keeps running the one before: plugin `@acme/notes` could not be installed: no plugin named `@acme/notes` is listed in the index at https://afkd.sh/plugins.json
+```
+
+Each plugin is tried once: the next change saved in the configuration, or `afkd reload` on the
+machine, tries it again. Since a saved `import` is all it takes, joining an organization lets
+its members choose which plugins this machine fetches. A machine on its own files never
+installs a plugin by itself: a config importing one that is not installed is refused.
 
 A change saved in the configuration reloads as a local reload does: the services it adds are
 added, a service it changes takes its new config, and one it removes goes. On a joined machine
@@ -1490,9 +1522,10 @@ It runs nothing until the server sends it a configuration, or keeps running the 
 sent before the link dropped. `afkd cloud` itself exits `1` there, since it could not ask the
 server either. A joined daemon's `status.json` carries the same state in a `cloud` block:
 `server`, `link` (`connecting`, `connected`, `waiting` or `refused`), the `configuration` it
-runs and its run `limit`, each `null` until it is sent one, the `reason` it waits for, and
-`since_ms`, when the link came to that state. A daemon that runs its own files has no `cloud`
-block.
+runs and its run `limit`, each `null` until it is sent one, the `reason` it waits for,
+`since_ms`, when the link came to that state, the `fault` that says why the configuration it was
+last sent does not run, and what it is `installing`: the `configuration` and its `plugins`. A
+daemon that runs its own files has no `cloud` block.
 
 Started bare, `afkd` names the organization; given a config path, it is refused until you
 leave. When its config directory still holds a `daemon.afkd`, the daemon also warns once as it

@@ -106,8 +106,9 @@ pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
 }
 
 /// Loads the v2 tree whose entry file is `entry` as [`load_v2`] does, reading every file
-/// and directory from `files`. A [`Tree::Memory`] load never reads the disk: its entry is
-/// a key of the map, such as `daemon.afkd`, and its packages are the map's directories.
+/// and directory from `files`. A [`Tree::Memory`] load reads nothing of the config from the
+/// disk: its entry is a key of the map, such as `daemon.afkd`, and its packages are the map's
+/// directories. An installed conf pack whose directory is absolute is read from the disk.
 #[must_use]
 pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
     let refusal = if !files.is_file(entry) {
