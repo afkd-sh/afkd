@@ -41,6 +41,7 @@ pub mod payload;
 pub mod process;
 pub mod queue;
 pub mod quit;
+pub mod random;
 pub mod readiness;
 pub mod recover;
 pub mod report;

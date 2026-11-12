@@ -1,0 +1,33 @@
+// case: run
+// spec: 14.20
+// The rnd calls draw from the operating system's random source: 2000 `rnd.int(-3, 4)` stay in
+// `-3` up to but not including `4` and give all seven numbers, a range of one gives its one
+// number, 2000 `rnd.float()` stay in `0.0` up to but not including `1.0`, and two
+// `rnd.uuid_v4()` are well-formed version 4 UUIDs that differ. A `to` at or below `from` fails
+// the run.
+import "afkd"; import "service:manual"; import "std:re"; import "std:rnd"
+
+draw :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    inside := true
+    seen: Map[bool] = { }
+    for _ in 0..<2000 {
+      n := rnd.int(-3, 4)
+      inside = inside && n >= -3 && n < 4
+      seen["#{n}"] = true
+    }
+    $ echo ints #{inside} #{len(seen)} #{rnd.int(7, 8)}
+    below := true
+    for _ in 0..<2000 {
+      x := rnd.float()
+      below = below && x >= 0.0 && x < 1.0
+    }
+    $ echo floats #{below}
+    first := rnd.uuid_v4()
+    second := rnd.uuid_v4()
+    v4 := "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    formed := (re.match(v4, first) ?? false) && (re.match(v4, second) ?? false)
+    $ echo uuids #{formed} #{first != second} 日本 ✓
+    $ echo #{rnd.int(5, 5)}
+  }
+}

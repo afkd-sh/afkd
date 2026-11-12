@@ -33,7 +33,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.618"
+version = "0.2.619"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 homepage = "https://afkd.sh"
@@ -152,6 +152,9 @@ afkd-client = { path = "crates/client" }
 afkd-app = { path = "crates/app" }
 
 anyhow = "1"
+# `std:rnd`'s source (lang-v2 §14.20): the operating system's secure random source, read in
+# afkd-system.
+getrandom = { version = "0.4", features = ["std"] }
 lexopt = "0.3"
 libc = "0.2"
 serde = "1"

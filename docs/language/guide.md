@@ -3414,6 +3414,8 @@ main :: proc(args: List[str]) {
 
 - It reads a flag through the `bool` package, `import "std:bool"`: `bool.parse_str(env.get("VERBOSE") ?? "") ?? false` takes `yes`, `On`, `1` or `off` as people write them, with the spaces and newline around them trimmed, and is `nil` for anything else, so the `?? false` picks the default. `bool.from_str` is the strict one: it reads only `true` and `false`, the text `#{b}` writes, and gives a result whose `.err` says `not a bool`. `bool.to_str(b)` writes a `bool` back as text. A file that imports `std:bool` cannot have a local called `bool`; write `import "std:bool" as flag` to keep the name.
 
+- It draws random values through the `rnd` package, `import "std:rnd"`: `rnd.uuid_v4()` names a scratch file or a request nobody can guess, `rnd.int(5, 30)` picks a wait from 5 up to but not including 30 seconds, and `rnd.float() < 0.1` samples a tenth of the runs. They draw from the operating system's secure source with no seed, so no two runs draw alike, and none runs in a constant, where a random value is not yet known.
+
 ### 14.4 Handing its services to the daemon
 
 A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:

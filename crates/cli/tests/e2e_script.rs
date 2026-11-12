@@ -238,6 +238,72 @@ main :: proc(args: List[str]) {
 }
 
 #[test]
+fn a_script_draws_random_values_from_the_operating_system() {
+    // §14.20 through the real binary and the real source: every int stays in its range and
+    // every number of it comes up, every float stays below 1.0, and two uuids are version 4
+    // and differ. Two runs draw differently, as there is no seed.
+    let place = Place::new();
+    let script = place.write(
+        "draw.afkd",
+        r##"import "std:io"
+import "std:re"
+import "std:rnd"
+
+main :: proc() {
+  inside := true
+  seen: Map[bool] = { }
+  below := true
+  for _ in 0..<1000 {
+    n := rnd.int(10, 13)
+    inside = inside && n >= 10 && n < 13
+    seen["#{n}"] = true
+    x := rnd.float()
+    below = below && x >= 0.0 && x < 1.0
+  }
+  first := rnd.uuid_v4()
+  second := rnd.uuid_v4()
+  v4 := "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  formed := (re.match(v4, first) ?? false) && (re.match(v4, second) ?? false)
+  io.println("#{inside} #{len(seen)} #{below} #{formed} #{first != second} 日本 ✓")
+  io.println(first)
+}
+"##,
+    );
+    let runs: Vec<String> = (0..2)
+        .map(|_| {
+            let out = place.run(&[script.to_str().unwrap()]);
+            assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+            text(&out.stdout)
+        })
+        .collect();
+    for run in &runs {
+        assert!(
+            run.starts_with("true 3 true true true 日本 ✓\n"),
+            "stdout=\n{run}"
+        );
+    }
+    assert_ne!(runs[0], runs[1], "two runs drew the same uuid");
+}
+
+#[test]
+fn a_script_whose_random_range_is_empty_fails() {
+    let place = Place::new();
+    let script = place.write(
+        "empty.afkd",
+        "import \"std:rnd\"\n\nmain :: proc() {\n  $ echo before 日本\n  $ echo #{rnd.int(2, 1)}\n}\n",
+    );
+    let out = place.run(&[script.to_str().unwrap()]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    assert_eq!(text(&out.stdout), "before 日本\n");
+    assert!(
+        stderr.lines().any(|line| line.starts_with("afkd: ")
+            && line.contains("empty.afkd:5: rnd.int: to 1 is not above from 2")),
+        "stderr=\n{stderr}"
+    );
+}
+
+#[test]
 fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
     let place = Place::new();
     // One fails by `fail(…)`, one by a command that fails.

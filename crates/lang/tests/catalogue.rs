@@ -1368,6 +1368,11 @@ fn cases() -> Vec<Case> {
             "import \"std:time\"\n\nT :: time.now()\n",
         ),
         main_case(
+            "consts/random_not_at_load",
+            "only known at run time",
+            "import \"std:rnd\"\n\nN :: rnd.int(0, 10)\n",
+        ),
+        main_case(
             "consts/local_not_known_at_load",
             "a constant must be known at load",
             "go :: proc() {\n  cols :: proc() -> int {\n    len(\"日本 ✓\")\n  }\n  WIDTH :: cols()\n  $ echo #{WIDTH}\n}\n",

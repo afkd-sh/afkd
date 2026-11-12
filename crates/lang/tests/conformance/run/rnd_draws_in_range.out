@@ -1,0 +1,4 @@
+ints true 7 7
+floats true
+uuids true true 日本 ✓
+fail: daemon.afkd:31: rnd.int: to 5 is not above from 5

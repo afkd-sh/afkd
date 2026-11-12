@@ -1,0 +1,22 @@
+// case: fail
+// spec: 14.20
+// `rnd.int` takes its range as two ints, and `rnd.float` and `rnd.uuid_v4` take nothing; a
+// missing argument is named, a misspelt member is the std namespace's no-member error, near a
+// member or not, and a function is called, not read.
+import "afkd"; import "service:manual"; import "std:rnd"
+
+draw :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    a := rnd.int(1) // error: missing argument to of rnd.int
+    b := rnd.int() // error: missing arguments from and to of rnd.int
+    c := rnd.int("日本", 2) // error: expected int, found str
+    d := rnd.int(0, 2.5) // error: expected int, found float
+    e := rnd.float(1) // error: rnd.float takes 0 positional arguments // hint: remove the extra argument
+    f := rnd.uuid_v4("日本") // error: rnd.uuid_v4 takes 0 positional arguments // hint: remove the extra argument
+    g: str = rnd.int(0, 2) // error: expected str, found int // note: local g is declared here (daemon.afkd:16)
+    h := rnd.uuidv4() // error: std namespace rnd has no member "uuidv4" // hint: did you mean "uuid_v4"?
+    i := rnd.choice([ 1, 2 ]) // error: std namespace rnd has no member "choice" // hint: its members are int, float and uuid_v4
+    j := rnd.float // error: rnd.float is a function // hint: call it: rnd.float(…)
+    $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{g} #{h} #{i} #{j}
+  }
+}

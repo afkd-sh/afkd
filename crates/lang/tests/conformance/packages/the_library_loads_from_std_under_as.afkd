@@ -1,6 +1,6 @@
 // case: check
 // spec: 3.4, 14
-// Each of the library's seventeen packages loads from its `std:` path under an `as` name,
+// Each of the library's eighteen packages loads from its `std:` path under an `as` name,
 // which reads the package's functions and names its types as its own name would.
 import "std:bool" as flag
 import "std:csv" as sheet
@@ -17,6 +17,7 @@ import "std:math" as num
 import "std:os" as host
 import "std:path" as paths
 import "std:re" as regex
+import "std:rnd" as chance
 import "std:str" as text
 import "std:time" as clock
 
@@ -61,6 +62,7 @@ main :: proc() {
   term.println("#{flag.to_str(b)} #{flag.parse_str("ON") ?? false}")
   term.println("#{num.abs(n)} #{files.is_file(dir)} #{clock.now()}")
   term.println(repo.rev_parse("HEAD") ?? "")
+  term.println("#{chance.int(1, 7)} #{chance.float()} #{chance.uuid_v4()}")
   errors := Errors{
     files: nil,
     repo:  nil,

@@ -1,6 +1,6 @@
 // case: check
 // spec: 3.4, 14
-// The library is the `std` collection: each of its seventeen packages loads from its `std:`
+// The library is the `std` collection: each of its eighteen packages loads from its `std:`
 // path and binds its own name, which reads the package's functions and names its types.
 import "std:bool"
 import "std:csv"
@@ -17,6 +17,7 @@ import "std:math"
 import "std:os"
 import "std:path"
 import "std:re"
+import "std:rnd"
 import "std:str"
 import "std:time"
 
@@ -61,6 +62,7 @@ main :: proc() {
   io.println("#{bool.to_str(b)} #{bool.parse_str("ON") ?? false}")
   io.println("#{math.abs(n)} #{fs.is_file(dir)} #{time.now()}")
   io.println(git.rev_parse("HEAD") ?? "")
+  io.println("#{rnd.int(1, 7)} #{rnd.float()} #{rnd.uuid_v4()}")
   errors := Errors{
     fs:      nil,
     git:     nil,

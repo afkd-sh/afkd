@@ -34,6 +34,7 @@ use crate::host::SystemHost;
 use crate::http::UreqHttp;
 use crate::logclock::SystemLogClock;
 use crate::prefix::LinePrefix;
+use crate::random::SystemRandom;
 use crate::subprocess::ChildProcessGroups;
 use crate::tools::SocketToolHost;
 use crate::wallclock::SystemWallClock;
@@ -81,6 +82,8 @@ pub struct ServiceRunner {
     unix_clock: SystemWallClock,
     /// The machine `os.hostname` and `os.which` read.
     host: SystemHost,
+    /// The source the `rnd` calls draw from.
+    random: SystemRandom,
     /// Sends the `http` calls' requests, through the daemon's environment's proxy.
     http: UreqHttp,
     /// Opens the server of the procs a send hands its agent as tools, one per send.
@@ -151,6 +154,7 @@ impl std::fmt::Debug for ServiceRunner {
             .field("clock", &self.clock)
             .field("unix_clock", &self.unix_clock)
             .field("host", &self.host)
+            .field("random", &self.random)
             .field("http", &self.http)
             .field("tools", &self.tools)
             .field("workflows", &self.workflows)
@@ -204,6 +208,7 @@ impl ServiceRunner {
             clock: SystemClock,
             unix_clock: SystemWallClock,
             host: SystemHost,
+            random: SystemRandom,
             http: UreqHttp::from_env(),
             tools: SocketToolHost,
             workflows,
@@ -491,6 +496,7 @@ impl ServiceRunner {
                 &self.clock,
                 &self.unix_clock,
                 &self.host,
+                &self.random,
                 &self.http,
                 &self.sandboxes,
                 &self.skill_prep,

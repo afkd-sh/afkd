@@ -343,6 +343,11 @@ impl StdFn {
     pub(crate) fn returns_its_number(&self) -> bool {
         matches!(self.ret, Some(StdTy::Number))
     }
+
+    /// Whether it draws a random value (§14.20), which is only known at run time.
+    pub(crate) fn is_random(&self) -> bool {
+        self.ns == Some(RND)
+    }
 }
 
 /// A positional parameter a call must pass.
@@ -447,6 +452,10 @@ const SESSION_FN: StdFn = fun(
 
 /// The retired name of [`SESSION`], which is an error naming it.
 pub(crate) const SESSION_OPEN: &str = "session_open";
+
+/// The std package that draws random values (§14.20), whose every value is only known at run
+/// time.
+const RND: &str = "rnd";
 
 /// Every prelude and std function.
 static FUNCTIONS: &[StdFn] = &[
@@ -1564,6 +1573,29 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Str),
         "`s` in upper case, by Unicode's case mapping",
     )),
+    // §14.20
+    fun(
+        Some(RND),
+        "int",
+        &[pos("from", StdTy::Int), pos("to", StdTy::Int)],
+        Some(StdTy::Int),
+        "a whole number from `from` up to but not including `to`; a `to` at or below `from` \
+         fails the run",
+    ),
+    fun(
+        Some(RND),
+        "float",
+        &[],
+        Some(StdTy::Float),
+        "a number from `0.0` up to but not including `1.0`",
+    ),
+    fun(
+        Some(RND),
+        "uuid_v4",
+        &[],
+        Some(StdTy::Str),
+        "a random version 4 UUID, lowercase and hyphenated",
+    ),
 ];
 
 /// Old spellings that are errors naming the function they were renamed to:
@@ -2391,6 +2423,33 @@ mod tests {
             .map(|f| (f.ns, f.name))
             .collect();
         assert_eq!(data, [(Some("json"), "encode")]);
+    }
+
+    #[test]
+    fn rnd_draws_an_int_a_float_and_a_uuid_and_none_runs_at_load() {
+        // §14.20: `int` takes its range, the other two nothing; none fails with an error,
+        // and none runs at load, where a random value is not yet known.
+        let int = |name: &'static str| (name, Some(&Type::Int), false, Presence::Required);
+        for (name, params, rets) in [
+            ("int", &[int("from"), int("to")][..], &[Type::Int][..]),
+            ("float", &[][..], &[Type::Float][..]),
+            ("uuid_v4", &[][..], &[Type::String][..]),
+        ] {
+            let drawn = lookup(Some("rnd"), name).unwrap();
+            assert!(drawn.error.is_none(), "rnd.{name}");
+            assert!(!drawn.at_load, "rnd.{name}");
+            assert!(drawn.is_random(), "rnd.{name}");
+            let sig = drawn.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(shapes, params, "rnd.{name}");
+            assert_eq!(sig.rets, rets, "rnd.{name}");
+        }
+        assert_eq!(
+            members("rnd", agent::fixture()),
+            ["int", "float", "uuid_v4"]
+        );
+        assert_eq!(namespaces_of("uuid_v4", agent::fixture()), ["rnd"]);
+        assert!(!lookup(Some("time"), "now").unwrap().is_random());
     }
 
     #[test]

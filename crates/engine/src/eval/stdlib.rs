@@ -1,4 +1,4 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.19) and `float`, `int`, `has_key`,
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.20) and `float`, `int`, `has_key`,
 //! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
 //! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
 //! package's error, or an `afkd.Process_Result`; and the agent packages' `session`
@@ -8,7 +8,8 @@
 //! `io.print`, `io.println` and `io.eprintln`, which write through the command seam,
 //! `os.platform`, `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
 //! `hash.sha256_file`, which reads through the file seam, the `re`, `math`, `csv` and `str`
-//! calls, and the `path` calls, of which `path.home` reads the host seam, open no node. A
+//! calls, the `path` calls, of which `path.home` reads the host seam, and the `rnd` calls,
+//! which draw from the random seam, open no node. A
 //! script's `afkd` call on a service or a lane opens a `Lifecycle` node around the request its
 //! reporter sends to the daemon. The `git` calls but `git.worktree` run in [`super::git`],
 //! each as a `Cmd` node. An `http` call opens an `Http` node around the request it sends
@@ -32,6 +33,7 @@ use super::hash;
 use super::json::{self, Want};
 use super::leaves::{control_of, targets_self};
 use super::math;
+use super::rnd;
 use super::value::{self, outcome, record, CallError, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
 use crate::command::ShellRequest;
@@ -96,10 +98,7 @@ impl Evaluator<'_, '_> {
     /// is an argument the checker rules out.
     fn slice(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [xs, from, to] = self.bind(frame, args, ["xs", "from", "to"], ctx)?;
-        let from = match from {
-            Some(Val::Int(from)) => from,
-            other => return Err(frame.fault(expected_opt("slice's from", "an int", other))),
-        };
+        let from = int(frame, from, "slice's from")?;
         let to = match to {
             None | Some(Val::Nil) => None,
             Some(Val::Int(to)) => Some(to),
@@ -542,6 +541,46 @@ impl Evaluator<'_, '_> {
         }
     }
 
+    /// A `rnd` call's value (§14.20), drawn from the random seam, or the fault of why it has
+    /// none, named for the function: a range that holds no number, or a source that cannot
+    /// be read. A fault of another wording is an argument the checker rules out.
+    fn rnd(
+        &self,
+        frame: &mut Frame,
+        name: &str,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let random = self.seams.random;
+        let draw = |bytes: &mut [u8]| {
+            random
+                .fill(bytes)
+                .map_err(|err| format!("the random source failed: {err}"))
+        };
+        let word = || {
+            let mut bytes = [0; 8];
+            draw(&mut bytes).map(|()| u64::from_le_bytes(bytes))
+        };
+        let drawn = match name {
+            "int" => {
+                let [from, to] = self.bind(frame, args, ["from", "to"], ctx)?;
+                let from = int(frame, from, "rnd.int's from")?;
+                let to = int(frame, to, "rnd.int's to")?;
+                rnd::int(from, to, word).map(Val::Int)
+            }
+            "float" => {
+                self.bind(frame, args, [], ctx)?;
+                word().and_then(rnd::float).map(Val::Float)
+            }
+            _ => {
+                self.bind(frame, args, [], ctx)?;
+                let mut bytes = [0; rnd::UUID_BYTES];
+                draw(&mut bytes).map(|()| Val::Str(rnd::uuid_v4(bytes)))
+            }
+        };
+        drawn.map_err(|reason| frame.fault(format!("rnd.{name}: {reason}")))
+    }
+
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
     /// `None`, that `sh`, `exec`, `len` and `delete_key` aside.
     pub(super) fn std(
@@ -582,13 +621,7 @@ impl Evaluator<'_, '_> {
             }
             (Some("time"), "from_unix") => {
                 let [seconds] = self.bind(frame, args, ["seconds"], ctx)?;
-                let seconds = match seconds {
-                    Some(Val::Int(seconds)) => seconds,
-                    other => {
-                        let what = "time.from_unix's seconds";
-                        return Err(frame.fault(expected_opt(what, "an int", other)));
-                    }
-                };
+                let seconds = int(frame, seconds, "time.from_unix's seconds")?;
                 if !UNIX_SECONDS.contains(&seconds) {
                     let (first, last) = UNIX_SECONDS.into_inner();
                     return Err(frame.fault(format!(
@@ -728,6 +761,7 @@ impl Evaluator<'_, '_> {
                 "split" | "join" | "lines" | "trim" | "replace" | "contains" | "starts_with"
                 | "ends_with" | "lower" | "upper",
             ) => self.str(frame, name, args, ctx),
+            (Some("rnd"), "int" | "float" | "uuid_v4") => self.rnd(frame, name, args, ctx),
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -1377,6 +1411,14 @@ fn time(frame: &Frame, value: Option<Val>, what: &str) -> Result<Box<Time>, Faul
     }
 }
 
+/// An int argument.
+fn int(frame: &Frame, value: Option<Val>, what: &str) -> Result<i64, Fault> {
+    match value {
+        Some(Val::Int(n)) => Ok(n),
+        other => Err(frame.fault(expected_opt(what, "an int", other))),
+    }
+}
+
 /// A float argument.
 fn float(frame: &Frame, value: Option<Val>, what: &str) -> Result<Float, Fault> {
     match value {
@@ -1502,6 +1544,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("http", _) => "14.17",
         ("path", _) => "14.18",
         ("str", _) => "14.19",
+        ("rnd", _) => "14.20",
         _ => "14",
     }
 }

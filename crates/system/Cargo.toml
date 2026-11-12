@@ -21,6 +21,8 @@ testutil = []
 afkd-lang.workspace = true
 afkd-engine.workspace = true
 afkd-sandbox.workspace = true
+# `std:rnd`'s source (lang-v2 §14.20).
+getrandom.workspace = true
 jiff = "0.2.29"
 nix = { version = "0.31", features = ["signal", "process", "fs", "hostname"] }
 notify = "8"

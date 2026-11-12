@@ -1,7 +1,8 @@
-//! The runtime entropy source for jittered [`DurationSpec`] ranges, the one place a draw
-//! is made so `afkd-lang` stays RNG-free. A process-global splitmix64 stream seeded from
-//! the wall clock: it only needs to de-correlate concurrent timers, such as a service's
-//! `instances`, so they stop running in lockstep.
+//! The runtime entropy source for jittered [`DurationSpec`] ranges, drawn here so `afkd-lang`
+//! stays RNG-free. A process-global splitmix64 stream seeded from the wall clock: it only
+//! needs to de-correlate concurrent timers, such as a service's `instances`, so they stop
+//! running in lockstep. It is guessable, so `std:rnd` draws from the secure source behind
+//! [`crate::random::Random`] instead.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;

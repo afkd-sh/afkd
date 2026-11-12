@@ -387,6 +387,11 @@ mod tests {
             "io.println(text := \"\")"
         );
         assert_eq!(written_as(Some("time"), "now"), "time.now() -> time.Time");
+        assert_eq!(
+            written_as(Some("rnd"), "int"),
+            "rnd.int(from: int, to: int) -> int"
+        );
+        assert_eq!(written_as(Some("rnd"), "uuid_v4"), "rnd.uuid_v4() -> str");
         assert_eq!(written_as(None, "sort"), "sort(xs) -> List[T]");
         assert_eq!(written_as(None, "reverse"), "reverse(xs) -> List[T]");
         assert_eq!(

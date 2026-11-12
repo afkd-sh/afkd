@@ -584,6 +584,20 @@ fn math_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
+fn rnd_is_a_namespace_only_before_a_dot() {
+    // `rnd` paints as the std package by its position before a `.` alone, as every package
+    // does, so a parameter or a local named `rnd` stays a plain word, and in a comment an aside.
+    let src = "pick :: proc(rnd: int) -> int {\n  rnd := rnd.int(0, 6) + rnd\n  return rnd // rnd 日本 ✓\n}\n";
+    assert_eq!(role_of(src, "rnd", 0), Role::Plain);
+    assert_eq!(role_of(src, "rnd", 1), Role::Plain);
+    assert_eq!(role_of(src, "rnd", 2), Role::Identity);
+    assert_eq!(role_of(src, "rnd", 3), Role::Plain);
+    assert_eq!(role_of(src, "rnd", 4), Role::Plain);
+    assert_eq!(role_of(src, "rnd", 5), Role::Aside);
+    assert_tiles(src);
+}
+
+#[test]
 fn csv_is_a_namespace_only_before_a_dot() {
     // Like `os`, `csv` paints as the std package only when a `.` follows it.
     let src = "count :: proc(csv: str) -> int {\n  rows := csv.decode_rows(csv) ?? [ ]\n  return len(rows) // csv 日本 ✓\n}\n";

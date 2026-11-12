@@ -531,7 +531,7 @@ daemon.afkd:1:8: error: unknown std package "std:filesystem"
 import "std:filesystem"
        ^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str
+  note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd
 == package/unknown_collection_core ==
 daemon.afkd:1:8: error: unknown collection "core"
 import "core:daemn"
@@ -1139,6 +1139,11 @@ daemon.afkd:3:6: error: time.now() cannot run at load
 T :: time.now()
      ^^^^^^^^^^
   hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call time.now in a slot
+== consts/random_not_at_load ==
+daemon.afkd:3:6: error: rnd.int() cannot run at load: its value is only known at run time
+N :: rnd.int(0, 10)
+     ^^^^^^^^^^^^^^
+  hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call rnd.int in a slot
 == consts/local_not_known_at_load ==
 daemon.afkd:5:12: error: a constant must be known at load: a call is not
   WIDTH :: cols()

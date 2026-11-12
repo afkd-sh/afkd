@@ -52,6 +52,7 @@ use crate::http::{HttpClient, HttpError, HttpRequest, HttpResponse};
 use crate::interrupt::{Interrupt, SignalSource};
 use crate::log::{LogSink, LogStream};
 use crate::process::ProcessGroups;
+use crate::random::Random;
 use crate::report::{ReportHandle, Reporter};
 use crate::sandbox::SandboxStack;
 use crate::signal::Signal;
@@ -1374,6 +1375,36 @@ impl Host for FakeHost {
 
     fn home(&self) -> Option<String> {
         self.home.clone()
+    }
+}
+
+/// A scripted [`Random`]: each fill takes the next bytes of its script, and once too few
+/// are left it fails, as a source that cannot be read does. The default has none.
+#[derive(Debug, Default)]
+pub struct FakeRandom {
+    script: Mutex<VecDeque<u8>>,
+}
+
+impl FakeRandom {
+    /// A source that gives `bytes` in order.
+    pub fn new(bytes: impl IntoIterator<Item = u8>) -> Self {
+        Self {
+            script: Mutex::new(bytes.into_iter().collect()),
+        }
+    }
+}
+
+impl Random for FakeRandom {
+    fn fill(&self, bytes: &mut [u8]) -> io::Result<()> {
+        let mut script = lock(&self.script);
+        if script.len() < bytes.len() {
+            return Err(io::Error::other("the fake source has run dry"));
+        }
+        let wanted = bytes.len();
+        for (byte, drawn) in bytes.iter_mut().zip(script.drain(..wanted)) {
+            *byte = drawn;
+        }
+        Ok(())
     }
 }
 

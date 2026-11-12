@@ -59,6 +59,7 @@ const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:gi
                              import \"std:hash\"\n\
                              import \"std:re\"\nimport \"std:math\"\nimport \"std:csv\"\n\
                              import \"std:http\"\nimport \"std:path\"\nimport \"std:str\"\n\
+                             import \"std:rnd\"\n\
                              import \"service:interval\"\nimport \"service:daily\"\n\
                              import \"service:hourly\"\nimport \"service:monthly\"\n\
                              import \"service:manual\"\nimport \"service:fswatch\"\n\

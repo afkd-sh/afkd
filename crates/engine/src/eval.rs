@@ -26,6 +26,7 @@ use crate::http::HttpClient;
 use crate::narrate::signal_name;
 use crate::process::ProcessGroups;
 use crate::queue::QueueRegistry;
+use crate::random::Random;
 use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
 use crate::skills::SkillPrep;
@@ -57,6 +58,7 @@ mod leaves;
 mod math;
 mod node;
 mod parallel;
+mod rnd;
 mod scope;
 mod slot;
 mod stdlib;
@@ -87,6 +89,8 @@ pub struct Interpreter<'a> {
     unix: &'a (dyn UnixClock + Sync),
     /// The machine `os.hostname`, `os.which` and `path.home` read (§14.12, §14.18).
     host: &'a (dyn Host + Sync),
+    /// The source the `rnd` calls draw from (§14.20).
+    random: &'a (dyn Random + Sync),
     /// Sends the requests the `http` calls make (§14.17).
     http: &'a (dyn HttpClient + Sync),
     /// Every proc, as the workflow it lowered to: named by identity, holding its code.
@@ -145,6 +149,7 @@ impl<'a> Interpreter<'a> {
         clock: &'a (dyn Clock + Sync),
         unix: &'a (dyn UnixClock + Sync),
         host: &'a (dyn Host + Sync),
+        random: &'a (dyn Random + Sync),
         http: &'a (dyn HttpClient + Sync),
         sandboxes: &'a [(String, SandboxPolicy)],
         skill_prep: &'a SkillPrep,
@@ -158,6 +163,7 @@ impl<'a> Interpreter<'a> {
             clock,
             unix,
             host,
+            random,
             http,
             procs,
             agents,

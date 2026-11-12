@@ -58,7 +58,7 @@ use crate::skills::SkillPrep;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::StopToken;
 use crate::testutil::{
-    FakeClock, FakeHost, FakeHttp, FakeToolHost, FakeUnixClock, MockCommands, MockFs,
+    FakeClock, FakeHost, FakeHttp, FakeRandom, FakeToolHost, FakeUnixClock, MockCommands, MockFs,
     MockProcessGroups, MockWorktrees, RecordingReporter, RecordingWorker, Tick,
 };
 use crate::tools::ToolHost;
@@ -313,6 +313,7 @@ fn service(body: &str, rest: &str) -> String {
         ("std:http", &["http."]),
         ("std:path", &["path."]),
         ("std:str", &["str."]),
+        ("std:rnd", &["rnd."]),
         ("agent:claude", &["claude."]),
         ("agent:codex", &["codex."]),
     ] {
@@ -444,6 +445,7 @@ struct Harness {
     /// What `os.hostname`, `os.which` and `path.home` read: `afkd-test-host`, with no
     /// programs and no home directory, unless a test gives it some.
     host: FakeHost,
+    random: FakeRandom,
     /// What the `http` calls send through: `200` with an empty body, unless a test scripts
     /// its answers.
     http: FakeHttp,
@@ -506,6 +508,7 @@ impl Harness {
             clock: SteppingClock::new([], Duration::ZERO),
             unix: FakeUnixClock::default(),
             host: FakeHost::default(),
+            random: FakeRandom::default(),
             http: FakeHttp::default(),
             reporter: RecordingReporter::shared(),
             queues,
@@ -687,6 +690,7 @@ impl Harness {
             &self.clock,
             &self.unix,
             &self.host,
+            &self.random,
             &self.http,
             &self.sandboxes,
             &self.skill_prep,
@@ -7975,6 +7979,7 @@ fn since_a_reading_ahead_of_the_clock_is_zero() {
         &rewinding,
         &h.unix,
         &h.host,
+        &h.random,
         &h.http,
         &h.sandboxes,
         &h.skill_prep,
@@ -8203,6 +8208,56 @@ $ echo #{math.abs(-3)} #{math.abs(-2.5)} #{math.pow(2.0, 10.0)} #{math.sum([ 0.1
         .opened()
         .iter()
         .all(|(_, _, kind, _)| *kind == NodeKind::Cmd));
+}
+
+#[test]
+fn rnd_draws_from_the_random_seam() {
+    // §14.20: each call reads the bytes it needs off the seam, a word of 8 for `int` and
+    // `float` and 16 for `uuid_v4`, and opens no node. The word 5 is 2 in `0..<3`, the top
+    // bit alone is 0.5, and the uuid keeps every bit but its version and variant.
+    let mut h = Harness::new(
+        "$ echo #{rnd.int(0, 3)} #{rnd.float()} #{rnd.uuid_v4()} — 日本 ✓",
+        "",
+    );
+    let mut bytes = vec![5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80];
+    bytes.extend([
+        0x9b, 0x2c, 0x4f, 0x1e, 0x3a, 0x7d, 0xac, 0x58, 0x4e, 0x21, 0x6f, 0x0d, 0x4b, 0x7a, 0x1c,
+        0x93,
+    ]);
+    h.random = FakeRandom::new(bytes);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '2' '0.5' '9b2c4f1e-3a7d-4c58-8e21-6f0d4b7a1c93' — 日本 ✓"]
+    );
+    let kinds: Vec<NodeKind> = h.opened().into_iter().map(|(.., kind, _)| kind).collect();
+    assert_eq!(kinds, [NodeKind::Cmd], "an rnd call opens no node");
+}
+
+#[test]
+fn rnd_faults_fail_the_run() {
+    // No rnd function hands back an error (§14.20): a range that holds no number, and a
+    // source that cannot be read, fail the run, named for the function.
+    for (body, message) in [
+        ("x := rnd.int(5, 5)", "rnd.int: to 5 is not above from 5"),
+        ("x := rnd.int(2, -1)", "rnd.int: to -1 is not above from 2"),
+        (
+            "x := rnd.int(0, 10)",
+            "rnd.int: the random source failed: the fake source has run dry",
+        ),
+        (
+            "x := rnd.float()",
+            "rnd.float: the random source failed: the fake source has run dry",
+        ),
+        (
+            "x := rnd.uuid_v4()",
+            "rnd.uuid_v4: the random source failed: the fake source has run dry",
+        ),
+    ] {
+        let h = Harness::new(&format!("{body}\n$ echo #{{x}}"), "");
+        assert_eq!(h.run(), h.fault("x :=", message), "{body}");
+        assert_eq!(h.commands.seen(), Vec::<String>::new(), "{body}");
+    }
 }
 
 #[test]

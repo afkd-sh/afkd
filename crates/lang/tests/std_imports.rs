@@ -577,9 +577,10 @@ fn time_reads_are_std_time() {
 /// unchanged diff, §14.14's script that reads its commits, §14.15's script that totals its
 /// runs' cost, §14.16's script that totals a price list, §14.5's script that commits and
 /// pushes with no `$ git`, §14.17's script that reads and comments on an API, §14.18's script
-/// that files a report under its directory and §14.19's script that tidies its branch list, as
-/// check cases: each case's body after its two header lines.
-const SPEC_EXAMPLES: [&str; 17] = [
+/// that files a report under its directory, §14.19's script that tidies its branch list and
+/// §14.20's script that names and samples a run at random, as check cases: each case's body
+/// after its two header lines.
+const SPEC_EXAMPLES: [&str; 18] = [
     include_str!("conformance/calls/int_float_spec_example.afkd"),
     include_str!("conformance/calls/bool_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
@@ -597,6 +598,7 @@ const SPEC_EXAMPLES: [&str; 17] = [
     include_str!("conformance/calls/http_spec_example.afkd"),
     include_str!("conformance/calls/path_spec_example.afkd"),
     include_str!("conformance/calls/str_spec_example.afkd"),
+    include_str!("conformance/calls/rnd_spec_example.afkd"),
 ];
 
 #[test]
@@ -1161,6 +1163,46 @@ tidy :: service(manual) {{
     quiet := {ns}.lower(plain)
     loud := {ns}.upper(plain)
     $ echo #{{wip}} #{{ours}} #{{old}} #{{quiet}} #{{loud}}
+  }}
+}}
+"#
+    )
+}
+
+#[test]
+fn rnd_is_std_rnd() {
+    // The three rnd functions are `std:rnd`'s (§14.20), read off the name the file binds.
+    // Without the import it is an error, and so is a bare `uuid_v4`:
+    // `packages/rnd_not_imported`.
+    let reads = [
+        (Some("rnd"), "uuid_v4"),
+        (Some("rnd"), "int"),
+        (Some("rnd"), "float"),
+    ];
+    let imported = config_dir(&[("daemon.afkd", &sampler("; import \"std:rnd\"", "rnd"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &sampler("; import \"std:rnd\" as chance", "chance"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
+}
+
+/// A service that names a run and samples a tenth of them with `std:rnd`, the file's std
+/// imports `imports` and the package read off `ns`.
+fn sampler(imports: &str, ns: &str) -> String {
+    format!(
+        r#"import "afkd"; import "service:manual"{imports}
+
+sample :: service(manual) {{
+  on_run proc(run: afkd.Run) {{
+    id := {ns}.uuid_v4()
+    wait := {ns}.int(5, 30)
+    roll := {ns}.float()
+    $ echo #{{id}} #{{wait}} #{{roll < 0.1}} — 日本 ✓
   }}
 }}
 "#

@@ -62,8 +62,9 @@ enum Callee<'p> {
     Builtin(&'static str),
     /// A std function that runs at load (§14), other than those two: `len`, `str.lower`.
     Std(StdFn),
-    /// A std function that does not run at load, as the call writes it: `time.now`, `sh`.
-    NotAtLoad(String),
+    /// A std function that does not run at load, as the call writes it, `time.now`, `sh`, and
+    /// whether it draws a random value, `rnd.int`, which is only known at run time.
+    NotAtLoad(String, bool),
     /// A top-level proc.
     Proc(ProcAt<'p>),
     /// What does not only compute, as the load error names it: `sh`, `fs.read_file`,
@@ -317,7 +318,7 @@ impl<'p> Scan<'_, 'p, '_> {
                     .resolver
                     .callee(self.file, &|name| locals.contains(name), callee)
                 {
-                    Callee::Reaches(what) | Callee::NotAtLoad(what) => {
+                    Callee::Reaches(what) | Callee::NotAtLoad(what, _) => {
                         self.found(what, callee.span);
                     }
                     Callee::Proc(proc) => self.events.push(Event::Calls(proc)),
@@ -414,7 +415,9 @@ impl<'p> Resolver<'p, '_> {
                 Callee::Std(f) if !(f.ns == Some("env") && f.name == "get") => {
                     self.record_load_call(file, owner, expr.span, callee, args);
                 }
-                Callee::NotAtLoad(name) => self.push(file, std_not_at_load(expr.span, &name)),
+                Callee::NotAtLoad(name, random) => {
+                    self.push(file, std_not_at_load(expr.span, &name, random));
+                }
                 _ => {
                     if let Some(name) = self.local_proc(file, callee) {
                         self.push(file, local_proc_at_load(expr.span, name));
@@ -492,8 +495,8 @@ impl<'p> Resolver<'p, '_> {
             Callee::Builtin("bind") => return self.load_bind(cx, args),
             // A setting's walk reports only the ones it never hands here: it records no such
             // call, and reads no argument of a call it records.
-            Callee::NotAtLoad(name) => {
-                self.push(cx.file, std_not_at_load(span, &name));
+            Callee::NotAtLoad(name, random) => {
+                self.push(cx.file, std_not_at_load(span, &name, random));
                 return None;
             }
             _ if cx.setting => {
@@ -532,7 +535,7 @@ impl<'p> Resolver<'p, '_> {
             }
             Callee::Member(_)
             | Callee::Builtin(_)
-            | Callee::NotAtLoad(_)
+            | Callee::NotAtLoad(..)
             | Callee::Reaches(_)
             | Callee::Open => return None,
         };
@@ -633,7 +636,7 @@ impl<'p> Resolver<'p, '_> {
             (Some(Target::Prelude(p @ ("fail" | "bind"))), []) => Callee::Builtin(p),
             (Some(Target::Prelude(p)), []) => match stdlib::lookup(None, p) {
                 Some(f) if f.at_load => Callee::Std(*f),
-                Some(_) => Callee::NotAtLoad(p.to_owned()),
+                Some(_) => Callee::NotAtLoad(p.to_owned(), false),
                 None => Callee::Reaches(p.to_owned()),
             },
             (Some(Target::Decl { pkg, decl }), []) => self.decl_callee(pkg, decl, shown, value),
@@ -672,7 +675,9 @@ impl<'p> Resolver<'p, '_> {
             (Some(Target::Std(ns)), [Member::Name(member)]) => {
                 match stdlib::find(Some(ns), &member.name, self.program.agents) {
                     Some(f) if f.at_load => Callee::Std(f),
-                    Some(_) => Callee::NotAtLoad(self.text(file, callee.span).to_owned()),
+                    Some(f) => {
+                        Callee::NotAtLoad(self.text(file, callee.span).to_owned(), f.is_random())
+                    }
                     None => Callee::Open,
                 }
             }
@@ -1564,7 +1569,7 @@ impl<'p> Resolver<'p, '_> {
         let at_load = match found {
             Callee::Builtin(name) => name == "bind",
             Callee::Member(_) | Callee::Proc(_) | Callee::Std(_) => true,
-            Callee::NotAtLoad(_) | Callee::Reaches(_) | Callee::Open => false,
+            Callee::NotAtLoad(..) | Callee::Reaches(_) | Callee::Open => false,
         };
         if frame.default && !at_load {
             return Err(Stop::Stuck);
@@ -1619,7 +1624,7 @@ impl<'p> Resolver<'p, '_> {
                 return self.run_proc(proc, passed);
             }
             // The scan refused what reaches past computing before the proc ran.
-            Callee::Builtin(_) | Callee::NotAtLoad(_) | Callee::Reaches(_) | Callee::Open => {
+            Callee::Builtin(_) | Callee::NotAtLoad(..) | Callee::Reaches(_) | Callee::Open => {
                 return Err(Stop::Stuck)
             }
         };
@@ -1961,9 +1966,15 @@ fn no_item_type_at_load(span: Span, call: &str) -> Diagnostic {
 }
 
 /// "`name`() cannot run at load" at `span`: a std function that does not run at load,
-/// called directly in a constant, a setting or a parameter's default.
-fn std_not_at_load(span: Span, name: &str) -> Diagnostic {
-    Diagnostic::error(span, format!("{name}() cannot run at load")).hint(format!(
+/// called directly in a constant, a setting or a parameter's default; one that draws a
+/// `random` value says it is only known at run time.
+fn std_not_at_load(span: Span, name: &str, random: bool) -> Diagnostic {
+    let why = if random {
+        ": its value is only known at run time"
+    } else {
+        ""
+    };
+    Diagnostic::error(span, format!("{name}() cannot run at load{why}")).hint(format!(
         "a call at load runs the std functions that compute from their arguments, and env.get, \
          os.platform and os.hostname; call {name} in a slot"
     ))

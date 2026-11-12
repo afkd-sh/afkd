@@ -17,8 +17,8 @@ use crate::queue::QueueRegistry;
 use crate::sandbox::SandboxPolicy;
 use crate::skills::SkillPrep;
 use crate::testutil::{
-    FakeClock, FakeHost, FakeHttp, FakeUnixClock, MockCommands, MockFs, MockProcessGroups,
-    MockWorktrees, RecordingSink, RecordingWorker, Tick,
+    FakeClock, FakeHost, FakeHttp, FakeRandom, FakeUnixClock, MockCommands, MockFs,
+    MockProcessGroups, MockWorktrees, RecordingSink, RecordingWorker, Tick,
 };
 use crate::trace::{TraceEvent, TraceHandle, TraceSink};
 use crate::worker::Worker;
@@ -38,6 +38,7 @@ pub(super) struct Parts {
     pub(super) clock: FakeClock,
     pub(super) unix: FakeUnixClock,
     pub(super) host: FakeHost,
+    pub(super) random: FakeRandom,
     pub(super) http: FakeHttp,
     pub(super) procs: Vec<Workflow>,
     pub(super) agents: Vec<Agent>,
@@ -67,6 +68,7 @@ impl Parts {
             clock: FakeClock::new(ticks),
             unix: FakeUnixClock::default(),
             host: FakeHost::default(),
+            random: FakeRandom::default(),
             http: FakeHttp::default(),
             procs: Vec::new(),
             agents: Vec::new(),
@@ -96,6 +98,7 @@ impl Parts {
             &self.clock,
             &self.unix,
             &self.host,
+            &self.random,
             &self.http,
             &self.sandboxes,
             &self.skill_prep,
