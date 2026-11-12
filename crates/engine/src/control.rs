@@ -263,8 +263,8 @@ impl AckWaiter {
 pub enum ControlScope {
     /// The name addresses exactly the service it spells. Every sender's default.
     One,
-    /// The name addresses its instance family; minted only by
-    /// [`ControlHandle::send_family`] and its awaiting twin.
+    /// The name addresses its instance family; minted by a run's lifecycle calls
+    /// ([`ControlHandle::send_family`] and its awaiting twin) and by the cloud link's stop.
     Family,
 }
 
@@ -401,7 +401,7 @@ impl ControlHandle {
     }
 
     /// [`send`](Self::send) with the name read as a family, dispatched once per live copy.
-    /// The only producer of [`ControlScope::Family`] beside its awaiting twin.
+    /// A run's only producer of [`ControlScope::Family`] beside its awaiting twin.
     pub(crate) fn send_family(&self, control: ServiceControl) {
         if let Some(sender) = &self.sender {
             sender.send_request(ControlRequest {

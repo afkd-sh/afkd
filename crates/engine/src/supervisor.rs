@@ -1177,8 +1177,9 @@ fn dispatch_family(
 ///
 /// A [`Family`](ControlScope::Family) request fans out first, re-dispatched once per member
 /// as a [`One`](ControlScope::One). One that does not fan out ([`fans_out`]) and names no
-/// entry in the table acks `NoOp` and does nothing else: only a run mints it, and a name the
-/// daemon has no service by must not read as a service that stopped.
+/// entry in the table acks `NoOp` and reports nothing, whoever sent it (a run's lifecycle
+/// call or the cloud link's stop): a name the daemon has no service by must not read as a
+/// service that stopped.
 fn dispatch_control(
     request: ControlRequest,
     services: &mut HashMap<String, Service>,
@@ -1205,8 +1206,9 @@ fn dispatch_control(
                 dispatch_family(fan, ack, members, services, cx);
                 return;
             }
-            // A run's name the table has no service by is a no-op: nothing is reported or
-            // cleared, so it never reads as a service that stopped.
+            // A family-scoped name the table has no service by, from a run or the cloud link,
+            // is a no-op: nothing is reported or cleared, so it never reads as a service that
+            // stopped.
             if !services.contains_key(base) {
                 resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
