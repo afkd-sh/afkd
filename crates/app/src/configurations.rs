@@ -199,8 +199,9 @@ fn webhook_routes(config: &Config) -> Vec<(SocketAddr, String)> {
 }
 
 /// The one config the daemon runs for `parts`, each a configuration's under its own name: their
-/// definitions side by side, in the order given. A plugin runs one companion and keeps one
-/// settings entry on a daemon, so the first part that configures it sets it.
+/// definitions side by side, in the order given. Each part's companions and plugin settings keep
+/// their own names, so a plugin two configurations set runs a companion and keeps a settings entry
+/// for each.
 pub(crate) fn merged(parts: impl IntoIterator<Item = Config>) -> Config {
     let mut merged = Config::default();
     for part in parts {
@@ -209,24 +210,8 @@ pub(crate) fn merged(parts: impl IntoIterator<Item = Config>) -> Config {
         merged.agents.extend(part.agents);
         merged.sandboxes.extend(part.sandboxes);
         merged.queues.extend(part.queues);
-        for plugin in part.companions {
-            if !merged
-                .companions
-                .iter()
-                .any(|p| p.install == plugin.install)
-            {
-                merged.companions.push(plugin);
-            }
-        }
-        for plugin in part.provider_configs {
-            if !merged
-                .provider_configs
-                .iter()
-                .any(|p| p.install == plugin.install)
-            {
-                merged.provider_configs.push(plugin);
-            }
-        }
+        merged.companions.extend(part.companions);
+        merged.provider_configs.extend(part.provider_configs);
     }
     merged
 }

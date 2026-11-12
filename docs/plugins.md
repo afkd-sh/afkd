@@ -1107,8 +1107,9 @@ per call, nothing pooled:
   your manifest's `[config]` as a companion's `hello` settings are: defaults filled, a
   duration in milliseconds. It is `{}` when you declare no `[config]`, as here. A tracker
   token goes there, checked at load, with a missing required setting refusing the config.
-  A reload that changes the file reaches the next call. Only this child gets it: a trigger
-  child's `hello` carries its service's settings.
+  A reload that changes the file reaches the next call. On a machine joined to an
+  organization, it is the file of the configuration the calling service belongs to. Only
+  this child gets it: a trigger child's `hello` carries its service's settings.
 
 ### From any slot
 
@@ -1457,7 +1458,9 @@ piped, and sends **one line**, in the same framing the trigger and worker protoc
 ```
 
 `name` is your install name, so one program installed twice can tell which it is running
-as. `settings` is your file **typed** by your manifest's `[config]`, the same table a
+as. On a machine joined to an organization, each configuration it runs starts a child of you
+of its own, each told the same `name` and that configuration's settings, so a companion that
+takes a port takes it from its settings. `settings` is your file **typed** by your manifest's `[config]`, the same table a
 proto 2 action's arguments cross by: a string or an enum value is a string, an int a
 number, a bool a bool, a duration its whole milliseconds, a list an array and a map an
 object. afkd fills in the default of every setting the file leaves out, and a setting with

@@ -133,6 +133,9 @@ pub struct Program {
     /// Each installed companion's and provider's config file, keyed by install name; a
     /// plugin without one is absent.
     pub plugin_configs: BTreeMap<String, SettingsFile>,
+    /// Where each installed companion's and provider's config file is read from, by install
+    /// name, whether or not one is there.
+    pub plugin_config_paths: BTreeMap<String, PathBuf>,
     /// Every error and warning, ordered by file, then by where it starts.
     pub diagnostics: Vec<FileDiagnostic>,
     /// The agent kinds the load knows, [`LoadOptions::agents`]: the one set its resolver,
@@ -1205,7 +1208,14 @@ impl<'a> Loader<'a> {
             packages.insert(name, package);
         }
         self.check_daemon_blocks(&packages);
-        let plugin_configs = self.plugin_configs();
+        let plugin_config_paths = self
+            .opts
+            .installed
+            .iter()
+            .filter(|p| matches!(p.shape, PluginShape::Companion | PluginShape::Provider))
+            .filter_map(|p| Some((p.name.clone(), self.plugin_config_path(p)?)))
+            .collect();
+        let plugin_configs = self.plugin_configs(&plugin_config_paths);
         self.diags
             .sort_by_key(|d| (d.file, d.diagnostic.span.start));
         Program {
@@ -1214,6 +1224,7 @@ impl<'a> Loader<'a> {
             sources: self.sources,
             packages,
             plugin_configs,
+            plugin_config_paths,
             diagnostics: self.diags,
             agents: self.opts.agents,
         }
@@ -1251,22 +1262,40 @@ impl<'a> Loader<'a> {
         }
     }
 
-    /// Reads each installed companion's and provider's config file (§16.4), and warns about
-    /// every other `plugins/@scope/name.afkd`: nothing reads one for a plugin that is not
-    /// installed or a conf pack (§16.4, §16.6). A script's directory is not the config
-    /// root, so it is not searched for them (§3.7).
-    fn plugin_configs(&mut self) -> BTreeMap<String, SettingsFile> {
+    /// Where `plugin`'s config file is read from (§16.4): beside its install directory, or,
+    /// for a config held in memory and a plugin installed on the disk, at
+    /// `plugins/@scope/name.afkd` among the config's own files. So each configuration a joined
+    /// machine runs sets its own, and none reads the machine's.
+    fn plugin_config_path(&self, plugin: &InstalledPlugin) -> Option<PathBuf> {
+        match self.files {
+            Tree::Memory(_) if plugin.dir.is_absolute() => Some(
+                self.root
+                    .join(PLUGINS_DIR)
+                    .join(format!("{}.{EXT}", plugin.name)),
+            ),
+            _ => plugin.config_path(),
+        }
+    }
+
+    /// Reads each installed companion's and provider's config file (§16.4) at its path in
+    /// `paths`, and warns about every other `plugins/@scope/name.afkd`: nothing reads one
+    /// for a plugin that is not installed or a conf pack (§16.4, §16.6). A script's
+    /// directory is not the config root, so it is not searched for them (§3.7).
+    fn plugin_configs(
+        &mut self,
+        paths: &BTreeMap<String, PathBuf>,
+    ) -> BTreeMap<String, SettingsFile> {
         let mut configs = BTreeMap::new();
         let installed = self.opts.installed;
         for plugin in installed
             .iter()
             .filter(|p| matches!(p.shape, PluginShape::Companion | PluginShape::Provider))
         {
-            let Some(path) = plugin.config_path() else {
+            let Some(path) = paths.get(&plugin.name) else {
                 continue;
             };
             let Some(mut settings) =
-                load_settings_in(self.files, &path, &self.display(&path), self.opts.agents)
+                load_settings_in(self.files, path, &self.display(path), self.opts.agents)
             else {
                 continue;
             };

@@ -5016,7 +5016,7 @@ port      8770
 log_lines 500
 ```
 
-- **Where.** The file is named by the plugin's install name and sits beside its install directory: `plugins/@examples/web_ui.afkd` next to `plugins/@examples/web_ui/`, never inside it, since `afkd update` replaces that directory. Two plugins that share a leaf never share a file.
+- **Where.** The file is named by the plugin's install name and sits beside its install directory: `plugins/@examples/web_ui.afkd` next to `plugins/@examples/web_ui/`, never inside it, since `afkd update` replaces that directory. Two plugins that share a leaf never share a file. A configuration a joined machine runs reads the file among its own files, `plugins/@examples/web_ui.afkd` from its root, and never the machine's.
 - **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5).
 - **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result: a companion at start and on every reload, a provider in each request that starts it for one action or withable (§13.5, §13.8). A reload's changed file reaches a provider's next call.
 - **No file** means the manifest's defaults, and the companion still runs. A required key missing, in the file or with no file at all, is an error.

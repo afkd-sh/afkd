@@ -1,8 +1,9 @@
-//! The companion supervisor: one child per installed companion, kept alive, told where the
-//! control socket is, and ended on the way down. Installing a companion is the opt-in. One
-//! line in, one line out, then afkd says nothing more: the child's work is on the control
-//! socket, as any `afkd top` client, so a companion costs no new protocol surface. The socket
-//! crosses as data, so a companion never re-derives the home precedence.
+//! The companion supervisor: one child per installed companion, and per configuration on a daemon
+//! running several, kept alive, told where the control socket is, and ended on the way down. Each
+//! is told its install name, whatever configuration it runs under. Installing a companion is the
+//! opt-in. One line in, one line out, then afkd says nothing more: the child's work is on the
+//! control socket, as any `afkd top` client, so a companion costs no new protocol surface. The
+//! socket crosses as data, so a companion never re-derives the home precedence.
 //!
 //! ```text
 //! → {"call":"hello","proto":2,"name":"@acme/webui","socket":"…/sock","settings":{"port":8770}}
@@ -138,7 +139,8 @@ impl Restarts {
 /// diff, `settings` compared by value, so `refresh 1m` against `refresh 60s` is no change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompanionSpec {
-    /// The companion's install name, `@scope/name`.
+    /// The companion's name: its install name, `@scope/name`, under its configuration when it
+    /// runs one's, `develop/@acme/webui`.
     pub(crate) name: String,
     /// The program to spawn, joined onto the plugin's directory.
     pub(crate) exec: PathBuf,
@@ -517,7 +519,7 @@ impl Supervision {
         let request = afkd_wire::proto::to_line(&HelloRequest {
             call: HELLO,
             proto: self.spec.proto,
-            name: &self.spec.name,
+            name: afkd_lang::unqualified(&self.spec.name),
             socket: &self.socket.to_string_lossy(),
             settings: &self.spec.settings,
         });

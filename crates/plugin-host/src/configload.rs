@@ -319,6 +319,55 @@ mod tests {
         );
     }
 
+    /// A configuration held in memory reads a plugin installed on the disk from its own
+    /// `plugins/@scope/name.afkd`, and never the machine's file beside the install.
+    #[test]
+    fn a_configuration_in_memory_sets_a_plugin_in_its_own_files() {
+        use afkd_lang::ir::SettingValue;
+        use afkd_lang::Value;
+
+        let kanban = format!(
+            "{}[config]\n[[config.setting]]\nname = \"token\"\ntype = \"str\"\nrequired = true\n",
+            crate::testutil::manifest_v2::kanban_fixture("@acme/kanban")
+        );
+        let (machine, _) = write_tree(&[
+            ("@acme/kanban/afkd-plugin.toml", kanban.as_str()),
+            ("@acme/kanban.afkd", "token \"machine — 機械\"\n"),
+        ]);
+        let (plugins, faults) = Plugins::load_from(machine.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let daemon = "import \"afkd\"; import \"service:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n";
+        let mut files = BTreeMap::from([
+            ("daemon.afkd".to_owned(), daemon.to_owned()),
+            (
+                "plugins/@acme/kanban.afkd".to_owned(),
+                "token \"develop — 開発 \\\"q\\\"\"\n".to_owned(),
+            ),
+        ]);
+        let config = strict_memory(&files, &plugins, agents()).expect("the tree loads");
+        let [kanban] = config.provider_configs.as_slice() else {
+            panic!("one provider config, not {:?}", config.provider_configs);
+        };
+        assert_eq!(kanban.install, "@acme/kanban");
+        assert_eq!(
+            kanban.settings,
+            [(
+                "token".to_owned(),
+                SettingValue::Value(Value::Str("develop — 開発 \"q\"".into()))
+            )]
+        );
+
+        files.remove("plugins/@acme/kanban.afkd");
+        let refused = strict_memory(&files, &plugins, agents()).expect_err("no token is set");
+        let ConfigError::Lang { rendered, .. } = refused else {
+            panic!("a language error, not {refused:?}");
+        };
+        assert_eq!(
+            rendered,
+            "daemon.afkd:1:1: error: missing required setting \"token\" for plugin @acme/kanban, which has no config file\nimport \"afkd\"; import \"service:interval\"\n^\n  hint: create plugins/@acme/kanban.afkd and set token there\n"
+        );
+    }
+
     #[test]
     fn missing_plugins_names_each_uninstalled_import_once() {
         let (_dir, _, plugins) = installed_tree(&[]);

@@ -2186,9 +2186,9 @@ impl<'a> Checker<'a> {
                     let Some(entry) = entry else {
                         continue;
                     };
-                    let path = plugin.config_path().map(|p| {
+                    let path = program.plugin_config_paths.get(name).map(|p| {
                         p.strip_prefix(&program.root)
-                            .unwrap_or(&p)
+                            .unwrap_or(p)
                             .display()
                             .to_string()
                     });

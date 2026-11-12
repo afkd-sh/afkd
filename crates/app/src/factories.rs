@@ -327,9 +327,11 @@ fn lookup(table: &'static [(&str, &[&str])], kind: &str) -> &'static [&'static s
 }
 
 /// Resolves every installed companion into the spec the daemon runs it by, its settings typed
-/// by the manifest's `[config]` schema, so the supervisor never learns what a registry is. The
-/// reload's whole diff is over these; settings are typed values, so `refresh 1m` and
-/// `refresh 60s` do not bounce a child.
+/// by the manifest's `[config]` schema, so the supervisor never learns what a registry is. Each
+/// is named as its configuration lists it, `develop/@acme/webui` on a daemon running several, so
+/// two configurations that install one companion run one child each. The reload's whole diff is
+/// over these; settings are typed values, so `refresh 1m` and `refresh 60s` do not bounce a
+/// child.
 pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> Vec<CompanionSpec> {
     // Each companion was listed from this registry, so every one resolves; the skip only keeps
     // the fold total.
@@ -339,7 +341,7 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
         .filter_map(|companion| {
             let installed = providers
                 .plugins
-                .installed_by_install_name(&companion.install)?;
+                .installed_by_install_name(afkd_lang::unqualified(&companion.install))?;
             if installed.shape != PluginShape::Companion {
                 return None;
             }
@@ -354,9 +356,10 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
         .collect()
 }
 
-/// Each provider's settings file as the JSON its call children are sent, by install name,
-/// typed like a companion's. A provider with no `[config]` has no entry and sends `{}`. Read at
-/// boot and on every applied reload.
+/// Each provider's settings file as the JSON its call children are sent, by install name under
+/// its configuration, `develop/@acme/kanban` on a daemon running several, typed like a
+/// companion's. A provider with no `[config]` has no entry and sends `{}`. Read at boot and on
+/// every applied reload.
 pub(crate) fn provider_settings(
     providers: &ProviderRegistry,
     config: &Config,
@@ -367,7 +370,7 @@ pub(crate) fn provider_settings(
         .filter_map(|entry| {
             let installed = providers
                 .plugins
-                .installed_by_install_name(&entry.install)?;
+                .installed_by_install_name(afkd_lang::unqualified(&entry.install))?;
             if installed.shape != PluginShape::Provider {
                 return None;
             }
@@ -1080,15 +1083,10 @@ mod tests {
         assert_eq!(spec.settings, serde_json::json!({}));
     }
 
-    /// A provider's settings file is typed as a companion's is: a written duration in
-    /// milliseconds, a schema default for an unwritten key, a key with neither left out.
-    /// Only a provider gets an entry, so a companion or an install the registry does not
-    /// hold is skipped whatever names it.
-    #[test]
-    fn provider_settings_types_each_providers_file_and_skips_every_other_install() {
-        use afkd_lang::Value;
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path();
+    /// Installs, under `root`, `@acme/kanban`, a provider whose `[config]` sets a required
+    /// `token`, a `refresh` and a `retries` with defaults and a `proxy` with none, and
+    /// `@acme/webui`, a companion whose `port` defaults to 8770.
+    fn plant_kanban_and_webui(root: &std::path::Path) -> ProviderRegistry {
         let plant = |dir: &str, body: &str| {
             std::fs::create_dir_all(root.join(dir)).expect("plugin dir");
             std::fs::write(root.join(dir).join("afkd-plugin.toml"), body).expect("manifest");
@@ -1112,7 +1110,18 @@ mod tests {
         );
         let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "{faults:?}");
-        let providers = ProviderRegistry::with_plugins(plugins);
+        ProviderRegistry::with_plugins(plugins)
+    }
+
+    /// A provider's settings file is typed as a companion's is: a written duration in
+    /// milliseconds, a schema default for an unwritten key, a key with neither left out.
+    /// Only a provider gets an entry, so a companion or an install the registry does not
+    /// hold is skipped whatever names it.
+    #[test]
+    fn provider_settings_types_each_providers_file_and_skips_every_other_install() {
+        use afkd_lang::Value;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = plant_kanban_and_webui(tmp.path());
 
         let text = |t: &str| Value::Str(t.into());
         let config = Config {
@@ -1147,6 +1156,62 @@ mod tests {
                     "retries": 3,
                 }),
             )])
+        );
+    }
+
+    /// Two configurations on one daemon that set one provider and one companion, each with
+    /// values of its own, keep a settings entry and a companion each, named under their
+    /// configuration and typed by the one installed plugin's schema.
+    #[test]
+    fn two_configurations_setting_one_plugin_get_an_entry_each() {
+        use afkd_lang::Value;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = plant_kanban_and_webui(tmp.path());
+        let configuration = |name: &str, token: &str, port: i64| {
+            Config {
+                provider_configs: vec![plugin_config(
+                    "@acme/kanban",
+                    &[("token", SettingValue::Value(Value::Str(token.into())))],
+                )],
+                companions: vec![plugin_config(
+                    "@acme/webui",
+                    &[("port", SettingValue::Value(Value::Int(port)))],
+                )],
+                ..Config::default()
+            }
+            .under(name, tmp.path())
+        };
+        let config = crate::configurations::merged([
+            configuration("develop", "develop — 開発 \"q\"\nline 2", 8771),
+            configuration("ops", "ops — 運用", 8772),
+        ]);
+
+        let typed =
+            |token: &str| serde_json::json!({"token": token, "refresh": 30_000, "retries": 3});
+        assert_eq!(
+            provider_settings(&providers, &config),
+            BTreeMap::from([
+                (
+                    "develop/@acme/kanban".to_owned(),
+                    typed("develop — 開発 \"q\"\nline 2")
+                ),
+                ("ops/@acme/kanban".to_owned(), typed("ops — 運用")),
+            ])
+        );
+        let webui = tmp.path().join("@acme/webui");
+        let spec = |name: &str, port: i64| CompanionSpec {
+            name: name.to_owned(),
+            exec: webui.join("bin/webui"),
+            dir: webui.clone(),
+            proto: afkd_plugin_host::plugins::PROTO_V2,
+            settings: serde_json::json!({ "port": port }),
+        };
+        assert_eq!(
+            companion_specs(&providers, &config),
+            [
+                spec("develop/@acme/webui", 8771),
+                spec("ops/@acme/webui", 8772)
+            ]
         );
     }
 

@@ -1455,6 +1455,13 @@ memory only: they are validated and loaded there, their imports resolved among t
 configuration's own files, against the plugins this machine has installed, and no file of
 them is ever written on the machine.
 
+**Plugins under the configuration.** A configuration sets the settings of each installed plugin
+in its own `plugins/@scope/name.afkd`, and the machine's plugin config files are not read for
+it. A call one of its services makes to a provider's action or withable is sent that
+configuration's settings, never another's. Each configuration runs a child of its own of every
+installed companion, told that configuration's settings, and the daemon log names the child
+under the configuration, `companion develop/@acme/webui: started (pid=…)`.
+
 **Names under the configuration.** A joined daemon names what a configuration declares under
 the configuration's name: its service `builder` is `develop/builder` in `afkd status`, `afkd
 top`, `afkd runs`, `status.json` and the daemon log, and `afkd start`, `afkd stop` and `afkd

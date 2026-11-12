@@ -12,8 +12,9 @@
 //! → {"call":"exit","withable":"lock","args":{…}}
 //! ```
 //!
-//! `settings` is the provider's own settings file, read at each call from
-//! [`ProviderSettings`], so a reload reaches the next call. The calling context's working dir,
+//! `settings` is the provider's own settings file, the one of the configuration the calling run's
+//! service is declared under, read at each call from [`ProviderSettings`], so a reload reaches the
+//! next call. The calling context's working dir,
 //! env, grants and sandbox reach the child, so a confined call fails closed with no backend.
 //! The child is always ended, its group killed by pgid, never by token, since a `parallel`'s
 //! branches share one token. A scope's child is registered under a token no run kill covers,
@@ -54,8 +55,9 @@ pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(60);
 /// status. The path is already failing, so it costs nothing anyone waits on.
 const REAP_GRACE: Duration = Duration::from_millis(250);
 
-/// Each provider's settings file as the JSON its call children are sent, by install name. Minted
-/// once and shared by every build; written only where a reload is applied.
+/// Each provider's settings file as the JSON its call children are sent, by install name, under
+/// its configuration on a daemon running several (`develop/@acme/kanban`). Minted once and shared
+/// by every build; written only where a reload is applied.
 #[derive(Debug, Default)]
 pub struct ProviderSettings(RwLock<BTreeMap<String, serde_json::Value>>);
 
@@ -66,8 +68,8 @@ impl ProviderSettings {
         Arc::new(Self(RwLock::new(table)))
     }
 
-    /// What a child for one of `install`'s calls is sent: `{}` for a provider whose
-    /// manifest declares no `[config]`.
+    /// What a child for one of `install`'s calls is sent, `install` named under the calling
+    /// run's configuration: `{}` for a provider whose manifest declares no `[config]`.
     pub(crate) fn of(&self, install: &str) -> serde_json::Value {
         read_lock(&self.0)
             .get(install)
@@ -174,7 +176,7 @@ impl PluginCalls for PluginCallAdapter {
                 action,
                 args,
             )?,
-            settings: self.settings.of(install),
+            settings: self.settings.of(&ctx.qualified(install)),
         });
         let returns = Returns::of(install, &provider.schema, action);
         let started = Instant::now();
@@ -209,7 +211,7 @@ impl PluginCalls for PluginCallAdapter {
             withable,
             args,
         )?;
-        let settings = self.settings.of(install);
+        let settings = self.settings.of(&ctx.qualified(install));
         let request = |call, proto, settings| {
             afkd_wire::proto::to_line(&ScopeRequest {
                 call,
@@ -673,6 +675,72 @@ mod tests {
         assert_eq!(
             requests[1].1,
             serde_json::json!({"call": "exit", "withable": "lock", "args": lock_args()})
+        );
+    }
+
+    /// On a daemon running several configurations, a call is sent the settings of the
+    /// configuration its run's service is declared under, in `call` and in `enter`, a
+    /// namespaced instance's too. A run of no configuration, a daemon's on its own files or a
+    /// script's, is sent the bare entry's. No run is sent another configuration's.
+    #[test]
+    fn a_services_call_sends_its_configurations_settings_and_a_bare_one_the_bare_entrys() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let settings = ProviderSettings::new(BTreeMap::from([
+            ("@acme/kanban".to_owned(), kanban_settings("bare — 素")),
+            (
+                "develop/@acme/kanban".to_owned(),
+                kanban_settings("develop — 開発 \"q\"\nline 2"),
+            ),
+            ("ops/@acme/kanban".to_owned(), kanban_settings("ops — 運用")),
+        ]));
+
+        let calls = tmp.path().join("calls");
+        let seen = tmp.path().join("calls.jsonl");
+        let providers = installed(&calls, &answering(&seen, r#"{"ok":true}"#));
+        let adapter =
+            PluginCallAdapter::new(&providers, Arc::clone(&settings), ChildProcessGroups::new())
+                .with_call_deadline(Duration::from_secs(5));
+        let runs = [
+            (Some("develop/builder"), "develop — 開発 \"q\"\nline 2"),
+            (Some("builder"), "bare — 素"),
+            (None, "bare — 素"),
+        ];
+        for (service, _) in runs {
+            let run = ctx(tmp.path());
+            let run = match service {
+                Some(service) => run.with_service(service),
+                None => run,
+            };
+            let end = adapter.call("@acme/kanban", "note", vec![(None, text("x"))], &run);
+            assert!(end.expect("a result").ok, "{service:?}");
+        }
+        let sent: Vec<serde_json::Value> = std::fs::read_to_string(&seen)
+            .expect("the plugin logged its calls")
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("valid JSON"))
+            .map(|request| request["settings"].clone())
+            .collect();
+        let expected: Vec<_> = runs
+            .iter()
+            .map(|(_, token)| kanban_settings(token))
+            .collect();
+        assert_eq!(sent, expected);
+
+        let scopes = tmp.path().join("scopes");
+        let scope_seen = tmp.path().join("scope.log");
+        let providers = installed(&scopes, &scoped(&scope_seen, OK, OK));
+        let adapter = PluginCallAdapter::new(&providers, settings, ChildProcessGroups::new())
+            .with_call_deadline(Duration::from_secs(5));
+        let run = ctx(tmp.path()).with_service("develop/ops::worker.3");
+        adapter
+            .enter("@acme/kanban", "lock", lock_card(), &run)
+            .unwrap_or_else(|err| panic!("the scope is set up: {err}"))
+            .exit()
+            .expect("the scope is torn down");
+        let requests = logged(&scope_seen);
+        assert_eq!(
+            requests[0].1["settings"],
+            kanban_settings("develop — 開発 \"q\"\nline 2")
         );
     }
 

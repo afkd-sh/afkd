@@ -45,7 +45,10 @@ impl Config {
     /// This config as the configuration `configuration` runs it, beside others on one daemon:
     /// each service, lane, agent, sandbox and proc it declares named under it
     /// ([`qualified`](crate::qualified)), so two configurations that both declare a `builder`
-    /// run two, and each service's lane renamed with its queue. A service whose working dir is
+    /// run two, and each service's lane renamed with its queue. Each companion and provider
+    /// config is named under it too, `develop/@acme/kanban`, so two configurations that set one
+    /// plugin keep a settings entry and a companion each; whoever reads one finds the installed
+    /// plugin by its [`unqualified`](crate::unqualified) name. A service whose working dir is
     /// relative works under `work_root`. The code, the namespaces and a service's `sandbox`
     /// keep the names the configuration wrote, which a run resolves within its own
     /// configuration. `runs_dir` and `bind` are left as they are: a daemon refuses a
@@ -80,6 +83,9 @@ impl Config {
         }
         for workflow in &mut self.workflows {
             rename(&mut workflow.name);
+        }
+        for plugin in self.companions.iter_mut().chain(&mut self.provider_configs) {
+            rename(&mut plugin.install);
         }
         self
     }
@@ -573,7 +579,21 @@ nightly :: service(interval) {
   }
 }
 "#;
-        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let mut config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let title = |text: &str| {
+            vec![(
+                "title".to_owned(),
+                crate::ir::SettingValue::Value(crate::Value::Str(text.into())),
+            )]
+        };
+        config.companions.push(PluginConfig {
+            install: "@acme/webui".to_owned(),
+            settings: title("監視 — \"web\"\nline 2"),
+        });
+        config.provider_configs.push(PluginConfig {
+            install: "@acme/kanban".to_owned(),
+            settings: title("開発 ✓"),
+        });
         let work_root = Path::new("/var/lib/afkd/runs/develop/.work");
         let under = config.clone().under("develop", work_root);
 
@@ -596,6 +616,13 @@ nightly :: service(interval) {
         assert_eq!(under.agents[0].name, "develop/reviewer");
         assert_eq!(under.workflows[0].name, "develop/helper");
         assert_eq!(under.workflows[0].code, config.workflows[0].code);
+        assert_eq!(under.companions[0].install, "develop/@acme/webui");
+        assert_eq!(under.companions[0].settings, config.companions[0].settings);
+        assert_eq!(under.provider_configs[0].install, "develop/@acme/kanban");
+        assert_eq!(
+            under.provider_configs[0].settings,
+            config.provider_configs[0].settings
+        );
         assert_eq!(under.runs_dir, config.runs_dir);
     }
 

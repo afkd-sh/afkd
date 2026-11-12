@@ -22,7 +22,8 @@ pub fn fold_name(name: &str) -> String {
 
 /// The character between a configuration's name and a name it declares, `develop/builder`.
 /// No identifier holds it, so a name with one is a configuration's, and its first one ends the
-/// configuration's name.
+/// configuration's name. A plugin's install name, `@scope/name`, holds one of its own, so a name
+/// that starts with `@` is a bare install name: no configuration's name starts with `@`.
 pub const CONFIGURATION_SEPARATOR: char = '/';
 
 /// `name` as the configuration `configuration` declares it, `develop/builder`, or `name` itself
@@ -36,19 +37,25 @@ pub fn qualified(configuration: Option<&str>, name: &str) -> String {
 }
 
 /// The configuration a [`qualified`] name is declared under, `develop` for
-/// `develop/ops::worker.3`, or `None` for a bare name.
+/// `develop/ops::worker.3` or `develop/@acme/kanban`, or `None` for a bare name.
 #[must_use]
 pub fn configuration_of(name: &str) -> Option<&str> {
-    name.split_once(CONFIGURATION_SEPARATOR)
-        .map(|(configuration, _)| configuration)
+    split(name).map(|(configuration, _)| configuration)
 }
 
 /// The name a [`qualified`] name's configuration wrote, `ops::worker.3` for
-/// `develop/ops::worker.3`, or the whole of a bare name.
+/// `develop/ops::worker.3`, or the whole of a bare name, `@acme/kanban` included.
 #[must_use]
 pub fn unqualified(name: &str) -> &str {
+    split(name).map_or(name, |(_, declared)| declared)
+}
+
+/// A [`qualified`] name's configuration and the name it declares, or `None` for a bare name.
+fn split(name: &str) -> Option<(&str, &str)> {
+    if name.starts_with('@') {
+        return None;
+    }
     name.split_once(CONFIGURATION_SEPARATOR)
-        .map_or(name, |(_, declared)| declared)
 }
 
 #[cfg(test)]
@@ -83,7 +90,8 @@ mod tests {
     }
 
     /// A name under a configuration splits at its first separator, and a bare one, whatever
-    /// namespace or instance suffix it carries, belongs to no configuration.
+    /// namespace or instance suffix it carries, a plugin's install name too, belongs to no
+    /// configuration.
     #[test]
     fn a_qualified_name_splits_back_into_its_configuration_and_name() {
         let cases = [
@@ -93,6 +101,10 @@ mod tests {
             (Some("develop"), "builder", "develop/builder"),
             (Some("develop"), "ops::worker.3", "develop/ops::worker.3"),
             (Some("nightly-2"), "監視", "nightly-2/監視"),
+            // An install name's own separator ends no configuration's name.
+            (None, "@acme/kanban", "@acme/kanban"),
+            (Some("develop"), "@acme/kanban", "develop/@acme/kanban"),
+            (None, "@local/x", "@local/x"),
         ];
         for (configuration, name, full) in cases {
             assert_eq!(qualified(configuration, name), full, "{full}");

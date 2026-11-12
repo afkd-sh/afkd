@@ -861,6 +861,202 @@ fn two_configurations_in_one_frame_run_apart_each_on_its_own_lanes() {
     );
 }
 
+// --- each configuration's plugin settings and companions are its own ---
+
+/// `@acme/kanban`, a provider with one action, `note`, and a required `token` in its `[config]`.
+const KANBAN_MANIFEST: &str = r#"name = "@acme/kanban"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-kanban"
+exec = "afkd-kanban"
+
+[[action]]
+name = "note"
+
+  [[action.param]]
+  name = "text"
+  type = "str"
+  required = true
+
+[config]
+
+[[config.setting]]
+name = "token"
+type = "str"
+required = true
+"#;
+
+/// `@acme/webui`, a companion with a required `title` in its `[config]`.
+const WEBUI_MANIFEST: &str = r#"name = "@acme/webui"
+version = "0.2.0"
+proto = 2
+shape = "companion"
+source = "https://example.com/afkd-webui"
+exec = "bin/webui"
+
+[config]
+
+[[config.setting]]
+name = "title"
+type = "str"
+required = true
+"#;
+
+/// A configuration's `daemon.afkd`: its `poster` notes the configuration's name on the board.
+const CLOUD_POSTER: &str = r#"import "afkd"; import "service:interval"
+import "@acme/kanban"
+
+// @MARKER@ — @NAME@
+poster :: service(interval) {
+  every 200ms
+
+  on_run proc(run: afkd.Run) {
+    kanban.note("@NAME@")
+  }
+}
+"#;
+
+/// The token a configuration's `plugins/@acme/kanban.afkd` sets: quotes and wide glyphs.
+fn token_of(name: &str) -> String {
+    format!("{name} — トークン \"q\"")
+}
+
+/// The title a configuration's `plugins/@acme/webui.afkd` sets.
+fn title_of(name: &str) -> String {
+    format!("{name} — 監視 ✓")
+}
+
+/// A settings file setting `key` to `value`, under a comment carrying the marker.
+fn settings_file(key: &str, value: &str) -> String {
+    let value = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("// @MARKER@ — 設定\n{key} \"{value}\"\n")
+}
+
+/// The decoded JSON lines of `name` under `home`.
+fn json_lines(home: &Path, name: &str) -> Vec<serde_json::Value> {
+    lines(home, name)
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("each line is JSON"))
+        .collect()
+}
+
+#[test]
+fn two_configurations_setting_one_plugin_each_send_their_own_call_and_companion_settings() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let dir = home.path().display().to_string();
+    let plugins = plugins_root(home.path());
+
+    // The provider's child for each call logs the request it is sent; the companion logs its
+    // `hello` beside its pid, answers, and waits for stdin to close.
+    let kanban = plugins.join("@acme/kanban");
+    fs::create_dir_all(&kanban).expect("mk the provider's dir");
+    fs::write(kanban.join("afkd-plugin.toml"), KANBAN_MANIFEST).expect("the provider's manifest");
+    write_executable(
+        &kanban.join("afkd-kanban"),
+        format!(
+            "#!/bin/sh\nIFS= read -r request\nprintf '%s\\n' \"$request\" >> '{dir}/calls.jsonl'\n\
+             printf '%s\\n' '{{\"ok\":true}}'\n"
+        ),
+    );
+    let webui = plugins.join("@acme/webui");
+    fs::create_dir_all(webui.join("bin")).expect("mk the companion's dir");
+    fs::write(webui.join("afkd-plugin.toml"), WEBUI_MANIFEST).expect("the companion's manifest");
+    write_executable(
+        &webui.join("bin/webui"),
+        format!(
+            "#!/bin/sh\nIFS= read -r hello\n\
+             printf '{{\"pid\":%s,\"hello\":%s}}\\n' \"$$\" \"$hello\" >> '{dir}/hellos.jsonl'\n\
+             printf '%s\\n' '{{\"ok\":true,\"proto\":2}}'\nwhile IFS= read -r rest; do :; done\n"
+        ),
+    );
+    // The machine's own settings files, which no configuration it runs is sent.
+    fs::write(
+        plugins.join("@acme/kanban.afkd"),
+        "token \"machine — 機械\"\n",
+    )
+    .expect("the machine's kanban file");
+    fs::write(
+        plugins.join("@acme/webui.afkd"),
+        "title \"machine — 機械\"\n",
+    )
+    .expect("the machine's webui file");
+
+    let files = |name: &str| {
+        [
+            ("daemon.afkd", CLOUD_POSTER.replace("@NAME@", name)),
+            (
+                "plugins/@acme/kanban.afkd",
+                settings_file("token", &token_of(name)),
+            ),
+            (
+                "plugins/@acme/webui.afkd",
+                settings_file("title", &title_of(name)),
+            ),
+        ]
+    };
+    let (develop, ops) = (files("develop"), files("ops"));
+    let develop = develop
+        .each_ref()
+        .map(|(path, text)| (*path, text.as_str()));
+    let ops = ops.each_ref().map(|(path, text)| (*path, text.as_str()));
+    server.set(&frame(home.path(), &[("develop", &develop), ("ops", &ops)]));
+    let daemon = start_daemon(home.path());
+
+    // Each configuration's poster calls the one provider, and each call is sent the settings of
+    // the configuration the calling service is declared under, never the other's or the
+    // machine's.
+    eventually_logged(home.path(), "both posters' calls", || {
+        let calls = json_lines(home.path(), "calls.jsonl");
+        ["develop", "ops"]
+            .iter()
+            .all(|name| calls.iter().any(|call| call["args"]["text"] == *name))
+    });
+    for call in json_lines(home.path(), "calls.jsonl") {
+        let name = call["args"]["text"].as_str().expect("a text").to_owned();
+        assert_eq!(
+            call["settings"],
+            serde_json::json!({ "token": token_of(&name) }),
+            "{call}"
+        );
+    }
+
+    // Each configuration runs a companion of its own, named under it in the daemon log and
+    // told the bare install name and its own configuration's title.
+    eventually_logged(home.path(), "both companions greeted", || {
+        json_lines(home.path(), "hellos.jsonl").len() == 2
+    });
+    let hellos = json_lines(home.path(), "hellos.jsonl");
+    let logged = log(home.path());
+    for name in ["develop", "ops"] {
+        let started = format!("companion {name}/@acme/webui: started (pid=");
+        let pid: u64 = logged
+            .lines()
+            .find_map(|line| line.split_once(&started))
+            .and_then(|(_, rest)| rest.split(')').next())
+            .and_then(|pid| pid.parse().ok())
+            .unwrap_or_else(|| panic!("no `{started}` line in\n{logged}"));
+        let hello = hellos
+            .iter()
+            .find(|hello| hello["pid"] == pid)
+            .unwrap_or_else(|| panic!("pid {pid} sent no hello: {hellos:?}"));
+        assert_eq!(hello["hello"]["name"], "@acme/webui", "{hello}");
+        assert_eq!(
+            hello["hello"]["settings"],
+            serde_json::json!({ "title": title_of(name) }),
+            "{hello}"
+        );
+    }
+
+    drain(daemon);
+    assert_eq!(
+        files_holding(home.path(), MARKER),
+        Vec::<PathBuf>::new(),
+        "a configuration file reached the disk"
+    );
+}
+
 // --- a joined machine installs the plugins its configuration imports ---
 
 /// A conf pack's `jobs.afkd`: its `packer` writes `@TICKS@`.
