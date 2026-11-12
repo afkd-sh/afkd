@@ -160,11 +160,11 @@ fn section<'a>(
 /// `List[T]`, one that returns the number it was given writes `int or float`, one that
 /// returns a value of the type it was given writes `T`, an agent's session, which replies
 /// as the agent it was given does, writes `[T]` on both, and `bind`, which sets parameters
-/// of its proc by name, writes `~param=value, …` and a `proc(…)`.
+/// of its proc by name, writes `param=value, …` and a `proc(…)`.
 fn written(f: &StdFn) -> String {
     // `bind` sets any of its proc's parameters by name.
     if f.binds_a_proc() {
-        return format!("{}(p, ~param=value, …) -> proc(…)", qualified(f));
+        return format!("{}(p, param=value, …) -> proc(…)", qualified(f));
     }
     let params: Vec<String> = f.params.iter().map(|p| written_param(f, p)).collect();
     let mut text = format!("{}({})", qualified(f), params.join(", "));

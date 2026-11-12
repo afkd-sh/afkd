@@ -1,4 +1,4 @@
 import "agent:claude"
 
-builder :: claude.agent(~model="opus")
+builder :: claude.agent(model="opus")
 REPO    :: "/srv/afkd"

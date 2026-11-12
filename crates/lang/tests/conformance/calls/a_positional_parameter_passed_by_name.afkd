@@ -1,0 +1,17 @@
+// case: fail
+// spec: 6.6, 3.7
+// Only a named-only parameter is passed by name: a positional one passed as `name=value` is an
+// error, whatever its value, and the argument is bound in its place.
+retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd).error == nil { return true }
+  }
+  false
+}
+
+calls :: proc() -> bool {
+  a := retry(cmd="cargo test — 日本") // error: cmd is positional // hint: pass it in its place
+  cmd := "cargo build ✓"
+  b := retry(cmd=cmd, pause=1s) // error: cmd is positional // hint: pass it in its place
+  a && b
+}

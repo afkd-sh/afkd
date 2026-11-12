@@ -1,7 +1,7 @@
 import "std:fs"; import "std:git"; import "agent:claude"
 
 LIMIT :: 3
-critic :: claude.agent(~model="opus")
+critic :: claude.agent(model="opus")
 heavy :: queue { capacity 1 }
 
 calls :: proc() {

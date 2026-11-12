@@ -62,7 +62,7 @@ fn pipeline_config(dir: &Path, body: &str) -> String {
     format!(
         r#"import "afkd"; import "service:interval"; import "agent:claude"
 
-poster :: claude.agent(~timeout=5m, ~skills=[ "@afkd/telegram/telegram" ])
+poster :: claude.agent(timeout=5m, skills=[ "@afkd/telegram/telegram" ])
 
 worker :: service(interval) {{
   every    100ms

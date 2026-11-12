@@ -22,41 +22,41 @@ through :: proc(
   say: proc(text: str, ~via: str, ~loud: bool = _) -> str,
 ) {
   _ = say("deployed — 配備 ✓") // error: missing argument via of say
-  _ = step("cargo test", ~pase=1m) // error: step has no parameter "pase" // hint: did you mean "pause"?
-  _ = step(~cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
-  _ = step("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: ~pause=5m
-  _ = step("cargo test", ~pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
+  _ = step("cargo test", pase=1m) // error: step has no parameter "pase" // hint: did you mean "pause"?
+  _ = step(cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
+  _ = step("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: pause=5m
+  _ = step("cargo test", pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
 }
 
 go :: proc() {
   _ = notify("deployed — 配備 ✓") // error: missing argument via of notify
-  _ = retry("cargo test", ~pase=1m) // error: retry has no parameter "pase" // hint: did you mean "pause"?
-  _ = retry(~cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
-  _ = retry("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: ~pause=5m
-  _ = retry("cargo test", ~pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
+  _ = retry("cargo test", pase=1m) // error: retry has no parameter "pase" // hint: did you mean "pause"?
+  _ = retry(cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
+  _ = retry("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: pause=5m
+  _ = retry("cargo test", pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
 
   f := retry
   n := notify
   _ = n("deployed — 配備 ✓") // error: missing argument via of n
-  _ = f("cargo test", ~pase=1m) // error: f has no parameter "pase" // hint: did you mean "pause"?
-  _ = f(~cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
-  _ = f("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: ~pause=5m
-  _ = f("cargo test", ~pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
+  _ = f("cargo test", pase=1m) // error: f has no parameter "pase" // hint: did you mean "pause"?
+  _ = f(cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
+  _ = f("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: pause=5m
+  _ = f("cargo test", pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
 
   steps := [ retry ]
   says := [ notify ]
   _ = says[0]("deployed — 配備 ✓") // error: missing argument via of says[0]
-  _ = steps[0]("cargo test", ~pase=1m) // error: steps[0] has no parameter "pase" // hint: did you mean "pause"?
-  _ = steps[0](~cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
-  _ = steps[0]("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: ~pause=5m
-  _ = steps[0]("cargo test", ~pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
+  _ = steps[0]("cargo test", pase=1m) // error: steps[0] has no parameter "pase" // hint: did you mean "pause"?
+  _ = steps[0](cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
+  _ = steps[0]("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: pause=5m
+  _ = steps[0]("cargo test", pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
 
   hooks := Hooks{ step: retry, say: notify }
   _ = hooks.say("deployed — 配備 ✓") // error: missing argument via of hooks.say
-  _ = hooks.step("cargo test", ~pase=1m) // error: hooks.step has no parameter "pase" // hint: did you mean "pause"?
-  _ = hooks.step(~cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
-  _ = hooks.step("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: ~pause=5m
-  _ = hooks.step("cargo test", ~pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
+  _ = hooks.step("cargo test", pase=1m) // error: hooks.step has no parameter "pase" // hint: did you mean "pause"?
+  _ = hooks.step(cmd="cargo test", 5) // error: cmd is positional // hint: pass it in its place
+  _ = hooks.step("cargo test", 5, 5m) // error: pause is named-only // hint: pass it by name: pause=5m
+  _ = hooks.step("cargo test", pause=5) // error: expected duration, found int // hint: a duration has a unit: write 5s or 5m
 
   through(retry, notify)
 }

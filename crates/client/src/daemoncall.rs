@@ -133,7 +133,7 @@ fn attach_failure(err: AttachError, endpoint: &str) -> String {
         // The message names the endpoint and how to bring a daemon up.
         AttachFault::Unreachable => err.message,
         AttachFault::Challenged => format!(
-            "the daemon at {endpoint} requires a password - write one in afkd.connect(…, ~password=…)"
+            "the daemon at {endpoint} requires a password - write one in afkd.connect(…, password=…)"
         ),
         AttachFault::Rejected(why) => {
             format!("the daemon at {endpoint} refused the connection: {why}")
@@ -546,7 +546,7 @@ mod tests {
                 fault(AttachFault::Challenged, "the daemon requires a password"),
                 format!(
                     "the daemon at {ENDPOINT} requires a password - write one in \
-                     afkd.connect(…, ~password=…)"
+                     afkd.connect(…, password=…)"
                 ),
             ),
             (

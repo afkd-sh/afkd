@@ -4,13 +4,13 @@ import "afkd"
 
 bad :: proc(ints: List[int], line: str, maybe: List[str]?) {
   _ = exec("echo a; echo b") // error: exec takes a List[str] // hint: write sh("echo a; echo b")
-  _ = exec("make test — 日本", ~timeout=1m, ~cwd="/srv") // error: exec takes a List[str] // hint: write sh("make test — 日本", ~timeout=1m, ~cwd="/srv")
+  _ = exec("make test — 日本", timeout=1m, cwd="/srv") // error: exec takes a List[str] // hint: write sh("make test — 日本", timeout=1m, cwd="/srv")
   _ = exec(line) // error: exec takes a List[str] // hint: write sh(line)
   _ = exec(3) // error: expected List[str], found int // note: parameter argv of exec takes a List[str]
   _ = exec(ints) // error: expected List[str], found List[int] // note: parameter argv of exec takes a List[str]
   _ = exec(maybe) // error: expected List[str], found List[str]? // note: parameter argv of exec takes a List[str] // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
   _ = exec([]) // error: the command list is empty // hint: name the program as its first item, as in exec([ "make", "test" ])
-  _ = exec(([]), ~timeout=1m) // error: the command list is empty // hint: name the program as its first item, as in exec([ "make", "test" ])
+  _ = exec(([]), timeout=1m) // error: the command list is empty // hint: name the program as its first item, as in exec([ "make", "test" ])
   _ = exec(["a", 1]) // error: expected str, found int // hint: write "1"
-  _ = exec(["./server", "--port", "8788"], ~detached=true, ~timeout=1m) // error: ~detached=true cannot take a timeout // hint: drop the timeout, or set ~detached=false
+  _ = exec(["./server", "--port", "8788"], detached=true, timeout=1m) // error: detached=true cannot take a timeout // hint: drop the timeout, or set detached=false
 }

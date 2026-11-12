@@ -31,7 +31,7 @@ gate :: proc(phase: str, ~build: str = "b", tries := 3) -> Verdict? {
   v := env.get("HOME") ?? "none"
   m := { key: "v", "web-ui": [1,
      2] }
-  with sandbox(~net = true) {
+  with sandbox(net = true) {
     $ echo "#{phase}" // stays
   }
   if false { fail("no") } else { return self }
@@ -190,13 +190,12 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 20:3 Kw(with) "with"
 20:8 Ident(sandbox) "sandbox"
 20:15 LParen "("
-20:16 Tilde "~"
-20:17 Ident(net) "net"
-20:21 Eq "="
-20:23 Kw(true) "true"
-20:27 RParen ")"
-20:29 LBrace "{"
-20:30 Newline "\n"
+20:16 Ident(net) "net"
+20:20 Eq "="
+20:22 Kw(true) "true"
+20:26 RParen ")"
+20:28 LBrace "{"
+20:29 Newline "\n"
 21:5 Shell "$ echo \"#{phase}\" // stays"
   text "echo \""
   interp "#{phase}"

@@ -1012,7 +1012,7 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `afkd.<verb>(s, ~wait = false, ~timeout = 10m, ~daemon = nil)` (§14.3): the lifecycle
+    /// `afkd.<verb>(s, wait = false, timeout = 10m, daemon = nil)` (§14.3): the lifecycle
     /// send as a `Lifecycle` node, or, on the running service, the action deferred until the
     /// code ends. `s` is the service's name, or `self`. A call with a `daemon` goes to that
     /// daemon, and a script, which has no supervisor, goes to its own: the daemon reached

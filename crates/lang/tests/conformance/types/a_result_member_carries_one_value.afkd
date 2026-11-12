@@ -17,7 +17,7 @@ lane_of :: proc(name: str) -> Result[int, str] {
 main :: proc() {
   z: Result[int, str] = .ok() // error: .ok takes 1 value, found 0 // hint: write .ok(value)
   w: Result[int, str] = .err("a", 2) // error: .err takes 1 value, found 2 // hint: write .err(error)
-  v: Result[int, str] = .ok(~value=3) // error: the values a member carries have no names // hint: drop the names: .ok(3)
+  v: Result[int, str] = .ok(value=3) // error: the values a member carries have no names // hint: drop the names: .ok(3)
   u: Result[int, str] = .ok // error: Result[int, str].ok takes 1 value // hint: write .ok(…) with a value for each of ok(int)
   n: int = .ok(3) // error: expected int, found .ok(…) // hint: .ok(…) and .err(…) build a result, which only a Result[T, E] place holds
   x := .ok(3) // error: .ok(3) does not say its error type // hint: type the local: x: Result[int, E] = .ok(3), with E its error's type

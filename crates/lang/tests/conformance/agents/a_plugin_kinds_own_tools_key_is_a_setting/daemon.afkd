@@ -1,22 +1,22 @@
 // case: check
 // spec: 9.8, 9.2
 // A plugin kind whose manifest declares a setting `tools` keeps it, typed by the
-// manifest: its `~tools` is that setting, a list of strings here, and no procs as tools,
+// manifest: its `tools` is that setting, a list of strings here, and no procs as tools,
 // on a declared agent and on a local one alike, its value known at load or not.
 import "afkd"; import "service:manual"
 import "@acme/shadow"
 
-scout :: shadow.agent(~tools=[ "web", "maps — 日本" ])
+scout :: shadow.agent(tools=[ "web", "maps — 日本" ])
 
 /// Asks a scout that holds `names`.
 ask :: proc(names: List[str]) -> str {
-  picked := shadow.agent(~tools=names)
+  picked := shadow.agent(tools=names)
   picked("Chart the bay.") ?? ""
 }
 
 survey :: service(manual) {
   on_run proc(run: afkd.Run) {
-    local := shadow.agent(~tools=[ "web" ])
+    local := shadow.agent(tools=[ "web" ])
     _ = local("Map the coast.")
     _ = scout("Find the harbour.")
     _ = ask([ "sonar" ])

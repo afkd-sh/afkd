@@ -4,9 +4,9 @@
 // level and in a block alike, so a command's output or a parameter is no argument.
 import "agent:claude"
 
-picked :: claude.agent(~model=sh("cat model.txt").stdout) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+picked :: claude.agent(model=sh("cat model.txt").stdout) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 
 write :: proc(model: str) -> str {
-  writer :: claude.agent(~model=model) // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
+  writer :: claude.agent(model=model) // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
   writer("write one line about #{model}") ?? ""
 }

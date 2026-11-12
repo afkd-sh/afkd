@@ -1,4 +1,4 @@
-// Deadlines at two layers: an agent-level `timeout` and a per-command `sh(…, ~timeout=)`.
+// Deadlines at two layers: an agent-level `timeout` and a per-command `sh(…, timeout=)`.
 //@ family: structural
 //@ expect: ok
 //@ services: 1
@@ -9,7 +9,7 @@ import "afkd"
 import "agent:claude"
 import "service:interval"
 
-slow_worker :: claude.agent(~timeout=45m, ~model="opus", ~effort=.high)
+slow_worker :: claude.agent(timeout=45m, model="opus", effort=.high)
 
 deadline_job :: service(interval) {
   every 8h
@@ -17,7 +17,7 @@ deadline_job :: service(interval) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: afkd.Run) {
-    sh("./scripts/long-build.sh", ~timeout=20m)
+    sh("./scripts/long-build.sh", timeout=20m)
     slow_worker("Analyze the build artifacts and write up anything unusual.")
   }
 }

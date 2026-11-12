@@ -7,11 +7,11 @@ import "afkd"
 LANE :: "ops.heavy"
 
 main :: proc(args: List[str]) {
-  _ = afkd.start("selfdev.develop", ~wait=true)
-  _ = afkd.stop(args[0], ~wait=true)
-  _ = afkd.restart("ウェブ.サービス", ~wait=true, ~timeout=5m)
-  _ = afkd.run(args[0], ~wait=true)
-  _ = afkd.stop("develop.#{len(args)}", ~wait=true)
+  _ = afkd.start("selfdev.develop", wait=true)
+  _ = afkd.stop(args[0], wait=true)
+  _ = afkd.restart("ウェブ.サービス", wait=true, timeout=5m)
+  _ = afkd.run(args[0], wait=true)
+  _ = afkd.stop("develop.#{len(args)}", wait=true)
   _ = afkd.set_capacity(LANE, 2)
   _ = afkd.reset_capacity("重い")
   n := afkd.get_capacity(args[1]) ?? -1

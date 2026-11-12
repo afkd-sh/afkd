@@ -5,7 +5,7 @@
 import "afkd"; import "std:fs"; import "std:git"; import "agent:claude"
 import "@test/kanban"
 
-critic :: claude.agent(~model="opus")
+critic :: claude.agent(model="opus")
 
 report :: proc(r: afkd.Process_Result) {
   $ echo #{r.code}
@@ -14,7 +14,7 @@ report :: proc(r: afkd.Process_Result) {
 uses :: proc(p: str, card: kanban.Card) -> afkd.Process_Result {
   _ = sh("make lint — 日本")
   _ = critic("review ✓")
-  _ = git.is_merged("HEAD", ~into="origin/master")
+  _ = git.is_merged("HEAD", into="origin/master")
   _ = kanban.comment(card, "done")
   r := sh("cargo test --workspace")
   err := fs.make_dir("#{p}/ünï")

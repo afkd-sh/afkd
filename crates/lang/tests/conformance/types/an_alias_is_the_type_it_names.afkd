@@ -55,11 +55,11 @@ staging :: Target {
 CHECKS :: [ Check{ name: "lint", step: retry, dirs: [ "src" ], owners: nil, mood: Mood.yes } ]
 MOODS :: { lint: Mood.no }
 
-judge :: claude.agent[Mood](~model="opus")
+judge :: claude.agent[Mood](model="opus")
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd, ~timeout=20m).error == nil {
+    if sh(cmd, timeout=20m).error == nil {
       return true
     }
     time.sleep(pause)
@@ -133,7 +133,7 @@ apply :: proc(f: proc(s: Step) -> bool) -> bool {
 }
 
 try_step :: proc(s: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool) -> bool {
-  s("make", ~pause=1s)
+  s("make", pause=1s)
 }
 
 maybe :: proc(step: Step?, dirs: Paths?) -> bool {

@@ -1,20 +1,20 @@
 // case: fail
 // spec: 3.4, 5.2
 // An agent's enum setting takes its member with a dot, which no std package of that name
-// shadows: `~permission_mode=.manual` beside `import "service:manual"` is the member. A bare
+// shadows: `permission_mode=.manual` beside `import "service:manual"` is the member. A bare
 // `manual` is the std package, which is no value, wherever it stands.
 import "afkd"
 import "service:manual"
 import "agent:claude"
 
 careful :: claude.agent(
-  ~permission_mode=.manual,
+  permission_mode=.manual,
 )
 
 confused :: claude.agent(
-  ~model=manual, // error: std package manual is not a value // hint: manual declares only service kind manual
-  ~effort=manual, // error: std package manual is not a value // hint: manual declares only service kind manual
-  ~allow=[ "Bash", manual ], // error: std package manual is not a value // hint: manual declares only service kind manual
+  model=manual, // error: std package manual is not a value // hint: manual declares only service kind manual
+  effort=manual, // error: std package manual is not a value // hint: manual declares only service kind manual
+  allow=[ "Bash", manual ], // error: std package manual is not a value // hint: manual declares only service kind manual
 )
 
 deploy :: service(manual) {

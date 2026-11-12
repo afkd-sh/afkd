@@ -10,7 +10,7 @@ KIND :: "claude"
 TRIGGER :: "manual"
 
 writer :: KIND.agent( // error: constant "writer" is not UPPER_SNAKE // hint: rename it to "WRITER" // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
-  ~timeout=20m,
+  timeout=20m,
 )
 
 tidy :: service(TRIGGER) { // error: unknown service kind "TRIGGER" // hint: compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual

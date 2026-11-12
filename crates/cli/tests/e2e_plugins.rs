@@ -189,7 +189,7 @@ fn validate_and_doctor_never_spawn_the_plugin() {
     // either costs no spawn (ADR-0082 §8). Then the same config with a call that does not
     // check is refused on both surfaces, still without a spawn.
     let dir = dir_with_config(&hook_config(
-        "linear.comment(issue, \"done ✓\", ~label=[\"triaged\"])",
+        "linear.comment(issue, \"done ✓\", label=[\"triaged\"])",
     ));
     install(dir.path(), "@local/linear", &manifest());
     install(dir.path(), "@local/webui", &companion_manifest("webui"));
@@ -362,8 +362,8 @@ fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
     // and an undeclared member ignored; and a read of a field the manifest does not declare is
     // refused at load.
     let dir = dir_with_config(NEUTRAL);
-    let agent = "reviewer :: echoer.agent(\n  ~timeout=5m,\n  ~model=\"fast\",\n  \
-                 ~max_words=40,\n  ~strict=true,\n)";
+    let agent = "reviewer :: echoer.agent(\n  timeout=5m,\n  model=\"fast\",\n  \
+                 max_words=40,\n  strict=true,\n)";
     let config = format!(
         r#"import "afkd"; import "service:interval"
 

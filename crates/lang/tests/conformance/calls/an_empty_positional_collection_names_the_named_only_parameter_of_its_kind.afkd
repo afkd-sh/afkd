@@ -6,8 +6,8 @@
 // ones, writing no fix. Neither adds an error for the literal's own type.
 import "afkd"; import "service:manual"; import "agent:claude"
 
-reviewer :: claude.agent(~model="sonnet")
-listed :: claude.agent([ ]) // error: skills is named-only // hint: pass it by name: ~skills=[ ]
+reviewer :: claude.agent(model="sonnet")
+listed :: claude.agent([ ]) // error: skills is named-only // hint: pass it by name: skills=[ ]
 
 ping :: proc(~at := 0) { }
 tag :: proc(name: str, ~labels: List[str]? = nil, ~env: Map[str] = { "A": "1" }) { }
@@ -19,7 +19,7 @@ site :: service(manual) {
     ping(([ ])) // error: ping takes 0 positional arguments // hint: its named-only parameter is at, which does not take a List
     _ = reviewer("review — 差分 ✓", [ ]) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes a List
     _ = reviewer("x", { }) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes a Map
-    tag("deploy — 配備", [ ]) // error: labels is named-only // hint: pass it by name: ~labels=[ ]
-    tag("deploy", { }) // error: env is named-only // hint: pass it by name: ~env={ }
+    tag("deploy — 配備", [ ]) // error: labels is named-only // hint: pass it by name: labels=[ ]
+    tag("deploy", { }) // error: env is named-only // hint: pass it by name: env={ }
   }
 }

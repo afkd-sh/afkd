@@ -15,10 +15,10 @@ use crate::schema::TOOLS_GO_IN_ALLOW;
 use crate::tool::ToolDef;
 use crate::types::{show_types, with_article as a, Presence, SigParam, Type};
 
-/// The hint of an item of `~tools` that is no proc.
-const NAME_A_PROC: &str = "name a proc, as in ~tools=[ run_check ], or bind(…) one";
+/// The hint of an item of `tools` that is no proc.
+const NAME_A_PROC: &str = "name a proc, as in tools=[ run_check ], or bind(…) one";
 
-/// What an item of `~tools` is.
+/// What an item of `tools` is.
 enum Item<'a> {
     /// A proc named directly or set by a `bind`.
     Proc(Named<'a>),
@@ -49,12 +49,12 @@ impl<'a> Checker<'a> {
             let strings = Type::List(Box::new(Type::String));
             let diag = if allow && ty == strings {
                 let text = self.text(sc.file, value.span);
-                Diagnostic::error(at, TOOLS_GO_IN_ALLOW).hint(format!("write ~allow={text}"))
+                Diagnostic::error(at, TOOLS_GO_IN_ALLOW).hint(format!("write allow={text}"))
             } else if matches!(ty, Type::Unknown | Type::Never) {
                 return;
             } else {
-                Diagnostic::error(value.span, "~tools is a list of procs written in place")
-                    .hint("write ~tools=[ run_check, … ]")
+                Diagnostic::error(value.span, "tools is a list of procs written in place")
+                    .hint("write tools=[ run_check, … ]")
             };
             self.push(sc.file, diag);
             return;
@@ -87,7 +87,7 @@ impl<'a> Checker<'a> {
             let written = if text.contains('\n') { "[ … ]" } else { text };
             self.push(
                 sc.file,
-                Diagnostic::error(at, TOOLS_GO_IN_ALLOW).hint(format!("write ~allow={written}")),
+                Diagnostic::error(at, TOOLS_GO_IN_ALLOW).hint(format!("write allow={written}")),
             );
             return;
         }
@@ -101,7 +101,7 @@ impl<'a> Checker<'a> {
             if seen.insert(name, item.span).is_some() {
                 self.push(
                     sc.file,
-                    Diagnostic::error(item.span, format!("~tools holds two tools named {name}"))
+                    Diagnostic::error(item.span, format!("tools holds two tools named {name}"))
                         .hint("a tool is known by its proc's name: keep one"),
                 );
                 continue;
@@ -146,15 +146,15 @@ impl<'a> Checker<'a> {
         let diag = match (ty, strings) {
             (Type::Unknown | Type::Never, _) => return,
             (Type::String, Some(strings)) => Diagnostic::error(item.span, TOOLS_GO_IN_ALLOW)
-                .hint(format!("write ~allow={strings}")),
+                .hint(format!("write allow={strings}")),
             (Type::Proc(_), _) if self.is_std_function(sc, item) => Diagnostic::error(
                 item.span,
-                format!("~tools takes procs, and {shown} is a std function"),
+                format!("tools takes procs, and {shown} is a std function"),
             )
             .hint(NAME_A_PROC),
             (Type::Proc(_), _) => Diagnostic::error(
                 item.span,
-                format!("~tools takes procs by name, and {shown} is a {ty} value"),
+                format!("tools takes procs by name, and {shown} is a {ty} value"),
             )
             .hint(
                 "name the proc in the list, or bind(…) it there: a tool's name and description \
@@ -162,7 +162,7 @@ impl<'a> Checker<'a> {
             ),
             _ => Diagnostic::error(
                 item.span,
-                format!("~tools takes procs, and {shown} is {}", a(ty)),
+                format!("tools takes procs, and {shown} is {}", a(ty)),
             )
             .hint(NAME_A_PROC),
         };

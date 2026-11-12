@@ -31,7 +31,7 @@ site :: service(manual) {
     Lanes :: Map[List[str]]
     lanes: Lanes = { "Zoë": [ "a", "b" ] }
     for job in [ JOBS[0], Job{ name: "fail", step: retry } ] {
-      mood := feel(job.step(job.name, ~pause=0s))
+      mood := feel(job.step(job.name, pause=0s))
       match mood {
         .yes => $ echo "#{job.name} passed, #{mood == Verdict.yes}"
         .no => $ echo "#{job.name} failed, later is #{LATER == mood}"

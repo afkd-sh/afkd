@@ -702,7 +702,7 @@ impl<'a> Builder<'a> {
             self.fault(
                 cx.file,
                 value.span,
-                "~tools is a list of procs written in place",
+                "tools is a list of procs written in place",
             );
             return Vec::new();
         };
@@ -711,7 +711,7 @@ impl<'a> Builder<'a> {
             .filter_map(|item| {
                 let found = self.tools.get(&(cx.file, item.span));
                 if found.is_none() {
-                    self.fault(cx.file, item.span, "an item of ~tools that is no tool");
+                    self.fault(cx.file, item.span, "an item of tools that is no tool");
                 }
                 Some((found?.clone(), item))
             })
@@ -2248,8 +2248,8 @@ mod tests {
         // stays a call.
         let src = r##"import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: claude.agent(~model="opus")
-reviewer :: codex.agent(~model="gpt-5.1-codex")
+coder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Crew :: struct { critic: claude.Agent }
 
@@ -2266,7 +2266,7 @@ label :: proc(n: str) -> str {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     n := coder("count ✓") ?? ""
-    local :: claude.agent(~model="haiku")
+    local :: claude.agent(model="haiku")
     l := local(`
       Read the plan.
       `
@@ -2280,7 +2280,7 @@ site :: service(manual) {
     c := crew.critic("from a field")
     chat := claude.session(coder)
     said := ask(coder, chat)
-    deep := coder("go deep — 日本", ~model="claude-opus-5", ~effort=.high)
+    deep := coder("go deep — 日本", model="claude-opus-5", effort=.high)
     show := label
     $ echo "#{show(n)} #{l ?? ""} #{h ?? ""} #{c ?? ""} #{said} #{deep ?? ""}"
   }

@@ -475,7 +475,7 @@ fn collect_claim_refs(
                 line: entry.line,
                 problem: format!(
                     "a `per_claim` session keys the conversation by the claimed unit, \
-                     but the `{kind}` trigger claims none — drop `~session=.per_claim`, or \
+                     but the `{kind}` trigger claims none — drop `session=.per_claim`, or \
                      use the agent only under a claiming trigger"
                 ),
             });
@@ -2800,7 +2800,7 @@ mod tests {
             ("a claude agent", agent("claude", ""), &["claude"], &[], &[]),
             (
                 "a codex agent",
-                agent("codex", "~model=\"gpt-5.1-codex\", ~effort=.high"),
+                agent("codex", "model=\"gpt-5.1-codex\", effort=.high"),
                 &["codex"],
                 &["claude"],
                 &[],
@@ -2908,7 +2908,7 @@ mod tests {
         let src = format!(
             r#"import "afkd"; import "service:interval"; import "agent:claude"
 
-            a :: claude.agent(~skills=[ "forge", "other" ])
+            a :: claude.agent(skills=[ "forge", "other" ])
 
             s :: service(interval) {{
               every    1s
@@ -2942,7 +2942,7 @@ mod tests {
     fn unresolved_skill_src(work_dir: &Path) -> String {
         format!(
             "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"\n\n\
-             bot :: claude.agent(~skills=[ \"kanban/commenting\" ])\n\n\
+             bot :: claude.agent(skills=[ \"kanban/commenting\" ])\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
@@ -3040,7 +3040,7 @@ mod tests {
         let src = format!(
             r#"import "afkd"; import "service:interval"; import "agent:claude"
 
-            a :: claude.agent(~skills=[ "broken" ])
+            a :: claude.agent(skills=[ "broken" ])
 
             s :: service(interval) {{
               every    1s
@@ -4011,7 +4011,7 @@ role = "worker"
         let text = error.to_string();
         assert!(text.contains("a `per_claim` session"), "{text}");
         assert!(text.contains("the `daily` trigger claims none"), "{text}");
-        assert!(text.contains("drop `~session=.per_claim`"), "{text}");
+        assert!(text.contains("drop `session=.per_claim`"), "{text}");
         assert!(!text.contains("run:thread"), "{text}");
     }
 
@@ -4022,12 +4022,12 @@ role = "worker"
     fn a_claimless_service_that_only_opens_a_per_claim_agents_session_validates() {
         let src = format!(
             "{}; import \"agent:claude\"\n\n\
-             groomer :: claude.agent(~session=.per_claim)\n\n\
+             groomer :: claude.agent(session=.per_claim)\n\n\
              nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
              on_run proc(run: afkd.Run) {{\n    \
              chat := claude.session(groomer)\n    \
              _ = chat(\"groom the board — 日本\")\n    \
-             keyed := claude.session((groomer), ~key=\"nightly «board»\")\n    \
+             keyed := claude.session((groomer), key=\"nightly «board»\")\n    \
              _ = keyed(\"again\\nover two lines\")\n  }}\n}}\n",
             testconfig::kind_imports("daily")
         );

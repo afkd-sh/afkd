@@ -70,8 +70,8 @@ fn a_call_argument_that_is_only_a_type_parses_as_one() {
         "f(<type claude.Agent[Row]?>, 1)",
     );
     assert_expr(
-        "json.decode(t, ~T=List[Row?])",
-        "json.decode(t, ~T=<type List[Row?]>)",
+        "json.decode(t, T=List[Row?])",
+        "json.decode(t, T=<type List[Row?]>)",
     );
     assert_expr("len(List[int]?)", "len(<type List[int]?>)");
     // An expression that also spells a type stays an expression, as today: the resolver
@@ -114,7 +114,7 @@ jail   :: sandbox {
   network off
 }
 open   :: sandbox
-coder  :: claude.agent(~model="opus", ~effort=.high)
+coder  :: claude.agent(model="opus", effort=.high)
 board  :: service(kanban.pr) {
   on_run proc(run: afkd.Run, pr: kanban.Pull_Request) { task(run, pr) }
 }
@@ -148,7 +148,7 @@ light :: queue
 jail :: sandbox
   network off
 open :: sandbox
-coder :: claude.agent(~model="opus", ~effort=.high)
+coder :: claude.agent(model="opus", effort=.high)
 board :: service(kanban.pr)
   on_run(run: afkd.Run, pr: kanban.Pull_Request)
     task(run, pr)
@@ -263,7 +263,7 @@ fn a_tilde_is_a_named_only_marker_in_params_and_a_jitter_range_in_a_setting() {
 poll :: service(interval) {
   every 4m~7m
   on_run proc() {
-    wait("make — 構築", ~at=5m)
+    wait("make — 構築", at=5m)
   }
 }
 "#,
@@ -272,7 +272,7 @@ poll :: service(interval) {
 poll :: service(interval)
   every 4m~7m
   on_run()
-    wait("make — 構築", ~at=5m)
+    wait("make — 構築", at=5m)
 "#,
     );
 }
@@ -294,7 +294,7 @@ fn a_slot_parses_its_parameters_bare_or_typed() {
     // is still a value.
     let src = r##"s :: service(kanban) {
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "進行中 🚧", ~at=.top)
+    kanban.move_to(card, "進行中 🚧", at=.top)
   }
   on_done proc(_, card, outcome: afkd.Outcome) { kanban.comment(card, "#{outcome.duration}") }
   on_run proc() { }
@@ -314,7 +314,7 @@ t :: proc(run: afkd.Run, request: webhook.Request) -> List[kanban.Card] { fail()
         src,
         r##"s :: service(kanban)
   on_claim(card: kanban.Card)
-    kanban.move_to(card, "進行中 🚧", ~at=.top)
+    kanban.move_to(card, "進行中 🚧", at=.top)
   on_done(_, card, outcome: afkd.Outcome)
     kanban.comment(card, "#{outcome.duration}")
   on_run()
@@ -341,7 +341,7 @@ t :: proc(run: afkd.Run, request: webhook.Request) -> List[kanban.Card]
     assert_eq!(text(slot.params_span), "(card: kanban.Card)");
     assert_eq!(text(slot.params[0].span), "card: kanban.Card");
     assert!(text(slot.span).starts_with("proc(card: kanban.Card) {\n"));
-    assert!(text(slot.span).ends_with("🚧\", ~at=.top)\n  }"));
+    assert!(text(slot.span).ends_with("🚧\", at=.top)\n  }"));
 }
 
 #[test]
@@ -407,11 +407,11 @@ fn every_statement_form() {
     }
   }
   parallel(max=2) for check in CHECKS {
-    sh(check, ~timeout=5m)
+    sh(check, timeout=5m)
   }
   with sandbox(repo_jail) {
     with env.vars({ DEPLOY_ENV: target }) {
-      sh("./deploy.sh", ~timeout=15m)
+      sh("./deploy.sh", timeout=15m)
     }
   }
   reply := critic(`
@@ -447,10 +447,10 @@ parallel
     $ pnpm install
     $ pnpm build
 parallel(max=2) for check in CHECKS
-  sh(check, ~timeout=5m)
+  sh(check, timeout=5m)
 with sandbox(repo_jail)
   with env.vars({DEPLOY_ENV: target})
-    sh("./deploy.sh", ~timeout=15m)
+    sh("./deploy.sh", timeout=15m)
 reply := critic(`Is this diff safe to ship? Answer yes or no.`)
 coder("implement task.md, try #{(attempt + 1)} of #{tries}")
 $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
@@ -583,10 +583,7 @@ fn precedence_follows_the_table() {
     assert_expr("(a + b) * c", "(((a + b)) * c)");
     // Postfix binds tightest, in any run.
     assert_expr("develop.1", "develop.1");
-    assert_expr(
-        "sh(\"x\", ~timeout=5m).error",
-        "sh(\"x\", ~timeout=5m).error",
-    );
+    assert_expr("sh(\"x\", timeout=5m).error", "sh(\"x\", timeout=5m).error");
     assert_expr("m[k].f(x)[0]", "m[k].f(x)[0]");
     assert_expr(
         "TRUST + [ \"/etc/resolv.conf\" ]",
@@ -707,7 +704,7 @@ fn interpolations(block: &Block) -> Vec<&Expr> {
 fn every_node_keeps_its_span() {
     let src = r#"import "@test/kanban" as board
 retry :: proc(cmd: str, ~pause: duration = 5s) -> bool {
-  r := sh("cargo test #{cmd}", ~timeout=10m)
+  r := sh("cargo test #{cmd}", timeout=10m)
   return r.error == nil || r.stdout == "名前 🦀"
 }
 develop :: service(kanban) {
@@ -740,7 +737,7 @@ develop :: service(kanban) {
     let stmts = &proc.body.stmts;
     assert_eq!(
         text(stmts[0].span),
-        "r := sh(\"cargo test #{cmd}\", ~timeout=10m)"
+        "r := sh(\"cargo test #{cmd}\", timeout=10m)"
     );
     let StmtKind::Let { value, .. } = &stmts[0].kind else {
         panic!("a `:=`")
@@ -748,7 +745,7 @@ develop :: service(kanban) {
     let ExprKind::Call { args, .. } = &value.kind else {
         panic!("a call")
     };
-    assert_eq!(text(args[1].span), "~timeout=10m");
+    assert_eq!(text(args[1].span), "timeout=10m");
     let ExprKind::Str(lit) = &args[0].value.kind else {
         panic!("a string")
     };
@@ -850,7 +847,7 @@ if r == Repo{ path: p } {
   use(r)
 }
 m := Repo{
-  a: f(x, ~y=1),
+  a: f(x, y=1),
   b: y,
 }"#;
     assert_body(
@@ -864,12 +861,12 @@ for x in xs
   n: List[int] = [len(x)]
 if (r == Repo{path: p})
   use(r)
-m := Repo{a: f(x, ~y=1), b: y}"#,
+m := Repo{a: f(x, y=1), b: y}"#,
     );
-    let src = "s :: service(manual) {\n  steps { n: int = 1 }\n  env { A: f(~x=1) }\n}\n";
+    let src = "s :: service(manual) {\n  steps { n: int = 1 }\n  env { A: f(x=1) }\n}\n";
     assert_tree(
         src,
-        "s :: service(manual)\n  steps {code}\n    n: int = 1\n  env {A: f(~x=1)}\n",
+        "s :: service(manual)\n  steps {code}\n    n: int = 1\n  env {A: f(x=1)}\n",
     );
 }
 
@@ -1068,11 +1065,11 @@ fn brackets_that_hold_no_type_after_an_agent_call_are_one_error() {
     // holding nothing that parses are only the parse error at that spot.
     for (value, error) in [
         (
-            "claude.agent[1 + 2](~model=\"sonnet — 日本 ✓\")",
+            "claude.agent[1 + 2](model=\"sonnet — 日本 ✓\")",
             "error: the brackets after claude.agent hold its reply type",
         ),
         (
-            "claude.agent[](~model=\"sonnet\")",
+            "claude.agent[](model=\"sonnet\")",
             "error: expected an expression, found `]`",
         ),
     ] {
@@ -1141,9 +1138,9 @@ fn struct_literals_and_the_blocks_beside_them_parse_as_before() {
         "kanban/kanban.afkd:2:15: error: expected `=` and the local's value, found `{`\n  if ok { a: W{b: 1} = 2 }\n              ^\n  hint: a local needs a value: write `name: T = value`\n",
     );
     assert_broken(
-        "p :: proc(ok: bool) {\n  if ok { a: f(~x = 1) }\n}\n",
+        "p :: proc(ok: bool) {\n  if ok { a: f(x = 1) }\n}\n",
         "p :: proc(ok: bool)\n",
-        "kanban/kanban.afkd:2:25: error: expected `{`, found a line break\n  if ok { a: f(~x = 1) }\n                        ^\n",
+        "kanban/kanban.afkd:2:24: error: expected `{`, found a line break\n  if ok { a: f(x = 1) }\n                       ^\n",
     );
     assert_broken(
         "p :: proc(ok: bool) {\n  if ok { a: (b = 1\n) }\n}\n",

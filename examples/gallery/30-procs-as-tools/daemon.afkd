@@ -1,6 +1,6 @@
 // 30 — Procs as an agent's tools: the agent decides, your code does
 //
-// `~tools` hands an agent procs it may call. The agent picks when to call one, and with
+// `tools` hands an agent procs it may call. The agent picks when to call one, and with
 // what arguments, and reads what it returns; the proc runs as this config's own code, in
 // the service's work dir, environment and sandbox, typed like every other call. So the
 // fixer below runs the checks without a `Bash` tool of its own, and only the ways the
@@ -15,7 +15,7 @@
 //     struct, or a list, map or optional of them.
 //
 // `afkd validate` refuses a tool with no description, a parameter with no `@param` and a
-// value with no `@return`. `bind(p, ~name=value)` sets a parameter the agent should not
+// value with no `@return`. `bind(p, name=value)` sets a parameter the agent should not
 // see: here the report file, which is the run's to choose.
 //
 // The process that runs the agent serves its tools, the daemon here or `afkd FILE` for a
@@ -34,7 +34,7 @@ Check :: struct { name: str, ok: bool, log: str }
 /// @param target The make target, such as lint or test.
 /// @return Whether it passed, and what it printed.
 run_check :: proc(target: str) -> Check {
-  r := exec([ "make", target ], ~timeout=10m)
+  r := exec([ "make", target ], timeout=10m)
   Check{ name: target, ok: r.error == nil, log: r.stdout + r.stderr }
 }
 
@@ -42,7 +42,7 @@ run_check :: proc(target: str) -> Check {
 /// @param question What to find out, in a sentence.
 /// @return The answer, or why there is none.
 ask_explorer :: proc(question: str) -> str {
-  explorer := claude.agent[str](~model="sonnet", ~allow=[ "Read", "Grep" ])
+  explorer := claude.agent[str](model="sonnet", allow=[ "Read", "Grep" ])
   match explorer(question) {
     .ok(answer) => answer
     .err(e) => "the explorer gave no answer: #{e.message}"
@@ -60,9 +60,9 @@ fix_ci :: service(manual) {
 
   on_run proc(run: afkd.Run) {
     fixer := claude.agent[str](
-      ~model="opus",
-      ~allow=[ "Read", "Edit" ],
-      ~tools=[ run_check, ask_explorer, bind(report, ~file="#{run.scratch_dir}/report.md") ],
+      model="opus",
+      allow=[ "Read", "Edit" ],
+      tools=[ run_check, ask_explorer, bind(report, file="#{run.scratch_dir}/report.md") ],
     )
     match fixer("Make every check in the Makefile pass, and report each change you make.") {
       .ok(summary) => io.println(summary)

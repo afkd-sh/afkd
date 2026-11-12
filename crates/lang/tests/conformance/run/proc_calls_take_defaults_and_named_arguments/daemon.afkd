@@ -9,7 +9,7 @@ import "lib"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     tidy("web")
-    tidy("docs ✓", 3, ~verbose=true)
+    tidy("docs ✓", 3, verbose=true)
     lib.tidy()
   }
 }

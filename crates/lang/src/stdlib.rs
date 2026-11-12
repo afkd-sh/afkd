@@ -644,7 +644,7 @@ static FUNCTIONS: &[StdFn] = &[
             named_default("parents", StdTy::Bool, "false"),
         ],
         Some(StdTy::Error(StdError::Of("fs"))),
-        "creates a directory; `~parents=true` creates its missing parents and accepts one that \
+        "creates a directory; `parents=true` creates its missing parents and accepts one that \
          exists",
     ),
     fun(
@@ -655,7 +655,7 @@ static FUNCTIONS: &[StdFn] = &[
             named_default("force", StdTy::Bool, "false"),
         ],
         Some(StdTy::Error(StdError::Of("fs"))),
-        "deletes a file; `~force=true` accepts one that is missing",
+        "deletes a file; `force=true` accepts one that is missing",
     ),
     fun(
         Some("fs"),
@@ -666,7 +666,7 @@ static FUNCTIONS: &[StdFn] = &[
             named_default("force", StdTy::Bool, "false"),
         ],
         Some(StdTy::Error(StdError::Of("fs"))),
-        "deletes an empty directory; `~recursive=true` deletes a tree, `~force=true` accepts one \
+        "deletes an empty directory; `recursive=true` deletes a tree, `force=true` accepts one \
          that is missing",
     ),
     StdFn {
@@ -910,7 +910,7 @@ static FUNCTIONS: &[StdFn] = &[
             named_default("hard", StdTy::Bool, "false"),
         ],
         Some(StdTy::Error(StdError::Of("git"))),
-        "moves the current branch and the index to `rev`; `~hard=true` the working tree too",
+        "moves the current branch and the index to `rev`; `hard=true` the working tree too",
     ),
     fun(
         Some("git"),
@@ -942,7 +942,7 @@ static FUNCTIONS: &[StdFn] = &[
             named_default("force", StdTy::Bool, "false"),
         ],
         Some(StdTy::Error(StdError::Of("git"))),
-        "pushes `ref` to `remote`; `~force=true` overwrites what is there",
+        "pushes `ref` to `remote`; `force=true` overwrites what is there",
     ),
     fun(
         Some("git"),

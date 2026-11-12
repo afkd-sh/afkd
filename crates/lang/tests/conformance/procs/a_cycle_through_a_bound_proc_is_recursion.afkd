@@ -5,7 +5,7 @@
 import "std:io"
 
 count :: proc(n: int, label: str) {
-  next := bind(count, ~n=n + 1)
+  next := bind(count, n=n + 1)
   next("again — 日本") // error: recursive call: count -> count // hint: a proc cannot call itself, directly or through other procs
 }
 

@@ -900,7 +900,7 @@ impl Evaluator<'_, '_> {
         })
     }
 
-    /// `bind(p, ~name=value, …)` (§8.6): proc `p` with each value evaluated now, left to
+    /// `bind(p, name=value, …)` (§8.6): proc `p` with each value evaluated now, left to
     /// right, and copied, so a later change to a local it read does not reach it.
     fn bind_proc(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let (positional, values) = self.call_args(frame, args, ctx)?;

@@ -1,7 +1,7 @@
 import "afkd"; import "service:interval"; import "agent:claude"
 
 review :: proc(diff: str) -> bool {
-  critic :: claude.agent(~model="opus")
+  critic :: claude.agent(model="opus")
   MAX_TRIES :: 3
   for _ in 0..<MAX_TRIES {
     match critic("is this safe? #{diff}") {

@@ -4,5 +4,5 @@ copy :: proc(src: str, dest: str) {
 }
 
 go :: proc() {
-  copy(~src="/srv/日本", "/tmp/x") // error: src is positional // hint: pass it in its place
+  copy(src="/srv/日本", "/tmp/x") // error: src is positional // hint: pass it in its place
 }

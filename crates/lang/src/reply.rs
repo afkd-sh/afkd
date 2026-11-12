@@ -617,7 +617,7 @@ Level :: enum { low, high }
 Owner :: struct { name: str }
 
 finder :: claude.agent[List[Bad_File]](
-  ~timeout=5m,
+  timeout=5m,
 )
 ";
         let config = crate::testload::v2(&[("daemon.afkd", src)]);
@@ -736,7 +736,7 @@ Bad_File :: struct {
 }
 
 finder :: claude.agent[Findings](
-  ~timeout=5m,
+  timeout=5m,
 )
 ";
         let config = crate::testload::v2(&[("daemon.afkd", src)]);
@@ -853,8 +853,8 @@ Build :: enum {
   done(Ran),
 }
 
-reviewer :: claude.agent[Verdict](~model=\"sonnet\")
-builder :: claude.agent[Build](~model=\"sonnet\")
+reviewer :: claude.agent[Verdict](model=\"sonnet\")
+builder :: claude.agent[Build](model=\"sonnet\")
 
 review :: proc(diff: str) -> int {
   verdict := reviewer(\"Review this diff:\\n#{diff}\") ?? fail(\"no verdict\")

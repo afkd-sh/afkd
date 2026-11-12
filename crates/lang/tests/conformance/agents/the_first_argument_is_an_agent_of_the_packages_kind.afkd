@@ -4,15 +4,15 @@
 // `str?`.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: claude.agent(~model="opus")
-reviewer :: codex.agent(~model="gpt-5.1-codex")
+coder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     a := claude.session(reviewer) // error: expected claude.Agent, found codex.Agent // note: parameter agent of claude.session takes a claude.Agent
-    b := codex.session(coder, ~key="key") // error: expected codex.Agent, found claude.Agent // note: parameter agent of codex.session takes a codex.Agent
+    b := codex.session(coder, key="key") // error: expected codex.Agent, found claude.Agent // note: parameter agent of codex.session takes a codex.Agent
     c := claude.session("coder") // error: expected claude.Agent, found str // note: parameter agent of claude.session takes a claude.Agent
-    d := claude.session(coder, ~key=3) // error: expected str?, found int // note: parameter key of claude.session takes a str?
+    d := claude.session(coder, key=3) // error: expected str?, found int // note: parameter key of claude.session takes a str?
     e := claude.session() // error: missing argument agent of claude.session
     $ echo "#{a == a} #{b == b} #{c == c} #{d == d} #{e == e}"
   }

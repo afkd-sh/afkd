@@ -19,10 +19,10 @@ web :: service(manual) {
 
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := afkd.start("web", ~wait=true)
+    r := afkd.start("web", wait=true)
     _ = afkd.stop(self)
-    _ = afkd.restart("web", ~wait=true, ~timeout=5m)
-    _ = afkd.run("web", ~wait=false)
+    _ = afkd.restart("web", wait=true, timeout=5m)
+    _ = afkd.run("web", wait=false)
     n := afkd.get_capacity("heavy")
     _ = afkd.set_capacity("heavy", 1)
     _ = afkd.reset_capacity("heavy")

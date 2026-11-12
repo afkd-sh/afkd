@@ -1,4 +1,4 @@
-//! `bind(p, ~name=value, …)` (lang-v2 §8.6): a proc value of proc `p` with the parameters
+//! `bind(p, name=value, …)` (lang-v2 §8.6): a proc value of proc `p` with the parameters
 //! the call names set, each to a copy of its value. `p` is named directly, since the call
 //! sets parameters by the names `p`'s declaration writes and a proc type keeps no positional
 //! one's (§2.7).
@@ -25,7 +25,7 @@ pub(super) struct BindOf<'a> {
 }
 
 /// The hint of a `bind` whose first argument names no proc.
-const NAME_A_PROC: &str = "name a proc declared with ::, as in bind(comment, ~card)";
+const NAME_A_PROC: &str = "name a proc declared with ::, as in bind(comment, card=card)";
 
 impl<'a> Checker<'a> {
     /// Whether `callee` is the prelude's `bind`.
@@ -119,15 +119,13 @@ impl<'a> Checker<'a> {
                 let value = self.text(sc.file, arg.value.span);
                 // The parameter in the argument's place, which it was likely written for.
                 let hint = match positional.get(index) {
-                    Some(&param) if value == param => format!("write ~{param}"),
-                    Some(&param) => format!("write ~{param}={value}"),
+                    Some(&param) => format!("write {param}={value}"),
                     None if spellings.is_empty() => format!("{shown} takes no parameters"),
                     None => format!("its parameters are {}", and_list(&spellings)),
                 };
                 self.push(
                     sc.file,
-                    Diagnostic::error(arg.span, "bind sets each parameter by name, with ~")
-                        .hint(hint),
+                    Diagnostic::error(arg.span, "bind sets each parameter by name").hint(hint),
                 );
                 self.expr(sc, &arg.value, None, VALUE);
                 continue;
@@ -145,7 +143,7 @@ impl<'a> Checker<'a> {
                     sc.file,
                     Diagnostic::error(name.span, format!("bind sets {} twice", name.name))
                         .note(note)
-                        .hint(format!("drop one ~{}", name.name)),
+                        .hint("drop one of them"),
                 );
                 self.expr(sc, &arg.value, None, VALUE);
                 continue;

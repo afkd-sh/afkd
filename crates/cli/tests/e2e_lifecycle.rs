@@ -1,7 +1,7 @@
 //! End-to-end **service-lifecycle** tests through the real `afkd` binary: the cleanup that
 //! runs under a winding-down token. One interrupt runs every service's `on_stop` once; a
 //! waiting `afkd.stop` orders the target's `on_stop` (a whole instance family's, for a
-//! base name) before the driver's next statement, one without `~wait=true` returns before it,
+//! base name) before the driver's next statement, one without `wait=true` returns before it,
 //! and a timed-out wait faults the run while the daemon drains clean; and a service with no
 //! `keep_runs` keeps only its failed run, which a restarted daemon does not count as the
 //! service's runs.
@@ -114,9 +114,9 @@ beta :: service(interval) {
 // (guarded by a marker, so the interval's reruns are harmless) against a target service
 // that could not have produced the artifact on its own.
 
-/// ADR-0052 §4/§5a, lang-v2 §14.3: a waiting stop (`~wait=true` on *another* service)
+/// ADR-0052 §4/§5a, lang-v2 §14.3: a waiting stop (`wait=true` on *another* service)
 /// blocks until the supervisor confirms the target reached its terminal state — drained and
-/// `on_stop` done. So `afkd.stop("db", ~wait=true)` followed by another statement
+/// `on_stop` done. So `afkd.stop("db", wait=true)` followed by another statement
 /// **orders** `db`'s `on_stop` before that statement — the whole point of the wait, and
 /// the thing fire-and-forget cannot promise.
 ///
@@ -145,7 +145,7 @@ driver :: service(interval) {
   on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      afkd.stop("db", ~wait=true)
+      afkd.stop("db", wait=true)
       $ echo driver-after >> order.log
     }
   }
@@ -187,7 +187,7 @@ driver :: service(interval) {
     );
 }
 
-/// lang-v2 §14.3: a stop without `~wait=true` sends the action and returns at once, even on
+/// lang-v2 §14.3: a stop without `wait=true` sends the action and returns at once, even on
 /// another service. So the driver's next statements run while `db`'s `on_stop` is still going.
 ///
 /// The proof is a happens-before chain through the shared, append-only log: `db`'s `on_stop`
@@ -261,7 +261,7 @@ driver :: service(interval) {
 }
 
 /// ADR-0047 #8, end to end: a base name addresses the whole family (lang-v2 §12.5), so an
-/// `afkd.stop("bosse", ~wait=true)` in another service parks **all four** copies of
+/// `afkd.stop("bosse", wait=true)` in another service parks **all four** copies of
 /// `bosse :: service(interval) { instances 4 … }`, not one copy while the other three run
 /// on, silently, under a satisfied narration.
 ///
@@ -294,7 +294,7 @@ deploy :: service(interval) {
   on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      afkd.stop("bosse", ~wait=true)
+      afkd.stop("bosse", wait=true)
       $ echo after >> parked.log
     }
   }
@@ -372,7 +372,7 @@ driver :: service(interval) {
   on_run proc(run: afkd.Run) {
     if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
-      err := afkd.stop("db", ~wait=true, ~timeout=300ms)
+      err := afkd.stop("db", wait=true, timeout=300ms)
       if err != nil { fail("afkd.stop: #{err.message}") }
       $ touch never.marker
     }

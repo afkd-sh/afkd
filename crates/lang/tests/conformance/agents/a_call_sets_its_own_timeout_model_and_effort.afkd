@@ -12,41 +12,41 @@ Bad_File :: struct { path: str, reason: str }
 
 THOROUGH :: claude.Effort.high
 
-critic :: claude.agent(~model="sonnet", ~effort=.medium, ~timeout=20m)
-reviewer :: codex.agent(~model="gpt-5.1-codex", ~effort=.low)
-finder :: claude.agent[List[Bad_File]](~model="sonnet")
-writer :: scribe.agent(~model="scribe-2")
-thinker :: scribe.deep_agent(~tier=.large)
+critic :: claude.agent(model="sonnet", effort=.medium, timeout=20m)
+reviewer :: codex.agent(model="gpt-5.1-codex", effort=.low)
+finder :: claude.agent[List[Bad_File]](model="sonnet")
+writer :: scribe.agent(model="scribe-2")
+thinker :: scribe.deep_agent(tier=.large)
 
 review :: proc(a: claude.Agent, diff: str, model: str, effort: claude.Effort, t: duration) -> str {
   quick := a("Review this diff:\n#{diff}")
-  deep := a("Review this diff:\n#{diff}", ~model=model, ~effort=effort, ~timeout=t)
+  deep := a("Review this diff:\n#{diff}", model=model, effort=effort, timeout=t)
   (quick ?? "") + (deep ?? "")
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    a := critic("Review this diff — 日本 ✓", ~model="opus", ~effort=.high, ~timeout=2h)
-    b := critic("again", ~model="claude-opus-5 — preview")
-    c := critic("and again", ~effort=THOROUGH)
-    d := critic("once more", ~timeout=90s)
-    e := reviewer("check it", ~model="gpt-5.1-codex-mini", ~effort=.minimal, ~timeout=45m)
-    f := reviewer("check it hard", ~effort=.xhigh)
-    n := reviewer("one more pass", ~timeout=10m)
-    files := finder("find every invalid file", ~effort=claude.Effort.max) ?? []
-    local := claude.agent(~model="haiku")
-    g := local("draft", ~model="sonnet", ~effort=.low)
+    a := critic("Review this diff — 日本 ✓", model="opus", effort=.high, timeout=2h)
+    b := critic("again", model="claude-opus-5 — preview")
+    c := critic("and again", effort=THOROUGH)
+    d := critic("once more", timeout=90s)
+    e := reviewer("check it", model="gpt-5.1-codex-mini", effort=.minimal, timeout=45m)
+    f := reviewer("check it hard", effort=.xhigh)
+    n := reviewer("one more pass", timeout=10m)
+    files := finder("find every invalid file", effort=claude.Effort.max) ?? []
+    local := claude.agent(model="haiku")
+    g := local("draft", model="sonnet", effort=.low)
     chat := claude.session(critic)
-    h := chat("first", ~model="opus", ~effort=.high, ~timeout=40m)
+    h := chat("first", model="opus", effort=.high, timeout=40m)
     i := chat("second")
-    notes := codex.session(reviewer, ~key="notes — メモ ✓")
-    j := notes("first", ~model="gpt-5.1-codex-mini", ~effort=.high, ~timeout=15m)
-    _ = writer("draft the notes", ~timeout=5m)
-    l := thinker("think it over", ~timeout=1h)
+    notes := codex.session(reviewer, key="notes — メモ ✓")
+    j := notes("first", model="gpt-5.1-codex-mini", effort=.high, timeout=15m)
+    _ = writer("draft the notes", timeout=5m)
+    l := thinker("think it over", timeout=1h)
     m := critic(`
       Read the plan.
       `
-    , ~model="opus")
+    , model="opus")
     said := review(critic, "+ one line", "opus", .high, 30m)
     $ echo "#{len(files)} #{said} #{a ?? ""}#{b ?? ""}#{c ?? ""}#{d ?? ""}#{e ?? ""}#{f ?? ""}#{g ?? ""}#{h ?? ""}#{i ?? ""}#{j ?? ""}#{l ?? ""}#{m ?? ""}#{n ?? ""}"
   }

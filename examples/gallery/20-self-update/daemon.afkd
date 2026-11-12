@@ -39,7 +39,7 @@ afkd_selfupdate :: service(interval) {
     if moved.error == nil {
       $ git pull --ff-only
       // A cold install outlasts a `$` line's 10m, so it writes its own bound.
-      installed := sh("cargo xtask install", ~timeout=1h)
+      installed := sh("cargo xtask install", timeout=1h)
       if installed.error != nil { fail("install: #{installed.error.message}") }
     }
   }

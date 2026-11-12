@@ -208,7 +208,7 @@ fn slice(args: Args<'_>) -> Option<Value> {
     })
 }
 
-/// `bind(p, ~name=value, …)` (§8.6): proc `p` with each parameter written after it set to its
+/// `bind(p, name=value, …)` (§8.6): proc `p` with each parameter written after it set to its
 /// value, the first of a name written twice kept.
 fn bound(args: Args<'_>) -> Option<Value> {
     let mut proc: Option<ProcRef> = None;
@@ -687,7 +687,7 @@ mod tests {
                 ]
             ),
             Some(Ok(Value::List(vec![Value::Int(1), Value::Int(2)]))),
-            "slice(xs, 1, ~to=3)"
+            "slice(xs, 1, to=3)"
         );
         assert_eq!(
             call(
@@ -696,7 +696,7 @@ mod tests {
                 vec![(None, float(2.675)), (Some("places"), Value::Int(2))]
             ),
             Some(Ok(float(2.68))),
-            "math.round(x, ~places=2)"
+            "math.round(x, places=2)"
         );
         let rows = |fields: &[&str]| Value::List(fields.iter().map(|f| text(f)).collect());
         assert_eq!(
@@ -706,7 +706,7 @@ mod tests {
                 vec![(None, text("a;日本\n")), (Some("sep"), text(";"))]
             ),
             Some(Ok(outcome(Ok(Value::List(vec![rows(&["a", "日本"])]))))),
-            "csv.decode_rows(t, ~sep=\";\")"
+            "csv.decode_rows(t, sep=\";\")"
         );
         assert_eq!(
             call(

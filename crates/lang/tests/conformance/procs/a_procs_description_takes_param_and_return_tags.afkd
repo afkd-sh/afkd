@@ -24,7 +24,7 @@ Check :: struct {
 /// @param timeout How long it may run.
 /// @return Whether it passed, and what it printed.
 run_check :: proc(name: str, dir := ".", ~timeout := 10m) -> Check {
-  r := exec([ "make", "-C", dir, name ], ~timeout)
+  r := exec([ "make", "-C", dir, name ], timeout=timeout)
   Check{ name, ok: r.error == nil, log: r.stdout + r.stderr }
 }
 

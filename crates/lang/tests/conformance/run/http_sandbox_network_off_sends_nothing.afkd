@@ -23,7 +23,7 @@ pinger :: service(manual) {
     url := "http://127.0.0.1:9/ping/日本"
     seen: List[str] = [ ]
     with sandbox(offline) {
-      match http.get(url, ~timeout=0s) {
+      match http.get(url, timeout=0s) {
         .ok(resp) => seen += [ "#{resp.status}" ]
         .err(err) => seen += [ err.message ]
       }

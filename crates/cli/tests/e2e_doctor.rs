@@ -43,8 +43,8 @@ const PASSWORD: &str = "s3cret";
 /// trivial line.
 const LUNCHBOX: &str = r#"import "afkd"; import "service:interval"
 poster :: claude.agent(
-  ~model="opus",
-  ~skills=[ "@afkd/telegram/telegram" ],
+  model="opus",
+  skills=[ "@afkd/telegram/telegram" ],
 )
 
 develop :: service(interval) {

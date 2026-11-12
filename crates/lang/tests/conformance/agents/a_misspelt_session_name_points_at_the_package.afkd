@@ -3,8 +3,8 @@
 // A misspelt or misused name of `claude` points at what the package declares.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: claude.agent(~model="opus")
-reviewer :: codex.agent(~model="gpt-5.1-codex")
+coder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 ask :: proc(s: claude.Sesion) { } // error: unknown type "claude.Sesion" // hint: did you mean "claude.Session"?
 

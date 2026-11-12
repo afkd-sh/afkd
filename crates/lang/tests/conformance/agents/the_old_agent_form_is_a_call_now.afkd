@@ -2,7 +2,7 @@
 // spec: 9, 9.1, 9.3, 4.4
 // An agent is made by a call: `name :: agent(kind) -> T { … }` is an error whose hint writes
 // the call, its settings as named arguments, an enum's word as its member, a list as a list
-// and the reply type in brackets, a `tools` in `~allow` with the rules an `allow` gives. The
+// and the reply type in brackets, a `tools` in `allow` with the rules an `allow` gives. The
 // agent is still declared, so what uses it reports nothing more.
 import "afkd"; import "service:manual"; import "agent:claude"
 
@@ -10,23 +10,23 @@ import "@test/kanban"
 
 Bad_File :: struct { path: str, reason: str }
 
-finder :: agent(claude) -> List[Bad_File] { // error: an agent is made by a call: claude.agent(…) // hint: write finder :: claude.agent[List[Bad_File]](~model="sonnet", ~effort=.high, ~allow=[ "Read", "Grep" ], ~skills=[ "review — 日本" ])
+finder :: agent(claude) -> List[Bad_File] { // error: an agent is made by a call: claude.agent(…) // hint: write finder :: claude.agent[List[Bad_File]](model="sonnet", effort=.high, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
   model   "sonnet"
   effort  high
   tools   "Read", "Grep"
   skills  "review — 日本"
 }
-lister :: agent(claude) -> str { // error: an agent is made by a call: claude.agent(…) // hint: write lister :: claude.agent[str](~allow=[ "Read", "Bash(ls *)" ], ~permission_mode=.dont_ask)
+lister :: agent(claude) -> str { // error: an agent is made by a call: claude.agent(…) // hint: write lister :: claude.agent[str](allow=[ "Read", "Bash(ls *)" ], permission_mode=.dont_ask)
   allow           "Bash(ls *)"
   permission_mode dont_ask
   tools           "Read"
 }
 quick :: agent(claude) // error: an agent is made by a call: claude.agent(…) // hint: write quick :: claude.agent()
-fast :: agent(kanban.fast) { tier large } // error: an agent is made by a call: kanban.fast_agent(…) // hint: write fast :: kanban.fast_agent(~tier=.large)
+fast :: agent(kanban.fast) { tier large } // error: an agent is made by a call: kanban.fast_agent(…) // hint: write fast :: kanban.fast_agent(tier=.large)
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    critic :: agent(claude) { model "opus" } // error: an agent is made by a call: claude.agent(…) // hint: write critic :: claude.agent(~model="opus")
+    critic :: agent(claude) { model "opus" } // error: an agent is made by a call: claude.agent(…) // hint: write critic :: claude.agent(model="opus")
     files: List[Bad_File] = finder("find every invalid file") ?? []
     $ echo "#{len(files)} #{quick("q") ?? ""} #{fast("f") ?? ""} #{critic("c") ?? ""} #{lister("l") ?? ""}"
   }

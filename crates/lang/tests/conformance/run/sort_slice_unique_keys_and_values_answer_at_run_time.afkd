@@ -20,9 +20,9 @@ site :: service(manual) {
     none: List[str] = [ ]
     $ echo #{len(reverse(none))} #{join(reverse([ "only" ]))} #{join(reverse(words))}
     branches := [ "fix/login", "feat/日本", "chore/deps", "docs" ]
-    $ echo #{join(slice(branches, 1, ~to=3))} + #{join(slice(branches, 2))} + #{join(slice(branches, 3, ~to=99))} + #{join(slice(branches, 9))} + #{join(slice(branches, 3, ~to=1))} + #{join(slice(branches, -5, ~to=2))} + #{join(slice(branches, 0, ~to=nil))}
+    $ echo #{join(slice(branches, 1, to=3))} + #{join(slice(branches, 2))} + #{join(slice(branches, 3, to=99))} + #{join(slice(branches, 9))} + #{join(slice(branches, 3, to=1))} + #{join(slice(branches, -5, to=2))} + #{join(slice(branches, 0, to=nil))}
     title := "naïve — 素朴 🦀"
-    $ echo [#{slice(title, 0, ~to=5)}] [#{slice(title, 6, ~to=7)}] [#{slice(title, 8)}] [#{slice(title, 11, ~to=50)}] [#{slice(title, 20)}] [#{slice(title, 4, ~to=2)}] [#{slice(title, -3, ~to=1)}] [#{slice("", 0)}]
+    $ echo [#{slice(title, 0, to=5)}] [#{slice(title, 6, to=7)}] [#{slice(title, 8)}] [#{slice(title, 11, to=50)}] [#{slice(title, 20)}] [#{slice(title, 4, to=2)}] [#{slice(title, -3, to=1)}] [#{slice("", 0)}]
     $ echo #{join(unique([ "b", "a", "b", "", "日本", "a", "" ]))}
     once := unique([ 0.0, -0.0, 1.0, 1.0 ])
     $ echo #{len(once)} #{once[0]} #{once[1]}

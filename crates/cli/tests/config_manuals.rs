@@ -2153,7 +2153,7 @@ develop :: service(kanban) {
 {settings}
 
   on_claim proc(card: kanban.Card) {
-    err := kanban.move_to(card, "In Progress — 進行中", ~at=.top)
+    err := kanban.move_to(card, "In Progress — 進行中", at=.top)
     if err != nil { fail(err.message) }
   }
 
@@ -2366,7 +2366,7 @@ Target :: struct {
 }
 
 scribe :: claude.agent(
-  ~model="opus",
+  model="opus",
 )
 
 repo_only :: sandbox {
@@ -2403,7 +2403,7 @@ watchdog :: service(interval) {
     afkd.restart(api_server.name)  // …but this one is declared BELOW: the violation
   }
   on_stop proc() {
-    fs.remove_dir("/srv/web/cache", ~recursive=true, ~force=true)
+    fs.remove_dir("/srv/web/cache", recursive=true, force=true)
   }
 }
 
@@ -2415,7 +2415,7 @@ api_server :: service(interval) {
 }
 
 nightwatch :: claude.agent(
-  ~model="sonnet",
+  model="sonnet",
 )
 
 scratch_only :: sandbox {
@@ -2873,7 +2873,7 @@ const FRAGMENT_PAGE: &str = r#"# Agents
 
 ```afkd
 coder :: claude.agent(
-  ~timeout=1h,
+  timeout=1h,
 )
 ```
 
@@ -3750,7 +3750,7 @@ const UNNAMED_TOOL_PROMISES: &[&str] = &[
 ];
 
 /// What ties a passage to an agent's tool lists, matched case-insensitively.
-const TOOL_LIST_ANCHORS: &[&str] = &["`allow`", "~allow", "--tools"];
+const TOOL_LIST_ANCHORS: &[&str] = &["`allow`", "allow=[", "--tools"];
 
 /// Every passage of `text` that makes an [`UNNAMED_TOOL_PROMISES`] promise about the tool
 /// lists without saying MCP tools are outside it, as `(1-based first line, phrase)`. In a
@@ -3847,7 +3847,7 @@ fn no_page_says_allow_unloads_mcp_tools() {
     assert!(
         offenders.is_empty(),
         "a passage says a tool no `allow` item names is not there, but `--tools` bounds \
-         built-in tools only; say that MCP tools stay loaded (`~deny=[ \"mcp__*\" ]`):\n  {}",
+         built-in tools only; say that MCP tools stay loaded (`deny=[ \"mcp__*\" ]`):\n  {}",
         offenders.join("\n  ")
     );
 
@@ -3858,7 +3858,7 @@ fn no_page_says_allow_unloads_mcp_tools() {
         (LANG_V2_MD, "### 9.1 Settings"),
     ] {
         let text = doc_section(doc, heading);
-        for needle in ["built-in tools only", "`~deny=[ \"mcp__*\" ]`"] {
+        for needle in ["built-in tools only", "`deny=[ \"mcp__*\" ]`"] {
             assert!(text.contains(needle), "{heading} lacks {needle:?}");
         }
         let line_with = |start: &str| {
@@ -3872,7 +3872,7 @@ fn no_page_says_allow_unloads_mcp_tools() {
         );
         assert!(
             line_with("- **Own tools.**").contains("no built-in tool"),
-            "{heading}: the Own tools bullet must say `~allow=[ ]` leaves no built-in tool"
+            "{heading}: the Own tools bullet must say `allow=[ ]` leaves no built-in tool"
         );
     }
     let own_tools = [
@@ -3881,7 +3881,7 @@ fn no_page_says_allow_unloads_mcp_tools() {
     ];
     for (doc, needle) in own_tools {
         let text = paragraph_with(doc, needle);
-        for wanted in ["MCP", "`~deny=[ \"mcp__*\" ]`"] {
+        for wanted in ["MCP", "`deny=[ \"mcp__*\" ]`"] {
             assert!(
                 text.contains(wanted),
                 "the {needle:?} paragraph lacks {wanted:?}"
@@ -3903,7 +3903,7 @@ fn no_page_says_allow_unloads_mcp_tools() {
     let bullets = "- `allow` names tools.\n- A reader never seen before.\n";
     assert_eq!(unbounded_tool_promises(bullets, false), []);
     assert_eq!(
-        unbounded_tool_promises("Text.\n\n`~allow=[ ]` Gives It None.\n", false),
+        unbounded_tool_promises("Text.\n\n`allow=[ ]` Gives It None.\n", false),
         [(3, "gives it none")]
     );
     let doc = "/// Each item's tool is loaded (`--tools`), so\n\
@@ -5286,7 +5286,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
         "import \"afkd\"\nimport \"service:interval\"\nimport \"agent:claude\"\n\n\
-         reviewer :: claude.agent(~model=\"opus\")\n\n\
+         reviewer :: claude.agent(model=\"opus\")\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run proc(run: afkd.Run) {\n    reviewer(\"review\")\n  }\n}\n",
     );

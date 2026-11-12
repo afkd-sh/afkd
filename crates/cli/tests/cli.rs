@@ -618,7 +618,7 @@ fn doctor_prints_no_lint_finding() {
         r#"import "afkd"; import "service:interval"; import "agent:claude"
 
 bot :: claude.agent(
-  ~model="gpt-5",
+  model="gpt-5",
 )
 
 s :: service(interval) {
@@ -933,7 +933,7 @@ fn skills_config(root: &Path, skills: &[&str]) -> String {
     format!(
         r#"import "afkd"; import "service:interval"; import "agent:claude"
 
-bot :: claude.agent(~skills=[ {skills} ])
+bot :: claude.agent(skills=[ {skills} ])
 
 discuss :: service(interval) {{
   every    1s
@@ -1022,7 +1022,7 @@ fn lint_finds_only_a_skill_nothing_supplies() {
     let warning = |name: &str| {
         format!("warning: unknown-skill: skill \"{name}\" is not provided by an installed plugin")
     };
-    let bare = format!("daemon.afkd:3:31: {}", warning("telegram"));
+    let bare = format!("daemon.afkd:3:30: {}", warning("telegram"));
     for (skills, plugin, expected) in [
         (&["telegram"][..], true, Some(bare)),
         (

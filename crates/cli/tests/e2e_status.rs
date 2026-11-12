@@ -343,13 +343,13 @@ prober :: service(interval) {
     }
     _ = fs.write_file("probed", "1")
     who := "nosuch"
-    stopped := afkd.stop("#{who}", ~wait=true)
+    stopped := afkd.stop("#{who}", wait=true)
     _ = fs.append_file("probe.log", "stop: #{stopped == nil}\n")
-    started := afkd.start("#{who}", ~wait=true)
+    started := afkd.start("#{who}", wait=true)
     _ = fs.append_file("probe.log", "start: #{started == nil}\n")
-    restarted := afkd.restart("#{who}", ~wait=true)
+    restarted := afkd.restart("#{who}", wait=true)
     _ = fs.append_file("probe.log", "restart: #{restarted == nil}\n")
-    ran := afkd.run("#{who}", ~wait=true)
+    ran := afkd.run("#{who}", wait=true)
     _ = fs.append_file("probe.log", "run: #{ran == nil}\n")
   }
 }

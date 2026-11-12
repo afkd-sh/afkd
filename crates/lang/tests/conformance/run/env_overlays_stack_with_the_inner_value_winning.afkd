@@ -9,7 +9,7 @@ site :: service(manual) {
     with env.vars({ CASE_A: "outer", CASE_B: "outer" }) {
       with env.vars({ CASE_B: "ünï 日本\nsecond line" }) {
         $ printf '[%s]\n' "$CASE_A" "$CASE_B"
-        _ = sh("printf '(%s)\\n' \"$CASE_A\" \"$CASE_B\"", ~env={ CASE_A: "call" })
+        _ = sh("printf '(%s)\\n' \"$CASE_A\" \"$CASE_B\"", env={ CASE_A: "call" })
       }
       $ printf '[%s]\n' "$CASE_A" "$CASE_B"
     }

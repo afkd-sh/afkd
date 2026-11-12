@@ -7,7 +7,7 @@ import "agent:claude"
 import "@test/kanban"
 
 coder :: claude.agent(
-  ~model="opus",
+  model="opus",
 )
 
 develop :: service(kanban) {
@@ -21,7 +21,7 @@ develop :: service(kanban) {
     _ = chat("now implement the plan")               // same conversation
     review(chat)
 
-    memory := claude.session(coder, ~key=card.key)     // resume the card's conversation across runs
+    memory := claude.session(coder, key=card.key)     // resume the card's conversation across runs
     _ = memory("the reviewer asked for changes, apply them")
 
     _ = coder("summarise the repo")                  // a call to the agent is unchanged

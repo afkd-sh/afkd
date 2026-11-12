@@ -723,7 +723,7 @@ impl<'s> Parser<'s> {
                 .hint("`..<` makes a range only in a `for` head: `for i in 0..<n`"),
             TokenKind::Tilde => Diagnostic::error(span, "unexpected `~`").hint(
                 "`~` makes a jitter range only as a setting's value, `every 1m~3m`, \
-                 or names an argument at a call: `~timeout=5m`",
+                 or marks a named-only parameter: `proc(~at: int)`",
             ),
             TokenKind::Pipe => Diagnostic::error(span, "unexpected `|`").hint("`||` is logical or"),
             TokenKind::Question => Diagnostic::error(span, "unexpected `?`")
@@ -2584,7 +2584,6 @@ impl<'s> Parser<'s> {
                 let arg = Arg {
                     name: None,
                     value: Expr::new(ExprKind::Str(lit), span),
-                    short: false,
                     span,
                     trivia: Trivia::NONE,
                 };
@@ -3803,13 +3802,13 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `value`, or a named argument: `~name=value`, `~name`, or `name=value`, which is
-    /// reported. A value that fails to parse is skipped and an `Error` stands in, so the
-    /// argument keeps its place and the call is not also missing it.
+    /// `value` or `name=value`, or an argument written with a `~`, which is reported. A value
+    /// that fails to parse is skipped and an `Error` stands in, so the argument keeps its place
+    /// and the call is not also missing it.
     fn arg(&mut self) -> PResult<Arg> {
         let start = self.peek().span.start;
         if self.eat(&TokenKind::Tilde).is_some() {
-            return self.named_arg(start);
+            return self.tilde_arg(start);
         }
         let name = match (self.peek_kind(), self.nth(1)) {
             (TokenKind::Ident(_), TokenKind::Eq) => {
@@ -3820,66 +3819,48 @@ impl<'s> Parser<'s> {
             _ => None,
         };
         let value = self.arg_value()?;
-        // A named argument without its `~` is the spelling §3.7 retired; it is reported and
-        // bound by its name, as if the `~` were there.
-        if let Some(name) = &name {
-            self.diags.push(
-                Diagnostic::error(name.span, "named argument needs ~").hint(format!(
-                    "write ~{}={}",
-                    name.name,
-                    self.shown(&value)
-                )),
-            );
-        }
         Ok(Arg {
             name,
             value,
-            short: false,
             span: self.since(start),
             trivia: Trivia::NONE,
         })
     }
 
-    /// A named argument whose `~` (at `start`) is consumed: `~name=value`, or `~name` alone,
-    /// which passes the name in scope (§3.7). `~a.b` is reported and read on as `~b=a.b`;
-    /// any other value after a lone `~` has no name to bind and is dropped.
-    fn named_arg(&mut self, start: usize) -> PResult<Arg> {
-        if matches!(
+    /// An argument whose `~` (at `start`) is consumed, which §3.7 makes an error: `~` marks a
+    /// named-only parameter in a signature, and a call names its argument `name=value`. It is
+    /// reported and read on as the hint writes it: `~name=value` as `name=value`, `~name` as
+    /// `name=name` and `~a.b` as `b=a.b`; any other value after a lone `~` has no name to bind
+    /// and is dropped.
+    fn tilde_arg(&mut self, start: usize) -> PResult<Arg> {
+        let named = matches!(
             (self.peek_kind(), self.nth(1)),
             (TokenKind::Ident(_), TokenKind::Eq)
-        ) {
+        );
+        let (name, value) = if named {
             let name = self.ident("an argument name")?;
             self.bump();
-            let value = self.arg_value()?;
-            return Ok(Arg {
-                name: Some(name),
-                value,
-                short: false,
-                span: self.since(start),
-                trivia: Trivia::NONE,
+            (Some(name), self.arg_value()?)
+        } else {
+            let value = self.expr()?;
+            let name = plain_name(&value).0.map(|name| Ident {
+                name,
+                span: value.span,
             });
-        }
-        let value = self.expr()?;
+            (name, value)
+        };
         let span = self.since(start);
-        let (name, short) = plain_name(&value);
-        if !short {
-            let named = name.as_deref().unwrap_or("name");
-            self.diags.push(
-                Diagnostic::error(span, "`~` alone takes a plain name")
-                    .hint(format!("write ~{named}={}", self.shown(&value))),
-            );
-        }
+        let written = name.as_ref().map_or("name", |name| name.name.as_str());
+        self.diags.push(
+            Diagnostic::error(span, "a named argument takes no ~")
+                .hint(format!("write {written}={}", self.shown(&value))),
+        );
         let Some(name) = name else {
             return Err(Bail);
-        };
-        let name = Ident {
-            name,
-            span: value.span,
         };
         Ok(Arg {
             name: Some(name),
             value,
-            short,
             span,
             trivia: Trivia::NONE,
         })
@@ -4316,7 +4297,7 @@ pub(crate) fn type_like(name: &str) -> bool {
         && name.bytes().any(|b| b.is_ascii_lowercase())
 }
 
-/// The name `value` fills when written alone, a `~name` argument or a struct field, and
+/// The name `value` fills when written alone, a struct field or a `~name` argument, and
 /// whether it is that name itself: `name` gives `name` and is plain; `a.name` gives `name`
 /// and is not; any other value gives none.
 fn plain_name(value: &Expr) -> (Option<String>, bool) {

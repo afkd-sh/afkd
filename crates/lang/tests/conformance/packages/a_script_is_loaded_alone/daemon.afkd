@@ -10,7 +10,7 @@ import "agent:claude"
 import "@test/kanban"
 
 reviewer :: claude.agent(
-  ~model="opus",
+  model="opus",
 )
 
 main :: proc(args: List[str]) {

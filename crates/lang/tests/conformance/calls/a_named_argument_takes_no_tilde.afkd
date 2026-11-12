@@ -1,0 +1,38 @@
+// case: fail
+// spec: 6.6, 3.7
+// A named argument is written `name=value` at the call: the `~` is the signature's, and
+// `~name=value` is an error whose hint writes the argument without it, on every callee: a std
+// call, a plugin action and an agent made at load, its argument list spanning lines, and a
+// value over lines is `…` in the hint. The argument is bound as the hint writes it, so nothing
+// more is reported.
+import "afkd"
+import "service:manual"
+import "agent:claude"
+import "@test/kanban"
+
+writer :: claude.agent(
+  ~model="opus — 作家", // error: a named argument takes no ~ // hint: write model="opus — 作家"
+  timeout=30s,
+)
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    _ = sh("make test", ~timeout=5m) // error: a named argument takes no ~ // hint: write timeout=5m
+    _ = sh("make lint", ~timeout=( // error: a named argument takes no ~ // hint: write timeout=…
+      5m
+    ))
+  }
+}
+
+develop :: service(kanban) {
+  board     "https://kanban.example/b/1"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs"
+  on_claim proc(card: kanban.Card) {
+    _ = kanban.move_to(card, "In Progress — 進行中 ✓", ~at=.top) // error: a named argument takes no ~ // hint: write at=.top
+  }
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ make
+  }
+}

@@ -5,10 +5,10 @@ import "afkd"; import "service:monthly"; import "agent:claude"
 REPOS :: [ "blog", "api" ]
 
 reviewer :: claude.agent(
-  ~effort=.high,
-  ~skills=[ ],
-  ~allow=[ "Bash", "Read" ],
-  ~deny=REPOS,
+  effort=.high,
+  skills=[ ],
+  allow=[ "Bash", "Read" ],
+  deny=REPOS,
 )
 
 nightly :: service(monthly) {

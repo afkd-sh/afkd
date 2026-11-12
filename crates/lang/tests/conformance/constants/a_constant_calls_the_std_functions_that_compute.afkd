@@ -13,11 +13,11 @@ USER :: str.lower(env.get("USER") ?? "afkd")
 CACHE :: path.join([ env.get("HOME") ?? "/root", ".cache", USER ])
 
 SORTED :: sort([ "web-ui", "blog", "日本" ])
-FIRST  :: slice(SORTED, 0, ~to=2)
+FIRST  :: slice(SORTED, 0, to=2)
 NAMES  :: keys({ blog: 1, "web-ui": 2 })
-CENTS  :: int(math.round(2.675, ~places=2) * 100.0)
+CENTS  :: int(math.round(2.675, places=2) * 100.0)
 RATIO  :: float(3) / 4.0
-DIGEST :: slice(hash.sha256("日本 ✓"), 0, ~to=12)
+DIGEST :: slice(hash.sha256("日本 ✓"), 0, to=12)
 TAGGED :: re.replace("v(\\d+)", "v1 and v22", "version $1") ?? ""
 PORT   :: int.from_str("8_080") ?? 0
 PARSED :: int.from_str("8_080")
@@ -49,7 +49,7 @@ worked_out :: proc() -> str {
   parsed := "#{float.from_str("2.5") ?? 0.0} #{bool.from_str("true") ?? false} #{bool.parse_str("OFF") ?? true}"
   shown := "#{int.to_str(42)} #{float.to_str(0.1)} #{bool.to_str(false)}"
   rows := csv.decode("name,port\nblog,80\n") ?? [ ]
-  cells := csv.decode_rows("a;b\n", ~sep=";") ?? [ ]
+  cells := csv.decode_rows("a;b\n", sep=";") ?? [ ]
   text := str.trim(csv.encode([ [ "x", "y,z" ] ]))
   picked := "#{len(unique([ 1, 1, 2 ]))} #{contains(values({ a: 1 }), 1)} #{has_key({ a: 1 }, "a")}"
   "#{joined} #{quiet} #{marks} #{lines} #{dir} #{file} #{nums} #{valid} #{found} #{why} #{parsed} #{shown} #{rows[0]["port"] ?? ""} #{cells[0][1]} #{text} #{picked}"

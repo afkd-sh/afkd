@@ -4,8 +4,8 @@
 // `T?`, called through each, and compared with `==`.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: claude.agent(~model="opus")
-reviewer :: codex.agent(~model="gpt-5.1-codex")
+coder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Pair :: struct {
   chat: claude.Session,
@@ -13,7 +13,7 @@ Pair :: struct {
 }
 
 open :: proc(a: claude.Agent, key: str) -> claude.Session {
-  claude.session(a, ~key=key)
+  claude.session(a, key=key)
 }
 
 critique :: proc(s: codex.Session) -> Result[str, codex.Error] {
@@ -36,7 +36,7 @@ site :: service(manual) {
     r := pair.chat("plan")
     s := by_name["first"] ?? chat
     t := both[1]("again")
-    u := critique(codex.session(reviewer, ~key="review"))
+    u := critique(codex.session(reviewer, key="review"))
     same := chat == keyed && both[0] != chat
     $ echo "#{r ?? ""} #{t ?? ""} #{u ?? ""} #{chat.cost} #{keyed.turns} #{same} #{pair.label}"
     _ = s("and once more")

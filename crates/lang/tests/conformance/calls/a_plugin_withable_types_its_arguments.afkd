@@ -12,13 +12,13 @@ deploy :: service(manual) {
     with locker.lock(3) { // error: expected str, found int // note: parameter name of locker.lock takes a str // hint: write "3"
       $ ./deploy.sh
     }
-    with locker.lock("deploy", ~wait=5) { // error: expected duration, found int // note: parameter wait of locker.lock takes a duration // hint: a duration has a unit: write 5s or 5m
+    with locker.lock("deploy", wait=5) { // error: expected duration, found int // note: parameter wait of locker.lock takes a duration // hint: a duration has a unit: write 5s or 5m
       $ ./deploy.sh
     }
-    with locker.lock("deploy", ~mode=shared) { // error: unknown name "shared" // note: an enum value is written with a leading dot // hint: write .shared
+    with locker.lock("deploy", mode=shared) { // error: unknown name "shared" // note: an enum value is written with a leading dot // hint: write .shared
       $ ./deploy.sh
     }
-    with locker.lock("deploy", ~mode="exclusive") { // error: expected enum { shared, exclusive }, found str // note: parameter mode of locker.lock takes an enum { shared, exclusive } // hint: write .exclusive
+    with locker.lock("deploy", mode="exclusive") { // error: expected enum { shared, exclusive }, found str // note: parameter mode of locker.lock takes an enum { shared, exclusive } // hint: write .exclusive
       $ ./deploy.sh
     }
     stage := "deploy — 配備"

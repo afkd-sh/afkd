@@ -12,7 +12,7 @@ deploy :: service(manual) {
     with locker.lock() { // error: missing argument name of locker.lock
       $ ./deploy.sh
     }
-    with locker.lock(~wait=1m, ~mode=.shared) { // error: missing argument name of locker.lock
+    with locker.lock(wait=1m, mode=.shared) { // error: missing argument name of locker.lock
       $ ./deploy.sh --dry-run
     }
   }

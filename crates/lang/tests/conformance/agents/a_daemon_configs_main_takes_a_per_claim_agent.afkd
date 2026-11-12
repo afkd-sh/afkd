@@ -6,7 +6,7 @@ import "afkd"; import "agent:claude"
 import "@test/kanban"
 
 coder :: claude.agent(
-  ~session=.per_claim,
+  session=.per_claim,
 )
 
 main :: proc(args: List[str]) {

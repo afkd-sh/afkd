@@ -8,7 +8,7 @@ review :: proc(diff: str) {
   maxTries :: 3 // error: constant "maxTries" is not UPPER_SNAKE // hint: rename it to "MAX_TRIES"
   repoInfo :: struct { Path: str } // error: struct "repoInfo" is not Ada_Case // hint: rename it to "Repo_Info" // error: field "Path" is not lower_snake // hint: rename it to "path"
   Phase :: enum { Draft, live } // error: enum member "Draft" is not lower_snake // hint: rename it to "draft"
-  Critic :: claude.agent(~model="opus") // error: agent "Critic" is not lower_snake // hint: rename it to "critic"
+  Critic :: claude.agent(model="opus") // error: agent "Critic" is not lower_snake // hint: rename it to "critic"
   JAIL :: sandbox { network off } // error: sandbox "JAIL" is not lower_snake // hint: rename it to "jail"
   Helper :: proc(Text: str) { // error: proc "Helper" is not lower_snake // hint: rename it to "helper" // error: parameter "Text" is not lower_snake // hint: rename it to "text"
     innerLimit :: 2 // error: constant "innerLimit" is not UPPER_SNAKE // hint: rename it to "INNER_LIMIT"
@@ -19,7 +19,7 @@ review :: proc(diff: str) {
 fine :: proc(diff: str) {
   MAX_TRIES :: 3
   Repo_Info :: struct { path: str }
-  critic :: claude.agent(~model="opus — 日本")
+  critic :: claude.agent(model="opus — 日本")
   helper :: proc(text: str) {
     $ echo #{text}
   }

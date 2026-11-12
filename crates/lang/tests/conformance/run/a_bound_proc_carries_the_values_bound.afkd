@@ -25,26 +25,26 @@ apply :: proc(f: proc(text: str) -> str, text: str) -> str {
 
 // A proc called at load may build a bound proc too.
 mailer :: proc(via: str) -> proc(text: str) -> str {
-  bind(notify, ~via, ~loud=false)
+  bind(notify, via=via, loud=false)
 }
 
 THE_CARD :: Card{ id: "c-1", title: "naïve — 素朴" }
-GREETING :: bind(comment, ~card=THE_CARD)
+GREETING :: bind(comment, card=THE_CARD)
 MAIL :: mailer("mail")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     card := Card{ id: "c-2", title: "日本 ✓" }
-    f := bind(comment, ~card)
+    f := bind(comment, card=card)
     card = Card{ id: "changed", title: "after the bind" }
     $ echo "#{f("direct")}"
     $ echo "#{apply(f, "through a value")}"
     $ echo "#{GREETING("from a constant")}"
     $ echo "#{MAIL("from a proc at load")}"
-    hook := Hook{ name: "pager", run: bind(notify, ~via="pager", ~loud=true) }
+    hook := Hook{ name: "pager", run: bind(notify, via="pager", loud=true) }
     $ echo "#{hook.name}: #{hook.run("from a field")}"
     label :: proc(n: int, unit: str) -> str { "#{n} #{unit}" }
-    count := bind(label, ~unit="files")
+    count := bind(label, unit="files")
     $ echo "#{count(3)} #{card.id}"
   }
 }

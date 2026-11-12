@@ -1,37 +1,37 @@
 // case: check
 // spec: 9.1
-// An agent's own tools are what `~allow` gives and `~deny` takes away: each list holds tool
-// names, rules in Claude's grammar, or both. A rule in `~deny` takes a part of a tool `~allow`
-// gives, in every mode, `.bypass_permissions` included; a rule in `~allow` bounds its tool
+// An agent's own tools are what `allow` gives and `deny` takes away: each list holds tool
+// names, rules in Claude's grammar, or both. A rule in `deny` takes a part of a tool `allow`
+// gives, in every mode, `.bypass_permissions` included; a rule in `allow` bounds its tool
 // under a mode that refuses a call no rule allows.
 import "afkd"; import "service:manual"; import "agent:claude"
 
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git commit *)" ]
 
-named :: claude.agent(~allow=[ "Read", "Grep", "Glob" ])
-ruled :: claude.agent(~allow=[ "Bash(make *)", "Bash(cargo test *)" ])
-both :: claude.agent(~allow=[ "Read", "Edit(src/**)", "Bash(make *)", "mcp__linear__get_issue" ])
-denied :: claude.agent(~deny=[ "WebFetch", "WebSearch" ])
-denied_rules :: claude.agent(~deny=GIT_WRITES)
+named :: claude.agent(allow=[ "Read", "Grep", "Glob" ])
+ruled :: claude.agent(allow=[ "Bash(make *)", "Bash(cargo test *)" ])
+both :: claude.agent(allow=[ "Read", "Edit(src/**)", "Bash(make *)", "mcp__linear__get_issue" ])
+denied :: claude.agent(deny=[ "WebFetch", "WebSearch" ])
+denied_rules :: claude.agent(deny=GIT_WRITES)
 bypassed :: claude.agent(
-  ~permission_mode=.bypass_permissions,
-  ~allow=[ "Read", "Edit", "Bash" ],
-  ~deny=[ "Bash(glab *)", "Bash(git push *)", "WebFetch" ],
+  permission_mode=.bypass_permissions,
+  allow=[ "Read", "Edit", "Bash" ],
+  deny=[ "Bash(glab *)", "Bash(git push *)", "WebFetch" ],
 )
 bounded :: claude.agent(
-  ~allow=[ "Read", "Bash(git diff *)", "Bash(git log *)" ],
-  ~deny=[ "Bash(git push *)", "WebSearch" ],
+  allow=[ "Read", "Bash(git diff *)", "Bash(git log *)" ],
+  deny=[ "Bash(git push *)", "WebSearch" ],
 )
 asking :: claude.agent(
-  ~permission_mode=.dont_ask,
-  ~allow=[ "Read", "Bash(make *)" ],
-  ~deny=[ "Bash(make deploy *)" ],
+  permission_mode=.dont_ask,
+  allow=[ "Read", "Bash(make *)" ],
+  deny=[ "Bash(make deploy *)" ],
 )
-none :: claude.agent(~allow=[ ])
+none :: claude.agent(allow=[ ])
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    writer := claude.agent(~allow=[ "Edit", "Bash(make *)" ], ~deny=[ "Bash(make deploy)" ])
+    writer := claude.agent(allow=[ "Edit", "Bash(make *)" ], deny=[ "Bash(make deploy)" ])
     for agent in [ named, ruled, both, denied, denied_rules, bypassed, bounded, asking, none ] {
       _ = agent("look around — 日本 ✓")
     }

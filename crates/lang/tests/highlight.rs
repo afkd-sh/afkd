@@ -58,8 +58,8 @@ Build_Report :: struct { ok: bool, took: int }
 hooks :: [ "lint" ]
 
 builder :: claude.agent(
-  ~model="opus",
-  ~sandbox=.repo_only,
+  model="opus",
+  sandbox=.repo_only,
 )
 
 nightly :: service(kanban.board) {
@@ -79,7 +79,7 @@ nightly :: service(kanban.board) {
     for i in 0..<len(hooks) { time.sleep(1s) }
     if reply.verdict == .blocked { return false }
     seen := has_key({ k: 1 }, "日本") && !contains(hooks, "lint")
-    first := slice(sort(keys({ b: 2 })), 0, ~to=1)
+    first := slice(sort(keys({ b: 2 })), 0, to=1)
     x := self.name ?? "1.5"
     ratio := 0.92
     return true
@@ -263,13 +263,12 @@ fn a_proc_types_marks_paint_as_a_declarations_do() {
     // structure a declaration's is, and its `= _` the ink a default's `=` and a plain name
     // are, while the types keep their roles.
     use Role::*;
-    let src = "retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool { true }\n\nrun_tests :: proc(step: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool) {\n  _ = step(\"cargo test — テスト\", ~pause=1m)\n}\n";
+    let src = "retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool { true }\n\nrun_tests :: proc(step: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool) {\n  _ = step(\"cargo test — テスト\", pause=1m)\n}\n";
     assert_roles(
         src,
         &[
             ("~", 0, Structure),
             ("~", 1, Structure),
-            ("~", 2, Structure),
             ("int", 0, Identity),
             ("duration", 0, Identity),
             ("= _", 0, Plain),
@@ -366,7 +365,7 @@ fn a_word_before_a_dot_paints_as_a_package() {
     // in its position tells apart. A word right after a `.` is a member, and a word before
     // `..<` none; a word with a role of its own keeps it.
     use Role::*;
-    let src = "import \"agent:mock\"\n\nreviewer :: mock.agent(~model=\"m — 日本\")\n\n\
+    let src = "import \"agent:mock\"\n\nreviewer :: mock.agent(model=\"m — 日本\")\n\n\
                ship :: service(manual) {\n  on_run proc() {\n    sess := mock.session(reviewer)\n    \
                reply := sess.ask(\"日本 ✓ — review\")\n    tracker.move_to(card, \"Done\")\n    \
                _ = deploy.claim\n    port := svc.0.port\n    why := reply.error.message\n    \
@@ -669,7 +668,7 @@ fn enum_values_are_literals_and_field_access_is_not() {
     // A `.name` where an operand starts is a value, as `true` is; the `.` of a field, of a
     // call's or an index's result, of a copy index and the point in a float are not.
     use Role::*;
-    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == .blocked {\n    return .blocked\n  }\n  board.move_to(card, \"In Progress\", ~at=.top)\n  ok := fs.is_file(path) && contains(stages, .canary)\n  r := 1.5 + svc.0.port + parse(x).y + seen[0].z + \"a\".len\n  for _ in 0..<3 { log(.rejected) } // 日本 ✓\n  return .approved\n}\n";
+    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == .blocked {\n    return .blocked\n  }\n  board.move_to(card, \"In Progress\", at=.top)\n  ok := fs.is_file(path) && contains(stages, .canary)\n  r := 1.5 + svc.0.port + parse(x).y + seen[0].z + \"a\".len\n  for _ in 0..<3 { log(.rejected) } // 日本 ✓\n  return .approved\n}\n";
     assert_roles(
         src,
         &[
@@ -777,7 +776,7 @@ fn claude_codex_webhook_are_namespaces_before_a_dot() {
     // The std packages that are also kinds name the package before a `.`, as in the call
     // that makes an agent, a kind inside `service(…)`, and a plain local anywhere else.
     use Role::*;
-    let src = "coder :: claude.agent(~model=\"opus\")\n\nhook :: service(webhook) {\n  on_request proc(req: webhook.Request) -> claude.Reply {\n    s := claude.session(coder)\n    r := codex.session(x)\n    claude := 1 // ✓\n  }\n}\n";
+    let src = "coder :: claude.agent(model=\"opus\")\n\nhook :: service(webhook) {\n  on_request proc(req: webhook.Request) -> claude.Reply {\n    s := claude.session(coder)\n    r := codex.session(x)\n    claude := 1 // ✓\n  }\n}\n";
     assert_roles(
         src,
         &[

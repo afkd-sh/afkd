@@ -9,6 +9,6 @@ develop :: service(manual) {
 }
 
 pause :: proc() {
-  _ = rt.stop(develop, ~wait=true) // error: rt.stop takes the service's name as a string // hint: write rt.stop("lunchbox.develop", ~wait=true)
+  _ = rt.stop(develop, wait=true) // error: rt.stop takes the service's name as a string // hint: write rt.stop("lunchbox.develop", wait=true)
   _ = rt.set_capacity(light, 0) // error: rt.set_capacity takes the queue's name as a string // hint: write rt.set_capacity("lunchbox.light", 0)
 }

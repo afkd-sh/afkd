@@ -1067,8 +1067,8 @@ mod tests {
 
     #[test]
     fn an_agent_made_at_run_time_lowers_as_one_written_at_load() {
-        // `writer := claude.agent(~model=m, ~effort=e, ~allow=a, ~timeout=5m,
-        // ~permission_mode=.dont_ask)` with `m`, `e` and `a` known when it runs,
+        // `writer := claude.agent(model=m, effort=e, allow=a, timeout=5m,
+        // permission_mode=.dont_ask)` with `m`, `e` and `a` known when it runs,
         // and a plugin kind's alike: each lowers to the agent written with those values.
         use ir::SettingValue::{Value as Val, Word};
         let text = |t: &str| Value::Str(t.into());
@@ -1143,7 +1143,7 @@ mod tests {
 
     #[test]
     fn own_tools_a_local_agent_is_made_with_at_run_time_are_judged_as_written() {
-        // `writer := claude.agent(~allow=a, ~deny=d, ~permission_mode=p)` with `a`, `d` and
+        // `writer := claude.agent(allow=a, deny=d, permission_mode=p)` with `a`, `d` and
         // `p` known when it runs: what the checker refuses at load fails the made agent with
         // its words, a plugin kind named by its key.
         use ir::SettingValue::Word;
@@ -1181,14 +1181,14 @@ mod tests {
                 "dont_ask",
                 &["Read", "Bash(make *)", "Bash(git diff *)"],
                 &["Bash"],
-                Some("~deny takes away Bash, which ~allow gives"),
+                Some("deny takes away Bash, which allow gives"),
             ),
             (
                 &scribe,
                 "dont_ask",
                 &["Read"],
                 &["Bash(rm *)"],
-                Some("@test/scribe.deep takes no rules in ~deny"),
+                Some("@test/scribe.deep takes no rules in deny"),
             ),
             (
                 &claude,
@@ -1215,7 +1215,7 @@ mod tests {
 
     #[test]
     fn an_empty_allow_is_written_and_an_unset_one_is_not() {
-        // `~allow=[ ]` gives the agent no tools, where no `~allow` gives it every tool, so
+        // `allow=[ ]` gives the agent no tools, where no `~allow` gives it every tool, so
         // the worker reads the two apart.
         let claude = declared("claude");
         let empty = ir::SettingValue::Value(Value::List(Vec::new()));
@@ -1228,7 +1228,7 @@ mod tests {
 
     #[test]
     fn a_call_sets_its_own_settings_in_place_of_the_agents() {
-        // `critic("p", ~model=m, ~effort=e, ~timeout=t)` with `m`, `e` and `t` known when it
+        // `critic("p", model=m, effort=e, timeout=t)` with `m`, `e` and `t` known when it
         // runs: each lowered as the agent's own, in its place, the rest kept as lowered.
         use ir::SettingValue::{Value as Val, Word};
         let text = |t: &str| Value::Str(t.into());
@@ -1461,12 +1461,12 @@ mod tests {
         };
         let root = format!(
             "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"; import \"workers\"\n\n\
-             lead :: claude.agent(~model=\"opus\")\n\n{}",
+             lead :: claude.agent(model=\"opus\")\n\n{}",
             service_src("watch")
         );
         let package = format!(
             "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"\n\n\
-             helper :: claude.agent(~model=\"sonnet\")\n\n{}",
+             helper :: claude.agent(model=\"sonnet\")\n\n{}",
             service_src("batch")
         );
         let config = crate::testload::v2(&[

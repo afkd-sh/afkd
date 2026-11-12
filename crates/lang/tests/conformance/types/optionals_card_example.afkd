@@ -32,7 +32,7 @@ go :: proc(p: str, name: str?, hooks: Map[str], key: str) {
   maybes := [ name, nil, "x" ]
   table := { a: name, b: nil }
   first := maybes[0] ?? table["a"] ?? "—"
-  $ echo #{first} #{named(nil)} #{named(name, ~fallback="ラベル")}
+  $ echo #{first} #{named(nil)} #{named(name, fallback="ラベル")}
 }
 
 Problem :: struct { reason: str, hint: str? }

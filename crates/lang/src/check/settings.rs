@@ -1097,7 +1097,7 @@ impl<'a> Checker<'a> {
         }
         let args: Vec<String> = written
             .iter()
-            .map(|(key, value)| format!("~{key}={value}"))
+            .map(|(key, value)| format!("{key}={value}"))
             .collect();
         self.push(
             file,
@@ -2093,9 +2093,9 @@ impl<'a> Checker<'a> {
                         ),
                         match &per_claim.session {
                             Some(session) => {
-                                format!("write ~session=.shared, or make a session with {session}(…)")
+                                format!("write session=.shared, or make a session with {session}(…)")
                             }
-                            None => "write ~session=.shared".to_owned(),
+                            None => "write session=.shared".to_owned(),
                         },
                     ),
                     Claimless::Slot(slot) => (
@@ -2105,13 +2105,13 @@ impl<'a> Checker<'a> {
                             self.at(slot.file, slot.service.name.span),
                             slot.kind
                         ),
-                        "drop ~session=.per_claim, or use the agent only under a claiming trigger"
+                        "drop session=.per_claim, or use the agent only under a claiming trigger"
                             .to_owned(),
                     ),
                 };
                 let diag = Diagnostic::error(
                     per_claim.span,
-                    "~session=.per_claim needs a trigger that claims work",
+                    "session=.per_claim needs a trigger that claims work",
                 )
                 .note(note)
                 .hint(hint);
@@ -2427,7 +2427,7 @@ mod tests {
         );
         assert!(
             matches!(claude.params.last().map(|p| &p.ty), Some(ParamTy::Tools)),
-            "claude.agent takes procs as ~tools"
+            "claude.agent takes procs as tools"
         );
         let other = claude.other.expect("claude notes codex's parameters");
         assert_eq!(other.whose, "a parameter of codex.agent");
@@ -2445,7 +2445,7 @@ mod tests {
         );
         assert!(
             matches!(codex.params.last().map(|p| &p.ty), Some(ParamTy::Tools)),
-            "codex.agent takes procs as ~tools"
+            "codex.agent takes procs as tools"
         );
         assert_eq!(
             codex.other.map(|o| o.whose).as_deref(),

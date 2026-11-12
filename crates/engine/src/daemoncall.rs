@@ -11,7 +11,7 @@ use afkd_lang::{daemon_endpoint, LifecycleAction};
 
 use crate::sync::StopToken;
 
-/// An `afkd.Daemon`, as `afkd.connect(endpoint, ~password)` names one (§14.7): the endpoint
+/// An `afkd.Daemon`, as `afkd.connect(endpoint, password=password)` names one (§14.7): the endpoint
 /// as written, what it dials, and the password the call gave, if any. Making one dials
 /// nothing and never fails: an endpoint that is not a `host[:port]` is the error of each call
 /// made with it. Two are equal when they were named alike. Its `Debug` leaves the password

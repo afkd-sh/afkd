@@ -3,8 +3,8 @@
 import "afkd"
 
 bad :: proc(argv: List[str], ints: List[int], maybe: str?) {
-  _ = sh([ "make", "test" ], ~timeout=1m) // error: sh takes a string // hint: write exec([ "make", "test" ], ~timeout=1m)
-  _ = sh([ "git", "tag", "日本 ✓" ], ~cwd="/srv", ~capture=false) // error: sh takes a string // hint: write exec([ "git", "tag", "日本 ✓" ], ~cwd="/srv", ~capture=false)
+  _ = sh([ "make", "test" ], timeout=1m) // error: sh takes a string // hint: write exec([ "make", "test" ], timeout=1m)
+  _ = sh([ "git", "tag", "日本 ✓" ], cwd="/srv", capture=false) // error: sh takes a string // hint: write exec([ "git", "tag", "日本 ✓" ], cwd="/srv", capture=false)
   _ = sh(argv) // error: sh takes a string // hint: write exec(argv)
   _ = sh(([ "ls" ])) // error: sh takes a string // hint: write exec(([ "ls" ]))
   _ = sh([]) // error: sh takes a string // hint: write exec([])
@@ -13,5 +13,5 @@ bad :: proc(argv: List[str], ints: List[int], maybe: str?) {
   _ = sh(maybe) // error: expected str, found str? // note: parameter cmd of sh takes a str // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
   _ = sh({K: "v"}) // error: expected str, found Map[str] // note: parameter cmd of sh takes a str
   _ = sh(nil) // error: expected str, found nil
-  _ = sh("./server --port 8788", ~detached=true, ~timeout=1m) // error: ~detached=true cannot take a timeout // hint: drop the timeout, or set ~detached=false
+  _ = sh("./server --port 8788", detached=true, timeout=1m) // error: detached=true cannot take a timeout // hint: drop the timeout, or set detached=false
 }

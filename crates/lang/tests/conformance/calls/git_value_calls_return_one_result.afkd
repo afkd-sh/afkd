@@ -13,7 +13,7 @@ landed :: proc(base: str) -> bool {
   $ echo #{git.changed_files(base)}
   b := git.current_branch() ?? "main"
   if git.rev_parse("HEAD") == nil { return false } // error: Result[str, git.Error] values cannot be compared // hint: read a result with match or ??
-  files := git.changed_files(base, ~to="feat/日本") ?? [ ]
+  files := git.changed_files(base, to="feat/日本") ?? [ ]
   ok := git.is_clean() ?? false
   git.is_clean() // error: expected bool, found Result[bool, git.Error] // note: landed returns bool (daemon.afkd:8)
 }

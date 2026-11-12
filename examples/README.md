@@ -46,12 +46,12 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`06-sandbox`](gallery/06-sandbox/) | A reusable `name :: sandbox { … }` policy applied two ways: a `with sandbox(name) { … }` region and the whole-service `sandbox name` setting. |
 | [`07-worktree`](gallery/07-worktree/) | `with git.worktree("<rev>") { for _ in 0..<3 { … if sh("cmd").error == nil { break } } }` — an isolated worktree with a retry loop. |
 | [`08-service-lifecycle`](gallery/08-service-lifecycle/) | `on_start` / `on_run` / `on_stop` — set up once, run each time, tear down defensively. |
-| [`09-agent-permissions`](gallery/09-agent-permissions/) | An agent with `~allow` / `~deny`, names and rules, a stricter second agent instead of a call-site override, and `fs.read_file` for a prompt file. |
+| [`09-agent-permissions`](gallery/09-agent-permissions/) | An agent with `allow` / `deny`, names and rules, a stricter second agent instead of a call-site override, and `fs.read_file` for a prompt file. |
 | [`10-shared-proc`](gallery/10-shared-proc/) | One `proc` called by two services. |
 | [`12-import`](gallery/12-import/) | `import "shared"` — a package directory whose definitions another file reaches as `shared.name`. |
 | [`13-environment`](gallery/13-environment/) | `env { … }` service baseline plus `with env.vars({ … }) { … }` — set environment variables and scope them to one block. |
-| [`14-parallel`](gallery/14-parallel/) | `parallel { … }` with `sh(…, ~timeout=…)` — run independent checks concurrently, joining fail-fast. |
-| [`15-background-service`](gallery/15-background-service/) | `sh(…, ~detached=true)` with `time.sleep`, `fs.is_file` and `on_stop` — supervise a long-running child process. |
+| [`14-parallel`](gallery/14-parallel/) | `parallel { … }` with `sh(…, timeout=…)` — run independent checks concurrently, joining fail-fast. |
+| [`15-background-service`](gallery/15-background-service/) | `sh(…, detached=true)` with `time.sleep`, `fs.is_file` and `on_stop` — supervise a long-running child process. |
 | [`16-control-flow`](gallery/16-control-flow/) | `if` / `&&` / `\|\|` / `!` / `else` / `fail(…)` over `sh(…).error` — guard on a short-circuiting condition, end the run explicitly, and fail on a missing value with `?? fail(…)`. |
 | [`19-monthly-report`](gallery/19-monthly-report/) | `service(monthly)` + `day` / `at` / `timezone` — run on given days of the month, including the `last` day. |
 | [`20-self-update`](gallery/20-self-update/) | `afkd.quit()` — pull, re-install, and quit the whole daemon; the process manager relaunches it into the freshly built binary. |
@@ -60,11 +60,11 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`23-service-control`](gallery/23-service-control/) | `afkd.stop` / `afkd.start` / `afkd.restart` / `afkd.run` — one service orchestrating others by name; plus `afkd.set_capacity` and `afkd.reset_capacity`, which hold a shared lane down for the length of a swap. |
 | [`24-constants`](gallery/24-constants/) | `NAME :: value` + `#{NAME}` and list `+` — name a value once and use, interpolate or extend it everywhere. |
 | [`25-service-instances`](gallery/25-service-instances/) | `instances N` + `AFKD_INSTANCE` — N independent copies of one service definition; `instances auto` (explained, not loaded — its pool needs a tracker plugin's claim-bearing trigger) grows on demand and retires an idle spare. |
-| [`26-file-guards`](gallery/26-file-guards/) | `fs.exists` / `fs.is_dir` / `fs.make_dir(…, ~parents=true)` — branch on on-disk state and make directories idempotently. |
+| [`26-file-guards`](gallery/26-file-guards/) | `fs.exists` / `fs.is_dir` / `fs.make_dir(…, parents=true)` — branch on on-disk state and make directories idempotently. |
 | [`27-config-reload`](gallery/27-config-reload/) | `afkd.reload()` — watch the config and reload it in place; re-read and reconcile without draining and bouncing the process. |
 | [`28-drop-in-directory`](gallery/28-drop-in-directory/) | `import "jobs"` — a package directory as a drop-in folder: every file in it loads, in no particular order. |
 | [`29-queue-priority`](gallery/29-queue-priority/) | `name :: queue` + a service's `queue name` and `priority high\|normal\|low` — a lane spanning services, and who a freed lane goes to next. |
-| [`30-procs-as-tools`](gallery/30-procs-as-tools/) | `~tools=[ run_check, bind(report, ~file=…) ]` with `///` lines, `@param` and `@return` — procs an agent may call, run as the config's own code. |
+| [`30-procs-as-tools`](gallery/30-procs-as-tools/) | `tools=[ run_check, bind(report, file=…) ]` with `///` lines, `@param` and `@return` — procs an agent may call, run as the config's own code. |
 
 > **`doctor` note:** there is no config keyword for host requirements. `afkd doctor`
 > *derives* its readiness probes from what a config uses — e.g. `06-sandbox` uses a

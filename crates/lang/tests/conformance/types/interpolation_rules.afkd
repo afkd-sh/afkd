@@ -5,7 +5,7 @@ import "agent:claude"
 MODEL :: "opus"
 
 builder :: claude.agent(
-  ~model="#{MODEL}",
+  model="#{MODEL}",
 )
 
 notify :: proc(repos: List[str], ports: Map[int], attempt: int, reason: str) {

@@ -15,7 +15,7 @@
 // from 1 to 2 renames it: `shard_worker` becomes `shard_worker.0`.
 //
 // The AUTHORED name addresses the whole family: `afkd.restart("shard_worker",
-// ~wait=true)` in another service's code, and `afkd restart shard_worker` from the shell,
+// wait=true)` in another service's code, and `afkd restart shard_worker` from the shell,
 // reach all three copies, while `afkd stop shard_worker.1` reaches that copy alone. So a
 // deploy step still says "restart the worker" once and means all of it.
 //

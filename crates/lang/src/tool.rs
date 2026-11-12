@@ -115,7 +115,7 @@ file_finding :: proc(
   path
 }
 
-finder :: claude.agent(~tools=[ file_finding ])
+finder :: claude.agent(tools=[ file_finding ])
 "#;
         let tools = tools(src, "finder");
         let [tool] = tools.as_slice() else {
@@ -207,7 +207,7 @@ GREETING :: "hello — こんにちは"
 /// @param loud Whether to shout it.
 say :: proc(text: str, loud: bool) { }
 
-greeter :: codex.agent(~tools=[ bind(say, ~text=GREETING) ])
+greeter :: codex.agent(tools=[ bind(say, text=GREETING) ])
 "#;
         let tools = tools(src, "greeter");
         let [tool] = tools.as_slice() else {

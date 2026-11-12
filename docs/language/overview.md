@@ -73,14 +73,14 @@ import "afkd"
 import "agent:claude"
 import "service:daily"
 
-fixer :: claude.agent(~timeout=1h)
+fixer :: claude.agent(timeout=1h)
 
 nightly :: service(daily) {
   at       "02:30"
   work_dir "/srv/app"
 
   on_run proc(run: afkd.Run) {
-    r := sh("cargo test", ~timeout=30m)
+    r := sh("cargo test", timeout=30m)
     if r.error != nil {
       match fixer("Fix the tests:\n#{r.stderr}") {
         .ok(_) => {
@@ -221,7 +221,7 @@ REVIEW :: ``
   Start the reply with `## Verdict`, then one line on why.
   ``
 
-coder :: claude.agent(~timeout=1h)
+coder :: claude.agent(timeout=1h)
 
 develop :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -302,7 +302,7 @@ SITES :: { blog: "/srv/blog", shop: "/srv/shop", "web-ui": "/srv/web-ui" }
 ci :: service(manual) {
   on_run proc(run: afkd.Run) {
     for check in CHECKS {
-      r := sh(check, ~timeout=10m)
+      r := sh(check, timeout=10m)
       if r.error != nil { fail("#{check}: #{r.error.message}") }
     }
     $ ls #{SITES["blog"]} #{SITES["web-ui"]}
@@ -346,7 +346,7 @@ Full rules: [constants](../lang-v2.md#41-constants), [locals](../lang-v2.md#72-d
 
 ### Inference and annotation
 
-Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: Result[str, claude.Error] = coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: List[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `~pause=30s`.
+Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: Result[str, claude.Error] = coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: List[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
 
 ```afkd
 import "afkd"
@@ -367,7 +367,7 @@ retry :: proc(cmd: str, tries := RETRIES, ~pause := 5s) -> bool {
 
 tests :: service(manual) {
   on_run proc(run: afkd.Run) {
-    passed := retry("cargo test", ~pause=30s)
+    passed := retry("cargo test", pause=30s)
     if !passed {
       fail("cargo test failed #{RETRIES} times")
     }
@@ -488,7 +488,7 @@ release :: service(manual) {
 }
 ```
 
-afkd's and plugins' own sets are written the same way in code, `~at=.top`, and in the call that makes an agent, `~effort=.high`, and as bare words in a setting: `keep_runs on_fail`.
+afkd's and plugins' own sets are written the same way in code, `at=.top`, and in the call that makes an agent, `effort=.high`, and as bare words in a setting: `keep_runs on_fail`.
 
 A member may carry values, each member its own: `failed(str, int)` declares their types in order, `.failed("clippy is red", 101)` builds one, and a `match` reads them by position, `.failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values; an enum whose members carry values does not interpolate, so match it first.
 
@@ -513,7 +513,7 @@ APP :: Repo{ path: "/srv/app", branch: "main", checks: [ "cargo test" ] }
 verify :: proc(repo: Repo) {
   $ git -C #{repo.path} checkout #{repo.branch}
   for check in repo.checks {
-    r := sh(check, ~timeout=30m)
+    r := sh(check, timeout=30m)
     if r.error != nil { fail("#{check}: #{r.error.message}") }
   }
 }
@@ -695,7 +695,7 @@ import "afkd"
 import "agent:claude"
 import "service:manual"
 
-reviewer :: claude.agent(~timeout=20m, ~model="opus")
+reviewer :: claude.agent(timeout=20m, model="opus")
 
 ask :: proc(who: claude.Agent, question: str) -> str {
   who(question) ?? ""
@@ -924,7 +924,7 @@ Full rules: [signature](../lang-v2.md#81-signature).
 
 ### Named arguments
 
-A `~` before a parameter makes it named-only, so the caller writes the `~` too, `~via="slack"`, or `~via` alone to pass a `via` in scope. A named-only parameter may be required, like `~via: str`, or have a default, like `~retries := 2`. The standard library works the same way: `sh("./smoke-test", ~timeout=10m)`.
+A `~` before a parameter makes it named-only, so the caller names it, `via="slack"`. A named-only parameter may be required, like `~via: str`, or have a default, like `~retries := 2`. The standard library works the same way: `sh("./smoke-test", timeout=10m)`.
 
 ```afkd
 import "afkd"
@@ -936,9 +936,9 @@ notify :: proc(channel: str, text: str, urgent := false, ~via: str, ~retries := 
 
 release :: service(manual) {
   on_run proc(run: afkd.Run) {
-    notify("ops", "release started", ~via="slack")
-    if sh("./smoke-test", ~timeout=10m).error != nil {
-      notify("ops", "smoke test failed", true, ~via="pager", ~retries=5)
+    notify("ops", "release started", via="slack")
+    if sh("./smoke-test", timeout=10m).error != nil {
+      notify("ops", "smoke test failed", true, via="pager", retries=5)
       fail("smoke test failed")
     }
   }
@@ -960,7 +960,7 @@ CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
 count_failures :: proc(checks: List[str]) -> int {
   failed := 0
   for check in checks {
-    if sh(check, ~timeout=20m).error != nil {
+    if sh(check, timeout=20m).error != nil {
       failed += 1
     }
   }
@@ -1069,7 +1069,7 @@ lint :: proc(dir: str) -> bool {
 }
 
 run_tests :: proc(dir: str) -> bool {
-  exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], ~timeout=20m).error == nil
+  exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=20m).error == nil
 }
 
 retry_with :: proc(step: proc(dir: str) -> bool, dir: str, tries := 3) -> bool {
@@ -1102,7 +1102,7 @@ release :: service(manual) {
 
 `sh`, the standard library, plugin actions and agents are not proc values: call those. Proc values never compare or interpolate. In the run tree, a call through a value shows the proc it ran.
 
-`bind` sets some of a proc's parameters and gives a proc value of the rest, so a proc that needs more than a type passes still goes where a value of that type does: with `report :: proc(run: afkd.Run, name: str)`, `run_all("/srv/app", bind(report, ~run))` passes a `proc(name: str)`. The values are copied when `bind` runs, never the variables.
+`bind` sets some of a proc's parameters and gives a proc value of the rest, so a proc that needs more than a type passes still goes where a value of that type does: with `report :: proc(run: afkd.Run, name: str)`, `run_all("/srv/app", bind(report, run=run))` passes a `proc(name: str)`. The values are copied when `bind` runs, never the variables.
 
 Full rules: [signature](../lang-v2.md#81-signature), [calling](../lang-v2.md#82-calling), [`bind`](../lang-v2.md#86-bind).
 
@@ -1121,7 +1121,7 @@ Paths :: List[str]
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd, ~timeout=20m).error == nil { return true }
+    if sh(cmd, timeout=20m).error == nil { return true }
     time.sleep(pause)
   }
   false
@@ -1209,12 +1209,12 @@ publish :: service(manual) {
       $ echo no old container to stop
     }
 
-    err := fs.remove_dir("dist/old — 古い", ~recursive=true)
+    err := fs.remove_dir("dist/old — 古い", recursive=true)
     if err != nil {
       $ echo kept #{err.path}: #{err.message}
     }
 
-    if !check(sh("cargo test", ~timeout=20m)) {
+    if !check(sh("cargo test", timeout=20m)) {
       fail("tests failed")
     }
 
@@ -1316,7 +1316,7 @@ Full rules: [`$` commands](../lang-v2.md#711--commands).
 
 ### `sh`
 
-`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. Its `cmd` is a string, which goes to `/bin/sh -c` as written, pipes, globs and `$VARS` included, and `#{x}` in it is inserted as is, without quoting: it is for shell syntax, like the whole commands in `CHECKS` below. `exec(argv)` takes the same named arguments and a list instead, a program and its arguments, `exec([ "docker", "stop", name ])`: no shell reads any item, and each one reaches the program as exactly one argument, so a value holding a space, a `;` or a `$` stays data. The run tree and run log show it as its command line, `docker stop 'my box'`. Every call is stopped after 10m unless it writes another `timeout`, and so is a `$` line; there is no "no limit", so a long command writes its bound. `~detached=true` returns as soon as the command has started, has no timeout, and cannot take one.
+`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. Its `cmd` is a string, which goes to `/bin/sh -c` as written, pipes, globs and `$VARS` included, and `#{x}` in it is inserted as is, without quoting: it is for shell syntax, like the whole commands in `CHECKS` below. `exec(argv)` takes the same named arguments and a list instead, a program and its arguments, `exec([ "docker", "stop", name ])`: no shell reads any item, and each one reaches the program as exactly one argument, so a value holding a space, a `;` or a `$` stays data. The run tree and run log show it as its command line, `docker stop 'my box'`. Every call is stopped after 10m unless it writes another `timeout`, and so is a `$` line; there is no "no limit", so a long command writes its bound. `detached=true` returns as soon as the command has started, has no timeout, and cannot take one.
 
 ```afkd
 import "afkd"
@@ -1329,14 +1329,14 @@ ci :: service(manual) {
 
   on_run proc(run: afkd.Run) {
     for check in CHECKS {
-      r := sh(check, ~timeout=20m)
+      r := sh(check, timeout=20m)
       if r.error != nil { fail("#{check}: #{r.error.message}") }
     }
-    build := sh("pnpm build", ~cwd="web", ~env={ NODE_ENV: "production" }, ~timeout=10m)
+    build := sh("pnpm build", cwd="web", env={ NODE_ENV: "production" }, timeout=10m)
     if build.error != nil { fail("pnpm build: #{build.error.message}") }
-    _ = sh("./serve-preview --port 4321", ~detached=true)
+    _ = sh("./serve-preview --port 4321", detached=true)
     for name in [ "preview old", "cache;stale" ] {
-      _ = exec([ "docker", "rm", "-f", name ], ~timeout=1m)
+      _ = exec([ "docker", "rm", "-f", name ], timeout=1m)
     }
   }
 }
@@ -1346,7 +1346,7 @@ Full rules: [prelude](../lang-v2.md#141-prelude).
 
 ### Command results
 
-`sh` returns an `afkd.Process_Result`: `code`, `stdout`, `stderr`, `error` and `duration`, its `error` an `afkd.Process_Error` that is `nil` when the program exited 0. It never fails the run by itself: check the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout (`error.message` is `timed out after 10m`), `127` when the program does not exist, and `~capture=false` leaves `stdout` and `stderr` empty.
+`sh` returns an `afkd.Process_Result`: `code`, `stdout`, `stderr`, `error` and `duration`, its `error` an `afkd.Process_Error` that is `nil` when the program exited 0. It never fails the run by itself: check the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout (`error.message` is `timed out after 10m`), `127` when the program does not exist, and `capture=false` leaves `stdout` and `stderr` empty.
 
 ```afkd
 import "afkd"
@@ -1356,7 +1356,7 @@ tidy_check :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: afkd.Run) {
-    r := sh("git status --porcelain", ~timeout=30s)
+    r := sh("git status --porcelain", timeout=30s)
     if r.error != nil {
       fail("git status exited #{r.code} after #{r.duration}: #{r.error.message}\n#{r.stderr}")
     }
@@ -1378,7 +1378,7 @@ An agent is a named, pre-tuned worker with a deadline: a coding agent you call w
 
 ### Making an agent
 
-`name :: claude.agent(...)` makes one. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "agent:claude"` gives `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a named argument: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `allow` and `deny` for claude. A word is an enum's member, `~effort=.high`, and a list is a list, `~allow=[ "Bash", "Read" ]`. An agent's own tools are what `allow` gives and `deny` takes away, each item a tool's name, `"Edit"`, or a rule, `"Bash(git push *)"`, that gives or takes the part of a tool it matches. With no `allow` the agent has every tool. `allow` bounds the built-in tools alone: an MCP tool stays loaded whatever it names, and `~deny=[ "mcp__*" ]` takes them away. An argument the kind does not take is a load error.
+`name :: claude.agent(...)` makes one. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "agent:claude"` gives `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a named argument: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `allow` and `deny` for claude. A word is an enum's member, `effort=.high`, and a list is a list, `allow=[ "Bash", "Read" ]`. An agent's own tools are what `allow` gives and `deny` takes away, each item a tool's name, `"Edit"`, or a rule, `"Bash(git push *)"`, that gives or takes the part of a tool it matches. With no `allow` the agent has every tool. `allow` bounds the built-in tools alone: an MCP tool stays loaded whatever it names, and `deny=[ "mcp__*" ]` takes them away. An argument the kind does not take is a load error.
 
 ```afkd
 import "afkd"
@@ -1387,15 +1387,15 @@ import "agent:codex"
 import "service:manual"
 
 builder :: claude.agent(
-  ~timeout=4h,
-  ~model="opus",
-  ~effort=.high,
-  ~permission_mode=.bypass_permissions,
-  ~allow=[ "Bash", "Edit", "Read", "Write" ],
-  ~deny=[ "Bash(git push *)" ],
+  timeout=4h,
+  model="opus",
+  effort=.high,
+  permission_mode=.bypass_permissions,
+  allow=[ "Bash", "Edit", "Read", "Write" ],
+  deny=[ "Bash(git push *)" ],
 )
 
-reviewer :: codex.agent(~timeout=20m, ~model="gpt-5.1-codex", ~effort=.high)
+reviewer :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high)
 
 develop :: service(manual) {
   work_dir "/srv/app"
@@ -1419,7 +1419,7 @@ Declared with `:=` instead, an agent is a local, made each time its code runs wi
 import "agent:claude"
 
 pick :: proc(model: str) -> str {
-  writer := claude.agent(~model)
+  writer := claude.agent(model=model)
 
   writer("write one line about #{model}") ?? fail("no line")
 }
@@ -1429,7 +1429,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 
 ### Calling an agent
 
-`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `Result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `.err`, so read it with `match coder(prompt) { .ok(said) => …; .err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, ~model="opus", ~effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
+`coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `Result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `.err`, so read it with `match coder(prompt) { .ok(said) => …; .err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
 
 ```afkd
 import "afkd"
@@ -1439,14 +1439,14 @@ import "std:fs"
 
 PROMPTS :: "/srv/prompts"
 
-coder :: claude.agent(~timeout=2h)
+coder :: claude.agent(timeout=2h)
 
 develop :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: afkd.Run) {
     for attempt in 1..<4 {
-      if sh("cargo test", ~timeout=20m).error == nil {
+      if sh("cargo test", timeout=20m).error == nil {
         break
       }
       _ = coder("The tests fail. Implement task.md, try #{attempt} of 3.")
@@ -1483,7 +1483,7 @@ import "afkd"
 import "agent:claude"
 import "service:manual"
 
-critic :: claude.agent(~timeout=15m, ~model="sonnet")
+critic :: claude.agent(timeout=15m, model="sonnet")
 
 review :: service(manual) {
   work_dir "/srv/app"
@@ -1527,7 +1527,7 @@ Finding :: struct {
   why: str,
 }
 
-auditor :: claude.agent[List[Finding]](~timeout=15m, ~model="sonnet")
+auditor :: claude.agent[List[Finding]](timeout=15m, model="sonnet")
 
 audit :: service(manual) {
   work_dir "/srv/app"
@@ -1551,7 +1551,7 @@ Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 
 ### Sessions
 
-`~session=.fresh`, the default, starts every call cold. `~session=.shared` keeps one conversation for the agent in each service that uses it. `~session=.per_claim` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work.
+`session=.fresh`, the default, starts every call cold. `session=.shared` keeps one conversation for the agent in each service that uses it. `session=.per_claim` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work.
 
 ```afkd
 import "afkd"
@@ -1559,9 +1559,9 @@ import "agent:claude"
 import "service:manual"
 import "@acme/kanban"
 
-worker :: claude.agent(~timeout=2h, ~session=.per_claim)
+worker :: claude.agent(timeout=2h, session=.per_claim)
 
-pairing :: claude.agent(~timeout=30m, ~session=.shared)
+pairing :: claude.agent(timeout=30m, session=.shared)
 
 develop :: service(kanban) {
   board     "Engineering"
@@ -1585,14 +1585,14 @@ chat :: service(manual) {
 }
 ```
 
-The setting governs every call to the agent. Code that picks which calls share a conversation makes one as a value: `claude.session(agent)`, with no key or a `nil` one, starts a conversation that lasts the run, and `claude.session(agent, ~key=key)` resumes the one kept under `key` for this service and agent, across runs. Calling it, `chat(prompt)`, continues the conversation, with the same result as a call to the agent, and `chat.cost`, `chat.turns` and `chat.duration` sum the calls on it. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Calls on one conversation take turns, even from two `parallel` branches.
+The setting governs every call to the agent. Code that picks which calls share a conversation makes one as a value: `claude.session(agent)`, with no key or a `nil` one, starts a conversation that lasts the run, and `claude.session(agent, key=key)` resumes the one kept under `key` for this service and agent, across runs. Calling it, `chat(prompt)`, continues the conversation, with the same result as a call to the agent, and `chat.cost`, `chat.turns` and `chat.duration` sum the calls on it. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Calls on one conversation take turns, even from two `parallel` branches.
 
 ```afkd
 import "afkd"
 import "agent:claude"
 import "service:manual"
 
-pairing :: claude.agent(~timeout=30m)
+pairing :: claude.agent(timeout=30m)
 
 review :: proc(chat: claude.Session) {
   match chat("List the risks in what you just wrote.") {
@@ -1614,7 +1614,7 @@ change :: service(manual) {
     }
     review(chat)
 
-    notes := claude.session(pairing, ~key="release-notes")
+    notes := claude.session(pairing, key="release-notes")
     _ = notes("Add today's change to the notes — 変更点.")
     $ echo "the change took #{chat.turns} turns, #{pairing.turns} in all"
   }
@@ -1625,7 +1625,7 @@ Full rules: [sessions](../lang-v2.md#94-sessions) and [session values](../lang-v
 
 ### Procs as tools
 
-`~tools` hands a claude or codex agent procs it may call. The agent picks when, and with what arguments, and reads what the proc returns, while the proc runs as the config's own code, in the work dir, environment and sandbox of the code that called the agent. A proc's `///` lines are the tool's description, `@param <name> <text>` describes a parameter and `@return <text>` the value, and its parameters and return are JSON data. `bind` sets a parameter the agent should not see.
+`tools` hands a claude or codex agent procs it may call. The agent picks when, and with what arguments, and reads what the proc returns, while the proc runs as the config's own code, in the work dir, environment and sandbox of the code that called the agent. A proc's `///` lines are the tool's description, `@param <name> <text>` describes a parameter and `@return <text>` the value, and its parameters and return are JSON data. `bind` sets a parameter the agent should not see.
 
 ```afkd
 import "afkd"
@@ -1637,7 +1637,7 @@ import "std:io"
 /// @param target The make target, such as lint or test.
 /// @return Whether it passed.
 make :: proc(target: str) -> bool {
-  exec([ "make", target ], ~timeout=10m).error == nil
+  exec([ "make", target ], timeout=10m).error == nil
 }
 
 /// Notes a finding in the run's report.
@@ -1649,8 +1649,8 @@ note :: proc(report: str, text: str) {
 fix :: service(manual) {
   on_run proc(run: afkd.Run) {
     fixer := claude.agent[str](
-      ~allow=[ "Read", "Edit" ],
-      ~tools=[ make, bind(note, ~report="#{run.scratch_dir}/report.md") ],
+      allow=[ "Read", "Edit" ],
+      tools=[ make, bind(note, report="#{run.scratch_dir}/report.md") ],
     )
     match fixer("Make lint and test pass; note anything you could not fix.") {
       .ok(summary) => io.println(summary)
@@ -1685,7 +1685,7 @@ repo_jail :: sandbox {
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
-fixer :: claude.agent(~timeout=1h)
+fixer :: claude.agent(timeout=1h)
 
 nightly :: service(daily) {
   at "02:30"
@@ -1694,7 +1694,7 @@ nightly :: service(daily) {
   sandbox  repo_jail
 
   on_run proc(run: afkd.Run) {
-    r := sh("cargo test --offline", ~timeout=30m)
+    r := sh("cargo test --offline", timeout=30m)
     if r.error != nil {
       match fixer("Fix the failing tests:\n#{r.stderr}") {
         .ok(_) => { }
@@ -1750,7 +1750,7 @@ import "std:git"
 
 REPO :: "/srv/app"
 
-reviewer :: claude.agent(~timeout=30m)
+reviewer :: claude.agent(timeout=30m)
 
 review_master :: service(manual) {
   work_dir REPO
@@ -1834,7 +1834,7 @@ release_check :: service(manual) {
           if fs.is_file("SKIP_CHECKS") {
             return
           }
-          if sh("cargo test --release", ~timeout=45m).error != nil {
+          if sh("cargo test --release", timeout=45m).error != nil {
             fail("the release branch fails its tests")
           }
           $ cargo bench --no-run
@@ -1873,7 +1873,7 @@ ci :: service(manual) {
         $ pnpm --dir web build
       }
       {
-        r := sh("cargo test --workspace", ~timeout=30m)
+        r := sh("cargo test --workspace", timeout=30m)
         $ echo tests took #{r.duration} >> #{log_file}
         if r.error != nil {
           fail("cargo test: #{r.error.message}")
@@ -1904,7 +1904,7 @@ backup :: service(daily) {
     parallel(max=2) for name, path in SITES {
       r := exec(
         [ "rsync", "-a", "--delete", "#{path}/", "backup.internal:/backups/#{name}/" ],
-        ~timeout=1h,
+        timeout=1h,
       )
       if r.error != nil { fail("backup #{name}: #{r.error.message}") }
     }
@@ -1933,7 +1933,7 @@ rollout :: service(manual) {
       $ ./smoke api
     }
     parallel(max=3) for host in HOSTS {
-      if exec([ "./deploy", host ], ~timeout=15m).error != nil {
+      if exec([ "./deploy", host ], timeout=15m).error != nil {
         $ ./page-ops #{host} "deploy failed, carrying on"
       }
     }
@@ -1951,7 +1951,7 @@ A service is a supervised unit: one trigger, named in its header, and up to thre
 
 ### Slots
 
-`on_start proc()` runs once when the service starts, `on_run` once per run, and `on_stop proc()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would hold the stop until its timeout, so a long-running helper starts in `on_start` with `sh(..., ~detached=true)` and is killed in `on_stop`. Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parentheses written even when it takes nothing. A slot may name a proc of its type instead, `on_run build` with `build :: proc(run: afkd.Run) { … }`, so two services that run the same steps share one proc, each running it in its own `work_dir` and sandbox.
+`on_start proc()` runs once when the service starts, `on_run` once per run, and `on_stop proc()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would hold the stop until its timeout, so a long-running helper starts in `on_start` with `sh(..., detached=true)` and is killed in `on_stop`. Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parentheses written even when it takes nothing. A slot may name a proc of its type instead, `on_run build` with `build :: proc(run: afkd.Run) { … }`, so two services that run the same steps share one proc, each running it in its own `work_dir` and sandbox.
 
 ```afkd
 import "afkd"
@@ -1967,9 +1967,9 @@ preview :: service(interval) {
   stop_on_fail true
 
   on_start proc() {
-    err := fs.make_dir(CACHE, ~parents=true)
+    err := fs.make_dir(CACHE, parents=true)
     if err != nil { fail("cannot make #{CACHE}: #{err.message}") }
-    server := exec([ "./serve-preview", "--port", "4321", "--root", CACHE ], ~detached=true)
+    server := exec([ "./serve-preview", "--port", "4321", "--root", CACHE ], detached=true)
     if server.error != nil { fail("preview server: #{server.error.message}") }
   }
 
@@ -1979,7 +1979,7 @@ preview :: service(interval) {
 
   on_stop proc() {
     $ pkill -f 'serve-preview --port 4321' || true
-    _ = fs.remove_dir(CACHE, ~recursive=true, ~force=true)
+    _ = fs.remove_dir(CACHE, recursive=true, force=true)
   }
 }
 ```
@@ -2285,7 +2285,7 @@ import "agent:claude"
 import "std:fs"
 import "@acme/kanban"
 
-coder :: claude.agent(~timeout=2h, ~session=.per_claim)
+coder :: claude.agent(timeout=2h, session=.per_claim)
 
 work :: proc(run: afkd.Run, card: kanban.Card) {
   task := ""
@@ -2340,7 +2340,7 @@ develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
     added := kanban.add_member(card)
     if added != nil { fail("kanban.add_member: #{added.message}") }
-    moved := kanban.move_to(card, "In Progress", ~at=.top)
+    moved := kanban.move_to(card, "In Progress", at=.top)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
   }
 
@@ -2349,7 +2349,7 @@ develop :: service(kanban) {
   }
 
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    moved := kanban.move_to(card, "Review", ~at=.top)
+    moved := kanban.move_to(card, "Review", at=.top)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
     _ = kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
   }
@@ -2359,7 +2359,7 @@ develop :: service(kanban) {
   }
 
   on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    _ = kanban.move_to(card, "Backlog", ~at=.bottom)
+    _ = kanban.move_to(card, "Backlog", at=.bottom)
     if outcome.error != nil {
       _ = kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error.message}")
     }
@@ -2390,7 +2390,7 @@ develop :: service(kanban) {
   work_dir "/srv/app"
 
   on_run proc(run: afkd.Run, card: kanban.Card) {
-    tests := sh("cargo test --workspace", ~timeout=30m)
+    tests := sh("cargo test --workspace", timeout=30m)
     if tests.error != nil {
       r := kanban.add_label(card, "needs-help")
       if r != nil {
@@ -2399,7 +2399,7 @@ develop :: service(kanban) {
       fail("the tests fail: #{tests.error.message}")
     }
     _ = report(card, "Tests pass for #{card.key}, run #{run.id}.")
-    err := kanban.move_to(card, "Review", ~at=.bottom)
+    err := kanban.move_to(card, "Review", at=.bottom)
     if err != nil {
       fail("cannot move #{card.key}: #{err.message}")
     }
@@ -2503,7 +2503,7 @@ Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority)
 
 ### Controlling services
 
-`afkd.start`, `afkd.stop`, `afkd.restart` and `afkd.run` take a service's name as a string, `"web"`, or `self`, and the named arguments `wait` and `timeout`. A name written in a daemon config's code is checked when the config loads, so a misspelt one fails the load with the name it meant. `wait` is `false` unless written: the call sends the action and returns. `~wait=true` waits for it, bounded by `timeout`, 10m unless written; on expiry the call returns an `afkd.Daemon_Error` and the action still goes ahead. `afkd.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
+`afkd.start`, `afkd.stop`, `afkd.restart` and `afkd.run` take a service's name as a string, `"web"`, or `self`, and the named arguments `wait` and `timeout`. A name written in a daemon config's code is checked when the config loads, so a misspelt one fails the load with the name it meant. `wait` is `false` unless written: the call sends the action and returns. `wait=true` waits for it, bounded by `timeout`, 10m unless written; on expiry the call returns an `afkd.Daemon_Error` and the action still goes ahead. `afkd.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
 
 ```afkd
 import "afkd"
@@ -2515,7 +2515,7 @@ web :: service(manual) {
   work_dir "/srv/app"
 
   on_start proc() {
-    server := sh("./serve --port 8080", ~detached=true)
+    server := sh("./serve --port 8080", detached=true)
     if server.error != nil { fail("server: #{server.error.message}") }
   }
 
@@ -2540,12 +2540,12 @@ maintenance :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: afkd.Run) {
-    err := afkd.stop("web", ~wait=true, ~timeout=2m)
+    err := afkd.stop("web", wait=true, timeout=2m)
     if err != nil { fail("afkd.stop: #{err.message}") }
     $ ./migrate --apply
-    err = afkd.start("web", ~wait=true)
+    err = afkd.start("web", wait=true)
     if err != nil { fail("afkd.start: #{err.message}") }
-    _ = afkd.run("warm_cache", ~wait=true)
+    _ = afkd.run("warm_cache", wait=true)
   }
 }
 
@@ -2559,8 +2559,8 @@ watchdog :: service(interval) {
       _ = afkd.stop(self)
       return
     }
-    if sh("curl -fsS http://127.0.0.1:8080/health", ~timeout=10s).error != nil {
-      _ = afkd.restart("web", ~wait=true)
+    if sh("curl -fsS http://127.0.0.1:8080/health", timeout=10s).error != nil {
+      _ = afkd.restart("web", wait=true)
     }
   }
 }
@@ -2629,7 +2629,7 @@ config_watch :: service(fswatch) {
   debounce 2s
 
   on_run proc(run: afkd.Run, changes: List[str]) {
-    check := sh("afkd validate", ~timeout=1m)
+    check := sh("afkd validate", timeout=1m)
     if check.error != nil {
       fail("#{len(changes)} changed file(s), and the config does not load:\n#{check.stdout}")
     }
@@ -2664,15 +2664,15 @@ import "std:env"
 
 release :: service(manual) {
   on_run proc(run: afkd.Run) {
-    orion := afkd.connect("orion", ~password=env.get("ORION_PASSWORD"))
-    lab := afkd.connect("lab.internal:9000", ~password=env.get("LAB_PASSWORD"))
+    orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
+    lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
     for host in [ orion, lab ] {
-      err := afkd.stop("lunchbox.develop", ~wait=true, ~daemon=host, ~timeout=30m)
+      err := afkd.stop("lunchbox.develop", wait=true, daemon=host, timeout=30m)
       if err != nil { fail("stop: #{err.message}") }
     }
     $ ./publish-release
-    _ = afkd.start("lunchbox.develop", ~wait=true, ~daemon=orion)
-    _ = afkd.start("lunchbox.develop", ~wait=true, ~daemon=lab)
+    _ = afkd.start("lunchbox.develop", wait=true, daemon=orion)
+    _ = afkd.start("lunchbox.develop", wait=true, daemon=lab)
   }
 }
 ```

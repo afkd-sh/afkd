@@ -33,7 +33,7 @@ main :: proc(args: List[str]) {
   x: Row = json.decode(t, Row) // error: expected Row, found Result[Row, json.Error] // note: local x is declared here (daemon.afkd:33)
   y := json.decode(t, Row) ?? fail("no row")
   _ = json.decode(t, Rwo) // error: unknown type "Rwo" // hint: did you mean "Row"?
-  _ = json.decode(t, ~T=List[Row?]) // error: T is positional // hint: pass it in its place
+  _ = json.decode(t, T=List[Row?]) // error: T is positional // hint: pass it in its place
   _ = json.decode(t, Row??) // error: a type is optional once // hint: write `Row?`
   _ = len(List[int]?) // error: a type is not a value // hint: ?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes
   io.println(List[Row?]) // error: a type is not a value // hint: only json.decode takes a type, as its second argument: json.decode(text, List[Row])

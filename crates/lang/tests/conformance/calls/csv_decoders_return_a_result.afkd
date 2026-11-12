@@ -16,12 +16,12 @@ tally :: proc(text: str) -> (List[Map[str]], List[List[str]], str) {
       fail("#{at}: #{err.message}")
     }
   }
-  rows := csv.decode_rows(text, ~sep=(";")) ?? [ ]
-  match csv.decode(text, ~sep=COMMA) {
+  rows := csv.decode_rows(text, sep=(";")) ?? [ ]
+  match csv.decode(text, sep=COMMA) {
     .ok(_) => $ echo decoded
     .err(late) => return [ ], [ ], late.message
   }
-  out: str = csv.encode(rows, ~sep="\t") + csv.encode([ [ "日本", "✓" ] ])
+  out: str = csv.encode(rows, sep="\t") + csv.encode([ [ "日本", "✓" ] ])
   _ = csv.decode_rows(csv.encode(rows))
   return maps, rows, out
 }

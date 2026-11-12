@@ -175,7 +175,7 @@ fn config(home: &Path) -> String {
 import "@test/kanban"
 
 ping :: proc() {{
-  kanban.note("from a proc — プロック ✓", ~labels=["proc"])
+  kanban.note("from a proc — プロック ✓", labels=["proc"])
 }}
 
 digest :: service(interval) {{
@@ -186,7 +186,7 @@ digest :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
-    kanban.note("from on_run — #{{run.id}}", ~labels=["on_run"])
+    kanban.note("from on_run — #{{run.id}}", labels=["on_run"])
     ping()
   }}
 }}
@@ -197,7 +197,7 @@ develop :: service(kanban) {{
   max_attempts 1
 
   on_run proc(run: afkd.Run, card: kanban.Card) {{
-    kanban.note("from the trigger — #{{card.key}}", ~labels=["trigger"])
+    kanban.note("from the trigger — #{{card.key}}", labels=["trigger"])
   }}
 }}
 "#,

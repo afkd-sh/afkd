@@ -1,0 +1,48 @@
+// case: fail
+// spec: 6.6, 3.7
+// A call has no short form: `~name` alone is the error a `~` at a call is, whose hint writes
+// `name=name`, and `~a.b` and `~f()` are the same error, whose hints write `b=a.b` and
+// `name=f()`. Each is bound as its hint writes it: `~pause` with a `pause` in scope reports
+// nothing more, and `~effort` or `~at` with nothing of that name in scope reports what
+// `effort=effort` would, on an agent made at load and a plugin action; `~f()` has no name to
+// bind and is dropped.
+import "afkd"
+import "service:manual"
+import "agent:claude"
+import "@test/kanban"
+
+Config :: struct { pause: duration, tries: int }
+
+writer :: claude.agent(~effort) // error: a named argument takes no ~ // hint: write effort=effort // error: unknown name "effort" // note: an enum value is written with a leading dot // hint: write one of .low, .medium, .high, .xhigh or .max
+
+deploy :: proc(name: str, ~pause := 5s) -> str {
+  "#{name} #{pause}"
+}
+
+pick :: proc() -> duration {
+  1m
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    cfg := Config{ pause: 2m, tries: 3 }
+    pause := 90s
+    a := deploy("café — カフェ", ~pause) // error: a named argument takes no ~ // hint: write pause=pause
+    b := deploy("x", ~cfg.pause) // error: a named argument takes no ~ // hint: write pause=cfg.pause
+    c := deploy("x", ~pick()) // error: a named argument takes no ~ // hint: write name=pick()
+    $ echo "#{a} #{b} #{c}"
+  }
+}
+
+develop :: service(kanban) {
+  board     "https://kanban.example/b/1"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs"
+  on_claim proc(card: kanban.Card) {
+    _ = kanban.move_to(card, "In Progress — 進行中 ✓", ~at) // error: a named argument takes no ~ // hint: write at=at // error: unknown name "at" // note: an enum value is written with a leading dot // hint: write one of .top or .bottom
+  }
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ make
+  }
+}

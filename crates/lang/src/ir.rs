@@ -111,7 +111,7 @@ pub struct Agent {
     pub tools: Vec<Tool>,
 }
 
-/// An agent a local's call makes when its code runs, `writer := claude.agent(~model=m)`
+/// An agent a local's call makes when its code runs, `writer := claude.agent(model=m)`
 /// (§9.1): what was known at load in its base, and each argument that was not, set over
 /// it each time the call runs.
 #[derive(Debug, Clone, PartialEq, Eq)]

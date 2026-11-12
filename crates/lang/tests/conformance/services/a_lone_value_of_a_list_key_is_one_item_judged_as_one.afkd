@@ -15,8 +15,8 @@ loose :: sandbox {
 }
 
 coder :: claude.agent(
-  ~skills=[ "missing-日本" ], // warning: skill "missing-日本" is not provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
-  ~allow=[ "Bash" ],
+  skills=[ "missing-日本" ], // warning: skill "missing-日本" is not provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+  allow=[ "Bash" ],
 )
 
 docs :: service(fswatch) {

@@ -610,11 +610,11 @@ s :: service(interval) {
 
 // The critic: a model afkd's list does not carry yet.
 critic :: claude.agent(
-  ~timeout=20m,
-  ~model="claude-sonnet-6",
+  timeout=20m,
+  model="claude-sonnet-6",
 )
 
-reviewer :: codex.agent(~model="gpt-5.1-codex")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 "#,
             ),
         ]);
@@ -627,18 +627,18 @@ reviewer :: codex.agent(~model="gpt-5.1-codex")
         );
         assert_eq!(
             found[0].rendered,
-            "agents/agents.afkd:6:10: warning: unknown-model: unrecognized model \
+            "agents/agents.afkd:6:9: warning: unknown-model: unrecognized model \
              `claude-sonnet-6` in agent `agents.critic` — forwarded to the worker as written\n  \
-             ~model=\"claude-sonnet-6\",\n         ^^^^^^^^^^^^^^^^^\n",
+             model=\"claude-sonnet-6\",\n        ^^^^^^^^^^^^^^^^^\n",
         );
 
         // A near miss is hinted with the model it misses.
         let (_home, root) = write_tree(&[(
             "daemon.afkd",
-            "import \"agent:claude\"\n\nbot :: claude.agent(~model=\"opus-4-8\")\n",
+            "import \"agent:claude\"\n\nbot :: claude.agent(model=\"opus-4-8\")\n",
         )]);
         let found = lint(&root);
-        assert_eq!(headlines(&found), vec![("unknown-model", "daemon.afkd:3:28: warning: unknown-model: unrecognized model `opus-4-8` in agent `bot` — forwarded to the worker as written")]);
+        assert_eq!(headlines(&found), vec![("unknown-model", "daemon.afkd:3:27: warning: unknown-model: unrecognized model `opus-4-8` in agent `bot` — forwarded to the worker as written")]);
         assert!(
             found[0]
                 .rendered
@@ -650,7 +650,7 @@ reviewer :: codex.agent(~model="gpt-5.1-codex")
 
     #[test]
     fn a_config_finding_off_its_needle_sits_under_the_lines_first_character() {
-        let file = SourceFile::new("daemon.afkd", "a\n\t  ~model=MODEL\r\n");
+        let file = SourceFile::new("daemon.afkd", "a\n\t  model=MODEL\r\n");
         let at = |needle: &str| {
             let span = needle_span(
                 &file,
@@ -664,7 +664,7 @@ reviewer :: codex.agent(~model="gpt-5.1-codex")
             );
             (file.position(span.start).col, span.end - span.start)
         };
-        assert_eq!(at("MODEL"), (11, 5), "on the needle");
+        assert_eq!(at("MODEL"), (10, 5), "on the needle");
         assert_eq!(
             at("\"MODEL\""),
             (4, 0),

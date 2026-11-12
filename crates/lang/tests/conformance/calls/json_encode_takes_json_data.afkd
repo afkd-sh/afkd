@@ -30,8 +30,8 @@ main :: proc(args: List[str]) {
   ]
   text := json.encode(row)
   n := len(text)
-  pretty := json.encode(tree, ~indent=true)
+  pretty := json.encode(tree, indent=true)
   flag := len(args) > 1
-  either := json.encode(texts, ~indent=flag)
+  either := json.encode(texts, indent=flag)
   all: List[str] = texts
 }

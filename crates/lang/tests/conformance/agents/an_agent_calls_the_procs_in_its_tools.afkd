@@ -1,12 +1,12 @@
 // case: check
 // spec: 9.8, 9.1, 9.3
-// `~tools` takes procs: a claude or codex agent's, declared or local, and a call's, which
+// `tools` takes procs: a claude or codex agent's, declared or local, and a call's, which
 // takes the agent's place for that call. Each proc is described, each parameter the agent
 // sets has an `@param` and each value returned an `@return`, and every one of them is JSON
 // data: a str, int, float, bool, enum, enum carrying values, struct, recursive struct, List,
 // Map or optional, nested, and a named-only parameter with a default or without. A `bind`
 // sets a parameter the agent never sees, which needs neither an `@param` nor a JSON form.
-// An empty `~tools` gives no tools, and takes the agent's away for a call.
+// An empty `tools` gives no tools, and takes the agent's away for a call.
 import "afkd"; import "std:io"
 import "agent:claude"; import "agent:codex"
 import "service:manual"
@@ -35,7 +35,7 @@ GREETING :: "hello — こんにちは"
 /// @param name The make target, such as lint or test.
 /// @return Whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
-  r := exec([ "make", name ], ~timeout=10m)
+  r := exec([ "make", name ], timeout=10m)
   Check{ name, ok: r.error == nil, log: r.stdout + r.stderr }
 }
 
@@ -82,9 +82,9 @@ say :: proc(text: str) {
   io.println(text)
 }
 
-fixer :: claude.agent(~model="opus", ~tools=[ run_check, file_finding ])
-greeter :: codex.agent(~tools=[ bind(say, ~text=GREETING) ])
-bare :: claude.agent(~tools=[ ])
+fixer :: claude.agent(model="opus", tools=[ run_check, file_finding ])
+greeter :: codex.agent(tools=[ bind(say, text=GREETING) ])
+bare :: claude.agent(tools=[ ])
 
 ci :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -94,13 +94,13 @@ ci :: service(manual) {
     list_dir :: proc(dir: str) -> List[str] {
       [ dir ]
     }
-    local := codex.agent(~model="gpt-5.1-codex", ~tools=[ run_check, list_dir ])
+    local := codex.agent(model="gpt-5.1-codex", tools=[ run_check, list_dir ])
     _ = local("Run the checks.")
-    _ = fixer("Make every check pass.", ~tools=[ list_dir ])
-    _ = fixer("Say what you changed.", ~tools=[ ])
+    _ = fixer("Make every check pass.", tools=[ list_dir ])
+    _ = fixer("Say what you changed.", tools=[ ])
     _ = bare("Summarise the repo.")
     chat := claude.session(fixer)
-    _ = chat("Go on.", ~tools=[ run_check ])
+    _ = chat("Go on.", tools=[ run_check ])
     _ = greeter("Greet the team.")
   }
 }
@@ -108,7 +108,7 @@ ci :: service(manual) {
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, card: kanban.Card) {
-    creator := claude.agent(~allow=[ "Read" ])
-    _ = creator("Groom «#{card.title}».", ~tools=[ bind(comment, ~card) ])
+    creator := claude.agent(allow=[ "Read" ])
+    _ = creator("Groom «#{card.title}».", tools=[ bind(comment, card=card) ])
   }
 }

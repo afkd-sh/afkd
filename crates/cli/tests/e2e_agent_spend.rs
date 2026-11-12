@@ -25,7 +25,7 @@ fn config(work: &Path) -> String {
     format!(
         r#"import "afkd"; import "std:io"; import "service:interval"; import "agent:claude"
 
-adder :: claude.agent[int](~timeout=5m)
+adder :: claude.agent[int](timeout=5m)
 
 double :: proc(x: int) -> int {{
   sum := adder("add #{{x}} and #{{x}}") ?? fail("no sum")

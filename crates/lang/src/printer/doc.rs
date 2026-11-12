@@ -513,11 +513,11 @@ mod tests {
         let doc = Doc::Concat(vec![
             Doc::text("r := sh("),
             fence,
-            Doc::text(", ~timeout=5m)"),
+            Doc::text(", timeout=5m)"),
         ]);
         assert_eq!(
             render(&doc, 2),
-            "r := sh(```\n  echo hi\n\n  echo there  \n  ```\n  , ~timeout=5m)"
+            "r := sh(```\n  echo hi\n\n  echo there  \n  ```\n  , timeout=5m)"
         );
     }
 }

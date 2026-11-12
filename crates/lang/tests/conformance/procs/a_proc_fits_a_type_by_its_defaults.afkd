@@ -30,7 +30,7 @@ once :: proc(step: proc(c: str, t: int = _) -> bool) -> bool {
 }
 
 paced :: proc(step: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool) -> bool {
-  step("cargo test", ~pause=1m)
+  step("cargo test", pause=1m)
 }
 
 go :: proc() {

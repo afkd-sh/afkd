@@ -78,7 +78,7 @@ pub enum Value {
     Instance(Box<Instance>),
     /// A proc (§8.1): code, not data.
     Proc(ProcRef),
-    /// A proc with some of its parameters set (§8.6), `bind(comment, ~text="hi")`: code,
+    /// A proc with some of its parameters set (§8.6), `bind(comment, text="hi")`: code,
     /// and the values it was bound to.
     Bound(Box<BoundProc>),
     /// `nil`: a `T?` that holds nothing (§5.7).
@@ -231,7 +231,7 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
 /// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
 /// `Repo{ branch: "main", path: "/srv" }`, `.failed("red", 101)`, a std error as a struct of
 /// its fields, `Error{ message: "not a number" }`, an instance by its name, `staging`, a proc
-/// by its identity, `lint`, and a bound one as its `bind`, `bind(comment, ~text="hi")`.
+/// by its identity, `lint`, and a bound one as its `bind`, `bind(comment, text="hi")`.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -281,7 +281,7 @@ impl fmt::Display for Value {
                 f.write_str("bind(")?;
                 proc_text(&bound.proc, f)?;
                 for (name, value) in &bound.values {
-                    write!(f, ", ~{name}={value}")?;
+                    write!(f, ", {name}={value}")?;
                 }
                 f.write_str(")")
             }
@@ -1722,7 +1722,7 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// `bind(p, ~name=value, …)` in `cx` (§8.6): proc `p`, which the call names directly,
+    /// `bind(p, name=value, …)` in `cx` (§8.6): proc `p`, which the call names directly,
     /// with each value evaluated as a constant's is. `None` for a call the checker reports.
     fn load_bind(&mut self, cx: Cx, args: &'p [Arg]) -> Option<Value> {
         let (first, rest) = args.split_first()?;

@@ -1,7 +1,7 @@
 //! End-to-end test for a local agent (lang-v2 §9.1), through the real binary.
 //!
 //! A service reads the model from a file in its work dir and makes
-//! `writer := claude.agent(~model=…)` with it, so the model is known only when the run gets
+//! `writer := claude.agent(model=…)` with it, so the model is known only when the run gets
 //! there. A fake `claude` on the child's `PATH` records the argv it was launched with; the
 //! test reads it back, and reads the run's trace, which names the send's agent node by the
 //! local's identity, `worker::writer` (§5.6: a slot's local is its service's).
@@ -41,7 +41,7 @@ worker :: service(interval) {{
   on_run proc(run: afkd.Run) {{
     if sh("test ! -f {DONE}").error == nil {{
       m := fs.read_file("model.txt") ?? fail("cannot read model.txt")
-      writer := claude.agent(~model=str.trim(m), ~timeout=5m)
+      writer := claude.agent(model=str.trim(m), timeout=5m)
       match writer("write one line about the repo — 一行 ✓") {{
         .ok(_) => {{ }}
         .err(e) => fail(e.message)

@@ -3,8 +3,8 @@
 // A codex agent has no cost, whether it is read off its definition or a parameter.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-builder :: claude.agent(~model="opus")
-reviewer :: codex.agent(~model="gpt-5.1-codex")
+builder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 ask :: proc(a: codex.Agent) -> float {
   _ = a("go")

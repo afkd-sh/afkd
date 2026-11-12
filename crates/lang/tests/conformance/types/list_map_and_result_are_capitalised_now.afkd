@@ -11,7 +11,7 @@ Card :: struct {
   owners: List[map[int]], // error: map is Map now // hint: write Map
 }
 
-sorter :: claude.agent[result[int, str]](~model="sonnet") // error: result is Result now // hint: write Result // error: a reply is JSON data, not a Result[int, str] // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+sorter :: claude.agent[result[int, str]](model="sonnet") // error: result is Result now // hint: write Result // error: a reply is JSON data, not a Result[int, str] // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 
 count :: proc(names: list[str]) -> int { // error: list is List now // hint: write List
   len(names)

@@ -197,7 +197,7 @@ fn none_is_no_settings_word_and_password_nil_stays() {
         let jail = format!(
             "jail :: sandbox {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n"
         );
-        let cold = format!("cold :: claude.agent(~model=\"opus\", ~session=.{session})\n");
+        let cold = format!("cold :: claude.agent(model=\"opus\", session=.{session})\n");
         let notes = service(
             "notes",
             "manual",
@@ -555,13 +555,13 @@ fn a_bad_effort_or_permission_mode_still_fails() {
     // `effort` or a `permission_mode` the claude CLI refuses fails at its value.
     for (setting, refusal) in [
         (
-            "~effort=.ludicrous",
+            "effort=.ludicrous",
             "claude.Effort has no member \"ludicrous\"",
         ),
-        ("~permission_mode=.yolo", "has no member \"yolo\""),
+        ("permission_mode=.yolo", "has no member \"yolo\""),
     ] {
         let dir = dir_with_config(&main(&format!(
-            "critic :: claude.agent(~model=\"sonnet\", {setting})\n\n{}",
+            "critic :: claude.agent(model=\"sonnet\", {setting})\n\n{}",
             service(
                 "review",
                 "manual",
@@ -592,7 +592,7 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
     // positional one to `claude.agent`, is the error of the first setting that takes its
     // type, so a string names `model` and a duration `timeout`. A list no setting takes
     // counts the positional parameters, and its hint lists the settings and writes no fix.
-    let reviewer = "reviewer :: claude.agent(~model=\"sonnet\")\n\
+    let reviewer = "reviewer :: claude.agent(model=\"sonnet\")\n\
                     fast :: claude.agent(\"opus\")\n";
     let review = service(
         "review",
@@ -607,9 +607,9 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     for (line, times) in [
         ("error: model is named-only", 2),
-        ("hint: pass it by name: ~model=\"opus\"", 2),
+        ("hint: pass it by name: model=\"opus\"", 2),
         ("error: timeout is named-only", 1),
-        ("hint: pass it by name: ~timeout=5m", 1),
+        ("hint: pass it by name: timeout=5m", 1),
         ("error: reviewer takes 1 positional argument", 1),
         (
             "hint: its named-only parameters are timeout, model, effort and tools, and none takes a \
@@ -633,7 +633,7 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
     // `claude.agent([ ])` names `skills` and adds no error for the literal's type. When no
     // setting takes one, the error counts the positional parameters, and its hint lists the
     // settings and writes no fix.
-    let decls = "reviewer :: claude.agent(~model=\"sonnet\")\n\
+    let decls = "reviewer :: claude.agent(model=\"sonnet\")\n\
                  listed :: claude.agent([ ])\n\
                  ping :: proc(~at := 0) { }\n";
     let review = service(
@@ -649,7 +649,7 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     for (line, times) in [
         ("error: skills is named-only", 1),
-        ("hint: pass it by name: ~skills=[ ]", 1),
+        ("hint: pass it by name: skills=[ ]", 1),
         ("error: ping takes 0 positional arguments", 2),
         (
             "hint: its named-only parameter is at, which does not take a List",

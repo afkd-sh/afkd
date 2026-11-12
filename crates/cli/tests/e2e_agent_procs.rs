@@ -287,7 +287,7 @@ refuse :: proc(why: str) {
 /// @param question What to ask it.
 /// @return Its answer.
 ask :: proc(question: str) -> str {
-  inner := claude.agent[str](~timeout=1m)
+  inner := claude.agent[str](timeout=1m)
   match inner(question) {
     .ok(v) => v
     .err(e) => "inner failed: #{e.message}"
@@ -306,10 +306,10 @@ comment :: proc(card: str, text: str) -> str {
 /// and calls the agent: its calls are `NAME`'s.
 const SERVED_BODY: &str = r#"card := "card-1 — 日本"
 fixer := claude.agent[str](
-  ~allow=[ "Read" ],
-  ~permission_mode=.plan,
-  ~timeout=1m,
-  ~tools=[ run_check, refuse, ask, bind(comment, ~card) ],
+  allow=[ "Read" ],
+  permission_mode=.plan,
+  timeout=1m,
+  tools=[ run_check, refuse, ask, bind(comment, card=card) ],
 )
 card = "changed"
 match fixer("calls NAME") {
@@ -437,7 +437,7 @@ fn assert_served(place: &Place, name: &str, file: &str, source: &Path) {
         (r#""card-1 — 日本: hi""#.to_owned(), false),
         "the card as it was when bind ran"
     );
-    // The agent may call every tool without a prompt, whatever its `~allow` and mode say.
+    // The agent may call every tool without a prompt, whatever its `allow` and mode say.
     let argv = place.argv(name);
     assert!(argv.contains("[--permission-mode][plan]"), "{argv}");
     assert!(argv.contains("[--mcp-config][{\"mcpServers\""), "{argv}");
@@ -507,7 +507,7 @@ fn two_scripts_at_once_each_reach_only_their_own_tools() {
     let place = Place::new();
     let body = |name: &str| {
         format!(
-            "asker := claude.agent[str](~timeout=1m, ~tools=[ whoami ])\nmatch asker(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
+            "asker := claude.agent[str](timeout=1m, tools=[ whoami ])\nmatch asker(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
         )
     };
     let mut children = Vec::new();
@@ -556,7 +556,7 @@ fn two_services_at_once_each_reach_only_their_own_tools() {
             service_name,
             "",
             &format!(
-                "asker := claude.agent[str](~timeout=1m, ~tools=[ whoami_{service_name} ])\nmatch asker(\"calls {service_name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
+                "asker := claude.agent[str](timeout=1m, tools=[ whoami_{service_name} ])\nmatch asker(\"calls {service_name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
             ),
         ));
     }
@@ -612,7 +612,7 @@ fn a_daemon_whose_binary_was_replaced_still_reaches_its_tools() {
         format!("match asker(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}\n")
     };
     let body = format!(
-        "asker := claude.agent[str](~timeout=1m, ~tools=[ whoami ])\n{}$ touch before.marker\n$ sh await.sh\n{}",
+        "asker := claude.agent[str](timeout=1m, tools=[ whoami ])\n{}$ touch before.marker\n$ sh await.sh\n{}",
         ask("before"),
         ask("after")
     );
@@ -728,7 +728,7 @@ fn a_sandboxed_agent_with_network_off_reaches_its_tools() {
     place.calls("service", &[], &requests);
     let agent = |name: &str| {
         format!(
-            "jailed := claude.agent[str](~timeout=1m, ~tools=[ answer, write_outside, write_inside ])\nmatch jailed(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
+            "jailed := claude.agent[str](timeout=1m, tools=[ answer, write_outside, write_inside ])\nmatch jailed(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
         )
     };
 
@@ -773,7 +773,7 @@ fn a_tool_proc_runs_in_the_callers_work_dir_and_env() {
     let place = Place::new();
     let agent = |name: &str| {
         format!(
-            "placed := claude.agent[str](~timeout=1m, ~tools=[ where_am_i ])\nmatch placed(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
+            "placed := claude.agent[str](timeout=1m, tools=[ where_am_i ])\nmatch placed(\"calls {name}\") {{\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}}"
         )
     };
     place.calls("script", &[], &[call(1, "where_am_i", &json!({}))]);
@@ -824,7 +824,7 @@ fn a_tool_proc_past_its_own_timeout_answers_with_its_message() {
 /// Runs a check that takes too long.
 /// @return What it printed.
 bounded :: proc() -> str {
-  r := exec([ "sleep", "5" ], ~timeout=300ms)
+  r := exec([ "sleep", "5" ], timeout=300ms)
   if r.error != nil {
     fail("check ran too long: #{r.error.message}")
   }
@@ -846,7 +846,7 @@ quick :: proc() -> str {
         "bounded.afkd",
         &script(
             procs,
-            "checker := claude.agent[str](~timeout=1m, ~tools=[ bounded, quick ])\nmatch checker(\"calls bounded\") {\n  .ok(v) => io.println(\"agent said #{v}\")\n  .err(e) => fail(e.message)\n}",
+            "checker := claude.agent[str](timeout=1m, tools=[ bounded, quick ])\nmatch checker(\"calls bounded\") {\n  .ok(v) => io.println(\"agent said #{v}\")\n  .err(e) => fail(e.message)\n}",
         ),
     );
     let out = place.run(&source);
@@ -891,7 +891,7 @@ hold :: proc() -> str {
         "hold.afkd",
         &script(
             procs,
-            "waiter := claude.agent[str](~timeout=3s, ~tools=[ hold ])\nmatch waiter(\"calls hold\") {\n  .ok(v) => io.println(v)\n  .err(e) => io.println(\"agent: #{e.message}\")\n}",
+            "waiter := claude.agent[str](timeout=3s, tools=[ hold ])\nmatch waiter(\"calls hold\") {\n  .ok(v) => io.println(v)\n  .err(e) => io.println(\"agent: #{e.message}\")\n}",
         ),
     );
     let started = Instant::now();
@@ -979,7 +979,7 @@ fn a_call_waiting_in_a_queue_gets_progress_then_its_answer() {
         service(
             "worker",
             "",
-            "teller := claude.agent[str](~timeout=1m, ~tools=[ hold_until_told, queued ])\nmatch teller(\"calls told\") {\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}",
+            "teller := claude.agent[str](timeout=1m, tools=[ hold_until_told, queued ])\nmatch teller(\"calls told\") {\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}",
         )
     );
     place.serve(&config, &["worker.done.marker"]);
@@ -1089,7 +1089,7 @@ fn a_cancelled_call_stops_its_tree_and_frees_its_queue() {
         service(
             "worker",
             "",
-            "canceller := claude.agent[str](~timeout=1m, ~tools=[ hold, queued, check_gone ])\nmatch canceller(\"calls cancel\") {\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}",
+            "canceller := claude.agent[str](timeout=1m, tools=[ hold, queued, check_gone ])\nmatch canceller(\"calls cancel\") {\n  .ok(v) => io.println(v)\n  .err(e) => fail(e.message)\n}",
         )
     );
     place.serve(&config, &["worker.done.marker"]);

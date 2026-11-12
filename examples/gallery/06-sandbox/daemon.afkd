@@ -34,10 +34,10 @@ build_release :: service(interval) {
   on_run proc(run: afkd.Run) {
     // A `$` line stops at 10m, so the build and the upload write their own timeouts.
     with sandbox(repo_only) {
-      built := sh("cargo build --release", ~timeout=30m)
+      built := sh("cargo build --release", timeout=30m)
       if built.error != nil { fail("cargo build: #{built.error.message}") }
     }
-    uploaded := sh("./scripts/upload-release.sh", ~timeout=30m)
+    uploaded := sh("./scripts/upload-release.sh", timeout=30m)
     if uploaded.error != nil { fail("upload: #{uploaded.error.message}") }
   }
 }

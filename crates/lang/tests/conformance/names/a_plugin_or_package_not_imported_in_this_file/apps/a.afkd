@@ -8,6 +8,6 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs — 募集中"
   queue shared.develop
-  on_claim proc(card: kanban.Card) { _ = kanban.move_to(card, "In Progress", ~at=.top) }
+  on_claim proc(card: kanban.Card) { _ = kanban.move_to(card, "In Progress", at=.top) }
   on_run proc(run: afkd.Run, card: kanban.Card) { }
 }

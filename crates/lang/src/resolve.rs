@@ -1606,11 +1606,7 @@ impl<'p> Resolver<'p, '_> {
                 let at = std::mem::replace(&mut w.at, In::Load);
                 let local = !self.hidden.is_empty();
                 for arg in def.args() {
-                    if arg.short {
-                        self.short_name(w, &arg.value, short_arg_hint);
-                    } else {
-                        self.walk_expr(w, &arg.value, ENUM);
-                    }
+                    self.walk_expr(w, &arg.value, ENUM);
                     self.agent_arg(w.file, local, &arg.value);
                 }
                 w.at = at;
@@ -2444,7 +2440,7 @@ impl<'p> Resolver<'p, '_> {
                 self.check_type_name(w.file, name, TypeUse::Literal);
                 for field in fields {
                     if field.short {
-                        self.short_name(w, &field.value, short_field_hint);
+                        self.short_name(w, &field.value);
                     } else {
                         self.walk_expr(w, &field.value, VALUE);
                     }
@@ -2506,10 +2502,6 @@ impl<'p> Resolver<'p, '_> {
                         self.type_argument(w, &arg.value);
                         continue;
                     }
-                    if arg.short {
-                        self.short_name(w, &arg.value, short_arg_hint);
-                        continue;
-                    }
                     let pos = if enums { ENUM } else { VALUE };
                     self.walk_expr(w, &arg.value, pos);
                 }
@@ -2517,12 +2509,11 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Resolves `value`, the name of a `~name` argument alone (§3.7) or a struct field alone
-    /// (§5.8), which passes that name in scope, never a bare word of the callee's: reported
-    /// as not declared, with the fix `hint` writes for the name, when it names nothing, else
-    /// walked as any value is. Not in code the checker reports as a slot missing its
-    /// parentheses, as [`unbound`](Self::unbound) is not.
-    fn short_name(&mut self, w: &mut Walk<'p>, value: &'p Expr, hint: fn(&str) -> String) {
+    /// Resolves `value`, the name of a struct field alone (§5.8), which fills the field from
+    /// that name in scope: reported as not declared when it names nothing, else walked as any
+    /// value is. Not in code the checker reports as a slot missing its parentheses, as
+    /// [`unbound`](Self::unbound) is not.
+    fn short_name(&mut self, w: &mut Walk<'p>, value: &'p Expr) {
         let ExprKind::Name(name) = &value.kind else {
             return self.walk_expr(w, value, VALUE);
         };
@@ -2533,7 +2524,7 @@ impl<'p> Resolver<'p, '_> {
             return self.walk_expr(w, value, VALUE);
         }
         if w.at != In::Bare {
-            self.push(w.file, not_declared(value.span, name, hint));
+            self.push(w.file, not_declared(value.span, name, short_field_hint));
         }
     }
 
@@ -3509,11 +3500,6 @@ pub(crate) fn and_list(items: &[&str]) -> String {
 /// `hint` writes for it.
 pub(crate) fn not_declared(span: Span, name: &str, hint: fn(&str) -> String) -> Diagnostic {
     Diagnostic::error(span, format!("\"{name}\" is not declared")).hint(hint(name))
-}
-
-/// The fix for a `~name` argument alone (§3.7) that names nothing.
-fn short_arg_hint(name: &str) -> String {
-    format!("pass a value: ~{name}=…")
 }
 
 /// The fix for a struct field alone (§5.8) that names nothing.

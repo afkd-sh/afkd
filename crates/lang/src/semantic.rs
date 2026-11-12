@@ -203,10 +203,10 @@ strict :: sandbox {
 heavy :: queue { capacity 2 }
 
 coder :: claude.agent(
-  ~timeout=30m,
-  ~model=MODEL,
-  ~effort=.high,
-  ~skills=[ "telegram", "kanban" ],
+  timeout=30m,
+  model=MODEL,
+  effort=.high,
+  skills=[ "telegram", "kanban" ],
 )
 
 helper :: proc() {
@@ -402,7 +402,7 @@ watch :: service(fswatch) {
     fn a_reordered_definition_skill_list_is_semantically_equal() {
         let agent = |skills: &str| {
             load_src(&format!(
-                "import \"agent:claude\"\n\ncoder :: claude.agent(~skills=[ {skills} ])\n"
+                "import \"agent:claude\"\n\ncoder :: claude.agent(skills=[ {skills} ])\n"
             ))
         };
         let one_two = agent("\"one\", \"二\"");

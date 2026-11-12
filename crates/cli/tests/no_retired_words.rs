@@ -53,10 +53,16 @@
 //! ([`GONE_PACKAGE_LINES`]).
 //!
 //! So are the retired tool settings: no manual page and no `.afkd` file writes
-//! `allowed_tools`, `disallowed_tools` or a `~tools=` list of strings, whose lists an agent's
-//! `~allow` and `~deny` took over (§9.1), since `~tools` takes procs (§9.8), but for the case
+//! `allowed_tools`, `disallowed_tools` or a `tools=` list of strings, whose lists an agent's
+//! `allow` and `deny` took over (§9.1), since `tools` takes procs (§9.8), but for the case
 //! that pins their errors ([`GONE_TOOL_CASE`]), the manual's lines that quote them and the
 //! case of a plugin kind's own setting `tools` ([`GONE_TOOL_LINES`]).
+//!
+//! So is the `~` at a call: no manual page and no `.afkd` file passes an argument as
+//! `~name=value` or `~name`, which `name=value` replaced, the `~` staying the signature's
+//! (§3.7), in its code or, in a config, its comments, but for the lines that quote the error
+//! it is: the lines of the cases that pin it ([`TILDE_ARGUMENT_CASES`]) where their marker
+//! expects it, their comment lines, and a page's lines that name it.
 //!
 //! So are the small-letter container types: no manual page, no `.afkd` file and no plugin
 //! manifest writes `list[`, `map[` or `result[`, which `List[T]`, `Map[T]` and
@@ -192,14 +198,14 @@ const GONE_PACKAGE_LINES: &[(&str, &str)] = &[
     ("docs/lang-v2.md", "- `std:strconv` is gone (22.70)."),
 ];
 
-/// The retired tool settings, matched whole: an agent's own tools are what `~allow` gives
-/// and `~deny` takes away (§9.1).
+/// The retired tool settings, matched whole: an agent's own tools are what `allow` gives
+/// and `deny` takes away (§9.1).
 const GONE_TOOL_SETTINGS: &[&str] = &["allowed_tools", "disallowed_tools"];
 
-/// The retired tool universe as a call writes it, a `~tools` list whose first item is a
-/// string, matched anywhere, with or without the space `afkd fmt` writes after `[`: an
-/// agent's own tools go in `~allow` (§9.1), and `~tools` takes procs (§9.8).
-const GONE_TOOLS_ARGUMENT: &str = "~tools=[ \"";
+/// The retired tool universe as a call writes it, a `tools` list whose first item is a
+/// string, matched where a word starts, with or without the space `afkd fmt` writes after
+/// `[`: an agent's own tools go in `allow` (§9.1), and `tools` takes procs (§9.8).
+const GONE_TOOLS_ARGUMENT: &str = "tools=[ \"";
 
 /// The one `.afkd` file that writes a retired tool setting: the case that pins their errors,
 /// which must still pin one of each.
@@ -228,7 +234,7 @@ const GONE_TOOL_LINES: &[(&str, &str)] = &[
     (
         "crates/lang/tests/conformance/agents/a_plugin_kinds_own_tools_key_is_a_setting/\
          daemon.afkd",
-        "shadow.agent(~tools=[ \"web\"",
+        "shadow.agent(tools=[ \"web\"",
     ),
 ];
 
@@ -261,6 +267,21 @@ const CONTAINER_WORD_ALLOWED: &[(&str, &str)] = &[
         "with type `list[str]`; `list` is `List` now",
     ),
 ];
+
+/// The cases that pin the error of a `~` at a call. In them a line may write one only where
+/// its marker expects that error, or in a comment line, which says what the case pins.
+const TILDE_ARGUMENT_CASES: &[&str] = &[
+    "crates/lang/tests/conformance/calls/a_named_argument_takes_no_tilde.afkd",
+    "crates/lang/tests/conformance/calls/a_tilde_alone_is_no_argument.afkd",
+    "crates/lang/tests/conformance/calls/bind_refuses_what_it_cannot_set.afkd",
+];
+
+/// The error a `~` at a call is (§3.7), which a page's line names and a case's marker expects.
+const TILDE_ARGUMENT_ERROR: &str = "a named argument takes no ~";
+
+/// The grammar productions of a `~` at a call, as the spec (`"~" IDENT`) and the reference
+/// (`'~' identifier`) would write one, where a signature's marker is `[ "~" ]`.
+const TILDE_ARGUMENT_GRAMMAR: &[&str] = &["\"~\" IDENT", "'~' identifier"];
 
 /// The kind of text a tracked file holds, for the files the gate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1225,9 +1246,10 @@ fn strconv_is_found_whole_on_a_page_and_in_a_config() {
 /// their order, then [`GONE_TOOLS_ARGUMENT`].
 fn gone_tool_settings(line: &str) -> Vec<&'static str> {
     let mut found = whole(&scanned(line), GONE_TOOL_SETTINGS);
-    if line
-        .replace("~tools=[\"", GONE_TOOLS_ARGUMENT)
-        .contains(GONE_TOOLS_ARGUMENT)
+    let spaced = line.replace("tools=[\"", GONE_TOOLS_ARGUMENT);
+    if spaced
+        .match_indices(GONE_TOOLS_ARGUMENT)
+        .any(|(at, _)| starts_word(&spaced, at))
     {
         found.push(GONE_TOOLS_ARGUMENT);
     }
@@ -1335,7 +1357,7 @@ fn no_manual_page_or_afkd_file_writes_the_old_tool_settings() {
     }
     assert!(
         found.is_empty(),
-        "an agent's own tools are what ~allow gives and ~deny takes away (§9.1):\n{}",
+        "an agent's own tools are what allow gives and deny takes away (§9.1):\n{}",
         found.join("\n")
     );
 }
@@ -1343,7 +1365,7 @@ fn no_manual_page_or_afkd_file_writes_the_old_tool_settings() {
 #[test]
 fn the_old_tool_settings_are_found_on_a_page_and_in_a_config() {
     let page = "# Agents\n\nScope one with `allowed_tools`.\n\n```afkd\n\
-                critic :: claude.agent(~tools=[ \"Read\" ], ~allow=[ \"Bash(git *)\" ])\n\
+                critic :: claude.agent(tools=[ \"Read\" ], allow=[ \"Bash(git *)\" ])\n\
                 ```\n\nDisallowed_Tools went, my_allowed_tools and allowed_toolset stay.\n";
     assert_eq!(
         gone_tool_lines("docs/concepts.md", Surface::Page, page),
@@ -1351,8 +1373,7 @@ fn the_old_tool_settings_are_found_on_a_page_and_in_a_config() {
             (3, "Scope one with `allowed_tools`.".to_owned()),
             (
                 6,
-                "critic :: claude.agent(~tools=[ \"Read\" ], ~allow=[ \"Bash(git *)\" ])"
-                    .to_owned()
+                "critic :: claude.agent(tools=[ \"Read\" ], allow=[ \"Bash(git *)\" ])".to_owned()
             ),
             (
                 9,
@@ -1360,11 +1381,11 @@ fn the_old_tool_settings_are_found_on_a_page_and_in_a_config() {
             ),
         ]
     );
-    let config = "a :: claude.agent(~tools=[\"Read\"])\nb :: claude.agent(~allow=TOOLS)\n\
+    let config = "a :: claude.agent(tools=[\"Read\"])\nb :: claude.agent(allow=TOOLS)\n\
                   // tools \"Read\" in a body, ~tools alone and tools= are not the argument\n\
-                  c :: claude.agent(~deny=[ \"Bash\" ]) // was ~disallowed_tools\n\
-                  d :: claude.agent(~tools=[ run_check ], ~allow=[ \"Read\" ])\n\
-                  e :: claude.agent(~tools=[ ])\n";
+                  c :: claude.agent(deny=[ \"Bash\" ]) // was ~disallowed_tools\n\
+                  d :: claude.agent(tools=[ run_check ], allow=[ \"Read\" ])\n\
+                  e :: claude.agent(tools=[ ])\n";
     assert_eq!(
         gone_tool_lines("x/y.afkd", Surface::Afkd, config)
             .iter()
@@ -1373,8 +1394,13 @@ fn the_old_tool_settings_are_found_on_a_page_and_in_a_config() {
         [1, 4]
     );
     assert_eq!(
-        gone_tool_settings("~allowed_tools=[ ], ~disallowed_tools=[ ], ~tools=[ \"Read\" ]"),
+        gone_tool_settings("allowed_tools=[ ], disallowed_tools=[ ], tools=[ \"Read\" ]"),
         ["allowed_tools", "disallowed_tools", GONE_TOOLS_ARGUMENT]
+    );
+    // A longer name ending in `tools` is no `tools` list.
+    assert_eq!(
+        gone_tool_settings("allowed_tools=[\"Read\"]"),
+        ["allowed_tools"]
     );
     // The spec's migration guide and decisions name the settings on purpose, and are not read.
     let spec = "## 9. Agents\n\nNo allowed_tools here.\n\n## 20. Migration guide\n\n\
@@ -2035,4 +2061,240 @@ fn an_allowed_line_is_allowed_only_in_its_file() {
     let changed = line.replace("on fire.", "on fire!");
     let text = format!("// header\n{changed}\n");
     assert_eq!(hits(path, &text), vec![(2, "fire", changed)]);
+}
+
+/// Where the comment of a config's `line` starts, `//` at its start or after a space, or
+/// `None`: a string's `https://` is no comment.
+fn comment_start(line: &str) -> Option<usize> {
+    line.match_indices("//")
+        .map(|(at, _)| at)
+        .find(|&at| line[..at].trim().is_empty() || line[..at].ends_with(' '))
+}
+
+/// The `~` arguments `code` writes at a call, each as the text from its `~` to its name's
+/// end: `~name=value`, never `==`, or `~name` alone before a `,`, a `)` or the line's end, and
+/// a grammar production of one ([`TILDE_ARGUMENT_GRAMMAR`]). In `comment`, any `~name` that is
+/// no signature's `~name: T` or `~name := value`. A `~` inside a word, as a jitter range's
+/// `1m~3m`, is none, nor is a `~` before no name.
+fn tilde_arguments(code: &str, comment: bool) -> Vec<String> {
+    let bytes = code.as_bytes();
+    let grammar = TILDE_ARGUMENT_GRAMMAR
+        .iter()
+        .filter(|production| code.contains(**production))
+        .map(|production| (*production).to_owned());
+    grammar
+        .chain(
+            code.match_indices('~')
+                .filter(|(at, _)| starts_word(code, *at))
+                .filter_map(|(at, _)| {
+                    let name_len = code[at + 1..]
+                        .bytes()
+                        .take_while(|&b| is_word_byte(b))
+                        .count();
+                    let starts = bytes.get(at + 1).copied();
+                    if name_len == 0 || starts.is_some_and(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    let end = at + 1 + name_len;
+                    let rest = code[end..].trim_start();
+                    let at_call = if comment {
+                        !rest.starts_with(':')
+                    } else {
+                        (rest.starts_with('=') && !rest.starts_with("=="))
+                            || rest.is_empty()
+                            || rest.starts_with([',', ')'])
+                    };
+                    at_call.then(|| code[at..end].to_owned())
+                }),
+        )
+        .collect()
+}
+
+/// The lines of the file at `path`, a manual page or an `.afkd` file as `surface` says, that
+/// write a `~` argument at a call, as `(line, trimmed text)`, and how many lines of a
+/// [`TILDE_ARGUMENT_CASES`] case write one where their marker expects its error; a comment
+/// line of such a case says what it pins and is neither. A page is read as [`page_lines`]
+/// reads it, but for a line that names the error; a config whole, its comments included.
+fn tilde_argument_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, String)>, usize) {
+    let lines = match surface {
+        Surface::Page => page_lines(path, text),
+        Surface::Afkd | Surface::Rust => text
+            .lines()
+            .enumerate()
+            .map(|(index, line)| (index + 1, line.to_owned()))
+            .collect(),
+    };
+    let case = TILDE_ARGUMENT_CASES.contains(&path);
+    let (mut found, mut pinned) = (Vec::new(), 0);
+    for (number, line) in lines {
+        let written = match surface {
+            Surface::Page if line.contains(TILDE_ARGUMENT_ERROR) => continue,
+            Surface::Page | Surface::Rust => tilde_arguments(&line, false),
+            Surface::Afkd => {
+                let (code, comment) = line.split_at(comment_start(&line).unwrap_or(line.len()));
+                let mut written = tilde_arguments(code, false);
+                written.extend(tilde_arguments(comment, true));
+                written
+            }
+        };
+        if written.is_empty() {
+            continue;
+        }
+        let marked = line
+            .split("// error: ")
+            .skip(1)
+            .filter(|error| error.starts_with(TILDE_ARGUMENT_ERROR))
+            .count();
+        // The marker quotes the error, and with it the `~` alone, which is not an argument.
+        if case && marked > 0 {
+            pinned += 1;
+        } else if !(case && line.trim_start().starts_with("//")) {
+            found.push((number, line.trim().to_owned()));
+        }
+    }
+    (found, pinned)
+}
+
+#[test]
+fn no_manual_page_or_afkd_file_writes_a_tilde_at_a_call() {
+    let root = Path::new(REPO_ROOT);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run `git ls-files` in {}: {e}", root.display()));
+    assert!(
+        output.status.success(),
+        "`git ls-files` failed in {}",
+        root.display()
+    );
+    let listing = String::from_utf8(output.stdout).expect("git lists UTF-8 paths");
+    let (mut pages, mut configs, mut pinned, mut found) =
+        (Vec::new(), 0, BTreeMap::new(), Vec::new());
+    for path in listing.split('\0').filter(|p| !p.is_empty()) {
+        let surface = match surface(path) {
+            Some(surface @ (Surface::Page | Surface::Afkd)) => surface,
+            Some(Surface::Rust) | None => continue,
+        };
+        let text = match std::fs::read_to_string(root.join(path)) {
+            Ok(text) => text,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        match surface {
+            Surface::Page => pages.push(path),
+            Surface::Afkd | Surface::Rust => configs += 1,
+        }
+        let (lines, marked) = tilde_argument_lines(path, surface, &text);
+        if TILDE_ARGUMENT_CASES.contains(&path) {
+            pinned.insert(path, marked);
+        }
+        found.extend(
+            lines
+                .into_iter()
+                .map(|(line, text)| format!("{path}:{line}: {text}")),
+        );
+    }
+    for page in PAGES {
+        assert!(
+            pages.contains(page),
+            "{page} was not read — is it still tracked?"
+        );
+    }
+    assert!(
+        configs > 1000,
+        "only {configs} .afkd files read — the walk is not reaching the tree"
+    );
+    for case in TILDE_ARGUMENT_CASES {
+        assert!(
+            pinned.get(case).is_some_and(|&n| n > 0),
+            "{case} was not read with a line that pins its error: {:?}",
+            pinned.get(case)
+        );
+    }
+    assert!(
+        found.is_empty(),
+        "a call passes a named argument as name=value, the `~` is the signature's (§3.7):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_tilde_at_a_call_is_found_and_a_signature_is_not() {
+    for (hit, written) in [
+        ("_ = sh(\"x\", ~timeout=5m)", "~timeout"),
+        ("f := bind(comment, ~card)", "~card"),
+        ("  ~model,", "~model"),
+        ("  ~effort", "~effort"),
+        ("with sandbox(~net = true) {", "~net"),
+        ("arg = \"~\" IDENT [ \"=\" expr ] | expr ;", "\"~\" IDENT"),
+        (
+            "arg  = '~' identifier [ '=' expr ] | expr",
+            "'~' identifier",
+        ),
+    ] {
+        assert_eq!(tilde_arguments(hit, false), [written], "{hit:?}");
+    }
+    for miss in [
+        "deploy :: proc(name: str, ~pause := 5s) {",
+        "notify :: proc(~via: str, ~retries := 2)",
+        "  ~into: str,",
+        "every 1m~3m",
+        "if ~a == b {",
+        "paths \"~/src\"",
+        "`~tools` takes procs",
+        "param = [ \"~\" ] IDENT ( \":\" type | \":=\" expr ) ;",
+        "jitter = DURATION \"~\" DURATION",
+        "_ = sh(\"x\", timeout=5m)",
+    ] {
+        assert_eq!(tilde_arguments(miss, false), [] as [String; 0], "{miss:?}");
+    }
+    // A comment names an argument by its bare name, as a message does.
+    assert_eq!(tilde_arguments("// hint: drop one ~card", true), ["~card"]);
+    assert_eq!(
+        tilde_arguments("// error: unexpected `~` // hint: proc(~at: int)", true),
+        [] as [String; 0]
+    );
+    let config = "// `~card` is set: bind(comment, ~card)\n\
+                  f := bind(comment, card=card) // was ~card\n\
+                  g := link(\"https://example.com/~card\")\n\
+                  h := sh(\"x\", ~timeout=5m) // error: a named argument takes no ~ // hint: write timeout=5m\n";
+    let (found, pinned) = tilde_argument_lines("x/y.afkd", Surface::Afkd, config);
+    assert_eq!(
+        found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+        [1, 2, 4]
+    );
+    assert_eq!(pinned, 0);
+    // In a case that pins the error, its marked line is the error's and its comment line says
+    // so; any other is found.
+    let (found, pinned) = tilde_argument_lines(TILDE_ARGUMENT_CASES[0], Surface::Afkd, config);
+    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), [2]);
+    assert_eq!(pinned, 1);
+    // A page reads its prose and its fences, but for a line that names the error; the spec's
+    // decisions record the spelling they decided, and are not read.
+    let page =
+        "# Calls\n\nPass it as `~timeout=5m`.\n\n```afkd\nwriter := claude.agent(~model)\n```\n\n\
+                `~timeout=5m` is `a named argument takes no ~`.\n\nIts `~tools` takes procs.\n";
+    assert_eq!(
+        tilde_argument_lines("docs/concepts.md", Surface::Page, page)
+            .0
+            .iter()
+            .map(|(line, _)| *line)
+            .collect::<Vec<_>>(),
+        [3, 6]
+    );
+    let spec =
+        "## 6. Procs\n\n`sh(cmd, ~timeout=5m)`\n\n## 22. Decisions\n\n| 206 | `~timeout=5m` |\n";
+    assert_eq!(
+        tilde_argument_lines(SPEC, Surface::Page, spec).0,
+        [(3, "`sh(cmd, ~timeout=5m)`".to_owned())]
+    );
 }

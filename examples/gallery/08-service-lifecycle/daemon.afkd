@@ -8,9 +8,9 @@
 //             on_start), so write it DEFENSIVELY: tolerate a half-finished setup.
 //
 // Here: prepare a cache dir up front, use it each run, and tear it down on stop.
-// Filesystem steps are native, not shelled out: `fs.make_dir(p, ~parents=true)` is
-// `mkdir -p`, and `fs.remove_dir(p, ~recursive=true, ~force=true)` is `rm -rf`. With
-// `~force=true` both `fs.remove_file` and `fs.remove_dir` succeed when the target is
+// Filesystem steps are native, not shelled out: `fs.make_dir(p, parents=true)` is
+// `mkdir -p`, and `fs.remove_dir(p, recursive=true, force=true)` is `rm -rf`. With
+// `force=true` both `fs.remove_file` and `fs.remove_dir` succeed when the target is
 // absent, so `on_stop` is safe even if `on_start` never finished.
 
 import "afkd"
@@ -23,7 +23,7 @@ report_builder :: service(interval) {
   work_dir "/path/to/repo"
 
   on_start proc() {
-    err := fs.make_dir("cache", ~parents=true)
+    err := fs.make_dir("cache", parents=true)
     if err != nil { fail("cannot make cache: #{err.message}") }
     if fs.is_file(".env") {
       $ ./scripts/load-secrets.sh
@@ -36,7 +36,7 @@ report_builder :: service(interval) {
 
   on_stop proc() {
     // Best effort: `_ =` drops a failure on purpose, so the second removal still runs.
-    _ = fs.remove_file("cache/.lock", ~force=true)
-    _ = fs.remove_dir("cache/tmp", ~recursive=true, ~force=true)
+    _ = fs.remove_file("cache/.lock", force=true)
+    _ = fs.remove_dir("cache/tmp", recursive=true, force=true)
   }
 }

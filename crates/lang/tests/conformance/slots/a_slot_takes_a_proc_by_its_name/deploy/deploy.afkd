@@ -9,7 +9,7 @@ publish :: proc(r: afkd.Run, changed: List[str]) {
 
 /// Moves a claimed card into progress.
 claim :: proc(c: kanban.Card) {
-  _ = kanban.move_to(c, "進行中 🚧", ~at=.top)
+  _ = kanban.move_to(c, "進行中 🚧", at=.top)
 }
 
 /// Reports a run's outcome on its card.

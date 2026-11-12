@@ -6,12 +6,12 @@
 import "afkd"; import "service:manual"
 
 main :: proc(args: List[str]) {
-  _ = afkd.run("hello", ~wait=true)
+  _ = afkd.run("hello", wait=true)
 }
 
 hello :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = afkd.stop("other", ~wait=true)
+    _ = afkd.stop("other", wait=true)
   }
 }
 

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.8
-// Only a claude or codex agent calls procs as tools: a plugin kind's agent given `~tools`,
+// Only a claude or codex agent calls procs as tools: a plugin kind's agent given `tools`,
 // and a call to one, are refused at the name, whatever the list holds, an empty one too.
 import "afkd"; import "service:manual"
 import "@test/scribe"
@@ -12,14 +12,14 @@ run_check :: proc(name: str) -> bool {
   name == "lint"
 }
 
-writer :: scribe.agent(~tools=[ run_check ]) // error: scribe.agent takes no ~tools // note: only a claude or codex agent calls procs as tools // hint: drop ~tools, or make the agent with claude.agent(…) or codex.agent(…)
-deep :: scribe.deep_agent(~tier=.large, ~tools=[ run_check ]) // error: scribe.deep_agent takes no ~tools // note: only a claude or codex agent calls procs as tools // hint: drop ~tools, or make the agent with claude.agent(…) or codex.agent(…)
-plain :: scribe.agent(~model="m-2")
+writer :: scribe.agent(tools=[ run_check ]) // error: scribe.agent takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
+deep :: scribe.deep_agent(tier=.large, tools=[ run_check ]) // error: scribe.deep_agent takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
+plain :: scribe.agent(model="m-2")
 
 review :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = plain("Review the diff — 日本.", ~tools=[ run_check ]) // error: plain takes no ~tools // note: only a claude or codex agent calls procs as tools // hint: drop ~tools, or make the agent with claude.agent(…) or codex.agent(…)
-    local := scribe.deep_agent(~tools=[ ]) // error: scribe.deep_agent takes no ~tools // note: only a claude or codex agent calls procs as tools // hint: drop ~tools, or make the agent with claude.agent(…) or codex.agent(…)
+    _ = plain("Review the diff — 日本.", tools=[ run_check ]) // error: plain takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
+    local := scribe.deep_agent(tools=[ ]) // error: scribe.deep_agent takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
     _ = local("Go.")
   }
 }

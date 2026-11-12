@@ -4,8 +4,8 @@
 // unused warns.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
-coder :: claude.agent(~model="opus")
-reviewer :: codex.agent(~model="gpt-5.1-codex")
+coder :: claude.agent(model="opus")
+reviewer :: codex.agent(model="gpt-5.1-codex")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -14,6 +14,6 @@ site :: service(manual) {
     $ echo "#{chat}"
     // error-next: claude.Session has no field "value" // hint: its fields are cost, turns and duration
     $ echo "#{chat.value}"
-    claude.session(coder, ~key="notes") // warning: the claude.Session that claude.session returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = claude.session(…)
+    claude.session(coder, key="notes") // warning: the claude.Session that claude.session returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = claude.session(…)
   }
 }

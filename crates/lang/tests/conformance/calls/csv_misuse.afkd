@@ -12,8 +12,8 @@ prices :: service(manual) {
     names := [ "vara", "öre" ]
     b := csv.encode(names) // error: expected List[List[str]], found List[str] // note: parameter rows of csv.encode takes a List[List[str]] // note: "names" is a List[str], declared here (daemon.afkd:12) // hint: write [ names ]
     c := csv.encode("vara;öre\n") // error: expected List[List[str]], found str // note: parameter rows of csv.encode takes a List[List[str]]
-    _ = csv.decode("vara;öre\n", ";") // error: sep is named-only // hint: pass it by name: ~sep=";"
-    _ = csv.decode_rows("a\n", ~sep=1) // error: expected str, found int // note: parameter sep of csv.decode_rows takes a str // hint: write "1"
+    _ = csv.decode("vara;öre\n", ";") // error: sep is named-only // hint: pass it by name: sep=";"
+    _ = csv.decode_rows("a\n", sep=1) // error: expected str, found int // note: parameter sep of csv.decode_rows takes a str // hint: write "1"
     _ = csv.decod("日本 ✓") // error: std namespace csv has no member "decod" // hint: did you mean "decode"?
     _ = csv.parse("日本 ✓") // error: std namespace csv has no member "parse" // hint: its members are decode, decode_rows and encode
     d := csv.decode // error: csv.decode is a function // hint: call it: csv.decode(…)

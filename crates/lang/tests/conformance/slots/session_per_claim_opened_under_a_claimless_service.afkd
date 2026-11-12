@@ -5,7 +5,7 @@
 import "afkd"; import "service:daily"; import "agent:claude"
 
 groomer :: claude.agent(
-  ~session=.per_claim,
+  session=.per_claim,
 )
 
 nightly :: service(daily) {
@@ -13,7 +13,7 @@ nightly :: service(daily) {
   on_run proc(run: afkd.Run) {
     chat := claude.session(groomer)
     _ = chat("groom the board — 日本")
-    keyed := claude.session((groomer), ~key="nightly")
+    keyed := claude.session((groomer), key="nightly")
     _ = keyed("again")
   }
 }

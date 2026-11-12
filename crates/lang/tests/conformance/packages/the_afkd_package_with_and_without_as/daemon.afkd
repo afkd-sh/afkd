@@ -36,10 +36,10 @@ web :: service(manual) {
 
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = afkd.start("web", ~wait=true)
-    _ = afkd.stop("web", ~wait=true, ~timeout=1m)
-    _ = afkd.restart("web", ~wait=true, ~timeout=1m)
-    _ = afkd.run("web", ~wait=false)
+    _ = afkd.start("web", wait=true)
+    _ = afkd.stop("web", wait=true, timeout=1m)
+    _ = afkd.restart("web", wait=true, timeout=1m)
+    _ = afkd.run("web", wait=false)
     _ = afkd.stop(self)
     match afkd.get_capacity("heavy") {
       .ok(n) => $ echo "容量 #{n}"

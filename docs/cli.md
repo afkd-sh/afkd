@@ -141,7 +141,7 @@ import "agent:claude"
 import "std:git"
 import "@afkd/trello"
 
-reviewer :: claude.agent(~model="opus")
+reviewer :: claude.agent(model="opus")
 
 main :: proc(args: List[str]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
@@ -614,11 +614,11 @@ exits `1` naming the shutdown:
 afkd start: The daemon is shutting down
 ```
 
-Its password is the one the call writes, and none when it writes none. It never prompts: a
-gated daemon and no password is the call's error, naming the endpoint:
+Its password is the one the call writes, and none when it writes none. It never prompts:
+a gated daemon and no password is the call's error, naming the endpoint:
 
 ```text
-afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, ~password=…)
+afkd.stop: the daemon at orion:8788 requires a password - write one in afkd.connect(…, password=…)
 ```
 
 See
@@ -1332,7 +1332,7 @@ which run. A target that resolves to nothing exits `1`.
 
 ### `afkd tool-proxy SOCKET` — the bridge to an agent's tools
 
-An agent given procs, `claude.agent(~tools=[ run_check ])`, reaches them through a tool
+An agent given procs, `claude.agent(tools=[ run_check ])`, reaches them through a tool
 server the process running it opens for that one call: a socket in a fresh private
 directory under `$TMPDIR`. The agent's CLI reaches the server the way it reaches any stdio
 MCP server, by starting a program and speaking to its stdin and stdout, and the program

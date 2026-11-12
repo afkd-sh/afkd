@@ -18,10 +18,10 @@ Ran :: struct {
 }
 
 restart_all :: proc(s: rt.Service, q: str) {
-  _ = rt.start(s.name, ~wait=true)
-  _ = rt.stop(s.name, ~wait=true, ~timeout=1m)
-  _ = rt.restart(s.name, ~wait=true, ~timeout=1m)
-  _ = rt.run(s.name, ~wait=false)
+  _ = rt.start(s.name, wait=true)
+  _ = rt.stop(s.name, wait=true, timeout=1m)
+  _ = rt.restart(s.name, wait=true, timeout=1m)
+  _ = rt.run(s.name, wait=false)
   match rt.get_capacity(q) {
     .ok(n) => $ echo "容量 #{n}"
     .err(err) => show(err)

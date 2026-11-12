@@ -4,7 +4,7 @@
 // its type or with `:=`, since none of them is known at load.
 import "afkd"; import "service:manual"; import "agent:claude"
 
-builder :: claude.agent(~model="opus")
+builder :: claude.agent(model="opus")
 
 jail :: sandbox { network off }
 

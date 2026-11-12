@@ -10,9 +10,9 @@ import "@test/scribe"
 
 Bad_File :: struct { path: str, reason: str }
 
-critic :: claude.agent(~model="opus")
-rev :: codex.agent(~model="gpt-5.1-codex")
-writer :: scribe.agent(~model="scribe-2")
+critic :: claude.agent(model="opus")
+rev :: codex.agent(model="gpt-5.1-codex")
+writer :: scribe.agent(model="scribe-2")
 
 spent :: proc(finder: claude.Agent[List[Bad_File]]) -> float {
   _ = finder("find every invalid file in the dir — 日本 ✓")
@@ -32,7 +32,7 @@ site :: service(manual) {
     rd: duration = rev.duration
     $ echo "rev: #{rt} turns over #{rd}"
 
-    chat := claude.session(critic, ~key="notes — メモ")
+    chat := claude.session(critic, key="notes — メモ")
     _ = chat("remember the plan")
     copy := chat
     $ echo "chat: $#{chat.cost} in #{chat.turns} turns over #{chat.duration}, copy #{copy.turns}"
@@ -41,8 +41,8 @@ site :: service(manual) {
     _ = pair("pair on it")
     $ echo "pair: #{pair.turns} turns over #{pair.duration}"
 
-    local := claude.agent(~timeout=5m)
-    finder := claude.agent[List[Bad_File]](~timeout=5m)
+    local := claude.agent(timeout=5m)
+    finder := claude.agent[List[Bad_File]](timeout=5m)
     _ = local("one line")
     $ echo "local: #{local.turns} turns, finder: $#{spent(finder)}"
 

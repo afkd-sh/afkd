@@ -16,8 +16,8 @@ jail :: sandbox {
 }
 
 writer :: claude.agent(
-  ~timeout=20m,
-  ~model="opus",
+  timeout=20m,
+  model="opus",
 )
 
 Note :: struct {

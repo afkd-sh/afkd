@@ -9,7 +9,7 @@ import "std:time"
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd, ~timeout=20m).error == nil {
+    if sh(cmd, timeout=20m).error == nil {
       return true
     }
     time.sleep(pause)
@@ -47,10 +47,10 @@ DEPLOY_HOOKS :: Hooks{ step: retry, say: notify }
 by_name :: proc() {
   _ = retry("cargo build")
   _ = retry("cargo test", 5)
-  _ = retry("cargo test --workspace", 5, ~pause=1m)
-  _ = retry("make — テスト", ~pause=1m)
-  _ = notify("deployed 日本 ✓", ~via="mail ✉")
-  _ = notify("deployed", ~via="mail", ~loud=true)
+  _ = retry("cargo test --workspace", 5, pause=1m)
+  _ = retry("make — テスト", pause=1m)
+  _ = notify("deployed 日本 ✓", via="mail ✉")
+  _ = notify("deployed", via="mail", loud=true)
 }
 
 through :: proc(
@@ -59,10 +59,10 @@ through :: proc(
 ) {
   _ = step("cargo build")
   _ = step("cargo test", 5)
-  _ = step("cargo test --workspace", 5, ~pause=1m)
-  _ = step("make — テスト", ~pause=1m)
-  _ = say("deployed 日本 ✓", ~via="mail ✉")
-  _ = say("deployed", ~via="mail", ~loud=true)
+  _ = step("cargo test --workspace", 5, pause=1m)
+  _ = step("make — テスト", pause=1m)
+  _ = say("deployed 日本 ✓", via="mail ✉")
+  _ = say("deployed", via="mail", loud=true)
 }
 
 by_default :: proc(
@@ -70,8 +70,8 @@ by_default :: proc(
   say: proc(text: str, ~via: str, ~loud: bool = _) -> str = notify,
 ) {
   _ = step("cargo build")
-  _ = step("cargo test", 5, ~pause=1m)
-  _ = say("deployed", ~via="mail")
+  _ = step("cargo test", 5, pause=1m)
+  _ = say("deployed", via="mail")
 }
 
 the_step :: proc() -> proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool {
@@ -79,45 +79,45 @@ the_step :: proc() -> proc(cmd: str, tries: int = _, ~pause: duration = _) -> bo
 }
 
 strictly :: proc(step: proc(cmd: str, tries: int, ~pause: duration) -> bool) -> bool {
-  step("cargo build", 1, ~pause=2s)
+  step("cargo build", 1, pause=2s)
 }
 
 nightly :: proc() {
   f := retry
   _ = f("cargo build")
   _ = f("cargo test", 5)
-  _ = f("cargo test --workspace", 5, ~pause=1m)
-  _ = f("make — テスト", ~pause=1m)
+  _ = f("cargo test --workspace", 5, pause=1m)
+  _ = f("make — テスト", pause=1m)
   n := notify
-  _ = n("deployed 日本 ✓", ~via="mail ✉")
-  _ = n("deployed", ~via="mail", ~loud=true)
+  _ = n("deployed 日本 ✓", via="mail ✉")
+  _ = n("deployed", via="mail", loud=true)
 
   _ = STEP("cargo build")
-  _ = STEP("cargo test", 5, ~pause=1m)
-  _ = SAY("deployed", ~via="mail")
+  _ = STEP("cargo test", 5, pause=1m)
+  _ = SAY("deployed", via="mail")
 
   steps := [ retry ]
   _ = steps[0]("cargo build")
   _ = steps[0]("cargo test", 5)
-  _ = steps[0]("cargo test --workspace", 5, ~pause=1m)
-  _ = steps[0]("make — テスト", ~pause=1m)
+  _ = steps[0]("cargo test --workspace", 5, pause=1m)
+  _ = steps[0]("make — テスト", pause=1m)
   says := [ notify ]
-  _ = says[0]("deployed 日本 ✓", ~via="mail ✉")
-  _ = says[0]("deployed", ~via="mail", ~loud=true)
+  _ = says[0]("deployed 日本 ✓", via="mail ✉")
+  _ = says[0]("deployed", via="mail", loud=true)
   for step in steps {
     _ = step("cargo build")
   }
   for _, say in { "ops": notify } {
-    _ = say("deployed", ~via="mail")
+    _ = say("deployed", via="mail")
   }
 
   hooks := Hooks{ step: retry, say: notify }
   _ = hooks.step("cargo build")
   _ = hooks.step("cargo test", 5)
-  _ = hooks.step("cargo test --workspace", 5, ~pause=1m)
-  _ = hooks.step("make — テスト", ~pause=1m)
-  _ = hooks.say("deployed 日本 ✓", ~via="mail ✉")
-  _ = hooks.say("deployed", ~via="mail", ~loud=true)
+  _ = hooks.step("cargo test --workspace", 5, pause=1m)
+  _ = hooks.step("make — テスト", pause=1m)
+  _ = hooks.say("deployed 日本 ✓", via="mail ✉")
+  _ = hooks.say("deployed", via="mail", loud=true)
   _ = DEPLOY_HOOKS.step("cargo build")
 
   through(retry, notify)
@@ -125,19 +125,19 @@ nightly :: proc() {
   by_default()
   by_default(retry, notify)
   step := the_step()
-  _ = step("cargo build", ~pause=1m)
+  _ = step("cargo build", pause=1m)
   _ = strictly(retry)
   _ = strictly(f)
 
   for s in staging.steps {
     _ = s("cargo build")
-    _ = s("cargo test", 5, ~pause=1m)
+    _ = s("cargo test", 5, pause=1m)
   }
   for s in staging.says {
-    _ = s("deployed", ~via="mail", ~loud=true)
+    _ = s("deployed", via="mail", loud=true)
   }
 
-  hi := bind(notify, ~text="hi — こんにちは")
-  _ = hi(~via="mail")
-  _ = hi(~via="mail", ~loud=true)
+  hi := bind(notify, text="hi — こんにちは")
+  _ = hi(via="mail")
+  _ = hi(via="mail", loud=true)
 }

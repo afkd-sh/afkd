@@ -3,7 +3,7 @@
 // A default that names an agent is reported in the same pass as a constant that names one.
 import "agent:claude"
 
-builder :: claude.agent(~model="opus — 作家")
+builder :: claude.agent(model="opus — 作家")
 
 X :: builder // error: a constant must be known at load: agent "builder" is not
 

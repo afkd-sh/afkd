@@ -570,7 +570,7 @@ mod tests {
     const HELPER: &str = r#"import "afkd"; import "service:interval"; import "agent:claude"
 
 strict :: sandbox { network off }
-reviewer :: claude.agent(~model="opus")
+reviewer :: claude.agent(model="opus")
 
 helper :: proc() {
   with sandbox(strict) {

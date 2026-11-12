@@ -5796,7 +5796,7 @@ impl<'a> Checker<'a> {
 
     /// Reports `callee`, called with `args`, when it is a declared kind's retired
     /// `session_open` (§9.5), and says whether it is: its hint writes the call with
-    /// `session` and `~key=`, and [`callee`](Self::callee) types it as `session`.
+    /// `session` and `key=`, and [`callee`](Self::callee) types it as `session`.
     fn session_open(&mut self, sc: &Scope<'a>, callee: &Expr, args: &[Arg]) -> bool {
         let ExprKind::Field {
             base,
@@ -5830,10 +5830,9 @@ impl<'a> Checker<'a> {
             .iter()
             .enumerate()
             .map(|(i, arg)| match (&arg.name, i) {
-                (Some(named), _) if arg.short => format!("~{}", named.name),
-                (Some(named), _) => format!("~{}={}", named.name, text(&arg.value)),
+                (Some(named), _) => format!("{}={}", named.name, text(&arg.value)),
                 (None, 0) => text(&arg.value).to_owned(),
-                (None, _) => format!("~key={}", text(&arg.value)),
+                (None, _) => format!("key={}", text(&arg.value)),
             })
             .collect();
         let bound = self.text(sc.file, base.span);
@@ -6580,7 +6579,7 @@ impl<'a> Checker<'a> {
                                     format!("{shown} has no parameter \"{from}\"")
                                 };
                                 Diagnostic::error(name.span, message)
-                                    .hint(format!("write ~{to}={value}"))
+                                    .hint(format!("write {to}={value}"))
                             } else if from == TOOLS {
                                 takes_no_tools(shown, name.span, self.program.agents)
                             } else {
@@ -6649,9 +6648,8 @@ impl<'a> Checker<'a> {
             };
             bound[i] = Some(arg);
             let param = &params[i];
-            // A `~name` alone passes a name in scope, never a bare word.
             let pos = Pos {
-                bare_word: words.note(Some(param)).filter(|_| !arg.short),
+                bare_word: words.note(Some(param)),
                 string: matches!(
                     param.ty,
                     ParamTy::Is(Type::String) | ParamTy::ServiceName | ParamTy::LaneName
@@ -6661,7 +6659,6 @@ impl<'a> Checker<'a> {
             match &param.ty {
                 ParamTy::Is(Type::Enum(e))
                     if matches!(words, Words::Action | Words::Agent)
-                        && !arg.short
                         && self.is_bare_word(sc, &arg.value) =>
                 {
                     self.bare_enum_word(sc, &arg.value, e);
@@ -6857,7 +6854,7 @@ impl<'a> Checker<'a> {
     /// Types argument `arg`, which binds no parameter, as `words` reads a bare word.
     fn unbound_arg(&mut self, sc: &mut Scope<'a>, arg: &'a Arg, words: Words) -> Type {
         let pos = Pos {
-            bare_word: words.note(None).filter(|_| !arg.short),
+            bare_word: words.note(None),
             ..VALUE
         };
         // An argument bound to no parameter has no enum to read a `.word` against,
@@ -6919,8 +6916,8 @@ impl<'a> Checker<'a> {
                     if literal_bool(&detached.value) == Some(true) {
                         self.push(
                             sc.file,
-                            Diagnostic::error(timeout.span, "~detached=true cannot take a timeout")
-                                .hint("drop the timeout, or set ~detached=false"),
+                            Diagnostic::error(timeout.span, "detached=true cannot take a timeout")
+                                .hint("drop the timeout, or set detached=false"),
                         );
                     }
                 }
@@ -6977,7 +6974,7 @@ impl<'a> Checker<'a> {
                     self.push(
                         sc.file,
                         Diagnostic::error(wait.span, "a service cannot wait on itself")
-                            .hint("drop ~wait=true: the call happens after this slot returns"),
+                            .hint("drop wait=true: the call happens after this slot returns"),
                     );
                 }
                 if let (false, Some(timeout)) = (waits, arg("timeout")) {
@@ -6990,7 +6987,7 @@ impl<'a> Checker<'a> {
                         .hint(if running {
                             "a call on the running service never waits: drop the timeout"
                         } else {
-                            "drop the timeout, or pass ~wait=true"
+                            "drop the timeout, or pass wait=true"
                         }),
                     );
                 }
@@ -7913,11 +7910,11 @@ const AGENT_TOOLS_MOVED: [(&str, &str); 3] = [
     ("disallowed_tools", "deny"),
 ];
 
-/// The error for `~tools`, at `span`, given to an agent of a kind that calls no procs as
+/// The error for `tools`, at `span`, given to an agent of a kind that calls no procs as
 /// tools, or to a call to one, written `shown` (§9.8); its note and hint name the kinds of
 /// `agents` that do.
 fn takes_no_tools(shown: &str, span: Span, agents: &[AgentDecl]) -> Diagnostic {
-    let error = Diagnostic::error(span, format!("{shown} takes no ~tools"));
+    let error = Diagnostic::error(span, format!("{shown} takes no tools"));
     let makes: Vec<String> = agents
         .iter()
         .filter(|d| d.tools)
@@ -7926,7 +7923,7 @@ fn takes_no_tools(shown: &str, span: Span, agents: &[AgentDecl]) -> Diagnostic {
     if makes.is_empty() {
         return error
             .note("this agent calls no procs as tools")
-            .hint("drop ~tools");
+            .hint("drop tools");
     }
     let kinds = agent::or_kinds(agents, |d| d.tools);
     error
@@ -7935,7 +7932,7 @@ fn takes_no_tools(shown: &str, span: Span, agents: &[AgentDecl]) -> Diagnostic {
             article(&kinds)
         ))
         .hint(format!(
-            "drop ~tools, or make the agent with {}",
+            "drop tools, or make the agent with {}",
             or_list(&makes)
         ))
 }
@@ -7970,9 +7967,9 @@ fn no_parameter(
 /// The error for positional argument `arg`, written `value` and of type `ty`, past the `n`
 /// positional parameters of `shown`, whose unbound named-only ones are `named_only` (§6.6):
 /// the first that takes its type, or for a `.member` the first whose enum has it, is written
-/// by name, `~p=value`, or `~p` where the value is that name. An empty `[ ]` or `{ }` comes
-/// typed as a list or a map of unknown items, so it is the first that takes a list or a map.
-/// With none, the hint lists them and writes no fix.
+/// by name, `p=value`. An empty `[ ]` or `{ }` comes typed as a list or a map of unknown
+/// items, so it is the first that takes a list or a map. With none, the hint lists them and
+/// writes no fix.
 fn past_positional(
     arg: &Arg,
     value: &str,
@@ -7993,14 +7990,8 @@ fn past_positional(
     };
     if let Some(p) = named_only.iter().find(|p| takes(p)) {
         let p = &p.name;
-        // A value that is the parameter's own name is written short, as fmt prints it.
-        let written = if value == p {
-            format!("~{p}")
-        } else {
-            format!("~{p}={value}")
-        };
         return Diagnostic::error(arg.span, format!("{p} is named-only"))
-            .hint(format!("pass it by name: {written}"));
+            .hint(format!("pass it by name: {p}={value}"));
     }
     let noun = if n == 1 { "argument" } else { "arguments" };
     let diag = Diagnostic::error(arg.span, format!("{shown} takes {n} positional {noun}"));

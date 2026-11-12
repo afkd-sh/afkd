@@ -25,7 +25,7 @@ nightly :: Target {
   labels [ "夜間", "Zoë 🦀" ]
 }
 
-finder :: claude.agent[List[Bad_File]](~model="sonnet")
+finder :: claude.agent[List[Bad_File]](model="sonnet")
 
 lane_of :: proc(name: str) -> Result[int, str] {
   if name == "ops" {

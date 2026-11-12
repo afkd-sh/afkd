@@ -2,7 +2,7 @@
 // spec: 2.3
 import "afkd"; import "service:manual"; import "agent:claude"
 
-reviewer :: claude.agent(~model="opus", ~effort=.high)
+reviewer :: claude.agent(model="opus", effort=.high)
 
 go :: proc() { }
 stop :: proc() { }

@@ -21,29 +21,29 @@ jail :: sandbox {
 }
 
 planner :: claude.agent(
-  ~timeout=2h,
-  ~model="opus",
-  ~effort=.xhigh,
-  ~permission_mode=.accept_edits,
-  ~allow=[ "Read", "Bash", "Edit", "Grep" ],
-  ~skills=[ "code/review", "git/commit" ],
+  timeout=2h,
+  model="opus",
+  effort=.xhigh,
+  permission_mode=.accept_edits,
+  allow=[ "Read", "Bash", "Edit", "Grep" ],
+  skills=[ "code/review", "git/commit" ],
 )
 
 auditor :: claude.agent(
-  ~model="claude-sonnet-5",
-  ~permission_mode=.bypass_permissions,
-  ~deny=[ "Edit", "Write", "Bash(git push *)" ],
+  model="claude-sonnet-5",
+  permission_mode=.bypass_permissions,
+  deny=[ "Edit", "Write", "Bash(git push *)" ],
 )
 
-asker :: claude.agent(~permission_mode=.dont_ask)
+asker :: claude.agent(permission_mode=.dont_ask)
 
-free :: claude.agent(~permission_mode=.auto)
+free :: claude.agent(permission_mode=.auto)
 
-careful :: claude.agent(~permission_mode=.manual)
+careful :: claude.agent(permission_mode=.manual)
 
-thinker :: claude.agent(~permission_mode=.plan)
+thinker :: claude.agent(permission_mode=.plan)
 
-coder :: codex.agent(~timeout=30m, ~model="gpt-5-codex", ~effort=.minimal)
+coder :: codex.agent(timeout=30m, model="gpt-5-codex", effort=.minimal)
 
 nightly :: service(monthly) {
   day      1, first_mon, last

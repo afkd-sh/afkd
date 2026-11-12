@@ -553,7 +553,7 @@ pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
             if !rules {
                 faults.push(ToolFault {
                     at,
-                    message: format!("{kind} takes no rules in ~{list}"),
+                    message: format!("{kind} takes no rules in {list}"),
                     hint: format!("write the tool's name alone: \"{tool}\""),
                 });
             } else if let Some(Bypass { setting, word }) = bypass.filter(|_| list == "allow") {
@@ -561,8 +561,8 @@ pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
                     at,
                     message: format!("under .{word} the rule \"{item}\" refuses nothing"),
                     hint: format!(
-                        "drop ~{setting}=.{word}, write \"{tool}\" alone, or put what is \
-                         refused in ~deny"
+                        "drop {setting}=.{word}, write \"{tool}\" alone, or put what is \
+                         refused in deny"
                     ),
                 });
             }
@@ -585,8 +585,8 @@ pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
         let given: Vec<&str> = given.iter().map(String::as_str).collect();
         faults.push(ToolFault {
             at,
-            message: format!("~deny takes away {item}, which ~allow gives"),
-            hint: format!("drop {} from ~allow", crate::resolve::and_list(&given)),
+            message: format!("deny takes away {item}, which allow gives"),
+            hint: format!("drop {} from allow", crate::resolve::and_list(&given)),
         });
     }
     faults

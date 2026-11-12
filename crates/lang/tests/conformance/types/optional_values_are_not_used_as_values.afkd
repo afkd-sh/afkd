@@ -2,7 +2,7 @@
 // spec: 5.7
 import "agent:claude"; import "std:fs"
 coder :: claude.agent(
-  ~model="opus",
+  model="opus",
 )
 
 uses :: proc(s: str?, flag: bool?, n: int?, xs: List[str]?, prompt: str?) {

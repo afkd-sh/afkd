@@ -1,9 +1,9 @@
 // case: check
 // spec: 6.6, 3.7, 15.2, 9.3, 9.5
-// A named argument is written `~name=value` at the call, and `~name` alone passes the name in
-// scope: a local, a parameter or a top-level instance. Both bind a named-only parameter of a
-// proc, a std call, a plugin action, a withable, the call that makes an agent or a session,
-// and a call to either.
+// A named argument is written `name=value` at the call, with no `~`, its value any value of
+// the parameter's type: a literal, a local, a parameter or a top-level instance, the last three
+// often of the parameter's own name. It binds a named-only parameter of a proc, a std call, a
+// plugin action, a withable, the call that makes an agent or a session, and a call to either.
 import "afkd"
 import "std:json"
 import "service:manual"
@@ -20,20 +20,20 @@ prod :: apps.Target {
   host "prod.example.com"
 }
 
-coder :: claude.agent(~model="opus")
+coder :: claude.agent(model="opus")
 
 paced :: proc(pause: duration) -> str {
-  apps.deploy("x", ~staging, ~pause)
+  apps.deploy("x", staging=staging, pause=pause)
 }
 
 pick :: proc(model: str) -> int {
   effort: claude.Effort = .high
   ag := claude.agent[int](
-    ~model,
-    ~effort,
-    ~timeout=30s,
+    model=model,
+    effort=effort,
+    timeout=30s,
   )
-  match ag("pick a number", ~timeout=2m, ~effort) {
+  match ag("pick a number", timeout=2m, effort=effort) {
     .ok(n) => n
     .err(e) => fail("no number: #{e.message}")
   }
@@ -43,34 +43,34 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     name := "café — カフェ"
     notes := [ "first ✓", "二番目" ]
-    a := apps.deploy("café — カフェ", ~staging, ~pause=1m)
-    b := apps.deploy(name, ~staging=prod, ~notes)
+    a := apps.deploy("café — カフェ", staging=staging, pause=1m)
+    b := apps.deploy(name, staging=prod, notes=notes)
     c := paced(90s)
     $ make deploy NAME="#{a} #{b} #{c} #{pick("opus")}"
-    _ = sh("make", ~timeout=5m)
+    _ = sh("make", timeout=5m)
     timeout := 2m
-    _ = sh("make test", ~timeout)
+    _ = sh("make test", timeout=timeout)
     row := { "name": "日本 ✓" }
-    text := json.encode(row, ~indent=true)
+    text := json.encode(row, indent=true)
     $ echo #{text}
-    with locker.lock("deploy", ~wait=1m, ~mode=.shared) {
+    with locker.lock("deploy", wait=1m, mode=.shared) {
       $ ./deploy.sh
     }
     wait := 90s
-    with locker.lock("cache — キャッシュ ✓", ~wait) {
+    with locker.lock("cache — キャッシュ ✓", wait=wait) {
       $ ./warm-cache.sh
     }
     reason := "deployed — 完了 ✓"
-    err := locker.release("deploy", ~reason)
+    err := locker.release("deploy", reason=reason)
     if err != nil {
       fail(err.message)
     }
-    chat := claude.session(coder, ~key="notes 日本")
+    chat := claude.session(coder, key="notes 日本")
     key := "notes — メモ ✓"
-    kept := claude.session(coder, ~key)
+    kept := claude.session(coder, key=key)
     model := "sonnet"
-    said := chat("again", ~model)
-    more := kept("once more", ~model, ~timeout=10m)
+    said := chat("again", model=model)
+    more := kept("once more", model=model, timeout=10m)
     $ echo "#{said ?? ""} #{more ?? ""}"
   }
 }
@@ -81,7 +81,7 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
   on_claim proc(card: kanban.Card) {
-    err := kanban.move_to(card, "In Progress — 進行中 ✓", ~at=.top)
+    err := kanban.move_to(card, "In Progress — 進行中 ✓", at=.top)
     if err != nil {
       fail(err.message)
     }

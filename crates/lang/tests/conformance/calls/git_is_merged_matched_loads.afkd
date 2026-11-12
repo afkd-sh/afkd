@@ -5,17 +5,17 @@
 import "std:git"
 
 pushed :: proc(branch: str, e: git.Error?) -> bool {
-  match git.is_merged("HEAD", ~into="origin/master") {
+  match git.is_merged("HEAD", into="origin/master") {
     .ok(merged) => {
       if !merged { fail("the commit never reached origin/master - the push did not land") }
     }
     .err(err) => fail("cannot tell whether HEAD reached origin/master: #{err.message}")
   }
-  answer := git.is_merged(branch, ~into="feat/ünï — 日本 it's") ?? false
-  kept: Result[bool, git.Error] = git.is_merged(branch, ~into="master")
-  _ = git.is_merged(branch, ~into="main")
+  answer := git.is_merged(branch, into="feat/ünï — 日本 it's") ?? false
+  kept: Result[bool, git.Error] = git.is_merged(branch, into="master")
+  _ = git.is_merged(branch, into="main")
   m := false
-  m = git.is_merged(branch, ~into="master") ?? false
+  m = git.is_merged(branch, into="master") ?? false
   match kept {
     .ok(_) => $ echo kept
     .err(broken) => {

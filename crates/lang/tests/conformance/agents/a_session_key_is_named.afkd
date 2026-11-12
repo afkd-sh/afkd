@@ -4,11 +4,11 @@
 // every named-only parameter gives.
 import "afkd"; import "service:manual"; import "agent:claude"
 
-coder :: claude.agent(~model="opus")
+coder :: claude.agent(model="opus")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    notes := claude.session(coder, "notes — メモ ✓") // error: key is named-only // hint: pass it by name: ~key="notes — メモ ✓"
+    notes := claude.session(coder, "notes — メモ ✓") // error: key is named-only // hint: pass it by name: key="notes — メモ ✓"
     _ = notes("go")
   }
 }

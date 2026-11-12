@@ -25,16 +25,16 @@ fn config(work: &Path) -> String {
     format!(
         r#"import "afkd"; import "service:interval"; import "agent:claude"
 
-named :: claude.agent(~allow=[ "Read", "Grep", "Edit" ], ~timeout=5m)
-ruled :: claude.agent(~allow=[ "Read", "Bash(make — 日本 *)" ], ~timeout=5m)
-two_rules :: claude.agent(~allow=[ "Bash(git diff *)", "Read", "Bash(git log *)" ], ~timeout=5m)
+named :: claude.agent(allow=[ "Read", "Grep", "Edit" ], timeout=5m)
+ruled :: claude.agent(allow=[ "Read", "Bash(make — 日本 *)" ], timeout=5m)
+two_rules :: claude.agent(allow=[ "Bash(git diff *)", "Read", "Bash(git log *)" ], timeout=5m)
 denied :: claude.agent(
-  ~permission_mode=.bypass_permissions,
-  ~allow=[ "Read", "Bash" ],
-  ~deny=[ "Bash(glab *)", "WebFetch" ],
-  ~timeout=5m,
+  permission_mode=.bypass_permissions,
+  allow=[ "Read", "Bash" ],
+  deny=[ "Bash(glab *)", "WebFetch" ],
+  timeout=5m,
 )
-unbounded :: claude.agent(~timeout=5m)
+unbounded :: claude.agent(timeout=5m)
 
 worker :: service(interval) {{
   every     100ms

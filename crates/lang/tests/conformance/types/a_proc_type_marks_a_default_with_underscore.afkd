@@ -9,11 +9,11 @@ retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
 }
 
 renamed :: proc(step: proc(c: str, t: int = _, ~pause: duration = _) -> bool) -> bool {
-  step("cargo test — テスト", ~pause=1m)
+  step("cargo test — テスト", pause=1m)
 }
 
 repaced :: proc(step: proc(c: str, t: int = _, ~pace: duration = _) -> bool) -> bool {
-  step("cargo test", ~pace=1m)
+  step("cargo test", pace=1m)
 }
 
 valued :: proc(step: proc(cmd: str, tries: int = 3) -> bool) -> bool { // error: a proc type marks a default with _, not a value // hint: write tries: int = _
@@ -29,7 +29,7 @@ listed :: proc(steps: List[proc(cmd: str, tries: int = 3 + 1) -> bool]) -> int {
 }
 
 named_first :: proc(step: proc(~pause: duration, cmd: str) -> bool) -> bool { // error: positional parameter cmd follows a named-only one // hint: move cmd before the ~ parameters
-  step("cargo build", ~pause=1m)
+  step("cargo build", pause=1m)
 }
 
 required_last :: proc(step: proc(tries: int = _, cmd: str) -> bool) -> bool { // error: required parameter cmd follows a defaulted one // hint: move cmd before the defaulted parameters, or mark it = _

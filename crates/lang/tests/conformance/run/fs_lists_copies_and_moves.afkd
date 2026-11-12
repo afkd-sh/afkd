@@ -8,7 +8,7 @@ import "afkd"; import "service:manual"; import "std:fs"; import "std:time"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = fs.make_dir("docs — 日本/深い", ~parents=true)
+    _ = fs.make_dir("docs — 日本/深い", parents=true)
     _ = fs.make_dir(".git")
     for file in [
       "docs — 日本/b.md",

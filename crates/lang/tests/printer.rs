@@ -195,13 +195,13 @@ fn fmt_keeps_a_type_argument_as_written() {
                   b := j.decode(args[0], Map[ int ])\n  \
                   c := j.decode(args[0], shared.Repo)\n  \
                   d := j.decode(args[0], ( Row )?)\n  \
-                  e := j.decode(args[0], ~T = Map[List[Row]]?)\n}\n";
+                  e := j.decode(args[0], T = Map[List[Row]]?)\n}\n";
     let after = "import \"std:json\" as j\n\nmain :: proc(args: List[str]) {\n  \
                  a := j.decode(args[0], List[Row?])\n  \
                  b := j.decode(args[0], Map[int])\n  \
                  c := j.decode(args[0], shared.Repo)\n  \
                  d := j.decode(args[0], Row?)\n  \
-                 e := j.decode(args[0], ~T=Map[List[Row]]?)\n}\n";
+                 e := j.decode(args[0], T=Map[List[Row]]?)\n}\n";
     assert_format(before, after);
     let tree = tree(after);
     for ty in [
@@ -215,7 +215,7 @@ fn fmt_keeps_a_type_argument_as_written() {
 
 #[test]
 fn indent_is_two_spaces() {
-    let before = "builder :: claude.agent(\n\t~model=\"opus\",\n\t~skills=[ \"review\" ],\n)
+    let before = "builder :: claude.agent(\n\tmodel=\"opus\",\n\tskills=[ \"review\" ],\n)
 
 sync :: proc(run: afkd.Run) {
     if run.ok {
@@ -226,7 +226,7 @@ sync :: proc(run: afkd.Run) {
     }
 }
 ";
-    let after = r#"builder :: claude.agent(~model="opus", ~skills=[ "review" ])
+    let after = r#"builder :: claude.agent(model="opus", skills=[ "review" ])
 
 sync :: proc(run: afkd.Run) {
   if run.ok {
@@ -342,16 +342,16 @@ nightly :: service(daily) {
   at "02:30"
   work_dir REPO
   description "夜間ビルド 🌙"
-  on_start proc() { fs.make_dir("cache", ~parents=true) }
+  on_start proc() { fs.make_dir("cache", parents=true) }
   on_run proc(run: afkd.Run) {
     ship(run)
   }
-  on_stop proc() { fs.remove_dir("cache", ~recursive=true, ~force=true) }
+  on_stop proc() { fs.remove_dir("cache", recursive=true, force=true) }
 }
 
 develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress", ~at=.top)
+    kanban.move_to(card, "In Progress", at=.top)
   }
   // back for review: 再確認 ✅
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
@@ -373,7 +373,7 @@ nightly :: service(daily) {
 
 
 
-  on_start proc() { fs.make_dir("cache", ~parents=true) }
+  on_start proc() { fs.make_dir("cache", parents=true) }
 
 
 
@@ -383,12 +383,12 @@ nightly :: service(daily) {
 
 
 
-  on_stop proc() { fs.remove_dir("cache", ~recursive=true, ~force=true) }
+  on_stop proc() { fs.remove_dir("cache", recursive=true, force=true) }
 }
 
 develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress", ~at=.top)
+    kanban.move_to(card, "In Progress", at=.top)
   }
 
 
@@ -419,18 +419,18 @@ nightly :: service(daily) {
   work_dir    REPO
   description "夜間ビルド 🌙"
 
-  on_start proc() { fs.make_dir("cache", ~parents=true) }
+  on_start proc() { fs.make_dir("cache", parents=true) }
 
   on_run proc(run: afkd.Run) {
     ship(run)
   }
 
-  on_stop proc() { fs.remove_dir("cache", ~recursive=true, ~force=true) }
+  on_stop proc() { fs.remove_dir("cache", recursive=true, force=true) }
 }
 
 develop :: service(kanban) {
   on_claim proc(card: kanban.Card) {
-    kanban.move_to(card, "In Progress", ~at=.top)
+    kanban.move_to(card, "In Progress", at=.top)
   }
 
   // back for review: 再確認 ✅
@@ -472,20 +472,20 @@ fn a_block_or_body_value_keeps_the_authors_spacing() {
 #[test]
 fn different_kinds_get_one_blank_line_same_kind_keeps_the_authors() {
     let before = r#"MODEL :: "opus"
-builder :: claude.agent(~model=MODEL)
-critic :: claude.agent(~model=MODEL)
+builder :: claude.agent(model=MODEL)
+critic :: claude.agent(model=MODEL)
 
-fixer :: codex.agent(~model=MODEL)
+fixer :: codex.agent(model=MODEL)
 HOOKS :: "/srv/日本/hooks"
 // one build an hour
 build :: service(interval) { every 1h }
 "#;
     let after = r#"MODEL :: "opus"
 
-builder :: claude.agent(~model=MODEL)
-critic  :: claude.agent(~model=MODEL)
+builder :: claude.agent(model=MODEL)
+critic  :: claude.agent(model=MODEL)
 
-fixer :: codex.agent(~model=MODEL)
+fixer :: codex.agent(model=MODEL)
 
 HOOKS :: "/srv/日本/hooks"
 
@@ -622,7 +622,7 @@ fn proc_types_print_in_every_position_and_redundant_parentheses_drop() {
 }
 
 nightly :: proc(step: proc(cmd:str, tries:int=_, ~pause:duration=_, ~via: str) -> bool) {
-  _ = step("cargo test — テスト", ~via="mail")
+  _ = step("cargo test — テスト", via="mail")
 }
 
 make :: proc() -> proc(x: int) -> bool {
@@ -648,7 +648,7 @@ maybe :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: (proc())?, e: proc() 
 }
 
 nightly :: proc(step: proc(cmd: str, tries: int = _, ~pause: duration = _, ~via: str) -> bool) {
-  _ = step("cargo test — テスト", ~via="mail")
+  _ = step("cargo test — テスト", via="mail")
 }
 
 make :: proc() -> proc(x: int) -> bool {
@@ -686,18 +686,18 @@ fn an_agents_reply_type_prints_in_its_calls_brackets() {
 Bad_File :: struct { path: str, reason: str, lines: Map[int] }
 
 finder :: claude.agent[List[Bad_File]](
-  ~model="sonnet",
+  model="sonnet",
 )
 worst :: claude.agent[ (Bad_File?) ]()
-plain :: claude.agent(~model="opus — 日本")
+plain :: claude.agent(model="opus — 日本")
 "#,
         r#"import "agent:claude"
 
 Bad_File :: struct { path: str, reason: str, lines: Map[int] }
 
-finder :: claude.agent[List[Bad_File]](~model="sonnet")
+finder :: claude.agent[List[Bad_File]](model="sonnet")
 worst  :: claude.agent[Bad_File?]()
-plain  :: claude.agent(~model="opus — 日本")
+plain  :: claude.agent(model="opus — 日本")
 "#,
     );
 }
@@ -710,30 +710,30 @@ fn an_agents_call_prints_as_any_call_does() {
         r#"import "agent:claude"
 
 quick :: claude.agent(
-  ~model="haiku",
+  model="haiku",
 )
-reviewer :: claude.agent(~model="opus — 日本", ~timeout=20m, ~effort=.high, ~permission_mode=.dont_ask, ~allow=[ "Read", "Grep", "Bash(cargo test:*)" ])
+reviewer :: claude.agent(model="opus — 日本", timeout=20m, effort=.high, permission_mode=.dont_ask, allow=[ "Read", "Grep", "Bash(cargo test:*)" ])
 critic :: claude.agent(
-  ~model="opus",
+  model="opus",
   // reads the diff, never writes it
-  ~allow=[ "Read" ], ~effort=.max,
+  allow=[ "Read" ], effort=.max,
 )
 "#,
         r#"import "agent:claude"
 
-quick :: claude.agent(~model="haiku")
+quick :: claude.agent(model="haiku")
 reviewer :: claude.agent(
-  ~model="opus — 日本",
-  ~timeout=20m,
-  ~effort=.high,
-  ~permission_mode=.dont_ask,
-  ~allow=[ "Read", "Grep", "Bash(cargo test:*)" ],
+  model="opus — 日本",
+  timeout=20m,
+  effort=.high,
+  permission_mode=.dont_ask,
+  allow=[ "Read", "Grep", "Bash(cargo test:*)" ],
 )
 critic :: claude.agent(
-  ~model="opus",
+  model="opus",
   // reads the diff, never writes it
-  ~allow=[ "Read" ],
-  ~effort=.max,
+  allow=[ "Read" ],
+  effort=.max,
 )
 "#,
     );
@@ -810,8 +810,8 @@ fn a_slot_prints_as_a_proc() {
     // it prints `key proc(params) {`, its parameter list broken one to a line when it
     // runs past the width.
     assert_format_keeps_values(
-        "go :: service(manual) {\n  on_run   proc( run : afkd.Run ){\n    $ echo 日本 🚀\n  }\n  on_start proc ( ) { fs.make_dir(\"キャッシュ\", ~parents=true) }\n}\n",
-        "go :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本 🚀\n  }\n\n  on_start proc() { fs.make_dir(\"キャッシュ\", ~parents=true) }\n}\n",
+        "go :: service(manual) {\n  on_run   proc( run : afkd.Run ){\n    $ echo 日本 🚀\n  }\n  on_start proc ( ) { fs.make_dir(\"キャッシュ\", parents=true) }\n}\n",
+        "go :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本 🚀\n  }\n\n  on_start proc() { fs.make_dir(\"キャッシュ\", parents=true) }\n}\n",
     );
     assert_format_keeps_values(
         "cards :: service(kanban) {\n  on_done proc(_: afkd.Run, card: kanban.Card_With_A_Very_Long_Name_To_Break, outcome: afkd.Outcome) {\n    kanban.comment(card, \"landed ✓ — 着地\")\n  }\n}\n",
@@ -951,8 +951,8 @@ fn local_definitions_print_as_top_level_ones() {
 review :: proc(diff: str) -> bool {
   // the critic, local to review
   critic :: claude.agent(
-    ~model="opus", // the strongest
-    ~effort=.high,
+    model="opus", // the strongest
+    effort=.high,
     // more settings to come
   )
   MAX_TRIES :: 3
@@ -974,8 +974,8 @@ review :: proc(diff: str) -> bool {
 review :: proc(diff: str) -> bool {
   // the critic, local to review
   critic :: claude.agent(
-    ~model="opus", // the strongest
-    ~effort=.high,
+    model="opus", // the strongest
+    effort=.high,
     // more settings to come
   )
   MAX_TRIES       :: 3
@@ -1133,7 +1133,7 @@ pair::proc()->(
   head,_:=split("it's")
   m:={k:""}
   head ,m.k=split(head)
-  _=sh("cargo fmt --check",~timeout=5m)
+  _=sh("cargo fmt --check",timeout=5m)
   return head,[one()]
 }
 "#;
@@ -1149,7 +1149,7 @@ pair :: proc() -> (str, List[int]) {
   head, _ := split("it's")
   m := { k: "" }
   head, m.k = split(head)
-  _ = sh("cargo fmt --check", ~timeout=5m)
+  _ = sh("cargo fmt --check", timeout=5m)
   return head, [ one() ]
 }
 "#;
@@ -1231,12 +1231,12 @@ go :: proc() {
 #[test]
 fn named_args_stay_unspaced() {
     let before = r#"ship :: proc() {
-  git.is_merged("HEAD", ~into = "origin/master")
+  git.is_merged("HEAD", into = "origin/master")
   parallel( max = 2 ) { build() }
 }
 "#;
     let after = r#"ship :: proc() {
-  git.is_merged("HEAD", ~into="origin/master")
+  git.is_merged("HEAD", into="origin/master")
   parallel(max=2) { build() }
 }
 "#;
@@ -1244,28 +1244,28 @@ fn named_args_stay_unspaced() {
 }
 
 #[test]
-fn fmt_writes_a_named_argument_of_its_own_name_alone() {
-    // `~x=x` passes the `x` in scope, which `~x` alone says (§6.6); a value that is any other
-    // name, or the name in parentheses, is kept as written.
+fn fmt_keeps_a_named_argument_of_its_own_name_whole() {
+    // A call has no short form (§6.6): `x=x` is kept as written, as every other named argument
+    // is, and only the spaces around its `=` go.
     let before = r#"ship :: proc(name: str, pause: duration, extra: List[str]) {
-  _ = deploy(name, ~staging=staging, ~pause=pause, ~notes=extra, ~tries=(tries))
+  _ = deploy(name, staging=staging, pause=pause, notes=extra, tries=(tries))
   _ = deploy(
     name,
     // the last word on it — 最後 ✓
-    ~staging=staging,
-    ~tail="the end — 日本 ✓",
-    ~pause = pause,
+    staging=staging,
+    tail="the end — 日本 ✓",
+    pause = pause,
   )
 }
 "#;
     let after = r#"ship :: proc(name: str, pause: duration, extra: List[str]) {
-  _ = deploy(name, ~staging, ~pause, ~notes=extra, ~tries=(tries))
+  _ = deploy(name, staging=staging, pause=pause, notes=extra, tries=(tries))
   _ = deploy(
     name,
     // the last word on it — 最後 ✓
-    ~staging,
-    ~tail="the end — 日本 ✓",
-    ~pause,
+    staging=staging,
+    tail="the end — 日本 ✓",
+    pause=pause,
   )
 }
 "#;
@@ -1382,7 +1382,7 @@ SAFE :: [
 #[test]
 fn arguments_maps_struct_literals_and_params_wrap() {
     let before = r##"gate :: proc(run: afkd.Run, phase: str, build: str, critique_text: str, verdict: Verdict) -> Verdict {
-  notify(run, "the nightly release is blocked on review by #{REVIEWER}", ~channel="#releases", ~mention=true)
+  notify(run, "the nightly release is blocked on review by #{REVIEWER}", channel="#releases", mention=true)
   .approved
 }
 
@@ -1399,8 +1399,8 @@ MAIN :: Repo{ path: "/home/user/Projects/webshop", branch: "master", remote: "gi
   notify(
     run,
     "the nightly release is blocked on review by #{REVIEWER}",
-    ~channel="#releases",
-    ~mention=true,
+    channel="#releases",
+    mention=true,
   )
   .approved
 }
@@ -1499,14 +1499,14 @@ fn a_multiline_one_statement_block_stays_multiline() {
 #[test]
 fn two_statements_on_one_line_split() {
     let before = r#"f :: proc() { fetch(); build() }
-b :: claude.agent(~model="opus", ~effort=.high)
+b :: claude.agent(model="opus", effort=.high)
 "#;
     let after = r#"f :: proc() {
   fetch()
   build()
 }
 
-b :: claude.agent(~model="opus", ~effort=.high)
+b :: claude.agent(model="opus", effort=.high)
 "#;
     assert_format_keeps_values(before, after);
 }
@@ -1694,7 +1694,7 @@ ship :: proc(target: Target, locales: List[Locale]) -> Target {
   if target==.production {
     $ ./deploy --prod
   }
-  pick(target, [ .ja_jp,.en_gb ], ~at=.top)
+  pick(target, [ .ja_jp,.en_gb ], at=.top)
   .staging
 }
 ";
@@ -1716,7 +1716,7 @@ ship :: proc(target: Target, locales: List[Locale]) -> Target {
   if target == .production {
     $ ./deploy --prod
   }
-  pick(target, [ .ja_jp, .en_gb ], ~at=.top)
+  pick(target, [ .ja_jp, .en_gb ], at=.top)
   .staging
 }
 ";
@@ -1992,7 +1992,7 @@ retry :: proc(cmd: str, tries: int = TRIES, ~pause: duration = 5s, ~tags: List[s
 
 nightly :: service(manual) {
   on_run proc(run: afkd.Run) {
-    if retry("cargo test", 5, ~pause=1s) { return }
+    if retry("cargo test", 5, pause=1s) { return }
     ok := retry("cargo build")
     if !ok { fail("cargo build failed") }
   }
@@ -2118,11 +2118,11 @@ fn sh_inside_an_expression_stays_a_call() {
 #[test]
 fn sh_with_options_stays_a_call() {
     let canonical = r#"ship :: proc() {
-  sh("cargo test", ~timeout=30m)
-  sh("npm run dev", ~detached=true)
-  out := sh("git rev-parse HEAD", ~capture=true)
-  sh("make", ~cwd="/srv/リポジトリ")
-  _ = sh("make", ~env={ CI: "1" })
+  sh("cargo test", timeout=30m)
+  sh("npm run dev", detached=true)
+  out := sh("git rev-parse HEAD", capture=true)
+  sh("make", cwd="/srv/リポジトリ")
+  _ = sh("make", env={ CI: "1" })
 }
 "#;
     assert_format(canonical, canonical);
@@ -2137,9 +2137,9 @@ fn exec_stays_a_call() {
 ship :: proc(dir: str) -> afkd.Process_Result {
   r := exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ])
   _ = exec([ "make", "lint — 日本" ])
-  r = exec([ "a b", "$HOME", ";ls" ], ~timeout=1h)
-  r = sh("cargo test", ~timeout=30m)
-  _ = sh("make", ~capture=false)
+  r = exec([ "a b", "$HOME", ";ls" ], timeout=1h)
+  r = sh("cargo test", timeout=30m)
+  _ = sh("make", capture=false)
   exec([ "make" ])
 }
 "##;
@@ -2733,7 +2733,7 @@ fn an_agent_call_keeps_its_backtick_prompt_inside_the_parentheses() {
     // after it, at the statement's indent, as for `sh(```…```)`.
     let before = r#"import "agent:claude"
 
-critic :: claude.agent(~model="opus")
+critic :: claude.agent(model="opus")
 
 review :: proc(diff: str) -> str {
       reply := critic(``
@@ -2747,7 +2747,7 @@ review :: proc(diff: str) -> str {
 "#;
     let after = r#"import "agent:claude"
 
-critic :: claude.agent(~model="opus")
+critic :: claude.agent(model="opus")
 
 review :: proc(diff: str) -> str {
   reply := critic(``
@@ -2830,7 +2830,7 @@ fn a_fenced_argument_hugs_its_call() {
   sh(`
     echo 名前 🦀
     `
-  , ~timeout=5m)
+  , timeout=5m)
 }
 ";
     assert_format_keeps_values(canonical, canonical);
@@ -2843,7 +2843,7 @@ fn a_fenced_argument_hugs_its_call() {
     sh(`
       echo 名前 🦀
       `
-    , ~timeout=5m)
+    , timeout=5m)
 }
 ";
     assert_format_keeps_values(four, canonical);
@@ -3199,7 +3199,7 @@ MODEL :: "opus"
 
 Target :: enum { staging, production }
 
-builder :: claude.agent(~model="#{MODEL}")
+builder :: claude.agent(model="#{MODEL}")
 
 go :: proc(name: str, t: Target) {
   label :=  "#{name}"
@@ -3213,7 +3213,7 @@ MODEL :: "opus"
 
 Target :: enum { staging, production }
 
-builder :: claude.agent(~model="#{MODEL}")
+builder :: claude.agent(model="#{MODEL}")
 
 go :: proc(name: str, t: Target) {
   label := "#{name}"

@@ -9,8 +9,8 @@ import "b"
 
 develop :: service(manual) {
   on_run proc(run: afkd.Run) {
-    _ = afkd.start("a.develop", ~wait=true)
-    _ = afkd.start("b.develop", ~wait=true)
+    _ = afkd.start("a.develop", wait=true)
+    _ = afkd.start("b.develop", wait=true)
     $ echo "主: develop"
   }
 }

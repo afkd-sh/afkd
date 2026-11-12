@@ -13,7 +13,7 @@ calls :: proc() -> int {
   _ = inc(1 + ) // error: expected an expression, found `)`
   _ = add(1 + , 2) // error: expected an expression, found `,`
   _ = add(1, [2 + ]) // error: expected an expression, found `]`
-  _ = scale(1, ~by = ) // error: expected an expression, found `)`
+  _ = scale(1, by = ) // error: expected an expression, found `)`
   inc("日本" + ) // error: expected an expression, found `)`
 }
 

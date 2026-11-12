@@ -19,12 +19,12 @@ count :: proc(a: claude.Agent[List[Bad_File]]) -> int {
 pick :: proc(model: str, t: duration, plan: Plan) -> str {
   effort := claude.Effort.high
   e2: claude.Effort = .low
-  writer := claude.agent(~model=model, ~effort=effort)
-  finder := claude.agent[List[Bad_File]](~model=model, ~effort=e2, ~timeout=t)
-  planned := claude.agent(~effort=plan.effort)
-  sums := codex.agent[int](~model=model, ~timeout=t)
-  notes := scribe.agent(~model=model)
-  thinker := scribe.deep_agent(~tier=.small, ~timeout=t)
+  writer := claude.agent(model=model, effort=effort)
+  finder := claude.agent[List[Bad_File]](model=model, effort=e2, timeout=t)
+  planned := claude.agent(effort=plan.effort)
+  sums := codex.agent[int](model=model, timeout=t)
+  notes := scribe.agent(model=model)
+  thinker := scribe.deep_agent(tier=.small, timeout=t)
   chat := claude.session(writer)
 
   n := count(finder) + (sums("add 2 and 3") ?? 0)

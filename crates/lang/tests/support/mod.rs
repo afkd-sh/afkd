@@ -662,8 +662,7 @@ fn inline(dump: impl FnOnce(&mut String)) -> String {
 
 fn arg(arg: &Arg) -> String {
     match &arg.name {
-        Some(name) if arg.short => format!("~{}", name.name),
-        Some(name) => format!("~{}={}", name.name, expr(&arg.value)),
+        Some(name) => format!("{}={}", name.name, expr(&arg.value)),
         None => expr(&arg.value),
     }
 }

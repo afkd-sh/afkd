@@ -5,7 +5,7 @@ import "afkd"; import "service:daily"; import "agent:claude"
 import "@test/kanban"
 
 groomer :: claude.agent(
-  ~session=.per_claim,
+  session=.per_claim,
 )
 
 Target :: schema {
