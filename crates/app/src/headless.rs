@@ -57,7 +57,9 @@ use crate::{
     FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
 use afkd_plugin_host::configload;
-use afkd_plugin_host::install::{install_plugin, uninstall_plugin, PluginVerbError};
+use afkd_plugin_host::install::{
+    install_plugin, installed_for, uninstall_plugin, InstalledFor, PluginVerbError,
+};
 use afkd_plugin_host::plugincall::ProviderSettings;
 use afkd_plugin_host::plugins::PluginsRoot;
 
@@ -1101,15 +1103,16 @@ impl CloudDaemon for MachineSide<'_> {
         configload::missing_plugins(files, &plugins, crate::agents())
     }
 
-    fn install(&self, generation: u64, ticket: u64, plugins: Vec<String>) {
+    fn install(&self, generation: u64, ticket: u64, organization: &str, plugins: Vec<String>) {
         // Detached: a fetch takes minutes at worst, and a quit does not wait for it. A wake
         // sent after the loop ended goes nowhere.
         let wake = self.wake.clone();
+        let organization = organization.to_owned();
         thread::spawn(move || {
             let results = plugins
                 .into_iter()
                 .map(|plugin| {
-                    let outcome = install_imported(&plugin);
+                    let outcome = install_imported(&plugin, &organization);
                     Installed { plugin, outcome }
                 })
                 .collect();
@@ -1119,6 +1122,10 @@ impl CloudDaemon for MachineSide<'_> {
                 results,
             });
         });
+    }
+
+    fn placed(&self, organization: &str) -> Vec<String> {
+        installed_for(organization)
     }
 
     fn uninstall(&self, plugin: &str) -> Result<(), String> {
@@ -1168,11 +1175,12 @@ impl CloudDaemon for MachineSide<'_> {
     }
 }
 
-/// Installs the plugin a configuration imports as `plugin`, as `afkd install <plugin>` does. A
-/// source that declares another plugin leaves `plugin` missing, so it fails rather than being
-/// fetched again; one an operator installed meanwhile is there.
-fn install_imported(plugin: &str) -> InstallOutcome {
-    match install_plugin(plugin, &|_| {}) {
+/// Installs the plugin a configuration imports as `plugin`, as `afkd install <plugin>` does,
+/// marked as installed for `organization`'s configurations. A source that declares another
+/// plugin leaves `plugin` missing, so it fails rather than being fetched again; one an operator
+/// installed meanwhile is there.
+fn install_imported(plugin: &str, organization: &str) -> InstallOutcome {
+    match install_plugin(plugin, InstalledFor::Organization(organization), &|_| {}) {
         Ok(report) if report.name == plugin => InstallOutcome::Placed(report.version),
         Ok(report) => {
             InstallOutcome::Failed(format!("its source declares the plugin `{}`", report.name))

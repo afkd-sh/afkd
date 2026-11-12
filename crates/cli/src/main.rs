@@ -475,11 +475,15 @@ fn install_mode(source: Option<String>) -> Outcome {
         return Outcome::Usage;
     };
     let mut progress = io::stderr().is_terminal().then(Progress::stderr);
-    let result = afkd_plugin_host::install::install_plugin(&source, &|event| {
-        if let Some(progress) = &progress {
-            progress.install(&event);
-        }
-    });
+    let result = afkd_plugin_host::install::install_plugin(
+        &source,
+        afkd_plugin_host::install::InstalledFor::Operator,
+        &|event| {
+            if let Some(progress) = &progress {
+                progress.install(&event);
+            }
+        },
+    );
     if let Some(progress) = &mut progress {
         progress.finish();
     }

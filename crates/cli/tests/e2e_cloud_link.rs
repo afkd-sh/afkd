@@ -1308,6 +1308,108 @@ fn an_unpaid_frame_removes_the_plugin_it_installed_and_a_paid_one_installs_it_ag
 }
 
 #[test]
+fn an_unpaid_frame_after_a_restart_removes_the_plugin_installed_for_the_organization_and_keeps_the_operators(
+) {
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let sources = tempfile::tempdir().expect("a sources dir");
+    let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
+    let notes = pack_source(sources.path(), home.path(), "notes", "0.4.0", "notes-ticks");
+    let pack = notes.join("notes.afkd");
+    let text = fs::read_to_string(&pack).expect("read the notes pack");
+    fs::write(&pack, text.replace("packer ::", "noter ::")).expect("rename its service");
+    let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
+
+    // The operator installs one of the two plugins the configuration imports by hand.
+    let installed = run_subcommand_args(
+        home.path(),
+        &["install", notes.to_str().expect("a UTF-8 path")],
+    );
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let develop = CLOUD_IMPORTING
+        .replace(
+            "import \"@PLUGIN@\"",
+            "import \"@acme/jobs\"\nimport \"@acme/notes\"",
+        )
+        .replace("@TICKS@", "cloud-ticks");
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afkd", &develop)])],
+        1,
+    ));
+    let daemon = start_daemon_indexed(home.path(), &index.url);
+    eventually_logged(home.path(), "both plugins' services run", || {
+        !lines(home.path(), "pack-ticks").is_empty()
+            && !lines(home.path(), "notes-ticks").is_empty()
+    });
+    assert_eq!(index.hits(), 1, "only the missing plugin is looked up");
+    let log_text = log(home.path());
+    let installing = "cloud: develop imports @acme/jobs, which is not installed; installing it";
+    assert!(log_text.contains(installing), "{log_text}");
+    let mark = |name: &str| {
+        plugins_root(home.path())
+            .join(name)
+            .join(afkd_plugin_host::install::INSTALLED_FOR_FILENAME)
+    };
+    assert_eq!(
+        fs::read_to_string(mark("@acme/jobs")).expect("the daemon's install is marked"),
+        "acme\n"
+    );
+    assert!(
+        !mark("@acme/notes").exists(),
+        "the operator's install is marked"
+    );
+
+    // A new daemon process finds the plugin installed, and runs it without fetching it again.
+    drain(daemon);
+    let ticks = lines(home.path(), "pack-ticks").len();
+    let daemon = start_daemon_indexed(home.path(), &index.url);
+    eventually_logged(home.path(), "the restarted daemon runs the plugin", || {
+        lines(home.path(), "pack-ticks").len() > ticks
+    });
+    assert_eq!(index.hits(), 1, "an installed plugin is not fetched again");
+
+    // Not paid for: the plugin an earlier process installed for the organization goes, and the
+    // one the operator installed stays.
+    server.set(UNPAID);
+    eventually_logged(home.path(), "the plugin is removed", || {
+        installed_version(home.path(), "@acme/jobs").is_none()
+    });
+    let log_text = log(home.path());
+    assert!(
+        log_text.contains("cloud: removed @acme/jobs, installed for acme's configurations"),
+        "{log_text}"
+    );
+    assert_eq!(
+        installed_version(home.path(), "@acme/notes").as_deref(),
+        Some("0.4.0")
+    );
+    for line in ["removed @acme/notes", "@acme/notes could not be removed"] {
+        assert!(!log_text.contains(line), "`{line}` in\n{log_text}");
+    }
+    let listed = run_subcommand_args(home.path(), &["plugins"]);
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(!listed.contains("@acme/jobs"), "{listed}");
+    assert!(listed.contains("@acme/notes"), "{listed}");
+
+    drain(daemon);
+    assert_eq!(
+        files_holding(home.path(), MARKER),
+        Vec::<PathBuf>::new(),
+        "a configuration file reached the disk"
+    );
+}
+
+#[test]
 fn a_daemon_on_its_own_files_never_installs_an_imported_plugin() {
     if !git_available() {
         eprintln!("SKIP: git is not on PATH");

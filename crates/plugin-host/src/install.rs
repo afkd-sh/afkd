@@ -11,11 +11,13 @@
 //! `update` uses the recorded source, save the one bounded lookup that moves a plugin an older afkd
 //! installed as source onto its finished release ([`legacy_source`]). An unscoped plugin installs
 //! under `@local`. `update` refuses a held plugin only when the config would not load against its
-//! new version; `uninstall` refuses while a service holds one of the plugin's kinds.
+//! new version; `uninstall` refuses while a service holds one of the plugin's kinds. A joined
+//! daemon's install marks the plugin as installed for its organization's configurations
+//! ([`INSTALLED_FOR_FILENAME`]), and `update` keeps the mark.
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,6 +43,20 @@ use crate::reach::{collect_reachable_refs, ReachableRefs, Within};
 /// a concurrent `afkd plugins` would report a staged manifest; the same filesystem, so the
 /// final `rename(2)` is atomic.
 pub const STAGING_LEAF: &str = ".plugin-staging";
+
+/// The file in a placed plugin's directory that says a daemon joined to an organization
+/// installed it for the organization's configurations: it holds the organization's name.
+pub const INSTALLED_FOR_FILENAME: &str = ".afkd-installed-for";
+
+/// Whom a plugin is installed for, which decides whether an organization not paid for may
+/// remove it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstalledFor<'a> {
+    /// The operator, by `afkd install`: only `afkd uninstall` removes it.
+    Operator,
+    /// The configurations of the organization named, by a daemon joined to it.
+    Organization(&'a str),
+}
 
 /// A successful `afkd install`, as data: the CLI owns the wording and the streams.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,7 +318,9 @@ pub enum PluginVerbError {
 /// Installs the plugin at `source`, a bare name, a path, a git URL or a `.tar.gz` URL, into
 /// `<config dir>/plugins`. Never an upgrade. Everything runs in staging: fetch, manifest
 /// peek, recorded source and validation, and one `rename(2)` places it. Nothing is built.
-/// `progress` sees each step.
+/// An install for an organization's configurations carries its mark,
+/// [`INSTALLED_FOR_FILENAME`], written in staging, so the plugin is never placed without it; one
+/// for the operator carries none, whatever the fetched tree ships. `progress` sees each step.
 ///
 /// # Errors
 ///
@@ -311,6 +329,7 @@ pub enum PluginVerbError {
 /// installed, when the config does not validate with it, or when a filesystem effect fails.
 pub fn install_plugin(
     source: &str,
+    installed_for: InstalledFor<'_>,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<InstallReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
@@ -341,7 +360,7 @@ pub fn install_plugin(
         });
     }
 
-    let prepared = prepare(&root, &facts, &place, &recorded, &stage)?;
+    let prepared = prepare(&root, &facts, &place, &recorded, installed_for, &stage)?;
     mkdir_parent(&live)?;
     rename(&prepared, &live)?;
 
@@ -459,7 +478,12 @@ fn advance(
         });
     }
 
-    let prepared = prepare(&root, &facts, &entry.name, &recorded, &stage)?;
+    // The new version is installed for whom the old one was.
+    let organization = organization_of(&entry.dir);
+    let installed_for = organization
+        .as_deref()
+        .map_or(InstalledFor::Operator, InstalledFor::Organization);
+    let prepared = prepare(&root, &facts, &entry.name, &recorded, installed_for, &stage)?;
 
     // A held plugin advances only if the config still loads against what was staged.
     if !holders.is_empty() {
@@ -580,6 +604,16 @@ pub fn uninstall_plugin(
     Ok(UninstallReport {
         name: entry.name,
         warnings,
+    })
+}
+
+/// The plugins under `<config dir>/plugins` a daemon joined to `organization` installed for its
+/// configurations, whichever process placed them, as their marks say, in listing order: the
+/// root [`uninstall_plugin`] removes them from. No config directory lists none.
+#[must_use]
+pub fn installed_for(organization: &str) -> Vec<String> {
+    config_dir().map_or_else(Vec::new, |dir| {
+        marked_under(&dir.join(PLUGINS_SUBDIR_LEAF), organization)
     })
 }
 
@@ -796,13 +830,15 @@ fn fetch_and_peek(
     Ok((root, facts))
 }
 
-/// Names the staged tree `place`, records its source and validates it. The tree is placed as it
-/// arrived: nothing in it is run or compiled on this host.
+/// Names the staged tree `place`, records its source, marks whom it is installed for and
+/// validates it. The tree is placed as it arrived: nothing in it is run or compiled on this
+/// host.
 fn prepare(
     root: &Path,
     facts: &ManifestFacts,
     place: &str,
     recorded: &str,
+    installed_for: InstalledFor<'_>,
     stage: &StagingDir,
 ) -> Result<PathBuf, PluginVerbError> {
     let named = stage.named();
@@ -811,8 +847,54 @@ fn prepare(
     rename(root, &staged)?;
 
     record_source(&staged.join(MANIFEST_FILENAME), facts, recorded)?;
+    mark(&staged, installed_for)?;
     validate_staged(&named, &staged, facts)?;
     Ok(staged)
+}
+
+/// Writes the staged plugin at `staged`'s mark for `installed_for`. A mark the fetched tree
+/// ships is removed first, a symlink as itself, so the operator's plugin never reads as an
+/// organization's and the mark is never written through a link.
+fn mark(staged: &Path, installed_for: InstalledFor<'_>) -> Result<(), PluginVerbError> {
+    let path = staged.join(INSTALLED_FOR_FILENAME);
+    let fault = |source| PluginVerbError::Io {
+        path: path.clone(),
+        source,
+    };
+    match fs::remove_file(&path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(fault(err)),
+        _ => {}
+    }
+    if let InstalledFor::Organization(organization) = installed_for {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(fault)?;
+        writeln!(file, "{organization}").map_err(fault)?;
+    }
+    Ok(())
+}
+
+/// The organization a daemon joined to it installed the plugin placed at `dir` for, as its
+/// mark says; `None` for one the operator installed. Only a regular file is read, never a link.
+fn organization_of(dir: &Path) -> Option<String> {
+    let path = dir.join(INSTALLED_FOR_FILENAME);
+    if !fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let text = fs::read_to_string(&path).ok()?;
+    let organization = text.trim_end();
+    (!organization.is_empty()).then(|| organization.to_owned())
+}
+
+/// [`installed_for`] over the plugins root `root`.
+fn marked_under(root: &Path, organization: &str) -> Vec<String> {
+    installed_under(root)
+        .into_iter()
+        .filter(|plugin| organization_of(&plugin.dir).as_deref() == Some(organization))
+        .map(|plugin| plugin.name)
+        .collect()
 }
 
 /// Holds the staged plugin to discovery's own [`Plugins::load_from`](crate::plugins::Plugins):
@@ -1259,6 +1341,7 @@ role = "worker"
     fn prepare_fixture(
         work_root: &Path,
         fixture: &Path,
+        installed_for: InstalledFor<'_>,
     ) -> (StagingDir, Result<PathBuf, PluginVerbError>) {
         let config_dir = work_root.join("config");
         let groups = ChildProcessGroups::new();
@@ -1267,7 +1350,14 @@ role = "worker"
         let out = (|| {
             let recorded = source.recorded()?;
             let (tree, facts) = fetch_and_peek(&source, "linear", &stage, &groups, &|_| {})?;
-            prepare(&tree, &facts, &install_name(&facts.name), &recorded, &stage)
+            prepare(
+                &tree,
+                &facts,
+                &install_name(&facts.name),
+                &recorded,
+                installed_for,
+                &stage,
+            )
         })();
         // The staging dir is handed BACK rather than dropped here: a successful prepare
         // lives inside it, and dropping it would delete the very tree under assertion.
@@ -1458,7 +1548,7 @@ role = "worker"
             let root = tempfile::tempdir().expect("tempdir");
             let fixture = plant_source(root.path(), &format!("checkout{i}"), &manifest);
             let plugins_root = root.path().join("config").join("plugins");
-            let (stage, out) = prepare_fixture(root.path(), &fixture);
+            let (stage, out) = prepare_fixture(root.path(), &fixture, InstalledFor::Operator);
             let fault = out.expect_err(&format!("{label} must be refused"));
             assert!(fault.to_string().contains(&needle), "{label}: {fault}");
             assert!(
@@ -1477,9 +1567,120 @@ role = "worker"
             "nested",
             &linear().replace("exec = \"afkd-linear\"", "exec = \"bin/afkd-linear\""),
         );
-        let (stage, out) = prepare_fixture(root.path(), &fixture);
+        let (stage, out) = prepare_fixture(root.path(), &fixture, InstalledFor::Operator);
         out.expect("a nested exec is fine");
         drop(stage);
+    }
+
+    #[test]
+    fn a_plugin_installed_for_an_organization_is_marked_and_one_for_the_operator_never_is() {
+        // An organization's install writes its mark in staging, before the plugin is placed; the
+        // operator's carries none. A mark the fetched tree ships is believed by neither.
+        for (installed_for, ships, want) in [
+            (InstalledFor::Organization("acme"), None, Some("acme")),
+            (InstalledFor::Operator, Some("acme\n"), None),
+            (
+                InstalledFor::Organization("zz99"),
+                Some("acme\n"),
+                Some("zz99"),
+            ),
+        ] {
+            let root = tempfile::tempdir().expect("tempdir");
+            let fixture = plant_source(
+                root.path(),
+                "checkout",
+                &linear_manifest("0.3.1", None, "provider"),
+            );
+            if let Some(text) = ships {
+                fs::write(fixture.join(INSTALLED_FOR_FILENAME), text).expect("ship a mark");
+            }
+            let (stage, out) = prepare_fixture(root.path(), &fixture, installed_for);
+            let staged = out.expect("a plain provider stages");
+            let path = staged.join(INSTALLED_FOR_FILENAME);
+            match want {
+                Some(organization) => {
+                    let meta = fs::symlink_metadata(&path).expect("marked");
+                    assert!(meta.is_file(), "{installed_for:?}: a regular file");
+                    assert_eq!(
+                        fs::read_to_string(&path).expect("read the mark"),
+                        format!("{organization}\n"),
+                        "{installed_for:?}"
+                    );
+                }
+                None => assert!(!path.exists(), "{installed_for:?}: no mark is left"),
+            }
+            assert_eq!(
+                organization_of(&staged).as_deref(),
+                want,
+                "{installed_for:?}"
+            );
+            drop(stage);
+        }
+    }
+
+    #[test]
+    fn a_mark_is_never_written_through_a_symlink_nor_read_through_one() {
+        // A git clone or a tarball can ship the mark as a link, which a path source's copy
+        // follows, so the link is planted straight into a tree standing in for the staged one.
+        let root = tempfile::tempdir().expect("tempdir");
+        let staged = root.path().join("staged");
+        fs::create_dir_all(&staged).expect("mk staged");
+        let target = root.path().join("elsewhere");
+        fs::write(&target, "untouched\n").expect("write the target");
+        let path = staged.join(INSTALLED_FOR_FILENAME);
+        let plant = || std::os::unix::fs::symlink(&target, &path).expect("plant the link");
+        let untouched = || {
+            assert_eq!(
+                fs::read_to_string(&target).expect("read the target"),
+                "untouched\n",
+                "nothing is written through the link"
+            );
+        };
+
+        plant();
+        assert_eq!(organization_of(&staged), None, "a link is not read");
+        mark(&staged, InstalledFor::Operator).expect("the operator's install");
+        assert_eq!(
+            fs::symlink_metadata(&path).err().map(|err| err.kind()),
+            Some(io::ErrorKind::NotFound),
+            "the link is removed"
+        );
+        untouched();
+
+        plant();
+        mark(&staged, InstalledFor::Organization("acme")).expect("an organization's install");
+        let meta = fs::symlink_metadata(&path).expect("marked");
+        assert!(meta.is_file(), "a regular file, not a link: {meta:?}");
+        assert_eq!(fs::read_to_string(&path).expect("read the mark"), "acme\n");
+        assert_eq!(organization_of(&staged).as_deref(), Some("acme"));
+        untouched();
+    }
+
+    #[test]
+    fn marked_under_lists_only_the_plugins_marked_for_the_organization() {
+        let names = ["@acme/kanban", "@other/kanban", "@local/kanban"];
+        let root = tempfile::tempdir().expect("tempdir");
+        for name in names {
+            let dir = root.path().join(name);
+            fs::create_dir_all(&dir).expect("mk plugin dir");
+            fs::write(
+                dir.join(MANIFEST_FILENAME),
+                crate::testutil::manifest_v2::kanban_fixture(name),
+            )
+            .expect("write the manifest");
+        }
+        assert_eq!(installed_under(root.path()).len(), 3, "all three load");
+        for (name, organization) in [(names[0], "acme\n"), (names[1], "zz99\n")] {
+            let mark = root.path().join(name).join(INSTALLED_FOR_FILENAME);
+            fs::write(mark, organization).expect("mark the plugin");
+        }
+
+        assert_eq!(marked_under(root.path(), "acme"), ["@acme/kanban"]);
+        assert_eq!(marked_under(root.path(), "zz99"), ["@other/kanban"]);
+        assert!(
+            marked_under(root.path(), "nobody").is_empty(),
+            "the unmarked plugin is no organization's"
+        );
     }
 
     /// Writes every `(relative path, body)` in `files` under a fresh root that doubles as
@@ -1847,6 +2048,42 @@ quiet :: service(manual) {
             assert!(
                 !root.path().join("config/plugins").join(elsewhere).exists(),
                 "{dir}: nothing is placed at {elsewhere}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_update_keeps_the_mark_a_plugin_was_installed_with() {
+        // The new version is installed for whom the old one was: an organization's plugin stays
+        // its, and the operator's stays theirs though the new tree ships a mark.
+        for (placed_mark, shipped_mark, want) in [
+            (Some("acme\n"), None, Some("acme")),
+            (None, Some("acme\n"), None),
+        ] {
+            let root = tempfile::tempdir().expect("tempdir");
+            let entry = placed_for_update(root.path(), "@local/kanban", "kanban", "kanban", &|m| m);
+            if let Some(text) = placed_mark {
+                fs::write(entry.dir.join(INSTALLED_FOR_FILENAME), text).expect("mark placed");
+            }
+            if let Some(text) = shipped_mark {
+                fs::write(
+                    root.path().join("upstream").join(INSTALLED_FOR_FILENAME),
+                    text,
+                )
+                .expect("ship a mark");
+            }
+            assert_eq!(
+                advance_placed(root.path(), &entry, Vec::new()).expect("advances"),
+                UpdateOutcome::Advanced {
+                    from: "0.1.0".into(),
+                    to: "0.2.0".into()
+                }
+            );
+            assert_eq!(placed_version(root.path(), "@local/kanban"), "0.2.0");
+            assert_eq!(
+                organization_of(&entry.dir).as_deref(),
+                want,
+                "placed {placed_mark:?}, shipped {shipped_mark:?}"
             );
         }
     }

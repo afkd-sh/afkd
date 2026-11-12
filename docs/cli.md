@@ -1507,8 +1507,11 @@ starts the new one's services once the old ones have stopped.
 while one is not, the server sends its machines no configuration and says why. A machine does
 what it does when it is taken out: its runs in flight finish, it drops the configurations'
 configs and starts nothing more. Once their services have stopped, it also removes each plugin
-its daemon installed for them since it started, as `afkd uninstall` does; one the machine's own
-files use stays, and the daemon log says why. `afkd cloud` says so:
+a daemon on the machine installed for them, whenever it did, as `afkd uninstall` does. Each
+plugin a joined daemon installs for the organization's configurations holds a file
+`.afkd-installed-for` naming the organization, which `afkd update` keeps. One installed with
+`afkd install` is never marked and stays, and so does one the machine's own files use; the daemon
+log says why. `afkd cloud` says so:
 
 ```text
 Daemon          acme is not paid for: it runs nothing until an owner pays for it
