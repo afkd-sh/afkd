@@ -640,6 +640,7 @@ mod tests {
                     .to_owned(),
             ),
             installing: None,
+            unpaid: false,
         };
         handle.set_cloud(Some(waiting.clone()));
         assert_eq!(
@@ -654,6 +655,7 @@ mod tests {
                 "fault": "媒体 builds's last save does not run, so it keeps running the one \
                           before: plugin `@acme/jobs` could not be installed: it is not listed",
                 "installing": null,
+                "unpaid": false,
             })
         );
         assert_eq!(

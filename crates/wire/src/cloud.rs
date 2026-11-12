@@ -50,9 +50,9 @@ pub const LINK_PATH: &str = "/api/machine/link";
 /// The close code the server ends a link with when its credential no longer names a machine.
 pub const REFUSED_CLOSE: u16 = 4401;
 
-/// What a machine runs, as one link frame carries it whole: its run limit and the
-/// configurations it is in, each with its files. A frame is the whole assignment, never a change
-/// to the last one.
+/// What a machine runs, as one link frame carries it whole: its run limit, the configurations it
+/// is in, each with its files, and whether its organization is not paid for. A frame is the
+/// whole assignment, never a change to the last one.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
@@ -62,6 +62,11 @@ pub struct Assignment {
     /// configuration's root, whose entry is `daemon.afkd`. Empty for a machine in no
     /// configuration.
     pub configurations: BTreeMap<String, BTreeMap<String, String>>,
+    /// The organization is not paid for, so the machine runs nothing until it is: a frame that
+    /// says so is read as one of no configuration, whatever its configurations hold. Absent
+    /// while it is paid for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpaid: bool,
 }
 
 // A config's text would bury a log line; its names, paths and sizes say which config it is.
@@ -81,6 +86,7 @@ impl fmt::Debug for Assignment {
         f.debug_struct("Assignment")
             .field("limit", &self.limit)
             .field("configurations", &configurations)
+            .field("unpaid", &self.unpaid)
             .finish()
     }
 }
@@ -132,6 +138,9 @@ pub struct CloudStatus {
     /// The plugins the configurations wait for before their configs load, while they install.
     #[serde(default)]
     pub installing: Option<CloudInstall>,
+    /// The organization is not paid for, so the machine runs nothing until it is.
+    #[serde(default)]
+    pub unpaid: bool,
 }
 
 /// The plugins a joined daemon installs before it loads the configurations' configs.
@@ -432,6 +441,7 @@ mod tests {
             Assignment {
                 limit: 1,
                 configurations: BTreeMap::new(),
+                unpaid: false,
             }
         );
         assert!(
@@ -445,6 +455,53 @@ mod tests {
             .is_err(),
             "a frame of one configuration's files alone is not one this machine reads"
         );
+    }
+
+    /// The frame the server sends a machine of an organization not paid for.
+    const UNPAID: &str = r#"{"limit":1,"configurations":{},"unpaid":true}"#;
+
+    #[test]
+    fn an_unpaid_frame_is_no_configuration_and_the_flag_is_absent_while_paid() {
+        let unpaid: Assignment = serde_json::from_str(UNPAID).unwrap();
+        assert_eq!(
+            unpaid,
+            Assignment {
+                limit: 1,
+                configurations: BTreeMap::new(),
+                unpaid: true,
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&unpaid).unwrap(),
+            UNPAID,
+            "the frame round-trips as the server sends it"
+        );
+        assert!(format!("{unpaid:?}").contains("unpaid: true"), "{unpaid:?}");
+
+        // A paid frame carries no flag, and reads as paid.
+        let paid: Assignment = serde_json::from_str(FRAME).unwrap();
+        assert!(!paid.unpaid);
+        assert!(
+            !serde_json::to_string(&paid).unwrap().contains("unpaid"),
+            "a paid frame says nothing of it"
+        );
+
+        // A block written before a daemon had it to say reads as paid for.
+        let block: CloudStatus = serde_json::from_str(
+            r#"{"server":"https://app.afkd.sh","link":"connected","configuration":null,"limit":1,"reason":null,"since_ms":1762900000000,"fault":null,"installing":null}"#,
+        )
+        .unwrap();
+        assert!(!block.unpaid);
+        let unpaid = CloudStatus {
+            unpaid: true,
+            ..block
+        };
+        let text = serde_json::to_string(&unpaid).unwrap();
+        assert!(
+            text.ends_with(r#""installing":null,"unpaid":true}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<CloudStatus>(&text).unwrap(), unpaid);
     }
 
     #[test]

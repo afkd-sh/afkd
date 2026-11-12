@@ -3,7 +3,9 @@
 //! and held in memory only. Each assignment is the whole truth, so applying one is a decision
 //! between it, the last one and what runs, made by [`plan`]. A configuration that imports a
 //! plugin the machine lacks installs it first, while the configs before it keep running. Why a
-//! configuration's config does not run goes back over the link, for the machine's row.
+//! configuration's config does not run goes back over the link, for the machine's row. An
+//! organization not paid for runs nothing: its machine drains, then removes the plugins it
+//! installed for the configurations.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -88,6 +90,9 @@ pub(crate) trait Daemon {
     /// Installs `plugins` off the caller's thread, as `afkd install <name>` does each, and hands
     /// what each did to [`Machine::on_installed`] with `generation` and `ticket`.
     fn install(&self, generation: u64, ticket: u64, plugins: Vec<String>);
+    /// Removes `plugin`, one this machine placed for a configuration, as `afkd uninstall <name>`
+    /// does: why not, when the removal is refused.
+    fn uninstall(&self, plugin: &str) -> Result<(), String>;
     /// The services armed now, `instances auto` copies under their own names.
     fn live(&self) -> HashSet<String>;
     /// Arms `service`.
@@ -187,8 +192,9 @@ struct Waiting {
 
 /// A joined daemon's cloud side: its membership, the link and where it stands, the last
 /// assignment the server sent, the run limit it set, the configurations it applied and the ones
-/// whose config runs, an assignment waiting on a drain, the plugins it tried to install and the
-/// install in flight, and why each configuration it was last sent that does not run does not.
+/// whose config runs, an assignment waiting on a drain, the plugins it tried to install, the ones
+/// it placed and the install in flight, why each configuration it was last sent that does not
+/// run does not, and whether the organization is paid for.
 #[derive(Debug)]
 pub(crate) struct Machine {
     membership: Membership,
@@ -215,6 +221,11 @@ pub(crate) struct Machine {
     tickets: u64,
     /// Each configuration whose config does not run as sent, and the line that says why.
     faults: BTreeMap<String, String>,
+    /// The plugins this daemon placed for the configurations since it started, and has not
+    /// removed: a plugin it found installed is another hand's.
+    placed: BTreeSet<String>,
+    /// Whether the last frame said the organization is not paid for.
+    unpaid: bool,
 }
 
 impl Machine {
@@ -254,6 +265,8 @@ impl Machine {
             install: None,
             tickets: 0,
             faults: BTreeMap::new(),
+            placed: BTreeSet::new(),
+            unpaid: false,
         }
     }
 
@@ -263,8 +276,9 @@ impl Machine {
     }
 
     /// What `status.json`'s `cloud` block says of the machine: its link, the configurations it
-    /// runs, its run limit, why the configurations it was sent do not run and what it installs
-    /// for them. Several configurations' names are joined by `, `.
+    /// runs, its run limit, why the configurations it was sent do not run, what it installs for
+    /// them and whether the organization is paid for. Several configurations' names are joined
+    /// by `, `.
     pub(crate) fn status(&self) -> CloudStatus {
         CloudStatus {
             server: self.membership.server.clone(),
@@ -282,6 +296,7 @@ impl Machine {
                     configuration: waiting.importing.join(", "),
                     plugins: waiting.plugins.clone(),
                 }),
+            unpaid: self.unpaid,
         }
     }
 
@@ -323,7 +338,12 @@ impl Machine {
                     "cloud: {server} refused this machine's credential; it runs nothing"
                 ));
                 self.link_to(LinkState::Refused, None);
-                self.take(no_configuration(), false, daemon);
+                // A refused credential says nothing of whether the organization is paid for.
+                let frame = Assignment {
+                    unpaid: self.unpaid,
+                    ..no_configuration()
+                };
+                self.take(frame, false, daemon);
             }
             LinkEvent::Assignment(frame) => self.take(frame, false, daemon),
         }
@@ -338,7 +358,8 @@ impl Machine {
     }
 
     /// Takes what the install of `generation` and `ticket` did: records how each plugin fared,
-    /// then applies the last assignment again if a configuration waited for it. An install of a
+    /// then applies the last assignment again if a configuration waited for it, or, once the
+    /// organization is not paid for and nothing drains, removes what it placed. An install of a
     /// link already replaced, or not the one in flight, is dropped.
     pub(crate) fn on_installed(
         &mut self,
@@ -357,6 +378,7 @@ impl Machine {
             let problem = match outcome {
                 InstallOutcome::Placed(version) => {
                     daemon.note(&format!("cloud: installed {plugin} {version}"));
+                    self.placed.insert(plugin.clone());
                     None
                 }
                 InstallOutcome::Present => {
@@ -377,10 +399,14 @@ impl Machine {
                 self.take(held, true, daemon);
             }
         }
+        if self.unpaid && self.pending.is_none() {
+            self.drop_placed(daemon);
+        }
     }
 
     /// Forgets the drained services once none of them is live, then applies the assignment
-    /// that waited for them, unless it is no configuration, which the drain applied already.
+    /// that waited for them, unless it is no configuration, which the drain applied already. Of
+    /// an organization not paid for, it then removes the plugins placed for the configurations.
     pub(crate) fn settle(&mut self, daemon: &mut dyn Daemon) {
         let Some(pending) = &self.pending else {
             return;
@@ -399,6 +425,9 @@ impl Machine {
             }
             if !pending.frame.configurations.is_empty() {
                 self.apply(&pending.frame, &Apply::Switch, daemon);
+            }
+            if pending.frame.unpaid {
+                self.drop_placed(daemon);
             }
         }
     }
@@ -421,11 +450,18 @@ impl Machine {
     /// Takes `frame` as the server's word: sets its run limit, and applies its config now, once
     /// a drain settles, or once the plugins it waits for are installed. `again` applies it even
     /// when it matches the last one. During a drain, or an install for its configurations, the
-    /// frame only replaces the one waiting.
-    fn take(&mut self, frame: Assignment, again: bool, daemon: &mut dyn Daemon) {
+    /// frame only replaces the one waiting. A frame of an organization not paid for is one of no
+    /// configuration, and once nothing of the configurations runs, the plugins placed for them
+    /// go.
+    fn take(&mut self, mut frame: Assignment, again: bool, daemon: &mut dyn Daemon) {
         // The limit is the machine's, not the configuration's, so it holds at once, a drain
         // or not. The server sends 1 to 64; a 0 would pause every run with nothing to say why.
         self.limit_to(frame.limit.max(1), daemon);
+        // An organization not paid for runs nothing, whatever the frame's configurations hold.
+        if frame.unpaid {
+            frame.configurations.clear();
+        }
+        self.paid_to(frame.unpaid, daemon);
         // A save or a move tries each plugin again; the same frame, as a reconnect resends it,
         // does not.
         let changed = self
@@ -511,6 +547,43 @@ impl Machine {
                 });
             }
             apply => self.apply(&frame, &apply, daemon),
+        }
+        // The plugins placed for the configurations go once nothing of them runs; a drain
+        // removes them as it settles, so none goes from under a run in flight.
+        if self.unpaid && self.pending.is_none() {
+            self.drop_placed(daemon);
+        }
+    }
+
+    /// Records whether the organization is paid for, as `unpaid` says, and says so when that
+    /// changes.
+    fn paid_to(&mut self, unpaid: bool, daemon: &dyn Daemon) {
+        if self.unpaid == unpaid {
+            return;
+        }
+        self.unpaid = unpaid;
+        let organization = &self.membership.organization;
+        daemon.note(&if unpaid {
+            format!("cloud: {organization} is not paid for; this machine runs nothing until it is")
+        } else {
+            format!("cloud: {organization} is paid for again")
+        });
+    }
+
+    /// Removes each plugin this daemon placed for the configurations, as `afkd uninstall` does,
+    /// and says so. One whose removal is refused, as one the machine's own files import is,
+    /// stays, said why, and is not tried again.
+    fn drop_placed(&mut self, daemon: &dyn Daemon) {
+        let organization = &self.membership.organization;
+        for plugin in std::mem::take(&mut self.placed) {
+            daemon.note(&match daemon.uninstall(&plugin) {
+                Ok(()) => {
+                    format!(
+                        "cloud: removed {plugin}, installed for {organization}'s configurations"
+                    )
+                }
+                Err(why) => format!("cloud: {plugin} could not be removed: {why}"),
+            });
         }
     }
 
@@ -732,6 +805,7 @@ fn no_configuration() -> Assignment {
     Assignment {
         limit: 1,
         configurations: BTreeMap::new(),
+        unpaid: false,
     }
 }
 
@@ -755,6 +829,7 @@ mod tests {
                     ((*name).to_owned(), files)
                 })
                 .collect(),
+            unpaid: false,
         }
     }
 
@@ -848,6 +923,8 @@ mod tests {
         imports: BTreeMap<String, Vec<String>>,
         /// The plugins installed.
         installed: HashSet<String>,
+        /// The plugins whose removal is refused, and why.
+        pinned: BTreeMap<String, String>,
         calls: Mutex<Vec<String>>,
         notes: Mutex<Vec<String>>,
     }
@@ -905,6 +982,16 @@ mod tests {
                 "install {generation}.{ticket} {}",
                 plugins.join(" ")
             ));
+        }
+
+        fn uninstall(&self, plugin: &str) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("uninstall {plugin}"));
+            self.pinned
+                .get(plugin)
+                .map_or(Ok(()), |why| Err(why.clone()))
         }
 
         fn live(&self) -> HashSet<String> {
@@ -2012,6 +2099,166 @@ mod tests {
         assert_eq!(machine.status().configuration, None);
     }
 
+    /// The frame of an organization not paid for, as the server sends it.
+    fn unpaid() -> Assignment {
+        Assignment {
+            unpaid: true,
+            ..no_configuration()
+        }
+    }
+
+    /// The note of an organization that turned unpaid.
+    const NOT_PAID: &str = "cloud: acme is not paid for; this machine runs nothing until it is";
+
+    #[test]
+    fn an_unpaid_frame_drains_then_drops_the_config_and_its_plugins_and_a_paid_one_runs_again() {
+        let mut daemon = importing();
+        let mut machine = machine();
+        let develop = frame(&[("develop", "jobs")]);
+        machine.on_event(3, LinkEvent::Assignment(develop.clone()), &mut daemon);
+        daemon.installed.insert("@acme/jobs".to_owned());
+        machine.on_installed(3, 1, placed("@acme/jobs"), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "limit 1",
+                "install 3.1 @acme/jobs",
+                "reload configuration develop Some(\"jobs\")",
+                "start ticker"
+            ]
+        );
+        daemon.notes();
+
+        // Unpaid while `ticker` runs: stop it, run nothing, and keep the plugin until it settles.
+        daemon.live = live(&["ticker"]);
+        machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
+        assert_eq!(daemon.calls(), ["stop ticker", "reload nothing"]);
+        assert!(machine.is_pending());
+        assert_eq!(daemon.notes(), [NOT_PAID]);
+        let status = machine.status();
+        assert_eq!((status.unpaid, status.configuration), (true, None));
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new(), "ticker still runs");
+
+        // Once its run finished, the service goes, then the plugin placed for it.
+        daemon.live = live(&[]);
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), ["forget ticker", "uninstall @acme/jobs"]);
+        assert_eq!(
+            daemon.notes(),
+            ["cloud: removed @acme/jobs, installed for acme's configurations"]
+        );
+        daemon.installed.remove("@acme/jobs");
+
+        // Unpaid again, even with configurations in the frame, is no news: nothing runs.
+        let unpaid_develop = Assignment {
+            unpaid: true,
+            ..develop.clone()
+        };
+        machine.on_event(3, LinkEvent::Assignment(unpaid_develop), &mut daemon);
+        machine.reapply(&mut daemon);
+        assert_eq!(daemon.calls(), ["reload nothing"], "the reapply alone");
+        assert_eq!(daemon.notes(), Vec::<String>::new());
+        assert!(machine.status().unpaid);
+
+        // Paid again: the configuration installs its plugin anew, then runs.
+        machine.on_event(3, LinkEvent::Assignment(develop), &mut daemon);
+        assert_eq!(daemon.calls(), ["install 3.2 @acme/jobs"]);
+        assert_eq!(
+            daemon.notes(),
+            [
+                "cloud: acme is paid for again",
+                "cloud: develop imports @acme/jobs, which is not installed; installing it"
+            ]
+        );
+        assert!(!machine.status().unpaid);
+        daemon.installed.insert("@acme/jobs".to_owned());
+        machine.on_installed(3, 2, placed("@acme/jobs"), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "reload configuration develop Some(\"jobs\")",
+                "start ticker"
+            ]
+        );
+        assert_eq!(machine.status().configuration.as_deref(), Some("develop"));
+    }
+
+    #[test]
+    fn an_install_that_ends_while_unpaid_removes_what_it_placed() {
+        let mut daemon = importing();
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[("develop", "jobs")])),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), ["limit 1", "install 3.1 @acme/jobs"]);
+
+        // Nothing runs yet, so nothing drains, and the install is waited for no more.
+        machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        assert_eq!(installing(&machine), None);
+        daemon.notes();
+        machine.on_installed(3, 1, placed("@acme/jobs"), &mut daemon);
+        assert_eq!(daemon.calls(), ["uninstall @acme/jobs"], "and no reload");
+        assert_eq!(
+            daemon.notes(),
+            [
+                "cloud: installed @acme/jobs 1.2.0",
+                "cloud: removed @acme/jobs, installed for acme's configurations"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plugin_whose_removal_is_refused_stays_and_is_not_tried_again() {
+        let why = "plugin `@acme/jobs` is a conf pack the config still imports — \
+                   `/home/orbit/.config/afkd/daemon.afkd:2` imports `@acme/jobs`; take the \
+                   `import` out first, then try again";
+        let mut daemon = importing();
+        daemon
+            .pinned
+            .insert("@acme/jobs".to_owned(), why.to_owned());
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[("develop", "jobs")])),
+            &mut daemon,
+        );
+        daemon.installed.insert("@acme/jobs".to_owned());
+        machine.on_installed(3, 1, placed("@acme/jobs"), &mut daemon);
+        daemon.calls();
+        daemon.notes();
+
+        // Nothing is live, so the config goes at once, and the plugin with it.
+        machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
+        assert_eq!(daemon.calls(), ["reload nothing", "uninstall @acme/jobs"]);
+        assert_eq!(
+            daemon.notes(),
+            [
+                NOT_PAID.to_owned(),
+                format!("cloud: @acme/jobs could not be removed: {why}")
+            ]
+        );
+        machine.reapply(&mut daemon);
+        assert_eq!(daemon.calls(), ["reload nothing"]);
+    }
+
+    #[test]
+    fn a_refused_credential_keeps_the_word_on_payment() {
+        let mut daemon = ticking();
+        let mut machine = machine();
+        machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
+        assert_eq!(daemon.notes(), [NOT_PAID]);
+        machine.on_event(3, LinkEvent::Refused, &mut daemon);
+        assert!(
+            !daemon.notes().iter().any(|note| note.contains("paid for")),
+            "a refused credential is not a payment"
+        );
+        assert!(machine.status().unpaid);
+    }
+
     /// A server no open reaches.
     struct NoServer;
 
@@ -2052,6 +2299,7 @@ mod tests {
                 since_ms: machine.since_ms,
                 fault: None,
                 installing: None,
+                unpaid: false,
             }
         );
 

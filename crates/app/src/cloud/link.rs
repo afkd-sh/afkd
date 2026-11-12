@@ -424,6 +424,7 @@ mod tests {
         Assignment {
             limit: 1,
             configurations: BTreeMap::from([(configuration.to_owned(), files)]),
+            unpaid: false,
         }
     }
 

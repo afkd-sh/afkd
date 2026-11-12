@@ -138,6 +138,9 @@ second :: service(interval) {
 /// The frame of a machine in no configuration, one run at once.
 const NO_CONFIGURATION: &str = r#"{"limit":1,"configurations":{}}"#;
 
+/// The frame of a machine whose organization is not paid for, as the server sends it.
+const UNPAID: &str = r#"{"limit":1,"configurations":{},"unpaid":true}"#;
+
 /// The frame assigning each configuration its files, each with `@HOME@` and `@MARKER@` filled
 /// in, at most `limit` runs at once over them all.
 fn frame(home: &Path, configurations: &[(&str, &[(&str, &str)])], limit: u32) -> String {
@@ -481,6 +484,74 @@ fn a_machine_put_back_while_its_run_finishes_runs_the_configuration_again_after_
         ])
     });
     assert_eq!(status_names(home.path()), ["develop/long"]);
+    drain(daemon);
+}
+
+#[test]
+fn an_unpaid_organization_lets_its_run_finish_then_runs_nothing_until_it_is_paid() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let long = long_configuration(home.path(), "finished", "", 1);
+    server.set(&long);
+    let daemon = start_daemon(home.path());
+    eventually("the build starts", || {
+        lines(home.path(), "long-log") == ["started"]
+    });
+
+    server.set(UNPAID);
+    eventually_logged(home.path(), "the daemon hears it is not paid for", || {
+        log(home.path())
+            .contains("cloud: acme is not paid for; this machine runs nothing until it is")
+    });
+    assert_eq!(
+        lines(home.path(), "long-log"),
+        ["started"],
+        "the run was cut"
+    );
+    fs::write(home.path().join("gate"), "").expect("open the gate");
+    eventually("the run finishes", || {
+        lines(home.path(), "long-log") == ["started", "finished"]
+    });
+    eventually("the service is gone", || {
+        status_names(home.path()).is_empty()
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        lines(home.path(), "long-log"),
+        ["started", "finished"],
+        "a run started while the organization was not paid for"
+    );
+    let rows = cloud_rows(home.path());
+    assert!(
+        rows.contains(
+            "\nDaemon        acme is not paid for: it runs nothing until an owner pays for it\n"
+        ),
+        "{rows}"
+    );
+    assert_eq!(cloud_block(home.path())["unpaid"], true);
+    assert_eq!(
+        cloud_block(home.path())["configuration"],
+        serde_json::Value::Null
+    );
+
+    // Paid again: the same configuration is sent, and its next run starts.
+    server.set(&long);
+    eventually_logged(home.path(), "the next run starts", || {
+        lines(home.path(), "long-log").starts_with(&[
+            "started".to_owned(),
+            "finished".to_owned(),
+            "started".to_owned(),
+        ])
+    });
+    assert!(
+        log(home.path()).contains("cloud: acme is paid for again"),
+        "{}",
+        log(home.path())
+    );
+    eventually_logged(home.path(), "afkd cloud names the configuration", || {
+        cloud_rows(home.path()).contains("\nDaemon        runs develop, at most 1 run at once\n")
+    });
+    assert_eq!(cloud_block(home.path())["unpaid"], false);
     drain(daemon);
 }
 
@@ -1173,6 +1244,66 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
     eventually_logged(home.path(), "the server is told it is gone", || {
         server.reports().last().map(String::as_str) == Some(r#"{"fault":null}"#)
     });
+    drain(daemon);
+}
+
+#[test]
+fn an_unpaid_frame_removes_the_plugin_it_installed_and_a_paid_one_installs_it_again() {
+    if !git_available() {
+        eprintln!("SKIP: git is not on PATH");
+        return;
+    }
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let sources = tempfile::tempdir().expect("a sources dir");
+    let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
+    let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
+    let develop = importing(home.path(), "@acme/jobs", "cloud-ticks");
+    server.set(&develop);
+    let daemon = start_daemon_indexed(home.path(), &index.url);
+    eventually_logged(home.path(), "the plugin's service runs", || {
+        !lines(home.path(), "pack-ticks").is_empty()
+    });
+    assert_eq!(
+        installed_version(home.path(), "@acme/jobs").as_deref(),
+        Some("1.2.0")
+    );
+
+    // Not paid for: once the configuration's runs end, the plugin installed for it goes.
+    server.set(UNPAID);
+    eventually_logged(home.path(), "the plugin is removed", || {
+        installed_version(home.path(), "@acme/jobs").is_none()
+    });
+    let log_text = log(home.path());
+    assert!(
+        log_text.contains("cloud: removed @acme/jobs, installed for acme's configurations"),
+        "{log_text}"
+    );
+    assert!(
+        status_names(home.path()).is_empty(),
+        "the plugin went before its service"
+    );
+    let ticks = lines(home.path(), "pack-ticks").len();
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        lines(home.path(), "pack-ticks").len(),
+        ticks,
+        "the plugin's service ran while the organization was not paid for"
+    );
+    let listed = run_subcommand_args(home.path(), &["plugins"]);
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(!listed.contains("@acme/jobs"), "{listed}");
+
+    // Paid again: the plugin is fetched anew, and its service runs again.
+    server.set(&develop);
+    eventually_logged(home.path(), "the plugin's service runs again", || {
+        lines(home.path(), "pack-ticks").len() > ticks
+    });
+    assert_eq!(index.hits(), 2, "the removed plugin was looked up again");
+    assert_eq!(
+        installed_version(home.path(), "@acme/jobs").as_deref(),
+        Some("1.2.0")
+    );
     drain(daemon);
 }
 

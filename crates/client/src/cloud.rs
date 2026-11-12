@@ -518,10 +518,10 @@ fn show_block(identity: &Identity, server: &str, daemon: &str) -> String {
 }
 
 /// The `Daemon` row: whether a daemon runs, and, joined, how its link stands and what it runs,
-/// from `status.json`'s `cloud` block, then the plugins it installs for a configuration and why
-/// the configuration it was sent does not run. A running daemon with no block runs this
-/// machine's own files, since it has not reloaded since the join.
-fn daemon_row(running: bool, cloud: Option<&CloudStatus>) -> String {
+/// from `status.json`'s `cloud` block, or that `organization` is not paid for, then the plugins
+/// it installs for a configuration and why the configuration it was sent does not run. A running
+/// daemon with no block runs this machine's own files, since it has not reloaded since the join.
+fn daemon_row(running: bool, cloud: Option<&CloudStatus>, organization: &str) -> String {
     if !running {
         return "not running".to_owned();
     }
@@ -538,6 +538,9 @@ fn daemon_row(running: bool, cloud: Option<&CloudStatus>) -> String {
         (LinkState::Connected, Some(configuration), Some(limit)) => {
             let runs = if limit == 1 { "run" } else { "runs" };
             format!("runs {configuration}, at most {limit} {runs} at once")
+        }
+        (LinkState::Connected, None, Some(_)) if cloud.unpaid => {
+            format!("{organization} is not paid for: it runs nothing until an owner pays for it")
         }
         (LinkState::Connected, None, Some(_)) => match (installing.take(), &cloud.fault) {
             (Some(install), _) => format!(
@@ -637,7 +640,7 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
         credential,
     } = &membership;
     let (running, block) = daemon_now();
-    let daemon = daemon_row(running, block.as_ref());
+    let daemon = daemon_row(running, block.as_ref(), organization);
     Ok(match Api::new(server).machine(credential) {
         Ok(identity) => {
             print!("{}", show_block(&identity, server, &daemon));
@@ -1275,6 +1278,7 @@ mod tests {
             since_ms: 1_762_900_000_000,
             fault: None,
             installing: None,
+            unpaid: false,
         };
         let refused = "Connection refused (os error 111)";
         let cases = [
@@ -1348,7 +1352,11 @@ mod tests {
             ),
         ];
         for (running, cloud, want) in cases {
-            assert_eq!(daemon_row(running, cloud.as_ref()), want, "{cloud:?}");
+            assert_eq!(
+                daemon_row(running, cloud.as_ref(), "acme"),
+                want,
+                "{cloud:?}"
+            );
         }
 
         // While a configuration's plugins install, and once one could not be.
@@ -1414,7 +1422,30 @@ mod tests {
             ),
         ];
         for (cloud, want) in cases {
-            assert_eq!(daemon_row(true, Some(&cloud)), want, "{cloud:?}");
+            assert_eq!(daemon_row(true, Some(&cloud), "acme"), want, "{cloud:?}");
+        }
+
+        // An organization not paid for: the daemon runs nothing, whatever its link last said.
+        let unpaid = |link: LinkState| CloudStatus {
+            unpaid: true,
+            ..block(link, None, Some(1), None)
+        };
+        let cases = [
+            (
+                unpaid(LinkState::Connected),
+                "媒体-team is not paid for: it runs nothing until an owner pays for it",
+            ),
+            (
+                unpaid(LinkState::Refused),
+                "refused by https://app.afkd.sh: it runs nothing",
+            ),
+        ];
+        for (cloud, want) in cases {
+            assert_eq!(
+                daemon_row(true, Some(&cloud), "媒体-team"),
+                want,
+                "{cloud:?}"
+            );
         }
     }
 

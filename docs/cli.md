@@ -1415,7 +1415,8 @@ Daemon          runs develop, at most 2 runs at once
 put in one` when it is in none. `Daemon` is what this machine's daemon runs and how its link
 stands: `not running`; `connecting to` the server; `linked to` the server with `no
 configuration sent yet`; `runs develop, at most 2 runs at once`; `in no configuration: it runs
-nothing`; `waiting for` the server, with the reason, while it `runs nothing` or `still runs`
+nothing`; `acme is not paid for: it runs nothing until an owner pays for it`, naming the
+organization; `waiting for` the server, with the reason, while it `runs nothing` or `still runs`
 the configuration it was sent; `refused by` the server; or, on a daemon not reloaded since the
 join, `runs this machine's own files: afkd reload links it`. While a configuration's plugins
 install, the row adds `installing` them `for` that configuration, and once the configuration it
@@ -1502,6 +1503,21 @@ again on its new config. Taken out of the configuration, or with the configurati
 the machine lets its runs finish and drops that config; moved to another configuration, it
 starts the new one's services once the old ones have stopped.
 
+**An organization not paid for.** Each organization on app.afkd.sh is paid for on its own, and
+while one is not, the server sends its machines no configuration and says why. A machine does
+what it does when it is taken out: its runs in flight finish, it drops the configurations'
+configs and starts nothing more. Once their services have stopped, it also removes each plugin
+its daemon installed for them since it started, as `afkd uninstall` does; one the machine's own
+files use stays, and the daemon log says why. `afkd cloud` says so:
+
+```text
+Daemon          acme is not paid for: it runs nothing until an owner pays for it
+```
+
+The configurations, their files and the machines in them stay on the server, so once an owner
+pays, the machine is sent its configurations again, installs their plugins anew and runs them,
+with nothing to set up again.
+
 **The run limit.** A joined machine runs at most its run limit's runs at once: 1 until an
 owner raises it on the organization's Machines page, up to 64. The configuration's
 [queues](configuration.md#queues) hold within it: a run takes its place under the limit first
@@ -1537,8 +1553,9 @@ server either. A joined daemon's `status.json` carries the same state in a `clou
 `server`, `link` (`connecting`, `connected`, `waiting` or `refused`), the `configuration` it
 runs and its run `limit`, each `null` until it is sent one, the `reason` it waits for,
 `since_ms`, when the link came to that state, the `fault` that says why the configuration it was
-last sent does not run, and what it is `installing`: the `configuration` and its `plugins`. A
-daemon that runs its own files has no `cloud` block.
+last sent does not run, what it is `installing`: the `configuration` and its `plugins`, and
+`unpaid`, `true` while the organization is not paid for. A daemon that runs its own files has no
+`cloud` block.
 
 Started bare, `afkd` names the organization; given a config path, it is refused until you
 leave. When its config directory still holds a `daemon.afkd`, the daemon also warns once as it

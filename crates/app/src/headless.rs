@@ -57,7 +57,7 @@ use crate::{
     FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
 use afkd_plugin_host::configload;
-use afkd_plugin_host::install::{install_plugin, PluginVerbError};
+use afkd_plugin_host::install::{install_plugin, uninstall_plugin, PluginVerbError};
 use afkd_plugin_host::plugincall::ProviderSettings;
 use afkd_plugin_host::plugins::PluginsRoot;
 
@@ -1119,6 +1119,12 @@ impl CloudDaemon for MachineSide<'_> {
                 results,
             });
         });
+    }
+
+    fn uninstall(&self, plugin: &str) -> Result<(), String> {
+        uninstall_plugin(plugin, crate::agents())
+            .map(drop)
+            .map_err(|err| err.to_string())
     }
 
     fn live(&self) -> HashSet<String> {
