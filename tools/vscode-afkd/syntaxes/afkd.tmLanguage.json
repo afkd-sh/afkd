@@ -6,6 +6,7 @@
     { "include": "#shebang" },
     { "include": "#block-comment" },
     { "include": "#line-comment" },
+    { "include": "#shell-line-options" },
     { "include": "#shell-line" },
     { "include": "#backtick-string" },
     { "include": "#string" },
@@ -57,6 +58,24 @@
         "2": { "name": "entity.name.function.shell.afkd" }
       },
       "contentName": "meta.embedded.line.shell.afkd",
+      "patterns": [{ "include": "#shell-text" }]
+    },
+
+    "shell-line-options": {
+      "comment": "A $ line that takes options: the $ at once followed by (…), which closes at the ) that balances its (, a \"…\" string's ) not counting, and paints as an interpolation does, a string in it a string; then the command word after its blanks and the shell text as shell-line paints them. Approximation: a \" inside a #{...} inside an option's string ends that string for the balance, which the lexer reads whole.",
+      "begin": "(?:^\\s*|(?<=:=|[^!<>=+\\-]=|=>|\\breturn)\\s*)(\\$)(\\((?:[^()\"]|\"(?:[^\"\\\\]|\\\\.)*\"|\\g<2>)*\\))(?:[ \\t]+([^ \\t\\r\\n|&;<>(){}\"'`#$\\\\-][^ \\t\\r\\n|&;<>(){}\"'`#$\\\\]*))?",
+      "end": "(?<!\\\\)(?=\\n)",
+      "beginCaptures": {
+        "1": { "name": "keyword.operator.shell.afkd" },
+        "2": { "name": "meta.interpolation.afkd", "patterns": [{ "include": "#string" }] },
+        "3": { "name": "entity.name.function.shell.afkd" }
+      },
+      "contentName": "meta.embedded.line.shell.afkd",
+      "patterns": [{ "include": "#shell-text" }]
+    },
+
+    "shell-text": {
+      "comment": "What a $ line's command holds after its $, or after its options, as the grammar's own shell rules read it, with every #{...} afkd's.",
       "patterns": [
         { "include": "#escape-interp" },
         { "include": "#interpolation" },

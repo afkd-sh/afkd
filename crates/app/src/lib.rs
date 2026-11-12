@@ -2368,6 +2368,8 @@ mod tests {
             "block-comment",
             "line-comment",
             "shell-line",
+            "shell-line-options",
+            "shell-text",
             "shell-escape",
             "shell-comment",
             "shell-string-double",

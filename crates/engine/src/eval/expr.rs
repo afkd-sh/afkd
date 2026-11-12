@@ -272,7 +272,7 @@ impl Evaluator<'_, '_> {
                 settings,
                 tools,
             } => self.send(frame, agent, prompt, settings, tools.as_ref(), ctx)?,
-            Expr::Shell(parts) => Val::Result(Box::new(self.dollar_value(frame, parts, ctx)?)),
+            Expr::Shell(line) => Val::Result(Box::new(self.dollar_value(frame, line, ctx)?)),
             Expr::Fail(reason) => return Err(self.fail(frame, reason.as_deref(), ctx)),
         };
         Ok(value)

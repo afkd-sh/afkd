@@ -687,7 +687,7 @@ impl<'s> Printer<'s> {
             StmtKind::Break => Doc::text("break"),
             StmtKind::Block(block) => self.block(block),
             StmtKind::Expr(value) => self.expr(value),
-            StmtKind::Shell(command) => self.string(command),
+            StmtKind::Shell(line) => self.string(&line.command),
             StmtKind::Decl(decl) => self.decl(decl).doc,
         }
     }
@@ -983,7 +983,8 @@ impl<'s> Printer<'s> {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Duration { .. } | ExprKind::Error => {
                 Doc::text(self.slice(expr.span))
             }
-            ExprKind::Str(lit) | ExprKind::Shell(lit) => self.string(lit),
+            ExprKind::Str(lit) => self.string(lit),
+            ExprKind::Shell(line) => self.string(&line.command),
             ExprKind::Bool(value) => Doc::text(value.to_string()),
             ExprKind::Nil => Doc::text("nil"),
             ExprKind::SelfRef => Doc::text("self"),
@@ -1095,9 +1096,9 @@ impl<'s> Printer<'s> {
     }
 
     /// A string-like literal, copied from the source: a `"…"` string as written, a
-    /// backtick string to re-indent with its line, a `$` line as written. A `$` line
-    /// `canon` wrote for an `sh("…")` call has an empty span, as no lexed one does
-    /// (its span holds the `$`), and prints from its text.
+    /// backtick string to re-indent with its line, a `$` line as written, its options
+    /// included. A `$` line `canon` wrote for an `sh("…")` call has an empty span, as no
+    /// lexed one does (its span holds the `$`), and prints from its text.
     fn string(&self, lit: &StrLit) -> Doc {
         if lit.kind == StrKind::Shell && lit.span.start == lit.span.end {
             let text = lit.plain().expect("canon writes a `$` line as plain text");

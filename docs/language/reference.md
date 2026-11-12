@@ -1599,8 +1599,7 @@ expr_stmt = call
 cache := { stale: "v1", fresh: "v2 — 新" }
 delete_key(cache, "stale")
 _ = $ make lint
-r := sh("cargo test --workspace", timeout=30m)
-if r.error != nil { fail("tests: #{r.error.message}") }
+$(timeout=30m) cargo test --workspace
 _ = reviewer("Review the diff in #{run.scratch_dir}")
 ```
 
@@ -1936,21 +1935,23 @@ pick_branch :: proc(state: Map[str], approved: bool) -> str {
 ### 4.10 Shell lines
 
 ```text
-shell_line  = '$' command
-shell_value = '$' command        (the whole right side of ':=', '=' or 'return')
+shell_line  = '$' [ options ] command
+shell_value = '$' [ options ] command        (the whole right side of ':=', '=' or 'return')
+options     = '(' identifier '=' expr { ',' identifier '=' expr } ')'   (the '(' right after the '$')
 command     = raw text to the end of the line, continued past a trailing '\'
 ```
 
 A line that starts with `$` runs the rest of the line as a shell command. It is the everyday way to run one.
 
-- **As a statement.** A `$` line on its own yields nothing and takes no options. A non-zero exit, a kill by a signal, or its timeout fails the run: it is the one statement that fails the run on its command's failure (§4.13). It is bounded by `sh`'s default timeout, 10 minutes.
-- **As a value.** After `:=`, `=` (`_ =` included) or `return`, a `$` command is the whole right side, and its value is the `afkd.Process_Result` that `sh` returns (§2.8). It runs as `sh` does by default: stdout and stderr are captured, the output still reaches the run's log, and it is stopped after 10 minutes. Its failure does not fail the run, as no call's does.
+- **As a statement.** A `$` line on its own yields nothing. A non-zero exit, a kill by a signal, or its timeout fails the run: it is the one statement that fails the run on its command's failure (§4.13). It is bounded by `sh`'s default timeout, 10 minutes, unless its options write another.
+- **As a value.** After `:=`, `=` (`_ =` included) or `return`, a `$` command is the whole right side, and its value is the `afkd.Process_Result` that `sh` returns (§2.8). It runs as `sh` does, with its defaults or the options it writes: stdout and stderr are captured, the output still reaches the run's log, and it is stopped after 10 minutes unless its options say otherwise. Its failure does not fail the run, as no call's does.
 - **Nowhere else.** A `$` anywhere else is an error at the `$`: in a condition, in an argument, after `+=` or `-=`, or in a statement that does not start its line, as in `a := 1; b := $ ls` or `if ok { r := $ make }`.
-- **The raw rest of the line.** Everything after `$ ` to the end of the line goes to `/bin/sh -c` as written, with no quotes and no escapes. `//`, `/*`, `;`, `#` and `}` there are the shell's, so a `$` command always ends its line, and no code can follow it on that line.
+- **The raw rest of the line.** Everything after `$ `, or after a line's options and their blanks, to the end of the line goes to `/bin/sh -c` as written, with no quotes and no escapes. `//`, `/*`, `;`, `#` and `}` there are the shell's, so a `$` command always ends its line, and no code can follow it on that line.
 - **Quoted interpolation.** `#{x}` on a `$` line inserts its value shell-quoted, as exactly one argument, whatever it holds: spaces, a `;`, quotes, line breaks, nothing at all. Shell syntax the command needs, such as globs, pipes and `$VAR`, goes in the line's own text.
 - **Continuation.** A `$` line that ends in `\` continues on the next line, and the `\` and the line break reach the shell as they are. It is still one command in one shell, so a `cd` holds for its continued lines but not for the next `$` line.
-- **`sh` for the rest.** A timeout, `detached`, a per-call `cwd` or `env`, `capture`, and a script over several lines are `sh(…)`'s (§14.2). A command built from data takes its arguments as a list, `exec([ "rm", path ])`, in which each item is exactly one argument. `sh` does not quote: `sh("rm #{path}")` inserts `path` as shell text.
-- **`afkd fmt`** writes an `sh("…")` call as a `$` value wherever the two run the same command: the call is the whole right side of `:=`, `=` or a one-value `return`, and its one argument is a plain, one-line string with no `#{…}`. `r := sh("cargo test --workspace")` becomes `r := $ cargo test --workspace`. A bare `sh("…")` statement stays as written, since a `$` line would fail the run where the call does not.
+- **Options.** `$(name=value, …)`, its `(` right after the `$` with nothing between, gives the line `sh`'s named options (§14.2): `timeout`, `detached`, `capture`, `cwd` and `env`, as in `$(timeout=1h, cwd="web") cargo test`. They are checked as the named arguments of an `sh` call are (§3.7), each value any expression of its parameter's type, evaluated when the line runs, before the command's `#{…}`, and `detached=true` takes no `timeout`. They close at the `)` that balances their `(`, on the `$`'s line. The command after them keeps every rule here, its quoted `#{…}` included. A statement with options still fails the run on its command's failure; with `detached=true` it returns once the command is spawned, and `capture` changes nothing on it, as a statement keeps no result. A value with options runs as `sh` runs a call with them. `$ (cd web && make)`, with a blank after the `$`, is a command that starts with a subshell.
+- **`sh` for the rest.** A command held in a string, whether a constant, a script over several lines or one built in code, and a command where a value stands, in a condition or an argument, are `sh(…)`'s (§14.2), with the same options. A command built from data takes its arguments as a list, `exec([ "rm", path ])`, in which each item is exactly one argument. `sh` does not quote: `sh("rm #{path}")` inserts `path` as shell text.
+- **`afkd fmt`** writes an `sh("…")` call as a `$` value wherever the two run the same command: the call is the whole right side of `:=`, `=` or a one-value `return`, and its one argument is a plain, one-line string with no `#{…}`. `r := sh("cargo test --workspace")` becomes `r := $ cargo test --workspace`. A bare `sh("…")` statement stays as written, since a `$` line would fail the run where the call does not, and so does a call with options. A `$` line is kept as written, its options included.
 
 ```afkd
 import "afkd"
@@ -1974,18 +1975,20 @@ deploy :: service(manual) {
       pnpm build
     r := ship("web — ウェブ")
     if r.error != nil { fail("tests: #{r.error.message}") }
-    migrated := exec([ "./migrate.sh", path ], timeout=1h)
-    if migrated.error != nil { fail("migrate: #{migrated.error.message}") }
+    $(timeout=1h) ./migrate.sh #{path}
   }
 }
 ```
 
-`rm` gets `builds/café menu; v2` as one argument, and the shell expands `$AFKD_SCRATCH_DIR/*.ok`.
+`rm` and `./migrate.sh` each get `builds/café menu; v2` as one argument, and the shell expands `$AFKD_SCRATCH_DIR/*.ok`. The migration may take up to an hour, and fails the run if it fails.
 
 **Errors**
 
 - `` a `$` command must start its line or follow `:=`, `=`, `return` or `=>` ``, at the `$`. Hint: ``the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` ``.
-- `` a `$` line needs a command ``. Hint: ``write the command after `$`, as in `$ make test` ``.
+- `` a `$` line needs a command ``. Hint: ``write the command after `$`, as in `$ make test` ``, or after its options: ``write the command after the options, as in `$(timeout=1h) make test` ``.
+- `` unterminated `$(` ``, at the `$(`, for options not closed on the `$`'s line. Hint: ``close the options with `)` on the `$`'s line, as in `$(timeout=1h) make`; a command that starts with a subshell is written `$ (…)`, with a blank ``.
+- `` `$()` sets no option ``. Hint: ``write `$ …`, or name an option, as in `$(timeout=1h) make` ``.
+- An option is checked as an `sh` call's named argument is (§3.7): `timeout is named-only` for `$(10m)`, with the hint `pass it by name: timeout=10m`; `$ has no parameter "timout"`, with the hint `did you mean "timeout"?`; and `detached=true cannot take a timeout`.
 - `` expected an expression, found a `$` line ``, in a struct or schema field's default or a call's argument. Hint: ``the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` ``. At the top level of a file it is `` expected a declaration, found a `$` line ``.
 - `2 names, but $ ls gives 1 value`. Hint: `give one name per value; _ drops one`.
 - `expected str, found afkd.Process_Result`, for a `$` value where another type goes.
@@ -2062,8 +2065,7 @@ deploy :: service(manual) {
       $ cargo build --release
       with sandbox(repo_jail) {
         with env.vars({ DEPLOY_ENV: "staging", REGION: "東京" }) {
-          r := sh("./deploy.sh", timeout=15m)
-          if r.error != nil { fail("deploy: #{r.error.message}") }
+          $(timeout=15m) ./deploy.sh
         }
       }
     }
@@ -3973,7 +3975,7 @@ daemon.afkd:7:39: error: parameter "changes" of on_run is List[str] under servic
 - **`on_run proc(…)`** runs once per run. Runs of one service never overlap: a trigger event that arrives during a run coalesces into one pending run.
 - **`on_stop proc()`** runs once when the service stops, whatever stops it: a stop, a restart, a quit, `stop_on_fail` after a faulted run, or a faulted `on_start`. It does not run after each run, so it is written to tolerate an `on_start` that never finished.
 - **Ending a slot.** A bare `return` ends a slot early with success, and `fail(…)` ends it with a fault (§4.9).
-- **Commands that never return.** A stop waits for the running step, so a foreground command that never returns holds the stop until its timeout ends it, 10 minutes unless its `sh(…)` sets another. A long-running process starts in `on_start proc()` with `sh(cmd, detached=true)`, which returns once the process is spawned, and is stopped in `on_stop proc()`.
+- **Commands that never return.** A stop waits for the running step, so a foreground command that never returns holds the stop until its timeout ends it, 10 minutes unless its `$` line or `sh(…)` sets another. A long-running process starts in `on_start proc()` with `$(detached=true) …`, which returns once the process is spawned and fails the run only if it cannot be, and is stopped in `on_stop proc()`.
 - How a quit, a stop and a restart drain a run in flight is §17.6's.
 
 ```afkd
@@ -3988,8 +3990,7 @@ preview :: service(interval) {
   work_dir "/srv/app"
 
   on_start proc() {
-    server := sh("echo $$ > .preview.pid; exec ./serve --port 5173", detached=true)
-    if server.error != nil { fail("the preview server did not launch: #{server.error.message}") }
+    $(detached=true) echo $$ > .preview.pid; exec ./serve --port 5173
     time.sleep(2s)
   }
 
@@ -5129,7 +5130,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 - **`detached=true`** returns as soon as the command is spawned, with `code` `0` and a `nil` `error`, and the command is never awaited, so it takes no `timeout`.
 - **`capture=false`** streams the output to the run's log only and leaves `stdout` and `stderr` empty. Otherwise all of the output is captured, with no cap, and it reaches the log too.
 - **`cwd`** resolves against the current directory, and **`env`** overlays variables on those already in effect (§17.4), for this call only.
-- A `$` line is `sh` with its defaults, as a statement or as a value (§4.10).
+- A `$` line is `sh` with its defaults, or with the options in its `$(…)`, as a statement or as a value (§4.10).
 - **Duplicates.** A command a std function covers is a warning: an `sh` string with none of `$`, `*`, `?`, `|`, `&&`, `;`, `<`, `>` and a backtick, or an `exec` list whose leading items are plain strings, that starts with `git fetch` (`git.fetch`), `git merge-base --is-ancestor` (`git.is_merged`), `mkdir` (`fs.make_dir`), `rmdir` or `rm` with a recursive flag (`fs.remove_dir`), or `rm` (`fs.remove_file`). `sh("rm -f $AFKD_SCRATCH_DIR/*.ok")` does not warn.
 
 **`exec`** runs a program and its arguments, `argv`, where no shell reads any item, and gives the same `afkd.Process_Result` as `sh`:
@@ -6792,8 +6793,7 @@ deploy :: service(manual) {
     with git.worktree("origin/master") {
       with env.vars({ REGION: "東京" }) {
         $ ./deploy.sh --env "$DEPLOY_ENV" --region "$REGION" --notes "$AFKD_SCRATCH_DIR/notes.md"
-        r := sh("./smoke-test.sh", timeout=5m, env={ REGION: "東京-1" })
-        if r.error != nil { fail("smoke test: #{r.error.message}") }
+        $(timeout=5m, env={ REGION: "東京-1" }) ./smoke-test.sh
       }
     }
   }

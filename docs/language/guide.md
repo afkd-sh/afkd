@@ -10,7 +10,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 
 1. [A first service](#1-a-first-service): [the config file](#11-the-config-file), [checking it](#12-check-it-with-afkd-validate), [starting the daemon](#13-start-the-daemon-and-run-it), [where it runs, and its slots](#14-where-it-runs-and-its-slots), [the whole config](#15-the-whole-config)
 2. [Triggers](#2-triggers): [`interval`](#21-on-a-timer-interval), [`daily`](#22-at-a-time-of-day-daily), [`fswatch`](#23-when-files-change-fswatch), [`webhook`](#24-when-a-request-arrives-webhook), [`manual`](#25-when-you-ask-manual), [the whole config](#26-the-whole-config)
-3. [Running commands](#3-running-commands): [`$` lines](#31--lines), [values in a command](#32-putting-values-in-a-command), [keeping the result](#33-keeping-the-result), [`sh(…)`](#34-sh-for-options), [reading a result](#35-reading-a-result), [the whole config](#36-the-whole-config)
+3. [Running commands](#3-running-commands): [`$` lines](#31--lines), [values in a command](#32-putting-values-in-a-command), [keeping the result](#33-keeping-the-result), [options](#34-options), [reading a result](#35-reading-a-result), [the whole config](#36-the-whole-config)
 4. [A first agent](#4-a-first-agent): [making an agent](#41-making-an-agent), [calling an agent](#42-calling-an-agent), [reading the reply](#43-reading-the-reply), [the whole config](#44-the-whole-config)
 
 **Part 2: Structuring the work**
@@ -416,7 +416,7 @@ Full rules: [constants](reference.md#52-constants).
 
 ## 3. Running commands
 
-Most of a run's work is commands. afkd has two ways to run one: a `$` line for the everyday case, and the `sh(…)` function when you need an option. This chapter builds a nightly build of a project at `/home/you/src/app`.
+Most of a run's work is commands. afkd runs one with a `$` line, which takes options when it needs them, and a command held in a string with the `sh(…)` function. This chapter builds a nightly build of a project at `/home/you/src/app`.
 
 ### 3.1 `$` lines
 
@@ -493,32 +493,24 @@ if status.stdout != "" {
 
 Full rules: [shell lines](reference.md#410-shell-lines), [`fail`](reference.md#49-fail), [failure rules](reference.md#413-failure-rules).
 
-### 3.4 `sh(…)` for options
+### 3.4 Options
 
-`sh(cmd)` runs a command as a function call, and takes options as named arguments: `timeout`, `cwd`, `env`, `capture` and `detached`. A `$` line is stopped after 10 minutes, and so is an `sh(…)` call unless it sets another `timeout`, so a long command goes through `sh` and writes its bound:
+A `$` line takes options in parentheses right after its `$`: `timeout`, `cwd`, `env`, `capture` and `detached`. A `$` line is stopped after 10 minutes unless it writes another `timeout`, so a long command writes its bound:
 
 <!-- validate: steps -->
 ```afkd
-tests := sh("cargo test --workspace", timeout=30m)
-if tests.error != nil {
-  fail("cargo test: #{tests.error.message}")
-}
-site := sh("pnpm build", cwd="web", env={ NODE_ENV: "production" }, timeout=15m)
-if site.error != nil {
-  fail("pnpm build: #{site.error.message}")
-}
+$(timeout=30m) cargo test --workspace
+$(cwd="web", env={ NODE_ENV: "production" }, timeout=15m) pnpm build
 archive := "/home/you/builds/app #{run.id}"
-copied := exec([ "cp", "target/release/app", archive ], timeout=1m)
-if copied.error != nil {
-  fail("cp: #{copied.stderr}")
-}
+$(timeout=1m) cp target/release/app #{archive}
 ```
 
-- **A string** goes to the shell as written. Unlike a `$` line, `#{x}` in it is not quoted: it inserts shell text.
-- **`exec`** takes a list instead: a program and its arguments, `exec([ "cp", from, to ])`, with the same options and result, and no shell reads any item. Each item reaches the program as exactly one argument, so it is the call to use for a command built from data, like the archive path with its space above.
-- **`sh` never fails the run by itself**, even as a statement on its own. Read its result, or drop it on purpose with `_ = sh(…)`.
+- **The `(` follows the `$` at once.** `$ (cd web && make)`, with a blank after the `$`, is a command that starts with a subshell.
+- **The line is still a `$` line.** `#{archive}` reaches `cp` as one argument, its space included, and a line that fails still fails the run. As the right side of `:=`, `tests := $(timeout=30m) cargo test`, it gives the result instead, as in §3.3.
+- **`sh(cmd)`** runs a command held in a string, such as a constant or a script built in code, and takes the same options as named arguments: `sh(CHECK, timeout=10m)`. Unlike a `$` line, `#{x}` in its string is not quoted: it inserts shell text. `sh` never fails the run by itself, even as a statement on its own: read its result, or drop it on purpose with `_ = sh(…)`.
+- **`exec`** takes a list: a program and its arguments, `exec([ "cp", from, to ])`, with the same options and result, and no shell reads any item, for a command built from data.
 
-Full rules: [prelude](reference.md#142-prelude).
+Full rules: [shell lines](reference.md#410-shell-lines), [prelude](reference.md#142-prelude).
 
 ### 3.5 Reading a result
 
@@ -526,7 +518,7 @@ An `afkd.Process_Result` has five fields: `code`, `stdout`, `stderr`, `error` an
 
 <!-- validate: steps -->
 ```afkd
-tests := sh("cargo test --workspace", timeout=30m)
+tests := $(timeout=30m) cargo test --workspace
 $ echo tests took #{tests.duration} >> #{run.scratch_dir}/timings.txt
 if tests.error != nil {
   fail("cargo test exited #{tests.code}: #{tests.error.message}\n#{tests.stderr}")
@@ -560,7 +552,7 @@ nightly :: service(daily) {
     if status.stdout != "" {
       fail("the build dirtied the tree:\n#{status.stdout}")
     }
-    tests := sh("cargo test --workspace", timeout=30m)
+    tests := $(timeout=30m) cargo test --workspace
     $ echo tests took #{tests.duration} >> #{run.scratch_dir}/timings.txt
     if tests.error != nil {
       fail("cargo test exited #{tests.code}: #{tests.error.message}\n#{tests.stderr}")
@@ -569,10 +561,7 @@ nightly :: service(daily) {
       pnpm install --frozen-lockfile && \
       pnpm build
     archive := "/home/you/builds/app #{run.id}"
-    copied := exec([ "cp", "target/release/app", archive ], timeout=1m)
-    if copied.error != nil {
-      fail("cp: #{copied.stderr}")
-    }
+    $(timeout=1m) cp target/release/app #{archive}
   }
 }
 ```
@@ -640,7 +629,7 @@ A longer prompt is a backtick string inside the parentheses. It spans lines, its
 
 <!-- validate: steps -->
 ```afkd
-tests := sh("cargo test --workspace", timeout=30m)
+tests := $(timeout=30m) cargo test --workspace
 match fixer(`
   The workspace tests fail. Their output:
 
@@ -737,7 +726,7 @@ nightly :: service(daily) {
   work_dir REPO
 
   on_run proc(run: afkd.Run) {
-    tests := sh("cargo test --workspace", timeout=30m)
+    tests := $(timeout=30m) cargo test --workspace
     if tests.error == nil {
       return
     }
@@ -753,10 +742,7 @@ nightly :: service(daily) {
       .err(e) => fail("fixer: #{e.message}")
     }
     $ echo fixer took #{fixer.turns} turns and cost #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
-    again := sh("cargo test --workspace", timeout=30m)
-    if again.error != nil {
-      fail("the tests still fail after the fixer: #{again.error.message}")
-    }
+    $(timeout=30m) cargo test --workspace
   }
 }
 ```
@@ -770,7 +756,7 @@ Chapter 4's nightly run does one thing twice: it runs the tests, then decides wh
 <!-- validate: decl -->
 ```afkd
 run_tests :: proc(dir: str) -> bool {
-  tests := sh("cargo test --workspace", cwd=dir, timeout=30m)
+  tests := $(cwd=dir, timeout=30m) cargo test --workspace
   tests.error == nil
 }
 
@@ -959,7 +945,7 @@ Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls), 
 REPO :: "/home/you/src/app"
 
 run_tests :: proc(run: afkd.Run) -> bool {
-  tests := sh("cargo test --workspace", timeout=30m)
+  tests := $(timeout=30m) cargo test --workspace
   if tests.error != nil {
     err := fs.write_file("#{run.scratch_dir}/tests.log", tests.stdout + tests.stderr)
     if err != nil {
@@ -1097,7 +1083,7 @@ fixer :: claude.agent(
 )
 
 run_tests :: proc(run: afkd.Run) -> bool {
-  tests := sh("cargo test --workspace", timeout=30m)
+  tests := $(timeout=30m) cargo test --workspace
   if tests.error != nil {
     err := fs.write_file("#{run.scratch_dir}/tests.log", tests.stdout + tests.stderr)
     if err != nil {
@@ -1485,7 +1471,7 @@ Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [service s
 ```afkd
 $ git pull --ff-only
 with sandbox(build_jail) {
-  r := sh("cargo test --workspace", timeout=30m)
+  r := $(timeout=30m) cargo test --workspace
   if r.error != nil {
     $ touch #{run.scratch_dir}/tests.failed
   }

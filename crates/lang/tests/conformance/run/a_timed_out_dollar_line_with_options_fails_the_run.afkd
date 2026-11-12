@@ -1,0 +1,12 @@
+// case: run
+// spec: 7.11, 7.9
+// A `$` statement with options still fails the run on its command's failure, here its own
+// timeout, which the error names.
+import "afkd"; import "service:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $(timeout=200ms) sleep 5
+    $ echo next
+  }
+}

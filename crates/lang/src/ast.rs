@@ -796,9 +796,8 @@ impl Stmt {
                 max.iter().chain(head).collect()
             }
             StmtKind::With { scope, .. } => vec![scope],
-            StmtKind::Break | StmtKind::Block(_) | StmtKind::Shell(_) | StmtKind::Decl(_) => {
-                Vec::new()
-            }
+            StmtKind::Shell(line) => line.exprs().collect(),
+            StmtKind::Break | StmtKind::Block(_) | StmtKind::Decl(_) => Vec::new(),
         }
     }
 
@@ -826,9 +825,8 @@ impl Stmt {
                 max.iter_mut().chain(head).collect()
             }
             StmtKind::With { scope, .. } => vec![scope],
-            StmtKind::Break | StmtKind::Block(_) | StmtKind::Shell(_) | StmtKind::Decl(_) => {
-                Vec::new()
-            }
+            StmtKind::Shell(line) => line.exprs_mut().collect(),
+            StmtKind::Break | StmtKind::Block(_) | StmtKind::Decl(_) => Vec::new(),
         }
     }
 }
@@ -898,7 +896,7 @@ pub enum StmtKind {
     /// An expression statement: a call, which the checker enforces.
     Expr(Expr),
     /// A `$` line run as a statement (lang-v2 §7.11).
-    Shell(StrLit),
+    Shell(ShellLine),
     /// A local `name :: value` (lang-v2 §4.4). Boxed, so no statement grows; its
     /// trivia is the statement's, and the inner [`Decl::trivia`] stays empty.
     Decl(Box<Decl>),
@@ -1160,14 +1158,8 @@ impl Expr {
             ExprKind::Call { callee, args } => std::iter::once(&**callee)
                 .chain(args.iter().map(|arg| &arg.value))
                 .collect(),
-            ExprKind::Str(lit) | ExprKind::Shell(lit) => lit
-                .parts
-                .iter()
-                .filter_map(|part| match part {
-                    StrPart::Interp(value) => Some(value),
-                    StrPart::Text(_) => None,
-                })
-                .collect(),
+            ExprKind::Str(lit) => lit.interps().collect(),
+            ExprKind::Shell(line) => line.exprs().collect(),
             ExprKind::If(stmt) => stmt.conds(),
             ExprKind::Match(stmt) => vec![&stmt.value],
             ExprKind::With(with) => vec![&with.scope],
@@ -1203,14 +1195,8 @@ impl Expr {
             ExprKind::Call { callee, args } => std::iter::once(&mut **callee)
                 .chain(args.iter_mut().map(|arg| &mut arg.value))
                 .collect(),
-            ExprKind::Str(lit) | ExprKind::Shell(lit) => lit
-                .parts
-                .iter_mut()
-                .filter_map(|part| match part {
-                    StrPart::Interp(value) => Some(value),
-                    StrPart::Text(_) => None,
-                })
-                .collect(),
+            ExprKind::Str(lit) => lit.interps_mut().collect(),
+            ExprKind::Shell(line) => line.exprs_mut().collect(),
             ExprKind::If(stmt) => stmt.conds_mut(),
             ExprKind::Match(stmt) => vec![&mut stmt.value],
             ExprKind::With(with) => vec![&mut with.scope],
@@ -1350,7 +1336,7 @@ pub enum ExprKind {
     },
     /// A `$` command as a value (lang-v2 §7.11): the whole right side of a `:=`, `=`
     /// or `return`; an `afkd.Process_Result`.
-    Shell(StrLit),
+    Shell(ShellLine),
     /// A type written as a call's argument where it is not also an expression (lang-v2
     /// §3.7): `List[Row?]`.
     Type(Box<Type>),
@@ -1530,6 +1516,22 @@ pub struct StrLit {
 }
 
 impl StrLit {
+    /// Each `#{…}`'s expression, in order.
+    pub fn interps(&self) -> impl Iterator<Item = &Expr> {
+        self.parts.iter().filter_map(|part| match part {
+            StrPart::Interp(value) => Some(value),
+            StrPart::Text(_) => None,
+        })
+    }
+
+    /// [`StrLit::interps`], to change.
+    pub fn interps_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        self.parts.iter_mut().filter_map(|part| match part {
+            StrPart::Interp(value) => Some(value),
+            StrPart::Text(_) => None,
+        })
+    }
+
     /// The text, if nothing in it interpolates.
     #[must_use]
     pub fn plain(&self) -> Option<String> {
@@ -1540,6 +1542,34 @@ impl StrLit {
                 StrPart::Interp(_) => None,
             })
             .collect()
+    }
+}
+
+/// A `$` line (lang-v2 §7.11): the options it takes, and its command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellLine {
+    /// The options written in its `$(…)`, bound as `sh`'s named parameters; empty for a line
+    /// without them.
+    pub opts: Vec<Arg>,
+    /// The command. Its span is the whole line from the `$`, the options included.
+    pub command: StrLit,
+}
+
+impl ShellLine {
+    /// Its option values, then its command's interpolations, in the order they run.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        self.opts
+            .iter()
+            .map(|arg| &arg.value)
+            .chain(self.command.interps())
+    }
+
+    /// [`ShellLine::exprs`], to change.
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        self.opts
+            .iter_mut()
+            .map(|arg| &mut arg.value)
+            .chain(self.command.interps_mut())
     }
 }
 

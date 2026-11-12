@@ -2,9 +2,9 @@
 //! [`Span`] is zeroed and every [`Trivia`] emptied, by the tree's own `==`.
 
 use crate::ast::{
-    Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt, Ident,
-    IfStmt, Item, MatchStmt, Member, ParallelBody, PatternKind, QName, SettingValue, Stmt,
-    StmtKind, StrLit, StrPart, Trivia, Type, TypeKind,
+    Arg, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
+    Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, PatternKind, QName, SettingValue,
+    ShellLine, Stmt, StmtKind, StrLit, StrPart, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 
@@ -237,7 +237,7 @@ fn stmt(stmt: &mut Stmt) {
         }
         StmtKind::Return(values) => values.iter_mut().for_each(expr),
         StmtKind::Expr(value) => expr(value),
-        StmtKind::Shell(lit) => string(lit),
+        StmtKind::Shell(line) => shell(line),
         StmtKind::Block(b) => block(b),
         StmtKind::Decl(d) => decl(d),
         StmtKind::Break => {}
@@ -300,7 +300,8 @@ fn expr(e: &mut Expr) {
     clear(&mut e.span);
     e.trivia = Trivia::NONE;
     match &mut e.kind {
-        ExprKind::Str(lit) | ExprKind::Shell(lit) => string(lit),
+        ExprKind::Str(lit) => string(lit),
+        ExprKind::Shell(line) => shell(line),
         ExprKind::EnumValue(member) => ident(member),
         ExprKind::List(items) => items.iter_mut().for_each(expr),
         ExprKind::Map(entries) => {
@@ -343,12 +344,7 @@ fn expr(e: &mut Expr) {
         ExprKind::Call { callee, args } => {
             expr(callee);
             for arg in args {
-                if let Some(name) = &mut arg.name {
-                    ident(name);
-                }
-                clear(&mut arg.span);
-                arg.trivia = Trivia::NONE;
-                expr(&mut arg.value);
+                call_arg(arg);
             }
         }
         ExprKind::Type(t) => ty(t),
@@ -367,6 +363,20 @@ fn expr(e: &mut Expr) {
         | ExprKind::Name(_)
         | ExprKind::Error => {}
     }
+}
+
+fn shell(line: &mut ShellLine) {
+    line.opts.iter_mut().for_each(call_arg);
+    string(&mut line.command);
+}
+
+fn call_arg(arg: &mut Arg) {
+    if let Some(name) = &mut arg.name {
+        ident(name);
+    }
+    clear(&mut arg.span);
+    arg.trivia = Trivia::NONE;
+    expr(&mut arg.value);
 }
 
 fn string(lit: &mut StrLit) {

@@ -13,7 +13,7 @@ use super::shape;
 use crate::ast::{
     AssignOp, BinaryOp, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt,
     Ident, IfStmt, ImportKind, Item, MapKey, MatchStmt, ParallelBody, Param, QName, SettingValue,
-    Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type, TypeKind, UnaryOp,
+    ShellLine, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::diag::Span;
 use crate::lexer::{is_identifier, Keyword};
@@ -438,8 +438,12 @@ fn dollar(stmt: &mut Stmt) {
         StmtKind::Return(values) if values.len() == 1 => &mut values[0],
         _ => return,
     };
-    let Some(line) = command(value) else {
+    let Some(command) = command(value) else {
         return;
+    };
+    let line = ShellLine {
+        opts: Vec::new(),
+        command,
     };
     *value = Expr::new(ExprKind::Shell(line), value.span);
     stmt.trivia.lead_trailing();

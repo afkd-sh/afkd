@@ -14,7 +14,8 @@ use std::ptr;
 use super::{
     Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, MadeAgent, MadeArg,
     MatchArm, Origin, ParallelBody, Param, Part, Pattern, PluginConfig, Proc, Program, Queue,
-    Sandbox, Service, Setting, SettingValue, Settings, Stmt, StmtKind, ToolItem, ToolList,
+    Sandbox, Service, Setting, SettingValue, Settings, ShellLine, Stmt, StmtKind, ToolItem,
+    ToolList,
 };
 use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
@@ -1482,7 +1483,7 @@ impl<'a> Builder<'a> {
                 Some(reason) => StmtKind::Fail(reason.map(|reason| self.expr(cx, reason, VALUE))),
                 None => StmtKind::Expr(self.expr(cx, value, VALUE)),
             },
-            ast::StmtKind::Shell(line) => StmtKind::Shell(self.parts(cx, line)),
+            ast::StmtKind::Shell(line) => StmtKind::Shell(self.shell_line(cx, line)),
             ast::StmtKind::Decl(_) => return None,
         };
         Some(Stmt {
@@ -1699,7 +1700,7 @@ impl<'a> Builder<'a> {
                     None => self.call(cx, callee, args),
                 },
             },
-            ExprKind::Shell(line) => Expr::Shell(self.parts(cx, line)),
+            ExprKind::Shell(line) => Expr::Shell(self.shell_line(cx, line)),
             ExprKind::If(stmt) => Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value))),
             ExprKind::Match(stmt) => self.match_value(cx, stmt),
             ExprKind::With(with) => self.with_value(cx, &with.scope, &with.body),
@@ -1716,6 +1717,22 @@ impl<'a> Builder<'a> {
         match lit.plain() {
             Some(text) => Expr::Value(Value::Str(text)),
             None => Expr::Str(self.parts(cx, lit)),
+        }
+    }
+
+    /// A `$` line: its options as named arguments, and its command's parts.
+    fn shell_line(&mut self, cx: &mut Cx<'_>, line: &ast::ShellLine) -> ShellLine {
+        let opts = line
+            .opts
+            .iter()
+            .map(|arg| Arg {
+                name: arg.name.as_ref().map(|name| name.name.clone()),
+                value: self.expr(cx, &arg.value, VALUE),
+            })
+            .collect();
+        ShellLine {
+            opts,
+            parts: self.parts(cx, &line.command),
         }
     }
 

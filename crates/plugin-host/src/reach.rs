@@ -188,7 +188,7 @@ fn stmt_refs(
             }
         }
         ir::StmtKind::Block(body) => block_refs(body, config, refs, seen_workflows),
-        ir::StmtKind::Shell(parts) => part_refs(parts, config, refs, seen_workflows),
+        ir::StmtKind::Shell(line) => shell_refs(line, config, refs, seen_workflows),
         ir::StmtKind::Break => {}
     }
 }
@@ -295,9 +295,8 @@ fn expr_refs(
                 expr_refs(value, config, refs, seen_workflows);
             }
         }
-        ir::Expr::Str(parts) | ir::Expr::Shell(parts) => {
-            part_refs(parts, config, refs, seen_workflows);
-        }
+        ir::Expr::Str(parts) => part_refs(parts, config, refs, seen_workflows),
+        ir::Expr::Shell(line) => shell_refs(line, config, refs, seen_workflows),
         ir::Expr::Binary { op: _, lhs, rhs }
         | ir::Expr::UnwrapOr {
             result: lhs,
@@ -393,6 +392,19 @@ fn callee_refs(
             action: _,
         } => {}
     }
+}
+
+/// Walks a `$` line's option values, as a call's arguments, then its command's parts.
+fn shell_refs(
+    line: &ir::ShellLine,
+    config: Within<'_>,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<String>,
+) {
+    for opt in &line.opts {
+        expr_refs(&opt.value, config, refs, seen_workflows);
+    }
+    part_refs(&line.parts, config, refs, seen_workflows);
 }
 
 fn part_refs(

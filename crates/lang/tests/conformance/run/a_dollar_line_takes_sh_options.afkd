@@ -1,0 +1,24 @@
+// case: run
+// spec: 7.11, 14.1
+// A `$` line runs under the options in its `$(…)` as `sh` runs under its own, as a statement
+// and as a value, each `#{…}` still one quoted word.
+import "afkd"; import "service:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ mkdir -p "sub 日本" && printf 'from sub\n' > "sub 日本/note.txt"
+    $(cwd="sub 日本") cat note.txt
+    $(cwd="sub 日本") basename "$(pwd)"
+    $(env={ GREETING: "hej 日本" }) printf '%s\n' "$GREETING"
+    quiet := $(capture=false) printf 'streamed\n'
+    $ printf '[%s]\n' #{quiet.stdout} #{quiet.error == nil}
+    slow := $(timeout=200ms) sleep 5
+    if slow.error != nil {
+      $ printf '[%s]\n' #{slow.code} #{slow.error.message}
+    }
+    p := "a b;c"
+    $(timeout=1m) printf '<%s>\n' #{p}
+    $(detached=true) true
+    $ echo after the detached line
+  }
+}

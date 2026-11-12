@@ -16,7 +16,7 @@ use crate::agent::{self, AgentDecl};
 use crate::ast::{
     self, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind,
     FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MatchStmt, Member, ParallelBody,
-    PatternKind, Proc, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
+    PatternKind, Proc, QName, SettingValue, ShellLine, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
 };
 use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
@@ -2710,9 +2710,7 @@ impl<'a> Checker<'a> {
                 };
                 self.push(sc.file, Diagnostic::error(stmt.span, message).hint(hint));
             }
-            StmtKind::Shell(lit) => {
-                self.interps(sc, lit);
-            }
+            StmtKind::Shell(line) => self.shell_line(sc, line),
             StmtKind::Block(block) => self.block(sc, block),
             StmtKind::Expr(value) => self.expr_stmt(sc, value),
             // A local definition (§4.4), checked as a top-level one is: at its site, in
@@ -3640,8 +3638,8 @@ impl<'a> Checker<'a> {
                 }
             },
             ExprKind::Str(lit) => self.string(sc, lit),
-            ExprKind::Shell(lit) => {
-                self.interps(sc, lit);
+            ExprKind::Shell(line) => {
+                self.shell_line(sc, line);
                 Type::ProcessResult
             }
             ExprKind::SelfRef => match (sc.site, &sc.code) {
@@ -4218,6 +4216,26 @@ impl<'a> Checker<'a> {
         let diag = no_member_of(member_span(member), &named, e, &name, &prefix);
         self.push(sc.file, named.noted(diag));
         Type::Unknown
+    }
+
+    /// A `$` line (§7.11): the options of its `$(…)`, bound and typed as `sh`'s named
+    /// parameters are, under `sh`'s own rules, then its command's interpolations.
+    fn shell_line(&mut self, sc: &mut Scope<'a>, line: &'a ShellLine) {
+        if !line.opts.is_empty() {
+            let sh = stdlib::lookup(None, "sh").expect("the prelude has sh");
+            let mut sig = sh.signature();
+            sig.params.retain(|param| param.name != "cmd");
+            let bound = self.bind(
+                sc,
+                line.command.span,
+                &sig,
+                &line.opts,
+                "$",
+                Words::Resolver,
+            );
+            self.std_rules(sc, sh, &sig, &bound.args);
+        }
+        self.interps(sc, &line.command);
     }
 
     /// Each `#{…}` of `lit`, which must be a value that interpolates.

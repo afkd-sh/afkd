@@ -9,7 +9,7 @@ use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
 use afkd_lang::ir::{
     Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, Pattern, PluginConfig, Program,
-    Setting, SettingValue, Settings, Stmt, StmtKind,
+    Setting, SettingValue, Settings, ShellLine, Stmt, StmtKind,
 };
 use afkd_lang::{Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 use support::{build_ir, companion, config_dir, provider};
@@ -182,7 +182,9 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     );
     assert_eq!(
         stmts[2].kind,
-        StmtKind::Shell(vec![Part::Text("git commit -am 'automated change'".into())])
+        StmtKind::Shell(ShellLine::new(vec![Part::Text(
+            "git commit -am 'automated change'".into()
+        )]))
     );
     assert_eq!(stmts[2].line, 38);
 
@@ -462,12 +464,12 @@ groom :: service(kanban) {
     );
     assert_eq!(
         body[4].kind,
-        StmtKind::Shell(vec![
+        StmtKind::Shell(ShellLine::new(vec![
             Part::Text("echo ".into()),
             Part::Interp(Expr::Local("label".into())),
             Part::Text(" ".into()),
             Part::Interp(Expr::Local("other".into())),
-        ])
+        ]))
     );
 }
 
@@ -1242,13 +1244,13 @@ w :: service(fswatch) {
     assert_eq!(each.iter, Iter::Expr(Expr::Local("changes".into())));
     assert_eq!(
         each.body.stmts[0].kind,
-        StmtKind::Shell(vec![
+        StmtKind::Shell(ShellLine::new(vec![
             Part::Text("echo ".into()),
             Part::Interp(field("run", "id")),
             Part::Text(" ".into()),
             Part::Interp(Expr::Local("c".into())),
             Part::Text(" → 本番".into()),
-        ])
+        ]))
     );
     assert!(matches!(
         w.get("on_stop"),
@@ -1758,25 +1760,76 @@ site :: service(manual) {
     );
     assert_eq!(
         program.procs[0].code.body.stmts[0].kind,
-        StmtKind::Return(vec![Expr::Shell(vec![Part::Text(
+        StmtKind::Return(vec![Expr::Shell(ShellLine::new(vec![Part::Text(
             "cargo test \\\n    --workspace".into()
-        )])])
+        )]))])
     );
     let body = slot(service(&program, "site"), "on_run");
     assert_eq!(
         body[1].kind,
         StmtKind::Let {
             name: "r".into(),
-            value: Expr::Shell(vec![
+            value: Expr::Shell(ShellLine::new(vec![
                 Part::Text("echo ".into()),
                 Part::Interp(Expr::Local("x".into())),
                 Part::Text(" → 本番 // the shell's".into()),
-            ]),
+            ])),
         }
     );
     assert_eq!(
         body[2].kind,
-        StmtKind::Discard(Expr::Shell(vec![Part::Text("false".into())]))
+        StmtKind::Discard(Expr::Shell(ShellLine::new(vec![Part::Text(
+            "false".into()
+        )])))
+    );
+}
+
+#[test]
+fn a_dollar_lines_options_lower_to_named_arguments() {
+    // As a statement and as a value, each option is the named argument it sets, in the order
+    // written, beside the command's own parts.
+    let program = ir_of(
+        r#"import "afkd"; import "service:manual"
+
+LONG :: 1h
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    x := "日本 a;b"
+    $(timeout=LONG, cwd="web") make #{x}
+    r := $(capture=false) ls
+  }
+}
+"#,
+        &[],
+    );
+    let named = |name: &str, value: Expr| Arg {
+        name: Some(name.into()),
+        value,
+    };
+    let body = slot(service(&program, "site"), "on_run");
+    assert_eq!(
+        body[1].kind,
+        StmtKind::Shell(ShellLine {
+            opts: vec![
+                named("timeout", Expr::Value(Value::Duration(3_600_000))),
+                named("cwd", Expr::Value(Value::Str("web".into()))),
+            ],
+            parts: vec![
+                Part::Text("make ".into()),
+                Part::Interp(Expr::Local("x".into())),
+            ],
+        })
+    );
+    assert_eq!(
+        body[2].kind,
+        StmtKind::Let {
+            name: "r".into(),
+            value: Expr::Shell(ShellLine {
+                opts: vec![named("capture", Expr::Value(Value::Bool(false)))],
+                parts: vec![Part::Text("ls".into())],
+            }),
+        }
     );
 }
 

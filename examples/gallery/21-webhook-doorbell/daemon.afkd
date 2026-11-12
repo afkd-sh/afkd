@@ -28,7 +28,7 @@ deploy :: service(webhook) {
 
   // Ring it from CI:  curl -X POST https://your-proxy.example/hook/3f8a…3e69
   on_run proc(run: afkd.Run, request: webhook.Request) {
-    deployed := sh("./scripts/deploy.sh", timeout=30m) // past a `$` line's 10m
-    if deployed.error != nil { fail("deploy: #{deployed.error.message}") }
+    // A deploy may take longer than the 10m a `$` line stops at unless it says otherwise.
+    $(timeout=30m) ./scripts/deploy.sh
   }
 }

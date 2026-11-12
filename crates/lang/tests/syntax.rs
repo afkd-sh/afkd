@@ -685,10 +685,11 @@ fn interpolations(block: &Block) -> Vec<&Expr> {
     for stmt in &block.stmts {
         let lit = match &stmt.kind {
             StmtKind::Let { value, .. } => match &value.kind {
-                ExprKind::Str(lit) | ExprKind::Shell(lit) => lit,
+                ExprKind::Str(lit) => lit,
+                ExprKind::Shell(line) => &line.command,
                 _ => continue,
             },
-            StmtKind::Shell(lit) => lit,
+            StmtKind::Shell(line) => &line.command,
             _ => continue,
         };
         for part in &lit.parts {

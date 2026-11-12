@@ -34,9 +34,9 @@ impl Token<'_> {
 /// language rather than as text. Left out are comments, a `#!` first line, the text of an
 /// interpolated `"…"` string, of backtick-fenced strings and of `$` commands, numbers and
 /// durations, and what does not lex. Each `#{…}` interpolation inside a string or a `$`
-/// command **is** code and is read as such (lang-v2 §2.2, §2.6, §7.11). A `"…"` string
-/// with no interpolation is one token, its quotes included, which no reader takes for a
-/// name: it is how a daemon call names a service or a lane.
+/// command, and a `$` command's `$(…)` options, **is** code and is read as such (lang-v2
+/// §2.2, §2.6, §7.11). A `"…"` string with no interpolation is one token, its quotes included,
+/// which no reader takes for a name: it is how a daemon call names a service or a lane.
 fn code_tokens(source: &str) -> Vec<Token<'_>> {
     let file = SourceFile::new("", source);
     let mut tokens = Vec::new();
@@ -45,7 +45,7 @@ fn code_tokens(source: &str) -> Vec<Token<'_>> {
 }
 
 /// Appends the code among `lexed`, `source`'s tokens, to `tokens`, reading into every
-/// `#{…}` of a string or a `$` command.
+/// `#{…}` of a string or a `$` command and into a `$` command's options.
 fn push_code<'a>(
     source: &'a str,
     file: &SourceFile,
@@ -73,6 +73,7 @@ fn push_code<'a>(
                     }
                 }
             }
+            TokenKind::ShellOptions(options) => push_code(source, file, &options.tokens, tokens),
             // A number or a duration names nothing.
             TokenKind::Int(_)
             | TokenKind::Float(_)

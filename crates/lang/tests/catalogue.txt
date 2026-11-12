@@ -28,6 +28,11 @@ daemon.afkd:2:3: error: a `$` line needs a command
   $
   ^
   hint: write the command after `$`, as in `$ make test`
+== lexer/unterminated_dollar_options ==
+daemon.afkd:2:3: error: unterminated `$(`
+  $(cd web && make
+  ^^
+  hint: close the options with `)` on the `$`'s line, as in `$(timeout=1h) make`; a command that starts with a subshell is written `$ (…)`, with a blank
 == lexer/unterminated_interpolation ==
 daemon.afkd:1:10: error: unterminated interpolation
 X :: "媒体 #{Y"
@@ -167,6 +172,11 @@ daemon.afkd:1:8: error: unexpected `~`
 X :: 1m~2m
        ^
   hint: `~` makes a jitter range only as a setting's value, `every 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
+== parser/dollar_options_empty ==
+daemon.afkd:2:3: error: `$()` sets no option
+  $() make
+  ^^^
+  hint: write `$ …`, or name an option, as in `$(timeout=1h) make`
 == parser/named_argument_takes_no_tilde ==
 daemon.afkd:6:10: error: a named argument takes no ~
   deploy(~pause=1m)

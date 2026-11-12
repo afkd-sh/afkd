@@ -33,6 +33,7 @@ gate :: proc(phase: str, ~build: str = "b", tries := 3) -> Verdict? {
      2] }
   with sandbox(net = true) {
     $ echo "#{phase}" // stays
+    $(cwd = "web") make
   }
   if false { fail("no") } else { return self }
   parallel { }
@@ -202,40 +203,48 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
     21:15 Ident(phase) "phase"
   text "\" // stays"
 21:31 Newline "\n"
-22:3 RBrace "}"
-22:4 Newline "\n"
-23:3 Kw(if) "if"
-23:6 Kw(false) "false"
-23:12 LBrace "{"
-23:14 Ident(fail) "fail"
-23:18 LParen "("
-23:19 Str "\"no\""
-  text "no"
-23:23 RParen ")"
-23:25 RBrace "}"
-23:27 Kw(else) "else"
-23:32 LBrace "{"
-23:34 Kw(return) "return"
-23:41 Kw(self) "self"
-23:46 RBrace "}"
-23:47 Newline "\n"
-24:3 Kw(parallel) "parallel"
+22:5 ShellOptions "$(cwd = \"web\")"
+    22:7 Ident(cwd) "cwd"
+    22:11 Eq "="
+    22:13 Str "\"web\""
+      text "web"
+22:19 Shell " make"
+  text "make"
+22:24 Newline "\n"
+23:3 RBrace "}"
+23:4 Newline "\n"
+24:3 Kw(if) "if"
+24:6 Kw(false) "false"
 24:12 LBrace "{"
-24:14 RBrace "}"
-24:15 Newline "\n"
-25:3 Ident(msg) "msg"
-25:7 ColonEq ":="
-25:10 Fenced "`\n    try #{x + 1} ##{x}\n    `"
+24:14 Ident(fail) "fail"
+24:18 LParen "("
+24:19 Str "\"no\""
+  text "no"
+24:23 RParen ")"
+24:25 RBrace "}"
+24:27 Kw(else) "else"
+24:32 LBrace "{"
+24:34 Kw(return) "return"
+24:41 Kw(self) "self"
+24:46 RBrace "}"
+24:47 Newline "\n"
+25:3 Kw(parallel) "parallel"
+25:12 LBrace "{"
+25:14 RBrace "}"
+25:15 Newline "\n"
+26:3 Ident(msg) "msg"
+26:7 ColonEq ":="
+26:10 Fenced "`\n    try #{x + 1} ##{x}\n    `"
   text "try "
   interp "#{x + 1}"
-    26:11 Ident(x) "x"
-    26:13 Plus "+"
-    26:15 Int(1) "1"
+    27:11 Ident(x) "x"
+    27:13 Plus "+"
+    27:15 Int(1) "1"
   text " #{x}"
-27:6 Newline "\n"
-28:1 RBrace "}"
-28:2 Newline "\n"
-29:1 Eof ""
+28:6 Newline "\n"
+29:1 RBrace "}"
+29:2 Newline "\n"
+30:1 Eof ""
 "##;
     assert_eq!(support::dump(EVERY_KIND), expected);
     assert_eq!(lex(EVERY_KIND).diagnostics, Vec::<Diagnostic>::new());
@@ -254,6 +263,7 @@ fn name(kind: &TokenKind) -> &'static str {
         TokenKind::Str(_) => "Str",
         TokenKind::Fenced(_) => "Fenced",
         TokenKind::Shell(_) => "Shell",
+        TokenKind::ShellOptions(_) => "ShellOptions",
         TokenKind::ColonColon => "ColonColon",
         TokenKind::ColonEq => "ColonEq",
         TokenKind::PlusEq => "PlusEq",
@@ -297,7 +307,7 @@ fn name(kind: &TokenKind) -> &'static str {
 }
 
 /// Every name `name` can return, in its order.
-const ALL_NAMES: [&str; 47] = [
+const ALL_NAMES: [&str; 48] = [
     "Ident",
     "Kw",
     "Int",
@@ -306,6 +316,7 @@ const ALL_NAMES: [&str; 47] = [
     "Str",
     "Fenced",
     "Shell",
+    "ShellOptions",
     "ColonColon",
     "ColonEq",
     "PlusEq",
@@ -347,10 +358,13 @@ const ALL_NAMES: [&str; 47] = [
     "Eof",
 ];
 
-/// The names of `tokens` and of every token inside their interpolations.
+/// The names of `tokens` and of every token inside their interpolations and options.
 fn names_in(tokens: &[Token], out: &mut Vec<&'static str>) {
     for token in tokens {
         out.push(name(&token.kind));
+        if let TokenKind::ShellOptions(options) = &token.kind {
+            names_in(&options.tokens, out);
+        }
         if let TokenKind::Str(segments) | TokenKind::Fenced(segments) | TokenKind::Shell(segments) =
             &token.kind
         {

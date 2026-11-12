@@ -391,7 +391,7 @@ impl Stmt {
                     reason.strip_lines();
                 }
             }
-            StmtKind::Shell(parts) => strip_parts(parts),
+            StmtKind::Shell(line) => line.strip_lines(),
             StmtKind::Break => {}
         }
     }
@@ -478,7 +478,7 @@ pub enum StmtKind {
     /// A call, run for its effect.
     Expr(Expr),
     /// A `$` line (§7.11): its interpolations are quoted as one shell word each.
-    Shell(Vec<Part>),
+    Shell(ShellLine),
 }
 
 /// `if cond { } [else …]`.
@@ -703,7 +703,7 @@ pub enum Expr {
     },
     /// A `$` command as a value (§7.11): each `#{…}` quoted as one shell word, its
     /// outcome an `afkd.Process_Result`.
-    Shell(Vec<Part>),
+    Shell(ShellLine),
     /// `fail(…)` reached inside an expression (§7.10): it never gives a value, and ends
     /// the run as the statement does; `None` for `fail()`.
     Fail(Option<Box<Self>>),
@@ -782,7 +782,8 @@ impl Expr {
                     value.strip_lines();
                 }
             }
-            Self::Str(parts) | Self::Shell(parts) => strip_parts(parts),
+            Self::Str(parts) => strip_parts(parts),
+            Self::Shell(line) => line.strip_lines(),
             Self::Unary { operand: inner, .. } | Self::Field { base: inner, .. } => {
                 inner.strip_lines();
             }
@@ -830,6 +831,34 @@ pub enum Part {
     Text(String),
     /// A `#{…}`.
     Interp(Expr),
+}
+
+/// A `$` line (§7.11), run as a statement or as a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellLine {
+    /// The options of its `$(…)`, each named for the `sh` parameter it sets, evaluated left to
+    /// right before the command; empty for a line without them.
+    pub opts: Vec<Arg>,
+    /// The command: its text, and each `#{…}` to quote as one shell word.
+    pub parts: Vec<Part>,
+}
+
+impl ShellLine {
+    /// A line without options.
+    #[must_use]
+    pub fn new(parts: Vec<Part>) -> Self {
+        Self {
+            opts: Vec::new(),
+            parts,
+        }
+    }
+
+    fn strip_lines(&mut self) {
+        for opt in &mut self.opts {
+            opt.value.strip_lines();
+        }
+        strip_parts(&mut self.parts);
+    }
 }
 
 /// One call argument.

@@ -257,6 +257,11 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  $\n}\n",
         ),
         main_case(
+            "lexer/unterminated_dollar_options",
+            "unterminated `$(`",
+            "go :: proc() {\n  $(cd web && make\n}\n",
+        ),
+        main_case(
             "lexer/unterminated_interpolation",
             "unterminated interpolation",
             "X :: \"媒体 #{Y\"\n",
@@ -371,6 +376,11 @@ fn cases() -> Vec<Case> {
             "parser/jitter_out_of_place",
             "unexpected `~`",
             "X :: 1m~2m\n",
+        ),
+        main_case(
+            "parser/dollar_options_empty",
+            "`$()` sets no option",
+            "go :: proc() {\n  $() make\n}\n",
         ),
         main_case(
             "parser/named_argument_takes_no_tilde",
@@ -3146,7 +3156,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 420;
+const SITES: usize = 422;
 
 #[test]
 fn the_catalogue_covers_every_site() {

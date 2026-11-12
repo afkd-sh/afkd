@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- A `$` line's options, `$(timeout=10m, cwd="web") cargo test`, paint as an interpolation
+  does, `meta.interpolation.afkd`, a string in them a string, and the command word after them
+  as after a bare `$`, `entity.name.function.shell.afkd`. `$ (cd web && make)`, with a blank,
+  is still a command that starts with a subshell.
+
 ## 0.10.0
 
 - A lower-case word before a `.` paints as a package, `support.type.namespace.afkd`, by its

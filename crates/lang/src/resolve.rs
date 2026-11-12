@@ -13,7 +13,7 @@ use crate::agent::AgentDecl;
 use crate::ast::{
     self, kind_spelled, kind_written, AgentCallee, AssignOp, Block, Body, DeclValue, DefKind,
     Definition, Else, Expr, ExprKind, ForIter, ForStmt, Ident, IfStmt, Item, MatchStmt, Member,
-    ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, TypeKind,
+    ParallelBody, QName, SettingValue, ShellLine, Stmt, StmtKind, StrLit, StrPart, TypeKind,
 };
 use crate::collection::{self, PackageRef, StdBindings, StdFix, StdFixKey, StdType};
 use crate::consts::{Memo, ReadBudget, Size, Value};
@@ -2325,7 +2325,7 @@ impl<'p> Resolver<'p, '_> {
                 }
             }
             StmtKind::Break => {}
-            StmtKind::Shell(lit) => self.walk_str(w, lit),
+            StmtKind::Shell(line) => self.walk_shell(w, line),
             StmtKind::Block(block) => self.walk_block(w, block),
             StmtKind::Expr(value) => self.walk_expr(w, value, VALUE),
             StmtKind::Decl(decl) => self.walk_local(w, decl),
@@ -2395,6 +2395,14 @@ impl<'p> Resolver<'p, '_> {
         w.frames.pop();
     }
 
+    /// A `$` line's option values, in order, then its command's interpolations.
+    fn walk_shell(&mut self, w: &mut Walk<'p>, line: &'p ShellLine) {
+        for opt in &line.opts {
+            self.walk_expr(w, &opt.value, VALUE);
+        }
+        self.walk_str(w, &line.command);
+    }
+
     fn walk_str(&mut self, w: &mut Walk<'p>, lit: &'p StrLit) {
         for part in &lit.parts {
             if let StrPart::Interp(value) = part {
@@ -2419,7 +2427,8 @@ impl<'p> Resolver<'p, '_> {
                 In::Proc => self.push(w.file, self_outside(expr.span, true)),
                 In::Load => self.push(w.file, self_outside(expr.span, false)),
             },
-            ExprKind::Str(lit) | ExprKind::Shell(lit) => self.walk_str(w, lit),
+            ExprKind::Str(lit) => self.walk_str(w, lit),
+            ExprKind::Shell(line) => self.walk_shell(w, line),
             ExprKind::Name(name) => match self.walk_root(w, name, expr.span, pos.enum_word) {
                 // The schema's: one of the setting's words, else not a value (§4.3).
                 Some(Target::Std(_)) if pos.setting => {}

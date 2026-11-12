@@ -621,6 +621,26 @@ fn http_is_a_namespace_only_before_a_dot() {
 
 #[test]
 fn a_dollar_value_paints_as_a_dollar_line() {
+    // Options after the `$` are deferred, as a `#{…}` is, a string in them a string; the
+    // command word after them is a name as after a bare `$`.
+    let options = "f :: proc() {\n  $(timeout=10m, cwd=\"w)b\") cargo test #{x}\n  r := $(capture=false)  ls -l\n}\n";
+    for (needle, nth, role) in [
+        ("$", 0, Role::Operator),
+        ("(timeout=10m, cwd=", 0, Role::Deferred),
+        ("\"w)b\"", 0, Role::String),
+        (")", 2, Role::Deferred),
+        ("cargo", 0, Role::Identity),
+        (" test ", 0, Role::Deferred),
+        ("#{x}", 0, Role::Deferred),
+        ("$", 1, Role::Operator),
+        ("(capture=false)", 0, Role::Deferred),
+        ("ls", 1, Role::Identity),
+        ("-l", 0, Role::Literal),
+    ] {
+        assert_eq!(role_of(options, needle, nth), role, "{needle:?} #{nth}");
+    }
+    assert_tiles(options);
+
     // After `:=`, `=` and `return` the `$` is the operator and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the command word is a name, a flag a
     // literal, and the interpolation is deferred.

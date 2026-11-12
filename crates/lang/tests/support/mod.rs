@@ -8,8 +8,8 @@
 use afkd_lang::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
     ForStmt, Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, Param, Pattern, PatternKind,
-    QName, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia,
-    Type, TypeKind, TypeParam,
+    QName, Setting, SettingValue, ShellLine, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart,
+    Trivia, Type, TypeKind, TypeParam,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -140,7 +140,7 @@ pub(crate) fn settings_tree(src: &str) -> String {
 
 /// One line per token, `line:col Kind lexeme`, where the lexeme is the token's span
 /// cut out of `src`. A string's segments follow it, indented, and a `#{…}`'s tokens
-/// are indented under it the same way.
+/// are indented under it the same way, as a `$(…)`'s are under its token.
 pub(crate) fn dump(src: &str) -> String {
     let file = SourceFile::new(PATH, src);
     let lexed = lex(src);
@@ -186,6 +186,13 @@ fn dump_token(file: &SourceFile, token: &Token, depth: usize, out: &mut String) 
         TokenKind::Float(value) => (format!("Float({value})"), None),
         TokenKind::Duration { value, unit } => {
             (format!("Duration({value}{})", unit.as_str()), None)
+        }
+        TokenKind::ShellOptions(options) => {
+            let _ = writeln!(out, "{pad}{}:{} ShellOptions {lexeme:?}", at.line, at.col);
+            for token in &options.tokens {
+                dump_token(file, token, depth + 2, out);
+            }
+            return;
         }
         other => (format!("{other:?}"), None),
     };
@@ -452,7 +459,7 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             dump_stmts(block, depth + 1, out);
         }
         StmtKind::Expr(value) => line(out, depth, &expr(value)),
-        StmtKind::Shell(command) => line(out, depth, &string(command)),
+        StmtKind::Shell(command) => line(out, depth, &shell(command)),
         StmtKind::Decl(decl) => dump_decl(decl, depth, out),
     }
 }
@@ -589,7 +596,8 @@ fn expr(e: &Expr) -> String {
         ExprKind::Int(value) => value.to_string(),
         ExprKind::Float(value) => value.to_string(),
         ExprKind::Duration { value, unit } => format!("{value}{}", unit.as_str()),
-        ExprKind::Str(lit) | ExprKind::Shell(lit) => string(lit),
+        ExprKind::Str(lit) => string(lit),
+        ExprKind::Shell(command) => shell(command),
         ExprKind::Bool(value) => value.to_string(),
         ExprKind::Nil => "nil".into(),
         ExprKind::SelfRef => "self".into(),
@@ -665,6 +673,17 @@ fn arg(arg: &Arg) -> String {
         Some(name) => format!("{}={}", name.name, expr(&arg.value)),
         None => expr(&arg.value),
     }
+}
+
+/// A `$` line on one line: `$(name=value, …) …` when it takes options, else as [`string`]
+/// writes it.
+fn shell(line: &ShellLine) -> String {
+    let text = string(&line.command);
+    if line.opts.is_empty() {
+        return text;
+    }
+    let opts: Vec<String> = line.opts.iter().map(arg).collect();
+    format!("$({}) {}", opts.join(", "), &text["$ ".len()..])
 }
 
 /// A string-like literal on one line: `"…"`, `` `…` `` or `$ …`, its text escaped the
