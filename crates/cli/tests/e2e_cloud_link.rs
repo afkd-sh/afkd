@@ -1400,13 +1400,14 @@ fn an_unpaid_frame_removes_the_plugin_it_installed_and_a_paid_one_installs_it_ag
 
     // Not paid for: once the configuration's runs end, the plugin installed for it goes.
     server.set(UNPAID);
-    eventually_logged(home.path(), "the plugin is removed", || {
-        installed_version(home.path(), "@acme/jobs").is_none()
-    });
-    let log_text = log(home.path());
-    assert!(
-        log_text.contains("cloud: removed @acme/jobs, installed for acme's configurations"),
-        "{log_text}"
+    eventually_logged(
+        home.path(),
+        "the plugin is removed and the daemon says so",
+        || {
+            installed_version(home.path(), "@acme/jobs").is_none()
+                && log(home.path())
+                    .contains("cloud: removed @acme/jobs, installed for acme's configurations")
+        },
     );
     assert!(
         status_names(home.path()).is_empty(),
@@ -1509,14 +1510,16 @@ fn an_unpaid_frame_after_a_restart_removes_the_plugin_installed_for_the_organiza
     // Not paid for: the plugin an earlier process installed for the organization goes, and the
     // one the operator installed stays.
     server.set(UNPAID);
-    eventually_logged(home.path(), "the plugin is removed", || {
-        installed_version(home.path(), "@acme/jobs").is_none()
-    });
-    let log_text = log(home.path());
-    assert!(
-        log_text.contains("cloud: removed @acme/jobs, installed for acme's configurations"),
-        "{log_text}"
+    eventually_logged(
+        home.path(),
+        "the plugin is removed and the daemon says so",
+        || {
+            installed_version(home.path(), "@acme/jobs").is_none()
+                && log(home.path())
+                    .contains("cloud: removed @acme/jobs, installed for acme's configurations")
+        },
     );
+    let log_text = log(home.path());
     assert_eq!(
         installed_version(home.path(), "@acme/notes").as_deref(),
         Some("0.4.0")
