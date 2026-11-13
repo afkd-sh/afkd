@@ -4,7 +4,9 @@
 //! a noted address and turns any other away: a process outside the sandbox, another
 //! sandbox's included, cannot use the names this one lists, even from the same port on
 //! another loopback address. No client has to send anything for it, so a tool that drops a
-//! proxy URL's credentials still gets through.
+//! proxy URL's credentials still gets through. An address counts in its canonical form: the
+//! supervisor reads a dual-stack client's socket at `::ffff:127.0.0.1`, where the proxy's
+//! IPv4 listener sees the same client at `127.0.0.1`.
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -27,7 +29,7 @@ impl Admitted {
         self.addresses
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(from);
+            .insert(canonical(from));
         self.noted.notify_all();
     }
 
@@ -36,6 +38,7 @@ impl Admitted {
     /// supervisor's `connect` returns. An address taken is forgotten, so a later connection
     /// that reuses it needs a note of its own.
     pub(crate) fn take(&self, from: SocketAddr, wait: Duration) -> bool {
+        let from = canonical(from);
         let deadline = Instant::now() + wait;
         let mut addresses = self
             .addresses
@@ -56,6 +59,11 @@ impl Admitted {
                 .0;
         }
     }
+}
+
+/// `address` with an IPv4-mapped IPv6 address as its IPv4 address.
+fn canonical(address: SocketAddr) -> SocketAddr {
+    SocketAddr::new(address.ip().to_canonical(), address.port())
 }
 
 #[cfg(test)]
@@ -95,6 +103,21 @@ mod tests {
             admitted.take(at("127.0.0.1:40003"), Duration::ZERO),
             "the note is still there"
         );
+    }
+
+    #[test]
+    fn a_v4_mapped_address_and_its_ipv4_form_are_one_address() {
+        // The supervisor notes a dual-stack client's connection in its IPv6 form, while the
+        // proxy's IPv4 listener sees the IPv4 one; either way round, it is one address.
+        let admitted = Admitted::default();
+        admitted.note(at("[::ffff:127.0.0.1]:40005"));
+        assert!(admitted.take(at("127.0.0.1:40005"), Duration::ZERO));
+        admitted.note(at("127.0.0.1:40006"));
+        assert!(admitted.take(at("[::ffff:127.0.0.1]:40006"), Duration::ZERO));
+        // Another loopback address in either form is still another address.
+        admitted.note(at("[::ffff:127.0.0.1]:40007"));
+        assert!(!admitted.take(at("127.0.0.2:40007"), Duration::ZERO));
+        assert!(!admitted.take(at("[::ffff:127.0.0.2]:40007"), Duration::ZERO));
     }
 
     #[test]

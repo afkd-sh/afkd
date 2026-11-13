@@ -121,14 +121,14 @@ fn direct(address: &str, port: u16) -> String {
     format!("if (exec 3<>/dev/tcp/{address}/{port}); then echo REACHED; fi")
 }
 
-/// Whether `python3` is here to listen with; skips loudly when it is not.
+/// Whether `python3` is here to run a client or a server with; skips loudly when it is not.
 fn python_here() -> bool {
     let here = Command::new("python3")
         .arg("--version")
         .output()
         .is_ok_and(|out| out.status.success());
     if !here {
-        skip_or_fail("SKIP: no python3 to listen with");
+        skip_or_fail("SKIP: no python3 to run a client or a server with");
     }
     here
 }
@@ -148,6 +148,38 @@ fn a_listed_name_and_port_is_reached_and_an_unlisted_name_refused() {
     assert!(
         err.contains(&format!("other.localhost:{port}, {REFUSED}")),
         "{err}"
+    );
+}
+
+#[test]
+fn a_dual_stack_client_reaches_a_listed_name_through_the_proxy() {
+    // A client whose socket is `AF_INET6`, as a dual-stack JVM's is, reaches the proxy at
+    // `::ffff:127.0.0.1`, the form its supervisor notes the connection in.
+    if !can_run() || !python_here() {
+        return;
+    }
+    let port = server();
+    let listed = format!("svc.localhost:{port}");
+    let client = format!(
+        "import os, socket\n\
+         proxy = int(os.environ['AFKD_SANDBOX_PROXY'].rsplit(':', 1)[1])\n\
+         s = socket.socket(socket.AF_INET6)\n\
+         s.connect(('::ffff:127.0.0.1', proxy))\n\
+         s.sendall(b'CONNECT svc.localhost:{port} HTTP/1.1\\r\\n\\r\\n')\n\
+         head = b''\n\
+         while not head.endswith(b'\\r\\n\\r\\n') and (byte := s.recv(1)): head += byte\n\
+         print(head.decode().splitlines()[0] if head else 'NO ANSWER')\n\
+         s.sendall(b'ping\\n')\n\
+         back = b''\n\
+         while not back.endswith(b'\\n') and (byte := s.recv(1)): back += byte\n\
+         print(back.decode(), end='')\n"
+    );
+    let out = confined(&[&[&listed]], &["python3", "-c", &client]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "HTTP/1.1 200 Connection established\npong\n",
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
