@@ -39,6 +39,7 @@ use afkd_wire::proto::{ReloadOutcome, ServiceState};
 use afkd_wire::Outcome;
 
 use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
+use crate::cloud::feed::{Feed, FeedReporter};
 use crate::cloud::link::LinkEvent;
 use crate::cloud::transport::{Connect, Tungstenite};
 use crate::cloud::{
@@ -289,7 +290,15 @@ pub fn run_headless(
         }
     };
 
-    // The pool controller decorates `observer`, between the host and `build_first`, so every
+    // What a joined machine tells its server besides its report: the feed folds the runs'
+    // lifecycle from a reporter between the host and the pool controller, and is handed every
+    // run's trace by the tap each service's build installs. Installed always, since a reload may
+    // join the machine; it tells nothing until a machine starts it.
+    let feed = Arc::new(Feed::new());
+    crate::cloud::feed::install(&feed);
+    let observer: Arc<dyn Reporter> = Arc::new(FeedReporter::new(observer, Arc::clone(&feed)));
+
+    // The pool controller decorates `observer`, between the feed and `build_first`, so every
     // seam reports through it and a minted copy's events reach its fold. Installed always,
     // since a reload may add a pool.
     let autoscale = Autoscale::install(
@@ -515,6 +524,7 @@ pub fn run_headless(
             generation,
             connect.clone(),
             Arc::new(SystemClock),
+            Arc::clone(&feed),
             link_events(wake_tx.clone()),
         )
     });
@@ -594,6 +604,7 @@ pub fn run_headless(
                             generation,
                             connect.clone().or_else(|| link_connector(&daemon)),
                             Arc::new(SystemClock),
+                            Arc::clone(&feed),
                             link_events(wake_tx.clone()),
                         ));
                     }

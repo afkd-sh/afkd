@@ -2,7 +2,8 @@
 //! `<state dir>/cloud.json`, that `afkd cloud join` writes, `afkd cloud leave` removes, and the
 //! daemon reads to know whether it runs its own files. It lives in the state directory and
 //! never in a `.afkd` file, readable by its owner alone. A joined daemon's link to the server,
-//! [`LINK_PATH`], carries the [`Assignment`] it runs, and the machine's [`Report`] back.
+//! [`LINK_PATH`], carries the [`Assignment`] it runs, and back the machine's [`Report`], the
+//! [`Instances`] frame that holds each instance's [`Line`], and each run's [`TraceFrame`]s.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::paths::{state_path, DefaultConfigPathError, CLOUD_FILENAME};
+use crate::proto::TraceEvent;
 
 /// What the credential file holds: the server the machine joined, the organization and the
 /// machine it is there, and the machine's credential, the bearer token every later request
@@ -44,7 +46,8 @@ impl fmt::Debug for Membership {
 
 /// The path of the WebSocket a joined daemon opens to its server, which pushes it an
 /// [`Assignment`] on open and again whenever what it runs changes. The machine sends its
-/// [`Report`] on each open and again whenever it changes.
+/// [`Report`] and its [`Instances`] on each open and again whenever either changes, and a
+/// [`TraceFrame`] for each trace event of a run while the link is open.
 pub const LINK_PATH: &str = "/api/machine/link";
 
 /// The close code the server ends a link with when its credential no longer names a machine.
@@ -179,6 +182,78 @@ pub struct ShareError {
 pub struct Report {
     /// The line `status.json`'s [`CloudStatus::fault`] holds, word for word.
     pub fault: Option<String>,
+}
+
+/// What every instance a machine runs is doing, as one text frame carries it whole: each
+/// configuration it runs, by name, with the line of each of its instances there, by the name the
+/// instance has under its configuration (`builder.0`, `triage`). A frame is the whole of it,
+/// never a change to the last one, so the server takes it in place of the machine's last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Instances {
+    /// Each configuration's instances' lines, by the configuration's name, then the instance's.
+    pub instances: BTreeMap<String, BTreeMap<String, Line>>,
+}
+
+/// One instance's line: whether it runs, waits or idles, the issue its run works on, and since
+/// when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Line {
+    /// What the instance is doing.
+    pub state: LineState,
+    /// The queue a waiting instance waits for, as its configuration names it; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<String>,
+    /// The issue its run works on, when its trigger claimed one; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<Issue>,
+    /// Since when (epoch ms, the machine's clock): a run's start, a wait's start, or when it last
+    /// went idle.
+    pub since_ms: u64,
+}
+
+/// What an instance is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineState {
+    /// No run of it is in flight.
+    Idle,
+    /// A run of it is in flight.
+    Running,
+    /// It waits for a place in a queue, before a run or in one.
+    Waiting,
+}
+
+/// The issue a run works on: the item its trigger claimed, as the tracker names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Issue {
+    /// The tracker's own id for it, such as `ENG-123`.
+    pub id: String,
+    /// Its title, when the tracker sent one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// One trace event of a run, as one text frame carries it: `{"trace":{…}}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceFrame {
+    /// The event, and whose run it is of.
+    pub trace: InstanceTrace,
+}
+
+/// A run's trace event, as `afkd top` is sent it, and the instance whose run it is of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceTrace {
+    /// The configuration the instance is of.
+    pub configuration: String,
+    /// The instance, by its name under its configuration.
+    pub instance: String,
+    /// The node opened, closed or relabelled.
+    pub event: TraceEvent,
 }
 
 /// Where a joined daemon's link to its server stands.
@@ -722,6 +797,102 @@ mod tests {
             r#"{"fault":"媒体 builds does not run: plugin `@acme/jobs` could not be installed: \"no\""}"#,
             "the server's tests parse this frame"
         );
+        assert_eq!(
+            serde_json::to_string(&Report { fault: None }).unwrap(),
+            r#"{"fault":null}"#
+        );
+    }
+
+    /// A lines frame as afkd.sh knows it: a run on an issue whose title runs over two lines
+    /// in quotes and wide glyphs, a wait before a run, an idle instance, and a run waiting mid-run
+    /// on its issue in a configuration named past ASCII.
+    const LINES: &str = r#"{"instances":{"develop":{"builder.0":{"state":"running","issue":{"id":"ENG-1718","title":"A machine's runs go over its link\nand ジョブ \"quoted\""},"since_ms":1762900000000},"builder.2":{"state":"waiting","queue":"heavy","since_ms":1762900005000},"triage":{"state":"idle","since_ms":1762899000000}},"媒体 builds":{"release":{"state":"waiting","queue":"重い","issue":{"id":"kanban:7"},"since_ms":1762900007000}}}}"#;
+
+    /// Trace frames as afkd.sh knows them: a `$` line's node opening, and closing with its
+    /// output's size.
+    const TRACE: &str = r#"{"trace":{"configuration":"develop","instance":"builder.0","event":{"op":"opened","node":{"id":3,"parent":1,"kind":"cmd","label":"sh -c \"echo 監視 >> ticks\"","detail":"ジョブ"},"at":{"year":2026,"month":11,"day":13,"hour":14,"minute":5,"second":9,"millis":42}}}}"#;
+    const TRACE_CLOSED: &str = r#"{"trace":{"configuration":"develop","instance":"builder.0","event":{"op":"closed","id":3,"status":"ok","elapsed_ms":120,"out":{"out":"lines","n":2}}}}"#;
+
+    #[test]
+    fn a_line_and_a_trace_frame_round_trip_with_a_multiline_non_ascii_title() {
+        let lines: Instances = serde_json::from_str(LINES).unwrap();
+        let develop = &lines.instances["develop"];
+        assert_eq!(
+            develop["builder.0"],
+            Line {
+                state: LineState::Running,
+                queue: None,
+                issue: Some(Issue {
+                    id: "ENG-1718".to_owned(),
+                    title: Some(
+                        "A machine's runs go over its link\nand ジョブ \"quoted\"".to_owned()
+                    ),
+                }),
+                since_ms: 1_762_900_000_000,
+            }
+        );
+        assert_eq!(develop["builder.2"].state, LineState::Waiting);
+        assert_eq!(develop["builder.2"].queue.as_deref(), Some("heavy"));
+        assert_eq!(
+            develop["builder.2"].issue, None,
+            "a wait before a run has no issue"
+        );
+        assert_eq!(develop["triage"].state, LineState::Idle);
+        let release = &lines.instances["媒体 builds"]["release"];
+        assert_eq!(release.queue.as_deref(), Some("重い"));
+        assert_eq!(
+            release.issue,
+            Some(Issue {
+                id: "kanban:7".to_owned(),
+                title: None
+            }),
+            "an issue whose tracker sent no title"
+        );
+        assert_eq!(
+            serde_json::to_string(&lines).unwrap(),
+            LINES,
+            "the frame round-trips byte for byte"
+        );
+
+        for text in [TRACE, TRACE_CLOSED] {
+            let trace: TraceFrame = serde_json::from_str(text).unwrap();
+            assert_eq!(trace.trace.configuration, "develop");
+            assert_eq!(trace.trace.instance, "builder.0");
+            assert_eq!(serde_json::to_string(&trace).unwrap(), text);
+        }
+        let opened: TraceFrame = serde_json::from_str(TRACE).unwrap();
+        let TraceEvent::Opened { node, .. } = &opened.trace.event else {
+            panic!("{opened:?}");
+        };
+        assert_eq!(node.label, "sh -c \"echo 監視 >> ticks\"");
+
+        // Each frame is read as itself alone, so the server tells them apart by their key.
+        assert!(serde_json::from_str::<Assignment>(LINES).is_err());
+        assert!(serde_json::from_str::<TraceFrame>(LINES).is_err());
+        assert!(serde_json::from_str::<Instances>(TRACE).is_err());
+        assert!(
+            serde_json::from_str::<Instances>(
+                r#"{"instances":{"develop":{"builder.0":{"state":"busy","since_ms":1}}}}"#
+            )
+            .is_err(),
+            "a state the line does not have"
+        );
+        assert!(
+            serde_json::from_str::<Instances>(
+                r#"{"instances":{"develop":{"builder.0":{"state":"idle"}}}}"#
+            )
+            .is_err(),
+            "a line without its since"
+        );
+        assert_eq!(
+            serde_json::to_string(&Instances {
+                instances: BTreeMap::new()
+            })
+            .unwrap(),
+            r#"{"instances":{}}"#,
+            "a machine running no configuration has no line"
+        );
+        // The report is read as before beside them.
         assert_eq!(
             serde_json::to_string(&Report { fault: None }).unwrap(),
             r#"{"fault":null}"#

@@ -19,6 +19,7 @@ use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::control::{ControlSender, ServiceControl};
 use afkd_engine::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
+use afkd_engine::payload::Item;
 use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
 use afkd_engine::sync::{lock, StopToken};
@@ -831,6 +832,10 @@ impl Reporter for Autoscale {
         self.set_member(service, Member::Busy);
     }
 
+    fn run_item(&self, service: &str, item: &Item) {
+        self.inner.run_item(service, item);
+    }
+
     fn step_entered(&self, service: &str, breadcrumb: &str) {
         self.inner.step_entered(service, breadcrumb);
     }
@@ -997,6 +1002,7 @@ mod tests {
     use afkd_engine::control::{control_channel, ControlRequest, ControlScope};
     use afkd_engine::interrupt::Interrupt;
     use afkd_engine::report::NoopReporter;
+    use afkd_engine::testutil::RecordingReporter;
     use afkd_system::SignalListener;
 
     use super::*;
@@ -1648,6 +1654,35 @@ mod tests {
                 check(&format!("{label} ({base:?} base)"), &pool, want);
             }
         }
+    }
+
+    #[test]
+    fn a_runs_claimed_item_reaches_the_reporter_the_pool_decorates() {
+        let seen = Arc::new(RecordingReporter::new().recording_items());
+        let daemon = Arc::new(DaemonLog::disabled());
+        let status = Arc::new(HeadlessReporter::new(
+            Arc::new(crate::headless::InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+            Arc::new(crate::headless::NoDialer),
+        ));
+        let (control, _controls) = control_channel();
+        let autoscale = Autoscale::install(
+            Arc::clone(&seen) as Arc<dyn Reporter>,
+            status,
+            control,
+            daemon,
+            None,
+            ManualClock::new() as Arc<dyn Clock + Send + Sync>,
+            TEST_COOL_DOWN,
+            Arc::new(load_src(POOLED)),
+        );
+        autoscale.run_started("bosse.1");
+        autoscale.run_item("bosse.1", &Item::new("ENG-1718", "linear:ENG-1718"));
+        assert_eq!(
+            seen.snapshot(),
+            ["run_started:bosse.1", "run_item:bosse.1:ENG-1718"]
+        );
     }
 
     #[test]
@@ -2926,7 +2961,7 @@ mod tests {
     struct PoolRun {
         autoscale: Arc<Autoscale>,
         control: ControlSender,
-        events: Arc<afkd_engine::testutil::RecordingReporter>,
+        events: Arc<RecordingReporter>,
         inbox: Arc<crate::headless::InterruptInbox>,
         handle: std::thread::JoinHandle<afkd_engine::supervisor::Shutdown>,
         home: tempfile::TempDir,
@@ -2963,8 +2998,7 @@ mod tests {
                 &home.path().join("afkd.conf"),
                 &names,
             )));
-            let events =
-                Arc::new(afkd_engine::testutil::RecordingReporter::new().recording_stopping());
+            let events = Arc::new(RecordingReporter::new().recording_stopping());
             let (control, control_rx) = control_channel();
             let autoscale = Autoscale::install(
                 Arc::clone(&events) as Arc<dyn Reporter>,

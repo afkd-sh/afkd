@@ -51,6 +51,7 @@ use crate::host::Host;
 use crate::http::{HttpClient, HttpError, HttpRequest, HttpResponse};
 use crate::interrupt::{Interrupt, SignalSource};
 use crate::log::{LogSink, LogStream};
+use crate::payload::Item;
 use crate::process::ProcessGroups;
 use crate::random::Random;
 use crate::report::{ReportHandle, Reporter};
@@ -2409,6 +2410,7 @@ pub struct RecordingReporter {
     next_runs: Mutex<Vec<Option<Duration>>>,
     record_stopping: bool,
     record_next_run: bool,
+    record_items: bool,
     /// The reason `reload_requested` refuses with, set by [`Self::refusing_reload`].
     refuse_reload: Option<String>,
     /// The reason `quit_requested` refuses with, set by [`Self::refusing_quit`].
@@ -2441,6 +2443,15 @@ impl RecordingReporter {
     #[must_use]
     pub fn recording_stopping(mut self) -> Self {
         self.record_stopping = true;
+        self
+    }
+
+    /// Also record `run_item:{service}:{id}`, the item a run claimed. Off by default because a
+    /// tracker's every run emits it, which would splice an entry into the vectors of the drive
+    /// tests that run one.
+    #[must_use]
+    pub fn recording_items(mut self) -> Self {
+        self.record_items = true;
         self
     }
 
@@ -2593,6 +2604,11 @@ impl Reporter for RecordingReporter {
     }
     fn run_started(&self, service: &str) {
         self.push(format!("run_started:{service}"));
+    }
+    fn run_item(&self, service: &str, item: &Item) {
+        if self.record_items {
+            self.push(format!("run_item:{service}:{}", item.id));
+        }
     }
     fn step_entered(&self, service: &str, breadcrumb: &str) {
         self.push(format!("step:{service}:{breadcrumb}"));

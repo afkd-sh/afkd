@@ -1579,6 +1579,14 @@ with nothing to set up again.
 configuration's queues hold within it, and nothing holds one configuration's runs against
 another's.
 
+**What it tells the server.** Over the same link the machine says what each instance it runs is
+doing, its line: `idle`, `running` with the issue its trigger claimed, its id and its title when
+the trigger claimed one, or `waiting` for a queue, and since when. It sends every line again
+whenever one changes and each time the link opens, so a configuration's page on app.afkd.sh lists
+each instance with the machine it runs on. It also sends each run's trace as `afkd top` gets it,
+every step as it opens and closes, with its label, the command of a `$` line as it ran included.
+What a run does while the link is down is not sent later.
+
 A link that drops is opened again after a pause that grows from one second to a minute, and
 the machine is sent its configuration anew once it is back; the services it runs keep running
 meanwhile. A daemon that restarts fetches its config again, since none was kept, and runs

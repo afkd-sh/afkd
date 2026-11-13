@@ -188,14 +188,20 @@ fn long_configuration(home: &Path, end: &str, extra: &str) -> String {
     frame(home, &[("develop", &[("daemon.afkd", &daemon)])])
 }
 
-/// A home holding the machine's own files, joined to `server`.
-fn joined_home(server: &str) -> tempfile::TempDir {
+/// A home holding the machine's own files.
+fn own_home() -> tempfile::TempDir {
     let home = dir_with_config(NEUTRAL);
     let own = |text: &str| text.replace("@HOME@", &home.path().display().to_string());
     fs::write(daemon_afkd(home.path()), own(OWN_DAEMON)).expect("write the machine's files");
     let jobs = config_dir(home.path()).join("jobs");
     fs::create_dir_all(&jobs).expect("mk the machine's jobs");
     fs::write(jobs.join("jobs.afkd"), own(OWN_JOBS)).expect("write the machine's jobs");
+    home
+}
+
+/// A home holding the machine's own files, joined to `server`.
+fn joined_home(server: &str) -> tempfile::TempDir {
+    let home = own_home();
     let file = state_dir(home.path()).join("cloud.json");
     fs::create_dir_all(file.parent().expect("the state dir")).expect("mk the state dir");
     let body = serde_json::json!({
@@ -668,8 +674,9 @@ fn a_machine_runs_both_services_due_together_on_lanes_that_allow_both() {
         started == ["first", "second"]
     });
 
-    // `afkd cloud` says what the daemon runs. The stand-in answers no identity request, so the
-    // rows are the ones a server that cannot be asked leaves.
+    // `afkd cloud` says what the daemon runs. The stand-in has no route for the identity request
+    // and answers it `[]`, which names no machine, so the rows are the ones a server that cannot be
+    // asked leaves.
     let cloud = || {
         let out = run_subcommand_args_with_env(
             home.path(),
@@ -683,6 +690,216 @@ fn a_machine_runs_both_services_due_together_on_lanes_that_allow_both() {
     });
     fs::write(home.path().join("gate"), "").expect("open the gate");
     drain(daemon);
+}
+
+// --- what a joined machine tells its server of its runs ---
+
+/// A configuration whose `holder`, run by hand, holds the lane `heavy` until the file `gate` is
+/// there, and whose `triage`, an `@local/inbox` poller on the same lane, beats every second and
+/// works on each issue dropped in `inbox`: its run deletes the issue's file and writes its name to
+/// `triaged`.
+const CLOUD_TRIAGE: &str = r#"import "afkd"; import "service:interval"
+import "@local/inbox"
+
+// @MARKER@ — 仕分け, one lane for the holder and the poller
+heavy :: queue
+
+holder :: service(interval) {
+  every    1h
+  queue    heavy
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "while [ ! -f gate ]; do sleep 0.1; done"
+  }
+}
+
+triage :: service(inbox) {
+  dir      "@HOME@/inbox"
+  every    1s
+  queue    heavy
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run, item: inbox.Item) {
+    $ sh -c "rm -f inbox/ENG-1718.md; echo 仕分け ENG-1718 >> triaged"
+  }
+}
+"#;
+
+/// The line the lines frame `frame` holds for `develop`'s instance `instance`, `null` for none.
+fn line_of(frame: &serde_json::Value, instance: &str) -> serde_json::Value {
+    frame["instances"]["develop"][instance].clone()
+}
+
+/// Waits until `holds`, within [`BUDGET`], and shows `afkd status`, the daemon log under `home`
+/// and every frame the machine sent `server` if it never does.
+fn eventually_sent(home: &Path, server: &CloudLink, what: &str, holds: impl Fn() -> bool) {
+    let deadline = Instant::now() + BUDGET;
+    while !holds() {
+        assert!(
+            Instant::now() < deadline,
+            "never: {what}\n{}\n{}\n{:#?}",
+            String::from_utf8_lossy(&run_subcommand_args(home, &["status"]).stdout),
+            log(home),
+            server.frames()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_runs_queue_wait_start_and_end_each_send_its_line_and_its_trace_follows() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let began = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_millis();
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    plant_poller_plugin(home.path(), Duration::from_millis(100));
+    fs::create_dir_all(home.path().join("inbox")).expect("mk the inbox");
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afkd", CLOUD_TRIAGE)])],
+    ));
+    let daemon = start_daemon(home.path());
+    eventually_sent(
+        home.path(),
+        &server,
+        "a lines frame names the holder",
+        || {
+            server
+                .lines()
+                .iter()
+                .any(|frame| line_of(frame, "holder")["state"] == "idle")
+        },
+    );
+    let run = run_subcommand_args(home.path(), &["run", "develop/holder"]);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // With the holder on the lane, the poller's beat waits for it: the line says so.
+    eventually_sent(
+        home.path(),
+        &server,
+        "a lines frame names triage waiting for heavy",
+        || {
+            server.lines().iter().any(|frame| {
+                line_of(frame, "triage")["state"] == "waiting"
+                    && line_of(frame, "triage")["queue"] == "heavy"
+            })
+        },
+    );
+    let held = server.lines();
+    let last = held.last().expect("a lines frame");
+    assert_eq!(line_of(last, "holder")["state"], "running", "{last}");
+
+    // An issue arrives and the holder lets go: the poller claims it, runs it and ends.
+    fs::write(
+        home.path().join("inbox").join("ENG-1718.md"),
+        "# A machine's runs go over its link\n仕分け\n",
+    )
+    .expect("drop the issue");
+    fs::write(home.path().join("gate"), "").expect("open the gate");
+    eventually_sent(home.path(), &server, "triage ran ENG-1718", || {
+        lines(home.path(), "triaged") == ["仕分け ENG-1718"]
+    });
+    eventually_sent(
+        home.path(),
+        &server,
+        "a lines frame names triage idle after its run",
+        || {
+            let frames = server.lines();
+            let ran = frames
+                .iter()
+                .position(|frame| line_of(frame, "triage")["state"] == "running");
+            ran.is_some_and(|ran| {
+                frames[ran..]
+                    .iter()
+                    .any(|frame| line_of(frame, "triage")["state"] == "idle")
+            })
+        },
+    );
+    drain(daemon);
+
+    // Its wait, its start on the issue and its end each went as a line, in that order, and its
+    // run's trace between the start and the end. Every frame names `develop`'s two alone.
+    let frames: Vec<serde_json::Value> = server
+        .frames()
+        .iter()
+        .map(|text| serde_json::from_str(text).expect("a frame is JSON"))
+        .collect();
+    let at = |what: &str, holds: &dyn Fn(&serde_json::Value) -> bool| {
+        frames
+            .iter()
+            .position(holds)
+            .unwrap_or_else(|| panic!("no frame {what} in {frames:#?}"))
+    };
+    let waited = at("names triage waiting", &|frame| {
+        line_of(frame, "triage")["state"] == "waiting"
+    });
+    let started = at("names triage running", &|frame| {
+        line_of(frame, "triage")["state"] == "running"
+    });
+    let line = line_of(&frames[started], "triage");
+    assert_eq!(
+        line["issue"],
+        serde_json::json!({ "id": "ENG-1718" }),
+        "{line}"
+    );
+    let since = u128::from(line["since_ms"].as_u64().expect("a since"));
+    assert!(
+        since >= began,
+        "the run started at {since}, before the test at {began}"
+    );
+    let ended = started
+        + frames[started..]
+            .iter()
+            .position(|frame| line_of(frame, "triage")["state"] == "idle")
+            .expect("an idle line after the run");
+    assert!(waited < started, "the wait came before the start");
+    let traced: Vec<&serde_json::Value> = frames[started..ended]
+        .iter()
+        .filter_map(|frame| frame.get("trace"))
+        .collect();
+    assert!(
+        traced.iter().any(|trace| trace["event"]["op"] == "opened"
+            && trace["event"]["node"]["kind"] == "cmd"
+            && trace["event"]["node"]["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("仕分け ENG-1718")))
+            && traced.iter().any(|trace| trace["event"]["op"] == "closed"),
+        "the run's `$` line opened and closed between its start and its end: {traced:#?}"
+    );
+    assert!(
+        traced
+            .iter()
+            .all(|trace| trace["configuration"] == "develop" && trace["instance"] == "triage"),
+        "{traced:#?}"
+    );
+    for frame in server.lines() {
+        let configurations: Vec<&String> = frame["instances"]
+            .as_object()
+            .expect("an object")
+            .keys()
+            .collect();
+        assert!(
+            configurations.is_empty() || configurations == ["develop"],
+            "{frame}"
+        );
+        if let Some(instances) = frame["instances"]["develop"].as_object() {
+            let names: Vec<&String> = instances.keys().collect();
+            assert_eq!(names, ["holder", "triage"], "{frame}");
+        }
+    }
+    assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
 }
 
 // --- a joined machine runs several configurations side by side ---
@@ -1626,8 +1843,9 @@ fn installed_version(home: &Path, name: &str) -> Option<String> {
         .map(|version| version.trim_matches('"').to_owned())
 }
 
-/// What `afkd cloud` prints under `home`: the stand-in answers no identity request, so its
-/// rows are the ones a server that cannot be asked leaves.
+/// What `afkd cloud` prints under `home`: the stand-in has no route for the identity request and
+/// answers it `[]`, which names no machine, so its rows are the ones a server that cannot be asked
+/// leaves.
 fn cloud_rows(home: &Path) -> String {
     let out = run_subcommand_args_with_env(
         home,
@@ -1639,11 +1857,7 @@ fn cloud_rows(home: &Path) -> String {
 
 /// The last report the machine sent `server`, as JSON; `null` before any.
 fn last_report(server: &CloudLink) -> serde_json::Value {
-    server
-        .reports()
-        .last()
-        .and_then(|text| serde_json::from_str(text).ok())
-        .unwrap_or_default()
+    server.faults().pop().unwrap_or_default()
 }
 
 #[test]
@@ -1834,7 +2048,7 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
         cloud_block(home.path())["fault"].is_null()
     });
     eventually_logged(home.path(), "the server is told it is gone", || {
-        server.reports().last().map(String::as_str) == Some(r#"{"fault":null}"#)
+        last_report(&server) == serde_json::json!({ "fault": null })
     });
     drain(daemon);
 }
@@ -2050,4 +2264,404 @@ fn a_daemon_on_its_own_files_never_installs_an_imported_plugin() {
         Vec::<String>::new(),
         "the plugin's service ran"
     );
+}
+
+// --- two machines joined for real, one by the link and one with a key ---
+
+/// orbit's credential, as its server mints one at its join by the link.
+const ORBIT: &str = "afk_machine_b3JiaXQtam9pbmVkLWJ5LXRoZS1saW5r";
+
+/// nova's credential, as its server mints one at its join with a key.
+const NOVA: &str = "afk_machine_bm92YS1qb2luZWQtd2l0aC1hLWtleQ";
+
+/// The organization's join key nova joins with.
+const JOIN_KEY: &str = "afk_join_c2VjcmV0LWtleS1mb3ItdHg0Ng";
+
+/// What a server answers a machine it removed, or whose key it revoked.
+const REMOVED: &str = r#"{"error":"this machine was removed from its organization, or the key it joined with was revoked"}"#;
+
+/// Runs `afkd cloud ARGS` under `home`, joining at `server`.
+fn cloud_at(home: &Path, args: &[&str], server: &str) -> Output {
+    let words: Vec<&str> = std::iter::once("cloud")
+        .chain(args.iter().copied())
+        .collect();
+    run_subcommand_args_with_env(
+        home,
+        &words,
+        &[
+            ("AFKD_CLOUD_URL", server),
+            ("NO_PROXY", "127.0.0.1"),
+            ("no_proxy", "127.0.0.1"),
+        ],
+    )
+}
+
+/// What `afkd cloud` under `home` prints, and its exit code.
+fn cloud_said(home: &Path) -> (String, Option<i32>, String) {
+    let out = run_subcommand_args_with_env(
+        home,
+        &["cloud"],
+        &[("NO_PROXY", "127.0.0.1"), ("no_proxy", "127.0.0.1")],
+    );
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The service rows `afkd status` lists under `home`, sorted.
+fn sorted_status(home: &Path) -> Vec<String> {
+    let mut names = status_names(home);
+    names.sort();
+    names
+}
+
+/// The instances of each configuration the last lines frame `server` was sent names.
+fn lined(server: &CloudLink) -> BTreeMap<String, Vec<String>> {
+    let Some(last) = server.lines().pop() else {
+        return BTreeMap::new();
+    };
+    last["instances"]
+        .as_object()
+        .expect("a lines frame holds an object")
+        .iter()
+        .map(|(configuration, instances)| {
+            let names = instances
+                .as_object()
+                .expect("a configuration's lines are an object")
+                .keys()
+                .cloned()
+                .collect();
+            (configuration.clone(), names)
+        })
+        .collect()
+}
+
+#[test]
+fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_the_server() {
+    // Each machine has a server of its own, which answers its join and its question of who it
+    // is, and sends it its place in `develop`; orbit is in `ops` too.
+    let orbit_server = CloudLink::start(ORBIT, NO_CONFIGURATION);
+    orbit_server.route(
+        "POST",
+        "/api/device/code",
+        200,
+        r#"{"device_code":"ZGV2aWNlLWNvZGU","user_code":"WDJB-MJHT","verification_uri":"{{BASE}}/device","verification_uri_complete":"{{BASE}}/device?code=WDJB-MJHT","expires_in":900,"interval":1}"#,
+    );
+    orbit_server.route(
+        "POST",
+        "/api/device/token",
+        200,
+        &format!(
+            r#"{{"access_token":"{ORBIT}","token_type":"Bearer","organization":"acme","machine":"orbit"}}"#
+        ),
+    );
+    orbit_server.route(
+        "GET",
+        "/api/machine",
+        200,
+        r#"{"organization":"acme","machine":"orbit","configurations":["develop","ops"]}"#,
+    );
+    orbit_server.route("DELETE", "/api/machine", 204, "");
+    let nova_server = CloudLink::start(NOVA, NO_CONFIGURATION);
+    nova_server.route(
+        "POST",
+        "/api/machines",
+        201,
+        &format!(r#"{{"credential":"{NOVA}","organization":"acme","machine":"nova"}}"#),
+    );
+    nova_server.route(
+        "GET",
+        "/api/machine",
+        200,
+        r#"{"organization":"acme","machine":"nova","configurations":["develop"]}"#,
+    );
+    let (orbit, nova) = (own_home(), own_home());
+    let orbit_files = snapshot(&config_dir(orbit.path()));
+    // ops's builder alone first, so it holds ops's lane of one before its tester asks for it.
+    let ops = laned("ops", "");
+    let orbit_frame = |develop: &str, ops: Option<&str>| {
+        let develop_files = [("daemon.afkd", develop)];
+        let ops_files = ops.map(|ops| [("daemon.afkd", ops)]);
+        let mut configurations: Vec<Shared<'_>> = vec![("develop", (0, 2), &develop_files)];
+        if let Some(ops_files) = &ops_files {
+            configurations.push(("ops", (0, 1), ops_files));
+        }
+        shared_frame(orbit.path(), &configurations)
+    };
+    let nova_frame = |develop: &str| {
+        shared_frame(
+            nova.path(),
+            &[("develop", (1, 2), &[("daemon.afkd", develop)])],
+        )
+    };
+    orbit_server.set(&orbit_frame(CLOUD_SPREAD, Some(&ops)));
+    nova_server.set(&nova_frame(CLOUD_SPREAD));
+
+    // Both run their own files until they join.
+    let orbit_daemon = start_daemon(orbit.path());
+    let mut nova_daemon = start_daemon(nova.path());
+    for home in [&orbit, &nova] {
+        eventually_logged(home.path(), "the machine's own ticker runs", || {
+            !lines(home.path(), "ticks").is_empty()
+        });
+    }
+
+    // orbit joins by the link, nova with a key, each at its server; each daemon stops its own
+    // services and links.
+    let base = orbit_server.base_url();
+    let joined = cloud_at(orbit.path(), &["join"], base);
+    let said = String::from_utf8_lossy(&joined.stdout);
+    assert_eq!(joined.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains(&format!(
+            "{base}/device?code=WDJB-MJHT\nCheck that the page shows the code WDJB-MJHT. Waiting…\norbit joined acme."
+        )),
+        "{said}"
+    );
+    let asked: Vec<String> = orbit_server
+        .requests()
+        .iter()
+        .map(|request| request.path().to_owned())
+        .collect();
+    assert_eq!(asked, ["/api/device/code", "/api/device/token"]);
+    let joined = cloud_at(
+        nova.path(),
+        &["join", "--key", JOIN_KEY],
+        nova_server.base_url(),
+    );
+    let said = String::from_utf8_lossy(&joined.stdout);
+    assert_eq!(joined.status.code(), Some(0), "{said}");
+    assert!(said.starts_with("nova joined acme."), "{said}");
+    let key_join = &nova_server.requests()[0];
+    assert_eq!(
+        (key_join.path(), key_join.header("authorization")),
+        ("/api/machines", Some(format!("Bearer {JOIN_KEY}").as_str()))
+    );
+
+    // Each runs its share of develop from memory, orbit beside it ops: builder.0 and the
+    // one-instance triage on orbit, builder.1 on nova.
+    eventually_logged(orbit.path(), "orbit runs its share and ops", || {
+        sorted_status(orbit.path()) == ["develop/builder.0", "develop/triage", "ops/builder"]
+    });
+    eventually_logged(nova.path(), "nova runs its share", || {
+        sorted_status(nova.path()) == ["develop/builder.1"]
+    });
+    eventually_logged(orbit.path(), "orbit's copies run", || {
+        lines(orbit.path(), "copies").contains(&"builder.0".to_owned())
+            && !lines(orbit.path(), "triage-ticks").is_empty()
+    });
+    eventually_logged(nova.path(), "nova's copy runs", || {
+        lines(nova.path(), "copies").contains(&"builder.1".to_owned())
+    });
+    let own_ticks: Vec<usize> = [&orbit, &nova]
+        .iter()
+        .map(|home| lines(home.path(), "ticks").len())
+        .collect();
+
+    // `afkd cloud` names the organization, the configurations the server says it is in, and the
+    // share of each its daemon runs.
+    for (home, configurations, runs) in [
+        (
+            &orbit,
+            "develop, ops",
+            "runs develop  machine 1 of 2, ops  machine 1 of 1",
+        ),
+        (&nova, "develop", "runs develop  machine 2 of 2"),
+    ] {
+        eventually_logged(home.path(), "afkd cloud names what it runs", || {
+            let (rows, code, _) = cloud_said(home.path());
+            code == Some(0)
+                && rows.contains("Organization    acme\n")
+                && rows.contains(&format!("Configurations  {configurations}\n"))
+                && rows.contains(&format!("Daemon          {runs}\n"))
+        });
+    }
+
+    // Each instance's line names its machine: each server is sent its own machine's lines, and
+    // no other's.
+    eventually("orbit's lines name its instances", || {
+        lined(&orbit_server)
+            == BTreeMap::from([
+                (
+                    "develop".to_owned(),
+                    vec!["builder.0".to_owned(), "triage".to_owned()],
+                ),
+                ("ops".to_owned(), vec!["builder".to_owned()]),
+            ])
+    });
+    eventually("nova's lines name its instance", || {
+        lined(&nova_server)
+            == BTreeMap::from([("develop".to_owned(), vec!["builder.1".to_owned()])])
+    });
+
+    // ops's builder holds its lane until the file `gate` is there.
+    eventually_logged(orbit.path(), "ops's builder runs", || {
+        runs_of(orbit.path(), "ops/builder") == 1
+    });
+
+    // A save in ops, which adds its tester, reaches orbit alone: orbit reloads ops, develop runs
+    // on unread, and nova reloads nothing.
+    let (orbit_log, nova_log) = (log(orbit.path()).len(), log(nova.path()).len());
+    let saved_ops = laned("ops", LANED_TESTER);
+    orbit_server.set(&orbit_frame(CLOUD_SPREAD, Some(&saved_ops)));
+    // On orbit each configuration's queues hold its own runs: ops's tester waits on its lane of
+    // one while its builder runs, and develop's copies run on beside them.
+    eventually_logged(orbit.path(), "ops's tester waits for its lane", || {
+        let row = status_row(orbit.path(), "ops/tester");
+        row.contains("queued") && row.contains("ops/heavy")
+    });
+    assert_eq!(runs_of(orbit.path(), "ops/builder"), 1);
+    assert_eq!(runs_of(orbit.path(), "ops/tester"), 0);
+    let copies = lines(orbit.path(), "copies").len();
+    eventually_logged(orbit.path(), "develop runs beside ops", || {
+        lines(orbit.path(), "copies").len() > copies + 2
+    });
+    eventually("orbit's line says the tester waits", || {
+        server_waits(&orbit_server, "ops", "tester")
+    });
+    let since = log_since(orbit.path(), orbit_log);
+    assert!(since.contains("reload: configuration ops: "), "{since}");
+    assert!(
+        !since.contains("reload: configuration develop: "),
+        "{since}"
+    );
+    let since = log_since(nova.path(), nova_log);
+    assert!(!since.contains("reload: "), "nova reloaded: {since}");
+    // A save in develop reaches both.
+    let saved_develop = format!("{CLOUD_SPREAD}// 保存した\n");
+    orbit_server.set(&orbit_frame(&saved_develop, Some(&saved_ops)));
+    nova_server.set(&nova_frame(&saved_develop));
+    for (home, from) in [(&orbit, orbit_log), (&nova, nova_log)] {
+        eventually_logged(home.path(), "the develop save reloads it", || {
+            log_since(home.path(), from).contains("reload: configuration develop: ")
+        });
+    }
+
+    // Taken out of ops while ops's builder runs, orbit lets the run finish, then drops ops, and
+    // runs develop on.
+    orbit_server.set(&orbit_frame(&saved_develop, None));
+    eventually_logged(orbit.path(), "ops drains", || {
+        status_row(orbit.path(), "ops/tester").contains("stopped")
+    });
+    assert!(
+        status_row(orbit.path(), "ops/builder").contains("stopping"),
+        "ops's builder finishes its run as it stops: {}",
+        status_row(orbit.path(), "ops/builder")
+    );
+    fs::write(orbit.path().join("gate"), "").expect("open ops's gate");
+    eventually_logged(orbit.path(), "ops goes once its run finished", || {
+        sorted_status(orbit.path()) == ["develop/builder.0", "develop/triage"]
+    });
+    assert_eq!(
+        runs_of(orbit.path(), "ops/tester"),
+        0,
+        "ops started nothing more"
+    );
+    let copies = lines(orbit.path(), "copies").len();
+    eventually_logged(orbit.path(), "develop runs on", || {
+        lines(orbit.path(), "copies").len() > copies
+    });
+
+    // A restarted machine fetches its configs again.
+    let upgrades = nova_server.upgrades();
+    drain(nova_daemon);
+    nova_daemon = start_daemon(nova.path());
+    eventually_logged(
+        nova.path(),
+        "the restarted nova runs its share again",
+        || nova_server.upgrades() > upgrades && sorted_status(nova.path()) == ["develop/builder.1"],
+    );
+    // One that cannot reach its server runs nothing and says so, and runs again once it can.
+    nova_server.unreachable(true);
+    drain(nova_daemon);
+    nova_daemon = start_daemon(nova.path());
+    eventually_logged(nova.path(), "nova waits for its server", || {
+        cloud_block(nova.path())["link"] == "waiting"
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(sorted_status(nova.path()), Vec::<String>::new());
+    let (rows, code, said) = cloud_said(nova.path());
+    assert_eq!(code, Some(1), "{rows}{said}");
+    assert!(
+        rows.contains(&format!("waiting for {}", nova_server.base_url()))
+            && rows.contains("): it runs nothing\n"),
+        "{rows}"
+    );
+    nova_server.unreachable(false);
+    eventually_logged(nova.path(), "nova runs once it reaches its server", || {
+        sorted_status(nova.path()) == ["develop/builder.1"]
+    });
+
+    // A machine in no configuration runs nothing and says so.
+    nova_server.set(NO_CONFIGURATION);
+    eventually_logged(nova.path(), "nova runs nothing", || {
+        sorted_status(nova.path()).is_empty()
+    });
+    eventually_logged(nova.path(), "afkd cloud says nova is in none", || {
+        cloud_said(nova.path())
+            .0
+            .contains("Daemon          in no configuration: it runs nothing\n")
+    });
+
+    // No file of a configuration's config was written on either machine, and neither ran its
+    // own files while joined.
+    for (home, ticks) in [&orbit, &nova].iter().zip(&own_ticks) {
+        assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
+        assert_eq!(
+            lines(home.path(), "ticks").len(),
+            *ticks,
+            "it ran its own files"
+        );
+    }
+
+    // orbit leaves: it tells its server, and runs its own files again, as they were.
+    let left = cloud_at(orbit.path(), &["leave"], orbit_server.base_url());
+    let said = String::from_utf8_lossy(&left.stdout);
+    assert_eq!(left.status.code(), Some(0), "{said}");
+    assert!(said.starts_with("orbit left acme"), "{said}");
+    let leave = orbit_server.requests().pop().expect("a request");
+    assert_eq!(
+        (
+            leave.method.as_str(),
+            leave.path(),
+            leave.header("authorization")
+        ),
+        (
+            "DELETE",
+            "/api/machine",
+            Some(format!("Bearer {ORBIT}").as_str())
+        )
+    );
+    eventually_logged(orbit.path(), "orbit's own ticker runs again", || {
+        lines(orbit.path(), "ticks").len() > own_ticks[0]
+    });
+
+    // nova removed on its server is refused, runs nothing, and says so.
+    nova_server.route("GET", "/api/machine", 401, REMOVED);
+    nova_server.remove();
+    eventually_logged(nova.path(), "nova's credential is refused", || {
+        cloud_block(nova.path())["link"] == "refused"
+    });
+    assert_eq!(sorted_status(nova.path()), Vec::<String>::new());
+    let (_, code, said) = cloud_said(nova.path());
+    assert_eq!(code, Some(1));
+    assert!(said.contains("nova was removed from acme"), "{said}");
+
+    drain(orbit_daemon);
+    drain(nova_daemon);
+    assert_eq!(
+        snapshot(&config_dir(orbit.path())),
+        orbit_files,
+        "orbit's own files are as they were"
+    );
+}
+
+/// Whether the last lines frame `server` was sent says `configuration`'s `instance` waits.
+fn server_waits(server: &CloudLink, configuration: &str, instance: &str) -> bool {
+    server
+        .lines()
+        .last()
+        .is_some_and(|frame| frame["instances"][configuration][instance]["state"] == "waiting")
 }

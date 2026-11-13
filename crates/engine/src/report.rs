@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
+use crate::payload::Item;
 use crate::sync::StopToken;
 
 /// A fire-and-forget observer of a service's lifecycle and per-run boundaries. Every
@@ -30,6 +31,13 @@ pub trait Reporter: Send + Sync {
 
     /// A run began.
     fn run_started(&self, service: &str);
+
+    /// The run that just began works on `item`, the unit its trigger claimed: fired right after
+    /// [`run_started`](Reporter::run_started) for a run whose context carries one, and never for
+    /// another.
+    fn run_item(&self, service: &str, item: &Item) {
+        let _ = (service, item);
+    }
 
     /// A breadcrumb-worthy step was entered inside a run or a lifecycle body.
     fn step_entered(&self, service: &str, breadcrumb: &str);
@@ -296,6 +304,11 @@ impl ReportHandle {
         self.reporter.run_started(&self.service);
     }
 
+    /// Forwards [`Reporter::run_item`] for the bound service.
+    pub fn run_item(&self, item: &Item) {
+        self.reporter.run_item(&self.service, item);
+    }
+
     /// Forwards [`Reporter::step_entered`] for the bound service.
     pub fn step_entered(&self, breadcrumb: &str) {
         self.reporter.step_entered(&self.service, breadcrumb);
@@ -418,6 +431,12 @@ mod tests {
         fn run_started(&self, service: &str) {
             self.0.lock().unwrap().push(format!("started:{service}"));
         }
+        fn run_item(&self, service: &str, item: &Item) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("item:{service}:{}:{}", item.id, item.key));
+        }
         fn step_entered(&self, service: &str, breadcrumb: &str) {
             self.0
                 .lock()
@@ -509,6 +528,7 @@ mod tests {
         handle.service_paused(true);
         handle.service_stopping();
         handle.run_started();
+        handle.run_item(&Item::new("ENG-1718", "linear:ENG-1718"));
         handle.step_entered("in_worktree");
         handle.run_ok(Duration::from_millis(29));
         handle.run_failed("boom", Duration::from_millis(7));
@@ -530,6 +550,8 @@ mod tests {
                 "paused:svc:true",
                 "stopping:svc",
                 "started:svc",
+                // The claimed item forwards whole, its id and its key.
+                "item:svc:ENG-1718:linear:ENG-1718",
                 "step:svc:in_worktree",
                 // The engine-measured `elapsed` forwards verbatim through the handle.
                 "ok:svc:29",

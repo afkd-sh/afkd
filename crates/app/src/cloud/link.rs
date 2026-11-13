@@ -1,7 +1,7 @@
 //! The link a joined daemon keeps to its server: one thread that opens it, hands on each
-//! assignment the server pushes, sends the machine's [`Report`] back, and opens it again after a
-//! growing pause when it drops. It never polls: each side sends a frame on open and on every
-//! change.
+//! assignment the server pushes, sends the machine's [`Report`] back and then what its [`Feed`]
+//! holds, the instances' lines and the runs' trace, and opens it again after a growing pause when
+//! it drops. It never polls: each side sends a frame on open and on every change.
 
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -11,6 +11,7 @@ use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::sync::StopToken;
 use afkd_wire::cloud::{link_url, Assignment, Membership, Report};
 
+use super::feed::Feed;
 use super::transport::{Connect, LinkFault, OpenFault, Received, Session};
 
 /// The first pause before a link is opened again.
@@ -72,14 +73,15 @@ impl std::fmt::Debug for Link {
 }
 
 impl Link {
-    /// Starts the link of `membership` on a thread of its own, opening through `connect` and
-    /// pausing on `clock`. `events` is called with `generation` and each [`LinkEvent`], never
-    /// after the link was stopped.
+    /// Starts the link of `membership` on a thread of its own, opening through `connect`, pausing
+    /// on `clock` and sending what `feed` holds. `events` is called with `generation` and each
+    /// [`LinkEvent`], never after the link was stopped.
     pub(crate) fn start(
         membership: &Membership,
         generation: u64,
         connect: Arc<dyn Connect>,
         clock: Arc<dyn Clock + Send + Sync>,
+        feed: Arc<Feed>,
         events: impl Fn(u64, LinkEvent) + Send + 'static,
     ) -> Self {
         let stop = StopToken::new();
@@ -103,7 +105,7 @@ impl Link {
                         &credential,
                         connect.as_ref(),
                         clock.as_ref(),
-                        (&stop, &report),
+                        (&stop, &report, &feed),
                         &send,
                     ),
                     Err(err) => send(LinkEvent::Lost(err.to_string())),
@@ -154,14 +156,14 @@ impl Drop for Link {
     }
 }
 
-/// The link's loop: open, read until the link ends while sending each `report`, pause, and open
-/// again, until `stop`.
+/// The link's loop: open, read until the link ends while sending each `report` and what `feed`
+/// holds, pause, and open again, until `stop`.
 fn run(
     url: &str,
     credential: &str,
     connect: &dyn Connect,
     clock: &dyn Clock,
-    (stop, report): (&StopToken, &Mutex<Reported>),
+    (stop, report, feed): (&StopToken, &Mutex<Reported>, &Feed),
     send: &dyn Fn(LinkEvent),
 ) {
     let mut pause = None;
@@ -169,7 +171,7 @@ fn run(
         pause = match connect.open(url, credential) {
             Ok(session) => {
                 send(LinkEvent::Connected);
-                let (fault, delivered) = read(session, stop, report, send);
+                let (fault, delivered) = read(session, stop, (report, feed), send);
                 // A link that delivered a frame worked, so the pauses start over.
                 let previous = if delivered { None } else { pause };
                 match fault {
@@ -201,19 +203,24 @@ fn run(
     }
 }
 
-/// Reads `session` until it ends or `stop`, sending `report` first and again on each change: the
-/// fault that ended it (`None` for a stop), and whether it delivered an assignment.
+/// Reads `session` until it ends or `stop`, sending `report` first and again on each change, and
+/// after it what `feed` holds, the current lines first: the fault that ended it (`None` for a
+/// stop), and whether it delivered an assignment.
 fn read(
     mut session: Box<dyn Session>,
     stop: &StopToken,
-    report: &Mutex<Reported>,
+    (report, feed): (&Mutex<Reported>, &Feed),
     send: &dyn Fn(LinkEvent),
 ) -> (Option<LinkFault>, bool) {
     let mut delivered = false;
     let mut heard = Instant::now();
     let mut reported = None;
+    let mut opened = false;
     while !stop.is_stopped() {
         if let Err(fault) = send_report(session.as_mut(), report, &mut reported) {
+            return (Some(fault), delivered);
+        }
+        if let Err(fault) = send_feed(session.as_mut(), feed, &mut opened) {
             return (Some(fault), delivered);
         }
         match session.next() {
@@ -263,13 +270,30 @@ fn send_report(
     Ok(())
 }
 
+/// Sends over `session` what `feed` holds: on the first call of an open (`opened` false) what an
+/// open sends, the current lines, and after it each frame queued since, in order.
+fn send_feed(session: &mut dyn Session, feed: &Feed, opened: &mut bool) -> Result<(), LinkFault> {
+    let frames = if *opened {
+        feed.pending()
+    } else {
+        *opened = true;
+        feed.opened()
+    };
+    for frame in frames {
+        session.send(&frame)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
 
+    use afkd_engine::report::{NoopReporter, Reporter};
     use afkd_engine::testutil::{FakeClock, Tick};
     use afkd_wire::cloud::{Configuration, Share};
 
+    use super::super::feed::FeedReporter;
     use super::*;
 
     /// What one scripted open gives.
@@ -434,8 +458,18 @@ mod tests {
 
     type Recorded = Arc<Mutex<Vec<(u64, LinkEvent)>>>;
 
-    /// Starts a link of generation 7 over `connect` and `clock`, recording its events.
+    /// Starts a link of generation 7 over `connect` and `clock`, recording its events, with a
+    /// feed no machine started, which tells nothing.
     fn started(connect: &Arc<Scripted>, clock: &Arc<FakeClock>) -> (Link, Recorded) {
+        started_with(connect, clock, Arc::new(Feed::new()))
+    }
+
+    /// [`started`] sending what `feed` holds.
+    fn started_with(
+        connect: &Arc<Scripted>,
+        clock: &Arc<FakeClock>,
+        feed: Arc<Feed>,
+    ) -> (Link, Recorded) {
         let recorded: Recorded = Arc::default();
         let link = {
             let recorded = Arc::clone(&recorded);
@@ -444,6 +478,7 @@ mod tests {
                 7,
                 Arc::clone(connect) as Arc<dyn Connect>,
                 Arc::clone(clock) as Arc<dyn Clock + Send + Sync>,
+                feed,
                 move |generation, event| {
                     recorded
                         .lock()
@@ -688,6 +723,100 @@ mod tests {
             sent,
             [(2, reported(Some(FAULT))), (3, reported(Some(FAULT)))],
             "each open sends the report once"
+        );
+    }
+
+    /// A feed a machine started, placed in `develop` with its `builder.0`, and a reporter folding
+    /// into it.
+    fn develop_feed() -> (Arc<Feed>, FeedReporter) {
+        let feed = Arc::new(Feed::new());
+        feed.start();
+        feed.place(&["develop".to_owned()], &["develop/builder.0".to_owned()]);
+        let reporter = FeedReporter::new(
+            Arc::new(NoopReporter) as Arc<dyn Reporter>,
+            Arc::clone(&feed),
+        );
+        (feed, reporter)
+    }
+
+    /// What `builder.0`'s line in the lines frame `text` says it is doing, `None` for another
+    /// frame.
+    fn builder_state(text: &str) -> Option<String> {
+        let frame: serde_json::Value = serde_json::from_str(text).ok()?;
+        let state = &frame.get("instances")?["develop"]["builder.0"]["state"];
+        state.as_str().map(str::to_owned)
+    }
+
+    #[test]
+    fn an_open_sends_the_report_then_the_lines_and_then_each_frame_queued_in_order() {
+        let connect = Scripted::new([Opened::Quiet]);
+        let (feed, reporter) = develop_feed();
+        let (link, _) = started_with(&connect, &Arc::new(FakeClock::new([])), feed);
+        let sent = after_sends(&connect, 2);
+        assert_eq!(sent[0], (1, reported(None)), "the report goes first");
+        assert_eq!(
+            builder_state(&sent[1].1).as_deref(),
+            Some("idle"),
+            "{sent:?}"
+        );
+
+        reporter.run_started("develop/builder.0");
+        reporter.run_ok("develop/builder.0", Duration::ZERO);
+        let sent = after_sends(&connect, 4);
+        link.stop();
+        let states: Vec<Option<String>> = sent[2..]
+            .iter()
+            .map(|(_, text)| builder_state(text))
+            .collect();
+        assert_eq!(
+            states,
+            [Some("running".to_owned()), Some("idle".to_owned())],
+            "a run's start and end each go, in order, on the open link"
+        );
+    }
+
+    #[test]
+    fn a_reopened_link_sends_the_current_lines_and_nothing_queued_while_it_was_closed() {
+        let connect = Scripted::new([
+            Opened::Session(vec![
+                Ok(Received::Quiet),
+                Err(LinkFault::Closed("the server closed the link".to_owned())),
+            ]),
+            Opened::Blocks(Duration::from_millis(300)),
+            Opened::Quiet,
+        ]);
+        let (feed, reporter) = develop_feed();
+        let clock = Arc::new(FakeClock::new([Tick::Elapsed; 2]));
+        let (link, _) = started_with(&connect, &clock, feed);
+        // While the second open blocks, the run starts and ends: two frames queued unsent.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while connect.credentials.lock().unwrap().len() < 2 {
+            assert!(Instant::now() < deadline, "the link never opened again");
+            thread::sleep(Duration::from_millis(5));
+        }
+        reporter.run_started("develop/builder.0");
+        reporter.run_item(
+            "develop/builder.0",
+            &afkd_engine::payload::Item::new("ENG-1718", "linear:ENG-1718"),
+        );
+        let sent = after_sends(&connect, 4);
+        link.stop();
+        assert_eq!(
+            sent.iter()
+                .map(|(open, text)| (*open, builder_state(text)))
+                .collect::<Vec<_>>(),
+            [
+                (1, None),
+                (1, Some("idle".to_owned())),
+                (3, None),
+                (3, Some("running".to_owned())),
+            ],
+            "each open sends its report and the lines as they are then: {sent:?}"
+        );
+        assert!(
+            sent[3].1.contains(r#""issue":{"id":"ENG-1718"}"#),
+            "{}",
+            sent[3].1
         );
     }
 

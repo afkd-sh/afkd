@@ -6,8 +6,9 @@
 //! taken out of lets its runs finish and goes while the others run on. A configuration that
 //! imports a plugin the machine lacks installs it first, while the config before it keeps
 //! running. Why a configuration's config does not run goes back over the link, for the
-//! machine's row. An organization not paid for runs nothing: its machine drains, then removes
-//! the plugins it installed for the configurations.
+//! machine's row, and so does what each instance it runs is doing and each run's trace, through
+//! its [`feed`]. An organization not paid for runs nothing: its machine drains, then removes the
+//! plugins it installed for the configurations.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -21,9 +22,11 @@ use afkd_wire::status::now_ms;
 
 use crate::configurations::ConfigurationFault;
 
+use self::feed::Feed;
 use self::link::{Link, LinkEvent};
 use self::transport::Connect;
 
+pub(crate) mod feed;
 pub(crate) mod link;
 pub(crate) mod transport;
 
@@ -206,17 +209,18 @@ struct Waiting {
     plugins: Vec<String>,
 }
 
-/// A joined daemon's cloud side: its membership, the link and where it stands, the last assignment
-/// the server sent, the files and share each configuration was applied with and the ones whose
-/// config runs, the configurations draining and the services leaving, the plugins it tried to
-/// install and the install in flight, why each configuration it was last sent that does not run
-/// does not, whether the organization is paid for, and the plugins installed for the
-/// configurations it could not remove.
+/// A joined daemon's cloud side: its membership, the link and where it stands, the feed of what it
+/// tells the server besides its report, the last assignment the server sent, the files and share
+/// each configuration was applied with and the ones whose config runs, the configurations
+/// draining and the services leaving, the plugins it tried to install and the install in flight,
+/// why each configuration it was last sent that does not run does not, whether the organization
+/// is paid for, and the plugins installed for the configurations it could not remove.
 #[derive(Debug)]
 pub(crate) struct Machine {
     membership: Membership,
     generation: u64,
     link: Option<Link>,
+    feed: Arc<Feed>,
     state: LinkState,
     /// Why the link waits, while it does.
     reason: Option<String>,
@@ -255,18 +259,29 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    /// A machine of `membership` whose link, of `generation`, opens through `connect` and
-    /// tells `events` what it hears. It runs nothing until the server sends its configurations.
-    /// With no `connect`, its TLS could not be set up, and it waits with nothing to wait for.
+    /// A machine of `membership` whose link, of `generation`, opens through `connect`, sends what
+    /// `feed` holds and tells `events` what it hears. It runs nothing until the server sends its
+    /// configurations. With no `connect`, its TLS could not be set up, and it waits with nothing
+    /// to wait for.
     pub(crate) fn start(
         membership: Membership,
         generation: u64,
         connect: Option<Arc<dyn Connect>>,
         clock: Arc<dyn Clock + Send + Sync>,
+        feed: Arc<Feed>,
         events: impl Fn(u64, LinkEvent) + Send + 'static,
     ) -> Self {
-        let link =
-            connect.map(|connect| Link::start(&membership, generation, connect, clock, events));
+        feed.start();
+        let link = connect.map(|connect| {
+            Link::start(
+                &membership,
+                generation,
+                connect,
+                clock,
+                Arc::clone(&feed),
+                events,
+            )
+        });
         let (state, reason) = match link {
             Some(_) => (LinkState::Connecting, None),
             None => (
@@ -278,6 +293,7 @@ impl Machine {
             membership,
             generation,
             link,
+            feed,
             state,
             reason,
             since_ms: now_ms(),
@@ -501,17 +517,19 @@ impl Machine {
                 daemon.forget(&service);
             }
         }
+        self.place();
         if self.unpaid && !self.is_pending() {
             self.drop_placed(daemon);
         }
     }
 
-    /// Leaves the organization: stops the link and stops the configurations' live services, each
-    /// run finishing first.
+    /// Leaves the organization: stops the link and the feed, and stops the configurations' live
+    /// services, each run finishing first.
     pub(crate) fn leave(self, daemon: &dyn Daemon) {
         if let Some(link) = self.link {
             link.stop();
         }
+        self.feed.stop();
         let live = daemon.live();
         for service in &self.applied_services {
             if live.iter().any(|name| of_family(name, service)) {
@@ -811,6 +829,16 @@ impl Machine {
             !applied.services.contains(service) || live.iter().any(|name| of_family(name, service))
         });
         self.applied_services = applied.services;
+        self.place();
+    }
+
+    /// Tells the feed what the machine runs: its configurations, and the services the last reload
+    /// loaded with those still finishing a run after it.
+    fn place(&self) {
+        self.feed.place(
+            &self.running,
+            self.applied_services.iter().chain(&self.leaving),
+        );
     }
 
     /// Of the configurations `names` of `frame`, the ones that load now, and of those the ones
@@ -1308,6 +1336,7 @@ mod tests {
             3,
             None,
             Arc::new(FakeClock::new([])),
+            Arc::new(Feed::new()),
             |_, _| {},
         )
     }
@@ -1586,6 +1615,44 @@ mod tests {
         );
         machine.on_event(3, LinkEvent::Assignment(halved), &mut daemon);
         assert_eq!(daemon.calls(), Vec::<String>::new());
+    }
+
+    /// The instances the lines frame a link would send as it opens now lists, each as
+    /// `<configuration>/<instance>`.
+    fn listed(machine: &Machine) -> Vec<String> {
+        let opened = machine.feed.opened();
+        let Some(text) = opened.first() else {
+            return Vec::new();
+        };
+        let frame: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut listed = Vec::new();
+        for (configuration, instances) in frame["instances"].as_object().unwrap() {
+            for instance in instances.as_object().unwrap().keys() {
+                listed.push(format!("{configuration}/{instance}"));
+            }
+        }
+        listed
+    }
+
+    #[test]
+    fn the_feed_lists_what_a_reload_loaded_and_a_leaving_copy_until_it_settled_and_nothing_once_left(
+    ) {
+        let (mut machine, mut daemon) = halving_develop();
+        assert_eq!(
+            listed(&machine),
+            ["develop/builder.0", "develop/builder.1", "ops/builder"],
+            "builder.1 finishes its run on this machine"
+        );
+        daemon.live = live(&["develop/builder.0", "ops/builder"]);
+        machine.settle(&mut daemon);
+        assert_eq!(listed(&machine), ["develop/builder.0", "ops/builder"]);
+        let feed = Arc::clone(&machine.feed);
+        machine.leave(&daemon);
+        assert_eq!(
+            feed.opened(),
+            Vec::<String>::new(),
+            "a machine that left tells nothing"
+        );
     }
 
     #[test]
@@ -2843,6 +2910,7 @@ mod tests {
             3,
             Some(Arc::new(NoServer)),
             Arc::new(FakeClock::new([])),
+            Arc::new(Feed::new()),
             |_, _| {},
         );
         assert_eq!(

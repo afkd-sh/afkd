@@ -63,11 +63,23 @@ struct Route {
 
 /// The ordered routing table; an unmatched request is answered `200` with `[]`.
 #[derive(Default)]
-struct Router {
+pub(crate) struct Router {
     routes: Vec<Route>,
 }
 
 impl Router {
+    /// Answers `method path` with `status` and `body` from now on, in place of the rule it had.
+    pub(crate) fn set(&mut self, method: &str, path: &str, status: u16, body: &str) {
+        self.routes
+            .retain(|route| !(route.method == method && route.path == path));
+        self.routes.push(Route {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            status,
+            body: body.to_owned(),
+        });
+    }
+
     fn respond(&self, method: &str, path: &str) -> (u16, String) {
         for r in &self.routes {
             if r.method == method && r.path == path {
@@ -152,7 +164,7 @@ impl LoopbackBuilder {
 /// Reads one request off `stream`, records it, and writes the routed response.
 /// `self_base` is the loopback's own base URL, substituted for the `{{BASE}}`
 /// token in the routed reply body.
-fn handle_conn(
+pub(crate) fn handle_conn(
     mut stream: TcpStream,
     router: &Router,
     captured: &Mutex<Vec<Captured>>,

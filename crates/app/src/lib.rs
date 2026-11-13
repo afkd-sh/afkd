@@ -1095,10 +1095,14 @@ fn build_service(
     let (trace_sink, trace) = match &run_log {
         Some(_) => {
             let sink = Arc::new(afkd_engine::log::JsonlTraceSink::new());
-            // The broadcast forwards to the file sink first, so `trace.jsonl` is unchanged.
-            let handle_sink = host::tap_trace_broadcast(
+            // The broadcast forwards to the file sink first, so `trace.jsonl` is unchanged, and
+            // a joined machine's feed is handed each event after both.
+            let handle_sink = cloud::feed::tap_trace(
                 &service.name,
-                Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+                host::tap_trace_broadcast(
+                    &service.name,
+                    Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+                ),
             );
             let handle = TraceHandle::new(handle_sink, &service.name, Arc::clone(stamp_clock));
             (Some(sink), handle)

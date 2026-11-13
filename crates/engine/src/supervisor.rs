@@ -26,6 +26,7 @@ use crate::control::{
 use crate::duejournal::DueJournal;
 use crate::interrupt::{Interrupt, SignalSource};
 use crate::log::{LogSink, LogStream};
+use crate::payload::Payload;
 use crate::process::ProcessGroups;
 use crate::queue::{Lane, QueuedRunner};
 use crate::quit::{family_key, typical, Member, NoRunTimes, QuitOrder, RunTimes};
@@ -190,6 +191,10 @@ impl StepsRunner for ReportingRunner {
         // event is emitted exactly once.
         let base = self.stamp(base);
         self.handle.run_started();
+        // Name the item a tracker's run claimed, for a front-end that shows what it works on.
+        if let Some(Payload::Item(item)) = &base.payload {
+            self.handle.run_item(item);
+        }
         // A raw `Instant`, not the `Clock` seam: the runner holds no clock and the span never
         // reaches the deterministic model fold.
         let started = std::time::Instant::now();
@@ -1591,6 +1596,7 @@ mod tests {
     use crate::control::{AckWaiter, ControlRequest, LifecycleOutcome};
     use crate::duejournal::DueTracker;
     use crate::log::stdio_sink;
+    use crate::payload::Item;
     use crate::queue::QueueSlot;
     use crate::sandbox::{SandboxPolicy, SandboxStack};
     use crate::sync::lock;
@@ -2421,6 +2427,38 @@ mod tests {
                 ),
                 (outcome, cost, turns, tokens, Some(run_id)),
             );
+        }
+    }
+
+    #[test]
+    fn a_run_on_a_claimed_item_names_it_right_after_its_start_and_no_other_run_names_one() {
+        let item = Item::new("ENG-1718", "linear:ENG-1718");
+        for (payload, want) in [
+            (
+                Some(Payload::Item(item)),
+                vec!["run_started:svc", "run_item:svc:ENG-1718", "run_ok:svc"],
+            ),
+            (
+                Some(Payload::Changes(vec!["src/監視.rs".to_owned()])),
+                vec!["run_started:svc", "run_ok:svc"],
+            ),
+            (None, vec!["run_started:svc", "run_ok:svc"]),
+        ] {
+            let recorder = Arc::new(RecordingReporter::new().recording_items());
+            let (control, _rx) = control_channel();
+            let runner = ReportingRunner::new(
+                Arc::new(CraftedFactsRunner(RunFacts::none())),
+                recorder.handle("svc"),
+                stdio_sink(),
+                ControlHandle::new(control, Roster::default()),
+                "svc".to_owned(),
+                TraceHandle::noop(),
+                false,
+            );
+            let mut base = base();
+            base.payload = payload.clone();
+            runner.run_once_facts(&base);
+            assert_eq!(recorder.snapshot(), want, "{payload:?}");
         }
     }
 
