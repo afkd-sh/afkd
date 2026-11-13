@@ -27,7 +27,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 11. [Packages](#11-packages): [more files, one package](#111-more-files-one-package), [a package of your own](#112-a-package-of-your-own), [what a package shares](#113-what-a-package-shares), [sharing between packages](#114-sharing-between-packages), [the whole config](#115-the-whole-config)
 12. [Plugins and a tracker pipeline](#12-plugins-and-a-tracker-pipeline): [installing a plugin](#121-installing-a-plugin), [importing it](#122-importing-it), [a tracker service](#123-a-tracker-service), [hooks and actions](#124-hooks-and-actions), [the pipeline](#125-the-pipeline), [the whole config](#126-the-whole-config)
 13. [Conventions and style](#13-conventions-and-style): [naming rules](#131-naming-rules-enforced), [naming procs and actions](#132-naming-procs-and-actions-style), [naming slots' parameters](#133-naming-slots-parameters), [laying out a package](#134-laying-out-a-package), [a struct, a map or a schema](#135-a-struct-a-map-or-a-schema), [`afkd fmt`](#136-afkd-fmt), [the whole config](#137-the-whole-config)
-14. [Scripts](#14-scripts): [writing a script](#141-writing-a-script), [running it](#142-running-it), [what a script holds](#143-what-a-script-holds), [handing its services to the daemon](#144-handing-its-services-to-the-daemon)
+14. [Scripts](#14-scripts): [writing a script](#141-writing-a-script), [running it](#142-running-it), [what a script holds](#143-what-a-script-holds), [its machine, text and data](#144-its-machine-text-and-data), [handing its services to the daemon](#145-handing-its-services-to-the-daemon)
 
 ## 1. A first service
 
@@ -2323,7 +2323,7 @@ Every `.afkd` file beside `daemon.afkd` belongs to the same package, `main`. So 
 
 - A file sees every top-level name of its package, whichever file declares it. `daemon.afkd` calls `run_check` and reads `CHECKS` without naming `checks.afkd`.
 - Imports are per file. `checks.afkd` takes an `afkd.Run` and calls `fs.write_file`, so it imports `afkd` and `fs` itself, though `daemon.afkd` imports both too.
-- A name is declared once per package, across all of its files. Declaring `REPO` in both files is an error. A script's `main` is the one exception: it is local to its file (§14.4).
+- A name is declared once per package, across all of its files. Declaring `REPO` in both files is an error. A script's `main` is the one exception: it is local to its file (§14.5).
 - Top-level names are visible in every order, so which file a name sits in, and where, never changes what loads.
 
 Full rules: [packages](reference.md#121-packages), [the entry file and package main](reference.md#122-the-entry-file-and-package-main).
@@ -3382,6 +3382,10 @@ main :: proc(args: List[str]) {
 }
 ```
 
+### 14.4 Its machine, text and data
+
+A script reaches past `afkd` and `io` through more std packages, each imported by its name:
+
 - It can look at the machine it runs on through the `os` package, `import "std:os"`: `os.platform()` is `"linux"`, `"macos"` or `"windows"`, `os.hostname()` is the machine's name, and `os.which("rsync")` is the path of `rsync` on `PATH`, or `nil` when it is not installed. So a script says what is missing before a command fails halfway: `if os.which("rsync") == nil { fail("install rsync first") }`.
 - It can tell whether something changed through the `hash` package, `import "std:hash"`: `hash.sha256(text)` and `hash.sha256_file(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `hash.sha256_file` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns a result, the checksum or its error: `digest := hash.sha256_file("dist/site.tar") ?? ""`.
 - It reads and writes dates without `date` through the `time` package, `import "std:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `time.weekday(time.now()) >= 6` is the weekend, Monday being 1, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { .ok(t) => …; .err(err) => … }`.
@@ -3425,7 +3429,7 @@ main :: proc() {
 }
 ```
 
-### 14.4 Handing its services to the daemon
+### 14.5 Handing its services to the daemon
 
 A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:
 
