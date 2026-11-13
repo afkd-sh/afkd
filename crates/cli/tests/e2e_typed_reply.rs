@@ -17,10 +17,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use common::*;
 use serde_json::{json, Value};
 
-mod common;
+use crate::common::*;
 
 /// The answer that fits: wide text in a path, a reason and a map key, and an empty map.
 const FITTING: &str = r#"[{"path":"src/日本.rs","reason":"unchecked unwrap — 未確認","lines":{"日本":7,"ünï":-1}},{"path":"docs/a.md","reason":"stale","lines":{}}]"#;

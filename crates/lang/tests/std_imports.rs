@@ -11,11 +11,10 @@ use afkd_lang::ir::{Callee, Expr, Kind, SettingValue, StmtKind};
 use afkd_lang::{
     imports_a_service_kind_from_core, needs_std_import, resolve, writes_core, Severity,
 };
-use support::{
+
+use crate::support::{
     assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck, with_env,
 };
-
-mod support;
 
 /// A daily service over `std:fs`, with `at [ "02:00" ]` and the blank line `afkd fmt` puts before
 /// the slot.

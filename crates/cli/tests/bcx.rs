@@ -13,10 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{copy_executable, proc_live, signal_child, write_executable};
 use tempfile::TempDir;
 
-mod common;
+use crate::common::{copy_executable, proc_live, signal_child, write_executable};
 
 /// Free space the stub `df` reports by default, in KiB: 16 GB, room for a cold build.
 const ROOMY_KB: &str = "16000000";

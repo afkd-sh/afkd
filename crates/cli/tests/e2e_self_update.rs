@@ -27,9 +27,7 @@ use afkd_app::{
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// The version line the installed binary reports in every case.
 const OLD_VERSION: &str = "0.2.597 (nightly 1c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ff)";

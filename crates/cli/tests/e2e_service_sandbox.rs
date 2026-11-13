@@ -22,9 +22,7 @@
 //! and binds it `read_write` in the policy, which is also what keeps v2's "`work_dir` is not
 //! under a path the sandbox binds" warning (lang-v2 §10.1) quiet.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 
 // ── Live (gated): the property confines on_start / on_run ────────────────────
 

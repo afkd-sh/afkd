@@ -12,9 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// `body` as a whole entry file of `package main`, importing each of `imports` first — the shape
 /// every entry file below takes — and the std packages `body` uses, on its first line.

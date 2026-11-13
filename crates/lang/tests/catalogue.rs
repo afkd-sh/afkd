@@ -2,8 +2,8 @@
 //! resolver, naming check, constant evaluator and type checker raise (lang-v2 §18.1, §18.2, §18.3),
 //! each raised once by the smallest tree that shows it, rendered into one golden,
 //! `catalogue.txt`, so a reviewer reads every message in one place and a changed message
-//! shows up as a diff. `AFKD_BLESS=1 cargo test -p afkd-lang --test catalogue` rewrites
-//! the golden.
+//! shows up as a diff. `AFKD_BLESS=1 cargo test -p afkd-lang --test lang_tests catalogue::`
+//! rewrites the golden.
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
@@ -18,9 +18,8 @@ use afkd_lang::{
     check, load, resolve, CheckOptions, Diagnostic, InstalledPlugin, LabelKind, LoadOptions,
     PluginShape, Severity,
 };
-use support::{config_dir, env_of, rendered, with_env, TestSchemas};
 
-mod support;
+use crate::support::{self, config_dir, env_of, rendered, with_env, TestSchemas};
 
 /// The entry file every case's tree has.
 const D: &str = "daemon.afkd";

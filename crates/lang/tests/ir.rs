@@ -12,9 +12,8 @@ use afkd_lang::ir::{
     Setting, SettingValue, Settings, ShellLine, Stmt, StmtKind,
 };
 use afkd_lang::{Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
-use support::{build_ir, companion, config_dir, provider};
 
-mod support;
+use crate::support::{self, build_ir, companion, config_dir, provider};
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [

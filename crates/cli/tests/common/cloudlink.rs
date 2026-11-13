@@ -7,9 +7,6 @@
 //! the address its link then opens. It can refuse the machine's credential from then on
 //! ([`CloudLink::remove`]), and stand for a server no one reaches ([`CloudLink::unreachable`]).
 //! Plain `ws://`, since the daemon opens `ws://` for an `http://` server.
-// A `tests/common` module is compiled into every integration-test binary in the crate, and only
-// the link's e2e uses this one, so the others read it as dead.
-#![allow(dead_code, reason = "each test binary uses only part of this module")]
 
 use std::io;
 use std::net::{TcpListener, TcpStream};
@@ -128,11 +125,6 @@ impl CloudLink {
     /// Each lines frame a machine sent so far, `{"instances":…}`, oldest first.
     pub(crate) fn lines(&self) -> Vec<serde_json::Value> {
         self.frames_of("instances")
-    }
-
-    /// Each trace frame a machine sent so far, `{"trace":…}`, oldest first.
-    pub(crate) fn traces(&self) -> Vec<serde_json::Value> {
-        self.frames_of("trace")
     }
 
     /// Each frame sent so far that holds `key`, parsed.

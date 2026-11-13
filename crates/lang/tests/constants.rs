@@ -7,12 +7,11 @@ use std::fmt::Write as _;
 use afkd_lang::ir::{Expr, StmtKind};
 use afkd_lang::Value;
 use afkd_lang::{resolve, InstalledPlugin, PluginShape};
-use support::{
+
+use crate::support::{
     assert_check, assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck,
     values, with_env,
 };
-
-mod support;
 
 /// Each top-level name of package `pkg` of `dir`'s config and its value.
 fn evaluated(

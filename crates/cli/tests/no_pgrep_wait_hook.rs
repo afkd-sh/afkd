@@ -173,7 +173,7 @@ fn other_pgrep_calls_and_plain_commands_pass() {
     for command in [
         "pgrep -x afkd",
         "kill -0 \"$(cat PIDFILE)\"",
-        "cargo test -p afkd --test no_pgrep_wait_hook",
+        "cargo test -p afkd --test cli_tests no_pgrep_wait_hook",
         "pgrep --list-full x",
         "pkill -HUP x",
         "pgrep -ufoo x",

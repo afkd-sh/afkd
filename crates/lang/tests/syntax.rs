@@ -10,7 +10,7 @@ use afkd_lang::ast::{
 use afkd_lang::{format, lex, parse, FormatError, SourceFile, Span};
 use proptest::prelude::*;
 
-mod support;
+use crate::support;
 
 /// Asserts `src` parses without an error into `tree`.
 #[track_caller]

@@ -32,10 +32,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use common::loopback::Loopback;
-use common::*;
-
-mod common;
+use crate::common::loopback::Loopback;
+use crate::common::*;
 
 /// The terminal `claude` result envelope the stub prints on stdout — the same
 /// literal `classify` maps to `Finished`, so the send proceeds to the next step.

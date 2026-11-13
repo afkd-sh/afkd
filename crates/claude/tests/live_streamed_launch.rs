@@ -6,7 +6,7 @@
 //! (see the `worker` module docs). Run it deliberately:
 //!
 //! ```text
-//! cargo test -p afkd-claude --test live_streamed_launch -- --ignored --nocapture
+//! cargo test -p afkd-claude --test claude_tests live_streamed_launch:: -- --ignored --nocapture
 //! ```
 //!
 //! What it pins is the half no stub can: that the installed CLI really does accept a

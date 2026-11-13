@@ -12,9 +12,8 @@ use afkd_lang::ast::{
     TypeKind, UnaryOp,
 };
 use afkd_lang::{parse, Parsed};
-use support::{assert_typecheck, config_dir, provider};
 
-mod support;
+use crate::support::{self, assert_typecheck, config_dir, provider};
 
 const MAIN: &str = include_str!("fixtures/selfdev/daemon.afkd");
 const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.afkd");

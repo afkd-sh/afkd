@@ -13,9 +13,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// A package file the printer changes in three ways at once: misaligned trailing comments, a
 /// `;`-joined pair of settings it splits, and a multi-line `env` map it joins. Wide glyphs and

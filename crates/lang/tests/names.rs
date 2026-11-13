@@ -6,9 +6,8 @@
 use std::path::Path;
 
 use afkd_lang::{resolve, ImportedPlugin, PluginShape, Severity};
-use support::{assert_check, config_dir, env_of, load_dir, provider, typecheck, with_env};
 
-mod support;
+use crate::support::{assert_check, config_dir, env_of, load_dir, provider, typecheck, with_env};
 
 /// The main file of a tree whose package `apps` holds the files under test.
 const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");

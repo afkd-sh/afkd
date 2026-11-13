@@ -10,10 +10,8 @@
 //! is `afkd_system::http`'s adapter tests and the run case
 //! `conformance/run/http_goes_only_where_the_sandbox_lists`.
 
-use common::loopback::Loopback;
-use common::*;
-
-mod common;
+use crate::common::loopback::Loopback;
+use crate::common::*;
 
 /// The proxy settings the daemon runs under: none for the loopback, whatever the host's
 /// environment names.

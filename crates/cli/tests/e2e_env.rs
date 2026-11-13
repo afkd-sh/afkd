@@ -7,9 +7,7 @@
 //! It uses the sentinel-guard + `wait_or_kill` idioms from `common`, so its assertions
 //! are invariant to how many times the interval runs.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 
 /// `env.get(name)` reads the daemon's own environment wherever it is written, through the
 /// whole binary: a constant and a setting at load, code when the line runs. A set

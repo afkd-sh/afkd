@@ -5,7 +5,7 @@
 use afkd_lang::ast::{DeclValue, SettingValue};
 use afkd_lang::{parse, parse_settings, Item, SourceFile};
 
-mod support;
+use crate::support;
 
 /// The names the file declares at the top level, in order.
 fn decl_names(src: &str) -> Vec<String> {

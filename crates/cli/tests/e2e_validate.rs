@@ -21,9 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// The shipped example corpus, reached from this crate the way the doc manuals are.
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");

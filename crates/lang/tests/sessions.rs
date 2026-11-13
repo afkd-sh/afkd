@@ -11,12 +11,11 @@
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Arg, Callee, DefRef, Expr, StmtKind};
 use afkd_lang::{resolve, CheckOptions, InstalledPlugin, Value};
-use support::{
+
+use crate::support::{
     assert_text, assert_typecheck, build_ir, case_source, config_dir, env_of, load_dir_as,
     provider, rendered, with_env, TestSchemas,
 };
-
-mod support;
 
 /// The lang-v2 §9.5 example, the case that checks it clean.
 const EXAMPLE: &str = include_str!("conformance/agents/the_cards_example_validates.afkd");

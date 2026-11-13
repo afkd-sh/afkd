@@ -22,7 +22,7 @@
 //! random seed, to explore:
 //!
 //! ```text
-//! AFKD_FUZZ_CASES=100000 cargo test -p afkd-lang --test fuzz -- --nocapture
+//! AFKD_FUZZ_CASES=100000 cargo test -p afkd-lang --test lang_tests fuzz:: -- --nocapture
 //! ```
 //!
 //! An input that fails is shrunk, then saved as a case of the conformance suite's
@@ -50,9 +50,7 @@ use proptest::sample::Index;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngSeed, TestCaseError, TestError, TestRunner};
 
-use conformance_cases::{case, cases, installed, shared, Kind, ADVERSARIAL, ROOT};
-
-mod conformance_cases;
+use crate::conformance_cases::{self, case, cases, installed, shared, Kind, ADVERSARIAL, ROOT};
 
 /// A package tree, as `(path, text)` from the config root; the entry is [`ENTRY_FILE`].
 type Tree = Vec<(String, String)>;

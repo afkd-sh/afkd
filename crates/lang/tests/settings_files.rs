@@ -6,7 +6,7 @@
 use afkd_lang::ast::{ExprKind, SettingValue};
 use afkd_lang::{load_settings, parse_settings, Diagnostic, SourceFile};
 
-mod support;
+use crate::support;
 
 /// The path the fixtures are displayed as.
 const PATH: &str = "plugins/@examples/web_ui.afkd";

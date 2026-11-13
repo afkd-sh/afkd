@@ -18,7 +18,6 @@
 //! the worker seam.
 
 use assert_cmd::Command;
-use common::{bin_dir_with_stubs, plant_telegram_plugin, write_sibling, Daemon};
 use predicates::prelude::*;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -26,7 +25,7 @@ use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
 
-mod common;
+use crate::common::{self, bin_dir_with_stubs, plant_telegram_plugin, write_sibling, Daemon};
 
 /// The compile-time version string the binary prints (e.g. `0.1.0`).
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1499,7 +1498,7 @@ impl PtyMaster {
     /// Drains the master to end-of-stream and returns the bytes the child wrote to its
     /// slave. Once the last slave fd is closed a Linux master read yields the buffered
     /// bytes and *then* fails with `EIO` rather than returning `0`, so both spell
-    /// end-of-stream here (the hazard `spawn_pty` in `tests/common/` documents). Call it
+    /// end-of-stream here (the hazard `spawn_pty` in `tests/common.rs` documents). Call it
     /// only after the child has exited and the parent's slave copy is dropped.
     fn read_all(&self) -> Vec<u8> {
         let mut out = Vec::new();

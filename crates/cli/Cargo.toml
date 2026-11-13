@@ -7,6 +7,9 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 description = "Turns tasks from a configurable source into AI-driven changes: the thin CLI binary."
+# Every file in `tests/` is a module of one test program, `tests/main.rs`: a target per file
+# would link its own copy of every crate it uses.
+autotests = false
 
 [lints]
 workspace = true
@@ -41,3 +44,7 @@ tempfile.workspace = true
 # The stand-in server a joined daemon's link e2e opens its WebSocket to.
 tungstenite.workspace = true
 vt100 = "0.16"
+
+[[test]]
+name = "cli_tests"
+path = "tests/main.rs"

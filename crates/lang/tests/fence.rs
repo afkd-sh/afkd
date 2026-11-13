@@ -14,7 +14,7 @@ use afkd_lang::fence::{
 use afkd_lang::{needs_std_import, Diagnostic, FormatError, PluginShape, Schemas, Severity, Span};
 use serde_json::Value;
 
-mod support;
+use crate::support;
 
 const PLUGINS_MD: &str = include_str!("../../../docs/plugins.md");
 const WEB_UI_MANIFEST: &str =

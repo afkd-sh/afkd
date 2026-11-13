@@ -9,9 +9,7 @@
 //! `afkd-bwrap` unit + `policy_argv` integration suites. That split is recorded in
 //! `docs/test-coverage-matrix.md`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 
 /// `afkd validate` over the seeded default config, returning `(exit code, stdout, stderr)`:
 /// the findings land on stderr and the verdict line on stdout.

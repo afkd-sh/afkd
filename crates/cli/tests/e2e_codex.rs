@@ -17,10 +17,8 @@
 
 use std::time::Duration;
 
-use common::loopback::Loopback;
-use common::*;
-
-mod common;
+use crate::common::loopback::Loopback;
+use crate::common::*;
 
 /// The four documented `codex exec --json` event lines, copied character-for-character
 /// from the vendor's sample — the same literals the provider crate's tests decode and

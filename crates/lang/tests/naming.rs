@@ -6,9 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::{naming, parse, SourceFile};
-use support::{assert_check, config_dir, v2_files};
 
-mod support;
+use crate::support::{self, assert_check, config_dir, v2_files};
 
 #[test]
 fn the_specs_example_is_what_a_load_reports() {

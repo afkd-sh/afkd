@@ -2,8 +2,8 @@
 //! carries a comment that says why the item is unread.**
 //!
 //! This codebase deliberately keeps some currently-unread code — a compile-time
-//! exhaustiveness guard, a field written but never read back, a `tests/common`
-//! module compiled into binaries that use only half of it. Each of those is a
+//! exhaustiveness guard, a field written but never read back, a shared test module
+//! compiled into test programs that each use only part of it. Each of those is a
 //! *decision*, and a decision nobody wrote down is indistinguishable from an
 //! oversight the next reader has to re-derive with greps.
 //!

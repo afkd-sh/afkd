@@ -4,11 +4,10 @@
 //! conformance cases in `tests/conformance/types/`.
 
 use afkd_lang::resolve;
-use support::{
+
+use crate::support::{
     assert_text, config_dir, env_of, load_dir, parse_diagnostics, tree, values, with_env,
 };
-
-mod support;
 
 /// The case `a_struct_literal_builds_a_value`, whose constants the values below are.
 const LITERALS: [(&str, &str); 2] = [

@@ -13,9 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use common::write_executable;
-
-mod common;
+use crate::common::write_executable;
 
 /// The repository root, reached from this crate the way the `llms.txt` contract reaches it.
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");

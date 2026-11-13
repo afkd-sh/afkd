@@ -4,7 +4,7 @@
 
 use afkd_lang::{lex, parse, Item, Segment, Token, TokenKind};
 
-mod support;
+use crate::support;
 
 /// The segments of the one string-like token `src` starts with, as text or as the
 /// `#{…}` source slice, after checking the file lexed cleanly.

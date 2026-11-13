@@ -7,10 +7,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use common::*;
 use serde_json::Value;
 
-mod common;
+use crate::common::*;
 
 /// One opened node of a trace: its parent's id, its kind and its label.
 type Opened = (Option<u64>, String, String);

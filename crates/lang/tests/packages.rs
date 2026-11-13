@@ -15,10 +15,9 @@ use afkd_lang::{
     load, load_from, resolve, Diagnostic, InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage,
     PackageOrigin, PluginShape, Program, Tree,
 };
-use support::{env_of, rendered, values, with_env};
 use tempfile::TempDir;
 
-mod support;
+use crate::support::{self, env_of, rendered, values, with_env};
 
 /// A `.afkd` file that is an error wherever it is read.
 const BROKEN: &str = "this is not a package\nx :: (\n";

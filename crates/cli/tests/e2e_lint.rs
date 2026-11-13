@@ -15,9 +15,8 @@
 use std::path::Path;
 
 use afkd_app::LINT_RULES;
-use common::*;
 
-mod common;
+use crate::common::*;
 
 /// The shipped examples, whose tour the package-agent case edits.
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");

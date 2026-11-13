@@ -38,7 +38,7 @@ use afkd_system::wallclock::SystemWallClock;
 
 use cases::{Case, Kind, ROOT, SHOWN_ROOT};
 
-#[path = "../../lang/tests/conformance_cases/mod.rs"]
+#[path = "../../lang/tests/conformance_cases.rs"]
 mod cases;
 
 /// The run token a case runs under.

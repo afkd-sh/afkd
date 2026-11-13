@@ -19,9 +19,7 @@
 
 use std::time::Duration;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// A generous bounded budget for every on-disk / process wait, matching `e2e_control.rs`: a
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.

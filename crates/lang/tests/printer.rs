@@ -6,9 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::{format, format_settings, Diagnostic, FormatError, Label, LabelKind, Severity};
-use support::{config_dir, tree, typecheck, v2_files};
 
-mod support;
+use crate::support::{self, config_dir, tree, typecheck, v2_files};
 
 /// The main file of a tree whose package `apps` holds the files under test.
 const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
@@ -244,17 +243,12 @@ sync :: proc(run: afkd.Run) {
 fn blank_lines_cap_at_one_and_none_at_block_edges() {
     let before = "
 
-
 RETRIES :: 3
-
-
 
 TIMEOUT :: 4h
 nightly :: proc() {
 
   fetch()
-
-
 
   build()
 
@@ -266,7 +260,6 @@ heavy :: queue {
   // a spare for hotfixes
 
 }
-
 
 ";
     let after = "RETRIES :: 3
@@ -371,17 +364,11 @@ nightly :: service(daily) {
   work_dir REPO
   description "夜間ビルド 🌙"
 
-
-
   on_start proc() { fs.make_dir("cache", parents=true) }
-
-
 
   on_run proc(run: afkd.Run) {
     ship(run)
   }
-
-
 
   on_stop proc() { fs.remove_dir("cache", recursive=true, force=true) }
 }
@@ -391,23 +378,15 @@ develop :: service(kanban) {
     kanban.move_to(card, "In Progress", at=.top)
   }
 
-
-
   // back for review: 再確認 ✅
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.comment(card, "landed in #{outcome.duration} 🚀")
   }
 
-
-
   pick_from "Up for Grabs"
   min_age 1m
 
-
-
   max_attempts 2
-
-
 
   on_run proc(run: afkd.Run, card: kanban.Card) { ship(run) }
 }
@@ -1517,7 +1496,6 @@ fn struct_declarations_keep_the_authors_layout() {
 Repo :: struct {
   path: str, // where it is cloned
 
-
   branch: str,
 }
 Wide :: struct { description: str, maintainers: List[str], labels: Map[str], homepage: str, since: duration }
@@ -1683,7 +1661,6 @@ fn enum_declarations_keep_the_authors_layout_and_values_glue_their_dot() {
     let before = r"Target :: enum {staging,production}
 Locale :: enum {
   ja_jp, // 日本語 — the default
-
 
   en_gb,
   /* last */ pt_br,
@@ -2371,7 +2348,6 @@ watch :: proc(name: str) {
   // before the match
   match lane_of(name) {
       .ok(lane)  =>  $ echo #{lane}
-
 
       // leading the err arm
       .err(e)=>{ // after its brace
@@ -3179,7 +3155,6 @@ go :: proc() {
 #[test]
 fn settings_files_format() {
     let before = r#"// web_ui.afkd - the dashboard's port, and its panels.
-
 
 port 8080   // the dashboard
 theme dark

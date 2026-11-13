@@ -8,10 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use common::*;
 use tempfile::TempDir;
 
-mod common;
+use crate::common::*;
 
 /// A bounded budget for every wait, so a wedged script fails the test rather than
 /// hanging it.

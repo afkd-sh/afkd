@@ -20,9 +20,7 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// The sentence the plugins item carries: plugins go even while the kept config uses them.
 const BYPASS: &str =

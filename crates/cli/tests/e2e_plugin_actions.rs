@@ -24,9 +24,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// `@test/kanban`'s proto 2 manifest: the handle type `Card`, a claiming main trigger kind
 /// `card` whose `on_run` is passed one, one action, `note`, taking a string, a positional

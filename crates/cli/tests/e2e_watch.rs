@@ -16,9 +16,7 @@
 
 use std::time::{Duration, Instant};
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// A `watch` trigger runs when a file under a watched path is created/modified:
 /// the guarded `on_run` writes `result.txt` and touches the marker. We drive

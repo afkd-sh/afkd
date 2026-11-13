@@ -56,6 +56,8 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
         "crates/cli/src/args.rs",
         r#"(&["unpack-skills"], run(Some("unpack-skills"))),"#,
     ),
+    // The test program's root declares this file as a module of it.
+    ("crates/cli/tests/main.rs", "mod no_bundled_skills;"),
 ];
 
 /// Whether `path` (repo-relative, `/`-separated) is outside the contract.

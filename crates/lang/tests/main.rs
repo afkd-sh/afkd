@@ -1,0 +1,40 @@
+//! `afkd-lang`'s integration tests as one test program: each file beside this one is a module
+//! of it, so the crate's dependencies link once.
+
+mod agent_decls;
+mod agent_imports;
+mod catalogue;
+mod conformance;
+mod conformance_cases;
+mod constants;
+mod daemon;
+mod diag;
+mod enums;
+mod fence;
+mod fixtures;
+mod fuzz;
+mod habits;
+mod highlight;
+mod ir;
+mod load_v2;
+mod local_defs;
+mod lower_v2;
+mod membership;
+mod names;
+mod naming;
+mod packages;
+mod printer;
+mod proc_values;
+mod sessions;
+mod settings_files;
+mod shell_lines;
+mod slots;
+mod std_imports;
+mod strings;
+mod structs;
+mod support;
+mod syntax;
+mod syntax_errors;
+mod tokens;
+mod trivia;
+mod user_schemas;

@@ -12,12 +12,11 @@ use afkd_lang::ast::{
     SettingValue, Stmt, StmtKind, StrKind, StrLit,
 };
 use afkd_lang::{lex, parse, parse_settings, Span};
-use support::{
-    attachments, build_ir, comments, config_dir, holders, provider, settings_attachments,
+
+use crate::support::{
+    self, attachments, build_ir, comments, config_dir, holders, provider, settings_attachments,
     settings_holders, typecheck, v2_files, Held, Holder,
 };
-
-mod support;
 
 const SELFDEV_ENV: [(&str, &str); 4] = [
     ("HOME", "/home/user"),

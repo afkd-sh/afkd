@@ -4,8 +4,11 @@
 //! system crate's runner of the `run` cases (`crates/system/tests/conformance_run.rs`),
 //! which reaches the evaluator and the real shell.
 
-// Each test binary compiles this module and uses only part of it.
-#![allow(dead_code, reason = "each test binary uses only part of this module")]
+// lang's, cli's and system's test programs each compile this module and use only part of it.
+#![allow(
+    dead_code,
+    reason = "each test program that compiles this module uses only part of it"
+)]
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -47,10 +50,10 @@ pub(crate) fn agents() -> &'static [AgentDecl] {
 /// bound, so a hang or a blow-up fails its case and not the runner.
 pub(crate) const ADVERSARIAL: &str = "adversarial";
 
-pub(crate) const LANG_V2: &str = include_str!("../../../../docs/lang-v2.md");
-pub(crate) const PLUGINS_MD: &str = include_str!("../../../../docs/plugins.md");
+pub(crate) const LANG_V2: &str = include_str!("../../../docs/lang-v2.md");
+pub(crate) const PLUGINS_MD: &str = include_str!("../../../docs/plugins.md");
 pub(crate) const WEB_UI_MANIFEST: &str =
-    include_str!("../../../../examples/plugins/@examples/web_ui/afkd-plugin.toml");
+    include_str!("../../../examples/plugins/@examples/web_ui/afkd-plugin.toml");
 
 /// The plugins installed beside the docs' stand-ins, as `(install name, shape, manifest,
 /// skills)`:
@@ -74,31 +77,31 @@ pub(crate) const TEST_PLUGINS: &[(&str, PluginShape, &str, &[&str])] = &[
     (
         "@test/kanban",
         PluginShape::Provider,
-        include_str!("../conformance_plugins/@test/kanban/afkd-plugin.toml"),
+        include_str!("conformance_plugins/@test/kanban/afkd-plugin.toml"),
         &["kanban"],
     ),
     (
         "@test/scribe",
         PluginShape::Provider,
-        include_str!("../conformance_plugins/@test/scribe/afkd-plugin.toml"),
+        include_str!("conformance_plugins/@test/scribe/afkd-plugin.toml"),
         &[],
     ),
     (
         "@test/plain",
         PluginShape::Provider,
-        include_str!("../conformance_plugins/@test/plain/afkd-plugin.toml"),
+        include_str!("conformance_plugins/@test/plain/afkd-plugin.toml"),
         &[],
     ),
     (
         "@test/locker",
         PluginShape::Provider,
-        include_str!("../conformance_plugins/@test/locker/afkd-plugin.toml"),
+        include_str!("conformance_plugins/@test/locker/afkd-plugin.toml"),
         &[],
     ),
     (
         "@test/chat",
         PluginShape::Provider,
-        include_str!("../conformance_plugins/@test/chat/afkd-plugin.toml"),
+        include_str!("conformance_plugins/@test/chat/afkd-plugin.toml"),
         &[],
     ),
     ("@acme/ghost", PluginShape::Provider, EMPTY_PROVIDER, &[]),

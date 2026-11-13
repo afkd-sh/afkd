@@ -7,6 +7,9 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 description = "afkd generic effectful adapters: the real command/filesystem/git-worktree/clock/signal/process-group facilities behind the engine's concept seams, plus the ServiceRunner that bridges a trigger to the interpreter. Names no vendor."
+# Every file in `tests/` is a module of one test program, `tests/main.rs`: a target per file
+# would link its own copy of every crate it uses.
+autotests = false
 
 [lints]
 workspace = true
@@ -36,3 +39,7 @@ ureq.workspace = true
 afkd-engine = { workspace = true, features = ["testutil"] }
 # A loopback port held bound but never listening, for `http`'s refused-connect test.
 nix = { version = "0.31", features = ["net"] }
+
+[[test]]
+name = "system_tests"
+path = "tests/main.rs"

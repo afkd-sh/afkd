@@ -12,9 +12,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// One interrupt drains **every** service loop (ADR-0009 broadcasts the stop to all),
 /// and each service runs its `on_stop` exactly **once** on the way out (lang-v2 §12.3):

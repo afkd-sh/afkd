@@ -8,10 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant, SystemTime};
 
-use common::cloudlink::CloudLink;
-use common::*;
-
-mod common;
+use crate::common::cloudlink::CloudLink;
+use crate::common::*;
 
 /// A machine's credential, shaped as the server mints one.
 const CREDENTIAL: &str = "afk_machine_Qm9vZ2xlIGlzIG5vdCBhIGNyZWRlbnRpYWwgYXQgYWxs";

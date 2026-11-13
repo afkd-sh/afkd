@@ -33,11 +33,10 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use common::*;
 use serde_json::Value;
 use tempfile::TempDir;
 
-mod common;
+use crate::common::*;
 
 /// The guide itself, read at compile time — so an edit to it rebuilds and rechecks every
 /// assertion below.

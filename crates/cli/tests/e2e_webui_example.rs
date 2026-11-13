@@ -20,10 +20,9 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::*;
 use tempfile::TempDir;
 
-mod common;
+use crate::common::*;
 
 // --- the shipped tree --------------------------------------------------------------
 

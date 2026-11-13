@@ -48,7 +48,7 @@ use std::time::{Duration, Instant};
 use afkd_lang::Severity;
 use cases::{Kind, Marker, Part, ADVERSARIAL, ROOT, SHOWN_ROOT};
 
-#[path = "../../lang/tests/conformance_cases/mod.rs"]
+#[path = "../../lang/tests/conformance_cases.rs"]
 mod cases;
 
 /// The bounds one run is held to.

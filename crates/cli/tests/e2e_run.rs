@@ -12,9 +12,7 @@
 //! levels down, wrapped in a `for` loop, and as `parallel`'s branches — still getting a
 //! confinement backend through the whole binary.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 
 /// A `daily` trigger runs on its scheduled day boundary, driven end-to-end
 /// through the whole binary. The `AFKD_FAKE_NOW` seam pins the civil "now" to

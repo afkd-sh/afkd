@@ -3,9 +3,8 @@
 //! diagnostic.
 
 use afkd_lang::{lex, Diagnostic, Lint, SourceFile, Span};
-use support::PATH;
 
-mod support;
+use crate::support::PATH;
 
 /// The spec, for its §18.1 example.
 const SPEC: &str = include_str!("../../../docs/lang-v2.md");

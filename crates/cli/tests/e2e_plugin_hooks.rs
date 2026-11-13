@@ -19,9 +19,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// `@acme/kanban`'s proto 2 manifest: the handle types `Card` and `Pull_Request`; a
 /// claiming main trigger kind `card`, its `on_run` and four hooks each passed a `Card`; a

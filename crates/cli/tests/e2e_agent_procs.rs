@@ -19,11 +19,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use common::*;
 use serde_json::{json, Value as Json};
 use tempfile::TempDir;
 
-mod common;
+use crate::common::*;
 
 /// A bounded budget for every wait, so a wedged run fails the test rather than hanging it.
 const BUDGET: Duration = Duration::from_secs(30);

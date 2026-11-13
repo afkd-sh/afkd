@@ -20,9 +20,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// Hand-places `<config dir>/plugins/<name>/afkd-plugin.toml` holding `body` — exactly
 /// what an operator does before the install verbs exist. `name` is the install name: an

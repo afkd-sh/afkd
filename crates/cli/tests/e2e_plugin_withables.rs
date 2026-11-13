@@ -14,10 +14,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::*;
 use serde_json::Value;
 
-mod common;
+use crate::common::*;
 
 /// The plugin authoring guide, whose `scope-transcript` this test checks against the wire.
 const PLUGINS_MD: &str = include_str!(concat!(

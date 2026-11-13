@@ -4,9 +4,8 @@
 //! the calls and a lane's capacity lower to.
 
 use afkd_lang::ir::{Callee, Expr, SettingValue, StmtKind};
-use support::{build_ir, config_dir};
 
-mod support;
+use crate::support::{build_ir, config_dir};
 
 /// The case calling every `afkd.*` function from one slot.
 const EVERY_CALL: &str =

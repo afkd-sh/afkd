@@ -39,7 +39,7 @@
 //! the goldens instead of comparing them. Those cases run in
 //! `crates/system/tests/conformance_run.rs`, where the evaluator and the real shell are
 //! reachable (the engine depends on this crate); this file's runner checks the others,
-//! and both read cases through `tests/conformance_cases/`. A case prints nothing of the
+//! and both read cases through `tests/conformance_cases.rs`. A case prints nothing of the
 //! host: no path, no shell's own error text.
 //!
 //! An optional second line, `// spec: 7.11, 2.3`, names the sections of
@@ -113,12 +113,10 @@ use std::path::Path;
 use afkd_lang::fence::{build_tree, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
 use afkd_lang::PluginShape;
 
-use conformance_cases::{
+use crate::conformance_cases::{
     case, cases, check_case, header, installed, markers, own_plugin, shared, skipped,
     spec_sections, verdict, Case, Kind, Section, LANG_V2, ROOT, SHOWN_ROOT,
 };
-
-mod conformance_cases;
 
 /// The chapters of `docs/lang-v2.md` whose sections the gate holds to cases. The others
 /// are not the language's rules: §1 is the overview and the document's conventions, §20

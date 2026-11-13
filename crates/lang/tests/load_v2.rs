@@ -13,7 +13,7 @@ use afkd_lang::{
     PluginSchema, Schemas, Tree, V2Options,
 };
 
-mod support;
+use crate::support;
 
 /// No plugin is installed; every skill resolves; the agent kinds are claude's and codex's.
 struct NoPlugins;

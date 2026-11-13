@@ -88,12 +88,11 @@ use afkd_lang::fence::{
 };
 use afkd_lang::schema::{self, ValueType};
 use afkd_lang::FormatError;
-use common::{
+
+use crate::common::{
     config_dir, daemon_afkd, dir_with_config, run_subcommand, run_subcommand_args,
     run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE, NEUTRAL,
 };
-
-mod common;
 
 /// The repo-root manual, read at compile time.
 const LLMS_TXT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../llms.txt"));
@@ -280,7 +279,7 @@ const RETIRED_DATA_FAMILY: &[&str] = &[".local/share/afkd", "XDG_DATA_HOME"];
 /// rather than a blanket "tests are exempt" — [`the_sweep_guards_are_not_vacuous`] proves each
 /// one really denies.
 const RETIRED_LEAF_DENIERS: &[&str] = &[
-    "crates/cli/tests/common/mod.rs",
+    "crates/cli/tests/common.rs",
     "crates/cli/tests/e2e_headless.rs",
 ];
 
@@ -1125,8 +1124,8 @@ const UNFORMATTED_FRAGMENTS: &[(&str, &str)] = &[];
 
 /// How a reader brings a fence back into `afkd fmt`'s style.
 const BLESS_HINT: &str = "rerun with AFKD_BLESS=1 to write `afkd fmt`'s text over every such \
-                          fence: AFKD_BLESS=1 cargo test -p afkd --test config_manuals \
-                          every_conf_fence_is_in_afkd_fmt_style";
+                          fence: AFKD_BLESS=1 cargo test -p afkd --test cli_tests \
+                          config_manuals::every_conf_fence_is_in_afkd_fmt_style";
 
 /// A fence, or one alternative of an `each` fence, whose text is not what `afkd fmt`
 /// prints for it.

@@ -8,9 +8,7 @@
 
 use std::path::Path;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// The `label` of every node of `kind` the service's runs opened, read off their
 /// `trace.jsonl` (ADR-0068), in path order.

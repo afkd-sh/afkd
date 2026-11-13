@@ -20,9 +20,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// A minimal interval service whose first run touches the shared sentinel — the
 /// signal that the daemon is fully up (past `execve` + the pdeathsig arming), so the

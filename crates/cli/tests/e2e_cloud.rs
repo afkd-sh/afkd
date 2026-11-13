@@ -10,10 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use common::loopback::Loopback;
-use common::*;
-
-mod common;
+use crate::common::loopback::Loopback;
+use crate::common::*;
 
 /// The proxy settings every run takes: none for the loopback, whatever the host's environment
 /// names.

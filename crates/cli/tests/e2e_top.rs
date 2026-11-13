@@ -23,9 +23,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// A generous bounded budget for every rendered-content / on-disk wait (mirrors the
 /// interactive suite's budget): a never-satisfied predicate fails loudly well before the

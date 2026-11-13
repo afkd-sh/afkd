@@ -49,11 +49,6 @@
 //! Every wait is bounded by [`wait_or_kill`]: if the supervisor fails to drain
 //! (e.g. a `sleep` that does not ride the stop token), the watchdog SIGKILLs it
 //! and the test fails loudly rather than hanging the whole test binary.
-// A `tests/common` module is compiled **into every integration-test binary in the
-// crate**, so a helper only some of those binaries use reads as dead in the others.
-// The allow is per-file rather than per-item because that membership changes with
-// every test file added or removed.
-#![allow(dead_code, reason = "each test binary uses only part of this module")]
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};

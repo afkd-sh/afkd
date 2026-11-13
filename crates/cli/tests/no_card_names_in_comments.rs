@@ -394,7 +394,7 @@ fn a_case_files_skip_header_is_read_from_its_reason() {
     let case = "crates/lang/tests/conformance/t/x.afkd";
     let header = format!("// skip: {key}-1600: the shell's line is the spec's");
     assert_eq!(tracker_names(case, &header), vec![]);
-    for path in ["crates/x.rs", "crates/lang/tests/conformance_cases/mod.rs"] {
+    for path in ["crates/x.rs", "crates/lang/tests/conformance_cases.rs"] {
         assert_eq!(
             tracker_names(path, &header),
             vec![(1, header.clone())],

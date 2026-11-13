@@ -29,9 +29,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// `(stdout, stderr, code)` of one subcommand run under `dir`, with `$HOME` pinned there.
 fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {

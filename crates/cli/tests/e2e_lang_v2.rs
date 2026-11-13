@@ -12,9 +12,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// A generous bound on every wait, as the other e2e suites use.
 const BUDGET: Duration = Duration::from_secs(10);

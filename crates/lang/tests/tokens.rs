@@ -6,7 +6,7 @@ use afkd_lang::{
 };
 use proptest::prelude::*;
 
-mod support;
+use crate::support;
 
 /// A file that holds every token kind the lexer produces for well-formed input: each
 /// operator and bracket, every literal form, both comment kinds, a `#!` line, a `$`

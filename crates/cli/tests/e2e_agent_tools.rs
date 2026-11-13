@@ -12,9 +12,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 /// What the run writes once its sends are done.
 const DONE: &str = "done.marker";

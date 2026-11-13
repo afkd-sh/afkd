@@ -20,10 +20,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{copy_executable, proc_live};
 use tempfile::TempDir;
 
-mod common;
+use crate::common::{copy_executable, proc_live};
 
 /// The absolute path to `tools/sweep-test-daemons` (workspace-root `tools/`, from the
 /// `cli` crate's manifest dir). Breaks loudly if the tool moves rather than passing.
@@ -55,7 +54,7 @@ fn plant_afkd(dir: &Path) -> Child {
     copy_executable(&std::env::current_exe().expect("test binary path"), &bin);
     // libtest's own chatter goes nowhere, not into this test's output.
     Command::new(&bin)
-        .args(["planted_afkd_stand_in", "--exact", "--ignored"])
+        .args(["sweep::planted_afkd_stand_in", "--exact", "--ignored"])
         .env(STAND_IN, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

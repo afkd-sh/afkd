@@ -5,9 +5,8 @@
 //! `tests/conformance/packages/`.
 
 use afkd_lang::{needs_std_import, resolve, CheckOptions, Diagnostic, InstalledPlugin};
-use support::{config_dir, env_of, load_dir, with_env, TestSchemas};
 
-mod support;
+use crate::support::{config_dir, env_of, load_dir, with_env, TestSchemas};
 
 /// Every diagnostic the loader, the resolver and the checker give `dir`'s config, in
 /// order, with `installed`.

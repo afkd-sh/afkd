@@ -7,9 +7,7 @@
 //! Needs a git repo (so `HEAD` exists for the copy to be cut from); skips loudly
 //! when `git` is absent, like the live bwrap test skips without `bwrap`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 
 /// T7 — a write inside `with git.worktree("HEAD")` does not leak into the main
 /// checkout, while a sibling write *outside* the block does.

@@ -14,9 +14,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use common::*;
-
-mod common;
+use crate::common::*;
 
 const BUDGET: Duration = Duration::from_secs(60);
 

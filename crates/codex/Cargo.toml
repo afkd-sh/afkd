@@ -7,6 +7,9 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 description = "afkd Codex worker provider: the engine::Worker that spawns `codex exec` into a tracked process group, decodes its JSONL event stream, and remembers each session's thread id."
+# Every file in `tests/` is a module of one test program, `tests/main.rs`: a target per file
+# would link its own copy of every crate it uses.
+autotests = false
 
 [lints]
 workspace = true
@@ -22,3 +25,7 @@ serde_json.workspace = true
 afkd-engine = { workspace = true, features = ["testutil"] }
 afkd-sandbox.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "codex_tests"
+path = "tests/main.rs"

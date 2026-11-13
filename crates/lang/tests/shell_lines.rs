@@ -5,7 +5,7 @@
 
 use afkd_lang::{lex, Keyword, Segment, TokenKind};
 
-mod support;
+use crate::support;
 
 /// Each `$` line of `src` as its segments — text, or the `#{…}` source slice — after
 /// checking the file lexed cleanly.

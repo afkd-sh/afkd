@@ -4,9 +4,8 @@
 
 use afkd_lang::ir::SettingValue;
 use afkd_lang::Value;
-use support::{build_ir, config_dir};
 
-mod support;
+use crate::support::{build_ir, config_dir};
 
 /// The case whose sandbox lists the run's scratch dir in both of its binds.
 const SCRATCH_DIR: &str = include_str!(

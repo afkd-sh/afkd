@@ -11,12 +11,11 @@ use std::fmt::Write as _;
 
 use afkd_lang::ir::Program;
 use afkd_lang::{format, resolve, Value};
-use support::{
-    assert_text, build_ir, case_source, check_diagnostics, config_dir, env_of, load_dir, tree,
-    with_env,
-};
 
-mod support;
+use crate::support::{
+    self, assert_text, build_ir, case_source, check_diagnostics, config_dir, env_of, load_dir,
+    tree, with_env,
+};
 
 /// The lang-v2 §5.11 example with a proc that ships every instance: the case that checks it
 /// clean.

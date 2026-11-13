@@ -2,9 +2,6 @@
 //! rendered diagnostics, all over the path every fixture is "read from", and config
 //! trees in a temp dir for the resolver's.
 
-// Each test binary compiles this module and uses only part of it.
-#![allow(dead_code, reason = "each test binary uses only part of this module")]
-
 use afkd_lang::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
     ForStmt, Ident, IfStmt, Item, MatchStmt, Member, ParallelBody, Param, Pattern, PatternKind,
@@ -709,35 +706,6 @@ fn string(lit: &StrLit) -> String {
     }
     out.push_str(close);
     out
-}
-
-/// Every settings file under `dir`: the plugin config files under a `plugins/` directory,
-/// which [`v2_files`] skips; not under
-/// `conformance/`, whose cases' `plugins/` hold conf packs as written on purpose, build
-/// output, dependencies or a hidden directory.
-pub(crate) fn settings_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    fn walk(dir: &Path, in_plugins: bool, out: &mut Vec<PathBuf>) {
-        const SKIPPED: [&str; 4] = ["target", "node_modules", "dist", "conformance"];
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .expect("read dir")
-            .map(|entry| entry.expect("a directory entry").path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            let name = path
-                .file_name()
-                .expect("an entry has a name")
-                .to_string_lossy();
-            if path.is_dir() {
-                if !(name.starts_with('.') || SKIPPED.contains(&&*name)) {
-                    walk(&path, in_plugins || name == "plugins", out);
-                }
-            } else if in_plugins && name.ends_with(".afkd") {
-                out.push(path);
-            }
-        }
-    }
-    walk(dir, false, out);
 }
 
 /// Every `.afkd` package file under `dir`: not under `plugins/`, where plugin config files

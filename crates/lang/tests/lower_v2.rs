@@ -21,7 +21,7 @@ use afkd_lang::{
     SettingsValue, Shape, StripSpans,
 };
 
-mod support;
+use crate::support;
 
 /// §20.5's v2 half, the fixture `tests/fixtures.rs` type-checks: one copy of it.
 const BEFORE_AFTER_V2: &str = include_str!("fixtures/before_after.afkd");
