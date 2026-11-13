@@ -1,0 +1,17 @@
+// case: fail
+// spec: 8.1, 7.10
+// Nothing gives a call typed `!` a value to bind, a `-> !` proc's as `fail(…)`'s, so `:=`,
+// a destructuring and `_ =` of one are errors naming its callee as written, through a proc
+// value too; a value typed `!` that is no call names no callee.
+
+die :: proc(msg: str) -> ! {
+  fail(msg)
+}
+
+go :: proc(on_err: proc(why: str) -> !) {
+  x := die("x — 日本 ✓") // error: die never returns, so it has no value to bind // hint: call it on a line of its own: die("x — 日本 ✓")
+  a, b := die("pair") // error: die never returns, so it has no value to bind // hint: call it on a line of its own: die("pair")
+  _ = (die("dropped")) // error: die never returns, so it has no value to bind // hint: call it on a line of its own: die("dropped")
+  v := on_err("through a value") // error: on_err never returns, so it has no value to bind // hint: call it on a line of its own: on_err("through a value")
+  n := -die("negated") // error: this never gives a value, so there is none to bind // hint: end the path on a line of its own, as in fail(…)
+}

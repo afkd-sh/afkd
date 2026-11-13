@@ -1,10 +1,11 @@
 //! The values blocks give (lang-v2 §7.1): an `if` with an `else`, a `match` and a `with`
 //! give the value of the block that runs where a value is used, a block's value its last
 //! statement when that is an expression (§7.4, §7.8, §7.12). A branch that ends its path
-//! with `return`, `break` or `fail(…)` gives `never`, which fits beside any value.
+//! with `return`, `break` or a statement that is a call typed `!`, `fail(…)` or a call of a
+//! proc that returns `!`, gives `!`, which fits beside any value.
 
 use super::{
-    built_result, ends, strip_parens, takes_context, Checker, Scope, Site, Why, DEFAULT_HINT, VALUE,
+    built_result, strip_parens, takes_context, Checker, Scope, Site, Why, DEFAULT_HINT, VALUE,
 };
 use crate::ast::{Block, Else, Expr, ExprKind, IfStmt, Stmt, StmtKind};
 use crate::diag::{Diagnostic, Span};
@@ -25,7 +26,7 @@ pub(super) enum Want<'w> {
 
 /// What a block whose value is used gives.
 pub(super) enum Gives<'a> {
-    /// A value of this type, `never` when every path through it ends; with the expression
+    /// A value of this type, `!` when every path through it ends; with the expression
     /// that gives it, when its last statement is one.
     Value(Type, Option<&'a Expr>),
     /// No value.
@@ -97,7 +98,7 @@ pub(super) struct Joined {
     construct: Construct,
     /// The type the blocks give so far, and where the first that gave it gives it.
     common: Option<(Type, Span)>,
-    /// Whether a block gave a value that is not `never`.
+    /// Whether a block gave a value that is not `!`.
     gave: bool,
     /// Whether a block gave no value, or one of another type.
     broken: bool,
@@ -150,7 +151,7 @@ impl<'a> Checker<'a> {
             StmtKind::With { scope, body } => self.with_value(sc, scope, body, want, false),
             _ => {
                 self.stmt(sc, stmt);
-                match ends(stmt, true) {
+                match self.ends(sc.file, stmt, true) {
                     Some(_) => Gives::Value(Type::Never, None),
                     None => Gives::Nothing,
                 }
@@ -159,7 +160,7 @@ impl<'a> Checker<'a> {
     }
 
     /// An expression as a block's last statement: any value stands there, a call that
-    /// returns nothing gives none, and `fail(…)` gives `never`. A member build is checked
+    /// returns nothing gives none, and a call typed `!` gives `!`. A member build is checked
     /// as a value, against the type the context expects.
     fn tail_value(
         &mut self,

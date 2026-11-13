@@ -1,0 +1,24 @@
+// case: run
+// spec: 8.1, 7.10
+// A call of a `-> !` proc ends the run with the fault its own `fail(…)` raises, reached
+// through another `-> !` proc and naming that `fail`'s line, and the caller stops there.
+// Where a value stands, it runs only when it is reached.
+import "afkd"; import "service:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    m := { a: "found — 日本 ✓" }
+    v := m["a"] ?? die("never reached")
+    $ echo #{v}
+    die("x — ✓")
+  }
+}
+
+die :: proc(msg: str) -> ! {
+  stop("died: #{msg}")
+}
+
+stop :: proc(why: str) -> ! {
+  $ echo stopping
+  fail(why)
+}

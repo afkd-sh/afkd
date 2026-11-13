@@ -1,0 +1,48 @@
+// case: fail
+// spec: 5.1, 8.1
+// `!` is a return type only: it stands alone after the `->` of a proc or a proc type, and
+// anywhere else a type is written it is one error, a slot's type and a reply type's
+// included. It is never optional, and neither `!` nor `never` is a reserved word.
+import "afkd"; import "service:manual"; import "agent:claude"
+
+Job :: struct {
+  name: str,
+  done: !, // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+}
+
+Hook :: schema {
+  host: str,
+  run:  proc() -> !, // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+}
+
+takes :: proc(x: !) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+
+items :: proc(xs: List[!]) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+
+result :: proc() -> Result[!, str] { // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+  fail("no result — 日本 ✓")
+}
+
+wrapped :: proc() -> (!) { // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+  fail()
+}
+
+paired :: proc() -> (int, !) { // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+  fail()
+}
+
+maybe :: proc() -> !? { // error: `!` is never optional // hint: drop the ?
+  fail("maybe")
+}
+
+handler :: proc(on_err: proc(why: str) -> !?) { } // error: `!` is never optional // hint: drop the ?, or write (proc(…) -> !)? for a proc value that may be nil
+
+ask :: proc(a: claude.Agent -> !) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    x: ! = fail() // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+    never := 1
+    $ echo #{never}
+  }
+}

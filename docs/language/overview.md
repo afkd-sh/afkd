@@ -1148,7 +1148,7 @@ A run that fails stops where it failed, and the run tree marks it failed.
 
 ### `fail`
 
-`fail(reason)` ends the run with that reason, any `str` expression, and `fail()` uses the reason `failed`. It is a prelude call that never returns: like `return`, it ends a path through a proc that returns a value, and the rest of a block after `if x == nil { fail(…) }` sees `x` as set. Its type is `never`: it never gives a value, so it also stands where one is expected, and `m[k] ?? fail("…")` is a plain value, with the `fail` run only when the key is missing. A failure inside a proc fails the caller's run too, and the caller cannot catch it.
+`fail(reason)` ends the run with that reason, any `str` expression, and `fail()` uses the reason `failed`. It is a prelude call that never returns: like `return`, it ends a path through a proc that returns a value, and the rest of a block after `if x == nil { fail(…) }` sees `x` as set. Its type is `!`: it never gives a value, so it also stands where one is expected, and `m[k] ?? fail("…")` is a plain value, with the `fail` run only when the key is missing. A proc of your own that never returns declares `-> !`, as `die :: proc(msg: str) -> ! { fail("died: #{msg}") }`, and a call of it stands and ends a path as `fail(…)` does. A failure inside a proc fails the caller's run too, and the caller cannot catch it.
 
 ```afkd
 import "afkd"

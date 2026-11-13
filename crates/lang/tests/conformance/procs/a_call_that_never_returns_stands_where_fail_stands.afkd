@@ -1,0 +1,49 @@
+// case: check
+// spec: 8.1, 7.10
+// A call of a `-> !` proc is typed `!`, as `fail(…)` is: it fits every expected type, and
+// where it meets another type the result is that type, so `?? die(…)` gives a plain `T`.
+// As a statement it ends a path, so a typed proc needs no `return` after it and a nil
+// check that ends in it narrows.
+
+die :: proc(msg: str) -> ! {
+  fail("died: #{msg}")
+}
+
+greet :: proc(name: str) { }
+names :: proc(xs: List[str]) { }
+
+count :: proc(m: Map[int], key: str) -> int {
+  if key == "" {
+    return die("no key — 日本 ✓")
+  }
+  m[key] ?? die("no #{key}")
+}
+
+label :: proc(state: Map[str]) -> str {
+  branch := state["branch"]
+  if branch == nil { die("no branch") }
+  greet(branch)
+  branch
+}
+
+first :: proc(xs: List[str]) -> str {
+  for x in xs {
+    if x != "" { return x }
+  }
+  die("every item is empty")
+}
+
+go :: proc(state: Map[str], ok: bool, n: int) {
+  plain := state["web-ui"] ?? die("no web-ui")
+  greet(plain)
+  greet(die("no name"))
+  ys := [ die("a"), "b" ]
+  names(ys)
+  names([ "x", die("no second — 決して") ])
+  if ok && die("short — ✓") { }
+  if n == die("n") { }
+  y: int = die("typed")
+  z := 1
+  z = die("assigned")
+  $ echo #{die("in a command")} #{y} #{z}
+}

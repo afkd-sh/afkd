@@ -243,6 +243,10 @@ const SLOT_WITHOUT_PARENS: &str = "needs parentheses after proc";
 /// [`writes_a_retired_agent_spelling`](crate::writes_a_retired_agent_spelling) reads.
 pub(crate) const REPLY_ARROW: &str = "a reply type is written in brackets";
 
+/// The error for `!` written as a type anywhere but alone after the `->` of a proc or a
+/// proc type (§8.1).
+const NEVER_ELSEWHERE: &str = "`!` is written only after the `->` of a proc or a proc type";
+
 /// The error for a name given to a value an enum's member carries, in its declaration
 /// or where it is built (§5.2).
 pub(crate) const NAMELESS_VALUES: &str = "the values a member carries have no names";
@@ -388,6 +392,8 @@ enum RetsAt {
     Type(usize),
     /// A schema slot's, which reports any `?` after it itself.
     Slot,
+    /// A reply type's after an agent kind or a named type, where `->` is no proc's.
+    Reply,
 }
 
 /// The bracketed, comma-separated lists, which share the §2.6 comma rules.
@@ -1343,7 +1349,7 @@ impl<'s> Parser<'s> {
     /// The `-> T` of an agent's retired declaration or of a written type (§9.3), of the one
     /// named `owner`, or none; of several, `-> (A, B)`, the first.
     fn reply_type(&mut self, owner: Option<&str>) -> PResult<Option<Type>> {
-        Ok(self.rets(owner, RetsAt::Decl)?.into_iter().next())
+        Ok(self.rets(owner, RetsAt::Reply)?.into_iter().next())
     }
 
     /// `a` or `a.b`.
@@ -1386,9 +1392,18 @@ impl<'s> Parser<'s> {
         self.ret_list(owner, at)
     }
 
-    /// The types [`rets`](Self::rets) reads after the `->`: `T`, or `(A, B)`.
+    /// The types [`rets`](Self::rets) reads after the `->`: `T`, `(A, B)`, or `!` alone
+    /// after a proc's or a proc type's.
     fn ret_list(&mut self, owner: Option<&str>, at: RetsAt) -> PResult<Vec<Type>> {
         let start = self.peek().span.start;
+        if matches!(at, RetsAt::Decl | RetsAt::Type(_)) && self.at(&TokenKind::Bang) {
+            let span = self.bump();
+            self.never_optional(at);
+            return Ok(vec![Type {
+                kind: TypeKind::Never,
+                span,
+            }]);
+        }
         let Some(open) = self.eat(&TokenKind::LParen) else {
             return Ok(vec![self.ty(owner)?]);
         };
@@ -1408,6 +1423,26 @@ impl<'s> Parser<'s> {
                 rets
             }
         })
+    }
+
+    /// Reports a `?` or `??` after the `!` a proc or a proc type at `at` returns, once, and
+    /// eats every mark, so a proc type does not read them as its own.
+    fn never_optional(&mut self, at: RetsAt) {
+        if !self.at_optional_mark() {
+            return;
+        }
+        let mark = self.bump();
+        while self.at_optional_mark() {
+            self.bump();
+        }
+        let hint = match at {
+            RetsAt::Type(_) => {
+                "drop the ?, or write (proc(…) -> !)? for a proc value that may be nil"
+            }
+            RetsAt::Decl | RetsAt::Slot | RetsAt::Reply => "drop the ?",
+        };
+        self.diags
+            .push(Diagnostic::error(mark, "`!` is never optional").hint(hint));
     }
 
     /// Whether a `?` or `??` is next.
@@ -1447,7 +1482,7 @@ impl<'s> Parser<'s> {
                 let proc = &self.src[start..close];
                 format!("write `({proc})?` for a proc that may be nil, or {values}")
             }
-            RetsAt::Decl | RetsAt::Slot => format!("write {values}"),
+            RetsAt::Decl | RetsAt::Slot | RetsAt::Reply => format!("write {values}"),
         };
         self.diags.push(
             Diagnostic::error(mark, "several return values are not optional together").hint(hint),
@@ -1941,6 +1976,16 @@ impl<'s> Parser<'s> {
                 self.named_type(owner, name)?
             }
             TokenKind::Kw(Keyword::Proc) => self.proc_type(owner, ProcTypeAt::Type)?.kind,
+            // `!` anywhere but alone after a proc's `->`, which `ret_list` reads.
+            TokenKind::Bang => {
+                let span = self.bump();
+                self.diags
+                    .push(Diagnostic::error(span, NEVER_ELSEWHERE).hint(
+                        "a proc that never returns is declared -> !, as in \
+                         die :: proc(msg: str) -> ! { … }",
+                    ));
+                TypeKind::Error
+            }
             // A type in parentheses is the type itself (§5.1): `(proc() -> bool)?`.
             TokenKind::LParen => {
                 self.bump();
@@ -2020,8 +2065,10 @@ impl<'s> Parser<'s> {
             Some(reply)
         } else if self.at(&TokenKind::Arrow) {
             let start = self.peek().span.start;
+            // `-> !` is that error alone: the brackets' hint would write `!` in them.
+            let never = self.nth(1) == &TokenKind::Bang;
             let reply = self.reply_type(owner)?;
-            if let Some(reply) = &reply {
+            if let Some(reply) = reply.as_ref().filter(|_| !never) {
                 let hint = format!(
                     "write {}[{}]",
                     &self.src[name.span.start..name.span.end],

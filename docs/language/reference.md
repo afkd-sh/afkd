@@ -836,7 +836,7 @@ report :: proc(path: str, name: str?) {
 ```text
 proc_type = 'proc' '(' [ param { ',' param } [ ',' ] ] ')' [ '->' returns ]
 param     = [ '~' ] identifier ':' type [ '=' '_' ]
-returns   = type | '(' type { ',' type } ')'
+returns   = '!' | type | '(' type { ',' type } ')'
 ```
 
 A proc type is the type of a proc value: a named proc used as a value, of the signature it declares. Declaring procs, and procs as values, is §6.4.
@@ -848,6 +848,7 @@ A proc type is the type of a proc value: a named proc used as a value, of the si
 - A return arrow after a proc type belongs to it: `proc() -> proc(x: int) -> bool` returns a proc.
 - `?` binds to the nearest type: `proc() -> bool?` returns a `bool?`, `proc()?` is an optional proc that returns nothing, and an optional proc that returns something is written `(proc() -> bool)?`. A type in parentheses is the type itself, and `afkd fmt` drops parentheses that change nothing.
 - Several return values are not one optional type: `-> (A, B)?` is an error.
+- A proc type may return `!`, as a proc does that never returns (§6.1): `proc(msg: str) -> !` is the type of §6.1's `die` as a value, and a call through a value of it is a call typed `!`. `!` is never optional, so `proc() -> !?` is an error, and an optional proc that returns `!` is `(proc() -> !)?`. A schema's slot type never returns `!`, since afkd waits on a slot to return.
 - A proc value is called as the proc it holds is, by position and by name (§3.7). It never compares and never interpolates; a `proc(…)?` compares with `nil` only.
 
 ```afkd
@@ -1717,9 +1718,9 @@ if_stmt = 'if' expr block [ 'else' ( if_stmt | block ) ]
 - The condition is a `bool` (§3.4). Braces are required, and parentheses around the condition are not.
 - `else` and `else if` follow the closing `}` on the same line.
 - A check against `nil` narrows a `T?` local or parameter where the check holds (§2.6).
-- When every branch of an `if … else` ends its path, with `return`, `break` or `fail(…)`, code after it never runs, which is a warning.
+- When every branch of an `if … else` ends its path, with `return`, `break` or a call typed `!` such as `fail(…)`, code after it never runs, which is a warning.
 - An `if … else` where a value stands is a value: the value of the branch that runs, each branch's block giving its last expression (§4.1). Every branch gives one type. A typed local, a parameter or a return type gives each branch its type, so one branch's `nil` fits a `T?`.
-- A branch that ends its path with `return`, `break` or `fail(…)` gives no value, so it fits beside a branch of any type. Its `return` or `break` leaves the statement the `if` stands in, as it would on a line of its own.
+- A branch that ends its path with `return`, `break` or a call typed `!` such as `fail(…)` gives no value, so it fits beside a branch of any type. Its `return` or `break` leaves the statement the `if` stands in, as it would on a line of its own.
 - An `if` without `else` gives no value. Where a value stands it is an error, and so is one that ends a block whose value is used when its own block ends on a value.
 - An `if`, `match` or `with` value is code, so a constant, a parameter's default and a setting, which are known at load, cannot be one (§5.2, §6.1).
 
@@ -1851,12 +1852,13 @@ for attempt in 0..<5 {
 return_stmt = 'return' [ value { ',' expr } ]
 ```
 
-- In a proc that declares `-> T`, the body's last expression is the value the proc returns (§4.1): a body that ends on an expression of type `T`, or on an `if … else`, a `match` or a `with` whose blocks give one, returns it. `return value` leaves the proc early with a value of type `T`. Every path through the body ends on its value, a `return` or a `fail(…)` statement. A `for` loop never counts as ending a path, since it may run zero times; a `with` block that ends its path does.
+- In a proc that declares `-> T`, the body's last expression is the value the proc returns (§4.1): a body that ends on an expression of type `T`, or on an `if … else`, a `match` or a `with` whose blocks give one, returns it. `return value` leaves the proc early with a value of type `T`. Every path through the body ends on its value, a `return` or a statement that is a call typed `!`, `fail(…)` or a call of a proc that returns `!` (§4.9). A `for` loop never counts as ending a path, since it may run zero times; a `with` block that ends its path does.
 - Only a value counts. A last line that gives no value, a call that returns nothing or a `$` line, is an error, and a `$` value is returned with `return $ cargo test`.
 - `afkd fmt` drops the `return` of a `return value` that ends a proc's body, and of each one that ends a block of a last `if … else`, `match` or `with`, so the repo writes one form. It keeps a bare `return`, `return a, b`, `return $ …`, a slot's `return`, and `return { … }`, whose map would read back as a block.
 - In a proc that declares `-> (A, B)`, `return a, b` gives exactly that many values, in order, each of its type, and the body still ends with one: its last expression is a statement, as in a proc without `-> T`. A multi-value call's values are not spread: `return f()` gives one value.
 - In a proc without `-> T`, `return` alone ends the proc early.
 - In a slot, `return` alone ends the slot early, with success. A slot returns no value.
+- A proc that declares `-> !` has no `return` at all, bare or with a value (§6.1).
 - The value may be a `$` command, `return $ cargo test` (§4.10).
 - Code after a `return` in the same block never runs, which is a warning.
 
@@ -1901,11 +1903,11 @@ version :: proc() -> str {
 
 `fail(reason)` ends the run with a fault carrying `reason`, any `str` expression. `fail()` uses the reason `failed`.
 
-- `fail` is a prelude function, `fail(reason: str = "failed")`, but it never returns, and the checker knows it. A `fail(…)` statement ends a path as `return` does (§4.8), and the rest of a block after `if x == nil { fail(…) }` sees `x` narrowed (§2.6).
-- Its type is `never`, the type of an expression that never gives a value, and `never` fits every type. So `fail(…)` stands wherever a value is expected: an argument, a list or map item, a side of an operator, a condition, a `return` value, an interpolation, a typed local's value, and the fallback of `??` (§3.5). Where it meets another type the result is that type, so `m[k] ?? fail("missing")` is a plain `T`.
-- It runs only when it is reached: `??` evaluates its right side only on `nil`, and `&&` and `||` short-circuit. Only a `fail(…)` statement ends a path; one inside an expression does not.
+- `fail` is a prelude function, `fail(reason: str = "failed") -> !`, and the checker knows it never returns. A `fail(…)` statement ends a path as `return` does (§4.8), and the rest of a block after `if x == nil { fail(…) }` sees `x` narrowed (§2.6).
+- Its type is `!`, the type of an expression that never gives a value, and `!` fits every type. So `fail(…)` stands wherever a value is expected: an argument, a list or map item, a side of an operator, a condition, a `return` value, an interpolation, a typed local's value, and the fallback of `??` (§3.5). Where it meets another type the result is that type, so `m[k] ?? fail("missing")` is a plain `T`.
+- It runs only when it is reached: `??` evaluates its right side only on `nil`, and `&&` and `||` short-circuit. Only a statement that is a call typed `!`, a `fail(…)` or a call of a proc that returns `!`, ends a path; one inside an expression does not.
 - Nothing gives `fail(…)` a type to bind, so `x := fail()`, `a, b := fail()` and `_ = fail()` are errors.
-- `never` is a name for the docs and the diagnostics only. No proc declares `-> never`, and a written `never` is an unknown type.
+- A proc may declare `-> !` (§6.1). A call of it is typed `!` as `fail(…)` is: it stands wherever `fail(…)` stands, ends a path as a `fail(…)` statement does, and has no value to bind.
 - A fault runs every enclosing `with` scope's teardown (§4.12), cancels the other branches of a `parallel` (§4.11), and ends the run faulted. A proc's caller cannot catch it.
 - Code after a `fail(…)` statement in the same block never runs, which is a warning.
 
@@ -1927,9 +1929,9 @@ pick_branch :: proc(state: Map[str], approved: bool) -> str {
 **Errors**
 
 - `` `fail` is a call, not a keyword ``, for `fail "reason"` or a bare `fail`. Hint: `write fail("reason")`, or `write fail()`.
-- `fail never returns, so it has no value to bind`. Hint: `call it on a line of its own: fail()`, with its argument.
-- `unknown type "never"` (§2.1).
-- Warning: `code after fail(…) never runs`, with the note `fail(…) ends the run here`.
+- `<callee> never returns, so it has no value to bind`, for `fail(…)` or a call of a `-> !` proc, its callee as written. Hint: `call it on a line of its own: fail()`, with its argument.
+- `this never gives a value, so there is none to bind`, for a value typed `!` that is no call, such as `-fail()`. Hint: `end the path on a line of its own, as in fail(…)`.
+- Warning: `code after fail(…) never runs`, with the note `fail(…) ends the run here`, and `code after die(…) never runs`, with the note `die(…) ends the run here`, after a call of a `-> !` proc.
 - Fails the run with the reason, or with `failed`.
 
 ### 4.10 Shell lines
@@ -2166,7 +2168,7 @@ place      = name | '_'
 - `_` alone takes every case no arm above it names, and is the last arm.
 - Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of an enclosing block or the package. Two arms may each bind the same name.
 - Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
-- A `match` each of whose arms ends its path, with `return`, `break` or `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
+- A `match` each of whose arms ends its path, with `return`, `break` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
 - A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { .ok(v) => v; .err(_) => 0 }`. An arm that ends its path with `return`, `break` or `fail(…)` gives no value and fits beside the others, so `.err(e) => fail(…)` stands next to `.ok(v) => v`.
 - `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.`, `+=` or `-=` follows it, and where a value stands and a value follows it, but not a `(` that touches it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
@@ -2721,13 +2723,14 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
 proc_decl = identifier '::' 'proc' '(' [ params ] ')' [ '->' returns ] block
 params    = param { ',' param } [ ',' ]
 param     = [ '~' ] identifier ( ':' type [ '=' expr ] | ':=' expr )
-returns   = type | '(' type { ',' type } ')'
+returns   = '!' | type | '(' type { ',' type } ')'
 ```
 
 A proc is a named, typed sequence of statements that code calls: the language's function.
 
 - `name :: proc(params) -> T { body }` returns one value, and `-> (A, B)` several (§4.8). A proc that returns nothing leaves `-> T` out. `-> (T)` is `-> T`, and `afkd fmt` writes it so.
-- A proc that declares `-> T` returns its body's last expression, and leaves early with `return value`. Every path ends on its value, a `return` or a `fail(…)` statement (§4.8).
+- A proc that declares `-> T` returns its body's last expression, and leaves early with `return value`. Every path ends on its value, a `return` or a statement that is a call typed `!` (§4.8).
+- A proc that never returns declares `-> !`. Every path through its body ends in a statement that is a call typed `!`: a `fail(…)`, a call of another `-> !` proc by its name or through a proc value, or an `if … else`, a `match` or a `with` each of whose blocks ends so. A path that can reach the end of its body is an error at the body's end, and a `return`, bare or with a value, is an error on its line. A call of it is typed `!`, as `fail(…)` is (§4.9). `!` is written only alone after the `->` of a proc or a proc type (§2.7), and is an error anywhere else a type is written.
 - A proc's name is `lower_snake` (§1.5). It is declared at the top level of a package, or in a block of code as a local definition (§5.6).
 - A parameter list over several lines follows the comma rules of lists (§1.7). `afkd fmt` breaks one that does not fit on a line into one parameter per line.
 
@@ -2761,6 +2764,15 @@ split :: proc(line: str) -> (str, str) {
 log :: proc(text: str) {
   $ echo #{text}
 }
+
+stop :: proc(why: str) -> ! {
+  $ echo "stopping: #{why}"
+  fail(why)
+}
+
+die :: proc(msg: str) -> ! {
+  stop("died: #{msg} — 日本 ✓")
+}
 ```
 
 **Errors**
@@ -2769,6 +2781,10 @@ log :: proc(text: str) {
 - `` expected a return type, found `)` ``, for `-> ()`. Hint: ``name the types it returns, or drop `-> ()` to return nothing``.
 - `several return values are not optional together` (§2.7).
 - `proc "<name>" can reach its end without returning <type>`, and the other `return` errors (§4.8).
+- `proc "<name>" returns !, but can reach its end`, at the body's end. Hint: `end every path with fail(…) or a call to a proc that returns !`.
+- `proc "<name>" returns !, so it never returns`, at a `return` in it. Hint: `end this path with fail(…) or a call to a proc that returns !, not return`.
+- `` `!` is written only after the `->` of a proc or a proc type ``, for `!` anywhere else a type is written: `x: ! = fail()`, `List[!]`, `-> (int, !)`, a slot type's `-> !`. Hint: `a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }`.
+- `` `!` is never optional ``, for `-> !?`. Hint: `drop the ?`, and for a proc type, `or write (proc(…) -> !)? for a proc value that may be nil`.
 - `` `fn` is not a keyword `` (§1.6).
 
 ### 6.2 Parameters
@@ -5117,7 +5133,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `values(m) -> List[T]` | the values of map `m`, in the order of its keys | yes |
 | `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) | yes |
 | `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ | yes |
-| `fail(reason := "failed")` | ends the run with a fault (§4.9); its type is `never` | yes |
+| `fail(reason := "failed") -> !` | ends the run with a fault (§4.9); it never returns | yes |
 | `bind(p, param=value, …) -> proc(…)` | a proc value of `p` with each parameter written after it set to a copy of its value (§6.6) | yes |
 | `.ok(value) -> Result[T, E]` | a result that worked, holding `value`; its `E` comes from where it stands (§2.13) | no |
 | `.err(error) -> Result[T, E]` | a result that did not, holding `error`; its `T` comes from where it stands (§2.13) | no |
@@ -6702,7 +6718,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | Rule | Warning | Section |
 | --- | --- | --- |
 | `unused-value` | `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
-| `never-runs` | `code after fail(…) never runs`, and the same after `return`, `break` and `if/else` | §4.7 to §4.9, §4.5 |
+| `never-runs` | `code after fail(…) never runs`, and the same after a call of a `-> !` proc (`code after die(…) never runs`), `return`, `break` and `if/else` | §4.7 to §4.9, §4.5, §6.1 |
 | `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |

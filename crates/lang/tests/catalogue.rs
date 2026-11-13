@@ -523,6 +523,16 @@ fn cases() -> Vec<Case> {
             "import \"agent:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ncount :: proc(a: claude.Agent -> List[Bad_File]) -> int {\n  return len(a(\"find every invalid file — 日本 ✓\")?? [])\n}\n",
         ),
         main_case(
+            "parser/bang_written_as_a_type",
+            "`!` is written only after the `->` of a proc or a proc type",
+            "go :: proc() {\n  x: ! = fail(\"日本 ✓\")\n}\n",
+        ),
+        main_case(
+            "parser/bang_made_optional",
+            "`!` is never optional",
+            "die :: proc(msg: str) -> !? {\n  fail(\"died: #{msg} — 日本 ✓\")\n}\n",
+        ),
+        main_case(
             "parser/set_of_strings_as_a_type",
             "a type is not a set of strings",
             "ship :: proc(target: \"staging\" | \"Production — 本番\") {\n}\n",
@@ -1606,6 +1616,16 @@ fn cases() -> Vec<Case> {
             "label :: proc(ok: bool) -> str {\n  if ok {\n    return \"✓ 完了\"\n  }\n}\n",
         ),
         main_case(
+            "check/bang_proc_can_reach_its_end",
+            "proc \"die\" returns !, but can reach its end",
+            "die :: proc(ok: bool) -> ! {\n  if ok {\n    fail(\"✓ 完了\")\n  }\n}\n",
+        ),
+        main_case(
+            "check/bang_proc_returns",
+            "proc \"die\" returns !, so it never returns",
+            "die :: proc(ok: bool) -> ! {\n  if ok {\n    return\n  }\n  fail(\"日本 ✓\")\n}\n",
+        ),
+        main_case(
             "check/proc_last_line_gives_nothing",
             "proc \"report\" returns int, but its last line gives nothing",
             "import \"std:io\"\n\nreport :: proc(n: int) -> int {\n  io.println(\"✓ 完了 #{n}\")\n}\n",
@@ -1749,6 +1769,11 @@ fn cases() -> Vec<Case> {
             "check/fail_has_no_value_to_bind",
             "fail never returns, so it has no value to bind",
             "go :: proc() {\n  x := fail(\"no branch — 日本 ✓\")\n}\n",
+        ),
+        main_case(
+            "check/never_given_has_none_to_bind",
+            "this never gives a value, so there is none to bind",
+            "go :: proc() {\n  n := -fail(\"negated — 日本 ✓\")\n}\n",
         ),
         main_case(
             "check/handle_from_a_literal",
@@ -2974,6 +2999,11 @@ fn cases() -> Vec<Case> {
             "code after fail(…) never runs",
             "go :: proc(card: str) {\n  fail(\"blocked — 日本 ✓\")\n  $ echo #{card}\n}\n",
         ),
+        main_case(
+            "warn/code_after_a_bang_call",
+            "code after die(…) never runs",
+            "die :: proc(msg: str) -> ! {\n  fail(msg)\n}\n\ngo :: proc(card: str) {\n  die(\"blocked — 日本 ✓\")\n  $ echo #{card}\n}\n",
+        ),
         case(
             "warn/as_names_the_default",
             "renames nothing",
@@ -3156,7 +3186,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 422;
+const SITES: usize = 427;
 
 #[test]
 fn the_catalogue_covers_every_site() {

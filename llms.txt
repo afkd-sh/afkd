@@ -1384,9 +1384,9 @@ a paused lane, a short webhook `secret`, `instances auto` behind a non-claiming 
 lane of capacity 1, a `monthly` day above 28 or a `fifth_mon` token, an unresolved skill, an
 unknown claude model, `password nil`, a sandboxed service whose `work_dir` is not bound, a
 sandbox listing the scratch dir, a companion file for a plugin not installed, an `sh`
-command a std function covers, code after `return`, `break` or `fail(…)` that never runs
-(`code after fail(…) never runs`, once per block), a call whose value is never used, an `as`
-that renames nothing, and a service a script skips.
+command a std function covers, code after `return`, `break` or a call typed `!` such as
+`fail(…)` that never runs (`code after fail(…) never runs`, once per block), a call whose
+value is never used, an `as` that renames nothing, and a service a script skips.
 
 ---
 

@@ -345,6 +345,9 @@ struct Checker<'a> {
     value_calls: HashSet<(FileId, Span)>,
     /// The callee of each call of an agent or a session, by file and span.
     agent_calls: HashSet<(FileId, Span)>,
+    /// Each call typed `!`, `fail(…)` or a call of a proc that returns `!` (§8.1), by file
+    /// and span, so a statement that is one ends its path.
+    never_calls: HashSet<(FileId, Span)>,
     /// The callee of each `math.sum` over a `List[float]`, by file and span.
     float_sums: HashSet<(FileId, Span)>,
     /// Each `??` whose left side is a `Result[T, E]`, by file and span.
@@ -795,6 +798,7 @@ impl<'a> Checker<'a> {
             proc_values: Vec::new(),
             value_calls: HashSet::new(),
             agent_calls: HashSet::new(),
+            never_calls: HashSet::new(),
             float_sums: HashSet::new(),
             result_fallbacks: HashSet::new(),
             agent_replies: HashMap::new(),
@@ -1937,9 +1941,11 @@ impl<'a> Checker<'a> {
             rets: sig.rets.clone(),
         };
         let name = decl.name.name.as_str();
+        // A proc that returns `!` never returns, so its body gives no value (§8.1).
+        let never = sig.rets == [Type::Never];
         // A proc of one return type returns its body's value: its last expression (§7.6).
         let ret = match (sig.rets.as_slice(), proc.rets.as_slice()) {
-            ([ty], [written]) => Some(Why::Return {
+            ([ty], [written]) if !never => Some(Why::Return {
                 proc: name,
                 ty,
                 at: written.span,
@@ -1967,9 +1973,21 @@ impl<'a> Checker<'a> {
         });
         let rets = &sig.rets;
         // An unclosed body has no end to point at, and is the parser's error.
-        let reaches_end =
-            proc.body.closed && !terminates(&proc.body) && matches!(gives, Gives::Nothing);
-        if rets.is_empty() || rets.contains(&Type::Unknown) || !reaches_end {
+        let reaches_end = proc.body.closed
+            && !self.terminates(sc.file, &proc.body)
+            && matches!(gives, Gives::Nothing);
+        if never && reaches_end {
+            let end = proc.body.span.end;
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    Span::new(end.saturating_sub(1), end),
+                    format!("proc \"{name}\" returns !, but can reach its end"),
+                )
+                .hint(NEVER_ENDS_HINT),
+            );
+        }
+        if never || rets.is_empty() || rets.contains(&Type::Unknown) || !reaches_end {
             return;
         }
         let last = proc.body.stmts.last().filter(|stmt| {
@@ -2583,7 +2601,7 @@ impl<'a> Checker<'a> {
                 }
                 _ => self.stmt(sc, stmt),
             }
-            ended = ended.or_else(|| ends(stmt, true));
+            ended = ended.or_else(|| self.ends(sc.file, stmt, true));
         }
         sc.narrowed.truncate(narrowed);
         sc.frames.pop();
@@ -2678,7 +2696,7 @@ impl<'a> Checker<'a> {
                 self.if_value(sc, first, Want::Nothing, false);
                 // `if x == nil { return }`: the rest of the block runs only when the
                 // condition was false.
-                if first.else_.is_none() && terminates(&first.then) {
+                if first.else_.is_none() && self.terminates(sc.file, &first.then) {
                     let (_, otherwise) = Self::nil_facts(sc, &first.cond);
                     sc.narrowed.extend(otherwise);
                 }
@@ -3496,6 +3514,16 @@ impl<'a> Checker<'a> {
             }
             Code::None | Code::Slot { .. } => return,
         };
+        if rets == [Type::Never] {
+            walk(self, sc);
+            self.push(
+                sc.file,
+                Diagnostic::error(span, format!("{what} returns !, so it never returns")).hint(
+                    "end this path with fail(…) or a call to a proc that returns !, not return",
+                ),
+            );
+            return;
+        }
         let called = matches!(sc.code, Code::Called { .. });
         match rets {
             rets if values.len() == rets.len() && !rets.is_empty() => {
@@ -3794,40 +3822,119 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Reports `value`, which is `never` (§7.10), bound by `:=`, a destructuring or
-    /// `_ =`: it never gives a value to bind.
+    /// Reports `value`, which is `!` (§7.10), bound by `:=`, a destructuring or `_ =`: it
+    /// never gives a value to bind. A call is named by its callee as written.
     fn never_bound(&mut self, sc: &Scope<'a>, value: &Expr) {
         let inner = strip_parens(value);
-        let hint = match inner.fail_call() {
-            Some(_) => format!(
+        let diag = match &inner.kind {
+            ExprKind::Call { callee, .. } => Diagnostic::error(
+                inner.span,
+                format!(
+                    "{} never returns, so it has no value to bind",
+                    self.text(sc.file, callee.span)
+                ),
+            )
+            .hint(format!(
                 "call it on a line of its own: {}",
                 snippet(self.text(sc.file, inner.span))
-            ),
-            None => "call fail(…) on a line of its own".to_owned(),
+            )),
+            _ => Diagnostic::error(
+                inner.span,
+                "this never gives a value, so there is none to bind",
+            )
+            .hint("end the path on a line of its own, as in fail(…)"),
         };
-        self.push(
-            sc.file,
-            Diagnostic::error(inner.span, "fail never returns, so it has no value to bind")
-                .hint(hint),
-        );
+        self.push(sc.file, diag);
+    }
+
+    /// §7.6: whether every path through `block`, in `file`, ends in a `return` or a
+    /// statement that is a call typed `!`.
+    fn terminates(&self, file: FileId, block: &Block) -> bool {
+        self.block_ends(file, block, false).is_some()
+    }
+
+    /// What `stmt`, in `file`, ends every path with, if it does: a `return` or a statement
+    /// that is a call typed `!`, and a `break` when `breaks`. Asked once `stmt` is walked,
+    /// so the calls in it typed `!` are noted.
+    fn ends(&self, file: FileId, stmt: &Stmt, breaks: bool) -> Option<End> {
+        let kind = match &stmt.kind {
+            StmtKind::Return(_) => EndKind::Return,
+            StmtKind::Break if breaks => EndKind::Break,
+            StmtKind::Expr(value) if value.fail_call().is_some() => EndKind::Fail,
+            StmtKind::Expr(value) => {
+                let call = strip_parens(value);
+                match &call.kind {
+                    ExprKind::Call { callee, .. }
+                        if self.never_calls.contains(&(file, call.span)) =>
+                    {
+                        EndKind::Call(callee.span)
+                    }
+                    _ => return None,
+                }
+            }
+            StmtKind::If(first) if self.if_ends(file, first, breaks) => EndKind::If,
+            // A match that misses a case is reported, so its arms are every path; an arm the
+            // parser could not read is reported too, and says nothing of them.
+            StmtKind::Match(stmt)
+                if stmt
+                    .arms
+                    .iter()
+                    .any(|arm| arm.pattern.kind != PatternKind::Error)
+                    && stmt.arms.iter().all(|arm| {
+                        arm.pattern.kind == PatternKind::Error
+                            || self.ends(file, &arm.body, breaks).is_some()
+                    }) =>
+            {
+                EndKind::Match
+            }
+            StmtKind::With { body, .. } | StmtKind::Block(body) => {
+                return self.block_ends(file, body, breaks)
+            }
+            _ => return None,
+        };
+        Some(End {
+            kind,
+            span: stmt.span,
+        })
+    }
+
+    fn block_ends(&self, file: FileId, block: &Block, breaks: bool) -> Option<End> {
+        block
+            .stmts
+            .iter()
+            .find_map(|stmt| self.ends(file, stmt, breaks))
+    }
+
+    fn if_ends(&self, file: FileId, stmt: &IfStmt, breaks: bool) -> bool {
+        self.block_ends(file, &stmt.then, breaks).is_some()
+            && match &stmt.else_ {
+                Some(Else::If(next)) => self.if_ends(file, next, breaks),
+                Some(Else::Block(block)) => self.block_ends(file, block, breaks).is_some(),
+                None => false,
+            }
     }
 
     /// Reports `stmt`, the first in its block after `end` ended every path (§18.3).
     fn never_runs(&mut self, sc: &Scope<'a>, stmt: &Stmt, end: End) {
+        let call = |callee: Span| format!("{}(…)", self.text(sc.file, callee));
         let after = match end.kind {
-            EndKind::Return => "return",
-            EndKind::Break => "break",
-            EndKind::Fail => "fail(…)",
-            EndKind::If => "if/else",
-            EndKind::Match => "match",
+            EndKind::Return => "return".to_owned(),
+            EndKind::Break => "break".to_owned(),
+            EndKind::Fail => "fail(…)".to_owned(),
+            EndKind::Call(callee) => call(callee),
+            EndKind::If => "if/else".to_owned(),
+            EndKind::Match => "match".to_owned(),
         };
         let note = match end.kind {
-            EndKind::Return if matches!(sc.code, Code::Proc { .. }) => "return ends the proc here",
-            EndKind::Return => "return ends the slot here",
-            EndKind::Break => "break leaves the loop here",
-            EndKind::Fail => "fail(…) ends the run here",
-            EndKind::If => "each branch of this if/else returns, breaks or fails",
-            EndKind::Match => "each arm of this match returns, breaks or fails",
+            EndKind::Return if matches!(sc.code, Code::Proc { .. }) => {
+                "return ends the proc here".to_owned()
+            }
+            EndKind::Return => "return ends the slot here".to_owned(),
+            EndKind::Break => "break leaves the loop here".to_owned(),
+            EndKind::Fail => "fail(…) ends the run here".to_owned(),
+            EndKind::Call(callee) => format!("{} ends the run here", call(callee)),
+            EndKind::If => "each branch of this if/else returns, breaks or fails".to_owned(),
+            EndKind::Match => "each arm of this match returns, breaks or fails".to_owned(),
         };
         let note = format!("{note} {}", self.at(sc.file, end.span));
         self.push(
@@ -5586,8 +5693,25 @@ impl<'a> Checker<'a> {
     }
 
     /// A call's return types: empty when it returns nothing. A member build gives its
-    /// enum, with no type expected of it.
+    /// enum, with no type expected of it. A call typed `!` is noted, so a statement that is
+    /// one ends its path.
     fn call(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        callee: &'a Expr,
+        args: &'a [Arg],
+        pos: Pos,
+    ) -> Vec<Type> {
+        let rets = self.call_rets(sc, expr, callee, args, pos);
+        if rets == [Type::Never] {
+            self.never_calls.insert((sc.file, expr.span));
+        }
+        rets
+    }
+
+    /// [`call`](Self::call)'s return types, checking the call.
+    fn call_rets(
         &mut self,
         sc: &mut Scope<'a>,
         expr: &'a Expr,
@@ -8426,11 +8550,6 @@ pub(crate) fn is_nil(expr: &Expr) -> bool {
     matches!(strip_parens(expr).kind, ExprKind::Nil)
 }
 
-/// §7.6: whether every path through `block` ends in `return` or `fail`.
-fn terminates(block: &Block) -> bool {
-    block_ends(block, false).is_some()
-}
-
 /// What ended every path through a block, so the code after it never runs (§18.3).
 #[derive(Debug, Clone, Copy)]
 struct End {
@@ -8444,59 +8563,22 @@ enum EndKind {
     Return,
     Break,
     Fail,
+    /// A call of a proc that returns `!` (§8.1), with its callee's span.
+    Call(Span),
     /// An `if`/`else` each of whose branches ends.
     If,
     /// A `match` each of whose arms ends.
     Match,
 }
 
+/// How a proc that returns `!` ends each path (§8.1): the hint of the error for one that
+/// can reach its end.
+const NEVER_ENDS_HINT: &str = "end every path with fail(…) or a call to a proc that returns !";
+
 /// How [`Checker::never_runs`]'s warning starts and ends, which
 /// [`is_code_that_never_runs`] reads.
 const NEVER_RUNS_HEAD: &str = "code after ";
 const NEVER_RUNS_TAIL: &str = " never runs";
-
-/// What `stmt` ends every path with, if it does: `return` or `fail`, and `break` when
-/// `breaks`.
-fn ends(stmt: &Stmt, breaks: bool) -> Option<End> {
-    let kind = match &stmt.kind {
-        StmtKind::Return(_) => EndKind::Return,
-        StmtKind::Break if breaks => EndKind::Break,
-        StmtKind::Expr(value) if value.fail_call().is_some() => EndKind::Fail,
-        StmtKind::If(first) if if_ends(first, breaks) => EndKind::If,
-        // A match that misses a case is reported, so its arms are every path; an arm the
-        // parser could not read is reported too, and says nothing of them.
-        StmtKind::Match(stmt)
-            if stmt
-                .arms
-                .iter()
-                .any(|arm| arm.pattern.kind != PatternKind::Error)
-                && stmt.arms.iter().all(|arm| {
-                    arm.pattern.kind == PatternKind::Error || ends(&arm.body, breaks).is_some()
-                }) =>
-        {
-            EndKind::Match
-        }
-        StmtKind::With { body, .. } | StmtKind::Block(body) => return block_ends(body, breaks),
-        _ => return None,
-    };
-    Some(End {
-        kind,
-        span: stmt.span,
-    })
-}
-
-fn block_ends(block: &Block, breaks: bool) -> Option<End> {
-    block.stmts.iter().find_map(|stmt| ends(stmt, breaks))
-}
-
-fn if_ends(stmt: &IfStmt, breaks: bool) -> bool {
-    block_ends(&stmt.then, breaks).is_some()
-        && match &stmt.else_ {
-            Some(Else::If(next)) => if_ends(next, breaks),
-            Some(Else::Block(block)) => block_ends(block, breaks).is_some(),
-            None => false,
-        }
-}
 
 /// Whether `diagnostic` is the warning for code that never runs (§18.3). The repo's own
 /// files and examples must give none.

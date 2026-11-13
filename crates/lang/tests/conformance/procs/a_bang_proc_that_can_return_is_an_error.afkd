@@ -1,0 +1,41 @@
+// case: fail
+// spec: 8.1, 7.6
+// A proc declared `-> !` must never return: a path that reaches the end of its body is an
+// error at the body's end, and a `return` anywhere in it, bare or with a value, is an
+// error on its line.
+
+stop :: proc(why: str) -> ! {
+  fail(why)
+}
+
+half :: proc(ok: bool) -> ! {
+  if ok {
+    stop("ok — 日本 ✓")
+  }
+} // error: proc "half" returns !, but can reach its end // hint: end every path with fail(…) or a call to a proc that returns !
+
+looped :: proc(xs: List[str]) -> ! {
+  for x in xs {
+    stop(x)
+  }
+} // error: proc "looped" returns !, but can reach its end // hint: end every path with fail(…) or a call to a proc that returns !
+
+ran :: proc() -> ! {
+  $ echo "returns — ✓"
+} // error: proc "ran" returns !, but can reach its end // hint: end every path with fail(…) or a call to a proc that returns !
+
+empty :: proc() -> ! { } // error: proc "empty" returns !, but can reach its end // hint: end every path with fail(…) or a call to a proc that returns !
+
+early :: proc(n: int) -> ! {
+  if n > 0 {
+    return // error: proc "early" returns !, so it never returns // hint: end this path with fail(…) or a call to a proc that returns !, not return
+  }
+  stop("n is #{n}")
+}
+
+handed :: proc(ok: bool) -> ! {
+  if ok {
+    return stop("handed on") // error: proc "handed" returns !, so it never returns // hint: end this path with fail(…) or a call to a proc that returns !, not return
+  }
+  fail()
+}

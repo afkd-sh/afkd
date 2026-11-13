@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    and_list, key, param_local, terminates, Checker, Code, FieldKind, Local, Node, Owner, PerItem,
+    and_list, key, param_local, Checker, Code, FieldKind, Local, Node, Owner, PerItem,
     SchemaFieldOf, Scope, Site, Slot, To, Why, Words, VALUE,
 };
 use crate::agent::{self, AgentDecl};
@@ -343,7 +343,7 @@ impl<'a> CheckerCx<'_, 'a> {
         // An unknown return type is the resolver's.
         let rets = &sig.rets;
         // An unclosed slot has no end to point at, and is the parser's error.
-        let reaches_end = block.closed && !terminates(block);
+        let reaches_end = block.closed && !self.checker.terminates(self.sc.file, block);
         if !rets.is_empty() && !rets.contains(&Type::Unknown) && reaches_end {
             let end = block.span.end;
             self.checker.push(

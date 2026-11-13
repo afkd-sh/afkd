@@ -84,7 +84,7 @@ enum StdTy {
     Same,
     /// A list of the value type of the call's map.
     Values,
-    /// `never`: `fail`'s, which never returns.
+    /// `!`: `fail`'s, which never returns.
     Never,
     /// `sh`'s command, a `str`; a list is `exec`'s.
     Command,

@@ -1,0 +1,62 @@
+// case: check
+// spec: 8.1, 7.10
+// A proc declared `-> !` never returns: every path through its body ends in a statement
+// that is a call typed `!`, `fail(…)` or a call of another `-> !` proc, by its name or
+// through a proc value, or in an `if`/`else`, a `match` or a `with` each of whose blocks
+// ends so.
+import "afkd"; import "std:env"; import "service:manual"
+
+Verdict :: enum { blocked, approved, rejected }
+
+stop :: proc(why: str) -> ! {
+  fail(why)
+}
+
+die :: proc(msg: str) -> ! {
+  stop("died: #{msg}")
+}
+
+refuse :: proc(v: Verdict, reason: str) -> ! {
+  match v {
+    .blocked => die("blocked — #{reason}")
+    .approved => fail("approved, yet refused: #{reason}")
+    .rejected => stop("rejected — 日本 ✓")
+  }
+}
+
+either :: proc(ok: bool, reason: str) -> ! {
+  if ok {
+    die(reason)
+  } else if reason == "" {
+    fail()
+  } else {
+    (stop(reason))
+  }
+}
+
+through :: proc(on_err: proc(why: str) -> !, why: str) -> ! {
+  on_err(why)
+}
+
+scoped :: proc(reason: str) -> ! {
+  $ echo "about to stop"
+  with env.vars({ LANG: "C" }) {
+    die("in a scope: #{reason}")
+  }
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    mode := env.get("STOP_MODE") ?? ""
+    if mode == "refuse" {
+      refuse(.rejected, "refused in #{run.scratch_dir}")
+    }
+    if mode == "either" {
+      either(true, "twice")
+    }
+    if mode == "scoped" {
+      scoped("once")
+    }
+    through(die, "passed as a value — ✓")
+  }
+}

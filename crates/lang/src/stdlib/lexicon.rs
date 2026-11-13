@@ -155,12 +155,12 @@ fn section<'a>(
 }
 
 /// A function's signature as the reference writes it:
-/// `fs.read_file(path: str) -> Result[str, fs.Error]`. A function that returns nothing,
-/// or never returns, writes no arrow; one whose type is taken from its collection writes
-/// `List[T]`, one that returns the number it was given writes `int or float`, one that
-/// returns a value of the type it was given writes `T`, an agent's session, which replies
-/// as the agent it was given does, writes `[T]` on both, and `bind`, which sets parameters
-/// of its proc by name, writes `param=value, …` and a `proc(…)`.
+/// `fs.read_file(path: str) -> Result[str, fs.Error]`. A function that returns nothing
+/// writes no arrow, and one that never returns `-> !`; one whose type is taken from its
+/// collection writes `List[T]`, one that returns the number it was given writes `int or
+/// float`, one that returns a value of the type it was given writes `T`, an agent's session,
+/// which replies as the agent it was given does, writes `[T]` on both, and `bind`, which
+/// sets parameters of its proc by name, writes `param=value, …` and a `proc(…)`.
 fn written(f: &StdFn) -> String {
     // `bind` sets any of its proc's parameters by name.
     if f.binds_a_proc() {
@@ -177,7 +177,7 @@ fn written(f: &StdFn) -> String {
         return text;
     }
     match f.signature().rets.as_slice() {
-        [] | [Type::Never] => {}
+        [] => {}
         _ if f.returns_its_number() => text.push_str(" -> int or float"),
         [Type::Result(_, error)] if f.takes_a_type() => {
             let _ = write!(text, " -> Result[T, {error}]");
@@ -364,7 +364,7 @@ mod tests {
             written_as(Some("git"), "add"),
             "git.add(paths: List[str]) -> git.Error?"
         );
-        assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\")");
+        assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\") -> !");
         assert_eq!(written_as(None, "delete_key"), "delete_key(m, key)");
         assert_eq!(
             written_as(Some("json"), "strings"),

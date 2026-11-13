@@ -174,6 +174,7 @@ impl<'a> Checker<'a> {
             | TypeKind::Bool
             | TypeKind::String
             | TypeKind::Duration
+            | TypeKind::Never
             | TypeKind::Error => None,
         }
     }

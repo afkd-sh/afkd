@@ -582,6 +582,7 @@ fn ty(ty: &Type) -> String {
             };
             format!("proc({}){ret}", params.join(", "))
         }
+        TypeKind::Never => "!".into(),
         TypeKind::Error => "<error>".into(),
     }
 }

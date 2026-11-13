@@ -1,9 +1,9 @@
 //! The types the checker gives expressions (lang-v2 §5.1), and how they relate. [`Type`]
 //! is richer than the written type: it also has `afkd.Scope`, which only `with` takes,
 //! [`Type::Unknown`] for whatever is already reported, which fits everywhere so it only
-//! silences, and [`Type::Never`] for `fail(…)`. Enums, structs and schemas are nominal,
-//! procs structural, collections covariant since values are copied, and a `T` fits a
-//! `T?` but never the reverse.
+//! silences, and [`Type::Never`], `!`, for `fail(…)` and a proc that never returns. Enums,
+//! structs and schemas are nominal, procs structural, collections covariant since values
+//! are copied, and a `T` fits a `T?` but never the reverse.
 
 use std::fmt;
 use std::sync::Arc;
@@ -106,8 +106,8 @@ pub enum Type {
     Scope,
     /// `proc(name: T, …) -> R` (§8.1): what a named proc is as a value.
     Proc(Arc<ProcSig>),
-    /// `never`: what `fail(…)` gives (§7.10); fits every type, and joins to the other
-    /// side. A name for the docs and diagnostics only: no source writes it.
+    /// `!`: what `fail(…)` and a call of a proc declared `-> !` give (§7.10, §8.1); fits
+    /// every type, and joins to the other side. Written only after a proc's `->`.
     Never,
     /// Already reported, or not typeable here; fits everything.
     Unknown,
@@ -153,6 +153,7 @@ impl Type {
                     .map(|ty| Self::from_ast(ty, named))
                     .collect(),
             })),
+            TypeKind::Never => Self::Never,
             TypeKind::Error => Self::Unknown,
         }
     }
@@ -704,7 +705,7 @@ impl fmt::Display for Type {
             Self::Session(kind, reply) => typed(f, &kind.type_name("Session"), reply),
             Self::Scope => f.write_str("afkd.Scope"),
             Self::Proc(sig) => write!(f, "{sig}"),
-            Self::Never => f.write_str("never"),
+            Self::Never => f.write_str("!"),
             // Never shown: a mismatch with it is never reported.
             Self::Unknown => f.write_str("unknown"),
         }
@@ -1458,8 +1459,12 @@ mod tests {
         assert!(Type::Never.fits(&Type::Never));
         assert_eq!(Type::optional(Type::Never), Type::Never);
         assert!(Type::Never.ordered() && Type::Never.interpolates() && Type::Never.comparable());
-        assert_eq!(Type::Never.to_string(), "never");
-        assert_eq!(with_article(&Type::Never), "a never");
+        assert_eq!(Type::Never.to_string(), "!");
+        assert_eq!(with_article(&Type::Never), "a !");
+        let die = proc_type(&[("msg", Type::String)], vec![Type::Never]);
+        assert_eq!(die.to_string(), "proc(msg: str) -> !");
+        let bail = proc_type(&[("msg", Type::String)], vec![Type::Bool]);
+        assert!(die.fits(&die) && !die.fits(&bail) && !bail.fits(&die));
     }
 
     #[test]

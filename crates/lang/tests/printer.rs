@@ -1919,6 +1919,25 @@ poll :: proc(cmd: str, limit := shared.TRIES, home := env.get("HOME"), tries := 
 }
 
 #[test]
+fn a_proc_that_never_returns_prints_its_bang() {
+    // `-> !` (lang-v2 §8.1) prints as written, after a proc and after a proc type, and an
+    // optional proc type that returns `!` keeps its parentheses.
+    let src = r#"stop :: proc(why: str) -> ! {
+  fail("stopped: #{why} — 日本 ✓")
+}
+
+through :: proc(on_err: proc(why: str) -> !, later: (proc() -> !)?) -> ! {
+  on_err("through")
+}
+"#;
+    assert_format(src, src);
+    assert_format(
+        "stop :: proc(why: str)  ->  ! {\n  fail(why)\n}\n",
+        "stop :: proc(why: str) -> ! {\n  fail(why)\n}\n",
+    );
+}
+
+#[test]
 fn the_fail_expression_form_round_trips() {
     // `fail(…)` inside an expression (lang-v2 §7.10) prints as written.
     let src = r##"import "std:env"

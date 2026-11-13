@@ -331,6 +331,16 @@ daemon.afkd:5:31: error: a reply type is written in brackets
 count :: proc(a: claude.Agent -> List[Bad_File]) -> int {
                               ^^^^^^^^^^^^^^^^^
   hint: write claude.Agent[List[Bad_File]]
+== parser/bang_written_as_a_type ==
+daemon.afkd:2:6: error: `!` is written only after the `->` of a proc or a proc type
+  x: ! = fail("日本 ✓")
+     ^
+  hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+== parser/bang_made_optional ==
+daemon.afkd:1:27: error: `!` is never optional
+die :: proc(msg: str) -> !? {
+                          ^
+  hint: drop the ?
 == parser/set_of_strings_as_a_type ==
 daemon.afkd:1:22: error: a type is not a set of strings
 ship :: proc(target: "staging" | "Production — 本番") {
@@ -1387,6 +1397,16 @@ daemon.afkd:5:1: error: proc "label" can reach its end without returning str
 }
 ^
   hint: end the body on its value, or every path with return or fail(…)
+== check/bang_proc_can_reach_its_end ==
+daemon.afkd:5:1: error: proc "die" returns !, but can reach its end
+}
+^
+  hint: end every path with fail(…) or a call to a proc that returns !
+== check/bang_proc_returns ==
+daemon.afkd:3:5: error: proc "die" returns !, so it never returns
+    return
+    ^^^^^^
+  hint: end this path with fail(…) or a call to a proc that returns !, not return
 == check/proc_last_line_gives_nothing ==
 daemon.afkd:4:3: error: proc "report" returns int, but its last line gives nothing
   io.println("✓ 完了 #{n}")
@@ -1534,6 +1554,11 @@ daemon.afkd:2:8: error: fail never returns, so it has no value to bind
   x := fail("no branch — 日本 ✓")
        ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call it on a line of its own: fail("no branch — 日本 ✓")
+== check/never_given_has_none_to_bind ==
+daemon.afkd:2:8: error: this never gives a value, so there is none to bind
+  n := -fail("negated — 日本 ✓")
+       ^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: end the path on a line of its own, as in fail(…)
 == check/handle_from_a_literal ==
 daemon.afkd:4:22: error: a kanban.Card cannot be built from a literal
   _ = kanban.comment("card-1", "landed ✓")
@@ -2760,6 +2785,11 @@ daemon.afkd:3:3: warning: code after fail(…) never runs
   $ echo #{card}
   ^^^^^^^^^^^^^^
   note: fail(…) ends the run here (daemon.afkd:2)
+== warn/code_after_a_bang_call ==
+daemon.afkd:7:3: warning: code after die(…) never runs
+  $ echo #{card}
+  ^^^^^^^^^^^^^^
+  note: die(…) ends the run here (daemon.afkd:6)
 == warn/as_names_the_default ==
 daemon.afkd:1:20: warning: "as shared" renames nothing: the import binds shared without it
 import "shared" as shared

@@ -558,6 +558,9 @@ pub enum TypeKind {
     /// `proc(params) -> T`: a proc value's type (lang-v2 §5.1), or a code slot's signature
     /// as the whole type of a schema's field (lang-v2 §5.11). Boxed, so no type grows.
     Proc(Box<ProcType>),
+    /// `!`: the return type of a proc that never returns (lang-v2 §8.1), written only alone
+    /// after the `->` of a proc or a proc type.
+    Never,
     /// Stands in for a type that could not be read; the error is already reported.
     Error,
 }

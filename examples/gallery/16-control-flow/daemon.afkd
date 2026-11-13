@@ -7,7 +7,7 @@
 //   !<cond>                 inverts it.
 //   ( ... )                 grouping. Precedence: ! > && > ||.
 //   } else { ... }          the else block runs when the if block was skipped.
-//   fail() / fail(reason)   end the run with an explicit fault. Its type is `never`:
+//   fail() / fail(reason)   end the run with an explicit fault. Its type is `!`:
 //                           it never returns, so it also stands where a value is
 //                           wanted, as in `x ?? fail(reason)`.
 //

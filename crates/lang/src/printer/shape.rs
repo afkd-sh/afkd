@@ -423,7 +423,8 @@ fn ty(t: &mut Type) {
         | TypeKind::Float
         | TypeKind::Bool
         | TypeKind::String
-        | TypeKind::Duration => {}
+        | TypeKind::Duration
+        | TypeKind::Never => {}
     }
 }
 
