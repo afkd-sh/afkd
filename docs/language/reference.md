@@ -43,7 +43,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 **Part 2: declarations and definitions**
 
 5. [Declarations and constants](#5-declarations-and-constants): [declarations](#51-declarations), [constants](#52-constants), [settings bodies](#53-settings-bodies), [schemas](#54-schemas), [schema instances](#55-schema-instances), [local definitions](#56-local-definitions)
-6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing), [`bind`](#66-bind)
+6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing), [`fn.partial`](#66-fnpartial)
 7. [Agents and replies](#7-agents-and-replies): [making an agent](#71-making-an-agent), [agent settings](#72-agent-settings), [calling an agent](#73-calling-an-agent), [results and spend](#74-results-and-spend), [sessions](#75-sessions), [procs as tools](#76-procs-as-tools)
 8. [Sandboxes](#8-sandboxes): [declaring a sandbox](#81-declaring-a-sandbox), [applying a sandbox](#82-applying-a-sandbox)
 9. [Queues](#9-queues): [declaring a queue](#91-declaring-a-queue), [joining a queue](#92-joining-a-queue), [capacity at run time](#93-capacity-at-run-time), [a block on a lane](#94-a-block-on-a-lane)
@@ -282,7 +282,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | --- | --- |
 | Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
 | Definition kinds | `sandbox` `queue` `service` |
-| Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` `bind` |
+| Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
 
 `sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
@@ -2315,7 +2315,7 @@ constant = identifier '::' expr
 
 A constant names a value that is known at load.
 
-- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Five kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); a `bind` of load-time values (§6.6); and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
+- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Five kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); an `fn.partial` of load-time values (§6.6); and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
 - **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `str?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `str`.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
 - **No cycles.** A constant that depends on itself, directly, through other constants or through a proc it calls, is an error that names the chain, each proc on it too. A proc's reads count whatever branch would run.
@@ -2324,7 +2324,7 @@ A constant names a value that is known at load.
 
 **Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
-- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, `bind`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, and the `fn` functions, whose procs are written in the call: by name, as a `bind` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name.
+- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, and the `fn` functions, whose procs are written in the call: by name, as an `fn.partial` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name.
 - **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec` and `delete_key`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, an `fn` function's proc held in a constant, a local or a parameter, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
 - **A std function at load** computes as in a run, from the same arguments, to the same value. One that can fail returns its error, which `??` and `match` read, and a fault fails the load as `fail` does. An empty list's `math.sum` is `0` or `0.0` by the item type its list is written with, as in a run: a parameter's or a local's type, `xs: List[float] = [ ]`, or the return type of the proc whose call gives the list, followed through untyped locals, constants and type aliases. An empty list written with no type, such as a `for` variable's, is refused.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
@@ -2794,7 +2794,7 @@ die :: proc(msg: str) -> ! {
 - **Defaults last.** Among the positional parameters, those with a default come after those without.
 - **Named-only.** A `~` before the name, `~pause := 5s`, makes a parameter named-only: a call passes it as `pause=1s`, without the `~`, never by position (§3.7). Named-only parameters come after every positional one, and may be required, with no default: `~into: str`.
 - **The proc's type** writes each parameter as the proc declares it, a default as `= _` (§2.7): `retry` below is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`.
-- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), a `bind` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
+- **Load-time defaults.** A default is a load-time value, as a constant's is (§5.2): a literal, a constant, `env.get(…)`, a named proc (§6.4), a schema instance (§5.5), an `fn.partial` of these (§6.6), or a call of a top-level proc or of a std function that runs at load, which runs at load (§5.2), never another call, a local or a definition such as an agent, a sandbox, a service or a queue. It is evaluated at load, and again at each reload, so a proc's call gives what it gave on the machine that loaded the config, and what it gives is checked against the parameter's type.
 - **Annotate what the default does not show.** An enum default, an empty list or map, a `nil` and an int where a float goes are written with their type: `target: Target = .staging`, `hint: str? = nil`.
 - **Locals.** A parameter is a local of the proc's body: the proc may assign it, and only its own copy changes (§2.12).
 - **No variadics.** A proc takes as many arguments as it declares parameters, and a list parameter takes many items.
@@ -2887,8 +2887,8 @@ A named proc is a value of its whole proc type (§2.7) wherever a value of that 
 - A top-level proc, an imported one (`deploy.ship`) and a local proc in scope are values. A value is known at load, as the definition it names is.
 - `f := retry` gives `f` the proc's whole type, its `~` parameters and defaults included: `retry` of §6.2 is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. So every call that loads on `retry` loads on `f` and binds the same way, and every call that fails on one fails on the other with the same message.
 - **Where a type is written,** a proc fits it by §2.7: the same parameters and returns, and a default for every parameter the type marks `= _`. `retry` fits `proc(cmd: str, tries: int) -> bool` too, whose calls always pass `tries`, and a proc with no default for `tries` does not fit `proc(cmd: str, tries: int = _) -> bool`.
-- **Bound procs.** `bind(p, name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `bind(comment, card=card)` is a `proc(text: str) -> str`.
-- **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `fn` package's functions take a proc value and call it, or compose two (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
+- **Bound procs.** `fn.partial(p, name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `fn.partial(comment, card=card)` is a `proc(text: str) -> str`.
+- **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `fn` package's functions take a proc value and call it, compose two, or set some of one's parameters (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
 - **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it. A bound proc carries the values bound and nothing else (§6.6).
 - **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), its arguments bound as a direct call's are (§3.7). A parameter the value's type marks `= _` may be left out, and the proc the value holds fills it with its own default, so two procs of one type with different defaults each use their own. For the call graph, it reaches every proc that the program uses as a value anywhere, in any package, whose type fits the value's, so a cycle closed through a value is the recursion error.
 - A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).
@@ -2999,19 +2999,21 @@ publish :: proc(dir: str) {
 - `proc "<name>" takes an afkd.Run, and on_start has no run` (§10.3).
 - `unknown name "run"`, for run data a proc did not take as a parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run`.
 
-### 6.6 `bind`
+### 6.6 `fn.partial`
 
-`bind(p, name=value, …)` sets some of proc `p`'s parameters and gives a proc value of the rest. With `comment :: proc(card: Card, text: str) -> str`, `f := bind(comment, card=card)` is a `proc(text: str) -> str`, and `f("hello")` calls `comment(card, "hello")`.
+`fn.partial(p, name=value, …)`, of `import "std:fn"` (§14.21), sets some of proc `p`'s parameters and gives a proc value of the rest. With `comment :: proc(card: Card, text: str) -> str`, `f := fn.partial(comment, card=card)` is a `proc(text: str) -> str`, and `f("hello")` calls `comment(card, "hello")`.
 
-- **`p` is a proc, by its name.** A top-level proc, an imported one (`deploy.ship`) or a local proc in scope (§5.6). `bind` sets parameters by the names `p`'s declaration writes, and a proc type keeps no positional parameter's name (§2.7), so a value of a proc type, a parameter, a local or a field, is refused, and so is anything that is no proc.
+- **`p` is a proc, by its name.** A top-level proc, an imported one (`deploy.ship`) or a local proc in scope (§5.6). `fn.partial` sets parameters by the names `p`'s declaration writes, and a proc type keeps no positional parameter's name (§2.7), so a value of a proc type, a parameter, a local or a field, is refused, and so is anything that is no proc.
 - **Each parameter by name.** Every other argument sets one of `p`'s parameters, positional or named-only, by name, to a value of its type: `text="hi"`, or `card=card` for the `card` in scope (§3.7). Each is set once, in any order.
-- **The rest is the value's type.** The value is a `proc(…)` of the parameters left unset, in order, each as `p`'s type writes it, and of `p`'s return types: `bind(notify, text="hi")` is a `proc(~via: str, ~loud: bool = _) -> str`. A default counts, as it does for `p` itself (§6.4), and `bind(p)`, which sets nothing, is `p`'s value.
-- **Copies, not variables.** The values are evaluated when `bind` runs, left to right, and copied (§2.12): a later assignment to `card` does not reach `f`. A bound proc carries the values bound and nothing else, so a proc value is still no closure (§6.4).
-- **Wherever a proc value goes.** An argument, a return value, a local, a list or map item, a struct field. A `bind` whose values are all known at load is known at load itself, so a constant or a parameter's default may hold one: `PAGER :: bind(notify, via="pager", loud=true)`.
-- **Calls through it.** A call runs `p` with the values bound and the call's arguments, bound as for any proc value (§6.4), in the caller's context, and its node is named after `p` (§6.5). `bind(p, …)` uses `p` as a value of the type it gives, so a call through a value of that type reaches `p`, and a cycle closed that way is the recursion error (§6.3).
+- **The rest is the value's type.** The value is a `proc(…)` of the parameters left unset, in order, each as `p`'s type writes it, and of `p`'s return types: `fn.partial(notify, text="hi")` is a `proc(~via: str, ~loud: bool = _) -> str`. A default counts, as it does for `p` itself (§6.4), and `fn.partial(p)`, which sets nothing, is `p`'s value.
+- **Copies, not variables.** The values are evaluated when `fn.partial` runs, left to right, and copied (§2.12): a later assignment to `card` does not reach `f`. A bound proc carries the values bound and nothing else, so a proc value is still no closure (§6.4).
+- **Wherever a proc value goes.** An argument, a return value, a local, a list or map item, a struct field. An `fn.partial` whose values are all known at load is known at load itself, so a constant or a parameter's default may hold one: `PAGER :: fn.partial(notify, via="pager", loud=true)`.
+- **Calls through it.** A call runs `p` with the values bound and the call's arguments, bound as for any proc value (§6.4), in the caller's context, and its node is named after `p` (§6.5). `fn.partial(p, …)` uses `p` as a value of the type it gives, so a call through a value of that type reaches `p`, and a cycle closed that way is the recursion error (§6.3).
 
 <!-- validate: decl -->
 ```afkd
+import "std:fn"
+
 Card :: struct { id: str, title: str }
 
 comment :: proc(card: Card, text: str) -> str {
@@ -3023,33 +3025,33 @@ notify :: proc(text: str, ~via: str, ~loud := false) -> str {
   "#{via}: #{text}"
 }
 
-PAGER :: bind(notify, via="pager", loud=true)
+PAGER :: fn.partial(notify, via="pager", loud=true)
 
 announce :: proc(say: proc(text: str) -> str, text: str) {
   $ echo #{say(text)}
 }
 
 claimed :: proc(card: Card) {
-  f := bind(comment, card=card)
+  f := fn.partial(comment, card=card)
   card = Card{ id: "other", title: "日本 ✓" }
   announce(f, "claimed")
   announce(PAGER, "up — 起動")
 }
 ```
 
-`announce(f, "claimed")` prints the `id` of the card `claimed` was passed: the assignment after the `bind` does not reach `f`.
+`announce(f, "claimed")` prints the `id` of the card `claimed` was passed: the assignment after the `fn.partial` does not reach `f`.
 
 **Errors**
 
-- `bind's first argument is a proc, and 3 is an int`. Hint: `name a proc declared with ::, as in bind(comment, card=card)`. For a value of a proc type, `bind's first argument is a proc, and check is a proc(dir: str) -> bool value`, whose hint adds `: a proc value's type keeps no positional parameter names`.
-- `missing argument p of bind`, for `bind()`, with the same hint; and `p is positional`, for `bind(p=comment)`. Hint: `pass it in its place`.
+- `fn.partial's first argument is a proc, and 3 is an int`. Hint: `name a proc declared with ::, as in fn.partial(comment, card=card)`. For a value of a proc type, `fn.partial's first argument is a proc, and check is a proc(dir: str) -> bool value`, whose hint adds `: a proc value's type keeps no positional parameter names`.
+- `missing argument p of fn.partial`, for `fn.partial()`, with the same hint; and `p is positional`, for `fn.partial(p=comment)`. Hint: `pass it in its place`.
 - `comment has no parameter "crad"`. Hint: `did you mean "card"?`, else `its parameters are card and text`.
-- `bind sets card twice`, with a note at the first. Hint: `drop one of them`.
-- `bind sets each parameter by name`, for `bind(comment, card)`. Hint: `write card=card`, the parameter in the argument's place, or `write card="c-1"`; past the last positional parameter, `its parameters are card and text`.
-- `a named argument takes no ~`, for `bind(comment, ~card=c)` (§3.7).
-- `expected str, found int`, for `bind(comment, text=5)`, with the note `parameter text of comment is declared here`.
-- `recursive call: count -> count`, for a call through `bind(count, n=n + 1)` inside `count` (§6.3).
-- `prelude function "bind" is not a value` (§3.7).
+- `fn.partial sets card twice`, with a note at the first. Hint: `drop one of them`.
+- `fn.partial sets each parameter by name`, for `fn.partial(comment, card)`. Hint: `write card=card`, the parameter in the argument's place, or `write card="c-1"`; past the last positional parameter, `its parameters are card and text`.
+- `a named argument takes no ~`, for `fn.partial(comment, ~card=c)` (§3.7).
+- `expected str, found int`, for `fn.partial(comment, text=5)`, with the note `parameter text of comment is declared here`.
+- `recursive call: count -> count`, for a call through `fn.partial(count, n=n + 1)` inside `count` (§6.3).
+- `fn.partial is a function`, for `fn.partial` read without a call. Hint: `call it: fn.partial(…)` (§14.21).
 
 ## 7. Agents and replies
 
@@ -3458,7 +3460,7 @@ The call to `coder` continues the card's own conversation, `chat` one that ends 
 
 ```text
 tools_arg = 'tools' '=' '[' [ tool { ',' tool } [ ',' ] ] ']'
-tool      = proc_name | 'bind' '(' proc_name { ',' named_arg } ')'   (§6.6)
+tool      = proc_name | 'fn' '.' 'partial' '(' proc_name { ',' named_arg } ')'   (§6.6)
 ```
 
 An agent calls the procs it is given: `tools` hands a claude or codex agent a list of procs, and the agent decides when to call one, with the arguments it picks, and reads what it returns. The config's own code does the work, typed as every other call is.
@@ -3491,18 +3493,19 @@ fix_ci :: service(manual) {
 }
 ```
 
-- **What it takes.** `tools` is a list written in place, each item a proc named directly, as `run_check`, `deploy.ship` or a local proc in scope (§5.6), or a `bind` of one (§6.6). A proc with a named-only parameter is taken as any proc value is (§6.4). A claude or codex agent takes it, declared or local, and so does a call to one, whose list takes the place of the agent's for that call (§7.3). `tools=[ ]` gives no tools, and at a call takes the agent's away. An agent of a plugin's kind takes no procs, but a manifest that declares a setting `tools` keeps it: there `tools` is that setting, of the manifest's type, as any other it declares (§7.2).
+- **What it takes.** `tools` is a list written in place, each item a proc named directly, as `run_check`, `deploy.ship` or a local proc in scope (§5.6), or an `fn.partial` of one (§6.6). A proc with a named-only parameter is taken as any proc value is (§6.4). A claude or codex agent takes it, declared or local, and so does a call to one, whose list takes the place of the agent's for that call (§7.3). `tools=[ ]` gives no tools, and at a call takes the agent's away. An agent of a plugin's kind takes no procs, but a manifest that declares a setting `tools` keeps it: there `tools` is that setting, of the manifest's type, as any other it declares (§7.2).
 - **A tool's name** is its proc's, as declared: `run_check`, and `ship` for `deploy.ship`. Two tools of one name in one list are an error.
 - **Its description** is the proc's description (§1.2), then a blank line and `Returns: ` with its `@return` text, for a proc that returns a value.
-- **Its input** is a JSON object of the proc's parameters, in order, but those a `bind` sets: each a property named after its parameter, of its type's JSON schema as a typed reply's struct field is written (§7.4), described by its `@param` text, joined with a described type's own as a field's is. A positional parameter is required even when it has a default: only a named-only one with a default is optional, and when the agent leaves it out it takes its default. No other property is allowed.
+- **Its input** is a JSON object of the proc's parameters, in order, but those an `fn.partial` sets: each a property named after its parameter, of its type's JSON schema as a typed reply's struct field is written (§7.4), described by its `@param` text, joined with a described type's own as a field's is. A positional parameter is required even when it has a default: only a named-only one with a default is optional, and when the agent leaves it out it takes its default. No other property is allowed.
 - **Its result** is the proc's value, written as `json.encode` writes it (§14.10). A proc that returns nothing answers with nothing.
-- **A tool is described.** A proc in `tools` has a description, an `@param` for each parameter the agent sets and an `@return` when it returns a value, and each of those parameters and its return type is JSON data, as a reply's type is (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `List`, `Map` or `T?` of them. A proc that returns several values has no JSON form. A parameter a `bind` sets needs neither an `@param` nor a JSON form, so `bind(comment, card=card)` hands the agent a tool of `text` alone, whatever type `card` has.
+- **A tool is described.** A proc in `tools` has a description, an `@param` for each parameter the agent sets and an `@return` when it returns a value, and each of those parameters and its return type is JSON data, as a reply's type is (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `List`, `Map` or `T?` of them. A proc that returns several values has no JSON form. A parameter an `fn.partial` sets needs neither an `@param` nor a JSON form, so `fn.partial(comment, card=card)` hands the agent a tool of `text` alone, whatever type `card` has.
 - **Naming a proc there is no call.** The agent decides whether to call it, so naming it in `tools` is neither a call of the proc nor a use of it as a value for §6.3's recursion rule: a tool may make an agent with itself among its tools.
-- **When it is known.** A declared agent's tools are known at load: each proc, and each `bind`'s values, which are load-time values (§6.6). A local agent's and a call's are evaluated as the call runs, each `bind`'s values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `creator(prompt, tools=[ bind(comment, card=card) ])`.
+- **When it is known.** A declared agent's tools are known at load: each proc, and each `fn.partial`'s values, which are load-time values (§6.6). A local agent's and a call's are evaluated as the call runs, each `fn.partial`'s values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `creator(prompt, tools=[ fn.partial(comment, card=card) ])`.
 
 ```afkd
 import "afkd"
 import "agent:claude"
+import "std:fn"
 import "@acme/kanban"
 
 /// Posts a comment on the card.
@@ -3523,7 +3526,7 @@ groom :: service(kanban) {
   on_run proc(run: afkd.Run, card: kanban.Card) {
     _ = creator(
       "Groom «#{card.title}», and comment what is missing.",
-      tools=[ bind(comment, card=card) ],
+      tools=[ fn.partial(comment, card=card) ],
     )
   }
 }
@@ -3544,13 +3547,13 @@ At run time:
 
 - `tools is a list of procs written in place`, for any other value, a constant or local holding a list included. Hint: `write tools=[ run_check, … ]`.
 - `an agent's own tools go in allow`, for a list of strings on a claude agent, reported once at `tools`, or at each string among procs. Hint: `write allow=[ "Read", "Grep" ]` (§7.2).
-- `tools takes procs, and 7 is an int`, for an item that is no proc, a string on codex or at a call among them, and `tools takes procs, and int.to_str is a std function`. Hint: `name a proc, as in tools=[ run_check ], or bind(…) one`.
-- `tools takes procs by name, and check is a proc(name: str) -> bool value`, for a local, parameter or field of a proc type. Hint: `name the proc in the list, or bind(…) it there: a tool's name and description come from its declaration`.
+- `tools takes procs, and 7 is an int`, for an item that is no proc, a string on codex or at a call among them, and `tools takes procs, and int.to_str is a std function`. Hint: `name a proc, as in tools=[ run_check ], or fn.partial(…) one`.
+- `tools takes procs by name, and check is a proc(name: str) -> bool value`, for a local, parameter or field of a proc type. Hint: `name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration`.
 - `tools holds two tools named run_check`. Hint: `a tool is known by its proc's name: keep one`.
 - `tool run_check has no /// description`. Hint: `describe it in /// lines directly above run_check :: proc(…)`.
 - `tool run_check has no @param for name`. Hint: `add /// @param name <what it is> above run_check`.
 - `tool run_check returns Check and has no @return`. Hint: `add /// @return <what it gives> above run_check`.
-- `tool ask takes agent, a claude.Agent, which has no JSON form`, and `tool file_row takes row, and Row.when is a duration, which has no JSON form`. Hint: `a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; bind(ask, agent=agent) sets it for the agent`.
+- `tool ask takes agent, a claude.Agent, which has no JSON form`, and `tool file_row takes row, and Row.when is a duration, which has no JSON form`. Hint: `a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(ask, agent=agent) sets it for the agent`.
 - `tool helper returns a claude.Agent, which has no JSON form`, and `tool split returns (str, str), which has no JSON form`. Hint: `a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `scribe.deep_agent takes no tools`, for an agent of a plugin kind whose manifest declares no setting `tools`, and `writer takes no tools` for a call to one, with the note `only a claude or codex agent calls procs as tools`. Hint: `drop tools, or make the agent with claude.agent(…) or codex.agent(…)`.
 
@@ -4694,7 +4697,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
 | `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper` | §14.19 |
 | `import "std:rnd"` | `rnd` | `rnd.int`, `rnd.float`, `rnd.uuid_v4` | §14.20 |
-| `import "std:fn"` | `fn` | `fn.map`, `fn.filter`, `fn.any`, `fn.all`, `fn.find`, `fn.sort_by`, `fn.compose` | §14.21 |
+| `import "std:fn"` | `fn` | `fn.map`, `fn.filter`, `fn.any`, `fn.all`, `fn.find`, `fn.sort_by`, `fn.compose`, `fn.partial` | §14.21 |
 | `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "service:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "service:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -5153,7 +5156,6 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) | yes |
 | `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ | yes |
 | `fail(reason := "failed") -> !` | ends the run with a fault (§4.9); it never returns | yes |
-| `bind(p, param=value, …) -> proc(…)` | a proc value of `p` with each parameter written after it set to a copy of its value (§6.6) | yes |
 | `.ok(value) -> Result[T, E]` | a result that worked, holding `value`; its `E` comes from where it stands (§2.13) | no |
 | `.err(error) -> Result[T, E]` | a result that did not, holding `error`; its `T` comes from where it stands (§2.13) | no |
 
@@ -6586,14 +6588,16 @@ main :: proc(args: List[str]) {
 | `fn.find(xs: List[T], test: proc(x: T) -> bool) -> T?` | the first item of `xs` that passes `test`, or `nil` | yes |
 | `fn.sort_by(xs: List[T], key: proc(x: T) -> K) -> List[T]` | the items of `xs` in the order `sort` gives their keys, equal keys keeping their order | yes |
 | `fn.compose(f: proc(x: A) -> B, g: proc(y: B) -> C) -> proc(x: A) -> C` | a proc value that runs `f`, then `g` on its result | yes |
+| `fn.partial(p, param=value, …) -> proc(…)` | a proc value of `p` with each parameter written after it set to a copy of its value (§6.6) | yes |
 
-- **Each takes its proc as a proc value** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, a `bind(…)` (§6.6), a std value such as `int.to_str` (§14.9), an `fn.compose(…)`, or a value of a proc type held in a local, a parameter or a field. It calls the proc with positional arguments, in the caller's context (§6.5), as a call through a value: each call is a node of the run's tree named after the proc it holds.
+- **Each but `partial` takes its proc as a proc value** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, an `fn.partial(…)` (§6.6), a std value such as `int.to_str` (§14.9), an `fn.compose(…)`, or a value of a proc type held in a local, a parameter or a field. It calls the proc with positional arguments, in the caller's context (§6.5), as a call through a value: each call is a node of the run's tree named after the proc it holds.
 - **What fits.** The proc fits the shape its parameter writes as any proc fits a proc type (§2.7). `T` is the item type of `xs`, and `U`, `K`, `B` and `C` are the type of the one value the proc returns. So `keep` is a `proc(x: T) -> bool` exactly: a proc of another parameter type, of a second parameter, defaulted or not, of a `~` parameter, or that returns another type does not fit, and neither does one that returns nothing, several values or `!` where a letter after the arrow is wanted. A `sort_by` key is a `str`, an `int` or a `float`, which `sort` orders (§14.2), and `compose`'s `g` takes what its `f` returns.
 - **`map`, `filter` and `sort_by` give new lists** and leave `xs` as it was. `sort_by` calls `key` once for each item, then orders the items by their keys as `sort` orders a list: strings byte-wise and numbers from least to greatest. It is stable, so items with equal keys keep their order.
 - **`any`, `all` and `find` stop at the first item that settles them**: `any` and `find` at the first item that passes, `all` at the first that does not, and the proc is never called on the items after it. `any` of an empty list is `false`, `all` of one is `true` and `find` of one is `nil`.
+- **`partial` follows §6.6.** It sets some of a proc's parameters and gives a proc value of the rest, calling nothing: its proc is named directly, not passed as any proc value, and every other argument sets one of its parameters by name.
 - **`compose` calls nothing.** Its value carries `f` and `g` and nothing else, so it is no closure (§6.4). A call through it, `h(x)`, runs `f(x)`, then `g` on what `f` returned, each its own node. A call through a value of its type reaches what a call through `f` and through `g` reach, so a cycle closed through it is the recursion error (§6.3).
 - **The proc's failure is the caller's.** A `fail` in the proc, or a fault, fails the run as at a direct call (§4.13), with the proc's own reason.
-- **At load** (§5.2), each runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc an `fn` function calls at load is written in the call: by its name, as a `bind` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). `compose` calls nothing, so a constant may hold `fn.compose(build, ship)` whatever `build` does.
+- **At load** (§5.2), each runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc an `fn` function calls at load is written in the call: by its name, as an `fn.partial` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). `compose` calls nothing, so a constant may hold `fn.compose(build, ship)` whatever `build` does.
 - **A file that imports `std:fn` cannot also name a local, a parameter or a local definition `fn`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "std:fn" as each`. `fn` before a name at the top level is still the error that says a proc is declared with `::` (§1.6).
 
 ```afkd

@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn a_proc_an_agent_calls_as_a_tool_is_reached() {
         let config = load_src(&format!(
-            "{}; import \"agent:claude\"; import \"std:io\"\n\n\
+            "{}; import \"agent:claude\"; import \"std:io\"; import \"std:fn\"\n\n\
              /// Lints.\n/// @return Whether it passed.\n\
              lint :: proc() -> bool {{\n  return deep()\n}}\n\n\
              deep :: proc() -> bool {{\n  return true\n}}\n\n\
@@ -428,7 +428,7 @@ mod tests {
              on_run proc(run: afkd.Run) {{\n    \
              _ = coder(\"one line\")\n    \
              local := claude.agent(tools=[ test ])\n    \
-             _ = local(\"another\", tools=[ bind(say, card=\"c-1\") ])\n  }}\n}}\n",
+             _ = local(\"another\", tools=[ fn.partial(say, card=\"c-1\") ])\n  }}\n}}\n",
             crate::testconfig::kind_imports("interval")
         ));
         let service = &config.services[0];

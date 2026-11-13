@@ -1,0 +1,23 @@
+// case: run
+// spec: 8.6, 8.1
+// A named-only parameter `fn.partial` leaves unset stays in the partial's type as the proc
+// writes it, its default included: a call through the partial that leaves it out takes the
+// default, and one may set it by name, an enum's member by its shorthand.
+import "afkd"; import "service:manual"
+import "std:fn"
+
+Effort :: enum { low, high }
+
+add :: proc(x: int, y: int, ~prompt := "Sum", ~effort := Effort.high) -> str {
+  if effort == Effort.low { return "#{prompt}: #{x + y}, low" }
+  "#{prompt}: #{x + y}, high"
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    add_one: proc(y: int, ~prompt: str = _, ~effort: Effort = _) -> str = fn.partial(add, x=1)
+    $ echo "#{add_one(10)}"
+    $ echo "#{add_one(10, effort=.low)}"
+    $ echo "#{add_one(-3, prompt="Summe — 合計", effort=.high)}"
+  }
+}

@@ -101,7 +101,7 @@ enum StdTy {
     Decoded,
     /// A value that is JSON data (§7.4): `json.encode`'s `value`.
     JsonData,
-    /// A proc named directly, whose parameters the call sets by name: `bind`'s `p`.
+    /// A proc named directly, whose parameters the call sets by name: `fn.partial`'s `p`.
     Proc,
     /// A proc value of the call's `Proc` argument, less the parameters the call sets.
     Bound,
@@ -394,7 +394,7 @@ impl StdFn {
     }
 
     /// Whether it gives a proc value of the proc it is passed, less the parameters it sets:
-    /// `bind` (§6.6).
+    /// `fn.partial` (§6.6).
     pub(crate) fn binds_a_proc(&self) -> bool {
         matches!(self.ret, Some(StdTy::Bound))
     }
@@ -416,10 +416,10 @@ impl StdFn {
         self.ns == Some(FN)
     }
 
-    /// Whether it calls the proc it is passed: every `fn` function but `compose`, which only
-    /// gives a proc value (§14.21).
+    /// Whether it calls the proc it is passed: every `fn` function but `compose` and
+    /// `partial`, which only give a proc value (§14.21).
     pub(crate) fn calls_its_proc(&self) -> bool {
-        self.higher() && !matches!(self.ret, Some(StdTy::Composed))
+        self.higher() && !matches!(self.ret, Some(StdTy::Composed | StdTy::Bound))
     }
 
     /// Each of its parameters that takes a proc (§14.21), by its index among its signature's
@@ -709,13 +709,6 @@ static FUNCTIONS: &[StdFn] = &[
         &[default("reason", StdTy::Str, "\"failed\"")],
         Some(StdTy::Never),
         "ends the run with a fault (§4.9); it never returns",
-    )),
-    loads(fun(
-        None,
-        "bind",
-        &[pos("p", StdTy::Proc)],
-        Some(StdTy::Bound),
-        "a proc value of `p` with each parameter written after it set to a copy of its value (§6.6)",
     )),
     // §14.2
     StdFn {
@@ -1757,6 +1750,13 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Composed),
         "a proc value that runs `f`, then `g` on its result",
     )),
+    loads(fun(
+        Some(FN),
+        "partial",
+        &[pos("p", StdTy::Proc)],
+        Some(StdTy::Bound),
+        "a proc value of `p` with each parameter written after it set to a copy of its value (§6.6)",
+    )),
 ];
 
 /// Old spellings that are errors naming the function they were renamed to:
@@ -2616,7 +2616,8 @@ mod tests {
     #[test]
     fn fn_holds_the_functions_that_take_or_give_a_proc() {
         // §14.21: each takes its list first and its proc after it, both positional, and all
-        // seven run at load. Six call their proc; `compose` only gives a proc value.
+        // seven run at load. Six call their proc; `compose` only gives a proc value, and so
+        // does `partial`, below.
         for (name, params) in [
             ("map", ["xs", "f"]),
             ("filter", ["xs", "keep"]),
@@ -2644,9 +2645,15 @@ mod tests {
         assert!(matches!(xs.ty, ParamTy::AnyList));
         let any = lookup(Some("fn"), "any").unwrap().signature();
         assert_eq!(any.rets, [Type::Bool]);
+        let partial = lookup(Some("fn"), "partial").unwrap();
+        assert!(partial.higher(), "fn.partial is an fn function");
+        assert!(partial.binds_a_proc(), "fn.partial gives a bound proc");
+        assert!(partial.at_load, "fn.partial runs at load");
+        assert!(!partial.calls_its_proc(), "fn.partial calls nothing");
+        assert!(!partial.value, "fn.partial is no value");
         assert_eq!(
             members("fn", agent::fixture()),
-            ["map", "filter", "any", "all", "find", "sort_by", "compose"]
+            ["map", "filter", "any", "all", "find", "sort_by", "compose", "partial"]
         );
         assert_eq!(namespaces_of("sort_by", agent::fixture()), ["fn"]);
         assert!(!lookup(None, "sort").unwrap().higher());
@@ -3089,7 +3096,6 @@ mod tests {
                 "int",
                 "float",
                 "fail",
-                "bind",
                 "env.get",
                 "int.from_str",
                 "int.to_str",
@@ -3136,6 +3142,7 @@ mod tests {
                 "fn.find",
                 "fn.sort_by",
                 "fn.compose",
+                "fn.partial",
             ],
             "the std functions marked to run at load"
         );

@@ -44,7 +44,7 @@ site :: service(manual) {
     if found != nil {
       $ echo found #{found.title}
     }
-    $ echo #{fn.any(cards, old)} #{fn.all(cards, old)} #{fn.all(cards, bind(title_set))}
+    $ echo #{fn.any(cards, old)} #{fn.all(cards, old)} #{fn.all(cards, fn.partial(title_set))}
     none: List[Card] = [ ]
     $ echo empty #{len(fn.map(none, said))} #{len(fn.filter(none, never))} #{len(fn.sort_by(none, age))} #{fn.any(none, never)} #{fn.all(none, never)} #{fn.find(none, never) == nil}
     loud := fn.compose(title, shout)

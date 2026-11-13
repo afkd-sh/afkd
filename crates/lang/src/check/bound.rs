@@ -1,4 +1,4 @@
-//! `bind(p, name=value, …)` (lang-v2 §8.6): a proc value of proc `p` with the parameters
+//! `fn.partial(p, name=value, …)` (lang-v2 §8.6): a proc value of proc `p` with the parameters
 //! the call names set, each to a copy of its value. `p` is named directly, since the call
 //! sets parameters by the names `p`'s declaration writes and a proc type keeps no positional
 //! one's (§2.7).
@@ -14,8 +14,8 @@ use crate::resolve::{and_list, flatten, member_key, Target};
 use crate::suggest::nearest;
 use crate::types::{with_article as a, ParamTy, ProcSig, SigParam, Type};
 
-/// What a `bind` sets (§8.6), as [`Checker::bind_of`] finds it.
-pub(super) struct BindOf<'a> {
+/// What an `fn.partial` sets (§8.6), as [`Checker::partial_of`] finds it.
+pub(super) struct PartialOf<'a> {
     /// The proc it names.
     pub(super) decl: &'a ast::Decl,
     /// The proc's parameters it leaves unset, in order.
@@ -24,34 +24,28 @@ pub(super) struct BindOf<'a> {
     pub(super) rets: Vec<Type>,
 }
 
-/// The hint of a `bind` whose first argument names no proc.
-const NAME_A_PROC: &str = "name a proc declared with ::, as in bind(comment, card=card)";
+/// The hint of an `fn.partial` whose first argument names no proc.
+const NAME_A_PROC: &str = "name a proc declared with ::, as in fn.partial(comment, card=card)";
 
 impl<'a> Checker<'a> {
-    /// Whether `callee` is the prelude's `bind`.
-    pub(super) fn is_bind(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
-        let ExprKind::Name(name) = &callee.kind else {
-            return false;
-        };
-        name != "_"
-            && sc.local(name).is_none()
-            && matches!(
-                self.lookup(sc.file, name, callee.span),
-                Some(Target::Prelude("bind"))
-            )
+    /// Whether `callee` is `std:fn`'s `partial`, through whatever name the file binds the
+    /// package as.
+    pub(super) fn is_partial(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
+        self.std_callee(sc, callee)
+            .is_some_and(|f| f.binds_a_proc())
     }
 
-    /// The type of `bind(args)`, the call `expr` (§8.6): a proc value of the proc its first
+    /// The type of `fn.partial(args)`, the call `expr` (§8.6): a proc value of the proc its first
     /// argument names, of that proc's parameters `args` leaves unset, in order, each as the
-    /// proc's type writes it (§2.7), and its return types, as [`bind_of`](Self::bind_of)
+    /// proc's type writes it (§2.7), and its return types, as [`partial_of`](Self::partial_of)
     /// finds them.
-    pub(super) fn bind_call(
+    pub(super) fn partial_call(
         &mut self,
         sc: &mut Scope<'a>,
         expr: &'a Expr,
         args: &'a [Arg],
     ) -> Type {
-        let Some(of) = self.bind_of(sc, expr, args) else {
+        let Some(of) = self.partial_of(sc, expr, args) else {
             return Type::Unknown;
         };
         let bound = Arc::new(ProcSig {
@@ -62,21 +56,21 @@ impl<'a> Checker<'a> {
         Type::Proc(bound)
     }
 
-    /// What `bind(args)`, the call `expr`, sets (§8.6): the proc its first argument names,
+    /// What `fn.partial(args)`, the call `expr`, sets (§8.6): the proc its first argument names,
     /// and that proc's parameters `args` leaves unset, in order. Its first argument names a
     /// proc, and every other argument sets one of the proc's parameters by name, once, to a
     /// value of its type. `None` for a call that names no proc, which is reported, or a proc
     /// read in its own defaults.
-    pub(super) fn bind_of(
+    pub(super) fn partial_of(
         &mut self,
         sc: &mut Scope<'a>,
         expr: &'a Expr,
         args: &'a [Arg],
-    ) -> Option<BindOf<'a>> {
+    ) -> Option<PartialOf<'a>> {
         let Some((first, rest)) = args.split_first() else {
             self.push(
                 sc.file,
-                Diagnostic::error(expr.span, "missing argument p of bind").hint(NAME_A_PROC),
+                Diagnostic::error(expr.span, "missing argument p of fn.partial").hint(NAME_A_PROC),
             );
             return None;
         };
@@ -125,7 +119,8 @@ impl<'a> Checker<'a> {
                 };
                 self.push(
                     sc.file,
-                    Diagnostic::error(arg.span, "bind sets each parameter by name").hint(hint),
+                    Diagnostic::error(arg.span, "fn.partial sets each parameter by name")
+                        .hint(hint),
                 );
                 self.expr(sc, &arg.value, None, VALUE);
                 continue;
@@ -141,7 +136,7 @@ impl<'a> Checker<'a> {
                 let note = format!("the first is here {}", self.at(sc.file, earlier.span));
                 self.push(
                     sc.file,
-                    Diagnostic::error(name.span, format!("bind sets {} twice", name.name))
+                    Diagnostic::error(name.span, format!("fn.partial sets {} twice", name.name))
                         .note(note)
                         .hint("drop one of them"),
                 );
@@ -171,7 +166,7 @@ impl<'a> Checker<'a> {
             .filter(|(_, arg)| arg.is_none())
             .map(|(param, _)| param.clone())
             .collect();
-        Some(BindOf {
+        Some(PartialOf {
             decl,
             unset,
             rets: sig.rets.clone(),
@@ -202,7 +197,7 @@ impl<'a> Checker<'a> {
         matches!(decl.value, DeclValue::Proc(_)).then_some(decl)
     }
 
-    /// Reports `first`, `bind`'s first argument, which names no proc: its type, typed here,
+    /// Reports `first`, `fn.partial`'s first argument, which names no proc: its type, typed here,
     /// says what it is, and a value of a proc type is told why it does not do.
     fn not_a_named_proc(&mut self, sc: &mut Scope<'a>, first: &'a Arg) {
         let ty = self.expr(sc, &first.value, None, VALUE);
@@ -222,7 +217,7 @@ impl<'a> Checker<'a> {
             sc.file,
             Diagnostic::error(
                 first.value.span,
-                format!("bind's first argument is a proc, and {shown} is {what}"),
+                format!("fn.partial's first argument is a proc, and {shown} is {what}"),
             )
             .hint(hint),
         );

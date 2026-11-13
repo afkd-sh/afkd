@@ -1,7 +1,7 @@
 // case: run
 // spec: 5.2, 14.21
 // The `fn` functions run at load as in a run: constants built with each of them, a proc
-// passed by its name, as a `bind` or as an `fn.compose` written in the call, and a proc
+// passed by its name, as an `fn.partial` or as an `fn.compose` written in the call, and a proc
 // called at load that calls one. A constant may hold a composed proc that runs a `$` line,
 // since holding it runs nothing; the run calls it through `fn.map` and directly, and passes
 // a std value, which only a run knows.
@@ -34,8 +34,8 @@ BY_AGE :: fn.map(fn.sort_by(CARDS, age), title)
 ANY_OLD :: fn.any(CARDS, old)
 ALL_OLD :: fn.all(CARDS, old)
 FOUND :: fn.find(CARDS, old)
-NONE :: fn.find(CARDS, bind(labelled, label="nope"))
-DOCS :: fn.map(fn.filter(CARDS, bind(labelled, label="docs")), title)
+NONE :: fn.find(CARDS, fn.partial(labelled, label="nope"))
+DOCS :: fn.map(fn.filter(CARDS, fn.partial(labelled, label="docs")), title)
 LOUD :: fn.map(CARDS, fn.compose(title, shout))
 NAMES :: titles(CARDS)
 SIZES :: fn.map([ "a", "日本" ], size)

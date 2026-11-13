@@ -17,11 +17,11 @@ use crate::stdlib::StdFn;
 type ProcCall<'p> = (ProcAt<'p>, Vec<(Option<&'p str>, Value)>);
 
 impl<'p> Resolver<'p, '_> {
-    /// The top-level procs `expr`, a proc an `fn` function is passed in `file`, runs when it
-    /// is called (§14.21), a name `is_local` holds being a local's: a proc by its name, the
-    /// proc of a `bind`, or the procs of an `fn.compose` of those. `None` for anything else:
-    /// a proc value held in a local, a parameter, a constant or a field, which a call at load
-    /// cannot follow, and a std value, which is not known at load (§6.4).
+    /// The top-level procs `expr`, a proc an `fn` function is passed in `file`, runs when it is
+    /// called (§14.21), a name `is_local` holds being a local's: a proc by its name, the proc of an
+    /// `fn.partial`, or the procs of an `fn.compose` of those. `None` for anything else: a proc
+    /// value held in a local, a parameter, a constant or a field, which a call at load cannot
+    /// follow, and a std value, which is not known at load (§6.4).
     pub(super) fn fn_procs(
         &self,
         file: FileId,
@@ -31,7 +31,7 @@ impl<'p> Resolver<'p, '_> {
         let expr = expr.unparen();
         if let ExprKind::Call { callee, args } = &expr.kind {
             return match self.callee(file, is_local, callee) {
-                Callee::Builtin("bind") => self.fn_procs(file, is_local, &args.first()?.value),
+                Callee::Builtin("partial") => self.fn_procs(file, is_local, &args.first()?.value),
                 Callee::Std(f) if f.higher() && !f.calls_its_proc() => {
                     let mut procs = Vec::new();
                     for arg in args {
@@ -124,9 +124,9 @@ impl<'p> Resolver<'p, '_> {
     }
 }
 
-/// The proc of `procs` that `value`, a proc or a `bind` of one, holds, with its arguments:
-/// each of `items` for the next positional parameter `bind` left unset and each value it set
-/// for its own, all by name, so a parameter set by `bind` before the ones the call passes
+/// The proc of `procs` that `value`, a proc or an `fn.partial` of one, holds, with its
+/// arguments: each of `items` for the next positional parameter the partial left unset and each
+/// value it set for its own, all by name, so a parameter it set before the ones the call passes
 /// takes its bound value. `None` for a proc not in `procs`, a local one, or items its
 /// parameters do not take, which the checker rules out.
 fn proc_args<'p>(

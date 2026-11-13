@@ -1,13 +1,12 @@
-//! Calls at load (lang-v2 §5.2): what a constant's value calls, run as the constant is
-//! evaluated, and what a setting or a parameter's default calls (§5.3, §6.2), run as it is
-//! walked, before the checker and the IR exist. A std function that runs at load (§14), such
-//! as `len` or `str.lower`, gives the value the engine's evaluator would, through its twin in
-//! [`super::library`], and so do `fail` and `bind`. `math.sum` of an empty list gives the zero
-//! of the item type its list is written with, as the IR hands a run's call. A top-level proc
-//! runs over its syntax tree once a static scan of its body, and of every proc it calls, finds
-//! that it only computes. It may fail, and it is bounded by the load's steps, by how deep it
-//! nests, and by a value's bounds. What the checker or the resolver reports stops it without a
-//! message, so nothing is reported twice.
+//! Calls at load (lang-v2 §5.2): what a constant's value calls, run as the constant is evaluated,
+//! and what a setting or a parameter's default calls (§5.3, §6.2), run as it is walked, before the
+//! checker and the IR exist. A std function that runs at load (§14), such as `len` or `str.lower`,
+//! gives the value the engine's evaluator would, through its twin in [`super::library`], and so do
+//! `fail` and `fn.partial`. `math.sum` of an empty list gives the zero of the item type its list is
+//! written with, as the IR hands a run's call. A top-level proc runs over its syntax tree once a
+//! static scan of its body, and of every proc it calls, finds that it only computes. It may fail,
+//! and it is bounded by the load's steps, by how deep it nests, and by a value's bounds. What the
+//! checker or the resolver reports stops it without a message, so nothing is reported twice.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -60,7 +59,7 @@ impl ProcAt<'_> {
 enum Callee<'p> {
     /// A member it builds, by name: `.ok(…)`, `.failed(…)`, `Status.failed(…)` (§5.2).
     Member(String),
-    /// `fail` or `bind`, which take arguments of their own.
+    /// `fail` or `fn.partial`, which take arguments of their own.
     Builtin(&'static str),
     /// A std function that runs at load (§14), other than those two: `len`, `str.lower`.
     Std(StdFn),
@@ -148,8 +147,8 @@ type Flow<T> = Result<T, Stop>;
 struct Frame<'p> {
     file: FileId,
     scopes: Vec<HashMap<&'p str, Local>>,
-    /// It evaluates a parameter's default, where nothing is called but procs, `bind` and
-    /// the std functions that run at load (§6.2).
+    /// It evaluates a parameter's default, where nothing is called but procs and the std
+    /// functions that run at load, `fn.partial` among them (§6.2).
     default: bool,
 }
 
@@ -404,13 +403,13 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Runs each call `expr`, a setting's value or a parameter's default written in `file`,
-    /// makes at load (§5.3, §6.2), and records what it gives by the call's span: a top-level
-    /// proc's, `bind`'s or a std function's that runs at load. `owner` is the definition the
-    /// setting is of, which a proc it calls cannot read back. A call of a local proc is
-    /// reported, as it is not bound at load, and so is one of a std function that does not run
-    /// at load, its arguments unread. Any other call, and `env.get`, is the IR builder's, and
-    /// its arguments are searched for calls in turn; code is not, as it never runs at load.
+    /// Runs each call `expr`, a setting's value or a parameter's default written in `file`, makes
+    /// at load (§5.3, §6.2), and records what it gives by the call's span: a top-level proc's or a
+    /// std function's that runs at load, `fn.partial`'s too. `owner` is the definition the setting
+    /// is of, which a proc it calls cannot read back. A call of a local proc is reported, as it is
+    /// not bound at load, and so is one of a std function that does not run at load, its arguments
+    /// unread. Any other call, and `env.get`, is the IR builder's, and its arguments are searched
+    /// for calls in turn; code is not, as it never runs at load.
     pub(crate) fn load_calls_in(
         &mut self,
         file: FileId,
@@ -419,7 +418,7 @@ impl<'p> Resolver<'p, '_> {
     ) {
         match &expr.kind {
             ExprKind::Call { callee, args } => match self.callee(file, &|_| false, callee) {
-                Callee::Proc(_) | Callee::Builtin("bind") => {
+                Callee::Proc(_) | Callee::Builtin("partial") => {
                     self.record_load_call(file, owner, expr.span, callee, args);
                 }
                 Callee::Std(f) if !(f.ns == Some("env") && f.name == "get") => {
@@ -502,7 +501,7 @@ impl<'p> Resolver<'p, '_> {
         let found = self.callee(cx.file, &|_| false, callee);
         match found {
             Callee::Proc(_) | Callee::Std(_) => {}
-            Callee::Builtin("bind") => return self.load_bind(cx, args),
+            Callee::Builtin("partial") => return self.load_partial(cx, args),
             // A setting's walk reports only the ones it never hands here: it records no such
             // call, and reads no argument of a call it records.
             Callee::NotAtLoad(name, random) => {
@@ -693,7 +692,7 @@ impl<'p> Resolver<'p, '_> {
             self.lookup_root(file, name)
         };
         match (target, members.as_slice()) {
-            (Some(Target::Prelude(p @ ("fail" | "bind"))), []) => Callee::Builtin(p),
+            (Some(Target::Prelude("fail")), []) => Callee::Builtin("fail"),
             (Some(Target::Prelude(p)), []) => match stdlib::lookup(None, p) {
                 Some(f) if f.at_load => Callee::Std(*f),
                 Some(_) => Callee::NotAtLoad(p.to_owned(), false),
@@ -731,6 +730,9 @@ impl<'p> Resolver<'p, '_> {
                     (_, DeclValue::Const(_) | DeclValue::Instance(_)) => value(),
                     _ => Callee::Open,
                 }
+            }
+            (Some(Target::Std("fn")), [Member::Name(member)]) if member.name == "partial" => {
+                Callee::Builtin("partial")
             }
             (Some(Target::Std(ns)), [Member::Name(member)]) => {
                 match stdlib::find(Some(ns), &member.name, self.program.agents) {
@@ -1632,10 +1634,10 @@ impl<'p> Resolver<'p, '_> {
         args: &'p [Arg],
     ) -> Flow<Vec<Value>> {
         let found = self.callee(frame.file, &|name| frame.get(name).is_some(), callee);
-        // A parameter's default calls nothing but procs, `bind` and the std functions that
-        // run at load (§6.2), which the checker reports.
+        // A parameter's default calls nothing but procs and the std functions that run at
+        // load, `fn.partial` among them (§6.2), which the checker reports.
         let at_load = match found {
-            Callee::Builtin(name) => name == "bind",
+            Callee::Builtin(name) => name == "partial",
             Callee::Member(_) | Callee::Proc(_) | Callee::Std(_) => true,
             Callee::NotAtLoad(..) | Callee::Reaches(_) | Callee::Open => false,
         };
@@ -1658,15 +1660,17 @@ impl<'p> Resolver<'p, '_> {
                 }
                 self.std_call(None, "fail", passed)?
             }
-            Callee::Builtin("bind") => {
+            Callee::Builtin("partial") => {
                 let (first, rest) = args.split_first().ok_or(Stop::Stuck)?;
-                let mut passed =
-                    vec![(None, Value::Proc(self.run_bound_proc(frame, &first.value)?))];
+                let mut passed = vec![(
+                    None,
+                    Value::Proc(self.run_partial_proc(frame, &first.value)?),
+                )];
                 for arg in rest {
                     let name = arg.name.as_ref().ok_or(Stop::Stuck)?;
                     passed.push((Some(name.name.as_str()), self.run_expr(frame, &arg.value)?));
                 }
-                self.std_call(None, "bind", passed)?
+                self.std_call(Some("fn"), "partial", passed)?
             }
             Callee::Std(f) => {
                 let mut passed = Vec::with_capacity(args.len());
@@ -1722,9 +1726,9 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The top-level proc `expr`, `bind`'s first argument in `frame`, names directly, by its
-    /// identity (§8.6); anything else is the checker's.
-    fn run_bound_proc(&self, frame: &Frame<'p>, expr: &'p Expr) -> Flow<ProcRef> {
+    /// The top-level proc `expr`, `fn.partial`'s first argument in `frame`, names directly, by
+    /// its identity (§8.6); anything else is the checker's.
+    fn run_partial_proc(&self, frame: &Frame<'p>, expr: &'p Expr) -> Flow<ProcRef> {
         let (root, members) = flatten(expr.unparen());
         let ExprKind::Name(name) = &root.kind else {
             return Err(Stop::Stuck);

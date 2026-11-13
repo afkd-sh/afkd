@@ -21,7 +21,7 @@ pub struct ToolDef {
     /// What it does: the proc's description, then a blank line and `Returns: ` with its
     /// `@return` text when it returns a value.
     pub description: String,
-    /// What it takes: a struct of the proc's parameters a `bind` does not set, in order,
+    /// What it takes: a struct of the proc's parameters an `fn.partial` does not set, in order,
     /// each described by its `@param` text.
     pub input: ReplyShape,
     /// Whether the agent must give each field of [`input`](Self::input)'s struct, in
@@ -44,7 +44,7 @@ impl ToolDef {
 }
 
 /// A tool of an agent declared with `::`: what it is, and the proc it calls, known at load,
-/// a [`Value::Proc`] or the [`Value::Bound`] a `bind` gives.
+/// a [`Value::Proc`] or the [`Value::Bound`] an `fn.partial` gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tool {
     /// The tool.
@@ -195,10 +195,11 @@ finder :: claude.agent(tools=[ file_finding ])
 
     #[test]
     fn a_bound_parameter_is_no_part_of_the_tool() {
-        // A constant agent's tool of a `bind`: the parameter it sets is left out of the
+        // A constant agent's tool of an `fn.partial`: the parameter it sets is left out of the
         // input, and the value it is bound to rides with the proc; a proc that returns
         // nothing has no `@return` text and no shape to write a value in.
         let src = r#"import "agent:codex"
+import "std:fn"
 
 GREETING :: "hello — こんにちは"
 
@@ -207,7 +208,7 @@ GREETING :: "hello — こんにちは"
 /// @param loud Whether to shout it.
 say :: proc(text: str, loud: bool) { }
 
-greeter :: codex.agent(tools=[ bind(say, text=GREETING) ])
+greeter :: codex.agent(tools=[ fn.partial(say, text=GREETING) ])
 "#;
         let tools = tools(src, "greeter");
         let [tool] = tools.as_slice() else {

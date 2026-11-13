@@ -44,7 +44,7 @@ type Args<'a> = Vec<(Option<&'a str>, Value)>;
 /// arguments the checker rules out.
 type Given = Option<Result<Value, String>>;
 
-/// Runs a proc of the program, a top-level proc or a `bind` of one, held as a value, on its
+/// Runs a proc of the program, a top-level proc or an `fn.partial` of one, held as a value, on its
 /// positional arguments, as an `fn` function calls it (§14.21): what it gives as a twin
 /// does, `None` for a proc it cannot run.
 pub type CallProc<'c> = dyn FnMut(&Value, Vec<Value>) -> Given + 'c;
@@ -97,6 +97,7 @@ pub fn call_with_procs_at_load(
         (Some("csv"), _) => csv(name, args),
         (Some("path"), _) => path(name, args),
         (Some("str"), _) => str(name, args),
+        (Some("fn"), "partial") => Some(Ok(partial(args)?)),
         (Some("fn"), _) => higher::higher(name, args, host, call),
         _ => None,
     }
@@ -199,7 +200,6 @@ fn prelude(name: &str, args: Args<'_>) -> Given {
                 _ => None,
             }
         }
-        "bind" => bound(args)?,
         _ => return None,
     };
     Some(Ok(value))
@@ -230,9 +230,9 @@ fn slice(args: Args<'_>) -> Option<Value> {
     })
 }
 
-/// `bind(p, name=value, …)` (§8.6): proc `p` with each parameter written after it set to its
-/// value, the first of a name written twice kept.
-fn bound(args: Args<'_>) -> Option<Value> {
+/// `fn.partial(p, name=value, …)` (§8.6): proc `p` with each parameter written after it set
+/// to its value, the first of a name written twice kept.
+fn partial(args: Args<'_>) -> Option<Value> {
     let mut proc: Option<ProcRef> = None;
     let mut values = Vec::with_capacity(args.len());
     for (name, value) in args {
@@ -832,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn fail_and_bind_give_what_a_run_gives() {
+    fn fail_and_partial_give_what_a_run_gives() {
         assert_eq!(
             call(None, "fail", vec![(None, text("日本 ✓"))]),
             Some(Err("日本 ✓".to_owned()))
@@ -844,8 +844,8 @@ mod tests {
         let notify = || Value::Proc(ProcRef::Named("notify".to_owned()));
         assert_eq!(
             call(
-                None,
-                "bind",
+                Some("fn"),
+                "partial",
                 vec![(None, notify()), (Some("via"), text("pager — 日本"))]
             ),
             Some(Ok(Value::Bound(Box::new(BoundProc {
@@ -854,9 +854,13 @@ mod tests {
             }))))
         );
         assert_eq!(
-            call(None, "bind", vec![(None, notify()), (None, notify())]),
+            call(
+                Some("fn"),
+                "partial",
+                vec![(None, notify()), (None, notify())]
+            ),
             None,
-            "bind sets parameters by name only"
+            "fn.partial sets parameters by name only"
         );
     }
 }

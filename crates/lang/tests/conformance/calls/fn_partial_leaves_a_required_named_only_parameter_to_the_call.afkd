@@ -1,0 +1,20 @@
+// case: fail
+// spec: 8.6, 6.6
+// A named-only parameter without a default that `fn.partial` leaves unset stays required in
+// the partial's type, so a call through the partial that leaves it out is the error a direct
+// call that leaves it out is.
+import "afkd"; import "service:manual"
+import "std:fn"
+
+notify :: proc(text: str, ~via: str, ~loud := false) -> str {
+  if loud { return "#{via}! #{text}" }
+  "#{via}: #{text}"
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    say := fn.partial(notify, text="日本 ✓")
+    _ = say(loud=true) // error: missing argument via of say
+    _ = notify("日本 ✓", loud=true) // error: missing argument via of notify
+  }
+}

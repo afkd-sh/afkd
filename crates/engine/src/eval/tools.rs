@@ -1,5 +1,5 @@
-//! An agent's tools at run time (lang-v2 §9.8): each proc of its `~tools`, with the values a
-//! `bind` copied, the server a send opens for them while its agent runs, and a tool call run
+//! An agent's tools at run time (lang-v2 §9.8): each proc of its `~tools`, with the values an
+//! `fn.partial` copied, the server a send opens for them while its agent runs, and a tool call run
 //! as a call of that proc, in the context of the code that made the agent. A tool call that
 //! fails answers the agent with why, and never fails the run. A tool call that runs long tells
 //! the agent's CLI what it runs or waits on, so the CLI does not give up on it, and one the
@@ -49,7 +49,7 @@ pub(crate) struct LiveTool {
     pub(crate) def: ToolDef,
     /// The proc's identity.
     pub(crate) proc: String,
-    /// The parameters a `bind` set, by name, each to the copy of its value.
+    /// The parameters an `fn.partial` set, by name, each to the copy of its value.
     pub(crate) bound: BTreeMap<String, Val>,
 }
 

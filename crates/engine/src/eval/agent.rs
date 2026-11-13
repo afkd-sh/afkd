@@ -166,8 +166,8 @@ impl Evaluator<'_, '_> {
         Ok((values, tools))
     }
 
-    /// The tools of `tools`, a `~tools` (§9.8), each proc evaluated, a `bind`'s values
-    /// copied now.
+    /// The tools of `tools`, a `~tools` (§9.8), each proc evaluated, an `fn.partial`'s
+    /// values copied now.
     fn live_tools(
         &self,
         frame: &mut Frame,

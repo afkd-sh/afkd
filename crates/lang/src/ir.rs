@@ -179,7 +179,8 @@ pub struct ToolList {
 }
 
 /// An item of a `~tools` written in a local's call that makes an agent, or in a call to one
-/// (§9.8): the tool, and the proc it calls, evaluated as the call runs, a proc or a `bind`.
+/// (§9.8): the tool, and the proc it calls, evaluated as the call runs, a proc or an
+/// `fn.partial`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolItem {
     /// The tool.

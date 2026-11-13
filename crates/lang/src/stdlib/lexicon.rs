@@ -159,12 +159,12 @@ fn section<'a>(
 /// writes no arrow, and one that never returns `-> !`; one whose type is taken from its
 /// collection writes `List[T]`, one that returns the number it was given writes `int or
 /// float`, one that returns a value of the type it was given writes `T`, an agent's session,
-/// which replies as the agent it was given does, writes `[T]` on both, `bind`, which
+/// which replies as the agent it was given does, writes `[T]` on both, `fn.partial`, which
 /// sets parameters of its proc by name, writes `param=value, …` and a `proc(…)`, and an `fn`
 /// function writes its list, procs and return in their letters, `List[T]`, `proc(x: T) ->
 /// U`, `T?`.
 fn written(f: &StdFn) -> String {
-    // `bind` sets any of its proc's parameters by name.
+    // `fn.partial` sets any of its proc's parameters by name.
     if f.binds_a_proc() {
         return format!("{}(p, param=value, …) -> proc(…)", qualified(f));
     }
@@ -425,6 +425,10 @@ mod tests {
         assert_eq!(
             written_as(Some("fn"), "compose"),
             "fn.compose(f: proc(x: A) -> B, g: proc(y: B) -> C) -> proc(x: A) -> C"
+        );
+        assert_eq!(
+            written_as(Some("fn"), "partial"),
+            "fn.partial(p, param=value, …) -> proc(…)"
         );
         assert_eq!(written_as(None, "sort"), "sort(xs) -> List[T]");
         assert_eq!(written_as(None, "reverse"), "reverse(xs) -> List[T]");

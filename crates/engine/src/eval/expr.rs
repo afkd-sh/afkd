@@ -213,9 +213,9 @@ impl Evaluator<'_, '_> {
                     name: "delete_key",
                 } => self.delete_key(frame, args, ctx)?,
                 Callee::Std {
-                    ns: None,
-                    name: "bind",
-                } => self.bind_proc(frame, args, ctx)?,
+                    ns: Some("fn"),
+                    name: "partial",
+                } => self.partial_proc(frame, args, ctx)?,
                 Callee::Std { ns, name } => self.std(frame, *ns, name, args, ctx)?,
                 Callee::Plugin { install, action } => {
                     self.plugin_action(frame, install, action, args, ctx)?

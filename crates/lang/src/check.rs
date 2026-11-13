@@ -1796,7 +1796,7 @@ impl<'a> Checker<'a> {
 
     /// Records proc `decl` as used as a value of type `sig` (§8.1), which a call through a
     /// value of that type reaches (§8.2). A proc is used as a value of its own type, and as
-    /// one of each type `bind` gives of it (§8.6).
+    /// one of each type `fn.partial` gives of it (§8.6).
     fn used_as_value(&mut self, decl: &'a ast::Decl, sig: &Arc<ProcSig>) {
         if !self
             .proc_values
@@ -5762,8 +5762,8 @@ impl<'a> Checker<'a> {
             }
             Site::Code | Site::Setting => {}
         }
-        if self.is_bind(sc, callee) {
-            return vec![self.bind_call(sc, expr, args)];
+        if self.is_partial(sc, callee) {
+            return vec![self.partial_call(sc, expr, args)];
         }
         if let Some((ok, _)) = built_result(expr) {
             return vec![self.result_call(sc, expr, ok, args, None, None)];

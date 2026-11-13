@@ -4,13 +4,14 @@
 // takes the agent's place for that call. Each proc is described, each parameter the agent
 // sets has an `@param` and each value returned an `@return`, and every one of them is JSON
 // data: a str, int, float, bool, enum, enum carrying values, struct, recursive struct, List,
-// Map or optional, nested, and a named-only parameter with a default or without. A `bind`
+// Map or optional, nested, and a named-only parameter with a default or without. An `fn.partial`
 // sets a parameter the agent never sees, which needs neither an `@param` nor a JSON form.
 // An empty `tools` gives no tools, and takes the agent's away for a call.
 import "afkd"; import "std:io"
 import "agent:claude"; import "agent:codex"
 import "service:manual"
 import "@test/kanban"
+import "std:fn"
 
 /// How sure a finding is.
 Level :: enum { low, high }
@@ -83,7 +84,7 @@ say :: proc(text: str) {
 }
 
 fixer :: claude.agent(model="opus", tools=[ run_check, file_finding ])
-greeter :: codex.agent(tools=[ bind(say, text=GREETING) ])
+greeter :: codex.agent(tools=[ fn.partial(say, text=GREETING) ])
 bare :: claude.agent(tools=[ ])
 
 ci :: service(manual) {
@@ -109,6 +110,6 @@ cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, card: kanban.Card) {
     creator := claude.agent(allow=[ "Read" ])
-    _ = creator("Groom «#{card.title}».", tools=[ bind(comment, card=card) ])
+    _ = creator("Groom «#{card.title}».", tools=[ fn.partial(comment, card=card) ])
   }
 }

@@ -536,7 +536,8 @@ fn def_ref(
     }
 }
 
-/// Walks the procs agent `identity` calls as tools (§9.8), each with the values a `bind` set.
+/// Walks the procs agent `identity` calls as tools (§9.8), each with the values an `fn.partial`
+/// set.
 fn agent_tool_refs(
     identity: &str,
     config: Within<'_>,

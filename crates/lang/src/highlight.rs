@@ -225,7 +225,7 @@ fn word_role(name: &str, after_dot: bool, rest: &str, next: impl Fn(TokenKind) -
         "bool" | "str" | "duration" if !after_dot => Role::Identity,
         "fs" | "git" | "env" | "int" | "float" | "sh" | "exec" | "len" | "delete_key"
         | "has_key" | "contains" | "sort" | "reverse" | "slice" | "unique" | "keys" | "values"
-        | "fail" | "bind" => Role::Identity,
+        | "fail" => Role::Identity,
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
         "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
         // A package before a `.`, painted by its position alone, alike for every package; a

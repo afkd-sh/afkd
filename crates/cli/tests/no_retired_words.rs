@@ -273,7 +273,7 @@ const CONTAINER_WORD_ALLOWED: &[(&str, &str)] = &[
 const TILDE_ARGUMENT_CASES: &[&str] = &[
     "crates/lang/tests/conformance/calls/a_named_argument_takes_no_tilde.afkd",
     "crates/lang/tests/conformance/calls/a_tilde_alone_is_no_argument.afkd",
-    "crates/lang/tests/conformance/calls/bind_refuses_what_it_cannot_set.afkd",
+    "crates/lang/tests/conformance/calls/fn_partial_refuses_what_it_cannot_set.afkd",
 ];
 
 /// The error a `~` at a call is (§3.7), which a page's line names and a case's marker expects.
@@ -2231,7 +2231,7 @@ fn no_manual_page_or_afkd_file_writes_a_tilde_at_a_call() {
 fn a_tilde_at_a_call_is_found_and_a_signature_is_not() {
     for (hit, written) in [
         ("_ = sh(\"x\", ~timeout=5m)", "~timeout"),
-        ("f := bind(comment, ~card)", "~card"),
+        ("f := fn.partial(comment, ~card)", "~card"),
         ("  ~model,", "~model"),
         ("  ~effort", "~effort"),
         ("with sandbox(~net = true) {", "~net"),
@@ -2263,8 +2263,8 @@ fn a_tilde_at_a_call_is_found_and_a_signature_is_not() {
         tilde_arguments("// error: unexpected `~` // hint: proc(~at: int)", true),
         [] as [String; 0]
     );
-    let config = "// `~card` is set: bind(comment, ~card)\n\
-                  f := bind(comment, card=card) // was ~card\n\
+    let config = "// `~card` is set: fn.partial(comment, ~card)\n\
+                  f := fn.partial(comment, card=card) // was ~card\n\
                   g := link(\"https://example.com/~card\")\n\
                   h := sh(\"x\", ~timeout=5m) // error: a named argument takes no ~ // hint: write timeout=5m\n";
     let (found, pinned) = tilde_argument_lines("x/y.afkd", Surface::Afkd, config);

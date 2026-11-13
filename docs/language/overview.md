@@ -1102,9 +1102,9 @@ release :: service(manual) {
 
 `sh`, the standard library, plugin actions and agents are not proc values: call those. Proc values never compare or interpolate. In the run tree, a call through a value shows the proc it ran.
 
-`bind` sets some of a proc's parameters and gives a proc value of the rest, so a proc that needs more than a type passes still goes where a value of that type does: with `report :: proc(run: afkd.Run, name: str)`, `run_all("/srv/app", bind(report, run=run))` passes a `proc(name: str)`. The values are copied when `bind` runs, never the variables.
+`fn.partial`, from `import "std:fn"`, sets some of a proc's parameters and gives a proc value of the rest, so a proc that needs more than a type passes still goes where a value of that type does: with `report :: proc(run: afkd.Run, name: str)`, `run_all("/srv/app", fn.partial(report, run=run))` passes a `proc(name: str)`. The values are copied when `fn.partial` runs, never the variables.
 
-Full rules: [signature](../lang-v2.md#81-signature), [calling](../lang-v2.md#82-calling), [`bind`](../lang-v2.md#86-bind).
+Full rules: [signature](../lang-v2.md#81-signature), [calling](../lang-v2.md#82-calling), [`fn.partial`](../lang-v2.md#86-fnpartial).
 
 ### Type aliases
 
@@ -1624,12 +1624,13 @@ Full rules: [sessions](../lang-v2.md#94-sessions) and [session values](../lang-v
 
 ### Procs as tools
 
-`tools` hands a claude or codex agent procs it may call. The agent picks when, and with what arguments, and reads what the proc returns, while the proc runs as the config's own code, in the work dir, environment and sandbox of the code that called the agent. A proc's `///` lines are the tool's description, `@param <name> <text>` describes a parameter and `@return <text>` the value, and its parameters and return are JSON data. `bind` sets a parameter the agent should not see.
+`tools` hands a claude or codex agent procs it may call. The agent picks when, and with what arguments, and reads what the proc returns, while the proc runs as the config's own code, in the work dir, environment and sandbox of the code that called the agent. A proc's `///` lines are the tool's description, `@param <name> <text>` describes a parameter and `@return <text>` the value, and its parameters and return are JSON data. `fn.partial` sets a parameter the agent should not see.
 
 ```afkd
 import "afkd"
 import "agent:claude"
 import "service:manual"
+import "std:fn"
 import "std:io"
 
 /// Runs one make target and says whether it passed.
@@ -1649,7 +1650,7 @@ fix :: service(manual) {
   on_run proc(run: afkd.Run) {
     fixer := claude.agent[str](
       allow=[ "Read", "Edit" ],
-      tools=[ make, bind(note, report="#{run.scratch_dir}/report.md") ],
+      tools=[ make, fn.partial(note, report="#{run.scratch_dir}/report.md") ],
     )
     match fixer("Make lint and test pass; note anything you could not fix.") {
       .ok(summary) => io.println(summary)
@@ -1661,7 +1662,7 @@ fix :: service(manual) {
 
 afkd serves the tools from the process that runs the agent, the daemon or a script, one server per call, so two agents at once never reach each other's. A proc that fails answers the agent with its message, and the agent goes on.
 
-Full rules: [procs as tools](reference.md#76-procs-as-tools) and [`bind`](reference.md#66-bind).
+Full rules: [procs as tools](reference.md#76-procs-as-tools) and [`fn.partial`](reference.md#66-fnpartial).
 
 ## Sandboxes and scopes
 

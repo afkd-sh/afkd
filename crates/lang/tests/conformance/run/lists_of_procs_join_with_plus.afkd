@@ -5,6 +5,7 @@
 // `ALL` and `ALL_JOBS` are joined at load, and code calls each of their items. Every
 // item of a joined list keeps its order and is still the proc it was.
 import "afkd"; import "service:manual"
+import "std:fn"
 
 Check :: struct { name: str, step: proc(cmd: str) -> str }
 
@@ -28,7 +29,7 @@ ALL_JOBS :: JOBS + [ Check{ name: "c — 日本", step: shout } ]
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     fs := [ retry ] + [ shout ]
-    fs += [ bind(notify, via="pager") ]
+    fs += [ fn.partial(notify, via="pager") ]
     for f in fs {
       $ echo "code: #{f("make 🦀")}"
     }

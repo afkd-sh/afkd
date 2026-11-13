@@ -991,7 +991,7 @@ fn proc_values_run_as_their_own_calls_from_every_position() {
     );
 }
 
-/// A proc whose parameters a `bind` sets: positional ones with and without a default, and
+/// A proc whose parameters an `fn.partial` sets: positional ones with and without a default, and
 /// named-only ones with and without one.
 const BOUND_POST: &str = r#"
 Card :: struct { id: str, title: str }
@@ -1000,19 +1000,19 @@ post :: proc(card: Card, text: str, tries := 2, ~via: str, ~loud := false) {
   $ echo #{card.id} #{text} #{tries} #{via} #{loud}
 }
 
-PAGER :: bind(post, card=Card{ id: "c-0", title: "定数" }, via="pager", loud=true)
+PAGER :: fn.partial(post, card=Card{ id: "c-0", title: "定数" }, via="pager", loud=true)
 "#;
 
 #[test]
 fn a_bound_proc_fills_each_parameter_from_its_values_then_the_call() {
-    // Each parameter takes what `bind` set, else what the call passes, by position or by
-    // name, else the proc's own default (§8.6). The values are copies taken at the `bind`,
+    // Each parameter takes what `fn.partial` set, else what the call passes, by position or
+    // by name, else the proc's own default (§8.6). The values are copies taken at the partial,
     // so the reassigned `card` reaches neither call.
     let h = Harness::new(
         r#"card := Card{ id: "c-1", title: "日本 ✓" }
-mail := bind(post, card=card, via="mail", loud=false)
-later := bind(post, text="later — 後で", tries=7, via="chat", loud=true)
-open := bind(post, card=card, text="open — 開")
+mail := fn.partial(post, card=card, via="mail", loud=false)
+later := fn.partial(post, text="later — 後で", tries=7, via="chat", loud=true)
+open := fn.partial(post, card=card, text="open — 開")
 card = Card{ id: "changed", title: "after" }
 mail("hello", 3)
 later(card)
@@ -1154,7 +1154,7 @@ bounded :: proc() -> str {
   r.stdout
 }
 
-fixer :: claude.agent(tools=[ file_row, refuse, bind(say, card="c-1 — 日本"), slow, bounded ])
+fixer :: claude.agent(tools=[ file_row, refuse, fn.partial(say, card="c-1 — 日本"), slow, bounded ])
 "#;
 
 impl Harness {
@@ -1172,7 +1172,7 @@ impl Harness {
 }
 
 /// `note` and `wait`, which each echo their word and give a model and a deadline, and the
-/// described `say`, to bind in a `~tools` between them.
+/// described `say`, to set by an `fn.partial` in a `~tools` between them.
 const NOTED: &str = r#"
 note :: proc(word: str) -> str {
   $ echo #{word}
@@ -1194,12 +1194,12 @@ fixer :: claude.agent(model="sonnet")
 "#;
 
 #[test]
-fn a_tools_bind_values_are_evaluated_in_its_place_among_the_settings() {
-    // A `~tools` written between a call's other settings evaluates its `bind`s' values
+fn a_tools_partial_values_are_evaluated_in_its_place_among_the_settings() {
+    // A `~tools` written between a call's other settings evaluates its partials' values
     // there, as every argument list reads: after what precedes it, before what follows,
     // at a send and at the call that makes a local agent alike.
     let h = Harness::new(
-        "fixer(\"one\", model=note(\"model\"), tools=[ bind(say, card=note(\"card — 日本\")) ], timeout=wait(\"timeout\"))\nlocal := claude.agent(model=note(\"made model\"), tools=[ bind(say, card=note(\"made card\")) ], timeout=wait(\"made timeout\"))\nlocal(\"two\")",
+        "fixer(\"one\", model=note(\"model\"), tools=[ fn.partial(say, card=note(\"card — 日本\")) ], timeout=wait(\"timeout\"))\nlocal := claude.agent(model=note(\"made model\"), tools=[ fn.partial(say, card=note(\"made card\")) ], timeout=wait(\"made timeout\"))\nlocal(\"two\")",
         NOTED,
     );
     for _ in 0..2 {

@@ -464,7 +464,6 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
                 "int",
                 "float",
                 "fail",
-                "bind",
             ],
         ),
     ] {

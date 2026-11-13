@@ -1,5 +1,5 @@
 //! An agent's `~tools` (lang-v2 §9.8): a list written in place of the procs the agent calls,
-//! each named directly or set by a `bind`, so its name, description and parameters come from
+//! each named directly or set by an `fn.partial`, so its name, description and parameters come from
 //! its declaration. Each is a described proc of JSON data, and its tool is kept for the IR by
 //! the item's place. Naming a proc there is no call of it and no use of it as a value (§8.2):
 //! the agent decides whether to call it, bounded by its own timeout.
@@ -16,13 +16,13 @@ use crate::tool::ToolDef;
 use crate::types::{show_types, with_article as a, Presence, SigParam, Type};
 
 /// The hint of an item of `tools` that is no proc.
-const NAME_A_PROC: &str = "name a proc, as in tools=[ run_check ], or bind(…) one";
+const NAME_A_PROC: &str = "name a proc, as in tools=[ run_check ], or fn.partial(…) one";
 
 /// What an item of `tools` is.
 enum Item<'a> {
-    /// A proc named directly or set by a `bind`.
+    /// A proc named directly or set by an `fn.partial`.
     Proc(Named<'a>),
-    /// A `bind` that is reported.
+    /// An `fn.partial` that is reported.
     Reported,
     /// Neither.
     Other,
@@ -112,7 +112,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The proc item `item` of `~tools` names directly, or sets by a `bind`, with the
+    /// The proc item `item` of `~tools` names directly, or sets by an `fn.partial`, with the
     /// parameters it leaves the agent.
     fn tool_proc(&mut self, sc: &mut Scope<'a>, item: &'a Expr) -> Item<'a> {
         if let Some(decl) = self.named_proc(sc, item) {
@@ -124,8 +124,8 @@ impl<'a> Checker<'a> {
             });
         }
         match &item.unparen().kind {
-            ExprKind::Call { callee, args } if self.is_bind(sc, callee) => {
-                match self.bind_of(sc, item, args) {
+            ExprKind::Call { callee, args } if self.is_partial(sc, callee) => {
+                match self.partial_of(sc, item, args) {
                     Some(of) => Item::Proc(Named {
                         decl: of.decl,
                         params: of.unset,
@@ -157,8 +157,8 @@ impl<'a> Checker<'a> {
                 format!("tools takes procs by name, and {shown} is a {ty} value"),
             )
             .hint(
-                "name the proc in the list, or bind(…) it there: a tool's name and description \
-                 come from its declaration",
+                "name the proc in the list, or fn.partial(…) it there: a tool's name and \
+                 description come from its declaration",
             ),
             _ => Diagnostic::error(
                 item.span,

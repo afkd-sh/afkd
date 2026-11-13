@@ -330,8 +330,8 @@ impl<'a> Checker<'a> {
                     faults.push(
                         Diagnostic::error(at, format!("tool {tool} takes {name}{what}")).hint(
                             format!(
-                                "a tool's parameters are {JSON_DATA}; bind({tool}, {name}={name}) \
-                                 sets it for the agent"
+                                "a tool's parameters are {JSON_DATA}; \
+                                 fn.partial({tool}, {name}={name}) sets it for the agent"
                             ),
                         ),
                     );

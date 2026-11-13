@@ -265,7 +265,7 @@ fn at(file: &str, path: &Path, needle: &str) -> String {
 }
 
 /// The procs the served agent is given: a check returning a struct, a refusal, a question
-/// for an agent of its own, and a comment on a card a `bind` sets.
+/// for an agent of its own, and a comment on a card an `fn.partial` sets.
 const PROCS: &str = r##"
 Check :: struct { name: str, ok: bool, log: str }
 
@@ -309,7 +309,7 @@ fixer := claude.agent[str](
   allow=[ "Read" ],
   permission_mode=.plan,
   timeout=1m,
-  tools=[ run_check, refuse, ask, bind(comment, card=card) ],
+  tools=[ run_check, refuse, ask, fn.partial(comment, card=card) ],
 )
 card = "changed"
 match fixer("calls NAME") {
@@ -343,7 +343,8 @@ fn indented(body: &str, depth: usize) -> String {
 /// A script whose `main` runs `body`, with `decls` beside it.
 fn script(decls: &str, body: &str) -> String {
     format!(
-        "import \"afkd\"; import \"agent:claude\"; import \"std:io\"; import \"std:env\"\n{decls}\nmain :: proc() {{\n{}}}\n",
+        "import \"afkd\"; import \"agent:claude\"; import \"std:io\"; import \"std:env\"; \
+         import \"std:fn\"\n{decls}\nmain :: proc() {{\n{}}}\n",
         indented(body, 1)
     )
 }
@@ -359,12 +360,13 @@ fn service(name: &str, settings: &str, body: &str) -> String {
 
 /// The imports a daemon config of services and agents takes.
 const DAEMON_IMPORTS: &str =
-    "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"; import \"std:io\"\n";
+    "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"; import \"std:io\"; \
+     import \"std:fn\"\n";
 
 /// Asserts what the served agent's `calls NAME` got back: each tool's description, its
 /// parameters' texts and its `@return` text in the list, a bound parameter left out; the
 /// check's struct as `json.encode` writes it; the refusal's reason as a tool error; the
-/// inner agent's answer; and the bound card as it was when `bind` ran.
+/// inner agent's answer; and the bound card as it was when `fn.partial` ran.
 #[track_caller]
 fn assert_served(place: &Place, name: &str, file: &str, source: &Path) {
     let answers = place.answers(name);
@@ -435,7 +437,7 @@ fn assert_served(place: &Place, name: &str, file: &str, source: &Path) {
     assert_eq!(
         called(&answers, 4),
         (r#""card-1 — 日本: hi""#.to_owned(), false),
-        "the card as it was when bind ran"
+        "the card as it was when fn.partial ran"
     );
     // The agent may call every tool without a prompt, whatever its `allow` and mode say.
     let argv = place.argv(name);

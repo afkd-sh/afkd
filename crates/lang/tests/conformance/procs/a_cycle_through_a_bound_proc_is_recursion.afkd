@@ -1,11 +1,12 @@
 // case: fail
 // spec: 8.2, 8.6
-// `bind(p, …)` uses `p` as a value of the type it gives, so a call through a value of that
+// `fn.partial(p, …)` uses `p` as a value of the type it gives, so a call through a value of that
 // type reaches `p`, and a cycle closed that way is recursion.
 import "std:io"
+import "std:fn"
 
 count :: proc(n: int, label: str) {
-  next := bind(count, n=n + 1)
+  next := fn.partial(count, n=n + 1)
   next("again — 日本") // error: recursive call: count -> count // hint: a proc cannot call itself, directly or through other procs
 }
 

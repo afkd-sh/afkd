@@ -379,7 +379,7 @@ hold, `effort: claude.Effort = .high`. `permission_mode` is `.accept_edits`, `.a
 `.bypass_permissions`, `.dont_ask`, `.manual` or `.plan`, written in snake case; afkd passes
 claude its own spelling.
 
-`tools=[ run_check, bind(comment, card=card) ]` hands the agent procs it may call: each proc's
+`tools=[ run_check, fn.partial(comment, card=card) ]` hands the agent procs it may call: each proc's
 `///` lines are its description, `@param <name> <text>` describes a parameter and `@return
 <text>` what it gives, and its parameters and return are JSON data. The process that runs
 the agent serves them, script or daemon, one server per call, as `mcp__afkd__<name>`: a call

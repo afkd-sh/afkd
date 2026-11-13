@@ -2,9 +2,10 @@
 // spec: 8.6
 // A bound proc runs its proc with the values bound and the call's arguments: called
 // directly, through a proc parameter, from a constant, from a constant a proc built at
-// load, and from a struct field. The values are copied when `bind` runs, so a change to
+// load, and from a struct field. The values are copied when `fn.partial` runs, so a change to
 // the local after it does not reach the proc.
 import "afkd"; import "service:manual"
+import "std:fn"
 
 Card :: struct { id: str, title: str }
 
@@ -25,26 +26,26 @@ apply :: proc(f: proc(text: str) -> str, text: str) -> str {
 
 // A proc called at load may build a bound proc too.
 mailer :: proc(via: str) -> proc(text: str) -> str {
-  bind(notify, via=via, loud=false)
+  fn.partial(notify, via=via, loud=false)
 }
 
 THE_CARD :: Card{ id: "c-1", title: "naïve — 素朴" }
-GREETING :: bind(comment, card=THE_CARD)
+GREETING :: fn.partial(comment, card=THE_CARD)
 MAIL :: mailer("mail")
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     card := Card{ id: "c-2", title: "日本 ✓" }
-    f := bind(comment, card=card)
-    card = Card{ id: "changed", title: "after the bind" }
+    f := fn.partial(comment, card=card)
+    card = Card{ id: "changed", title: "after the partial" }
     $ echo "#{f("direct")}"
     $ echo "#{apply(f, "through a value")}"
     $ echo "#{GREETING("from a constant")}"
     $ echo "#{MAIL("from a proc at load")}"
-    hook := Hook{ name: "pager", run: bind(notify, via="pager", loud=true) }
+    hook := Hook{ name: "pager", run: fn.partial(notify, via="pager", loud=true) }
     $ echo "#{hook.name}: #{hook.run("from a field")}"
     label :: proc(n: int, unit: str) -> str { "#{n} #{unit}" }
-    count := bind(label, unit="files")
+    count := fn.partial(label, unit="files")
     $ echo "#{count(3)} #{card.id}"
   }
 }

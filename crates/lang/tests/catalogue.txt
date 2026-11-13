@@ -1923,30 +1923,30 @@ daemon.afkd:2:1: error: @param on tick needs a parameter's name and its text
 /// @param
 ^^^^^^^^^^
   hint: write /// @param name <what it is>
-== check/bind_takes_a_proc ==
-daemon.afkd:2:13: error: bind's first argument is a proc, and 3 is an int
-  f := bind(3)
-            ^
-  hint: name a proc declared with ::, as in bind(comment, card=card)
-== check/bind_takes_a_named_proc ==
-daemon.afkd:5:13: error: bind's first argument is a proc, and check is a proc(text: str) -> str value
-  f := bind(check, text="日本")
-            ^^^^^
-  hint: name a proc declared with ::, as in bind(comment, card=card): a proc value's type keeps no positional parameter names
-== check/bind_without_a_proc ==
-daemon.afkd:2:8: error: missing argument p of bind
-  f := bind()
-       ^^^^^^
-  hint: name a proc declared with ::, as in bind(comment, card=card)
-== check/bind_proc_by_name ==
-daemon.afkd:4:13: error: p is positional
-  f := bind(p=shout)
-            ^
+== check/fn_partial_takes_a_proc ==
+daemon.afkd:4:19: error: fn.partial's first argument is a proc, and 3 is an int
+  f := fn.partial(3)
+                  ^
+  hint: name a proc declared with ::, as in fn.partial(comment, card=card)
+== check/fn_partial_takes_a_named_proc ==
+daemon.afkd:7:19: error: fn.partial's first argument is a proc, and check is a proc(text: str) -> str value
+  f := fn.partial(check, text="日本")
+                  ^^^^^
+  hint: name a proc declared with ::, as in fn.partial(comment, card=card): a proc value's type keeps no positional parameter names
+== check/fn_partial_without_a_proc ==
+daemon.afkd:4:8: error: missing argument p of fn.partial
+  f := fn.partial()
+       ^^^^^^^^^^^^
+  hint: name a proc declared with ::, as in fn.partial(comment, card=card)
+== check/fn_partial_proc_by_name ==
+daemon.afkd:6:19: error: p is positional
+  f := fn.partial(p=shout)
+                  ^
   hint: pass it in its place
-== check/bind_sets_by_name ==
-daemon.afkd:5:22: error: bind sets each parameter by name
-  f := bind(comment, card)
-                     ^^^^
+== check/fn_partial_sets_by_name ==
+daemon.afkd:7:28: error: fn.partial sets each parameter by name
+  f := fn.partial(comment, card)
+                           ^^^^
   hint: write card=card
 == check/fn_proc_leaves_its_letter_open ==
 daemon.afkd:6:27: error: expected proc(x: str) -> K, found proc(s: str) -> bool
@@ -1954,11 +1954,11 @@ daemon.afkd:6:27: error: expected proc(x: str) -> K, found proc(s: str) -> bool
                           ^^^^
   note: parameter key of fn.sort_by takes a proc(x: str) -> K, where K is a str, an int or a float
   hint: return the str or number to sort by, as in name :: proc(x: str) -> str { … }
-== check/bind_sets_twice ==
-daemon.afkd:4:32: error: bind sets card twice
-  f := bind(comment, card="a", card="ü")
-                               ^^^^
-  note: the first is here (daemon.afkd:4)
+== check/fn_partial_sets_twice ==
+daemon.afkd:6:38: error: fn.partial sets card twice
+  f := fn.partial(comment, card="a", card="ü")
+                                     ^^^^
+  note: the first is here (daemon.afkd:6)
   hint: drop one of them
 == check/tools_strings_go_in_allow ==
 daemon.afkd:5:23: error: an agent's own tools go in allow
@@ -1984,17 +1984,17 @@ fixer :: claude.agent(tools=[ run_check, "Read" ])
 daemon.afkd:3:31: error: tools takes procs, and 7 is an int
 fixer :: claude.agent(tools=[ 7 ])
                               ^
-  hint: name a proc, as in tools=[ run_check ], or bind(…) one
+  hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
 == check/tools_take_no_std_function ==
 daemon.afkd:4:31: error: tools takes procs, and int.to_str is a std function
 fixer :: claude.agent(tools=[ int.to_str ])
                               ^^^^^^^^^^
-  hint: name a proc, as in tools=[ run_check ], or bind(…) one
+  hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
 == check/tools_take_procs_by_name ==
 daemon.afkd:10:33: error: tools takes procs by name, and check is a proc(name: str) -> bool value
   fixer := claude.agent(tools=[ check ])
                                 ^^^^^
-  hint: name the proc in the list, or bind(…) it there: a tool's name and description come from its declaration
+  hint: name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration
 == check/tools_share_no_name ==
 daemon.afkd:8:42: error: tools holds two tools named run_check
 fixer :: claude.agent(tools=[ run_check, run_check ])
@@ -2019,7 +2019,7 @@ fixer :: claude.agent(tools=[ run_check ])
 daemon.afkd:9:31: error: tool file_row takes row, and Row.when is a duration, which has no JSON form
 fixer :: claude.agent(tools=[ file_row ])
                               ^^^^^^^^
-  hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; bind(file_row, row=row) sets it for the agent
+  hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(file_row, row=row) sets it for the agent
 == check/tool_returns_json_data ==
 daemon.afkd:10:31: error: tool split returns (str, str), which has no JSON form
 fixer :: claude.agent(tools=[ split ])

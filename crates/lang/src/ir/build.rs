@@ -1035,7 +1035,7 @@ impl<'a> Builder<'a> {
                 self.settle(file, expr.span, built)?
             }
             // `env.get(…)` reads when it is evaluated, which in a setting is at load.
-            ExprKind::Call { callee, args } if self.is_env_get(cx, callee) => {
+            ExprKind::Call { callee, args } if self.is_std(cx, callee, "env", "get") => {
                 let built = self.call(cx, callee, args);
                 self.settle(file, expr.span, built)?
             }
@@ -1043,8 +1043,9 @@ impl<'a> Builder<'a> {
             ExprKind::Call { .. } if self.resolved.load_calls.contains_key(&(file, expr.span)) => {
                 self.resolved.load_calls[&(file, expr.span)].clone()
             }
-            // A `bind` of load-time values is one (§8.6), as an agent's `~tools` holds it.
-            ExprKind::Call { callee, args } if self.is_bind(cx, callee) => {
+            // An `fn.partial` of load-time values is one (§8.6), as an agent's `~tools`
+            // holds it.
+            ExprKind::Call { callee, args } if self.is_std(cx, callee, "fn", "partial") => {
                 let (first, rest) = args.split_first()?;
                 let Value::Proc(proc) = self.fold_value(cx, &first.value)? else {
                     self.not_known(file, first.value.span);
@@ -2035,7 +2036,7 @@ impl<'a> Builder<'a> {
                 };
             }
         }
-        if self.is_env_get(cx, callee) {
+        if self.is_std(cx, callee, "env", "get") {
             if let [arg] = args {
                 return Expr::EnvGet(Box::new(self.expr(cx, &arg.value, VALUE)));
             }
@@ -2091,8 +2092,9 @@ impl<'a> Builder<'a> {
         Expr::Call { callee, args }
     }
 
-    /// Whether `callee` is `env.get`, through whatever name the file binds `std:env` as.
-    fn is_env_get(&self, cx: &Cx<'_>, callee: &ast::Expr) -> bool {
+    /// Whether `callee` is function `name` of std package `ns`, `env.get` or `fn.partial`,
+    /// through whatever name the file binds the package as.
+    fn is_std(&self, cx: &Cx<'_>, callee: &ast::Expr, ns: &str, name: &str) -> bool {
         let ExprKind::Field {
             base,
             member: Member::Name(member),
@@ -2101,20 +2103,9 @@ impl<'a> Builder<'a> {
             return false;
         };
         match &base.kind {
-            ExprKind::Name(name) if cx.is_top(name) && member.name == "get" => matches!(
-                self.lookup(cx.file, name, base.span),
-                Some(Target::Std("env"))
-            ),
-            _ => false,
-        }
-    }
-
-    /// Whether `callee` is the prelude's `bind` (§8.6).
-    fn is_bind(&self, cx: &Cx<'_>, callee: &ast::Expr) -> bool {
-        match &callee.kind {
-            ExprKind::Name(name) if cx.is_top(name) => matches!(
-                self.lookup(cx.file, name, callee.span),
-                Some(Target::Prelude("bind"))
+            ExprKind::Name(root) if cx.is_top(root) && member.name == name => matches!(
+                self.lookup(cx.file, root, base.span),
+                Some(Target::Std(found)) if found == ns
             ),
             _ => false,
         }

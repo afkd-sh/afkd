@@ -136,14 +136,6 @@ fn cases() -> Vec<(&'static str, Row)> {
         ("float", one(Value::Int(i64::MAX))),
         ("fail", one(text("日本 ✓"))),
         ("fail", Vec::new()),
-        (
-            "bind",
-            vec![
-                (None, Value::Proc(ProcRef::Named("notify".to_owned()))),
-                (Some("via"), text("pager — 日本")),
-                (Some("count"), Value::Int(2)),
-            ],
-        ),
         // The machine that loads (§14.6, §14.12).
         ("env.get", one(text("PATH"))),
         ("env.get", one(text("AFKD_PARITY_UNSET_日本"))),
@@ -309,6 +301,14 @@ fn cases() -> Vec<(&'static str, Row)> {
         (
             "fn.compose",
             args([std_value("int", "to_str"), proc("word_len")]),
+        ),
+        (
+            "fn.partial",
+            vec![
+                (None, Value::Proc(ProcRef::Named("notify".to_owned()))),
+                (Some("via"), text("pager — 日本")),
+                (Some("count"), Value::Int(2)),
+            ],
         ),
         (
             "fn.map",

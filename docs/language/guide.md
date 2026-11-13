@@ -15,7 +15,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 
 **Part 2: Structuring the work**
 
-5. [Procs](#5-procs): [declaring a proc](#51-declaring-a-proc), [parameters](#52-parameters), [returning several values](#53-returning-several-values), [a proc and its run](#54-a-proc-and-its-run), [setting some parameters](#55-setting-some-parameters-bind), [procs as an agent's tools](#56-procs-as-an-agents-tools), [the whole config](#57-the-whole-config)
+5. [Procs](#5-procs): [declaring a proc](#51-declaring-a-proc), [parameters](#52-parameters), [returning several values](#53-returning-several-values), [a proc and its run](#54-a-proc-and-its-run), [setting some parameters](#55-setting-some-parameters-fnpartial), [procs as an agent's tools](#56-procs-as-an-agents-tools), [the whole config](#57-the-whole-config)
 6. [Structs](#6-structs): [declaring a struct](#61-declaring-a-struct), [building and reading one](#62-building-and-reading-one), [optional fields](#63-optional-fields), [a list of structs](#64-a-list-of-structs), [the whole config](#65-the-whole-config)
 7. [Sandboxes](#7-sandboxes): [declaring a sandbox](#71-declaring-a-sandbox), [what it protects](#72-what-it-protects), [confining a service](#73-confining-a-service), [confining a block](#74-confining-a-block), [the whole config](#75-the-whole-config)
 8. [Scopes with `with`](#8-scopes-with-with): [`git.worktree`](#81-a-throwaway-worktree-gitworktree), [`env.vars`](#82-environment-variables-envvars), [nesting and teardown](#83-nesting-and-when-teardown-runs), [the whole config](#84-the-whole-config)
@@ -982,7 +982,7 @@ A type that long is written once with an alias, an `Ada_Case` name and a type af
 
 Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](reference.md#143-fs), [slots](reference.md#103-slots), [procs as values](reference.md#64-procs-as-values), [aliases](reference.md#214-aliases).
 
-### 5.5 Setting some parameters: `bind`
+### 5.5 Setting some parameters: `fn.partial`
 
 <!-- validate: decl -->
 ```afkd
@@ -1009,7 +1009,7 @@ nightly :: service(daily) {
   work_dir REPO
 
   on_run proc(run: afkd.Run) {
-    step := bind(check, run=run)
+    step := fn.partial(check, run=run)
     if !twice(step, "tests", [ "test", "--workspace" ]) {
       fail("the tests failed twice; their output is in tests.log")
     }
@@ -1017,11 +1017,11 @@ nightly :: service(daily) {
 }
 ```
 
-- **`bind` sets some of a proc's parameters.** `bind(check, run=run)` is `check` with its `run` set: a `proc(name: str, args: List[str]) -> bool`, which `twice` calls as it calls any proc value of that type, and never sees the run.
+- **`fn.partial` sets some of a proc's parameters.** It is `std:fn`'s, so a file that calls it writes `import "std:fn"`. `fn.partial(check, run=run)` is `check` with its `run` set: a `proc(name: str, args: List[str]) -> bool`, which `twice` calls as it calls any proc value of that type, and never sees the run.
 - **Each parameter it sets is named.** It is written `run=run`, as a named argument is. The parameters left are the value's, in order.
-- **The values are copies.** `bind` evaluates them when it runs, so a local changed after it does not change what the bound proc gets.
+- **The values are copies.** `fn.partial` evaluates them when it runs, so a local changed after it does not change what the bound proc gets.
 
-Full rules: [`bind`](reference.md#66-bind).
+Full rules: [`fn.partial`](reference.md#66-fnpartial).
 
 ### 5.6 Procs as an agent's tools
 
@@ -1056,7 +1056,7 @@ repair :: service(manual) {
 - **`tools` hands the agent procs.** `fixer` may call `run_check` whenever it likes, with the arguments it picks, and reads what it returns. The agent decides, and your own code does the work: `fixer` has no `Bash`, yet it runs the checks.
 - **A tool says what it takes and gives.** The `///` lines above the proc are the tool's description, `@param name …` says what a parameter is, and `@return …` what the proc returns. The agent reads them, so a proc in `tools` must have all three, and its parameters and return must be JSON data: strings, numbers, booleans, enums, structs, and lists, maps or optionals of them.
 - **A tool call runs as your code.** `run_check` runs in `repair`'s `work_dir`, with its environment and sandbox, as if `on_run` had called it. A call that fails hands the agent its message, and the agent goes on.
-- **A `bind` hides a parameter.** `tools=[ bind(comment, card=card) ]` hands the agent a tool of `comment`'s other parameters, and the card it comments on is yours to set.
+- **An `fn.partial` hides a parameter.** `tools=[ fn.partial(comment, card=card) ]` hands the agent a tool of `comment`'s other parameters, and the card it comments on is yours to set.
 
 afkd serves the tools from the process that runs the agent, the daemon or a script, for as long as the call lasts, so two agents never reach each other's.
 

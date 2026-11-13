@@ -15,8 +15,8 @@
 //     struct, or a list, map or optional of them.
 //
 // `afkd validate` refuses a tool with no description, a parameter with no `@param` and a
-// value with no `@return`. `bind(p, name=value)` sets a parameter the agent should not
-// see: here the report file, which is the run's to choose.
+// value with no `@return`. `fn.partial(p, name=value)` sets a parameter the agent should
+// not see: here the report file, which is the run's to choose.
 //
 // The process that runs the agent serves its tools, the daemon here or `afkd FILE` for a
 // script, one server per call, so two agents never reach each other's. A proc that fails
@@ -26,6 +26,7 @@
 import "afkd"
 import "agent:claude"
 import "service:manual"
+import "std:fn"
 import "std:io"
 
 Check :: struct { name: str, ok: bool, log: str }
@@ -62,7 +63,7 @@ fix_ci :: service(manual) {
     fixer := claude.agent[str](
       model="opus",
       allow=[ "Read", "Edit" ],
-      tools=[ run_check, ask_explorer, bind(report, file="#{run.scratch_dir}/report.md") ],
+      tools=[ run_check, ask_explorer, fn.partial(report, file="#{run.scratch_dir}/report.md") ],
     )
     match fixer("Make every check in the Makefile pass, and report each change you make.") {
       .ok(summary) => io.println(summary)

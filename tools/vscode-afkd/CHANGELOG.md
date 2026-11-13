@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0
+
+- `fn.partial`, which sets some of a proc's parameters, paints as any package's function
+  does: `fn` as a package and `partial` as the name after it.
+
 ## 0.11.0
 
 - A `$` line's options, `$(timeout=10m, cwd="web") cargo test`, paint as an interpolation

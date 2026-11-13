@@ -518,8 +518,8 @@ pub struct Agent {
     /// The shape its reply is decoded into, declared in brackets, `claude.agent[T](…)`;
     /// `None` for text.
     pub reply: Option<crate::reply::ReplyShape>,
-    /// The procs it calls as tools, its `~tools` (lang-v2 §9.8), each with the proc a
-    /// `bind` set values of; empty for an agent made with none.
+    /// The procs it calls as tools, its `~tools` (lang-v2 §9.8), each with the proc an
+    /// `fn.partial` set values of; empty for an agent made with none.
     pub tools: Vec<crate::tool::Tool>,
     /// The declaration of its kind, which a call to it lowers its settings by (§9.3); `None`
     /// for a plugin's kind.

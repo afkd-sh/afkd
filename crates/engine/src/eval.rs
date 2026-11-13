@@ -871,9 +871,9 @@ impl Evaluator<'_, '_> {
     }
 
     /// A call of proc `identity`, as [`call_proc`](Self::call_proc) makes it, with its
-    /// arguments evaluated: each parameter takes its value from `bound`, what `bind` set
-    /// (§8.6), else a named-only one from `named`, else the next of `positional` or the one
-    /// `named` gives it, else its default.
+    /// arguments evaluated: each parameter takes its value from `bound`, what `fn.partial`
+    /// set (§8.6), else a named-only one from `named`, else the next of `positional` or the
+    /// one `named` gives it, else its default.
     fn call_proc_with(
         &self,
         frame: &Frame,
@@ -936,16 +936,21 @@ impl Evaluator<'_, '_> {
         })
     }
 
-    /// `bind(p, name=value, …)` (§8.6): proc `p` with each value evaluated now, left to
-    /// right, and copied, so a later change to a local it read does not reach it.
-    fn bind_proc(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
+    /// `fn.partial(p, name=value, …)` (§8.6): proc `p` with each value evaluated now, left
+    /// to right, and copied, so a later change to a local it read does not reach it.
+    fn partial_proc(
+        &self,
+        frame: &mut Frame,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
         let (positional, values) = self.call_args(frame, args, ctx)?;
         match positional.as_slice() {
             [Val::Proc(proc)] => Ok(Val::Bound(Box::new(BoundVal {
                 proc: proc.clone(),
                 values,
             }))),
-            _ => Err(frame.fault("bind takes a proc and the parameters it sets by name")),
+            _ => Err(frame.fault("fn.partial takes a proc and the parameters it sets by name")),
         }
     }
 

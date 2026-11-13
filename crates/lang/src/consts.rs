@@ -78,7 +78,7 @@ pub enum Value {
     Instance(Box<Instance>),
     /// A proc (§8.1): code, not data.
     Proc(ProcRef),
-    /// A proc with some of its parameters set (§8.6), `bind(comment, text="hi")`: code,
+    /// A proc with some of its parameters set (§8.6), `fn.partial(comment, text="hi")`: code,
     /// and the values it was bound to.
     Bound(Box<BoundProc>),
     /// Two procs run one after the other (§14.21), `fn.compose(title, shout)`: code, and
@@ -99,8 +99,8 @@ pub enum ProcRef {
     Local(FileId, usize),
 }
 
-/// What a [`Value::Bound`] is: the proc, and each parameter `bind` set, by name, to a copy
-/// of its value.
+/// What a [`Value::Bound`] is: the proc, and each parameter `fn.partial` set, by name, to a
+/// copy of its value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundProc {
     /// The proc.
@@ -245,7 +245,8 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
 /// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
 /// `Repo{ branch: "main", path: "/srv" }`, `.failed("red", 101)`, a std error as a struct of
 /// its fields, `Error{ message: "not a number" }`, an instance by its name, `staging`, a proc
-/// by its identity, `lint`, and a bound one as its `bind`, `bind(comment, text="hi")`.
+/// by its identity, `lint`, and a bound one as its `fn.partial`,
+/// `fn.partial(comment, text="hi")`.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -292,7 +293,7 @@ impl fmt::Display for Value {
             Self::Instance(instance) => f.write_str(&instance.identity),
             Self::Proc(proc) => proc_text(proc, f),
             Self::Bound(bound) => {
-                f.write_str("bind(")?;
+                f.write_str("fn.partial(")?;
                 proc_text(&bound.proc, f)?;
                 for (name, value) in &bound.values {
                     write!(f, ", {name}={value}")?;
@@ -1267,7 +1268,7 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::Paren(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
                 self.eval_nil_ok(cx, expr, false)
             }
-            ExprKind::Call { callee, args } if self.is_env_get(cx, callee) => {
+            ExprKind::Call { callee, args } if self.is_std(cx, callee, "env", "get") => {
                 self.env_get(cx, args)
             }
             ExprKind::Call { callee, args } => match self.member_call(cx, callee) {
@@ -1529,8 +1530,9 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Whether `callee` is `env.get`, through whatever name the file binds `std:env` as.
-    fn is_env_get(&mut self, cx: Cx, callee: &Expr) -> bool {
+    /// Whether `callee` is function `name` of std package `ns`, `env.get` or `fn.partial`,
+    /// through whatever name the file binds the package as.
+    fn is_std(&mut self, cx: Cx, callee: &Expr, ns: &str, name: &str) -> bool {
         let ExprKind::Field {
             base,
             member: Member::Name(member),
@@ -1539,20 +1541,9 @@ impl<'p> Resolver<'p, '_> {
             return false;
         };
         match &base.kind {
-            ExprKind::Name(name) if name != "_" && member.name == "get" => matches!(
-                self.lookup_at(cx.file, name, base.span),
-                Some(Target::Std("env"))
-            ),
-            _ => false,
-        }
-    }
-
-    /// Whether `callee` is the prelude's `bind` (§8.6).
-    fn is_bind(&mut self, cx: Cx, callee: &Expr) -> bool {
-        match &callee.kind {
-            ExprKind::Name(name) if name != "_" => matches!(
-                self.lookup_at(cx.file, name, callee.span),
-                Some(Target::Prelude("bind"))
+            ExprKind::Name(root) if root != "_" && member.name == name => matches!(
+                self.lookup_at(cx.file, root, base.span),
+                Some(Target::Std(found)) if found == ns
             ),
             _ => false,
         }
@@ -1587,9 +1578,11 @@ impl<'p> Resolver<'p, '_> {
             setting: false,
         };
         match &expr.kind {
-            // A `bind` of load-time values is one too (§8.6), which a `~tools` takes (§9.8).
+            // An `fn.partial` of load-time values is one too (§8.6), which a `~tools` takes
+            // (§9.8).
             ExprKind::Call { callee, args }
-                if self.is_env_get(cx, callee) || self.is_bind(cx, callee) =>
+                if self.is_std(cx, callee, "env", "get")
+                    || self.is_std(cx, callee, "fn", "partial") =>
             {
                 for arg in args {
                     self.agent_arg(file, local, &arg.value);
@@ -1739,11 +1732,12 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// `bind(p, name=value, …)` in `cx` (§8.6): proc `p`, which the call names directly,
-    /// with each value evaluated as a constant's is. `None` for a call the checker reports.
-    fn load_bind(&mut self, cx: Cx, args: &'p [Arg]) -> Option<Value> {
+    /// `fn.partial(p, name=value, …)` in `cx` (§8.6): proc `p`, which the call names
+    /// directly, with each value evaluated as a constant's is. `None` for a call the checker
+    /// reports.
+    fn load_partial(&mut self, cx: Cx, args: &'p [Arg]) -> Option<Value> {
         let (first, rest) = args.split_first()?;
-        let proc = self.bound_proc(cx, &first.value);
+        let proc = self.partial_proc(cx, &first.value);
         // Every value is evaluated, so every name in them resolves.
         let values: Vec<Option<(Option<&str>, Value)>> = rest
             .iter()
@@ -1757,13 +1751,13 @@ impl<'p> Resolver<'p, '_> {
         }
         let mut passed = vec![(None, Value::Proc(proc?))];
         passed.extend(values.into_iter().collect::<Option<Vec<_>>>()?);
-        call_at_load(None, "bind", passed, &self.load_host())?.ok()
+        call_at_load(Some("fn"), "partial", passed, &self.load_host())?.ok()
     }
 
-    /// The proc `expr`, `bind`'s first argument, names: a proc of the file's package, local
-    /// or top-level, or another package's. Anything else is evaluated, so its names
+    /// The proc `expr`, `fn.partial`'s first argument, names: a proc of the file's package,
+    /// local or top-level, or another package's. Anything else is evaluated, so its names
     /// resolve, and is `None`, which the checker reports.
-    fn bound_proc(&mut self, cx: Cx, expr: &'p Expr) -> Option<ProcRef> {
+    fn partial_proc(&mut self, cx: Cx, expr: &'p Expr) -> Option<ProcRef> {
         let (root, members) = flatten(expr.unparen());
         let found = match (&root.kind, members.as_slice()) {
             (ExprKind::Name(name), []) => match self.lookup_at(cx.file, name, root.span) {
@@ -2566,6 +2560,14 @@ mod tests {
         let two = Value::Float(Float::new(2.0).unwrap());
         assert_eq!(two.interp_text().as_deref(), Some("2.0"));
         assert_eq!(two.to_string(), "2.0");
+        let partial = Value::Bound(Box::new(BoundProc {
+            proc: ProcRef::Named("comment".to_owned()),
+            values: Entries::from([("card".into(), text("c-1 — 日本"))]),
+        }));
+        assert_eq!(
+            partial.to_string(),
+            r#"fn.partial(comment, card="c-1 — 日本")"#
+        );
         assert_eq!(Value::Bool(false).interp_text().as_deref(), Some("false"));
         assert_eq!(text("a\"b").interp_text().as_deref(), Some("a\"b"));
         assert_eq!(Value::List(vec![]).interp_text(), None);

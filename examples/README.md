@@ -64,7 +64,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`27-config-reload`](gallery/27-config-reload/) | `afkd.reload()` — watch the config and reload it in place; re-read and reconcile without draining and bouncing the process. |
 | [`28-drop-in-directory`](gallery/28-drop-in-directory/) | `import "jobs"` — a package directory as a drop-in folder: every file in it loads, in no particular order. |
 | [`29-queue-priority`](gallery/29-queue-priority/) | `name :: queue` + a service's `queue name` and `priority high\|normal\|low` — a lane spanning services, and who a freed lane goes to next. |
-| [`30-procs-as-tools`](gallery/30-procs-as-tools/) | `tools=[ run_check, bind(report, file=…) ]` with `///` lines, `@param` and `@return` — procs an agent may call, run as the config's own code. |
+| [`30-procs-as-tools`](gallery/30-procs-as-tools/) | `tools=[ run_check, fn.partial(report, file=…) ]` with `///` lines, `@param` and `@return` — procs an agent may call, run as the config's own code. |
 
 > **`doctor` note:** there is no config keyword for host requirements. `afkd doctor`
 > *derives* its readiness probes from what a config uses — e.g. `06-sandbox` uses a

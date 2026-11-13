@@ -57,7 +57,8 @@ pub(crate) enum Val {
     Time(Box<Time>),
     /// A proc (§8.1), by identity: code, not data.
     Proc(String),
-    /// A proc with some of its parameters set (§8.6): code, and the values `bind` copied.
+    /// A proc with some of its parameters set (§8.6): code, and the values `fn.partial`
+    /// copied.
     Bound(Box<BoundVal>),
     /// Two procs run one after the other (§14.21), what `fn.compose` gives: code, and
     /// nothing else.
@@ -86,7 +87,7 @@ pub(crate) struct MemberVal {
 pub(crate) struct MadeVal {
     /// The agent.
     pub(crate) agent: Arc<Agent>,
-    /// Its tools, each proc with the values its `bind` copied.
+    /// Its tools, each proc with the values its `fn.partial` copied.
     pub(crate) tools: Vec<LiveTool>,
 }
 

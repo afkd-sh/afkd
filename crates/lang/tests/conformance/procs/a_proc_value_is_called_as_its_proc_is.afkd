@@ -2,10 +2,11 @@
 // spec: 8.1, 6.6, 8.6
 // A proc value is called as the proc it holds is (§8.1), wherever it is held: the same
 // arguments by position and by name, and those the proc has a default for left out. A
-// proc with a named-only parameter is a value too, and so is a `bind` that leaves one
+// proc with a named-only parameter is a value too, and so is an `fn.partial` that leaves one
 // unset. A proc fits a type that marks fewer of its defaults, as every call through that
 // type passes the rest.
 import "std:time"
+import "std:fn"
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
@@ -137,7 +138,7 @@ nightly :: proc() {
     _ = s("deployed", via="mail", loud=true)
   }
 
-  hi := bind(notify, text="hi — こんにちは")
+  hi := fn.partial(notify, text="hi — こんにちは")
   _ = hi(via="mail")
   _ = hi(via="mail", loud=true)
 }
