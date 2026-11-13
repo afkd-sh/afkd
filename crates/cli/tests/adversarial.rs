@@ -25,7 +25,9 @@
 //!
 //! A run that ends on its own must also keep half its CPU bound spare: CPU time grows on a
 //! loaded host (shared caches, SMT siblings), so a case that only just fits flakes, and a
-//! quadratic pass blows far past either line.
+//! quadratic pass blows far past either line. A case that fills a whole file with nested
+//! literals is held to [`FULL_FILE_BOUNDS`], so it keeps that half spare under load and still
+//! catches a quadratic pass at the largest size a file can be.
 //!
 //! The limits are pinned here by value, not read from the code they bound:
 //! [`CAP`] diagnostics printed per file, [`FILE_LIMIT`] bytes per file, [`IMPORT_DEPTH`]
@@ -50,7 +52,7 @@ use cases::{Kind, Marker, Part, ADVERSARIAL, ROOT, SHOWN_ROOT};
 mod cases;
 
 /// The bounds one run is held to.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Bounds {
     /// The CPU time it gets, user and system, in whole seconds as `RLIMIT_CPU` counts. This
     /// is the bound that catches a quadratic pass: on a shared host the wall clock measures
@@ -62,9 +64,19 @@ struct Bounds {
     wall: Duration,
 }
 
-/// The bounds of every `afkd validate`: 5 s of CPU time, and 60 s of wall clock.
+/// The bounds of every `afkd validate` but a case held to its own: 5 s of CPU time, and 60 s
+/// of wall clock.
 const BOUNDS: Bounds = Bounds {
     cpu: Duration::from_secs(5),
+    wall: Duration::from_secs(60),
+};
+
+/// The bounds of a case that fills a whole file with literals nested 100 deep: 10 s of CPU
+/// time, and 60 s of wall clock. Such a case takes under 0.75 s idle on a 32-core host, 1.9 s
+/// at a load of twice its cores, and 2.8 s on a loaded 8-core host: past half of [`BOUNDS`],
+/// but inside half of this. A pass quadratic in the file's million literals runs far past it.
+const FULL_FILE_BOUNDS: Bounds = Bounds {
+    cpu: Duration::from_secs(10),
     wall: Duration::from_secs(60),
 };
 
@@ -105,6 +117,8 @@ struct Adversary {
     expect: Expect,
     /// The issue that owns its fix, and why.
     skip: Option<String>,
+    /// The bounds each of its runs is held to.
+    bounds: Bounds,
 }
 
 /// What a case's JSON run must report.
@@ -129,11 +143,17 @@ impl Adversary {
             links: Vec::new(),
             expect,
             skip: None,
+            bounds: BOUNDS,
         }
     }
 
     fn link(mut self, path: &str, target: &str) -> Self {
         self.links.push((path.to_owned(), target.to_owned()));
+        self
+    }
+
+    fn held_to(mut self, bounds: Bounds) -> Self {
+        self.bounds = bounds;
         self
     }
 }
@@ -241,6 +261,7 @@ fn adversary(case: cases::Case) -> Result<Adversary, String> {
         links: Vec::new(),
         expect,
         skip: case.skip.map(|(_, why)| why),
+        bounds: BOUNDS,
     })
 }
 
@@ -699,19 +720,22 @@ fn expansion() -> Vec<Adversary> {
         ),
         // Written without spaces, it holds the most values a file can. It ran the load out
         // of the address space before maps were held as sorted lists and the parser cut
-        // each literal's spare room.
+        // each literal's spare room. It and its struct twin take over a quarter of
+        // `BOUNDS` idle on a slow host, so both are held to `FULL_FILE_BOUNDS`.
         Adversary::new(
             "expansion/a_4_mib_file_of_tight_map_literals_100_deep",
             entry(tight_maps),
             Expect::Clean,
-        ),
+        )
+        .held_to(FULL_FILE_BOUNDS),
         // The most struct literals a file can hold, each `W{a:` opening a literal the parser
         // tells from a block by what follows the `{`.
         Adversary::new(
             "expansion/a_4_mib_file_of_tight_struct_literals_100_deep",
             entry(tight_structs),
             Expect::Clean,
-        ),
+        )
+        .held_to(FULL_FILE_BOUNDS),
     ]
 }
 
@@ -1406,7 +1430,7 @@ fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Took) {
         cmd.args(args);
         cmd.arg(root.join(ENTRY));
         let started = Instant::now();
-        let (ended, cpu) = bounded(cmd, &[("HOME", home)], BOUNDS);
+        let (ended, cpu) = bounded(cmd, &[("HOME", home)], case.bounds);
         let wall = started.elapsed();
         (ended, Took { cpu, wall })
     };
@@ -1471,7 +1495,7 @@ fn check(case: &Adversary, root: &Path, home: &Path) -> (Vec<String>, Took) {
         forms
             .into_iter()
             .filter(|&(_, ok, _)| ok)
-            .filter_map(|(form, _, cpu)| past_headroom(form, cpu, BOUNDS)),
+            .filter_map(|(form, _, cpu)| past_headroom(form, cpu, case.bounds)),
     );
     (failures, took)
 }
@@ -1561,6 +1585,32 @@ fn a_run_holds_5_s_of_cpu_time_and_a_1_gib_address_space() {
     // Soft, hard, then the address space in KiB.
     let exit = sh("ulimit -t; ulimit -H -t; ulimit -v", BOUNDS).expect("ulimit runs");
     assert_eq!(exit.stdout.trim(), "5\n6\n1048576");
+}
+
+#[test]
+fn a_case_that_fills_a_file_with_literals_gets_10_s_of_cpu_time() {
+    let exit = sh("ulimit -t; ulimit -H -t", FULL_FILE_BOUNDS).expect("ulimit runs");
+    assert_eq!(exit.stdout.trim(), "10\n11");
+    let generated = generated();
+    let held: Vec<(&str, Bounds)> = generated
+        .iter()
+        .filter(|case| case.bounds != BOUNDS)
+        .map(|case| (case.name.as_str(), case.bounds))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            (
+                "expansion/a_4_mib_file_of_tight_map_literals_100_deep",
+                FULL_FILE_BOUNDS
+            ),
+            (
+                "expansion/a_4_mib_file_of_tight_struct_literals_100_deep",
+                FULL_FILE_BOUNDS
+            ),
+        ],
+        "only the cases that fill a file with literals have bounds of their own"
+    );
 }
 
 #[test]
