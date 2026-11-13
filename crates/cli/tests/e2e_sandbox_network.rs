@@ -133,6 +133,20 @@ fn python_here() -> bool {
     here
 }
 
+/// Whether an `AF_INET6` socket can be made here and bound to a v4-mapped loopback address,
+/// as the dual-stack client's is; skips loudly when it cannot.
+fn ipv6_here() -> bool {
+    match TcpListener::bind("[::ffff:127.0.0.1]:0") {
+        Ok(_) => true,
+        Err(err) => {
+            skip_or_fail(&format!(
+                "SKIP: no IPv6 here to open the dual-stack client's AF_INET6 socket on: {err}"
+            ));
+            false
+        }
+    }
+}
+
 #[test]
 fn a_listed_name_and_port_is_reached_and_an_unlisted_name_refused() {
     if !can_run() {
@@ -155,7 +169,7 @@ fn a_listed_name_and_port_is_reached_and_an_unlisted_name_refused() {
 fn a_dual_stack_client_reaches_a_listed_name_through_the_proxy() {
     // A client whose socket is `AF_INET6`, as a dual-stack JVM's is, reaches the proxy at
     // `::ffff:127.0.0.1`, the form its supervisor notes the connection in.
-    if !can_run() || !python_here() {
+    if !can_run() || !python_here() || !ipv6_here() {
         return;
     }
     let port = server();
