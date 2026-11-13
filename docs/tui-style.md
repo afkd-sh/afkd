@@ -317,15 +317,27 @@ and which one paints is picked from the terminal, once, as top starts:
    asked anything.
 2. A 24-bit terminal is asked for its background with OSC 11
    (`ESC ] 11 ; ? ESC \`), after raw mode is on and before the alternate screen,
-   and top waits at most 100 ms for the reply, `ESC ] 11 ; rgb:R/G/B` ended by ST
-   or BEL, each channel one to four hex digits (`palette::Palette::for_background`).
+   then for its device attributes with DA1 (`ESC [ c`), which every terminal
+   answers, after any reply before it. Top reads until the DA1 reply, at most
+   100 ms: a terminal that reports its background has done so by then, one that
+   does not has said so with DA1 alone. The background reply is
+   `ESC ] 11 ; rgb:R/G/B` ended by ST or BEL, each channel one to four hex digits
+   (`palette::Palette::for_background`).
 3. A reply whose WCAG relative luminance is above 0.5 paints the **day look**, a
    darker one the **night look** (`truecolor`). No reply, or one that does not
    parse, paints `ansi`: the 16-colour render follows the terminal's own theme,
    where a guessed ground could put pale text on white.
 
-A reply that comes after the 100 ms reaches top as keystrokes; the bound is the
-price of never holding the start for a slow terminal. Seven more roles
+A reply that comes after the 100 ms, over a slow link or from a busy multiplexer,
+reaches the event reader, which spells it as keys: Alt+`]`, `1`, `1`, `;`, the
+body's chars and Alt+`\` or Ctrl+`g`. Top never acts on them. It knows how far
+the query read (`reply::Owed`), so it recognises the rest of the reply from there,
+however late, and drops it as one sequence, from its opening Alt+`]` up to its ST
+or BEL; the event reader hides a late DA1 reply by itself. Nothing but that opening
+is taken before a reply starts, so the user's own `Esc` always works, and a key
+that does not continue the reply, or comes after it, works as usual. While the
+body of a reply split across the 100 ms is still owed, a printable key reads as
+part of it. Seven more roles
 (`palette::Tone`) exist only at 24-bit: nothing paints them at 16 colours or under
 `NO_COLOR`, where their cells keep the look they have there. The night look's
 contrast figures are measured on a dark `#0d1117` ground, the day look's (below)
@@ -459,9 +471,12 @@ role above, cell by cell, on one adversarial board),
 `palette::tests::the_background_reply_picks_day_night_or_16_colours` (a white, a
 black, a BEL-ended black, a garbled and no reply, and the grammar's edges),
 `palette::tests::only_a_24_bit_request_asks_the_terminal`,
-`shell::tests::query_background_reads_a_split_reply_and_leaves_what_follows` and
+`shell::tests::query_background_reads_a_split_reply_and_leaves_what_follows`,
+`shell::tests::query_background_returns_on_device_attributes_alone` and
 `shell::tests::query_background_gives_up_on_a_silent_terminal` (the query's bytes,
-its stop at the terminator and its 100 ms bound),
+its stop at the DA1 reply and its 100 ms bound),
+`shell::tests::a_reply_split_across_the_wait_never_reaches_the_keymap` and the
+`reply::tests` (a late reply's keys dropped, the keys around it kept),
 `shell::tests::the_day_board_wears_the_night_roles_in_its_own_triples` (every
 surface at day is the night surface cell for cell, role for role, bar the bold
 rule), `palette::tests::the_ground_fills_only_unhued_cells_at_night` (the ground
@@ -487,7 +502,9 @@ by cell on each palette, round and square),
 `shell::tests::no_color_flattens_every_requested_palette` and
 `e2e_top::top_paints_busy_in_the_brand_blue_under_truecolor`,
 `e2e_top::top_wears_the_day_palette_on_a_light_terminal` (a white, a black and a
-silent terminal, each asked once before the alternate screen),
+terminal without OSC 11, each asked once before the alternate screen),
+`e2e_top::top_drops_a_background_reply_that_comes_late` (a reply held past the
+wait, whole or split, restarts nothing and moves nothing),
 `e2e_top::top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color`
 (neither is asked),
 `e2e_top::top_draws_the_load_graphs_on_chips_under_truecolor` and

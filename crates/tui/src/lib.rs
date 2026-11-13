@@ -48,6 +48,7 @@ pub(crate) mod logview;
 pub mod model;
 pub mod notice;
 pub mod palette;
+pub(crate) mod reply;
 pub mod ring;
 pub mod scrollbar;
 pub mod shell;

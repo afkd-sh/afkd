@@ -249,8 +249,8 @@ const OSC_11: &[u8] = b"\x1b]11;";
 
 /// The body of the first OSC 11 reply in `buf`, between `ESC ] 11 ;` and the first BEL or
 /// `ESC \` after it, or `None` while no terminated reply is in `buf`. Bytes before the
-/// introducer, such as a key typed while top waited, are skipped. The query reads until this
-/// is `Some` and the parse reads the body it returns, so the two agree on where a reply ends.
+/// introducer, such as a key typed while top waited, are skipped. The query's walk of the same
+/// grammar (`reply::Owed`) decides how far to read, and its tests pin the two to the same body.
 pub(crate) fn background_reply(buf: &[u8]) -> Option<&[u8]> {
     let start = buf.windows(OSC_11.len()).position(|w| w == OSC_11)? + OSC_11.len();
     let body = &buf[start..];

@@ -47,6 +47,7 @@ use crate::logview::{log_view, LogView};
 use crate::model::{Badge, ConfirmVerb, DashboardModel, Pane, RunState, UiIntent};
 use crate::notice::Verb;
 use crate::palette::{self, Hue, Palette, Tone};
+use crate::reply::{self, Owed};
 use crate::scrollbar::Scrollbar;
 use crate::tracetree::NodeStatus;
 use crate::treeview::{
@@ -130,24 +131,37 @@ fn restore_terminal() {
 /// The OSC 11 query, which asks the terminal for its background colour.
 const BACKGROUND_QUERY: &[u8] = b"\x1b]11;?\x1b\\";
 
-/// How long top waits for the terminal to answer [`BACKGROUND_QUERY`].
+/// The DA1 query, which every terminal answers, after its answer to any query before it. Sent
+/// after [`BACKGROUND_QUERY`], its reply ends what the terminal has to say: a terminal that
+/// reports its background has done so by then, and one that does not has said so.
+const DEVICE_ATTRIBUTES_QUERY: &[u8] = b"\x1b[c";
+
+/// How long top waits for the terminal to answer [`BACKGROUND_QUERY`] and
+/// [`DEVICE_ATTRIBUTES_QUERY`].
 const BACKGROUND_WAIT: Duration = Duration::from_millis(100);
 
-/// Writes [`BACKGROUND_QUERY`] to `output` and reads `input` until it holds a terminated OSC 11
-/// reply or `wait` has passed since the write. It reads one byte at a time once `poll` says one
-/// is ready, so nothing typed after the reply's terminator is taken from the event reader.
-/// `None` when the write fails or nothing arrived; otherwise the bytes read, which the palette
-/// parses (an unterminated or garbled reply included).
+/// Writes [`BACKGROUND_QUERY`] and [`DEVICE_ATTRIBUTES_QUERY`] to `output` and reads `input`
+/// until it holds the DA1 reply or `wait` has passed since the write. It reads one byte at a
+/// time once `poll` says one is ready, so nothing typed after the DA1 reply is taken from the
+/// event reader. Returns the bytes read, which the palette parses (an unterminated or garbled
+/// reply included), or `None` when the write fails or nothing arrived; and what the terminal
+/// still owes, which [`Shell::poll_control`] drops when it comes late.
 fn query_background<R: Read + AsFd, W: Write>(
     mut input: R,
     mut output: W,
     wait: Duration,
-) -> Option<Vec<u8>> {
-    output.write_all(BACKGROUND_QUERY).ok()?;
-    output.flush().ok()?;
+) -> (Option<Vec<u8>>, Owed) {
+    let asked = output
+        .write_all(BACKGROUND_QUERY)
+        .and_then(|()| output.write_all(DEVICE_ATTRIBUTES_QUERY))
+        .and_then(|()| output.flush());
+    if asked.is_err() {
+        return (None, Owed::nothing());
+    }
     let deadline = Instant::now() + wait;
     let mut buf = Vec::new();
-    while palette::background_reply(&buf).is_none() {
+    let mut owed = Owed::new();
+    while !owed.is_done() {
         let left = deadline.saturating_duration_since(Instant::now());
         // Rounded up, so a sub-millisecond remainder still waits rather than spins.
         let timeout = i32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(i32::MAX);
@@ -173,27 +187,32 @@ fn query_background<R: Read + AsFd, W: Write>(
         }
         let mut byte = [0u8];
         match input.read(&mut byte) {
-            Ok(1) => buf.push(byte[0]),
+            Ok(1) => {
+                buf.push(byte[0]);
+                owed.read_skipping(byte[0]);
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             // End of input or a read error: no more reply will come.
             _ => break,
         }
     }
-    (!buf.is_empty()).then_some(buf)
+    ((!buf.is_empty()).then_some(buf), owed)
 }
 
 /// Asks the terminal on stdin and stdout for its background, waiting at most
-/// [`BACKGROUND_WAIT`]. Stdin, because the event reader reads it when it is a terminal; when it
-/// is not, nothing is asked. The read goes through a duplicate of stdin's descriptor, so no
-/// buffer holds input past the reply.
-fn ask_background() -> Option<Vec<u8>> {
+/// [`BACKGROUND_WAIT`], and says what it still owes. Stdin, because the event reader reads it
+/// when it is a terminal; when it is not, nothing is asked and nothing is owed. The read goes
+/// through a duplicate of stdin's descriptor, so no buffer holds input past the replies.
+fn ask_background() -> (Option<Vec<u8>>, Owed) {
     // coverage: effectful (the real terminal's stdin); e2e covers it in crates/cli/tests.
     let stdin = io::stdin();
     if !stdin.is_terminal() {
-        return None;
+        return (None, Owed::nothing());
     }
-    let input = File::from(stdin.as_fd().try_clone_to_owned().ok()?);
-    query_background(&input, io::stdout(), BACKGROUND_WAIT)
+    let Ok(fd) = stdin.as_fd().try_clone_to_owned() else {
+        return (None, Owed::nothing());
+    };
+    query_background(File::from(fd), io::stdout(), BACKGROUND_WAIT)
 }
 
 /// An RAII guard: raw mode and the alternate screen on creation, restored on drop.
@@ -201,18 +220,25 @@ struct TermGuard;
 
 impl TermGuard {
     /// Enters raw mode, reads the terminal's ground for `depth` ([`Palette::for_background`])
-    /// and then enters the alternate screen, returning the guard and the depth to paint at.
-    /// Raw mode comes first, so the reply is neither echoed nor held for a line.
-    fn enter(depth: Palette) -> io::Result<(Self, Palette)> {
+    /// and then enters the alternate screen, returning the guard, the depth to paint at and
+    /// what the terminal still owes of its replies. Raw mode comes first, so the replies are
+    /// neither echoed nor held for a line.
+    fn enter(depth: Palette) -> io::Result<(Self, Palette, Owed)> {
         enable_raw_mode()?;
-        let palette = depth.for_background(ask_background);
+        // A depth that does not ask owes nothing.
+        let mut owed = Owed::nothing();
+        let palette = depth.for_background(|| {
+            let (reply, left) = ask_background();
+            owed = left;
+            reply
+        });
         let mut out = io::stdout();
         if let Err(e) = execute!(out, EnterAlternateScreen, cursor::Hide) {
             // Roll back raw mode, so a failure does not leave the terminal half-configured.
             let _ = disable_raw_mode();
             return Err(e);
         }
-        Ok((Self, palette))
+        Ok((Self, palette, owed))
     }
 }
 
@@ -293,6 +319,10 @@ pub struct Shell {
     /// The lowered keymap behind both dispatch and every displayed key glyph, so what is
     /// advertised and what is obeyed cannot disagree.
     keymap: Keymap,
+    /// What the terminal still owes of its replies to the start-up queries, from where
+    /// [`enter`](Shell::enter) stopped reading them: [`poll_control`](Shell::poll_control)
+    /// drops the keys crossterm makes of a reply that comes late.
+    owed: Owed,
 }
 
 impl std::fmt::Debug for Shell {
@@ -306,6 +336,7 @@ impl std::fmt::Debug for Shell {
             .field("heartbeat_bucket", &self.heartbeat_bucket)
             .field("civil_now", &self.civil_now)
             .field("keymap", &self.keymap)
+            .field("owed", &self.owed)
             .finish_non_exhaustive()
     }
 }
@@ -515,7 +546,7 @@ impl Shell {
         // Before raw mode, so a panic during construction still restores and prints.
         let panic_guard = PanicGuard::install();
         let depth = session_depth(requested, std::env::var_os("NO_COLOR").as_deref());
-        let (guard, palette) = TermGuard::enter(depth)?;
+        let (guard, palette, owed) = TermGuard::enter(depth)?;
         let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         Ok(Self {
             terminal,
@@ -530,6 +561,7 @@ impl Shell {
             civil_now: clock.now_local(),
             clock,
             keymap,
+            owed,
         })
     }
 
@@ -697,16 +729,21 @@ impl Shell {
     }
 
     /// Polls for a key for up to `timeout` and translates it in the surface `ctx` names: no key
-    /// is [`Control::Continue`], a resize [`Control::Redraw`].
+    /// is [`Control::Continue`], a resize [`Control::Redraw`]. A key crossterm made of a late
+    /// reply to the start-up queries is [`Control::Continue`] too, so the keymap never sees it.
     ///
     /// # Errors
     ///
     /// Returns the [`io::Error`] of a failed read of the terminal's events.
-    pub fn poll_control(&self, timeout: Duration, ctx: KeyContext) -> io::Result<Control> {
+    pub fn poll_control(&mut self, timeout: Duration, ctx: KeyContext) -> io::Result<Control> {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
         }
-        Ok(translate_event(&self.keymap, ctx, &event::read()?))
+        let event = event::read()?;
+        if swallows_reply(&mut self.owed, &event) {
+            return Ok(Control::Continue);
+        }
+        Ok(translate_event(&self.keymap, ctx, &event))
     }
 }
 
@@ -2653,6 +2690,43 @@ fn quantized<T>(
         fresh
     } else {
         held
+    }
+}
+
+/// Whether `event` is a key crossterm made of a late reply the terminal still `owed`, which the
+/// event path drops; `owed` walks on past it.
+fn swallows_reply(owed: &mut Owed, event: &Event) -> bool {
+    match event {
+        Event::Key(key) => owed.take_key(&reply_bytes(*key).unwrap_or_default()),
+        _ => false,
+    }
+}
+
+/// The bytes crossterm read to make `key`, inverting its parse for the bytes a reply is made
+/// of: a printable ASCII char, uppercase with SHIFT, is its byte, with ALT it follows an `ESC`;
+/// a lone `Esc` is `ESC`, and Ctrl+`g` is BEL. `None` for any other key, which no reply makes.
+fn reply_bytes(key: KeyEvent) -> Option<Vec<u8>> {
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let rest = key.modifiers - KeyModifiers::ALT;
+    match key.code {
+        KeyCode::Esc if key.modifiers.is_empty() => Some(vec![reply::ESC]),
+        KeyCode::Char('g') if key.modifiers == KeyModifiers::CONTROL => Some(vec![reply::BEL]),
+        KeyCode::Char(c) if c.is_ascii_graphic() || c == ' ' => {
+            let shift = if c.is_ascii_uppercase() {
+                KeyModifiers::SHIFT
+            } else {
+                KeyModifiers::NONE
+            };
+            let byte = u8::try_from(c).ok()?;
+            (rest == shift).then(|| {
+                if alt {
+                    vec![reply::ESC, byte]
+                } else {
+                    vec![byte]
+                }
+            })
+        }
+        _ => None,
     }
 }
 
@@ -8712,9 +8786,12 @@ mod tests {
         }
     }
 
-    /// The query writes exactly `ESC ] 11 ; ? ESC \`, reads a reply that arrives in two
-    /// pieces whole, ST- or BEL-ended, and stops at its terminator: a key typed after it is
-    /// still there for the event reader.
+    /// The DA1 reply xterm sends, as a VT220 with colour.
+    const DA1_REPLY: &[u8] = b"\x1b[?62;22c";
+
+    /// The query writes exactly `ESC ] 11 ; ? ESC \` then `ESC [ c`, reads a reply that arrives
+    /// in two pieces whole, ST- or BEL-ended, and the DA1 reply after it, and stops there: the
+    /// terminal owes nothing more, and a key typed after it is still there for the event reader.
     #[test]
     fn query_background_reads_a_split_reply_and_leaves_what_follows() {
         use std::os::unix::net::UnixStream;
@@ -8723,37 +8800,212 @@ mod tests {
             let reply = [&b"\x1b]11;rgb:ffff/ffff/ffff"[..], end].concat();
             let answer = reply.clone();
             let peer = std::thread::spawn(move || {
-                let mut asked = vec![0u8; BACKGROUND_QUERY.len()];
+                let mut asked = vec![0u8; BACKGROUND_QUERY.len() + DEVICE_ATTRIBUTES_QUERY.len()];
                 terminal.read_exact(&mut asked).unwrap();
                 let (head, tail) = answer.split_at(9);
                 terminal.write_all(head).unwrap();
                 std::thread::sleep(Duration::from_millis(20));
-                terminal.write_all(&[tail, b"j"].concat()).unwrap();
+                terminal.write_all(tail).unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+                terminal.write_all(&[DA1_REPLY, b"j"].concat()).unwrap();
                 (asked, terminal)
             });
-            let got = query_background(&ours, &ours, Duration::from_secs(5));
+            let (got, owed) = query_background(&ours, &ours, Duration::from_secs(5));
             let (asked, _terminal) = peer.join().unwrap();
-            assert_eq!(asked, BACKGROUND_QUERY, "the OSC 11 query");
-            assert_eq!(got, Some(reply), "the whole reply, {end:?}-ended");
+            assert_eq!(
+                asked,
+                [BACKGROUND_QUERY, DEVICE_ATTRIBUTES_QUERY].concat(),
+                "the OSC 11 query, then DA1"
+            );
+            assert_eq!(
+                got,
+                Some([&reply[..], DA1_REPLY].concat()),
+                "the whole reply, {end:?}-ended, then DA1"
+            );
+            assert!(owed.is_done(), "nothing is owed after DA1");
+            assert_eq!(
+                Palette::Night.for_background(|| got),
+                Palette::Day,
+                "the palette reads the reply past the DA1 after it"
+            );
             let mut next = [0u8];
             (&ours).read_exact(&mut next).unwrap();
-            assert_eq!(&next, b"j", "the key after the reply is left unread");
+            assert_eq!(&next, b"j", "the key after the replies is left unread");
         }
     }
 
-    /// A terminal that never answers costs the wait and no more, and gives no reply.
+    /// A terminal that never answers costs the wait and no more, gives no reply, and still
+    /// owes both.
     #[test]
     fn query_background_gives_up_on_a_silent_terminal() {
         use std::os::unix::net::UnixStream;
         let (ours, _terminal) = UnixStream::pair().unwrap();
         let asked = Instant::now();
-        let got = query_background(&ours, &ours, BACKGROUND_WAIT);
+        let (got, owed) = query_background(&ours, &ours, BACKGROUND_WAIT);
         let took = asked.elapsed();
         assert_eq!(got, None, "no reply");
+        assert_eq!(owed, Owed::new(), "both replies still owed");
         assert!(
             (BACKGROUND_WAIT..Duration::from_secs(2)).contains(&took),
             "waited {took:?}"
         );
+    }
+
+    /// A terminal without OSC 11 answers DA1 alone, which ends the wait at once and leaves the
+    /// 16-colour render.
+    #[test]
+    fn query_background_returns_on_device_attributes_alone() {
+        use std::os::unix::net::UnixStream;
+        let (ours, mut terminal) = UnixStream::pair().unwrap();
+        terminal.write_all(DA1_REPLY).unwrap();
+        let asked = Instant::now();
+        let (got, owed) = query_background(&ours, &ours, Duration::from_secs(5));
+        let took = asked.elapsed();
+        assert!(
+            took < Duration::from_secs(2),
+            "returned at DA1, after {took:?}"
+        );
+        assert!(owed.is_done(), "nothing owed after DA1");
+        assert_eq!(got.as_deref(), Some(DA1_REPLY), "the DA1 reply read");
+        assert_eq!(
+            Palette::Night.for_background(|| got),
+            Palette::Ansi,
+            "no background reply paints 16 colours"
+        );
+    }
+
+    /// The key events crossterm 0.29 makes of `bytes` read in one chunk, for the bytes an OSC
+    /// 11 reply is made of (`event/sys/unix/parse.rs`, `parse_event`): `ESC` and the byte after
+    /// it are one key with ALT, a lone `ESC` that ends the chunk is `Esc`, BEL is Ctrl+`g`, an
+    /// uppercase letter carries SHIFT, and any other printable is a plain char. The e2e in
+    /// `crates/cli/tests/e2e_top.rs` runs the real parser.
+    fn crossterm_keys(bytes: &[u8]) -> Vec<Event> {
+        let char_key = |b: u8, extra: KeyModifiers| {
+            let c = char::from(b);
+            let shift = if c.is_ascii_uppercase() {
+                KeyModifiers::SHIFT
+            } else {
+                KeyModifiers::NONE
+            };
+            Event::Key(KeyEvent::new(KeyCode::Char(c), shift | extra))
+        };
+        let mut keys = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            keys.push(match (bytes[i], bytes.get(i + 1)) {
+                (reply::ESC, Some(&next)) => {
+                    i += 1;
+                    char_key(next, KeyModifiers::ALT)
+                }
+                (reply::ESC, None) => Event::Key(code(KeyCode::Esc)),
+                (reply::BEL, _) => Event::Key(ctrl('g')),
+                (b, _) => char_key(b, KeyModifiers::NONE),
+            });
+            i += 1;
+        }
+        keys
+    }
+
+    /// What the overview makes of `event` once the terminal still owes `owed`: the event path
+    /// of [`Shell::poll_control`] after its read.
+    fn overview_control(owed: &mut Owed, event: &Event) -> Control {
+        if swallows_reply(owed, event) {
+            Control::Continue
+        } else {
+            event_in("list", event)
+        }
+    }
+
+    /// A background reply split across the query's wait: the query reads its head and gives
+    /// up, the 16-colour render stands, and every key crossterm makes of the rest is dropped,
+    /// where the overview alone would restart, jump, toggle the busy lens and open the filter.
+    /// A key typed after it, and one that breaks a reply off, work as usual, and a reply that
+    /// comes later still is dropped too.
+    #[test]
+    fn a_reply_split_across_the_wait_never_reaches_the_keymap() {
+        use std::os::unix::net::UnixStream;
+        let white = |end: &[u8]| [&b"\x1b]11;rgb:ffff/ffff/ffff"[..], end].concat();
+        let st = white(b"\x1b\\");
+        let cases: [(&str, Vec<u8>, usize); 6] = [
+            ("mid-body, ST-ended", st.clone(), 12),
+            ("mid-body, BEL-ended", white(b"\x07"), 12),
+            ("inside the introducer", st.clone(), 3),
+            ("nothing on time", st.clone(), 0),
+            (
+                "nothing on time, uppercase hex",
+                b"\x1b]11;rgb:FFFF/FFFF/FFFF\x1b\\".to_vec(),
+                0,
+            ),
+            // The ST's `ESC` ends a read alone and comes as `Esc`, its `\` as a plain key.
+            ("ST split across reads", st.clone(), 0),
+        ];
+        for (at, reply, on_time) in cases {
+            let (ours, mut terminal) = UnixStream::pair().unwrap();
+            let (head, rest) = reply.split_at(on_time);
+            terminal.write_all(head).unwrap();
+            let (got, mut owed) = query_background(&ours, &ours, BACKGROUND_WAIT);
+            assert_eq!(
+                got.as_deref(),
+                (!head.is_empty()).then_some(head),
+                "{at}: the head read"
+            );
+            assert_eq!(
+                Palette::Night.for_background(|| got),
+                Palette::Ansi,
+                "{at}: an unterminated reply paints 16 colours"
+            );
+            let keys = if at == "ST split across reads" {
+                let (body, st) = rest.split_at(rest.len() - 2);
+                [
+                    crossterm_keys(body),
+                    crossterm_keys(&st[..1]),
+                    crossterm_keys(&st[1..]),
+                ]
+                .concat()
+            } else {
+                crossterm_keys(rest)
+            };
+            assert!(
+                keys.iter()
+                    .any(|k| event_in("list", k) != Control::Continue),
+                "{at}: the overview alone acts on the late reply"
+            );
+            for k in &keys {
+                assert_eq!(
+                    overview_control(&mut owed, k),
+                    Control::Continue,
+                    "{at}: {k:?} of the late reply reaches the keymap"
+                );
+            }
+            assert_eq!(
+                overview_control(&mut owed, &Event::Key(key('r'))),
+                Control::RestartSelected,
+                "{at}: an `r` typed after the reply restarts"
+            );
+            assert_eq!(
+                overview_control(&mut owed, &Event::Key(key('j'))),
+                event_in("list", &Event::Key(key('j'))),
+                "{at}: a `j` typed after the reply moves as usual"
+            );
+        }
+
+        // A key that breaks a reply off works, and a whole reply after it is still dropped.
+        let (ours, mut terminal) = UnixStream::pair().unwrap();
+        terminal.write_all(&st[..12]).unwrap();
+        let (_, mut owed) = query_background(&ours, &ours, BACKGROUND_WAIT);
+        let down = Event::Key(code(KeyCode::Down));
+        assert_eq!(
+            overview_control(&mut owed, &down),
+            event_in("list", &down),
+            "an arrow mid-reply moves as usual"
+        );
+        for k in &crossterm_keys(&st) {
+            assert_eq!(
+                overview_control(&mut owed, k),
+                Control::Continue,
+                "{k:?} of a reply after the break reaches the keymap"
+            );
+        }
     }
 
     #[test]

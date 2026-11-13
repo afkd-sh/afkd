@@ -14,7 +14,8 @@ workspace = true
 [dependencies]
 afkd-engine.workspace = true
 afkd-lang.workspace = true
-# `poll(2)`, so the OSC 11 background query waits a bounded time for the terminal's reply.
+# `poll(2)`, so the OSC 11 background and DA1 queries wait a bounded time for the terminal's
+# replies.
 libc.workspace = true
 # The backend is reached only through `ratatui::crossterm::`, so crossterm is a
 # transitive dep: `ratatui-crossterm`'s default `crossterm_0_29` feature picks it.

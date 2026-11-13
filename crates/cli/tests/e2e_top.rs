@@ -984,6 +984,11 @@ fn top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color() {
         tui.background_queries().is_empty(),
         "a terminal without 24-bit colour is never asked for its background"
     );
+    assert_eq!(
+        tui.device_attribute_queries(),
+        0,
+        "a terminal without 24-bit colour is never asked for its attributes"
+    );
     detach_and_drain(tui, daemon);
 
     let (_dir, daemon, tui, (row, col)) =
@@ -1010,6 +1015,11 @@ fn top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color() {
         tui.background_queries().is_empty(),
         "NO_COLOR never asks the terminal for its background"
     );
+    assert_eq!(
+        tui.device_attribute_queries(),
+        0,
+        "NO_COLOR never asks the terminal for its attributes"
+    );
     detach_and_drain(tui, daemon);
 }
 
@@ -1018,7 +1028,8 @@ fn top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color() {
 /// ended) the busy cell, its label and the row's `◆` wear the day accent `#225ec8`, the
 /// selected row's bold name the day's darkest step `#1a1b26`, the bar is the day `#dee8fc`,
 /// and no cell keeps a night triple. A black ground (BEL ended) keeps the night accent, and a
-/// terminal that never answers gets the 16-colour cyan.
+/// terminal without OSC 11, which answers only the DA1 query sent after it, gets the 16-colour
+/// cyan.
 #[test]
 fn top_wears_the_day_palette_on_a_light_terminal() {
     const DAY_ACCENT: vt100::Color = vt100::Color::Rgb(0x22, 0x5e, 0xc8);
@@ -1094,11 +1105,122 @@ fn top_wears_the_day_palette_on_a_light_terminal() {
     assert_eq!(
         tui.row_cells(row)[col].1,
         vt100::Color::Idx(6),
-        "a terminal that never answers gets the 16-colour cyan; last screen:\n{}",
+        "a terminal without OSC 11 gets the 16-colour cyan; last screen:\n{}",
         tui.screen()
     );
     assert_eq!(tui.background_queries(), [false], "asked once, unanswered");
     detach_and_drain(tui, daemon);
+}
+
+/// Two services whose forced runs each hold `▶ Busy` for a catchable window, as
+/// [`SLOW_MANUAL`] does: `grp.alpha` first, `grp.beta` second.
+const TWO_SLOW_MANUAL: &str = "import \"afkd\"; import \"service:manual\"\nalpha :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\nbeta :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n";
+
+/// A background reply that comes late, end to end: a 24-bit `afkd top` whose terminal holds its
+/// answer to the start-up queries past the 100 ms wait, whole or after its first nine bytes,
+/// paints 16 colours, and the reply crossterm reads afterwards reaches the keymap as no key.
+/// Its `r` would restart the selected service, its `g` jump from `beta` to `alpha`, its `b` turn
+/// the busy lens on and its `/` open the filter and type the rest in. None of it happens: the
+/// daemon records no restart, the bar stays where it was, both rows stay listed under the same
+/// column header with no lens, and the `t` typed after the reply forces the selected service's
+/// run as usual. While a whole reply is owed a `j` moves the bar to `beta`; while the body of a
+/// split one is owed a printable key reads as part of it, so none is typed before it comes.
+#[test]
+fn top_drops_a_background_reply_that_comes_late() {
+    let white: &'static [u8] = b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\";
+    let env = [("COLORTERM", "truecolor"), ("NO_COLOR", "")];
+    for on_time in [0, 9] {
+        let dir = dir_with_tree("", &[("grp", TWO_SLOW_MANUAL)]);
+        let daemon = spawn_headless(dir.path(), &[]);
+        assert!(
+            wait_for(&socket_path(dir.path()), BUDGET),
+            "the daemon never bound its control socket"
+        );
+        let tui = spawn_captured_late(dir.path(), &["top"], &env, Some(white), on_time, (100, 40));
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains("alpha") && s.contains("beta")),
+            "{on_time} on time: the board never listed both services; last screen:\n{}",
+            tui.screen()
+        );
+        let selected = if on_time == 0 {
+            tui.send(b"j");
+            "beta"
+        } else {
+            "alpha"
+        };
+        let bar = tui
+            .wait_for_selection(
+                BUDGET,
+                |rows| matches!(rows, [row] if row.contains(selected)),
+            )
+            .unwrap_or_else(|rows| {
+                panic!("{on_time} on time: the bar is never on {selected} (bar rows {rows:?})")
+            });
+        let header = |s: &str| s.lines().find(|l| l.contains("Service")).map(str::to_owned);
+        let header_before = header(&tui.screen());
+        assert!(
+            header_before.is_some(),
+            "{on_time} on time: a column header"
+        );
+
+        tui.release_answers();
+        tui.send(b"t");
+        assert!(
+            tui.wait_until(BUDGET, |s| s
+                .lines()
+                .any(|l| l.contains(selected) && l.contains("▶ Busy"))),
+            "{on_time} on time: the `t` after the late reply never forced {selected}'s run; last \
+             screen:\n{}",
+            tui.screen()
+        );
+
+        let screen = tui.screen();
+        assert_eq!(
+            tui.selection_bar_rows().len(),
+            1,
+            "{on_time} on time: one bar; last screen:\n{screen}"
+        );
+        assert!(
+            tui.selection_bar_rows()[0].contains(selected),
+            "{on_time} on time: the bar stays on {selected}, as it was {bar:?}; last \
+             screen:\n{screen}"
+        );
+        assert!(
+            screen.contains("alpha")
+                && screen.contains("beta")
+                && !screen.contains("busy only")
+                && !screen.contains("ffff"),
+            "{on_time} on time: no lens and no filter text; last screen:\n{screen}"
+        );
+        assert_eq!(
+            header(&screen),
+            header_before,
+            "{on_time} on time: the column header is unchanged"
+        );
+        let log = std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default();
+        assert!(
+            !log.contains("restart grp."),
+            "{on_time} on time: the late reply restarted a service; daemon log:\n{log}"
+        );
+        let badge = (0..40u16).find_map(|r| {
+            let cells = tui.row_cells(r);
+            let text: String = cells.iter().map(|(c, _)| c.as_str()).collect();
+            text.contains(selected)
+                .then(|| cells.iter().find(|(c, _)| c == "▶").map(|(_, fg)| *fg))
+                .flatten()
+        });
+        assert_eq!(
+            badge,
+            Some(vt100::Color::Idx(6)),
+            "{on_time} on time: no reply in the wait paints 16 colours; last screen:\n{screen}"
+        );
+        assert_eq!(
+            (tui.background_queries(), tui.device_attribute_queries()),
+            (vec![false], 1),
+            "{on_time} on time: asked once, before the alternate screen"
+        );
+        detach_and_drain(tui, daemon);
+    }
 }
 
 /// A service whose every run fails: a `service(manual)` whose `on_run` is `$ false`.

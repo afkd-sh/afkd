@@ -625,6 +625,28 @@ impl CapturedTui {
             .clone()
     }
 
+    /// How many DA1 device attributes queries the child wrote.
+    pub(crate) fn device_attribute_queries(&self) -> usize {
+        self.parser
+            .lock()
+            .expect("parser mutex")
+            .callbacks()
+            .device_attribute_queries
+    }
+
+    /// Sends the terminal's held answers ([`spawn_captured_late`]) now, late, in one write.
+    pub(crate) fn release_answers(&self) {
+        let held = std::mem::take(
+            &mut self
+                .parser
+                .lock()
+                .expect("parser mutex")
+                .callbacks_mut()
+                .held,
+        );
+        self.master.write_all(&held);
+    }
+
     /// The trimmed text of every row carrying the **selection bar**, top to bottom.
     /// Selection is style-only (no cursor glyph), so it is invisible to
     /// [`screen`](Self::screen); this reads the vt100 cell attributes instead.
@@ -750,28 +772,75 @@ pub(crate) fn spawn_captured_sized(
 /// ST: what every captured terminal answers unless a test picks another.
 pub(crate) const DARK_BACKGROUND: &[u8] = b"\x1b]11;rgb:0d0d/1111/1717\x1b\\";
 
-/// The terminal side of the OSC 11 background query: the [`vt100::Callbacks`] the captured
-/// screen's parser runs, which records each query and counts the replies still owed.
+/// The DA1 reply every captured terminal answers a device attributes query with: xterm's, a
+/// VT220 with colour.
+pub(crate) const DEVICE_ATTRIBUTES: &[u8] = b"\x1b[?62;22c";
+
+/// The terminal side of the start-up queries: the [`vt100::Callbacks`] the captured screen's
+/// parser runs, which records each OSC 11 background query and each DA1 query, and queues their
+/// answers in order.
 pub(crate) struct Answering {
-    /// What the terminal answers each query with, or `None` for a terminal that never answers.
+    /// What the terminal answers a background query with, or `None` for a terminal without OSC
+    /// 11, which answers only DA1.
     reply: Option<&'static [u8]>,
-    /// Each query seen, `true` when the alternate screen was on.
+    /// Each background query seen, `true` when the alternate screen was on.
     queries: Vec<bool>,
-    /// Queries seen but not yet answered, which the reader thread answers after each read.
-    pending: usize,
+    /// How many DA1 queries the terminal has seen.
+    device_attribute_queries: usize,
+    /// The answers to the queries seen, in order, not yet sent or held.
+    owed: Vec<u8>,
+    /// How many more bytes of the answer stream go out as soon as they are owed; the rest is
+    /// held. `usize::MAX` for a terminal that answers at once.
+    on_time: usize,
+    /// The answers held back until the test calls [`CapturedTui::release_answers`].
+    held: Vec<u8>,
+}
+
+impl Answering {
+    /// Takes the answers owed so far that go out now: what is left of the `on_time` budget, and
+    /// nothing once anything is held, so the answers keep their order. The rest is held.
+    fn take_due(&mut self) -> Vec<u8> {
+        let mut due = std::mem::take(&mut self.owed);
+        let now = if self.held.is_empty() {
+            due.len().min(self.on_time)
+        } else {
+            0
+        };
+        self.on_time -= now;
+        self.held.extend(due.drain(now..));
+        due
+    }
 }
 
 impl vt100::Callbacks for Answering {
     fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
         if matches!(params, [b"11", b"?"]) {
             self.queries.push(screen.alternate_screen());
-            self.pending += 1;
+            if let Some(reply) = self.reply {
+                self.owed.extend_from_slice(reply);
+            }
+        }
+    }
+
+    fn unhandled_csi(
+        &mut self,
+        _: &mut vt100::Screen,
+        i1: Option<u8>,
+        i2: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        if (i1, i2, c) == (None, None, 'c') && matches!(params, [] | [[0]]) {
+            self.device_attribute_queries += 1;
+            self.owed.extend_from_slice(DEVICE_ATTRIBUTES);
         }
     }
 }
 
 /// Like [`spawn_captured_sized`], but the terminal answers a background query with `reply`
-/// (an OSC 11 reply, any bytes at all, or `None` for silence) rather than the dark ground.
+/// (an OSC 11 reply, any bytes at all, or `None` for a terminal without OSC 11) rather than the
+/// dark ground. Every DA1 query is answered with [`DEVICE_ATTRIBUTES`], after the answer to any
+/// query before it.
 pub(crate) fn spawn_captured_answering(
     dir: &Path,
     args: &[&str],
@@ -779,6 +848,21 @@ pub(crate) fn spawn_captured_answering(
     cols: u16,
     rows: u16,
     reply: Option<&'static [u8]>,
+) -> CapturedTui {
+    spawn_captured_late(dir, args, extra_env, reply, usize::MAX, (cols, rows))
+}
+
+/// Like [`spawn_captured_answering`], but only the first `on_time` bytes of the terminal's
+/// answers go out when they are owed; the rest is held until
+/// [`release_answers`](CapturedTui::release_answers), so the child sees them as late as the
+/// test likes, whatever the host's load. `(cols, rows)` is the grid.
+pub(crate) fn spawn_captured_late(
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    reply: Option<&'static [u8]>,
+    on_time: usize,
+    (cols, rows): (u16, u16),
 ) -> CapturedTui {
     let winsize = libc::winsize {
         ws_row: rows,
@@ -818,7 +902,10 @@ pub(crate) fn spawn_captured_answering(
     let answering = Answering {
         reply,
         queries: Vec::new(),
-        pending: 0,
+        device_attribute_queries: 0,
+        owed: Vec::new(),
+        on_time,
+        held: Vec::new(),
     };
     let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
         rows, cols, 0, answering,
@@ -841,16 +928,14 @@ pub(crate) fn spawn_captured_answering(
             if n <= 0 {
                 break;
             }
-            let owed = {
+            let due = {
                 let mut parser = reader_parser.lock().expect("parser mutex");
                 parser.process(&buf[..n as usize]);
-                std::mem::take(&mut parser.callbacks_mut().pending)
+                parser.callbacks_mut().take_due()
             };
             // Answered at once, outside the lock: the child waits only so long for it.
-            if let Some(reply) = reply {
-                for _ in 0..owed {
-                    answer_master.write_all(reply);
-                }
+            if !due.is_empty() {
+                answer_master.write_all(&due);
             }
         }
     });
