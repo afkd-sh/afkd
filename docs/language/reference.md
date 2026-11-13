@@ -5327,7 +5327,7 @@ main :: proc(args: List[str]) {
 | `git.push(remote: str, ref: str, ~force := false) -> git.Error?` | pushes `ref` to `remote`; `force=true` overwrites what is there | no |
 | `git.clone(url: str, dir: str) -> git.Error?` | clones `url` into the new directory `dir` | no |
 
-- **Every call but `git.worktree`** runs one git command through `/bin/sh` in the current directory, as `sh` does with its defaults: captured, bounded at 10 minutes, and one command node in the run's tree. Each argument reaches git as one word. Every call but `git.fetch` and `git.is_merged` puts a revision, ref, remote or url after `--end-of-options`, and a path after `--`, so a value that starts with `-` never reaches git as a flag. A command that needs longer, such as a large clone, is `sh("git clone …", timeout=1h)`.
+- **Every call but `git.worktree`** runs one git command through `/bin/sh` in the current directory, as `sh` does with its defaults: captured, bounded at 10 minutes, and one command node in the run's tree. Each argument reaches git as one word. Every call but `git.fetch` and `git.is_merged` puts a revision, ref, remote or url after `--end-of-options`, and a path after `--`, so a value that starts with `-` never reaches git as a flag. A command that needs longer, such as a large clone, is a `$` line with options, `$(timeout=1h) git clone …` (§4.10).
 - **`git.fetch`** gives the `afkd.Process_Result` of `git fetch <remote> <ref>`.
 - **`git.is_merged`** runs `git merge-base --is-ancestor`, and gives `.ok(true)` when `commit` is reachable from `into` and `.ok(false)` when it is not. `into` is named-only and required.
 - **`git.rev_parse`** runs `git rev-parse --verify`, and gives the full hash of the object `rev` names: the commit of a branch or of `HEAD~1`, and the tag object of an annotated tag. `v1.0^{commit}` names that tag's commit.
@@ -5344,7 +5344,7 @@ main :: proc(args: List[str]) {
 - **`git.commit(message)`** commits what is staged. Nothing staged is an error.
 - **`git.push(remote, ref)`** pushes `ref`, one word that may be a refspec: `"HEAD:refs/heads/main"`. `force=true` pushes with `--force`.
 - **`git.clone(url, dir)`** clones into `dir`, relative to the current directory, which must be missing or empty.
-- **Anything else git does** is `sh("git …")`.
+- **Anything else git does** is a `$ git …` line, with options where it needs them (§4.10).
 - **`with git.worktree(rev)`** checks `rev` out into a throwaway worktree of the current directory's repository, under its `.afkd/worktrees/`, on the branch `afkd/run/<identity>/<token>` (§12.7), and moves the current directory into it for the block. A branch of that name left over from a crashed run is reset rather than refused. At teardown the worktree is force-removed and its branch deleted, however the block ended (§4.12).
 - A `with git.worktree` inside another, with no `parallel` branch between the two, cannot cut its worktree, and fails the run at the inner `with`. Each `parallel` branch can cut one of its own.
 
