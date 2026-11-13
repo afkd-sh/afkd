@@ -944,7 +944,8 @@ impl Evaluator<'_, '_> {
                 Ok(Val::Daemon(Box::new(Daemon::new(endpoint, password))))
             }
             (Some("git"), name) if name != "worktree" => self.git(frame, name, args, ctx),
-            (Some(kind @ ("claude" | "codex")), "session") => {
+            // The checker gives `session` only to a declared agent kind that has sessions.
+            (Some(kind), "session") => {
                 let [agent, key] = self.bind(frame, args, ["agent", "key"], ctx)?;
                 let (agent, made) = match agent {
                     Some(Val::Made(made)) => (made.agent.name.clone(), Some(made)),

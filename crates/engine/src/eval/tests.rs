@@ -229,8 +229,35 @@ impl Schemas for Kanban {
     }
 
     fn agents(&self) -> &'static [afkd_lang::AgentDecl] {
-        crate::testutil::agents()
+        agents()
     }
+}
+
+/// The manifest of `quill`, an agent kind with sessions that no worker of afkd's is for.
+const QUILL: &str = r#"
+name = "agent:quill"
+proto = 2
+shape = "provider"
+
+[agent]
+types = ["Agent", "Session", "Error"]
+session = true
+"#;
+
+/// The agent kinds the tests' loads know: claude's and codex's, then `quill`.
+fn agents() -> &'static [afkd_lang::AgentDecl] {
+    static AGENTS: std::sync::LazyLock<Vec<afkd_lang::AgentDecl>> =
+        std::sync::LazyLock::new(|| {
+            crate::testutil::AGENT_MANIFESTS
+                .into_iter()
+                .chain([QUILL])
+                .map(|text| {
+                    afkd_lang::manifest::read_agent(text)
+                        .unwrap_or_else(|problem| panic!("an agent manifest {problem}"))
+                })
+                .collect()
+        });
+    &AGENTS
 }
 
 /// `files` in `dir`, `daemon.afkd` its entry, loaded, resolved, checked, built and
@@ -255,7 +282,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
         &LoadOptions {
             installed: &installed,
             by_hand: false,
-            agents: crate::testutil::agents(),
+            agents: agents(),
         },
     );
     let resolved = afkd_lang::resolve(
@@ -316,6 +343,7 @@ fn service(body: &str, rest: &str) -> String {
         ("std:rnd", &["rnd."]),
         ("agent:claude", &["claude."]),
         ("agent:codex", &["codex."]),
+        ("agent:quill", &["quill."]),
     ] {
         if uses.iter().any(|u| body.contains(u) || rest.contains(u)) {
             imports.push(path);
@@ -5134,6 +5162,55 @@ fn an_empty_session_key_fails_the_run() {
         h.fault(
             "session(coder, key=key)",
             "claude.session: the key is empty"
+        )
+    );
+    assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
+}
+
+/// A session opens for `quill`, a declared kind the engine knows nothing of: its sends carry
+/// their conversation's key to quill's worker, keyed, bare and on a made agent alike, and an
+/// empty key's fault names the call's own kind.
+#[test]
+fn a_session_opens_for_any_declared_kind_that_has_one() {
+    let h = Harness::new(
+        "chat := quill.session(scribe, key=\"notes — メモ ✓\")\nchat(\"one\")\nchat(\"two\")\nfresh := quill.session(scribe)\nfresh(\"three\")\nlocal := quill.agent(timeout=1m)\nquill.session(local)(\"four\")\nscribe(\"five\")",
+        "\nscribe :: quill.agent(timeout=5m)\n",
+    );
+    for _ in 0..5 {
+        h.worker.push(RunOutcome::finished());
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    let key = |k: &str| Some(k.to_owned());
+    assert_eq!(
+        session_keys(&h),
+        [
+            key("notes — メモ ✓"),
+            key("notes — メモ ✓"),
+            key("run1/session-1"),
+            key("run1/session-2"),
+            None,
+        ]
+    );
+    let tasks = h.worker.tasks();
+    assert!(
+        tasks.iter().all(|task| task.worker_kind == "quill"),
+        "every send goes to quill's worker: {tasks:?}"
+    );
+    let names: Vec<&str> = tasks.iter().map(|task| task.agent_name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["scribe", "scribe", "scribe", "site::local", "scribe"]
+    );
+
+    let h = Harness::new(
+        "key := \"\"\nnotes := quill.session(scribe, key=key)\nnotes(\"never sent\")",
+        "\nscribe :: quill.agent(timeout=5m)\n",
+    );
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "session(scribe, key=key)",
+            "quill.session: the key is empty"
         )
     );
     assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);

@@ -2963,8 +2963,21 @@ impl io::Write for SharedWriter {
     }
 }
 
-/// claude's and codex's declarations, read from their crates' manifests: the agent kinds a
-/// test's load knows. The engine links neither crate, so it reads their files.
+/// claude's and codex's manifest texts, read from their crates: the engine links neither
+/// crate, so it reads their files.
+pub const AGENT_MANIFESTS: [&str; 2] = [
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../claude/afkd-plugin.toml"
+    )),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../codex/afkd-plugin.toml"
+    )),
+];
+
+/// claude's and codex's declarations, read from [`AGENT_MANIFESTS`]: the agent kinds a test's
+/// load knows.
 ///
 /// # Panics
 ///
@@ -2973,22 +2986,13 @@ impl io::Write for SharedWriter {
 pub fn agents() -> &'static [afkd_lang::AgentDecl] {
     static AGENTS: std::sync::LazyLock<Vec<afkd_lang::AgentDecl>> =
         std::sync::LazyLock::new(|| {
-            [
-                include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../claude/afkd-plugin.toml"
-                )),
-                include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../codex/afkd-plugin.toml"
-                )),
-            ]
-            .into_iter()
-            .map(|text| {
-                afkd_lang::manifest::read_agent(text)
-                    .unwrap_or_else(|problem| panic!("an agent manifest {problem}"))
-            })
-            .collect()
+            AGENT_MANIFESTS
+                .into_iter()
+                .map(|text| {
+                    afkd_lang::manifest::read_agent(text)
+                        .unwrap_or_else(|problem| panic!("an agent manifest {problem}"))
+                })
+                .collect()
         });
     &AGENTS
 }
