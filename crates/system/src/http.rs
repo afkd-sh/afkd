@@ -648,9 +648,10 @@ mod tests {
             assert_eq!(err.to_string(), refusal.replace("{port}", &port));
             assert_untouched(&listener);
         }
-        let (listener, _) = untouched();
+        // Hold the port across the cases, so no other test's bind is handed it in between.
+        // The listener blocks, as each case's clone shares its flags and must wait to accept.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        drop(listener);
         let listed = format!("localhost:{port}");
         for stack in [
             vec![sandbox("wide", Some(&["localhost:*"]))],
@@ -661,8 +662,10 @@ mod tests {
             ],
             vec![],
         ] {
-            let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-            let (base, server) = serve_on(listener, vec![answer("200 OK", &[], b"pong")]);
+            let (base, server) = serve_on(
+                listener.try_clone().unwrap(),
+                vec![answer("200 OK", &[], b"pong")],
+            );
             let response = client().send(&get(&base), &SandboxStack(stack)).unwrap();
             assert_eq!((response.status, response.body.as_str()), (200, "pong"));
             assert_eq!(server.join().unwrap().len(), 1);
@@ -899,7 +902,7 @@ mod tests {
     fn the_lists_hold_when_the_daemon_sends_through_a_proxy() {
         // The proxy is a loopback server: an unlisted request never reaches it, and a listed
         // one goes through it.
-        let (proxy, proxy_url) = untouched();
+        let (proxy, _) = untouched();
         let port = proxy.local_addr().unwrap().port();
         let through = || {
             UreqHttp::new(Some(
@@ -915,14 +918,14 @@ mod tests {
             "not sent: sandbox \"away\" does not list elsewhere.example:80"
         );
         assert_untouched(&proxy);
-        drop((proxy, proxy_url));
 
         // ureq tunnels through the proxy: a CONNECT to where the URL points, then the
-        // request inside it.
+        // request inside it. Serve on the same listener, so the proxy keeps its port from
+        // the refused request to the listed one, and let it block to wait for the tunnel.
         let listed = SandboxStack(vec![sandbox("listed", Some(&["listed.example:80"]))]);
-        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        proxy.set_nonblocking(false).unwrap();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let (mut stream, _) = proxy.accept().unwrap();
             let connect = read_request(&mut stream);
             stream
                 .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
