@@ -12,6 +12,7 @@
 //! → {"call":"finish","id":…,"key":…,"outcome":"clean","facts":{…}}   (after the run)
 //! ← {"ok":true}                     or {"ok":true,"held":true}: taken, not yet landed
 //! → {"call":"release"|"renew"|"comments"|"attempt_failed"|"classify",…}   (if listed)
+//! → {"call":"release","key":…,"handed_back":true}  (a unit polled as afkd stopped)
 //! → {"call":"call","action":…,"args":{…}}           (its service's plugin action)
 //! → {"call":"enter"|"exit","withable":…,"args":{…}}  (its service's plugin withable)
 //! ```
@@ -1454,7 +1455,9 @@ impl UnitsHalf for PluginUnits {
     /// Polls the child for one unit. A broken wire is [`ClaimFault::Fatal`], which crashes the
     /// service with its sentence; a missed reply idles the beat and restarts the child later.
     /// The plugin's claim race runs inside its `poll`, but it cannot see afkd's stop: a unit
-    /// claimed while the stop tripped is handed straight back with `release`.
+    /// claimed while the stop tripped is handed straight back with `release`, marked
+    /// `handed_back` since no `on_claim` and no attempt started on it, so a queue may keep the
+    /// unit's place.
     fn try_claim_next(
         &self,
         _me: &(),
@@ -1473,9 +1476,10 @@ impl UnitsHalf for PluginUnits {
         };
         match unit {
             Some(unit) if stop.is_stopped() && self.asks(&unit, |c| c.release) => {
-                let request = KeyRequest {
+                let request = HandBackRequest {
                     call: RELEASE,
                     key: &unit.key,
+                    handed_back: true,
                 };
                 // Not run either way; the verdict is the plugin's business.
                 if let Err(problem) = self.wire.exchange::<ReleaseReply>(RELEASE, &request) {
@@ -2013,6 +2017,14 @@ struct FinishReply {
 struct KeyRequest<'a> {
     call: &'static str,
     key: &'a str,
+}
+
+/// The `release` request for a unit polled as afkd stopped, so nothing ran on it.
+#[derive(Debug, Serialize)]
+struct HandBackRequest<'a> {
+    call: &'static str,
+    key: &'a str,
+    handed_back: bool,
 }
 
 /// The `renew` request. `renewal` counts from 1, so a plugin whose remote stamp only moves on
@@ -4255,7 +4267,8 @@ main = true
         // The commit-point check: a `poll` that handed over a unit while the stop tripped
         // gives the unit straight back with `release` instead of running it into a
         // shutdown — nothing runs, nothing is minted, and the journal never records a
-        // claim the plugin has already let go of.
+        // claim the plugin has already let go of. The `release` says the unit was handed
+        // back, so the plugin can tell it from a crashed or failed claim's.
         let plugin = Plugin::by_call(&["release"], &[("poll", &[&unit_reply("Ship it.")])]);
         let journal = Arc::new(RecordingJournal::default());
         let armed = Armed::journalled(&plugin, credentials(), &journal);
@@ -4271,7 +4284,7 @@ main = true
         assert_eq!(plugin.call_names(), ["hello", "poll", "release"]);
         assert_eq!(
             plugin.call("release"),
-            serde_json::json!({"call": "release", "key": "linear:ENG-421"})
+            serde_json::json!({"call": "release", "key": "linear:ENG-421", "handed_back": true})
         );
         assert!(journal.calls().is_empty(), "no claim was recorded");
         assert!(armed.run_dirs().is_empty(), "nothing was minted");

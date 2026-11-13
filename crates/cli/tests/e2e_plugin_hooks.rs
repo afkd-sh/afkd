@@ -219,7 +219,8 @@ develop :: service(kanban) {{
 /// else is done, and the `comment` for `last` also touches `done.marker`. `classify` parks
 /// `kanban:4` and otherwise keeps afkd's own verdict. It answers `hello` with `hello`; an
 /// `attempt_failed` mark, sent only when `hello` asks for it, touches `between` and is
-/// answered once the test touches `go2`.
+/// answered once the test touches `go2`. While `hold.poll` exists, a `poll` touches
+/// `polling` and is answered once the test touches `go.poll`.
 fn exec(home: &Path, units: &[&str], last: &str, hello: &str) -> String {
     let mut polls = String::new();
     for (i, key) in units.iter().enumerate() {
@@ -246,6 +247,10 @@ while IFS= read -r request; do
   case "$call" in
     hello) reply '{hello}' ;;
     poll)
+      if [ -e "$dir/hold.poll" ]; then
+        touch "$dir/polling"
+        while [ ! -e "$dir/go.poll" ]; do sleep 0.05; done
+      fi
       n=$(( $(cat "$dir/polls" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$dir/polls"
       case "$n" in
@@ -448,6 +453,17 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
         std::fs::read_to_string(dir.join("ran.txt")).expect("the runs wrote ran.txt"),
         "ran kanban:2 2\nran kanban:3 3\nran kanban:4 4\n",
         "on_run never started for kanban:1"
+    );
+    // A claim whose `on_claim` failed is released plainly, not marked handed back: the
+    // plugin may treat it as a failed claim.
+    let release = requests
+        .iter()
+        .find(|r| r["call"] == "release")
+        .expect("kanban:1 was released");
+    assert_eq!(
+        release,
+        &serde_json::json!({"call": "release", "key": "kanban:1"}),
+        "{requests:#?}"
     );
 
     let calls: Vec<&serde_json::Value> = requests.iter().filter(|r| r["call"] == "call").collect();
@@ -878,6 +894,49 @@ fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
         !faulted_stopped(&said),
         "nothing faulted `stopped`:\n{said}"
     );
+}
+
+/// **A stop between the claim and the run.** The plugin's `poll` is held after the stop
+/// is dispatched, and then hands over a unit it has claimed. afkd hands the unit straight
+/// back with a `release` marked `handed_back`, so the plugin can keep its place: no
+/// `on_claim` runs, no attempt starts, nothing is finished and nothing more is polled, and
+/// `on_stop` runs in full.
+#[test]
+fn a_stop_while_the_poll_claims_hands_the_unit_back_marked() {
+    let home = home_configured(&["kanban:1"], "kanban:1", |home| {
+        let hooks = format!(
+            "  on_claim proc(card: kanban.Card) {{\n    kanban.add_member(card)\n  }}\n{}",
+            on_stop_hook(home)
+        );
+        drain_config(home, 1, "", &hooks, &stopper(home, "polling", "go.poll"))
+    });
+    let dir = home.path();
+    std::fs::write(dir.join("hold.poll"), "").expect("touch hold.poll");
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let daemon = run_observing(dir, "on_stop.done");
+    let said = narration(dir, &daemon.stderr);
+
+    assert_eq!(daemon.status.code(), Some(0), "{said}");
+    assert_eq!(
+        stop_wait(dir, "go.poll").as_deref(),
+        Some("false\n"),
+        "the stop's wait timed out while the poll was held:\n{said}"
+    );
+    assert_eq!(
+        every_step(dir),
+        ["hello", "poll", "release kanban:1"],
+        "the unit was handed back with nothing run on it and nothing polled after:\n{said}"
+    );
+    let requests = recorded(dir);
+    assert_eq!(
+        requests.last(),
+        Some(&serde_json::json!({"call": "release", "key": "kanban:1", "handed_back": true})),
+        "{said}"
+    );
+    assert!(!dir.join("ran.txt").exists(), "no attempt started:\n{said}");
+    assert_on_stop_ran_in_full(dir, &said);
 }
 
 /// **Through the CLI verb.** A tracker-claimed run is in flight —
