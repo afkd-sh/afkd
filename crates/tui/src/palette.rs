@@ -32,7 +32,8 @@ pub enum Palette {
 /// A hue role: what a coloured cell means, independent of which triple spells it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Hue {
-    /// afkd's accent: `▶ Busy`, and the held run of a lane's `Usage`.
+    /// afkd's accent: `▶ Busy`, the held run of a lane's `Usage`, and an executing `◆` row
+    /// mark, and below 24-bit a parked `◇` one too.
     Accent,
     /// The pre-run tier: `▷ Queued`/`◎ Checking`, and a lane's waiting pips. Under
     /// [`Palette::Ansi`] it is the accent itself, since sixteen colours have no second blue;
@@ -42,7 +43,8 @@ pub(crate) enum Hue {
     /// A transition in flight: `◌ Starting`/`■ Stopping`, a recovered `↻` node, and at 24-bit
     /// the header's cost.
     Caution,
-    /// A fault: `✕ Crashed`, a failed/killed trace node, and at 24-bit the header's down count.
+    /// A fault: `✕ Crashed`, a troubled `◇`/`◆` row mark, a failed/killed trace node, and at
+    /// 24-bit the header's down count.
     Alarm,
     /// Health: the header's running dot, an `Ok` trace node, and at 24-bit the up count and
     /// the host-load strip's two net lanes.
@@ -50,9 +52,9 @@ pub(crate) enum Hue {
     /// Secondary text: a live but unoccupied service's `● Idle`, whose dot takes [`Hue::Ok`]
     /// at 24-bit, and there a trigger that is not a plugin's.
     Secondary,
-    /// De-emphasis: `□ Stopped`, a receded row or cell, an unavailable key hint, the quiet
-    /// trace-node statuses, and at 24-bit the header's `·` separators and a plugin trigger's
-    /// `@scope/`.
+    /// De-emphasis: `□ Stopped` and its `▫` row mark, a receded row or cell, an unavailable key
+    /// hint, the quiet trace-node statuses, and at 24-bit the header's `·` separators and a
+    /// plugin trigger's `@scope/`.
     Faint,
     /// A structurally whitened cell: a live key hint, the selected tree label.
     Bright,
@@ -77,7 +79,7 @@ pub(crate) enum Tone {
     Rule,
     /// A plugin trigger's name, after its faint `@scope/`, and the host-load strip's cpu lane.
     Plugin,
-    /// A parked, clean service's `◇` row mark.
+    /// A parked, clean service's `◇` row mark at 24-bit; below it the mark takes the accent.
     Mark,
     /// A lane's free capacity, the `▯` run of its `Usage`.
     Free,

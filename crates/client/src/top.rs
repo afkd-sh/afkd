@@ -3332,7 +3332,7 @@ mod tests {
         // A reattach brings a force-abandoned service back **poisoned**, so the client still
         // refuses the re-arm the daemon would no-op — named by the flag, not the badge. A
         // plain crash is an init fault, not a run failure: it comes back re-armable, with
-        // `fail == 0` (the 🔸 icon reads the badge, not the counter).
+        // `fail == 0` (the troubled mark reads the badge, not the counter).
         assert_eq!((ghost.badge, ghost.poisoned), (Badge::Crashed, true));
         assert_eq!(
             (plain.badge, plain.poisoned, plain.fail),

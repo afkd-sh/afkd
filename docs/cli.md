@@ -526,7 +526,7 @@ afkd 0.2.0 · ● Running 6s · 1 up                                            
 CPU ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · Mem ▄▄▄▄▄▄▄▄▄▄▄▄▄ 5.9G/16G · Net ↓▁▁▁▂▃▅▆▆▆▆▅▆ 1.4M/s ↑▁▁▁▁▂▃▃▃▃▃▃▃ 620k/s
 
 Service      State                 Trigger            Last Activity   Next Run
-🔹 welcome   ● Idle                Every 1h                            59m 53s
+◇ welcome    ● Idle                Every 1h                            59m 53s
 
  t  run now    o  output    Enter  peek    x  stop    ?  help
 ```
@@ -1664,21 +1664,21 @@ A service in `package main` renders at the top level of the tree, in no bucket;
 `h` / `l` are inert on it — it has no group to fold — but `Enter` / `Space` still
 peeks it, exactly like a grouped service.
 
-A default-icon service's diamond carries two cues, health × activity. It **grows** to
-the large diamond (🔹 → 🔷) while the service is executing its own code — `on_start`
-(arming), a run, or `on_stop` — and shrinks back when parked; it turns **orange** (🔹/🔷 →
-🔸/🔶) while it has had a failed run **or** crashed since it started, clearing when the
-fault does — the fail counter resets and the crash re-arms on restart. So the leftmost
-icon strip alone answers "is anything running?" and "is anything in trouble?": 🔹
-parked-clean, 🔸 parked-troubled (failed or crashed), 🔷 executing-clean, 🔶
-executing-failed. A crash is terminal (never executing), so it only ever shows the small
-🔸, never the large 🔶. A **stopped** service leaves the diamonds entirely and shows ◾, so
-the strip also answers "is anything switched off?" — trouble outranks off, though, so a
-stopped service that failed since it armed keeps 🔸 rather than hiding the alarm, and a
-draining one is still executing, so it keeps 🔷 until the drain ends. A custom `icon` is
-left as chosen — never recolored or resized. On a 24-bit terminal the strip draws
-one-cell text marks instead, the same states by fill and hue: `◇` parked, `◆` executing,
-either one red while troubled, and a faint `▫` when stopped.
+A default-icon service's mark carries two cues, health × activity. It **fills** (`◇` →
+`◆`) while the service is executing its own code — `on_start` (arming), a run, or
+`on_stop` — and empties again when parked; it turns **red** while the service has had a
+failed run **or** crashed since it started, clearing when the fault does — the fail
+counter resets and the crash re-arms on restart. So the leftmost icon strip alone answers
+"is anything running?" and "is anything in trouble?": `◇` parked, `◆` executing, either
+one red while troubled. A crash is terminal (never executing), so it only ever shows a red
+`◇`. A **stopped** service leaves the diamonds entirely and shows a faint `▫`, so the strip
+also answers "is anything switched off?" — trouble outranks off, though, so a stopped
+service that failed since it armed keeps its red `◇` rather than hiding the alarm, and a
+draining one is still executing, so it keeps `◆` until the drain ends. The marks are the
+same one-cell glyphs at every colour depth. At 16 colours a clean mark is cyan, a troubled
+one bold red and a stopped one dim gray; on a 24-bit terminal the parked `◇` is a deep blue
+and the marks drop the weight; under `NO_COLOR` a troubled mark is bold and a stopped one
+dim. A custom `icon` is left as chosen — never recolored or resized.
 
 `Queued` is a run waiting at its lane's door, or a run already running whose
 `with queue(…)` block waits for a place on a lane: its run clock keeps counting, its `i`
@@ -1733,21 +1733,19 @@ under follow), hidden when everything fits.
 `afkd top` picks its colours from the terminal it runs in, on the machine you sit at, so a
 session attached over TCP paints as a local one would. When `COLORTERM` says `truecolor` or
 `24bit` it paints the night look, a 24-bit palette in afkd's own colours: its own text and
-gray tones on every cell, the `▶ Busy` accent in `#7aa2f7`, one-cell text marks (`◇`, `◆`,
-`▫`) where the emoji diamonds stood, a `─` rule under the load strip and another above the
-footer. An RGB triple is not something a light theme can remap, so top first asks the
-terminal for its background (OSC 11, waiting at most 100 ms): on a **dark** background it
-paints the night look, and on a **light** one the day look, the same marks and rules in
-darker triples tuned on white, the accent `#225ec8` and bold names in `#1a1b26`. A terminal
-that does not say gets the 16 ANSI colours, as does any terminal that does not advertise
-24-bit colour, so every hue is one your theme defines. A present, non-empty `NO_COLOR` turns
-colour off, and neither it nor a 16-colour terminal is asked. Those two share one layout.
-The 24-bit looks move more than hues: the row marks and the `≡` queue lead are one cell where
-the emoji are two, so the names sit one cell further left, the column headers lose their
-bold, the header spells `0 down` when nothing is down, the rules take the blank row under the
-load strip and one row above the footer, and each load graph sits on a chip in a colour of its
-own, with round ends where the terminal draws the Powerline caps (kitty, ghostty, WezTerm,
-Windows Terminal) and square ends elsewhere, eight columns in all.
+gray tones on every cell, the `▶ Busy` accent in `#7aa2f7`, a deep blue parked `◇`, a `─`
+rule under the load strip and another above the footer. An RGB triple is not something a
+light theme can remap, so top first asks the terminal for its background (OSC 11, waiting at
+most 100 ms): on a **dark** background it paints the night look, and on a **light** one the
+day look, the same marks and rules in darker triples tuned on white, the accent `#225ec8` and
+bold names in `#1a1b26`. A terminal that does not say gets the 16 ANSI colours, as does any
+terminal that does not advertise 24-bit colour, so every hue is one your theme defines. A
+present, non-empty `NO_COLOR` turns colour off, and neither it nor a 16-colour terminal is
+asked. Those two share one layout. The 24-bit looks move more than hues: the column headers
+lose their bold, the header spells `0 down` when nothing is down, the rules take the blank row
+under the load strip and one row above the footer, and each load graph sits on a chip in a
+colour of its own, with round ends where the terminal draws the Powerline caps (kitty, ghostty,
+WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 
 ---
 

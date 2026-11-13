@@ -813,10 +813,10 @@ fn top_draws_the_footer_as_five_key_badges() {
 /// The palette depth end-to-end (ADR-0060 §7): a terminal whose `COLORTERM` advertises 24-bit
 /// colour, as `truecolor` or `24bit`, makes a live `afkd top` paint the `▶ Busy` state cell in
 /// the night look's accent blue `#7aa2f7` instead of the terminal-defined ANSI cyan, and mark
-/// the running row with the one-cell `◆` text mark in that blue instead of the 🔷 emoji. No
+/// the running row with the one-cell `◆` text mark in that blue. No
 /// file asks for it: the client reads its depth off the terminal alone. The `?` legend then
 /// explains those marks as drawn: its executing note is the `◆` in the accent and its failed
-/// note the `◇` in the alarm red, with no emoji diamond left on the screen.
+/// note the `◇` in the alarm red.
 ///
 /// The absence sweep is what makes it a *move*: no cell on the frame carries ANSI cyan, so the
 /// accent is out of the 16-colour palette rather than a second spelling of it. And the
@@ -858,8 +858,7 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
             ACCENT,
             "the badge label carries the accent too"
         );
-        // The row leads with its executing mark, the one-cell text diamond in the same blue,
-        // and draws no emoji diamond.
+        // The row leads with its executing mark, the one-cell text diamond in the same blue.
         let (mark, mark_fg) = cells
             .iter()
             .find(|(c, _)| !c.trim().is_empty())
@@ -869,11 +868,6 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
             ("◆", ACCENT),
             "the busy row's first cell is the executing `◆` in the accent under \
              COLORTERM={colorterm}; last screen:\n{}",
-            tui.screen()
-        );
-        assert!(
-            !cells.iter().any(|(c, _)| c.contains('🔷')),
-            "the busy row draws no 🔷 under COLORTERM={colorterm}; last screen:\n{}",
             tui.screen()
         );
 
@@ -925,12 +919,6 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
                 "the {label:?} note's glyph under COLORTERM={colorterm}; last screen:\n{screen}"
             );
         }
-        let screen = tui.screen();
-        assert!(
-            !screen.contains('🔷') && !screen.contains('🔸'),
-            "the 24-bit legend explains no emoji diamond under COLORTERM={colorterm}; \
-             last screen:\n{screen}"
-        );
         tui.send(b"?");
         assert!(
             tui.wait_until(BUDGET, |s| !s.contains("Executing now")),
@@ -962,17 +950,33 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
 }
 
 /// The other two depths, end-to-end: with no `COLORTERM` the busy accent is the 16-colour ANSI
-/// cyan, and under a non-empty `NO_COLOR` a terminal that advertises 24-bit colour still gets
-/// no hue on the busy cell and no 24-bit colour anywhere on the frame, since `NO_COLOR`
-/// outranks the depth.
+/// cyan, on the `▶ Busy` cell and on the row's one-cell `◆` mark, and under a non-empty
+/// `NO_COLOR` a terminal that advertises 24-bit colour still gets the `◆` mark, no hue on the
+/// busy cell or the mark and no 24-bit colour anywhere on the frame, since `NO_COLOR` outranks
+/// the depth.
 #[test]
 fn top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color() {
     // The spawner removes any ambient `COLORTERM`, so this is a terminal that advertises none.
+    /// The first painted cell of `row`: the row's mark and its fg.
+    fn mark(tui: &CapturedTui, row: u16) -> (String, vt100::Color) {
+        tui.row_cells(row)
+            .into_iter()
+            .find(|(c, _)| !c.trim().is_empty())
+            .expect("the busy row draws its cells")
+    }
+
     let (_dir, daemon, tui, (row, col)) = busy_client(&[("NO_COLOR", "")]);
     assert_eq!(
         tui.row_cells(row)[col].1,
         vt100::Color::Idx(6),
         "without a 24-bit terminal the `▶ Busy` cell is the ANSI cyan; last screen:\n{}",
+        tui.screen()
+    );
+    assert_eq!(
+        mark(&tui, row),
+        ("◆".to_owned(), vt100::Color::Idx(6)),
+        "without a 24-bit terminal the busy row leads with the `◆` in the ANSI cyan; last \
+         screen:\n{}",
         tui.screen()
     );
     // Neither depth asks the terminal for its ground, though it would answer.
@@ -988,6 +992,12 @@ fn top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color() {
         tui.row_cells(row)[col].1,
         vt100::Color::Default,
         "under NO_COLOR the `▶ Busy` cell carries no hue; last screen:\n{}",
+        tui.screen()
+    );
+    assert_eq!(
+        mark(&tui, row),
+        ("◆".to_owned(), vt100::Color::Default),
+        "under NO_COLOR the busy row leads with an unhued `◆`; last screen:\n{}",
         tui.screen()
     );
     for ((x, r), cell, fg) in frame_colours(&tui) {
@@ -1096,10 +1106,11 @@ const FAILING_MANUAL: &str = "import \"afkd\"; import \"service:manual\"\nbroken
 
 /// The troubled mark on a client that attached **after** the failure: a run of
 /// [`FAILING_MANUAL`] fails before any `afkd top` attaches, so no client folds its live
-/// `RunFailed`, and the board still wears 🔸 at the default depth and a `◇` in the alarm red
-/// under a 24-bit terminal. The mark crosses in the attach snapshot, the daemon's own record
-/// of a run failed since the service armed. Both clients attach after the failure and nothing
-/// re-arms between them, so one daemon serves both.
+/// `RunFailed`, and the board still wears the troubled `◇`: bold in the ANSI red at the default
+/// depth, bold and unhued under `NO_COLOR`, and in the alarm red under a 24-bit terminal. The
+/// mark crosses in the attach snapshot, the daemon's own record of a run failed since the
+/// service armed. Every client attaches after the failure and nothing re-arms between them, so
+/// one daemon serves them all.
 #[test]
 fn top_wears_the_troubled_mark_after_a_failed_run_it_did_not_watch() {
     /// The alarm red, `#f7768e`, the troubled `◇` at 24-bit depth.
@@ -1122,9 +1133,24 @@ fn top_wears_the_troubled_mark_after_a_failed_run_it_did_not_watch() {
     let line = status_line_containing(dir.path(), "grp.broken", "fail 1");
     assert!(line.contains("fail 1"), "the run failed: {line}");
 
-    for env in [
-        vec![("NO_COLOR", "")],
-        vec![("COLORTERM", "truecolor"), ("NO_COLOR", "")],
+    // (env, the mark's fg, its (bold, dim) below 24-bit). The 24-bit mark is the hue alone,
+    // and its weight there is the selected row's.
+    for (env, want_fg, want_weight) in [
+        (
+            vec![("NO_COLOR", "")],
+            vt100::Color::Idx(1),
+            Some((true, false)),
+        ),
+        (
+            vec![("NO_COLOR", "1")],
+            vt100::Color::Default,
+            Some((true, false)),
+        ),
+        (
+            vec![("COLORTERM", "truecolor"), ("NO_COLOR", "")],
+            ALARM,
+            None,
+        ),
     ] {
         let tui = spawn_captured_with_env(dir.path(), &["top"], &env);
         assert!(
@@ -1134,34 +1160,28 @@ fn top_wears_the_troubled_mark_after_a_failed_run_it_did_not_watch() {
             "the broken row never settled `Idle` under {env:?}; last screen:\n{}",
             tui.screen()
         );
-        let cells = (0..40u16)
-            .map(|r| tui.row_cells(r))
-            .find(|cells| {
-                let text: String = cells.iter().map(|(c, _)| c.as_str()).collect();
+        let row = (0..40u16)
+            .find(|&r| {
+                let text: String = tui.row_cells(r).iter().map(|(c, _)| c.as_str()).collect();
                 text.contains("grp.broken")
             })
             .unwrap_or_else(|| panic!("the broken row is on screen:\n{}", tui.screen()));
-        let (mark, fg) = cells
+        let cells = tui.row_cells(row);
+        let at = cells
             .iter()
-            .find(|(c, _)| !c.trim().is_empty())
+            .position(|(c, _)| !c.trim().is_empty())
             .expect("the broken row draws its cells");
-        if env.iter().any(|(name, _)| *name == "COLORTERM") {
+        assert_eq!(
+            (cells[at].0.as_str(), cells[at].1),
+            ("◇", want_fg),
+            "the row leads with the troubled `◇` under {env:?}; last screen:\n{}",
+            tui.screen()
+        );
+        if let Some(weight) = want_weight {
             assert_eq!(
-                (mark.as_str(), *fg),
-                ("◇", ALARM),
-                "the row leads with the troubled `◇` in the alarm red; last screen:\n{}",
-                tui.screen()
-            );
-        } else {
-            assert_eq!(
-                mark,
-                "🔸",
-                "the row leads with the troubled 🔸; last screen:\n{}",
-                tui.screen()
-            );
-            assert!(
-                !cells.iter().any(|(c, _)| c.contains('🔹')),
-                "the row draws no clean 🔹; last screen:\n{}",
+                tui.row_weights(row)[at],
+                weight,
+                "the troubled mark's (bold, dim) under {env:?}; last screen:\n{}",
                 tui.screen()
             );
         }
@@ -1196,7 +1216,7 @@ fn top_wears_the_troubled_mark_after_a_failed_run_it_did_not_watch() {
 /// [`CHECK_DELAY`]. The empty poll is the leg with no closing `run_started` at all, so a
 /// card stranded in `Queued` or `Checking` forever is what a missing close looks
 /// like; the slow route is what makes the check's dwell observable rather than a sub-frame
-/// blink. The row must read `▷ Queued` with the small 🔹 and a blanked `Next Run` behind a
+/// blink. The row must read `▷ Queued` with the outline `◇` and a blanked `Next Run` behind a
 /// keyless holder, `afkd status` must name the lane (`queued … [queue heavy]`), then — once
 /// the lane frees — `◎ Checking` with a dwell that visibly advances, and finally a plain
 /// `● Idle` with a **live** `Next Run`, the reappearing countdown being the only announcement
@@ -1281,23 +1301,23 @@ waiter :: service(inbox) {{
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("holder")
-            && l.contains("🔷")
+            && l.contains("◆")
             && l.contains("▶ Busy"))),
-        "the holder row never went 🔷 ▶ Busy; last screen:\n{}",
+        "the holder row never went ◆ ▶ Busy; last screen:\n{}",
         tui.screen()
     );
 
     // …then force a run of `waiter` behind it. Its beat parks at the lane's door before it has
-    // asked its plugin anything at all: `▷ Queued`, the small 🔹 (nothing is executing), and
+    // asked its plugin anything at all: `▷ Queued`, the outline ◇ (nothing is executing), and
     // the countdown it carried a moment ago gone.
     tui.send(b"j");
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("waiter")
-            && l.contains("🔹")
+            && l.contains("◇")
             && l.contains("▷ Queued"))
             && tui.column_cell("Next Run", "waiter").as_deref() == Some("")),
-        "the waiter row never rendered `▷ Queued` with a small 🔹 and a blanked countdown; \
+        "the waiter row never rendered `▷ Queued` with an outline ◇ and a blanked countdown; \
          last screen:\n{}",
         tui.screen()
     );
@@ -1326,14 +1346,14 @@ waiter :: service(inbox) {{
     assert!(line.contains("[queue heavy]"), "{line:?}");
 
     // The holder finishes and the lane frees — and the row hands straight over to the window
-    // the beat spends *asking* its board, still with the small 🔹 and still with no countdown:
+    // the beat spends *asking* its board, still with the outline ◇ and still with no countdown:
     // nothing has been claimed, so nothing is running.
     assert!(
         tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("waiter")
-            && l.contains("🔹")
+            && l.contains("◇")
             && l.contains("◎ Checking"))
             && tui.column_cell("Next Run", "waiter").as_deref() == Some("")),
-        "the waiter row never rendered `◎ Checking` with a small 🔹 and a blanked countdown \
+        "the waiter row never rendered `◎ Checking` with an outline ◇ and a blanked countdown \
          once the lane freed; last screen:\n{}",
         tui.screen()
     );
@@ -2680,6 +2700,89 @@ a :: service(interval) {
   }
 }
 "#;
+
+/// A queue lane's row leads with the one-cell `≡` at every colour depth: a live `afkd top`
+/// over the `ops.heavy` fixture, attached at 16 colours, under `NO_COLOR` and on a 24-bit
+/// terminal, draws the lane as `≡`, one space and the lane's name two cells in, and the
+/// section's text is the same on all three screens. One daemon serves every client: nothing
+/// runs, so nothing on the section moves between them.
+#[test]
+fn top_leads_a_queue_lane_with_its_text_glyph_at_every_depth() {
+    let dir = dir_with_tree(QUEUE_MAIN, &[("ops", QUEUE_OPS)]);
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let mut sections: Vec<Vec<String>> = Vec::new();
+    for env in [
+        vec![("NO_COLOR", "")],
+        vec![("NO_COLOR", "1")],
+        vec![("COLORTERM", "truecolor"), ("NO_COLOR", "")],
+    ] {
+        let tui = spawn_captured_with_env(dir.path(), &["top"], &env);
+        assert!(
+            tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("ops.heavy"))),
+            "the lane row never rendered under {env:?}; last screen:\n{}",
+            tui.screen()
+        );
+        // A row's text as painted, one character per cell, a blank cell read as a space.
+        let text = |row: u16| -> String {
+            tui.row_cells(row)
+                .iter()
+                .map(|(c, _)| if c.is_empty() { " " } else { c.as_str() })
+                .collect()
+        };
+        let header = (0..40u16)
+            .find(|&r| text(r).trim_start().starts_with("Queue "))
+            .unwrap_or_else(|| panic!("the section's header under {env:?}:\n{}", tui.screen()));
+        let lane = header + 1;
+        let cells = tui.row_cells(lane);
+        let at = cells
+            .iter()
+            .position(|(c, _)| !c.trim().is_empty())
+            .expect("the lane row draws its cells");
+        assert_eq!(
+            (
+                cells[at].0.as_str(),
+                cells[at + 1].0.trim(),
+                cells[at + 2].0.as_str()
+            ),
+            ("≡", "", "o"),
+            "the lane leads with `≡`, one space and its name under {env:?}; last screen:\n{}",
+            tui.screen()
+        );
+        assert!(
+            text(lane).trim_start().starts_with("≡ ops.heavy "),
+            "the lane row under {env:?}: {:?}",
+            text(lane)
+        );
+        sections.push(vec![
+            text(header).trim_end().to_owned(),
+            text(lane).trim_end().to_owned(),
+        ]);
+        tui.send(b"q");
+        assert_eq!(
+            tui.wait_exit(BUDGET).status.code(),
+            Some(0),
+            "the client detaches with exit 0"
+        );
+    }
+    assert!(
+        sections.windows(2).all(|pair| pair[0] == pair[1]),
+        "the section's text moved with the colour depth: {sections:#?}"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
 
 /// **Widening and narrowing a queue lane from `afkd top`**, on a real PTY against a real
 /// daemon — end to end, on the one surface a unit test cannot reach.

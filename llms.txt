@@ -663,14 +663,14 @@ service list:
 ```text
 Service       State                 Trigger
 
-🔹 render     ▶ Busy 12s            Every 1h
+◆ render      ▶ Busy 12s            Every 1h
 
-Queue        Usage              Capacity   Held   Waiting
-🧵 ops.gpu   ▮▮▯ ╎ ∙            3          2      1
-🧵 ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1          2      5
-🧵 ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1          1      9
-🧵 ops.nfs   ╎ ∙∙∙∙∙            0          0      5
-🧵 bulk      ▯▯▯▯ +28           32         0      0
+Queue       Usage              Capacity   Held   Waiting
+≡ ops.gpu   ▮▮▯ ╎ ∙            3          2      1
+≡ ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1          2      5
+≡ ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1          1      9
+≡ ops.nfs   ╎ ∙∙∙∙∙            0          0      5
+≡ bulk      ▯▯▯▯ +28           32         0      0
 ```
 
 Under `Usage`, a tall solid cell is a run holding the lane and a hollow one free
@@ -790,8 +790,9 @@ kind's (§8), and an unknown key is an error with a did-you-mean over both sets.
 - `autostart false` boots the service stopped: it waits for `s`.
 - `stop_on_fail true` stops the service after its **first** faulted run: that run
   finishes, `on_stop` runs, and the service stops as `afkd.stop(self)` would.
-- `icon` sets the `afkd top` icon, `<icon> <name>`. Omitted, it is 🔹, shown as 🔸 while
-  the service has failed or crashed since it started and ◾ while it is stopped.
+- `icon` sets the `afkd top` icon, `<icon> <name>`. Omitted, it is 🔹, drawn as the mark
+  `◇` (`◆` while it runs code), red while the service has failed or crashed since it
+  started, and `▫` while it is stopped.
 - `description` says in one sentence what the service is for, shown as the `About` band
   of its info page (`i`). Like `icon`, editing it and reloading needs no restart.
 

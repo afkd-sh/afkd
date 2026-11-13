@@ -179,11 +179,10 @@ Number tokens format consistently: counts `15.8M tok`, cost `$25.33`.
 ## 5. Glyph / icon / color vocabulary
 
 Coherent single-sourced families: the Badge state glyphs (`Badge::glyph`), the
-kind glyphs, the status (ST) glyphs, the 🔹/🔸/🔷/🔶 diamonds and their ▪️
-switched-off sibling, drawn at 24-bit as the `◇`/`◆`/`▫` text marks
+kind glyphs, the status (ST) glyphs, the `◇`/`◆`/`▫` row marks
 (`layout::Mark`, resolved by `layout::card_icon`), the 📦/📜 group icons
-(`layout::group_icon`) and the queue lane's 🧵 lead, `≡` at 24-bit
-(`layout::QUEUE_LANE_GLYPH`, `layout::QUEUE_LANE_GLYPH_NIGHT`) — every identity cell on the list is one of them,
+(`layout::group_icon`) and the queue lane's `≡` lead (`layout::QUEUE_LANE_GLYPH`) —
+every identity cell on the list is one of them,
 an icon and **one** space before the name — the eighths ladder `▁▂▃▄▅▆▇█`
 (`layout::TREND_LADDER`) every host-load trend lane draws on, and the `!`/`*`
 sigils. The strip's weight rule is the ladder's companion: below 24-bit each lane's
@@ -218,30 +217,31 @@ A default-icon service's **row mark** is health × activity (`layout::card_mark`
 Trouble outranks off and executing outranks both, so a receding mark never
 swallows an alarm or a live drain:
 
-| State | Below 24-bit | 24-bit |
-|---|---|---|
-| parked, clean | 🔹 | `◇` in the mark blue |
-| executing, clean | 🔷 | `◆` in the accent |
-| parked and troubled (failed since its arm, or crashed) | 🔸 | `◇` in the alarm red |
-| executing and failed | 🔶 | `◆` in the alarm red |
-| stopped, clean | ▪️ | `▫` faint |
+| State | Mark | 16 colours | `NO_COLOR` | 24-bit |
+|---|---|---|---|---|
+| parked, clean | `◇` | the accent | plain | the mark blue |
+| executing, clean | `◆` | the accent | plain | the accent |
+| parked and troubled (failed since its arm, or crashed) | `◇` | bold, the alarm red | bold | the alarm red |
+| executing and failed | `◆` | bold, the alarm red | bold | the alarm red |
+| stopped, clean | `▫` | dim, faint | dim | faint |
 
-Below 24-bit size carries activity and the emoji's own colour carries health;
-at 24-bit fill carries activity and the shell's hue carries health. A custom
-`icon` is drawn as given at every depth and takes no hue. A text mark is one
-cell where an emoji is two, so at 24-bit the name sits one cell further left.
-`◇` and `◆` are East Asian Ambiguous, under the same single-width caveat
+The marks are one set at every depth: fill carries activity, and the shell's style
+(`shell::mark_style`) carries health and off. Below 24-bit the weight is the
+baseline, as a badge's is, so `NO_COLOR` still tells a troubled mark from a clean
+one, and the 16-colour hue, the nearest named colour of the mark's 24-bit hue,
+layers on top; at 24-bit the hue alone carries it. A custom `icon` is drawn as
+given at every depth and takes no style. A mark is one cell at every depth.
+`◇`, `◆` and `▫` are East Asian Ambiguous, under the same single-width caveat
 `Badge::glyph` documents for `●`/`▶`, and so is the `≡` lane lead.
 
-The `?` legend's two **mark notes** follow the depth with the list. Below 24-bit,
-and under `NO_COLOR` too, they read 🔷 *Executing now* and 🔸 *Failed runs or
-crashed*, unhued, since the emoji carries its own colour. At 24-bit they read
-`◆` in the accent and `◇` in the alarm red, the marks the board draws for the
-same states. Each note is a `Hint::Note` carrying its `layout::Mark`, so its
-glyph comes from `Mark::glyph`, the choice `card_icon` reads too, and its hue
-from `shell::mark_style`, the list's own mapping: a red `◇` in the legend reads
-apart from the blue one, and re-hueing a mark moves the list and the legend
-together. The 🪦/🕸️ notes are reconcile markers, drawn at every depth, and keep
+The `?` legend's two **mark notes** are one set for every depth: `◆` *Executing
+now* and `◇` *Failed runs or crashed*, styled as the list styles the same marks —
+at 16 colours the accent `◆` and a bold red `◇`, under `NO_COLOR` a plain `◆` and a
+bold `◇`, at 24-bit the accent and the alarm red. Each note is a `Hint::Note`
+carrying its `layout::Mark`, so its glyph comes from `Mark::glyph`, the choice
+`card_icon` reads too, and its style from `shell::mark_style`, the list's own
+mapping: a troubled `◇` in the legend reads apart from a clean one, and
+restyling a mark moves the list and the legend together. The 🪦/🕸️ notes are reconcile markers, drawn at every depth, and keep
 their glyph and the base tone.
 
 The `Queues` section's `Usage` field **borrows** that vocabulary rather than
@@ -287,13 +287,14 @@ row with no palette has nothing else to recede with.
 
 That row recede has exactly three standing exemptions. The tree guide
 (`shell::connector_style`) and the row mark keep their own look — the guide so
-the group's column runs unbroken down a stack of stopped members, the ▪️ because
-it is emoji-presented and self-styling, and at 24-bit the mark because it takes
-its own hue, faint for a clean `▫` and red for a stopped service that failed —
+the group's column runs unbroken down a stack of stopped members, and the mark
+because it takes its own style, a faint (and below 24-bit dim) `▫` for a clean
+stopped service and the troubled `◇` for one that failed, which drops the row's
+`DIM` so it reads bold, not dimmed —
 and the **selected** row lifts the recede entirely, badge included: the faint
 tone sinks into the selection bar and `DIM` under `REVERSED` is no better, so the
 one row the operator is looking at gets legibility, and still says "off" by
-shape (`□ Stopped`, the ▪️ or `▫` mark, the blank `Next Run`).
+shape (`□ Stopped`, the `▫` mark, the blank `Next Run`).
 
 The glyph *maps* are single functions, so a surface reads the vocabulary rather
 than hand-spelling it.
@@ -332,13 +333,13 @@ on white.
 
 | Role | `ansi` | `truecolor` | Contrast | Where |
 |---|---|---|---|---|
-| accent | `Cyan` | `#7aa2f7` | 7.51 | `▶ Busy`, a held queue cell; at 24-bit the executing `◆` mark and the legend's executing note, and a `Held` count above 0 |
+| accent | `Cyan` | `#7aa2f7` | 7.51 | `▶ Busy`, a held queue cell, the executing `◆` mark and the legend's executing note; below 24-bit the parked `◇` mark; at 24-bit a `Held` count above 0 |
 | pre-run | `Cyan` | `#bb9af7` | 8.18 | `▷ Queued`, `◎ Checking`, a waiting pip; at 24-bit a `Waiting` count above 0 and the load strip's mem bars |
 | caution | `Yellow` | `#e0af68` | 9.46 | `◌ Starting`, `■ Stopping`, a recovered `↻`; at 24-bit the header's cost |
-| alarm | `Red` | `#f7768e` | 7.15 | `✕ Crashed`, a failed/killed node; at 24-bit the header's down count, a troubled mark and the legend's failed note |
+| alarm | `Red` | `#f7768e` | 7.15 | `✕ Crashed`, a failed/killed node, a troubled mark and the legend's failed note; at 24-bit the header's down count |
 | ok | `Green` | `#9ece6a` | 10.35 | the header's running dot, an `Ok` node; at 24-bit the up count, `● Idle`'s dot and the load strip's two net lanes' bars |
 | secondary | `Gray` | `#a9b1d6` | 8.96 | `● Idle`; at 24-bit only its word, and every trigger that is not a plugin's |
-| faint | `DarkGray` | `#565f89` | 3.06 | `□ Stopped`, a receded row/cell, an unavailable key hint, the quiet node statuses; below 24-bit a free queue cell; at 24-bit the header's `·`, a plugin trigger's `@scope/`, the stopped `▫` mark, a lane's `≡` lead and its fence |
+| faint | `DarkGray` | `#565f89` | 3.06 | `□ Stopped`, the stopped `▫` mark, a receded row/cell, an unavailable key hint, the quiet node statuses; below 24-bit a free queue cell; at 24-bit the header's `·`, a plugin trigger's `@scope/`, a lane's `≡` lead and its fence |
 | bright | `White` | `#f0f6fc` | 17.39 | a live key cell, the selected tree label |
 | selection | `Indexed(24)` | `#232a45` | 1.34 (as a bg) | the selected row's bar |
 | inherit | `Reset` | `Reset` | — | the tree connector |
@@ -346,7 +347,7 @@ on white.
 | muted | — | `#737aa2` | 4.54 | the column headers, a fresh `Last Activity`, a soon `Next Run`, the load strip's labels |
 | rule | — | `#292e42` | 1.41 | the `─` rules under the load strip and above the footer, and the footer's key badges |
 | plugin | — | `#7dcfff` | 11.03 | a plugin trigger's name after its `@scope/`, the load strip's cpu bars |
-| mark | — | `#3d59a1` | 2.83 | a parked, clean service's `◇` mark |
+| mark | — | `#3d59a1` | 2.83 | a parked, clean service's `◇` mark (the accent below 24-bit) |
 | free | — | `#3b4261` | 1.93 | a lane's free `▯` cells |
 | chip | — | `#1f2335` | 1.22 (as a bg) | the chip under each load lane: its bars' background, its caps |
 
@@ -398,10 +399,9 @@ spells afkd's own palette from the ground up rather than recolouring the
   `◎ Checking`, `□ Stopped`), with the stopped row and an unselected receded cell
   (a stale `Last Activity`, a far `Next Run`, a peek line) and the queue runs: the
   hue alone carries the step there.
-- **The row marks**: the one-cell `◇`/`◆`/`▫` text marks in place of the emoji
-  diamonds, each in its own hue (above), and the `?` legend's two mark notes with
-  them, and `≡` in place of the 🧵 lane lead, so the list's and the section's names
-  each sit one cell further left.
+- **The row marks**: the parked `◇` in the mark blue rather than the accent, and the
+  marks without the weight they carry below 24-bit, the hue alone (above), with the
+  `?` legend's two mark notes.
 - **The header**: the `●` and the up count in the ok green, the down count bold in
   the alarm red above 0 and faint at 0 — spelled `· 0 down` at 24-bit, where it is
   omitted at 16 colours — the cost in the caution amber, every `·` faint.
@@ -445,8 +445,8 @@ it, and a fresh time cell keeps the row's look, so it never reads fainter than a
 stale one beside it. Every status fg stays legible on the `#232a45` bar: alarm
 5.33, accent 5.60, pre-run 6.10, secondary 6.68.
 
-What **never** moves at 16 colours and under `NO_COLOR`: the glyphs (the emoji
-diamonds, the legend's 🔷/🔸 notes and the 🧵 lead included), the widths, every
+What **never** moves at 16 colours and under `NO_COLOR`: the glyphs (the marks and
+the `≡` lead are the 24-bit board's), the widths, every
 `BOLD`/`DIM`, the blank
 row under the strip, the strip itself (the bars alone, no chip, whatever the
 terminal), the omitted `0 down` and the unhued header, triggers, times and queue
@@ -466,14 +466,17 @@ its stop at the terminator and its 100 ms bound),
 surface at day is the night surface cell for cell, role for role, bar the bold
 rule), `palette::tests::the_ground_fills_only_unhued_cells_at_night` (the ground
 and the bold rule at each depth),
-`shell::tests::the_night_cues_stay_off_the_16_colour_and_plain_boards` (the same
-board at `ansi` and under `NO_COLOR`: no rule, no `0 down`, bold headers, the
-emoji and 🧵, no 24-bit colour), `shell::tests::every_24_bit_role_reaches_a_cell`
+`shell::tests::the_16_colour_and_plain_boards_draw_the_text_marks_without_the_night_cues`
+(the same board at `ansi` and under `NO_COLOR`: the text marks in their 16-colour
+hues and weights, no rule, no `0 down`, bold headers, the `≡` lead, no 24-bit colour),
+`layout::tests::a_lane_leads_with_its_one_cell_glyph_at_every_depth` (the section's text
+byte-identical at every depth),
+`shell::tests::every_24_bit_role_reaches_a_cell`
 (every surface at 24-bit, so no role is a spelling nothing paints),
-`layout::tests::the_night_glyphs_measure_one_cell`,
-`shell::tests::the_night_legend_explains_the_marks_in_the_list_hues` (the legend's
-mark notes against the list's own cells, and unhued below 24-bit),
-`help::tests::every_legend_reads_its_golden` (each legend's text at every depth),
+`layout::tests::the_marks_measure_one_cell`,
+`shell::tests::the_legend_explains_the_marks_in_the_list_looks` (the legend's
+mark notes against the list's own cells at every depth),
+`help::tests::every_legend_reads_its_golden` (each legend's text, one for every depth),
 `shell::tests::the_night_strip_draws_each_lane_on_a_rounded_chip` (the chip,
 caps and hues cell by cell, and the square ends),
 `shell::tests::the_list_footer_draws_five_badges_on_each_palette` (the badges cell
@@ -537,9 +540,8 @@ carries its tree lead-in: a group header its `⊟`/`⊞` chevron, a member its
 row a blank of the chevron's width (`layout::TREE_TOP_LEVEL_INDENT`) so its icon
 shares the group-icon column. One helper (`layout::top_level_lead`) resolves that
 lead from the view flag, and the row and its activity peek both read it, so the
-peek's `▏` bar always descends from the icon it hangs off. At 24-bit the default
-icon is a one-cell text mark (§5), so the name sits one cell further left and the
-`▏` hangs straight under the mark.
+peek's `▏` bar always descends from the icon it hangs off. The default icon is a
+one-cell text mark at every depth (§5), so the `▏` hangs straight under the mark.
 
 The **`Queues` section** (under the last service row, ADR-0025's 2026-09-06 amendment) is the
 one part of the list that does **not** ride this grid: it is its own small table, laid from
@@ -549,7 +551,7 @@ and its lane lines):
 
 | Column | Width | Content |
 |---|---|---|
-| `Queue` | the section's own lane names: the widest plus the lead and its space (3 cells behind `🧵`, 2 behind the 24-bit `≡`), floor 6, capped by what the width leaves | `🧵` (`≡` at 24-bit), one space, the lane name |
+| `Queue` | the section's own lane names: the widest plus the lead and its space (2 cells behind `≡`), floor 6, capped by what the width leaves | `≡`, one space, the lane name |
 | `Usage` | the width's slack, floor 16 | the bar: `▮` per run **holding** the lane, past the declared capacity included, then `▯` for each unit of free capacity the lane leaves, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with neither a holder nor a declared capacity (a paused `capacity 0` holding nothing) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
 | `Capacity` | 8 | the lane's capacity, `0` for a paused lane |
 | `Held` | 4 | the count |
@@ -759,9 +761,9 @@ or a `Hint::Key`. On a footer `shell::hint_line` paints, none is **hued**: its s
 exactly two — whitening a live key cell, and receding an unavailable one (key **and** label)
 to the faint tone (`DarkGray` at 16 colours) + `DIM` (§5). Nothing else on the line carries a
 colour, and dynamic text carries neither. The list's badges are the one footer that wears a
-look of its own, above. The help overlay's two mark notes are the one hued note, and only at
-24-bit: a note that explains a row mark paints its glyph in that mark's hue (§5). The 🪦/🕸️
-notes and every note below 24-bit stay in the base tone. One painter rule,
+look of its own, above. The help overlay's two mark notes are the one styled note, at every
+depth: a note that explains a row mark paints its glyph in that mark's style (§5), its hue and,
+below 24-bit, its weight. The 🪦/🕸️ notes stay in the base tone. One painter rule,
 `shell::note_glyph_style`, serves `hint_line` and the overlay alike, so a `Hint::Note` paints
 the same wherever it lands.
 

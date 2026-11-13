@@ -589,14 +589,14 @@ one row per lane:
 ```text
 Service       State                 Trigger
 
-🔹 render     ▶ Busy 12s            Every 1h
+◆ render      ▶ Busy 12s            Every 1h
 
-Queue        Usage              Capacity   Held   Waiting
-🧵 ops.gpu   ▮▮▯ ╎ ∙            3          2      1
-🧵 ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1          2      5
-🧵 ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1          1      9
-🧵 ops.nfs   ╎ ∙∙∙∙∙            0          0      5
-🧵 bulk      ▯▯▯▯ +28           32         0      0
+Queue       Usage              Capacity   Held   Waiting
+≡ ops.gpu   ▮▮▯ ╎ ∙            3          2      1
+≡ ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1          2      5
+≡ ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1          1      9
+≡ ops.nfs   ╎ ∙∙∙∙∙            0          0      5
+≡ bulk      ▯▯▯▯ +28           32         0      0
 ```
 
 Under `Usage`, a tall solid cell is a run or a `with queue(…)` block **holding** a place on
@@ -718,8 +718,9 @@ it again with `s`. It covers runs only: a faulted `on_start` already stops the s
 a faulted `on_stop` is logged and ignored.
 
 `icon` sets the service's `afkd top` icon, rendered `<icon> <name>`. Omitted, it is 🔹,
-which shows as 🔸 while the service has had a failed run or crashed since it started, and
-as ◾ while it is stopped; a custom icon is left alone. It is any string, measured with
+which `afkd top` draws as a one-cell mark: `◇` parked, `◆` while it runs code, either one
+red (bold, under `NO_COLOR`) while the service has had a failed run or crashed since it
+started, and a faint `▫` while it is stopped; a custom icon is left alone. It is any string, measured with
 `unicode-width`, and a value with a control character, measuring zero cells or wider than 8
 is an error. A **VS16** glyph (`⚙️`) is pinned to its measured width; a terminal that
 ignores VS16 paints one cell where afkd reserved two, and ink can linger in the second.

@@ -561,11 +561,26 @@ impl CapturedTui {
             .collect()
     }
 
+    /// Whether each visible cell of screen row `row` is drawn bold and whether it is drawn dim,
+    /// left to right: the weight a cell keeps under `NO_COLOR`, where it carries every cue.
+    pub(crate) fn row_weights(&self, row: u16) -> Vec<(bool, bool)> {
+        let parser = self.parser.lock().expect("parser mutex");
+        let screen = parser.screen();
+        let (_, cols) = screen.size();
+        (0..cols)
+            .map(|c| {
+                screen
+                    .cell(row, c)
+                    .map_or((false, false), |cell| (cell.bold(), cell.dim()))
+            })
+            .collect()
+    }
+
     /// The text of the `header` column on the first row naming `service`, sliced off the
     /// **grid** at the column the header label itself starts at. Both `Last Activity` and
     /// `Next Run` render a bare `format_elapsed` token, so the column is the only thing that
     /// tells an age from a countdown — a `contains`/`ends_with` scrape of the trimmed
-    /// [`screen`](Self::screen) text cannot, and a wide `🔷` in the `Service` cell defeats
+    /// [`screen`](Self::screen) text cannot, and a wide CJK name in the `Service` cell defeats
     /// char-index slicing. The label's own width *is* the column width for both users
     /// (`"Last Activity"` is 13 cells, `"Next Run"` is 8), so no width const has to cross the
     /// crate boundary. `None` when the header row or the service row is not on screen.

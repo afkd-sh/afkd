@@ -1852,7 +1852,7 @@ fn dialog_item_line(text: &str) -> Line<'static> {
 /// to the bare name.
 fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
     match model.row_card(name) {
-        Some(card) => dialog_item_line(&format!("{} {name}", card_icon(card, model.depth()))),
+        Some(card) => dialog_item_line(&format!("{} {name}", card_icon(card))),
         None => dialog_item_line(name),
     }
 }
@@ -1957,7 +1957,6 @@ fn render_overlays(
         let hints = help_lines(
             model.ui.view(),
             model.is_flat(),
-            palette,
             keys.quitting(model.is_quitting()),
         );
         let lines = help_overlay_lines(&hints, palette);
@@ -2263,26 +2262,41 @@ fn service_prefix_spans(
     styled_partition(service, &runs)
 }
 
-/// The style of a default icon's text mark at 24-bit: the parked blue, the accent while it
-/// executes, the alarm while it is troubled, faint while it is stopped. Below 24-bit the mark
-/// is an emoji that carries its own colour, so it takes none.
-fn mark_style(mark: Mark, palette: Palette) -> Style {
-    if !palette.truecolor() {
-        return Style::default();
+/// The style of a default icon's text mark. At 24-bit the hue alone: the parked blue, the
+/// accent while it executes, the alarm while it is troubled, faint while it is stopped. Below
+/// it the weight baseline applies, as a badge's does, so `NO_COLOR` still tells the marks
+/// apart: a troubled mark bold, a stopped one dim. The 16-colour hue layers on top, the accent
+/// for a clean mark. A troubled mark removes `DIM`, so on a stopped row it keeps its own
+/// weight: trouble outranks off. `selected` lifts a stopped mark's recede with its row's.
+fn mark_style(mark: Mark, selected: bool, palette: Palette) -> Style {
+    if palette.truecolor() {
+        return match mark {
+            Mark::Parked => tone_style(palette, Tone::Mark),
+            Mark::Executing => fg_style(palette, Hue::Accent),
+            Mark::Troubled | Mark::ExecutingTroubled => fg_style(palette, Hue::Alarm),
+            Mark::Stopped => fg_style(palette, Hue::Faint),
+        };
     }
-    match mark {
-        Mark::Parked => tone_style(palette, Tone::Mark),
-        Mark::Executing => fg_style(palette, Hue::Accent),
-        Mark::Troubled | Mark::ExecutingTroubled => fg_style(palette, Hue::Alarm),
-        Mark::Stopped => fg_style(palette, Hue::Faint),
-    }
+    let (base, role) = match mark {
+        Mark::Parked | Mark::Executing => (Style::default(), Hue::Accent),
+        Mark::Troubled | Mark::ExecutingTroubled => (
+            Style::default()
+                .add_modifier(Modifier::BOLD)
+                .remove_modifier(Modifier::DIM),
+            Hue::Alarm,
+        ),
+        // Read the same predicate as the row's line style.
+        Mark::Stopped if !stopped_recede(Badge::Stopped, selected) => return Style::default(),
+        Mark::Stopped => (Style::default().add_modifier(Modifier::DIM), Hue::Faint),
+    };
+    palette.hue(role).map_or(base, |c| base.fg(c))
 }
 
 /// The style of a [`Hint::Note`]'s glyph over `base`: a note that explains a row mark wears
 /// that mark's [`mark_style`], so the legend and the list read one hue; any other note keeps
 /// `base`.
 fn note_glyph_style(mark: Option<Mark>, base: Style, palette: Palette) -> Style {
-    mark.map_or(base, |m| base.patch(mark_style(m, palette)))
+    mark.map_or(base, |m| base.patch(mark_style(m, false, palette)))
 }
 
 /// Splits a real peek's full-width line so its rightmost `ST` glyph takes the tree's status
@@ -2343,13 +2357,11 @@ fn row_cell(row: &Row, col: Column, selected: bool, palette: Palette, term_w: u1
         },
         // The composed string, its leading connector on its own span so the guide keeps full
         // weight while the content recedes.
-        // The mark keeps its hue on a receding row too, so a stopped service that failed still
-        // shows its alarm.
+        // The mark keeps its own look on a receding row too, so a stopped service that failed
+        // still shows its alarm.
         Column::Service => match &row.kind {
             RowKind::Service { mark, icon, .. } => {
-                let mark = mark
-                    .filter(|_| palette.truecolor())
-                    .map(|mark| (icon.clone(), mark_style(mark, palette)));
+                let mark = mark.map(|mark| (icon.clone(), mark_style(mark, selected, palette)));
                 aligned_cell(
                     Line::from(service_prefix_spans(row.service.as_str(), mark, palette)),
                     col,
@@ -3627,7 +3639,7 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            let hints = help_lines(&view, false, Palette::Ansi, stock());
+            let hints = help_lines(&view, false, stock());
             let lines = help_overlay_lines(&hints, Palette::Ansi);
             for (h, line) in hints.iter().zip(&lines) {
                 // No bracket glyph renders in any cell.
@@ -4349,8 +4361,8 @@ mod tests {
         );
         for card in &mut m.cards {
             card.group = "web.conf".to_owned();
-            // Park the members: a bare seed is `Badge::Starting`, which now renders the *large*
-            // executing diamond 🔷; this test pins the small 🔹, so hold them armed/idle.
+            // Park the members: a bare seed is `Badge::Starting`, which renders the filled
+            // executing diamond ◆; this test pins the outline ◇, so hold them armed/idle.
             card.badge = Badge::Idle;
         }
         // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
@@ -4392,15 +4404,14 @@ mod tests {
             !whole.contains("service"),
             "no worded member count is painted either: {whole:?}",
         );
-        // The wide emoji occupies two cells, so the buffer dump reads a placeholder space
-        // after it — assert the connector + default icon prefix, not the name adjacency.
+        // The connector, the one-cell parked mark, one space, then the name.
         assert!(
-            whole.contains("├─ 🔹"),
-            "the first member's connector + default icon is painted: {whole:?}",
+            whole.contains("├─ ◇ deploy"),
+            "the first member's connector + parked mark is painted: {whole:?}",
         );
         assert!(
-            whole.contains("└─ 🔹"),
-            "the last member's connector + default icon is painted: {whole:?}",
+            whole.contains("└─ ◇ nightly"),
+            "the last member's connector + parked mark is painted: {whole:?}",
         );
     }
 
@@ -4632,7 +4643,7 @@ mod tests {
     }
 
     /// The `(x, y)` where `needle` begins on the row carrying `service` — scanned in **screen
-    /// columns**, so a wide glyph left of it (the ▪️ icon, a CJK name) shifts a byte index but
+    /// columns**, so a wide glyph left of it (a CJK name) shifts a byte index but
     /// not this probe.
     fn cell_on_row(
         buf: &ratatui::buffer::Buffer,
@@ -4686,7 +4697,7 @@ mod tests {
         // one render rather than against a re-typed `DarkGray + DIM` literal. On both `color`
         // legs: the recede rides the `DIM`, so it survives with no palette — which is what makes
         // a stopped row tell itself apart from an idle one under `NO_COLOR` by more than its
-        // badge and its ▪️ icon.
+        // badge and its ▫ mark.
         let m = stopped_row_fixture();
         // `stopped_row_width` is the widest terminal that still elides the fixture's cadence —
         // above it the `Trigger` column stretches past the label and the `…` needle below has
@@ -4759,7 +4770,7 @@ mod tests {
         // Under the cursor the recede lifts entirely — `DarkGray` sinks into the
         // `SELECTION_BG` bar and `DIM` under `REVERSED` is no better, so the one row the
         // operator is looking at trades the cue for legibility (it still says "off" by shape:
-        // `□ Stopped`, the ▪️ icon, the blank `Next Run`). Asserted as a scan of the **whole**
+        // `□ Stopped`, the ▫ mark, the blank `Next Run`). Asserted as a scan of the **whole**
         // row — no cell carrying `DIM` or a `DarkGray` fg — which is sound for this fixture
         // precisely because it holds neither of the cells the non-goals leave receding on a
         // selected row: its age is fresh and its `Next` is blank.
@@ -5448,7 +5459,7 @@ mod tests {
     /// came from — the column can. The label's own width *is* the column width for both users
     /// (`"Last Activity"` = 13 = [`LIVENESS_COL_WIDTH`], `"Next Run"` = 8 = [`NEXT_COL_WIDTH`]),
     /// so nothing here has to restate a const. Reads per-cell symbols, not the joined row text:
-    /// a wide `🔷` in the `Service` cell would defeat char-index slicing.
+    /// a wide CJK name in the `Service` cell would defeat char-index slicing.
     fn column_cell(
         buf: &ratatui::buffer::Buffer,
         w: u16,
@@ -5971,14 +5982,14 @@ mod tests {
             },
         );
         let orphan = row(
-            "🔹 🪦lunchbox_report",
+            "◇ 🪦lunchbox_report",
             RowKind::Service {
                 badge: Badge::Idle,
                 orphan: true,
                 stale: false,
                 elapsed: None,
                 mark: Some(Mark::Parked),
-                icon: 0.."🔹".len(),
+                icon: 0.."◇".len(),
             },
         );
         assert_eq!(service_cell_content_width(&peek), 0);
@@ -6501,8 +6512,8 @@ mod tests {
     /// `s` as the test backend paints it: a 2-cell glyph occupies two buffer cells, whose
     /// continuation reads back as a space, so `row_text` renders `每日` as `"每 日 "`.
     /// Modelling that here keeps the band assertions exact instead of ASCII-only — and it is
-    /// what lets a **queue lane** line be compared to the string the layout composed, now that
-    /// its lead is the two-cell 🧵.
+    /// what lets a **queue lane** line be compared to the string the layout composed, whatever
+    /// wide glyph its lane name spells.
     fn as_painted(s: &str) -> String {
         use unicode_width::UnicodeWidthChar;
         let mut out = String::new();
@@ -6923,7 +6934,7 @@ mod tests {
     }
 
     /// The `(x, y)` of the first painted cell where `needle` begins, scanned top-down in
-    /// **screen columns** — a wide glyph left of it (the list's 🔷 icons) shifts a byte index
+    /// **screen columns** — a wide glyph left of it (a CJK name, a custom icon) shifts a byte index
     /// but not a column one, so a style probe reads the cell it meant to.
     fn find_painted(
         buf: &ratatui::buffer::Buffer,
@@ -7025,9 +7036,9 @@ mod tests {
             "the modal names the stuck service: {screen}"
         );
         // (2) the target line carries its status diamond, from the same `card_icon` resolver
-        // the tree/list use — so the modal reads identically to the tree (🔷 for a running
-        // clean service). Asserted same-row (the 2-cell emoji leaves a continuation cell).
-        let icon = card_icon(&m.cards[0], Palette::Ansi);
+        // the tree/list use — so the modal reads identically to the tree (◆ for a running
+        // clean service). Asserted same-row.
+        let icon = card_icon(&m.cards[0]);
         let target_row = (0..height)
             .map(|y| row_text(buf, y, width))
             .find(|line| line.contains("noodles_dev"))
@@ -7197,7 +7208,7 @@ mod tests {
                 .find(|line| line.contains(&as_painted("監視サービス")))
                 .expect("the wide-CJK target renders on some row");
             assert!(
-                cjk_row.contains(card_icon(&m.cards[1], Palette::Ansi)),
+                cjk_row.contains(card_icon(&m.cards[1])),
                 "{verb:?}: a seeded target carries its diamond: {cjk_row:?}"
             );
             let reindex_row = rows
@@ -7205,7 +7216,8 @@ mod tests {
                 .find(|line| line.contains("reindex"))
                 .expect("the unseeded target renders on some row");
             assert!(
-                !["🔹", "🔸", "🔷", "🔶", "▪️"]
+                ![Mark::Parked, Mark::Executing, Mark::Stopped]
+                    .map(Mark::glyph)
                     .iter()
                     .any(|d| reindex_row.contains(d)),
                 "{verb:?}: a target absent from model.cards renders bare, no status glyph: {reindex_row:?}"
@@ -8271,21 +8283,6 @@ mod tests {
             let name_at = if icon.width() == 1 { 2 } else { 3 };
             assert_eq!(col(y, needle), name_at, "{needle}: the name column");
         }
-        let emoji = [
-            layout::DEFAULT_ICON,
-            layout::WARN_ICON,
-            layout::EXEC_ICON,
-            layout::EXEC_WARN_ICON,
-            layout::STOPPED_ICON,
-        ];
-        for y in 0..h {
-            let line = row_text(buf, y, w);
-            assert!(
-                !emoji.iter().any(|icon| line.contains(icon)),
-                "row {y} draws an emoji diamond: {line:?}"
-            );
-        }
-
         // 3. The header: the dot and the up count green, the down count bold red, the cost
         // amber, every `·` faint, and the rest the ground.
         let total = board.cards.len();
@@ -8479,13 +8476,12 @@ mod tests {
     }
 
     #[test]
-    fn the_night_legend_explains_the_marks_in_the_list_hues() {
-        // The `?` legend's executing and failed notes, read off a 24-bit render of the night
-        // board with the overlay open, wear the glyph and the hue the list paints for the
-        // same marks. The list's own render is the expectation, so no hue or glyph is spelled
-        // a second time here. Below 24-bit, and under `NO_COLOR`, the notes take no hue.
+    fn the_legend_explains_the_marks_in_the_list_looks() {
+        // The `?` legend's executing and failed notes, read off a render of the night board
+        // with the overlay open, wear the glyph, the hue and the weight the list paints for the
+        // same marks, at every colour depth. The list's own render is the expectation, so no
+        // hue or glyph is spelled a second time here.
         use crate::layout::{card_mark, list_view};
-        use crate::model::ViewMode;
         use ratatui::backend::TestBackend;
         let (w, h) = (110u16, 40u16);
         let board = night_board();
@@ -8505,65 +8501,68 @@ mod tests {
             assert_eq!(card_mark(card), Some(mark), "{name}'s mark");
         }
 
-        // 2. The list's look of each mark: its glyph and fg in the icon column.
-        let list = render_list_buf(&board, w, h, Palette::Night);
-        let list_buf = list.backend().buffer();
-        let looks = notes.map(|(name, ..)| {
-            let y = needle_row(list_buf, w, h, name);
-            (glyph(list_buf, 0, y), cell_fg(list_buf, 0, y))
-        });
+        let look = |buf: &ratatui::buffer::Buffer, x: u16, y: u16| {
+            let cell = buf.cell((x, y)).expect("an in-grid cell");
+            (
+                cell.symbol().to_owned(),
+                cell.fg,
+                cell.modifier & (Modifier::BOLD | Modifier::DIM),
+            )
+        };
+        for palette in [Palette::Night, Palette::Ansi, Palette::Plain] {
+            // 2. The list's look of each mark: its glyph, fg and weight in the icon column.
+            let list = render_list_buf(&board, w, h, palette);
+            let list_buf = list.backend().buffer();
+            let looks = notes.map(|(name, ..)| {
+                let y = needle_row(list_buf, w, h, name);
+                look(list_buf, 0, y)
+            });
 
-        // 3. The same board with `?` open, drawn as a frame is drawn: the list, then the
-        // finisher that lays the overlay and the night ground.
-        let mut help_open = stamped_depth(&board, Palette::Night);
-        help_open.apply_intent(UiIntent::HelpToggle);
-        let view = list_view(&help_open, help_open.started, stock());
-        let mut state = TableState::default();
-        state.select(view.selected);
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| {
-                render_list(
-                    frame,
-                    &view,
-                    &mut state,
-                    help_open.run_state,
-                    Palette::Night,
+            // 3. The same board with `?` open, drawn as a frame is drawn: the list, then the
+            // finisher that lays the overlay and, at 24-bit, the night ground.
+            let mut help_open = stamped_depth(&board, palette);
+            help_open.apply_intent(UiIntent::HelpToggle);
+            let view = list_view(&help_open, help_open.started, stock());
+            let mut state = TableState::default();
+            state.select(view.selected);
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_list(frame, &view, &mut state, help_open.run_state, palette);
+                    finish_frame(frame, &help_open, palette, stock());
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            // The note's glyph sits inside the border and the two-column gutter.
+            let glyph_x = popup_rect(buf, w, h).x + 3;
+            for ((name, _, label), want) in notes.into_iter().zip(looks.clone()) {
+                let y = needle_row(buf, w, h, label);
+                let note = look(buf, glyph_x, y);
+                assert_eq!(
+                    note, want,
+                    "{palette:?}: the {label:?} note reads {name}'s mark"
                 );
-                finish_frame(frame, &help_open, Palette::Night, stock());
-            })
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        // The note's glyph sits inside the border and the two-column gutter.
-        let glyph_x = popup_rect(buf, w, h).x + 3;
-        let ground = Color::Rgb(0xc0, 0xca, 0xf5);
-        for ((name, _, label), look) in notes.into_iter().zip(looks) {
-            let y = needle_row(buf, w, h, label);
-            let note = (glyph(buf, glyph_x, y), cell_fg(buf, glyph_x, y));
-            assert_eq!(note, look, "the {label:?} note reads {name}'s mark");
-            assert_ne!(note.1, Some(ground), "the {label:?} note is hued");
-        }
-
-        // 4. Below 24-bit every note of the list's legend paints in the base tone.
-        for depth in [Palette::Ansi, Palette::Plain] {
-            let hints = help_lines(&ViewMode::List, false, depth, stock());
-            for (hint, line) in hints.iter().zip(help_overlay_lines(&hints, depth)) {
-                if matches!(hint, Hint::Note { .. }) {
-                    assert!(
-                        line.spans.iter().all(|s| s.style == Style::default()),
-                        "a {depth:?} note takes no hue: {line:?}"
-                    );
+            }
+            if palette.truecolor() {
+                let ground = Color::Rgb(0xc0, 0xca, 0xf5);
+                for (label, (_, fg, _)) in notes.map(|(_, _, label)| label).into_iter().zip(looks) {
+                    assert_ne!(fg, ground, "the {label:?} note is hued");
                 }
             }
         }
     }
 
     #[test]
-    fn the_night_cues_stay_off_the_16_colour_and_plain_boards() {
+    fn the_16_colour_and_plain_boards_draw_the_text_marks_without_the_night_cues() {
         // The night board at 16 colours and under `NO_COLOR` keeps the look it had: no rule
         // anywhere and row 2 blank, no `0 down`, the header's tally unhued, the column headers
-        // bold with no fg, the triggers and the times unhued, the emoji diamonds and the 🧵
-        // lane lead with no text mark, and no 24-bit colour on any cell.
+        // bold with no fg, the triggers and the times unhued, and no 24-bit colour on any
+        // cell. The row marks are the 24-bit board's one-cell text marks: at 16
+        // colours in the nearest named colour of their 24-bit hue, the accent for a clean mark,
+        // the alarm for a troubled one and faint for an off one; a troubled mark bold and an
+        // off one dim at both depths, so `NO_COLOR` still tells them apart. A stopped service
+        // that failed wears the troubled mark, bold and not dimmed by its receding row. A lane
+        // leads with the 24-bit board's `≡`.
         let (w, h) = (110u16, 32u16);
         // The strip rides along on a terminal that draws the chip caps, which the night look
         // alone may read.
@@ -8577,6 +8576,14 @@ mod tests {
                 card.badge = Badge::Idle;
             }
         }
+        let mut stopped_failed = board.clone();
+        stopped_failed
+            .cards
+            .iter_mut()
+            .find(|card| card.name == "bravo-stopped")
+            .expect("the stopped card")
+            .faulted_since_arm = true;
+        let (bold, dim, none) = (Modifier::BOLD, Modifier::DIM, Modifier::empty());
         for palette in [Palette::Ansi, Palette::Plain] {
             let terminal = render_list_buf(&board, w, h, palette);
             let buf = terminal.backend().buffer();
@@ -8647,34 +8654,54 @@ mod tests {
             for x in (0..w).filter(|&x| !glyph(buf, x, queues_y).trim().is_empty()) {
                 assert_cells(buf, (x, queues_y), 1, Color::Reset, Modifier::BOLD, &at);
             }
-            for (needle, icon) in [
-                ("linear-intake", layout::EXEC_ICON),
-                ("nightly-report", layout::EXEC_WARN_ICON),
-                ("監視", layout::DEFAULT_ICON),
-                ("夜間_backup", layout::WARN_ICON),
-                ("bravo-stopped", layout::STOPPED_ICON),
-            ] {
+            // (needle, glyph, its 16-colour fg, its weight). The selected row is the bar's.
+            let hue = |c: Color| if palette.on() { c } else { Color::Reset };
+            let y = row("linear-intake");
+            assert_eq!(glyph(buf, 0, y), "◆", "{at}: linear-intake's mark");
+            assert_eq!(col(y, "linear-intake"), 2, "{at}: linear-intake's name");
+            let marks = [
+                ("nightly-report", "◆", hue(Color::Red), bold),
+                ("groom_backlog", "◇", hue(Color::Cyan), none),
+                ("監視", "◇", hue(Color::Cyan), none),
+                ("arming_probe", "◆", hue(Color::Cyan), none),
+                ("夜間_backup", "◇", hue(Color::Red), bold),
+                ("bravo-stopped", "▫", hue(Color::DarkGray), dim),
+                ("crab-lint", "🦀", Color::Reset, none),
+            ];
+            for (needle, icon, fg, weight) in marks {
                 let y = row(needle);
-                assert!(
-                    spelled_from(buf, y, 0, w).starts_with(&format!("{icon} {needle}")),
-                    "{at}: {needle} keeps its {icon}"
-                );
+                let what = format!("{at}: {needle}'s mark");
+                assert_eq!(glyph(buf, 0, y), icon, "{what}");
+                assert_cells(buf, (0, y), 1, fg, weight, &what);
+                let name_at = if icon.width() == 1 { 2 } else { 3 };
+                assert_eq!(col(y, needle), name_at, "{at}: {needle}'s name column");
             }
-            let y = row("ops.io");
-            assert!(
-                spelled_from(buf, y, 0, w)
-                    .starts_with(&format!("{} ops.io", layout::QUEUE_LANE_GLYPH)),
-                "{at}: a lane keeps its 🧵 lead"
+            let failed = render_list_buf(&stopped_failed, w, h, palette);
+            let failed_buf = failed.backend().buffer();
+            let y = needle_row(failed_buf, w, h, "bravo-stopped");
+            assert_eq!(
+                glyph(failed_buf, 0, y),
+                "◇",
+                "{at}: a stopped service that failed"
             );
-            for y in 0..h {
-                let line = row_text(buf, y, w);
-                assert!(
-                    !["◇", "◆", "▫", "≡"]
-                        .iter()
-                        .any(|night| line.contains(night)),
-                    "{at}: row {y} draws a night glyph: {line:?}"
-                );
-            }
+            assert_cells(
+                failed_buf,
+                (0, y),
+                1,
+                hue(Color::Red),
+                bold,
+                &format!("{at}: a stopped service that failed is bold, not dim"),
+            );
+            let y = row("ops.io");
+            assert_eq!(
+                glyph(buf, 0, y),
+                "≡",
+                "{at}: a lane leads with the text lead"
+            );
+            assert!(
+                spelled_from(buf, y, 0, w).starts_with("≡ ops.io"),
+                "{at}: the lane's name sits two cells in"
+            );
             for cell in buf.content() {
                 assert!(
                     !matches!(cell.fg, Color::Rgb(..)) && !matches!(cell.bg, Color::Rgb(..)),
@@ -9037,7 +9064,7 @@ mod tests {
         );
         for card in &mut m.cards {
             card.group = "web.conf".to_owned();
-            card.badge = Badge::Idle; // hold the small 🔹 diamond (2-cell default icon)
+            card.badge = Badge::Idle; // hold the outline ◇ (the one-cell parked mark)
         }
         // Give the last member (`nightly`, drawn with the `└─` connector) an activity node.
         m.apply_trace(
@@ -9073,8 +9100,8 @@ mod tests {
         m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
-        // The member row paints the 2-cell 🔹 diamond, a space, then the name; the peek's body
-        // bar (`▏ `) hangs off the icon's last cell. Scan for the diamond and the bar in the real
+        // The member row paints the one-cell ◇ mark, a space, then the name; the peek's body
+        // bar (`▏ `) hangs off the icon's last cell. Scan for the mark and the bar in the real
         // buffer.
         let name_y = (0..h)
             .find(|&y| row_text(buf, y, w).contains("nightly"))
@@ -9083,14 +9110,14 @@ mod tests {
             .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
             .expect("the peek row renders");
         let name_x = text_col(buf, name_y, w, "nightly").expect("the member name renders");
-        let icon_x = first_glyph_col(buf, name_y, w, layout::DEFAULT_ICON).expect("the 🔹 renders");
-        // The body bar sits under the icon's **last** cell (`icon_x + 1` for a 2-cell diamond),
-        // which is `name_x − 2` — only the icon's second cell and the separator space sit to the
-        // bar's right, so the content just past the 2-cell `▏ ` bar lands exactly on the name.
+        let icon_x = first_glyph_col(buf, name_y, w, Mark::Parked.glyph()).expect("the ◇ renders");
+        // The body bar sits under the icon's **last** cell, its only one, which is
+        // `name_x − 2` — only the separator space sits between the bar's column and the name,
+        // so the content just past the 2-cell `▏ ` bar lands exactly on the name.
         let bar_x = first_glyph_col(buf, peek_y, w, "▏").expect("the body bar renders");
         assert_eq!(
             bar_x,
-            icon_x + 1,
+            icon_x,
             "the body bar descends from the icon's last cell (icon col {icon_x}, bar col {bar_x}): {:?} / {:?}",
             row_text(buf, name_y, w),
             row_text(buf, peek_y, w)
@@ -10102,18 +10129,18 @@ mod tests {
     #[test]
     fn a_reconcile_marker_rides_against_the_name_on_every_palette() {
         // An orphan's 🪦 and a stale service's 🕸️ sit hard against the name, one
-        // separator right of the run-state diamond, which they never mask: an idle row keeps
-        // its 🔹, an orphan that is also executing its grown 🔷, a stale one that crashed its
-        // 🔸. The marker's column is the icon's *measured* width plus the separating space,
+        // separator right of the run-state mark, which they never mask: an idle row keeps
+        // its ◇, an orphan that is also executing its ◆, a stale one that crashed its
+        // troubled ◇. The marker's column is the icon's *measured* width plus the separating space,
         // derived from the glyphs rather than typed. Nothing is reserved for an absent marker,
         // so the marked names sit exactly one marker width right of the normal one, and no
-        // retired `!`/`*` sigil or spelled-out word tag appears on a service row. The emoji
-        // carries its own presentation, so all of it holds with colour off too.
-        use crate::layout::{DEFAULT_ICON, EXEC_ICON, ORPHAN_MARKER, STALE_MARKER, WARN_ICON};
+        // retired `!`/`*` sigil or spelled-out word tag appears on a service row. The shapes
+        // carry it all, so it holds with colour off too.
+        use crate::layout::{DEFAULT_ICON, ORPHAN_MARKER, STALE_MARKER};
         use crate::model::{CardModel, DashboardModel};
         use unicode_width::UnicodeWidthStr;
         let (width, height) = (120u16, 24u16);
-        // (name, orphan, stale, badge, executing, the diamond, the marker)
+        // (name, orphan, stale, badge, executing, the mark, the marker)
         let rows = [
             (
                 "afkd_selfdev",
@@ -10121,7 +10148,7 @@ mod tests {
                 false,
                 Badge::Idle,
                 false,
-                DEFAULT_ICON,
+                Mark::Parked.glyph(),
                 Some(ORPHAN_MARKER),
             ),
             (
@@ -10130,7 +10157,7 @@ mod tests {
                 true,
                 Badge::Idle,
                 false,
-                DEFAULT_ICON,
+                Mark::Parked.glyph(),
                 Some(STALE_MARKER),
             ),
             (
@@ -10139,7 +10166,7 @@ mod tests {
                 false,
                 Badge::Idle,
                 false,
-                DEFAULT_ICON,
+                Mark::Parked.glyph(),
                 None,
             ),
             (
@@ -10148,7 +10175,7 @@ mod tests {
                 false,
                 Badge::Busy,
                 true,
-                EXEC_ICON,
+                Mark::Executing.glyph(),
                 Some(ORPHAN_MARKER),
             ),
             (
@@ -10157,7 +10184,7 @@ mod tests {
                 true,
                 Badge::Crashed,
                 false,
-                WARN_ICON,
+                Mark::Troubled.glyph(),
                 Some(STALE_MARKER),
             ),
         ];
@@ -10169,7 +10196,7 @@ mod tests {
                 .collect(),
         );
         for (card, &(_, orphan, stale, badge, executing, ..)) in m.cards.iter_mut().zip(&rows) {
-            // A live daemon sends the literal 🔹; the seed would arm it `Starting`.
+            // A live daemon sends its literal default icon; the seed would arm it `Starting`.
             card.icon = DEFAULT_ICON.to_owned();
             (card.orphan, card.stale, card.badge) = (orphan, stale, badge);
             if executing {
@@ -10186,8 +10213,7 @@ mod tests {
             for &(name, .., icon, marker) in &rows {
                 let at = format!("{name} ({palette:?})");
                 let (x, y) = name_start(&term, width, height, name).expect("the row renders");
-                let icon_x =
-                    col_in_row(&term, width, y, icon).expect("the diamond is never masked");
+                let icon_x = col_in_row(&term, width, y, icon).expect("the mark is never masked");
                 let marker_x = [ORPHAN_MARKER, STALE_MARKER]
                     .into_iter()
                     .find_map(|g| col_in_row(&term, width, y, g).map(|x| (g, x)));
@@ -10461,7 +10487,7 @@ mod tests {
         );
         assert_eq!(
             peer,
-            card_icon(&m.cards[2], Palette::Ansi).to_owned(),
+            card_icon(&m.cards[2]).to_owned(),
             "…and carries its icon there, in the group-icon column",
         );
 
@@ -11743,24 +11769,19 @@ mod tests {
 
     // ---- a VS16 glyph keeps the column afkd measured for it -------------------------
 
-    /// `icon` is stamped on every card; `None` leaves [`layout::card_icon`] to resolve
-    /// one, which is how the `Badge::Stopped` board exercises afkd's own ▪️
-    /// [`layout::STOPPED_ICON`] with no operator input at all. `stale` marks the last
-    /// row, adding afkd's other shipped VS16 glyph — the 🕸️ [`layout::STALE_MARKER`] —
-    /// *mid*-row rather than at column 0.
+    /// `icon` is stamped on every card. The last row is stale, adding afkd's shipped VS16
+    /// glyph — the 🕸️ [`layout::STALE_MARKER`] — *mid*-row rather than at column 0.
     ///
     /// Groups are left empty deliberately: the reported rows sit at top level, which is what
     /// puts the icon at column 0 — so its trailing column is column 1, which is where the info
     /// page's `Overview` panel draws its left border in the frame the list is diffed against.
-    fn vs16_board(icon: Option<&str>, badge: Option<Badge>, stale: bool) -> DashboardModel {
+    fn vs16_board(icon: &str) -> DashboardModel {
         use crate::model::CardModel;
-        let card = |name: &str, own: Badge, stale: bool| {
+        let card = |name: &str, badge: Badge, stale: bool| {
             let mut c = CardModel::seed(name, "Kanban", false);
-            c.badge = badge.unwrap_or(own);
+            c.badge = badge;
             c.stale = stale;
-            if let Some(icon) = icon {
-                c.icon = icon.to_owned();
-            }
+            c.icon = icon.to_owned();
             c
         };
         let mut m = DashboardModel::seed(
@@ -11770,7 +11791,7 @@ mod tests {
                 card("autochill.develop", Badge::Queued, false),
                 card("autochill.discuss", Badge::Idle, false),
                 card("watch.監視サービス", Badge::Busy, false),
-                card("watch.café_wörker", Badge::Idle, stale),
+                card("watch.café_wörker", Badge::Idle, true),
             ],
         );
         m.select_initial();
@@ -11876,125 +11897,111 @@ mod tests {
     #[test]
     fn a_vs16_icon_row_prints_where_the_buffer_put_it() {
         let (w, h) = (120u16, 24u16);
-        // (a) an operator's custom ❄️ and (b) afkd's own ▪️, resolved by `card_icon` from the
-        // badge with no `icon` set at all — so the guard covers a shipped glyph, not only a
-        // user-supplied one. The twin is the VS16-free row the column check compares against: 🔹
-        // where the resolver hands it straight back, and 🔷 for the stopped board, where a
-        // `"🔹"` icon would resolve to ▪️ again and put the fixture back where it started.
-        let cases = [
-            (
-                "custom ❄️",
-                vs16_board(Some("\u{2744}\u{FE0F}"), None, true),
-                vs16_board(Some("🔹"), None, true),
-            ),
-            (
-                "stock ▪️",
-                vs16_board(None, Some(Badge::Stopped), true),
-                vs16_board(Some("🔷"), Some(Badge::Stopped), true),
-            ),
-        ];
+        // An operator's custom ❄️ on every row. The twin is the VS16-free row the column check
+        // compares against: a two-cell 🚀, which the resolver hands back verbatim as it does
+        // the snowflake.
+        let what = "custom ❄️";
+        let board = vs16_board("\u{2744}\u{FE0F}");
+        let twin = vs16_board("🚀");
+        let (prev, next) = vs16_frames(&board, w, h, true);
 
-        for (what, board, twin) in cases {
-            let (prev, next) = vs16_frames(&board, w, h, true);
+        // Precondition 1 — the fixture paints what it claims to: an icon on every service
+        // row *and* the 🕸️ marker mid-row, so the pass is exercised at column 0 and away
+        // from it.
+        let vs16 = vs16_cells(&next, w, h);
+        let rows: std::collections::BTreeSet<u16> = vs16.iter().map(|(_, y, _)| *y).collect();
+        assert_eq!(
+            rows.len(),
+            4,
+            "{what}: all four service rows carry a wide VS16 glyph: {vs16:?}"
+        );
+        assert!(
+            vs16.iter().any(|(_, _, s)| s == layout::STALE_MARKER),
+            "{what}: the stale row paints the 🕸️ marker: {vs16:?}"
+        );
 
-            // Precondition 1 — the fixture paints what it claims to: an icon on every service
-            // row *and* the 🕸️ marker mid-row, so the pass is exercised at column 0 and away
-            // from it.
-            let vs16 = vs16_cells(&next, w, h);
-            let rows: std::collections::BTreeSet<u16> = vs16.iter().map(|(_, y, _)| *y).collect();
+        // Precondition 2 — the *mechanism*: the info frame left a non-space at the
+        // trailing column of at least one of those glyphs, which is the per-line
+        // condition that makes the diff re-emit that column at all. Asserted rather than
+        // assumed, because whether the previous page happens to paint ink there is an
+        // accident of its layout: if the info page moves, this fails loudly instead of
+        // letting the guard below pass over a frame that cannot drift. (Only "at least
+        // one": the 🕸️ marker's trailing column lands wherever the name pushes it, and
+        // one drifting glyph is all the row needs.)
+        let over_ink: Vec<&(u16, u16, String)> = vs16
+            .iter()
+            .filter(|(x, y, _)| prev.cell((x + 1, *y)).is_some_and(|c| c.symbol() != " "))
+            .collect();
+        assert!(
+            !over_ink.is_empty(),
+            "{what}: the info frame leaves ink under a VS16 glyph's trailing column \
+             (the condition the re-emission needs); VS16 cells were {vs16:?}"
+        );
+
+        // Precondition 3 — the *effect*: the same two frames, drawn without the width pin,
+        // really do drift. Without this the guard could go green on a fixture that never
+        // reproduces the drift.
+        let (raw_prev, raw_next) = vs16_frames(&board, w, h, false);
+        let drifted: Vec<(u16, u16, String, u16)> = printed_columns(&raw_prev, &raw_next)
+            .into_iter()
+            .filter(|(x, _, _, printed)| printed != x)
+            .collect();
+        assert!(
+            !drifted.is_empty(),
+            "{what}: un-pinned, the fixture reproduces the reported drift"
+        );
+
+        // The guard: replayed over the pinned frames, every emitted cell prints at
+        // the column the buffer put it in.
+        for (x, y, symbol, printed) in printed_columns(&prev, &next) {
             assert_eq!(
-                rows.len(),
-                4,
-                "{what}: all four service rows carry a wide VS16 glyph: {vs16:?}"
+                printed, x,
+                "{what}: cell {symbol:?} at ({x},{y}) prints at column {printed}"
             );
-            assert!(
-                vs16.iter().any(|(_, _, s)| s == layout::STALE_MARKER),
-                "{what}: the stale row paints the 🕸️ marker: {vs16:?}"
-            );
+        }
 
-            // Precondition 2 — the *mechanism*: the info frame left a non-space at the
-            // trailing column of at least one of those glyphs, which is the per-line
-            // condition that makes the diff re-emit that column at all. Asserted rather than
-            // assumed, because whether the previous page happens to paint ink there is an
-            // accident of its layout: if the info page moves, this fails loudly instead of
-            // letting the guard below pass over a frame that cannot drift. (Only "at least
-            // one": the 🕸️ marker's trailing column lands wherever the name pushes it, and
-            // one drifting glyph is all the row needs.)
-            let over_ink: Vec<&(u16, u16, String)> = vs16
+        // First half — one space between the icon and the name, as *printed*: the
+        // replay above pins printed == buffered, so the buffer's own spacing is the
+        // terminal's. The icon is the leftmost VS16 cell of its row (the 🕸️ marker sits
+        // right of it, hard against the name).
+        let mut icons: Vec<(u16, u16, String)> = vs16.clone();
+        icons.dedup_by_key(|(_, y, _)| *y);
+        for (x, y, symbol) in &icons {
+            let width = next.cell((*x, *y)).map_or(0, CellWidth::cell_width);
+            assert_eq!(
+                width, 2,
+                "{what}: the icon {symbol:?} on row {y} reserves two columns"
+            );
+            // `x + 1` is the glyph's own trailing column, which is never printed — that
+            // is the width pin — so the *printed* gap is what the cells from `x + 2` hold.
+            let gap = row_from(&next, x + 2, *y, w);
+            assert!(
+                gap.starts_with(' ') && !gap[1..].starts_with(' '),
+                "{what}: exactly one space between the icon and the name on row {y}: \
+                 {:?}",
+                row_from(&next, *x, *y, w)
+            );
+        }
+
+        // Second half — the rest of the row (State / Trigger / Next Run) sits in the
+        // same columns as the VS16-free twin's. Read off both real renders of one shared
+        // fixture, not two hand-written expectations; the icon's own two columns are
+        // skipped because that is the cell that legitimately differs.
+        let (_, twin_next) = vs16_frames(&twin, w, h, true);
+        let icon_at: Vec<(u16, u16)> = icons.iter().map(|(x, y, _)| (*x, *y)).collect();
+        assert!(
+            vs16_cells(&twin_next, w, h)
                 .iter()
-                .filter(|(x, y, _)| prev.cell((x + 1, *y)).is_some_and(|c| c.symbol() != " "))
-                .collect();
-            assert!(
-                !over_ink.is_empty(),
-                "{what}: the info frame leaves ink under a VS16 glyph's trailing column \
-                 (the condition the re-emission needs); VS16 cells were {vs16:?}"
+                .all(|(x, y, _)| !icon_at.contains(&(*x, *y))),
+            "{what}: the twin's icons are VS16-free, so it is a real control (it keeps \
+             the same 🕸️ marker, or the rows would not line up in the first place)"
+        );
+        for y in 0..h {
+            assert_eq!(
+                row_from(&next, 2, y, w),
+                row_from(&twin_next, 2, y, w),
+                "{what}: row {y} past the icon sits where the VS16-free twin's does"
             );
-
-            // Precondition 3 — the *effect*: the same two frames, drawn without the width pin,
-            // really do drift. Without this the guard could go green on a fixture that never
-            // reproduces the drift.
-            let (raw_prev, raw_next) = vs16_frames(&board, w, h, false);
-            let drifted: Vec<(u16, u16, String, u16)> = printed_columns(&raw_prev, &raw_next)
-                .into_iter()
-                .filter(|(x, _, _, printed)| printed != x)
-                .collect();
-            assert!(
-                !drifted.is_empty(),
-                "{what}: un-pinned, the fixture reproduces the reported drift"
-            );
-
-            // The guard: replayed over the pinned frames, every emitted cell prints at
-            // the column the buffer put it in.
-            for (x, y, symbol, printed) in printed_columns(&prev, &next) {
-                assert_eq!(
-                    printed, x,
-                    "{what}: cell {symbol:?} at ({x},{y}) prints at column {printed}"
-                );
-            }
-
-            // First half — one space between the icon and the name, as *printed*: the
-            // replay above pins printed == buffered, so the buffer's own spacing is the
-            // terminal's. The icon is the leftmost VS16 cell of its row (the 🕸️ marker sits
-            // right of it, hard against the name).
-            let mut icons: Vec<(u16, u16, String)> = vs16.clone();
-            icons.dedup_by_key(|(_, y, _)| *y);
-            for (x, y, symbol) in &icons {
-                let width = next.cell((*x, *y)).map_or(0, CellWidth::cell_width);
-                assert_eq!(
-                    width, 2,
-                    "{what}: the icon {symbol:?} on row {y} reserves two columns"
-                );
-                // `x + 1` is the glyph's own trailing column, which is never printed — that
-                // is the width pin — so the *printed* gap is what the cells from `x + 2` hold.
-                let gap = row_from(&next, x + 2, *y, w);
-                assert!(
-                    gap.starts_with(' ') && !gap[1..].starts_with(' '),
-                    "{what}: exactly one space between the icon and the name on row {y}: \
-                     {:?}",
-                    row_from(&next, *x, *y, w)
-                );
-            }
-
-            // Second half — the rest of the row (State / Trigger / Next Run) sits in the
-            // same columns as the VS16-free twin's. Read off both real renders of one shared
-            // fixture, not two hand-written expectations; the icon's own two columns are
-            // skipped because that is the cell that legitimately differs.
-            let (_, twin_next) = vs16_frames(&twin, w, h, true);
-            let icon_at: Vec<(u16, u16)> = icons.iter().map(|(x, y, _)| (*x, *y)).collect();
-            assert!(
-                vs16_cells(&twin_next, w, h)
-                    .iter()
-                    .all(|(x, y, _)| !icon_at.contains(&(*x, *y))),
-                "{what}: the twin's icons are VS16-free, so it is a real control (it keeps \
-                 the same 🕸️ marker, or the rows would not line up in the first place)"
-            );
-            for y in 0..h {
-                assert_eq!(
-                    row_from(&next, 2, y, w),
-                    row_from(&twin_next, 2, y, w),
-                    "{what}: row {y} past the icon sits where the VS16-free twin's does"
-                );
-            }
         }
     }
 
@@ -12393,7 +12400,7 @@ mod tests {
                 // …and the bar runs the **whole** table width: the section escapes the grid,
                 // so its overpaint carries the style or the bar would stop at the emptied
                 // `Service` cell. The column a wide glyph *covers* is exempt — ratatui blanks it
-                // and its diff never emits it — so the two-cell 🧵 lead owns both columns.
+                // and its diff never emits it — so a wide glyph owns both columns.
                 for x in 0..w {
                     if x > 0 && buf.cell((x - 1, y)).is_some_and(|c| c.symbol().width() > 1) {
                         continue;
@@ -12448,7 +12455,6 @@ mod tests {
                 .map(|lane| lane.lane.width())
                 .max()
                 .expect("the fixture's lanes"),
-            layout::QUEUE_LANE_GLYPH,
         );
         let section = layout::queue_header_line(cols);
         let header = painted
@@ -12489,14 +12495,12 @@ mod tests {
         // count flush at its own header's first letter: `wide`'s two-digit `12` opens in the
         // same screen column as `ops.gpu`'s one-digit `3` above it. `wide` is capacity 12,
         // which draws one cell per unit of capacity with room to spare, never a **blank**
-        // field. Read off the buffer, so
-        // the two-cell 🧵 lead shows here as the glyph plus the blank cell it covers plus its
-        // own single space — three columns, exactly as the layout composes them
-        // ([`as_painted`]).
+        // field. Read off the buffer: the one-cell `≡` lead and its single space are two
+        // columns, exactly as the layout composes them.
         for (i, want) in [
-            "🧵  ops.gpu   ▮▮▯ ╎ ∙                                                                 3          2      1",
-            "🧵  ops.io    ▯                                                                       1          0      0",
-            "🧵  wide      ▯▯▯▯▯▯▯▯▯▯▯▯                                                            12         0      0",
+            "≡ ops.gpu   ▮▮▯ ╎ ∙                                                                  3          2      1",
+            "≡ ops.io    ▯                                                                        1          0      0",
+            "≡ wide      ▯▯▯▯▯▯▯▯▯▯▯▯                                                             12         0      0",
         ]
         .into_iter()
         .enumerate()
@@ -12657,9 +12661,7 @@ mod tests {
                 .map(|lane| lane.lane.width())
                 .max()
                 .expect("the fixture's lanes");
-            let floor = (layout::queue_prefix_w(layout::QUEUE_LANE_GLYPH)
-                + widest
-                + layout::queue_floor_cols()) as u16;
+            let floor = (layout::queue_prefix_w() + widest + layout::queue_floor_cols()) as u16;
             for w in [floor, floor + 1, 200] {
                 let m = build(w);
                 let lanes = painted(&m, w);
@@ -12770,7 +12772,7 @@ mod tests {
         let styled = Style::default().add_modifier(Modifier::BOLD);
         let spans = || {
             vec![
-                Span::raw("🧵 ops.gpu   ".to_owned()),
+                Span::raw("≡ 監視.gpu   ".to_owned()),
                 Span::styled("▮▮", styled),
                 Span::raw("▯ ╎ ∙".to_owned()),
             ]
@@ -12862,13 +12864,13 @@ mod tests {
         assert_eq!(
             family_body(&flat, 100),
             [
-                "🔹  selfdev.discuss               ● Idle                Every 1h",
-                "🔷  selfdev.develop ×3            ▶ Busy 4m 10s         Every 1h",
-                "🔹  selfdev.review                ● Idle                Every 1h",
-                "🔷  harbour.夜 間 _backup ×1        ▶ Busy 2m 10s         Every 1h",
+                "◇ selfdev.discuss                ● Idle                Every 1h",
+                "◆ selfdev.develop ×3             ▶ Busy 4m 10s         Every 1h",
+                "◇ selfdev.review                 ● Idle                Every 1h",
+                "◆ harbour.夜 間 _backup ×1         ▶ Busy 2m 10s         Every 1h",
                 "",
                 "Queue    Usage              Capacity   Held   Waiting",
-                "🧵  se…   ▮▮                 2          2      0",
+                "≡ sel…   ▮▮                 2          2      0",
                 "",
                 "",
             ]
@@ -12879,11 +12881,11 @@ mod tests {
             family_body(&grouped, 100)[..6],
             [
                 "⊟ 📦  selfdev",
-                "├─ 🔹  discuss                    ● Idle                Every 1h",
-                "├─ 🔷  develop ×3                 ▶ Busy 4m 10s         Every 1h",
-                "└─ 🔹  review                     ● Idle                Every 1h",
+                "├─ ◇ discuss                     ● Idle                Every 1h",
+                "├─ ◆ develop ×3                  ▶ Busy 4m 10s         Every 1h",
+                "└─ ◇ review                      ● Idle                Every 1h",
                 "⊟ 📦  harbour",
-                "└─ 🔷  夜 間 _backup ×1             ▶ Busy 2m 10s         Every 1h",
+                "└─ ◆ 夜 間 _backup ×1              ▶ Busy 2m 10s         Every 1h",
             ]
         );
         // The header counts the family as one service, up by its folded badge.
@@ -12925,7 +12927,7 @@ mod tests {
         m.regroup_families();
         assert_eq!(
             family_body(&m, 100)[1],
-            "🔷  selfdev.develop ×2            ▶ Busy 4m 10s         Every 1h"
+            "◆ selfdev.develop ×2             ▶ Busy 4m 10s         Every 1h"
         );
         let cells = state_cells(&m, m.started + Duration::from_secs(250), 100);
         assert!(

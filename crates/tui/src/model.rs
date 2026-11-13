@@ -253,7 +253,7 @@ pub struct CardModel {
     pub confined: bool,
     /// The service's namespace; empty for a bare service, shown at the top level.
     pub group: String,
-    /// The service's icon; empty until stamped, rendered as 🔹.
+    /// The service's icon; empty until stamped, rendered as its mark.
     pub icon: String,
     /// The service's own sentence for the info view's `About` band; empty draws none.
     pub description: String,
@@ -479,7 +479,7 @@ impl CardModel {
     }
 
     /// Whether the service is executing its own code right now, `init`, a run or its cleanup,
-    /// which grows the default icon to the large diamond. The run clause is the same one the
+    /// which fills the default icon's diamond, `◆`. The run clause is the same one the
     /// `Liveness` cell reads, so the icon and the `▶ Busy` badge share one truth. Reading only
     /// the badge and `in_flight_since`, it cannot flicker between workflow steps.
     pub(crate) fn is_executing(&self) -> bool {
@@ -1892,10 +1892,9 @@ impl DashboardModel {
         if !self.ui.is_peeked(&card.name) {
             return;
         }
-        // Measured once, at the depth the row draws its icon, so every peek line reserves the
+        // Measured once, off the icon the row draws, so every peek line reserves the
         // same icon width as the row above it.
-        let icon_width =
-            unicode_width::UnicodeWidthStr::width(crate::layout::card_icon(card, self.depth()));
+        let icon_width = unicode_width::UnicodeWidthStr::width(crate::layout::card_icon(card));
         if card.peek.is_empty() {
             rows.push(VisibleRow::Peek {
                 line: None,
@@ -5577,7 +5576,7 @@ mod tests {
         // row must never blink back through `Idle` between the two — `Queued` hands
         // directly to `Checking`, each dwell anchored where its own state began — and
         // neither may start a run clock: `in_flight_since` stays `None` throughout, so the
-        // icon strip keeps the small 🔹 and the header's `(n busy)` counts nothing.
+        // icon strip keeps the outline ◇ and the header's `(n busy)` counts nothing.
         let mut m = model();
         let t0 = m.started;
         m.apply(
@@ -5605,7 +5604,7 @@ mod tests {
         );
         assert_eq!(
             c.in_flight_since, None,
-            "no run began: the row must not go 🔷"
+            "no run began: the row must not go ◆"
         );
         assert!(!c.is_executing(), "looking at a board is not executing");
         assert_eq!(m.in_flight_count(), 0, "the header must not count it busy");
@@ -9107,15 +9106,15 @@ mod tests {
 
     #[test]
     fn is_executing_means_running_service_code_not_merely_alive() {
-        // The icon-size predicate (`card_icon` grows the default diamond while this holds):
-        // large means service code is running now (init/run/cleanup), never just a non-terminal
+        // The icon-activity predicate (`card_icon` fills the default diamond while this holds):
+        // filled means service code is running now (init/run/cleanup), never just a non-terminal
         // badge. Walk every state and pin the activity axis the icon draws from.
 
-        // `Starting` — its `init` executes — is large without any run clock yet.
+        // `Starting` — its `init` executes — is filled without any run clock yet.
         let mut c = CardModel::seed("svc", "manual", false);
         assert_eq!(c.badge, Badge::Starting);
         assert!(c.in_flight_since.is_none());
-        assert!(c.is_executing(), "Starting: init executes ⇒ large");
+        assert!(c.is_executing(), "Starting: init executes ⇒ filled");
 
         // The terminal / parked states never execute service code — including the poller's
         // two pre-run states, which are awake and waiting on something remote but run no
@@ -9129,29 +9128,29 @@ mod tests {
         ] {
             c.badge = badge;
             c.in_flight_since = None;
-            assert!(!c.is_executing(), "{badge:?} ⇒ small");
+            assert!(!c.is_executing(), "{badge:?} ⇒ outline");
         }
 
         // A live run executes: `in_flight_since.is_some()` carries it (byte-identical to
         // `liveness_cell`'s in-flight notion, which gates its leaf-freeze).
         c.badge = Badge::Busy;
         c.in_flight_since = Some(Instant::now());
-        assert!(c.is_executing(), "Busy + live run ⇒ large");
+        assert!(c.is_executing(), "Busy + live run ⇒ filled");
 
         // Drain executes throughout, symmetric with Starting: Stopping mid-run (live marker)
-        // and a settling Stopping whose run already cleared both run cleanup ⇒ large.
+        // and a settling Stopping whose run already cleared both run cleanup ⇒ filled.
         c.badge = Badge::Stopping;
-        assert!(c.is_executing(), "Stopping + live run ⇒ large");
+        assert!(c.is_executing(), "Stopping + live run ⇒ filled");
         c.in_flight_since = None;
         assert!(
             c.is_executing(),
-            "settling Stopping: cleanup executes ⇒ large"
+            "settling Stopping: cleanup executes ⇒ filled"
         );
 
         // The chosen predicate would render a hypothetical `Busy`-without-`in_flight_since`
-        // small, but that state is unreachable: `RunStarted` is the sole `Busy` writer and
+        // outline, but that state is unreachable: `RunStarted` is the sole `Busy` writer and
         // sets both together. Lock the invariant so a future `Busy` writer can't silently go
-        // small.
+        // outline.
         let mut m = model();
         m.apply(
             ServiceEvent::RunStarted {
@@ -9170,11 +9169,11 @@ mod tests {
 
     #[test]
     fn stopping_stays_executing_through_the_whole_drain() {
-        // Drive a real drain from folded events — the "wedged Stopping shows large the whole
+        // Drive a real drain from folded events — the "wedged Stopping shows filled the whole
         // time" proof. `RunStarted → Stopping → RunOk` is the sequence a control `Stop` lands
         // mid-run: the run settles (`in_flight_since` cleared) while the badge stays
         // `Stopping` (its `Paused` confirmation hasn't arrived yet). `is_executing()` — hence the
-        // large icon — must hold across *every* step, including after the run clears.
+        // filled mark — must hold across *every* step, including after the run clears.
         let mut m = model();
         m.apply(
             ServiceEvent::RunStarted {
@@ -9183,7 +9182,7 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(card(&m, "svc").badge, Badge::Busy);
-        assert!(card(&m, "svc").is_executing(), "Busy + live run ⇒ large");
+        assert!(card(&m, "svc").is_executing(), "Busy + live run ⇒ filled");
 
         m.apply(
             ServiceEvent::Stopping {
@@ -10263,7 +10262,7 @@ mod tests {
             ("selfdev.develop.1", "解析中: 3 件の失敗 ✓"),
             ("selfdev.develop.0", long.as_str()),
             ("selfdev.develop.2", "cargo\ttest -p afkd-tui"),
-            ("selfdev.develop.1", "🔷"),
+            ("selfdev.develop.1", "🦀"),
         ];
         let mut m = family_board();
         for (service, text) in lines {
@@ -10274,7 +10273,7 @@ mod tests {
         assert_eq!(family, lines.map(|(_, t)| t.to_owned()));
         assert_eq!(
             texts(card(&m, "selfdev.develop.1")),
-            ["解析中: 3 件の失敗 ✓", "🔷"]
+            ["解析中: 3 件の失敗 ✓", "🦀"]
         );
         assert_eq!(
             texts(card(&m, "selfdev.develop.0")),

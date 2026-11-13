@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "afkd"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-app",
  "afkd-client",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-app"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-bwrap",
  "afkd-claude",
@@ -64,14 +64,14 @@ dependencies = [
 
 [[package]]
 name = "afkd-bwrap"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-sandbox",
 ]
 
 [[package]]
 name = "afkd-claude"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-client"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-codex"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-drive"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-engine"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-lang",
  "serde",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-lang"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-lang-derive",
  "libc",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-lang-derive"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-plugin-host"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-drive",
  "afkd-engine",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-sandbox"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-system"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-tui"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-wire"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "afkd-engine",
  "afkd-lang",
@@ -2886,7 +2886,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.628"
+version = "0.2.629"
 dependencies = [
  "tempfile",
 ]

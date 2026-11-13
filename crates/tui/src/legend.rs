@@ -10,7 +10,6 @@
 use unicode_width::UnicodeWidthStr;
 
 use crate::layout::Mark;
-use crate::palette::Palette;
 
 /// One footer or legend entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,10 +73,10 @@ impl Hint {
         }
     }
 
-    /// A legend row explaining a list row's `mark`, drawn as the list draws it at `depth`.
-    pub(crate) fn mark_note(mark: Mark, depth: Palette, label: impl Into<String>) -> Self {
+    /// A legend row explaining a list row's `mark`, drawn as the list draws it.
+    pub(crate) fn mark_note(mark: Mark, label: impl Into<String>) -> Self {
         Self::Note {
-            glyph: mark.glyph(depth).to_owned(),
+            glyph: mark.glyph().to_owned(),
             label: label.into(),
             mark: Some(mark),
         }
@@ -710,10 +709,7 @@ mod tests {
             ("help, tree", run(Pane::Tree), true, keys),
             ("help, log", run(Pane::Log), true, keys),
         ] {
-            out.push((
-                name.to_owned(),
-                crate::help::help_lines(&view, flat, Palette::Ansi, keys),
-            ));
+            out.push((name.to_owned(), crate::help::help_lines(&view, flat, keys)));
         }
         out
     }
@@ -959,7 +955,7 @@ mod tests {
         // wide-glyph icon, a non-ASCII namespaced name) rides the key after it as one unbroken
         // run, a trailing one (the `(esc)` affordance) stays welded to the key before it, and
         // no hint is dropped or split in between.
-        let leading = Hint::bare("🔷 lunchbox.stäubchen-north · ");
+        let leading = Hint::bare("🚀 lunchbox.stäubchen-north · ");
         let hints = vec![
             leading.clone(),
             Hint::key("x", "stop"),
@@ -971,7 +967,7 @@ mod tests {
         assert_eq!(
             rows.iter().map(|row| render_text(row)).collect::<Vec<_>>(),
             [
-                "🔷 lunchbox.stäubchen-north · x stop",
+                "🚀 lunchbox.stäubchen-north · x stop",
                 "r restart",
                 "q quit · /dep (esc)"
             ]

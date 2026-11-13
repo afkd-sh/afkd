@@ -155,7 +155,7 @@ afkd 0.2.0 · ● Running 6s · 1 up                                            
 CPU ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · Mem ▄▄▄▄▄▄▄▄▄▄▄▄▄ 5.9G/16G · Net ↓▁▁▁▂▃▅▆▆▆▆▅▆ 1.4M/s ↑▁▁▁▁▂▃▃▃▃▃▃▃ 620k/s
 
 Service      State                 Trigger            Last Activity   Next Run
-🔹 welcome   ● Idle                Every 1h                            59m 53s
+◇ welcome    ● Idle                Every 1h                            59m 53s
 
  t  run now    o  output    Enter  peek    x  stop    ?  help
 ```
