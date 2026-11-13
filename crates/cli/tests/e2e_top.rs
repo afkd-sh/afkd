@@ -521,8 +521,18 @@ const SLOW_MANUAL: &str = "import \"afkd\"; import \"service:manual\"\nsvc :: se
 /// glyph. The cell is located by **column position** on the row that carries the badge (never
 /// a byte index: the `▶` is multi-byte, and a wide glyph left of it would slew one), so its
 /// hue is the real SGR the client emitted, not a `TestBackend` value. The client's selection
-/// bar is found before any key is sent, at whatever depth it paints.
+/// bar is found before any key is sent, at whatever depth it paints. Its terminal is on a dark
+/// ground.
 fn busy_client(env: &[(&str, &str)]) -> (tempfile::TempDir, Daemon, CapturedTui, (u16, usize)) {
+    busy_client_answering(env, Some(DARK_BACKGROUND))
+}
+
+/// [`busy_client`] on a terminal that answers the background query with `reply`, or never
+/// answers it.
+fn busy_client_answering(
+    env: &[(&str, &str)],
+    reply: Option<&'static [u8]>,
+) -> (tempfile::TempDir, Daemon, CapturedTui, (u16, usize)) {
     let dir = dir_with_tree("", &[("grp", SLOW_MANUAL)]);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -530,7 +540,8 @@ fn busy_client(env: &[(&str, &str)]) -> (tempfile::TempDir, Daemon, CapturedTui,
         "the daemon never bound its control socket"
     );
 
-    let tui = spawn_captured_with_env(dir.path(), &["top"], env);
+    // The default 100×40 grid.
+    let tui = spawn_captured_answering(dir.path(), &["top"], env, 100, 40, reply);
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Service")),
         "the board never painted its column header on attach under {env:?}; last screen:\n{}",
@@ -964,6 +975,11 @@ fn top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color() {
         "without a 24-bit terminal the `▶ Busy` cell is the ANSI cyan; last screen:\n{}",
         tui.screen()
     );
+    // Neither depth asks the terminal for its ground, though it would answer.
+    assert!(
+        tui.background_queries().is_empty(),
+        "a terminal without 24-bit colour is never asked for its background"
+    );
     detach_and_drain(tui, daemon);
 
     let (_dir, daemon, tui, (row, col)) =
@@ -980,6 +996,98 @@ fn top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color() {
             "cell ({x},{r}) {cell:?} paints the 24-bit {fg:?} under NO_COLOR"
         );
     }
+    assert!(
+        tui.background_queries().is_empty(),
+        "NO_COLOR never asks the terminal for its background"
+    );
+    detach_and_drain(tui, daemon);
+}
+
+/// The day look end to end: a 24-bit client asks its terminal for the background once, on the
+/// primary screen before the alternate one, and paints by the answer. On a white ground (ST
+/// ended) the busy cell, its label and the row's `◆` wear the day accent `#225ec8`, the
+/// selected row's bold name the day's darkest step `#1a1b26`, the bar is the day `#dee8fc`,
+/// and no cell keeps a night triple. A black ground (BEL ended) keeps the night accent, and a
+/// terminal that never answers gets the 16-colour cyan.
+#[test]
+fn top_wears_the_day_palette_on_a_light_terminal() {
+    const DAY_ACCENT: vt100::Color = vt100::Color::Rgb(0x22, 0x5e, 0xc8);
+    const DAY_BRIGHT: vt100::Color = vt100::Color::Rgb(0x1a, 0x1b, 0x26);
+    const NIGHT_ACCENT: vt100::Color = vt100::Color::Rgb(0x7a, 0xa2, 0xf7);
+    const NIGHT_TEXT: vt100::Color = vt100::Color::Rgb(0xc0, 0xca, 0xf5);
+    let env = [("COLORTERM", "truecolor"), ("NO_COLOR", "")];
+
+    let white: &[u8] = b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\";
+    let (_dir, daemon, tui, (row, col)) = busy_client_answering(&env, Some(white));
+    let cells = tui.row_cells(row);
+    assert_eq!(
+        (cells[col].1, cells[col + 2].0.as_str(), cells[col + 2].1),
+        (DAY_ACCENT, "B", DAY_ACCENT),
+        "the `▶ Busy` cell and its label wear the day accent; last screen:\n{}",
+        tui.screen()
+    );
+    let (mark, mark_fg) = cells
+        .iter()
+        .find(|(c, _)| !c.trim().is_empty())
+        .expect("the busy row draws its cells");
+    assert_eq!(
+        (mark.as_str(), *mark_fg),
+        ("◆", DAY_ACCENT),
+        "the busy row's `◆` wears the day accent; last screen:\n{}",
+        tui.screen()
+    );
+    let name = (0..cells.len())
+        .find(|&x| {
+            cells[x..]
+                .iter()
+                .take(3)
+                .map(|(c, _)| c.as_str())
+                .eq(["s", "v", "c"])
+        })
+        .expect("the busy row names svc");
+    assert_eq!(
+        cells[name].1,
+        DAY_BRIGHT,
+        "the selected row's bold name wears the day's bright; last screen:\n{}",
+        tui.screen()
+    );
+    let bar = tui.selection_bar_rows();
+    assert!(
+        bar.iter().any(|r| r.contains("svc")),
+        "the svc row carries the day bar: {bar:?}"
+    );
+    for ((x, r), cell, fg) in frame_colours(&tui) {
+        assert!(
+            fg != NIGHT_ACCENT && fg != NIGHT_TEXT,
+            "cell ({x},{r}) {cell:?} keeps the night {fg:?} on a light terminal"
+        );
+    }
+    assert_eq!(
+        tui.background_queries(),
+        [false],
+        "asked once, before the alternate screen"
+    );
+    detach_and_drain(tui, daemon);
+
+    let black: &[u8] = b"\x1b]11;rgb:0000/0000/0000\x07";
+    let (_dir, daemon, tui, (row, col)) = busy_client_answering(&env, Some(black));
+    assert_eq!(
+        tui.row_cells(row)[col].1,
+        NIGHT_ACCENT,
+        "a BEL-ended black ground keeps the night accent; last screen:\n{}",
+        tui.screen()
+    );
+    assert_eq!(tui.background_queries(), [false], "asked once");
+    detach_and_drain(tui, daemon);
+
+    let (_dir, daemon, tui, (row, col)) = busy_client_answering(&env, None);
+    assert_eq!(
+        tui.row_cells(row)[col].1,
+        vt100::Color::Idx(6),
+        "a terminal that never answers gets the 16-colour cyan; last screen:\n{}",
+        tui.screen()
+    );
+    assert_eq!(tui.background_queries(), [false], "asked once, unanswered");
     detach_and_drain(tui, daemon);
 }
 

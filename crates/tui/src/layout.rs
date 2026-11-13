@@ -737,7 +737,7 @@ fn load_window(model: &DashboardModel, now: Instant) -> Vec<(HostLoad, Instant)>
 /// The chips the strip's lanes sit on, from the depth and the caps the shell stamped: only
 /// the night look draws them, so the 16-colour and `NO_COLOR` strips keep the bars alone.
 fn load_chips(model: &DashboardModel) -> LoadChips {
-    match (model.depth().night(), model.round_caps()) {
+    match (model.depth().truecolor(), model.round_caps()) {
         (false, _) => LoadChips::Bare,
         (true, true) => LoadChips::Round,
         (true, false) => LoadChips::Square,
@@ -941,7 +941,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         tokens: format_tokens(model.total_tokens()),
         cost: model.total_cost(),
         target: model.target.clone(),
-        zero_down: model.depth().night(),
+        zero_down: model.depth().truecolor(),
     };
 
     // One `VisibleRow → Row` mapping, used for both the displayed rows and the `Service`
@@ -955,7 +955,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
             .map(|lane| unicode_width::UnicodeWidthStr::width(lane.lane))
             .max()
             .unwrap_or(0),
-        if model.depth().night() {
+        if model.depth().truecolor() {
             QUEUE_LANE_GLYPH_NIGHT
         } else {
             QUEUE_LANE_GLYPH
@@ -1406,7 +1406,7 @@ impl Mark {
 
     /// The mark's glyph at `depth`: its one-cell text at 24-bit, its emoji below.
     pub(crate) fn glyph(self, depth: Palette) -> &'static str {
-        if depth.night() {
+        if depth.truecolor() {
             self.text()
         } else {
             self.emoji()
@@ -1949,8 +1949,8 @@ fn footer(
 fn badge_ends(model: &DashboardModel) -> BadgeEnds {
     match model.depth() {
         Palette::Plain => BadgeEnds::Bare,
-        Palette::Rgb if model.round_caps() => BadgeEnds::Round,
-        Palette::Ansi | Palette::Rgb => BadgeEnds::Blank,
+        Palette::Night | Palette::Day if model.round_caps() => BadgeEnds::Round,
+        Palette::Ansi | Palette::Night | Palette::Day => BadgeEnds::Blank,
     }
 }
 
@@ -3066,7 +3066,7 @@ mod tests {
             );
             // The night board: the text mark, at the composed icon range, one cell wide, and
             // no emoji anywhere on the row.
-            m.set_depth(Palette::Rgb);
+            m.set_depth(Palette::Night);
             let v = view(&m, m.started);
             let row = service_rows(&v)
                 .into_iter()
@@ -3149,7 +3149,7 @@ mod tests {
                 "{badge:?}: a custom icon's mark"
             );
             assert_eq!(
-                card_icon(&m.cards[1], Palette::Rgb),
+                card_icon(&m.cards[1], Palette::Night),
                 "🤖",
                 "{badge:?} at night"
             );
@@ -5556,7 +5556,7 @@ mod tests {
             (icon_col, bar_col - icon_col, name_col - gutter_end)
         };
         assert_eq!(columns(&m), (0, 1, 0), "flat: the icon at column 0");
-        m.set_depth(Palette::Rgb);
+        m.set_depth(Palette::Night);
         assert_eq!(
             columns(&m),
             (0, 0, 0),
@@ -5576,7 +5576,7 @@ mod tests {
             (UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT), 1, 0),
             "grouped: the peer row keeps the chevron lead-in"
         );
-        m.set_depth(Palette::Rgb);
+        m.set_depth(Palette::Night);
         assert_eq!(
             columns(&m),
             (UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT), 0, 0),
@@ -8586,7 +8586,7 @@ mod tests {
                     .collect()
             };
             let day = lanes(&m);
-            m.set_depth(Palette::Rgb);
+            m.set_depth(Palette::Night);
             let night = lanes(&m);
             assert_eq!(day.len(), night.len(), "at {width}: the same rows");
             assert!(night.len() > 1, "at {width}: the section draws its lanes");

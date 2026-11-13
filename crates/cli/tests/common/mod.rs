@@ -506,8 +506,9 @@ pub(crate) struct CapturedTui {
     child: Daemon,
     /// The write end of the PTY master (keystrokes to the TUI).
     master: PtyMaster,
-    /// The reconstructed screen, updated by the reader thread on every redraw.
-    parser: Arc<Mutex<vt100::Parser>>,
+    /// The reconstructed screen, updated by the reader thread on every redraw, and the
+    /// terminal's answers to the background queries it saw.
+    parser: Arc<Mutex<vt100::Parser<Answering>>>,
     /// The drain thread; ends on its own when the child's slave fds close at exit
     /// (Linux returns `EIO` on the master then), so no explicit join is needed.
     _reader: JoinHandle<()>,
@@ -598,14 +599,25 @@ impl CapturedTui {
         Some(row[start..end].concat().trim().to_owned())
     }
 
+    /// Every OSC 11 background query the child wrote, in order: `true` when it came while the
+    /// alternate screen was on, `false` when on the primary screen.
+    pub(crate) fn background_queries(&self) -> Vec<bool> {
+        self.parser
+            .lock()
+            .expect("parser mutex")
+            .callbacks()
+            .queries
+            .clone()
+    }
+
     /// The trimmed text of every row carrying the **selection bar**, top to bottom.
     /// Selection is style-only (no cursor glyph), so it is invisible to
     /// [`screen`](Self::screen); this reads the vt100 cell attributes instead.
     /// A row counts as selected on **any** cue the TUI uses — the steel-blue `SELECTION_BG`
-    /// (`Color::Indexed(24)`) at the 16-colour depth, its 24-bit spelling `#232a45` on a
-    /// terminal that advertises 24-bit colour, or `REVERSED` under `NO_COLOR` — so the
-    /// assertion is palette-independent, as a client that picks its depth from its terminal
-    /// requires.
+    /// (`Color::Indexed(24)`) at the 16-colour depth, its 24-bit spellings, the night
+    /// `#232a45` on a dark terminal and the day `#dee8fc` on a light one, or `REVERSED` under
+    /// `NO_COLOR` — so the assertion is palette-independent, as a client that picks its depth
+    /// from its terminal requires.
     /// `REVERSED` also draws the footer's key badges at 16 colours, so it counts only on a row
     /// that is mostly reversed: the full-width bar always is, and a row of five badges, at
     /// most a third reversed, never is.
@@ -619,6 +631,7 @@ impl CapturedTui {
             let tinted = cells.iter().any(|cell| {
                 cell.bgcolor() == vt100::Color::Idx(24)
                     || cell.bgcolor() == vt100::Color::Rgb(0x23, 0x2a, 0x45)
+                    || cell.bgcolor() == vt100::Color::Rgb(0xde, 0xe8, 0xfc)
             });
             let reversed = cells.iter().filter(|cell| cell.inverse()).count() * 2 > cells.len();
             let selected = tinted || reversed;
@@ -706,13 +719,51 @@ pub(crate) fn spawn_captured_with_env(
 /// default grid. The `vt100::Parser` is sized to match, so `screen()` reconstructs the
 /// same geometry the child laid its frame out against — which is what lets a test observe
 /// a *width-dependent* layout (the list hides its `Runs`/`Errors` columns on a narrow
-/// terminal) end-to-end rather than only through a `TestBackend`.
+/// terminal) end-to-end rather than only through a `TestBackend`. The terminal answers a
+/// background query with [`DARK_BACKGROUND`], so a 24-bit client wears the night look.
 pub(crate) fn spawn_captured_sized(
     dir: &Path,
     args: &[&str],
     extra_env: &[(&str, &str)],
     cols: u16,
     rows: u16,
+) -> CapturedTui {
+    spawn_captured_answering(dir, args, extra_env, cols, rows, Some(DARK_BACKGROUND))
+}
+
+/// The OSC 11 reply of a terminal on the `#0d1117` ground the night look is tuned on, ended by
+/// ST: what every captured terminal answers unless a test picks another.
+pub(crate) const DARK_BACKGROUND: &[u8] = b"\x1b]11;rgb:0d0d/1111/1717\x1b\\";
+
+/// The terminal side of the OSC 11 background query: the [`vt100::Callbacks`] the captured
+/// screen's parser runs, which records each query and counts the replies still owed.
+pub(crate) struct Answering {
+    /// What the terminal answers each query with, or `None` for a terminal that never answers.
+    reply: Option<&'static [u8]>,
+    /// Each query seen, `true` when the alternate screen was on.
+    queries: Vec<bool>,
+    /// Queries seen but not yet answered, which the reader thread answers after each read.
+    pending: usize,
+}
+
+impl vt100::Callbacks for Answering {
+    fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        if matches!(params, [b"11", b"?"]) {
+            self.queries.push(screen.alternate_screen());
+            self.pending += 1;
+        }
+    }
+}
+
+/// Like [`spawn_captured_sized`], but the terminal answers a background query with `reply`
+/// (an OSC 11 reply, any bytes at all, or `None` for silence) rather than the dark ground.
+pub(crate) fn spawn_captured_answering(
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    cols: u16,
+    rows: u16,
+    reply: Option<&'static [u8]>,
 ) -> CapturedTui {
     let winsize = libc::winsize {
         ws_row: rows,
@@ -745,7 +796,18 @@ pub(crate) fn spawn_captured_sized(
     // keeps the other for `send` (writes). The two directions of a pty are independent,
     // so concurrent use from the two threads is sound.
     let read_master = master.try_clone().expect("dup pty master for reader");
-    let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, 0)));
+    // A third, for the reader thread's answers: the terminal replies on the input side.
+    let answer_master = PtyMaster {
+        fd: master.try_clone().expect("dup pty master for answers"),
+    };
+    let answering = Answering {
+        reply,
+        queries: Vec::new(),
+        pending: 0,
+    };
+    let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
+        rows, cols, 0, answering,
+    )));
     let reader_parser = Arc::clone(&parser);
     let reader = std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
@@ -764,10 +826,17 @@ pub(crate) fn spawn_captured_sized(
             if n <= 0 {
                 break;
             }
-            reader_parser
-                .lock()
-                .expect("parser mutex")
-                .process(&buf[..n as usize]);
+            let owed = {
+                let mut parser = reader_parser.lock().expect("parser mutex");
+                parser.process(&buf[..n as usize]);
+                std::mem::take(&mut parser.callbacks_mut().pending)
+            };
+            // Answered at once, outside the lock: the child waits only so long for it.
+            if let Some(reply) = reply {
+                for _ in 0..owed {
+                    answer_master.write_all(reply);
+                }
+            }
         }
     });
     CapturedTui {

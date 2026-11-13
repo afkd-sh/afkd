@@ -1735,10 +1735,14 @@ session attached over TCP paints as a local one would. When `COLORTERM` says `tr
 `24bit` it paints the night look, a 24-bit palette in afkd's own colours: its own text and
 gray tones on every cell, the `▶ Busy` accent in `#7aa2f7`, one-cell text marks (`◇`, `◆`,
 `▫`) where the emoji diamonds stood, a `─` rule under the load strip and another above the
-footer. That palette is tuned for a **dark** background, as an RGB triple is not something a
-light theme can remap. Any other terminal gets the 16 ANSI colours, so every hue is one your
-theme defines. A present, non-empty `NO_COLOR` turns colour off. Those two share one layout.
-The night look moves more than hues: the row marks and the `≡` queue lead are one cell where
+footer. An RGB triple is not something a light theme can remap, so top first asks the
+terminal for its background (OSC 11, waiting at most 100 ms): on a **dark** background it
+paints the night look, and on a **light** one the day look, the same marks and rules in
+darker triples tuned on white, the accent `#225ec8` and bold names in `#1a1b26`. A terminal
+that does not say gets the 16 ANSI colours, as does any terminal that does not advertise
+24-bit colour, so every hue is one your theme defines. A present, non-empty `NO_COLOR` turns
+colour off, and neither it nor a 16-colour terminal is asked. Those two share one layout.
+The 24-bit looks move more than hues: the row marks and the `≡` queue lead are one cell where
 the emoji are two, so the names sit one cell further left, the column headers lose their
 bold, the header spells `0 down` when nothing is down, the rules take the blank row under the
 load strip and one row above the footer, and each load graph sits on a chip in a colour of its

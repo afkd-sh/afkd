@@ -5,9 +5,11 @@
 //! `ratatui::crossterm`, so it is the one version `ratatui` resolved.
 
 use std::ffi::OsStr;
-use std::io::{self, Stdout};
+use std::fs::File;
+use std::io::{self, IsTerminal, Read, Stdout, Write};
 use std::num::NonZeroU16;
 use std::ops::Range;
+use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,7 +46,7 @@ use crate::legend::{self, BadgeEnds, Hint, ListFooter};
 use crate::logview::{log_view, LogView};
 use crate::model::{Badge, ConfirmVerb, DashboardModel, Pane, RunState, UiIntent};
 use crate::notice::Verb;
-use crate::palette::{self, Hue, Night, Palette};
+use crate::palette::{self, Hue, Palette, Tone};
 use crate::scrollbar::Scrollbar;
 use crate::tracetree::NodeStatus;
 use crate::treeview::{
@@ -125,19 +127,92 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
 }
 
+/// The OSC 11 query, which asks the terminal for its background colour.
+const BACKGROUND_QUERY: &[u8] = b"\x1b]11;?\x1b\\";
+
+/// How long top waits for the terminal to answer [`BACKGROUND_QUERY`].
+const BACKGROUND_WAIT: Duration = Duration::from_millis(100);
+
+/// Writes [`BACKGROUND_QUERY`] to `output` and reads `input` until it holds a terminated OSC 11
+/// reply or `wait` has passed since the write. It reads one byte at a time once `poll` says one
+/// is ready, so nothing typed after the reply's terminator is taken from the event reader.
+/// `None` when the write fails or nothing arrived; otherwise the bytes read, which the palette
+/// parses (an unterminated or garbled reply included).
+fn query_background<R: Read + AsFd, W: Write>(
+    mut input: R,
+    mut output: W,
+    wait: Duration,
+) -> Option<Vec<u8>> {
+    output.write_all(BACKGROUND_QUERY).ok()?;
+    output.flush().ok()?;
+    let deadline = Instant::now() + wait;
+    let mut buf = Vec::new();
+    while palette::background_reply(&buf).is_none() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        // Rounded up, so a sub-millisecond remainder still waits rather than spins.
+        let timeout = i32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(i32::MAX);
+        if timeout == 0 {
+            break;
+        }
+        let mut fd = libc::pollfd {
+            fd: input.as_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `fd` is one live `pollfd`, so `nfds` is 1, and its descriptor stays open
+        // for the call because `input` borrows or owns it.
+        let ready = unsafe { libc::poll(&raw mut fd, 1, timeout) };
+        if ready < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if ready == 0 {
+            break;
+        }
+        let mut byte = [0u8];
+        match input.read(&mut byte) {
+            Ok(1) => buf.push(byte[0]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // End of input or a read error: no more reply will come.
+            _ => break,
+        }
+    }
+    (!buf.is_empty()).then_some(buf)
+}
+
+/// Asks the terminal on stdin and stdout for its background, waiting at most
+/// [`BACKGROUND_WAIT`]. Stdin, because the event reader reads it when it is a terminal; when it
+/// is not, nothing is asked. The read goes through a duplicate of stdin's descriptor, so no
+/// buffer holds input past the reply.
+fn ask_background() -> Option<Vec<u8>> {
+    // coverage: effectful (the real terminal's stdin); e2e covers it in crates/cli/tests.
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
+        return None;
+    }
+    let input = File::from(stdin.as_fd().try_clone_to_owned().ok()?);
+    query_background(&input, io::stdout(), BACKGROUND_WAIT)
+}
+
 /// An RAII guard: raw mode and the alternate screen on creation, restored on drop.
 struct TermGuard;
 
 impl TermGuard {
-    fn enter() -> io::Result<Self> {
+    /// Enters raw mode, reads the terminal's ground for `depth` ([`Palette::for_background`])
+    /// and then enters the alternate screen, returning the guard and the depth to paint at.
+    /// Raw mode comes first, so the reply is neither echoed nor held for a line.
+    fn enter(depth: Palette) -> io::Result<(Self, Palette)> {
         enable_raw_mode()?;
+        let palette = depth.for_background(ask_background);
         let mut out = io::stdout();
         if let Err(e) = execute!(out, EnterAlternateScreen, cursor::Hide) {
             // Roll back raw mode, so a failure does not leave the terminal half-configured.
             let _ = disable_raw_mode();
             return Err(e);
         }
-        Ok(Self)
+        Ok((Self, palette))
     }
 }
 
@@ -429,7 +504,9 @@ fn service_col_width(content: u16, term_w: u16) -> u16 {
 
 impl Shell {
     /// Enters raw mode and the alternate screen, restoring on drop. `NO_COLOR` overrides the
-    /// `requested` palette here, the one place that precedence is enforced.
+    /// `requested` palette here, the one place that precedence is enforced; a 24-bit depth
+    /// left standing then becomes the day or night look, or 16 colours, by the terminal's
+    /// answer about its background ([`Palette::for_background`]).
     ///
     /// # Errors
     ///
@@ -437,13 +514,14 @@ impl Shell {
     pub fn enter(clock: Arc<dyn LogClock>, keymap: Keymap, requested: Palette) -> io::Result<Self> {
         // Before raw mode, so a panic during construction still restores and prints.
         let panic_guard = PanicGuard::install();
-        let guard = TermGuard::enter()?;
+        let depth = session_depth(requested, std::env::var_os("NO_COLOR").as_deref());
+        let (guard, palette) = TermGuard::enter(depth)?;
         let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         Ok(Self {
             terminal,
             _guard: guard,
             _panic_guard: panic_guard,
-            palette: session_depth(requested, std::env::var_os("NO_COLOR").as_deref()),
+            palette,
             round_caps: palette::draws_round_caps(|name| std::env::var_os(name)),
             table_state: TableState::default(),
             anchor: Instant::now(),
@@ -696,7 +774,7 @@ fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
         // Bold, so both read with colour off.
         Badge::Crashed | Badge::Busy => Style::default().add_modifier(Modifier::BOLD),
         // Dimmed, which keeps the pre-run states' accent from competing with `busy`.
-        Badge::Stopped | Badge::Queued | Badge::Checking if !palette.night() => {
+        Badge::Stopped | Badge::Queued | Badge::Checking if !palette.truecolor() => {
             Style::default().add_modifier(Modifier::DIM)
         }
         _ => Style::default(),
@@ -731,7 +809,7 @@ fn badge_cell(
 ) -> Cell<'static> {
     let text = badge_state_text(badge, elapsed);
     let line = match palette.hue(Hue::Ok) {
-        Some(ok) if palette.night() && matches!(badge, Badge::Idle) => {
+        Some(ok) if palette.truecolor() && matches!(badge, Badge::Idle) => {
             let (dot, word) = text.split_at(badge.glyph().len_utf8());
             Line::from(vec![
                 Span::styled(dot.to_owned(), Style::default().fg(ok)),
@@ -781,10 +859,10 @@ fn fg_style(palette: Palette, role: Hue) -> Style {
         .map_or_else(Style::default, |c| Style::default().fg(c))
 }
 
-/// A style that only sets the night-only `role`'s fg, or no style below 24-bit.
-fn night_style(palette: Palette, role: Night) -> Style {
+/// A style that only sets the 24-bit-only `role`'s fg, or no style below 24-bit.
+fn tone_style(palette: Palette, role: Tone) -> Style {
     palette
-        .night_hue(role)
+        .tone_hue(role)
         .map_or_else(Style::default, |c| Style::default().fg(c))
 }
 
@@ -793,7 +871,7 @@ fn night_style(palette: Palette, role: Night) -> Style {
 /// the cost in the caution amber; the rest takes the ground. A quitting left rest keeps its
 /// one caution tint. Below 24-bit only the dot and the quitting rest are hued.
 fn title_spans(plan: HeaderPlan, run_state: RunState, palette: Palette) -> Vec<Span<'static>> {
-    let night = palette.night();
+    let night = palette.truecolor();
     let faint = fg_style(palette, Hue::Faint);
     let mut spans = if night {
         styled_partition(&plan.prefix, &[(plan.prefix_sep.clone(), faint)])
@@ -852,8 +930,8 @@ fn title_spans(plan: HeaderPlan, run_state: RunState, palette: Palette) -> Vec<S
 /// The column headers' style: bold below 24-bit, so they read as headers with colour off, and
 /// at 24-bit the muted tone without the weight, so the rows under them carry the eye.
 fn column_header_style(palette: Palette) -> Style {
-    if palette.night() {
-        night_style(palette, Night::Muted)
+    if palette.truecolor() {
+        tone_style(palette, Tone::Muted)
     } else {
         Style::default().add_modifier(Modifier::BOLD)
     }
@@ -863,7 +941,7 @@ fn column_header_style(palette: Palette) -> Style {
 /// list draws no rules.
 fn rule_line(width: u16, palette: Palette) -> Option<Line<'static>> {
     palette
-        .night_hue(Night::Rule)
+        .tone_hue(Tone::Rule)
         .map(|c| Line::styled("─".repeat(usize::from(width)), Style::default().fg(c)))
 }
 
@@ -924,22 +1002,22 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
 /// take the ground and the separators stay dim.
 fn load_span_style(span: &LoadSpan, palette: Palette) -> Style {
     let dim = Style::default().add_modifier(Modifier::DIM);
-    if !palette.night() {
+    if !palette.truecolor() {
         return if span.lit { Style::default() } else { dim };
     }
     let on_chip = |style: Style| {
         palette
-            .night_hue(Night::Chip)
+            .tone_hue(Tone::Chip)
             .map_or(style, |chip| style.bg(chip))
     };
     match span.part {
-        LoadPart::Label => night_style(palette, Night::Muted),
+        LoadPart::Label => tone_style(palette, Tone::Muted),
         LoadPart::Sep => dim,
         LoadPart::Value => Style::default(),
-        LoadPart::Bars(LoadLane::Cpu) => on_chip(night_style(palette, Night::Plugin)),
+        LoadPart::Bars(LoadLane::Cpu) => on_chip(tone_style(palette, Tone::Plugin)),
         LoadPart::Bars(LoadLane::Mem) => on_chip(fg_style(palette, Hue::PreRun)),
         LoadPart::Bars(LoadLane::Net) => on_chip(fg_style(palette, Hue::Ok)),
-        LoadPart::RoundCap => night_style(palette, Night::Chip),
+        LoadPart::RoundCap => tone_style(palette, Tone::Chip),
         LoadPart::SquareCap => on_chip(Style::default()),
     }
 }
@@ -1104,9 +1182,9 @@ fn badge_line(row: &[Hint], ends: BadgeEnds, palette: Palette) -> Line<'static> 
             spans.extend(hint_line(std::slice::from_ref(hint), dim, palette).spans);
             continue;
         };
-        if let Some(badge) = palette.night_hue(Night::Rule) {
+        if let Some(badge) = palette.tone_hue(Tone::Rule) {
             let key = if *live {
-                night_style(palette, Night::Text).add_modifier(Modifier::BOLD)
+                tone_style(palette, Tone::Text).add_modifier(Modifier::BOLD)
             } else {
                 fg_style(palette, Hue::Faint)
             };
@@ -1119,7 +1197,7 @@ fn badge_line(row: &[Hint], ends: BadgeEnds, palette: Palette) -> Line<'static> 
                 Span::styled(keys.clone(), key.bg(badge)),
                 Span::styled(right, cap),
                 Span::raw(" "),
-                Span::styled(label.clone(), night_style(palette, Night::Muted)),
+                Span::styled(label.clone(), tone_style(palette, Tone::Muted)),
             ]);
         } else {
             let key = match (palette.on(), *live) {
@@ -2136,7 +2214,7 @@ fn queue_lane_spans(
     let recede = recede_style(true, selected, palette);
     let held_style = badge_style(Badge::Busy, selected, palette);
     let waiting_style = badge_style(Badge::Queued, selected, palette);
-    if !palette.night() {
+    if !palette.truecolor() {
         let runs = [
             (usage.held.clone(), held_style),
             (usage.free.clone(), recede),
@@ -2158,7 +2236,7 @@ fn queue_lane_spans(
     let runs = [
         (usage.lead.clone(), faint),
         (usage.held.clone(), held_style),
-        (usage.free.clone(), quiet(night_style(palette, Night::Free))),
+        (usage.free.clone(), quiet(tone_style(palette, Tone::Free))),
         (usage.fence.clone(), faint),
         (usage.waiting.clone(), waiting_style),
         (usage.held_count.clone(), count(held, Hue::Accent)),
@@ -2189,11 +2267,11 @@ fn service_prefix_spans(
 /// executes, the alarm while it is troubled, faint while it is stopped. Below 24-bit the mark
 /// is an emoji that carries its own colour, so it takes none.
 fn mark_style(mark: Mark, palette: Palette) -> Style {
-    if !palette.night() {
+    if !palette.truecolor() {
         return Style::default();
     }
     match mark {
-        Mark::Parked => night_style(palette, Night::Mark),
+        Mark::Parked => tone_style(palette, Tone::Mark),
         Mark::Executing => fg_style(palette, Hue::Accent),
         Mark::Troubled | Mark::ExecutingTroubled => fg_style(palette, Hue::Alarm),
         Mark::Stopped => fg_style(palette, Hue::Faint),
@@ -2235,7 +2313,7 @@ fn row_line_style(badge: Badge, selected: bool, palette: Palette) -> Style {
     if !stopped_recede(badge, selected) {
         return base;
     }
-    let receded = if palette.night() {
+    let receded = if palette.truecolor() {
         base
     } else {
         base.add_modifier(Modifier::DIM)
@@ -2270,7 +2348,7 @@ fn row_cell(row: &Row, col: Column, selected: bool, palette: Palette, term_w: u1
         Column::Service => match &row.kind {
             RowKind::Service { mark, icon, .. } => {
                 let mark = mark
-                    .filter(|_| palette.night())
+                    .filter(|_| palette.truecolor())
                     .map(|mark| (icon.clone(), mark_style(mark, palette)));
                 aligned_cell(
                     Line::from(service_prefix_spans(row.service.as_str(), mark, palette)),
@@ -2336,7 +2414,7 @@ fn row_recedes(row: &Row, selected: bool) -> bool {
 /// The split is made on the elided text, so a cut label hues what it shows. A receding row's
 /// trigger, and every trigger below 24-bit, takes no hue of its own.
 fn trigger_line(text: String, recedes: bool, palette: Palette) -> Line<'static> {
-    if !palette.night() || recedes {
+    if !palette.truecolor() || recedes {
         return Line::from(text);
     }
     match text.strip_prefix('@').and_then(|rest| rest.find('/')) {
@@ -2345,7 +2423,7 @@ fn trigger_line(text: String, recedes: bool, palette: Palette) -> Line<'static> 
             let (scope, name) = text.split_at(1 + slash + 1);
             Line::from(vec![
                 Span::styled(scope.to_owned(), fg_style(palette, Hue::Faint)),
-                Span::styled(name.to_owned(), night_style(palette, Night::Plugin)),
+                Span::styled(name.to_owned(), tone_style(palette, Tone::Plugin)),
             ])
         }
         None => Line::from(Span::styled(text, fg_style(palette, Hue::Secondary))),
@@ -2367,8 +2445,8 @@ fn time_cell_style(
     if recede {
         return recede_style(true, selected, palette);
     }
-    if palette.night() && !text.is_empty() && !row_recedes && !selected {
-        return night_style(palette, Night::Muted);
+    if palette.truecolor() && !text.is_empty() && !row_recedes && !selected {
+        return tone_style(palette, Tone::Muted);
     }
     Style::default()
 }
@@ -2469,7 +2547,7 @@ fn recede_style(recede: bool, selected: bool, palette: Palette) -> Style {
     if selected && palette.on() {
         // Inherit the row's fg, which reads on the blue, and cancel its BOLD for this cell.
         base.remove_modifier(Modifier::BOLD)
-    } else if palette.night() {
+    } else if palette.truecolor() {
         Style::default().fg(palette.always_hue(Hue::Faint))
     } else {
         // Ungated: the one fg afkd paints under `NO_COLOR` too.
@@ -3270,14 +3348,14 @@ mod tests {
         let faint = Color::Rgb(0x56, 0x5f, 0x89);
         // (palette, badge, fg, modifiers it must carry, modifiers it must not)
         let rows = [
-            (Palette::Rgb, Badge::Crashed, alarm, bold, dim),
-            (Palette::Rgb, Badge::Busy, accent, bold, dim),
-            (Palette::Rgb, Badge::Queued, pre_run, none, bold | dim),
-            (Palette::Rgb, Badge::Checking, pre_run, none, bold | dim),
-            (Palette::Rgb, Badge::Starting, caution, none, bold | dim),
-            (Palette::Rgb, Badge::Stopping, caution, none, bold | dim),
-            (Palette::Rgb, Badge::Idle, ok, none, bold | dim),
-            (Palette::Rgb, Badge::Stopped, faint, none, bold | dim),
+            (Palette::Night, Badge::Crashed, alarm, bold, dim),
+            (Palette::Night, Badge::Busy, accent, bold, dim),
+            (Palette::Night, Badge::Queued, pre_run, none, bold | dim),
+            (Palette::Night, Badge::Checking, pre_run, none, bold | dim),
+            (Palette::Night, Badge::Starting, caution, none, bold | dim),
+            (Palette::Night, Badge::Stopping, caution, none, bold | dim),
+            (Palette::Night, Badge::Idle, ok, none, bold | dim),
+            (Palette::Night, Badge::Stopped, faint, none, bold | dim),
             (Palette::Ansi, Badge::Crashed, Color::Red, bold, none),
             (Palette::Ansi, Badge::Busy, Color::Cyan, bold, none),
             (Palette::Ansi, Badge::Queued, Color::Cyan, dim, none),
@@ -3976,23 +4054,26 @@ mod tests {
         // Read off the bottom row of a real render at 100×24, cell by cell, over the
         // wide-glyph, non-ASCII service, idle and then busy, so `t run now` is live and then
         // dim. A dim key changes its key cells alone: the row's text is the same either way.
+        // At day a live key is bold in the text tone, so the ground darkens it to bright.
         const RULE: Color = Color::from_u32(0x0029_2e42);
         const TEXT: Color = Color::from_u32(0x00c0_caf5);
         const MUTED: Color = Color::from_u32(0x0073_7aa2);
         const FAINT: Color = Color::from_u32(0x0056_5f89);
+        const DAY_RULE: Color = Color::from_u32(0x00d0_d5e3);
+        const DAY_BRIGHT: Color = Color::from_u32(0x001a_1b26);
+        const DAY_MUTED: Color = Color::from_u32(0x0068_709a);
+        const DAY_FAINT: Color = Color::from_u32(0x007c_83a8);
         let (w, h) = (100u16, 24u16);
         // The gap is three cells to the next badge, which opens on its own blank end.
         let square = " t  run now    o  output    Enter  peek    x  stop    ?  help";
+        let round =
+            "\u{E0B6}t\u{E0B4} run now   \u{E0B6}o\u{E0B4} output   \u{E0B6}Enter\u{E0B4} peek   \
+                     \u{E0B6}x\u{E0B4} stop   \u{E0B6}?\u{E0B4} help";
         let legs = [
-            (
-                "24-bit, round caps",
-                Palette::Rgb,
-                true,
-                "\u{E0B6}t\u{E0B4} run now   \u{E0B6}o\u{E0B4} output   \u{E0B6}Enter\u{E0B4} peek   \
-                 \u{E0B6}x\u{E0B4} stop   \u{E0B6}?\u{E0B4} help",
-                1,
-            ),
-            ("24-bit, square ends", Palette::Rgb, false, square, 1),
+            ("24-bit, round caps", Palette::Night, true, round, 1),
+            ("24-bit, square ends", Palette::Night, false, square, 1),
+            ("24-bit day, round caps", Palette::Day, true, round, 1),
+            ("24-bit day, square ends", Palette::Day, false, square, 1),
             ("16 colours", Palette::Ansi, false, square, 1),
             (
                 "NO_COLOR",
@@ -4023,8 +4104,10 @@ mod tests {
                     for x in left.chain(right) {
                         let got = cell(x);
                         match (palette, round) {
-                            (Palette::Rgb, true) => assert_eq!(got.fg, RULE, "{ctx}: cap fg"),
-                            (Palette::Rgb, false) => assert_eq!(got.bg, RULE, "{ctx}: end bg"),
+                            (Palette::Night, true) => assert_eq!(got.fg, RULE, "{ctx}: cap fg"),
+                            (Palette::Night, false) => assert_eq!(got.bg, RULE, "{ctx}: end bg"),
+                            (Palette::Day, true) => assert_eq!(got.fg, DAY_RULE, "{ctx}: cap fg"),
+                            (Palette::Day, false) => assert_eq!(got.bg, DAY_RULE, "{ctx}: end bg"),
                             _ => assert_eq!(
                                 (got.fg, got.bg, got.modifier),
                                 (cell(key.start).fg, Color::Reset, cell(key.start).modifier),
@@ -4035,8 +4118,10 @@ mod tests {
                     for x in key {
                         let got = cell(x);
                         let want = match (palette, live) {
-                            (Palette::Rgb, true) => (TEXT, RULE, Modifier::BOLD),
-                            (Palette::Rgb, false) => (FAINT, RULE, Modifier::empty()),
+                            (Palette::Night, true) => (TEXT, RULE, Modifier::BOLD),
+                            (Palette::Night, false) => (FAINT, RULE, Modifier::empty()),
+                            (Palette::Day, true) => (DAY_BRIGHT, DAY_RULE, Modifier::BOLD),
+                            (Palette::Day, false) => (DAY_FAINT, DAY_RULE, Modifier::empty()),
                             (Palette::Ansi, true) => (
                                 Color::Reset,
                                 Color::Reset,
@@ -4054,10 +4139,12 @@ mod tests {
                     }
                     for x in label {
                         let got = cell(x);
-                        let want = if palette == Palette::Rgb {
-                            (MUTED, Color::Reset, Modifier::empty())
-                        } else {
-                            (Color::Reset, Color::Reset, Modifier::DIM)
+                        let want = match palette {
+                            Palette::Night => (MUTED, Color::Reset, Modifier::empty()),
+                            Palette::Day => (DAY_MUTED, Color::Reset, Modifier::empty()),
+                            Palette::Ansi | Palette::Plain => {
+                                (Color::Reset, Color::Reset, Modifier::DIM)
+                            }
                         };
                         assert_eq!(
                             (got.fg, got.bg, got.modifier),
@@ -4077,7 +4164,7 @@ mod tests {
         // The square ends measure as the round caps do, so the 24-bit board turns at the same
         // widths as the 16-colour one.
         let m = idle_unicode_model();
-        for palette in [Palette::Ansi, Palette::Rgb] {
+        for palette in [Palette::Ansi, Palette::Night] {
             for (w, keep) in [
                 (61u16, &[0, 1, 2, 3, 4][..]),
                 (60, &[0, 1, 2, 4]),
@@ -4126,7 +4213,7 @@ mod tests {
         m.apply_intent(UiIntent::FilterBusyToggle);
         let affordance = "/stäub (esc) · busy only (b)";
         let w = 100u16;
-        for palette in [Palette::Rgb, Palette::Ansi, Palette::Plain] {
+        for palette in [Palette::Night, Palette::Ansi, Palette::Plain] {
             let terminal = render_list_buf(&m, w, 24, palette);
             let buf = terminal.backend().buffer();
             assert_eq!(row_text(buf, 22, w).trim_end(), affordance, "{palette:?}");
@@ -4134,7 +4221,7 @@ mod tests {
                 row_text(buf, 23, w).contains("run now"),
                 "{palette:?}: the badges sit under it"
             );
-            let ground = if palette == Palette::Rgb {
+            let ground = if palette == Palette::Night {
                 Color::from_u32(0x00c0_caf5)
             } else {
                 Color::Reset
@@ -7734,20 +7821,16 @@ mod tests {
         seen
     }
 
-    #[test]
-    fn every_24_bit_role_reaches_a_cell() {
+    /// Every surface the shell draws, at `palette`, through the production draw tail: the
+    /// list with its footer, the help overlay, the confirm modal, the host-load strip on round
+    /// chips, the `Queues` section, the info page and both run-view panes, each the finished
+    /// frame. `now` stamps the run view's header, so two calls paint the same ages.
+    fn every_surface(palette: Palette, now: Instant) -> Vec<ratatui::buffer::Buffer> {
         use ratatui::backend::TestBackend;
-        // Every surface the shell draws, at 24-bit, through the production draw tail: the
-        // list with its footer, the help overlay, the confirm modal, the `Queues` section, the
-        // info page and both run-view panes. Between them every role the 24-bit arm spells
-        // reaches a cell, so no role is a spelling nothing paints. The arms no longer differ
-        // only in hue: the night look moves weights and draws rules the 16-colour render does
-        // not, which `the_night_cues_stay_off_the_16_colour_and_plain_boards` holds apart.
         // Wide and tall enough for the long name to render unclipped and for the tallest
         // overlay (the help legend) to centre.
         let (width, height) = (110u16, 32u16);
-        let palette = Palette::Rgb;
-        let mut seen: std::collections::BTreeSet<(u8, u8, u8)> = std::collections::BTreeSet::new();
+        let mut frames = Vec::new();
 
         // --- list + footer, help overlay, confirm modal, queues --------------------------
         let list_cases: Vec<DashboardModel> = {
@@ -7779,7 +7862,7 @@ mod tests {
                     finish_frame(frame, m, palette, stock());
                 })
                 .unwrap();
-            seen.extend(rgb_hues(frame.buffer));
+            frames.push(frame.buffer.clone());
         }
 
         // --- info page ------------------------------------------------------------------
@@ -7796,7 +7879,7 @@ mod tests {
                     finish_frame(frame, &m, palette, stock());
                 })
                 .unwrap();
-            seen.extend(rgb_hues(frame.buffer));
+            frames.push(frame.buffer.clone());
         }
 
         // --- the run view: the tree pane and the log pane, each under its own header ------
@@ -7807,7 +7890,6 @@ mod tests {
             m.set_tree_viewport(geom.tree_body_h);
             m.set_log_viewport(geom.log_body_h);
             m.set_log_content_width(geom.log_content_w);
-            let now = Instant::now();
             let tree = treeview::tree_view(&m, geom.tree_body_h, tree_stamp(), geom.tree_content_w)
                 .expect("a tree view");
             let log = log_view(&m, geom.log_body_h, geom.log_content_w).expect("a log view");
@@ -7821,12 +7903,72 @@ mod tests {
                     finish_frame(frame, &m, palette, stock());
                 })
                 .unwrap();
-            seen.extend(rgb_hues(frame.buffer));
+            frames.push(frame.buffer.clone());
         }
+        frames
+    }
 
-        // --- the sweep -------------------------------------------------------------------
-        // Every hue role but `Inherit` (the terminal's own fg, which the ground then paints
-        // as text), and every night-only role.
+    #[test]
+    fn every_24_bit_role_reaches_a_cell() {
+        // Between them the surfaces paint every role each 24-bit arm spells, so no role is a
+        // spelling nothing paints. The arms no longer differ only in hue: the night look moves
+        // weights and draws rules the 16-colour render does not, which
+        // `the_night_cues_stay_off_the_16_colour_and_plain_boards` holds apart.
+        for palette in [Palette::Night, Palette::Day] {
+            let seen: std::collections::BTreeSet<(u8, u8, u8)> =
+                every_surface(palette, Instant::now())
+                    .iter()
+                    .flat_map(rgb_hues)
+                    .collect();
+            // Every hue role but `Inherit` (the terminal's own fg, which the ground then paints
+            // as text), and every 24-bit-only role.
+            let hues = [
+                Hue::Accent,
+                Hue::PreRun,
+                Hue::Caution,
+                Hue::Alarm,
+                Hue::Ok,
+                Hue::Secondary,
+                Hue::Faint,
+                Hue::Bright,
+                Hue::Selection,
+            ]
+            .map(|role| (format!("{role:?}"), palette.hue(role)));
+            let tones = [
+                Tone::Text,
+                Tone::Muted,
+                Tone::Rule,
+                Tone::Plugin,
+                Tone::Mark,
+                Tone::Free,
+                Tone::Chip,
+            ]
+            .map(|role| (format!("Tone::{role:?}"), palette.tone_hue(role)));
+            for (role, colour) in hues.into_iter().chain(tones) {
+                let Some(Color::Rgb(r, g, b)) = colour else {
+                    panic!("{role} has a 24-bit spelling at {palette:?}");
+                };
+                assert!(
+                    seen.contains(&(r, g, b)),
+                    "{role} (#{r:02x}{g:02x}{b:02x}) is painted by no surface at {palette:?}; \
+                     painted: {seen:?}"
+                );
+            }
+            // And `Inherit` really is the untinted `Reset` in the RGB arm, not a triple.
+            assert_eq!(
+                palette.hue(Hue::Inherit),
+                Some(Color::Reset),
+                "{palette:?} inherits"
+            );
+        }
+    }
+
+    /// The day board is the night board in other triples: over every surface, each cell keeps
+    /// its symbol and modifiers, and its fg and bg are the same role's day spelling. The one
+    /// exception is the bold rule, a bold cell in the night text tone, which wears day
+    /// `Bright`; at least one cell takes it.
+    #[test]
+    fn the_day_board_wears_the_night_roles_in_its_own_triples() {
         let hues = [
             Hue::Accent,
             Hue::PreRun,
@@ -7837,29 +7979,59 @@ mod tests {
             Hue::Faint,
             Hue::Bright,
             Hue::Selection,
+            Hue::Inherit,
         ]
-        .map(|role| (format!("{role:?}"), palette.hue(role)));
-        let nights = [
-            Night::Text,
-            Night::Muted,
-            Night::Rule,
-            Night::Plugin,
-            Night::Mark,
-            Night::Free,
-            Night::Chip,
+        .map(|role| (Palette::Night.hue(role), Palette::Day.hue(role)));
+        let tones = [
+            Tone::Text,
+            Tone::Muted,
+            Tone::Rule,
+            Tone::Plugin,
+            Tone::Mark,
+            Tone::Free,
+            Tone::Chip,
         ]
-        .map(|role| (format!("Night::{role:?}"), palette.night_hue(role)));
-        for (role, colour) in hues.into_iter().chain(nights) {
-            let Some(Color::Rgb(r, g, b)) = colour else {
-                panic!("{role} has a 24-bit spelling");
-            };
-            assert!(
-                seen.contains(&(r, g, b)),
-                "{role} (#{r:02x}{g:02x}{b:02x}) is painted by no surface; painted: {seen:?}"
-            );
+        .map(|role| (Palette::Night.tone_hue(role), Palette::Day.tone_hue(role)));
+        let pairs: Vec<(Color, Color)> = hues
+            .into_iter()
+            .chain(tones)
+            .map(|(night, day)| (night.unwrap(), day.unwrap()))
+            .collect();
+        let day_of = |night: Color| {
+            let (_, day) = pairs
+                .iter()
+                .find(|(n, _)| *n == night)
+                .unwrap_or_else(|| panic!("{night:?} is a night colour no role spells"));
+            *day
+        };
+        let night_text = Palette::Night.tone_hue(Tone::Text).unwrap();
+        let day_bright = Palette::Day.hue(Hue::Bright).unwrap();
+        let now = Instant::now();
+        let mut bold_text = 0;
+        for (i, (night, day)) in every_surface(Palette::Night, now)
+            .iter()
+            .zip(every_surface(Palette::Day, now))
+            .enumerate()
+        {
+            assert_eq!(night.area, day.area, "surface {i}: the same grid");
+            for (at, (n, d)) in night.content.iter().zip(&day.content).enumerate() {
+                let ctx = format!("surface {i}, cell {at} {:?}", n.symbol());
+                assert_eq!(
+                    (n.symbol(), n.modifier),
+                    (d.symbol(), d.modifier),
+                    "{ctx}: the same glyph and weight"
+                );
+                assert_eq!(d.bg, day_of(n.bg), "{ctx}: the bg's role");
+                let want = if n.fg == night_text && n.modifier.contains(Modifier::BOLD) {
+                    bold_text += 1;
+                    day_bright
+                } else {
+                    day_of(n.fg)
+                };
+                assert_eq!(d.fg, want, "{ctx}: the fg's role");
+            }
         }
-        // And `Inherit` really is the untinted `Reset` in the RGB arm, not a triple.
-        assert_eq!(palette.hue(Hue::Inherit), Some(Color::Reset));
+        assert!(bold_text > 0, "some bold text took the day's bright");
     }
 
     // ---- the night board ----------------------------------------------------------
@@ -8030,8 +8202,12 @@ mod tests {
         let free = Color::Rgb(0x3b, 0x42, 0x61);
 
         let board = night_board();
-        let view = list_view(&stamped_depth(&board, Palette::Rgb), board.started, stock());
-        let terminal = render_list_buf(&board, w, h, Palette::Rgb);
+        let view = list_view(
+            &stamped_depth(&board, Palette::Night),
+            board.started,
+            stock(),
+        );
+        let terminal = render_list_buf(&board, w, h, Palette::Night);
         let buf = terminal.backend().buffer();
         let row = |needle: &str| needle_row(buf, w, h, needle);
         let col = |y: u16, needle: &str| needle_col(buf, y, w, needle, false);
@@ -8140,7 +8316,7 @@ mod tests {
                 card.badge = Badge::Idle;
             }
         }
-        let calm_terminal = render_list_buf(&calm, w, h, Palette::Rgb);
+        let calm_terminal = render_list_buf(&calm, w, h, Palette::Night);
         let calm_buf = calm_terminal.backend().buffer();
         let x = needle_col(calm_buf, 0, w, "0 down", false);
         assert_cells(calm_buf, (x, 0), 6, faint, none, "the zero down count");
@@ -8223,7 +8399,7 @@ mod tests {
 
         // 6. A `─` rule under the strip and one above the footer, each the full width, and
         // one blank row between the services and the `Queues`.
-        let footer_h = list_footer_lines(&view.footer, w, h - 1, Palette::Rgb).len() as u16;
+        let footer_h = list_footer_lines(&view.footer, w, h - 1, Palette::Night).len() as u16;
         for y in [2, h - 1 - footer_h] {
             for x in 0..w {
                 assert_eq!(glyph(buf, x, y), "─", "row {y} is a rule at column {x}");
@@ -8330,7 +8506,7 @@ mod tests {
         }
 
         // 2. The list's look of each mark: its glyph and fg in the icon column.
-        let list = render_list_buf(&board, w, h, Palette::Rgb);
+        let list = render_list_buf(&board, w, h, Palette::Night);
         let list_buf = list.backend().buffer();
         let looks = notes.map(|(name, ..)| {
             let y = needle_row(list_buf, w, h, name);
@@ -8339,7 +8515,7 @@ mod tests {
 
         // 3. The same board with `?` open, drawn as a frame is drawn: the list, then the
         // finisher that lays the overlay and the night ground.
-        let mut help_open = stamped_depth(&board, Palette::Rgb);
+        let mut help_open = stamped_depth(&board, Palette::Night);
         help_open.apply_intent(UiIntent::HelpToggle);
         let view = list_view(&help_open, help_open.started, stock());
         let mut state = TableState::default();
@@ -8347,8 +8523,14 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| {
-                render_list(frame, &view, &mut state, help_open.run_state, Palette::Rgb);
-                finish_frame(frame, &help_open, Palette::Rgb, stock());
+                render_list(
+                    frame,
+                    &view,
+                    &mut state,
+                    help_open.run_state,
+                    Palette::Night,
+                );
+                finish_frame(frame, &help_open, Palette::Night, stock());
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -8503,6 +8685,50 @@ mod tests {
         }
     }
 
+    /// The query writes exactly `ESC ] 11 ; ? ESC \`, reads a reply that arrives in two
+    /// pieces whole, ST- or BEL-ended, and stops at its terminator: a key typed after it is
+    /// still there for the event reader.
+    #[test]
+    fn query_background_reads_a_split_reply_and_leaves_what_follows() {
+        use std::os::unix::net::UnixStream;
+        for end in [&b"\x1b\\"[..], b"\x07"] {
+            let (ours, mut terminal) = UnixStream::pair().unwrap();
+            let reply = [&b"\x1b]11;rgb:ffff/ffff/ffff"[..], end].concat();
+            let answer = reply.clone();
+            let peer = std::thread::spawn(move || {
+                let mut asked = vec![0u8; BACKGROUND_QUERY.len()];
+                terminal.read_exact(&mut asked).unwrap();
+                let (head, tail) = answer.split_at(9);
+                terminal.write_all(head).unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+                terminal.write_all(&[tail, b"j"].concat()).unwrap();
+                (asked, terminal)
+            });
+            let got = query_background(&ours, &ours, Duration::from_secs(5));
+            let (asked, _terminal) = peer.join().unwrap();
+            assert_eq!(asked, BACKGROUND_QUERY, "the OSC 11 query");
+            assert_eq!(got, Some(reply), "the whole reply, {end:?}-ended");
+            let mut next = [0u8];
+            (&ours).read_exact(&mut next).unwrap();
+            assert_eq!(&next, b"j", "the key after the reply is left unread");
+        }
+    }
+
+    /// A terminal that never answers costs the wait and no more, and gives no reply.
+    #[test]
+    fn query_background_gives_up_on_a_silent_terminal() {
+        use std::os::unix::net::UnixStream;
+        let (ours, _terminal) = UnixStream::pair().unwrap();
+        let asked = Instant::now();
+        let got = query_background(&ours, &ours, BACKGROUND_WAIT);
+        let took = asked.elapsed();
+        assert_eq!(got, None, "no reply");
+        assert!(
+            (BACKGROUND_WAIT..Duration::from_secs(2)).contains(&took),
+            "waited {took:?}"
+        );
+    }
+
     #[test]
     fn no_color_flattens_every_requested_palette() {
         use ratatui::backend::TestBackend;
@@ -8513,7 +8739,7 @@ mod tests {
         // enforces it. The variable follows the no-color.org convention: unset or empty
         // leaves the requested palette, any non-empty value flattens it.
         let no_color = Some(OsStr::new("1"));
-        for requested in [Palette::Plain, Palette::Ansi, Palette::Rgb] {
+        for requested in [Palette::Plain, Palette::Ansi, Palette::Night, Palette::Day] {
             for (var, want) in [
                 (None, requested),
                 (Some(""), requested),
@@ -8548,19 +8774,25 @@ mod tests {
                 .buffer
                 .clone()
         };
-        let (from_ansi, from_rgb) = (draw(Palette::Ansi), draw(Palette::Rgb));
-        assert_eq!(from_ansi.area, from_rgb.area);
-        for (i, (a, r)) in from_ansi
-            .content()
-            .iter()
-            .zip(from_rgb.content().iter())
-            .enumerate()
-        {
-            assert_eq!(
-                (r.symbol(), r.fg, r.bg, r.modifier),
-                (a.symbol(), a.fg, a.bg, a.modifier),
-                "cell #{i}: the 24-bit palette changed the NO_COLOR render"
-            );
+        let from_ansi = draw(Palette::Ansi);
+        let from_rgb = draw(Palette::Night);
+        for (requested, from) in [
+            (Palette::Night, &from_rgb),
+            (Palette::Day, &draw(Palette::Day)),
+        ] {
+            assert_eq!(from_ansi.area, from.area, "{requested:?}: the same grid");
+            for (i, (a, r)) in from_ansi
+                .content()
+                .iter()
+                .zip(from.content().iter())
+                .enumerate()
+            {
+                assert_eq!(
+                    (r.symbol(), r.fg, r.bg, r.modifier),
+                    (a.symbol(), a.fg, a.bg, a.modifier),
+                    "cell #{i}: the {requested:?} palette changed the NO_COLOR render"
+                );
+            }
         }
         // And that shared render is the plain one: no background anywhere, and the only foreground
         // any cell carries is the receded-cell mute — the one hue afkd paints under
@@ -10474,7 +10706,7 @@ mod tests {
         let paint = |round_caps: bool| -> Vec<(String, Color, Color, Modifier)> {
             let mut m = m.clone();
             m.set_round_caps(round_caps);
-            let terminal = render_list_buf(&m, w, h, Palette::Rgb);
+            let terminal = render_list_buf(&m, w, h, Palette::Night);
             let buf = terminal.backend().buffer();
             (0..w)
                 .map(|x| {
@@ -11923,7 +12155,7 @@ mod tests {
         // At 24-bit, off the bar, the free cells take their own dark tone and the fence is
         // faint; on the bar both keep the recede.
         let quiet = |night: Style| {
-            if palette.night() && !selected {
+            if palette.truecolor() && !selected {
                 night
             } else {
                 recede_style(true, selected, palette)
@@ -11931,7 +12163,7 @@ mod tests {
         };
         [
             ("held", badge_style(Badge::Busy, selected, palette)),
-            ("free", quiet(night_style(palette, Night::Free))),
+            ("free", quiet(tone_style(palette, Tone::Free))),
             ("fence", quiet(fg_style(palette, Hue::Faint))),
             ("waiting", badge_style(Badge::Queued, selected, palette)),
         ]
@@ -12014,7 +12246,7 @@ mod tests {
                 m.select_index(d);
             }
             // Each depth lays its own view: the 24-bit lead is one cell narrower.
-            for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
+            for palette in [Palette::Ansi, Palette::Night, Palette::Plain] {
                 let at = format!("{at} ({palette:?})");
                 let view = list_view(&stamped_depth(&m, palette), m.started, stock());
                 assert_eq!(view.selected == Some(d), selected, "{at}: the cursor");
@@ -12050,8 +12282,7 @@ mod tests {
                 let y = LIST_TITLE_ROWS + 1 + d as u16;
                 let line = row_text(buf, y, w);
                 // The night ground fills whatever fg the row and the run leave unset.
-                let row_look =
-                    row_style(selected, palette).patch(night_style(palette, Night::Text));
+                let row_look = row_style(selected, palette).patch(tone_style(palette, Tone::Text));
                 // Every drawn run paints in exactly its role's style; an empty one is skipped,
                 // since `assert_usage_run` refuses a vacuous run.
                 let seen: Vec<Option<(Color, Modifier)>> = usage_roles(selected, palette)
@@ -12081,7 +12312,7 @@ mod tests {
                         }
                     }
                 }
-                let night_off_bar = palette.night() && !selected;
+                let night_off_bar = palette.truecolor() && !selected;
                 if let (Some(fence), Some(free)) = (fence, free) {
                     if night_off_bar {
                         assert_ne!(
@@ -12143,7 +12374,7 @@ mod tests {
                     "{at}: a held cell lost its weight"
                 );
                 assert!(
-                    palette.night() || waiting.1.contains(Modifier::DIM),
+                    palette.truecolor() || waiting.1.contains(Modifier::DIM),
                     "{at}: a pip lost its step"
                 );
                 assert!(

@@ -305,15 +305,30 @@ copy wears and the longest time a copy has been in it (`family::fold_row`), with
 so the column keeps its one width. `×` (U+00D7) is East Asian Width *Ambiguous*, under the
 same best-effort single-width caveat `Badge::glyph` documents for `●`/`▶`.
 
-### Colour depth: the 16-colour arm and the night look
+### Colour depth: the 16-colour arm, the night look and the day look
 
 Every hue above is a **role**, not a colour: ten of them, spelled once in
-`tui::palette` and named nowhere else in the shell. A role has two spellings,
-and which one paints is picked from the terminal: `truecolor` when `COLORTERM`
-says `truecolor` or `24bit`, else `ansi`. Seven more roles (`palette::Night`)
-exist only at 24-bit: nothing paints them at 16 colours or under `NO_COLOR`,
-where their cells keep the look they have there. The contrast figures are
-measured on a dark `#0d1117` ground, which the 24-bit arm assumes.
+`tui::palette` and named nowhere else in the shell. A role has three spellings,
+and which one paints is picked from the terminal, once, as top starts:
+
+1. A present, non-empty `NO_COLOR` paints no colour at all, and a terminal whose
+   `COLORTERM` does not say `truecolor` or `24bit` paints `ansi`. Neither is
+   asked anything.
+2. A 24-bit terminal is asked for its background with OSC 11
+   (`ESC ] 11 ; ? ESC \`), after raw mode is on and before the alternate screen,
+   and top waits at most 100 ms for the reply, `ESC ] 11 ; rgb:R/G/B` ended by ST
+   or BEL, each channel one to four hex digits (`palette::Palette::for_background`).
+3. A reply whose WCAG relative luminance is above 0.5 paints the **day look**, a
+   darker one the **night look** (`truecolor`). No reply, or one that does not
+   parse, paints `ansi`: the 16-colour render follows the terminal's own theme,
+   where a guessed ground could put pale text on white.
+
+A reply that comes after the 100 ms reaches top as keystrokes; the bound is the
+price of never holding the start for a slow terminal. Seven more roles
+(`palette::Tone`) exist only at 24-bit: nothing paints them at 16 colours or under
+`NO_COLOR`, where their cells keep the look they have there. The night look's
+contrast figures are measured on a dark `#0d1117` ground, the day look's (below)
+on white.
 
 | Role | `ansi` | `truecolor` | Contrast | Where |
 |---|---|---|---|---|
@@ -339,8 +354,42 @@ The faint, rule, selection, mark, free and chip figures are low on purpose: they
 are structure and recede, not text to read, and every one of them sits below the
 muted step. On the chip the bars keep their contrast: cpu 9.07, net 8.51, mem 6.72.
 
-**The 24-bit arm is the night look.** It spells afkd's own palette from the
-ground up rather than recolouring the 16-colour board:
+**The day look** is the night look on a light ground: the same roles on the same
+cells, the same glyphs and the same `BOLD`/`DIM`, in triples tuned on white
+(`palette::day`, `palette::day_tone`):
+
+| Role | `day` | Contrast on `#ffffff` |
+|---|---|---|
+| accent | `#225ec8` | 5.99 |
+| pre-run | `#8440dc` | 5.60 |
+| caution | `#966000` | 5.29 |
+| alarm | `#c4234f` | 5.67 |
+| ok | `#3d7a28` | 5.23 |
+| secondary | `#4e567e` | 7.10 |
+| faint | `#7c83a8` | 3.70 |
+| bright | `#1a1b26` | 17.09 |
+| selection | `#dee8fc` | 1.23 (as a bg) |
+| inherit | `Reset` | — |
+| text | `#343b58` | 10.98 |
+| muted | `#68709a` | 4.80 |
+| rule | `#d0d5e3` | 1.47 |
+| plugin | `#007197` | 5.51 |
+| mark | `#92a6d5` | 2.43 |
+| free | `#a8aecb` | 2.19 |
+| chip | `#e4e6f0` | 1.24 (as a bg) |
+
+Every role that colours text reads at 4.5:1 or better on white, and the accent
+4.87 on the `#dee8fc` bar. The low set is the night's own: faint, rule, mark and
+free recede below 4.5, and selection and chip are grounds, not text. One rule is
+the day's alone: a **bold cell in the text tone** — the ground's, such as the
+header's name and the selected row's name, or one set to it, such as a live
+footer key — wears `bright` instead (`palette::paint_ground`), since on a light
+ground the darkest step carries a bold cell's weight. At night bold text stays
+the text tone.
+
+**The 24-bit arm is the night look**, and the day look in its own triples. It
+spells afkd's own palette from the ground up rather than recolouring the
+16-colour board:
 
 - **The ground.** Every cell no role hued (`Color::Reset`, the `inherit` connector
   included) takes the text tone, laid over the finished frame by
@@ -401,9 +450,22 @@ diamonds, the legend's 🔷/🔸 notes and the 🧵 lead included), the widths, 
 `BOLD`/`DIM`, the blank
 row under the strip, the strip itself (the bars alone, no chip, whatever the
 terminal), the omitted `0 down` and the unhued header, triggers, times and queue
-counts. `NO_COLOR` outranks both arms and is
+counts. `NO_COLOR` outranks every arm and is
 unchanged. *Enforced by* `shell::tests::the_night_board_paints_every_role` (every
 role above, cell by cell, on one adversarial board),
+`palette::tests::every_role_spells_its_contract_colour_on_every_arm` (every role's
+`ansi`, night and day triple), `palette::tests::the_day_text_roles_read_on_white`
+(the day contrast claims and the low set),
+`palette::tests::the_background_reply_picks_day_night_or_16_colours` (a white, a
+black, a BEL-ended black, a garbled and no reply, and the grammar's edges),
+`palette::tests::only_a_24_bit_request_asks_the_terminal`,
+`shell::tests::query_background_reads_a_split_reply_and_leaves_what_follows` and
+`shell::tests::query_background_gives_up_on_a_silent_terminal` (the query's bytes,
+its stop at the terminator and its 100 ms bound),
+`shell::tests::the_day_board_wears_the_night_roles_in_its_own_triples` (every
+surface at day is the night surface cell for cell, role for role, bar the bold
+rule), `palette::tests::the_ground_fills_only_unhued_cells_at_night` (the ground
+and the bold rule at each depth),
 `shell::tests::the_night_cues_stay_off_the_16_colour_and_plain_boards` (the same
 board at `ansi` and under `NO_COLOR`: no rule, no `0 down`, bold headers, the
 emoji and 🧵, no 24-bit colour), `shell::tests::every_24_bit_role_reaches_a_cell`
@@ -421,6 +483,10 @@ by cell on each palette, round and square),
 (the rungs still fit with the caps), `palette::tests::draws_round_caps_names_the_terminals_that_draw_them`,
 `shell::tests::no_color_flattens_every_requested_palette` and
 `e2e_top::top_paints_busy_in_the_brand_blue_under_truecolor`,
+`e2e_top::top_wears_the_day_palette_on_a_light_terminal` (a white, a black and a
+silent terminal, each asked once before the alternate screen),
+`e2e_top::top_paints_ansi_without_a_truecolor_terminal_and_nothing_under_no_color`
+(neither is asked),
 `e2e_top::top_draws_the_load_graphs_on_chips_under_truecolor` and
 `e2e_top::top_draws_the_footer_as_five_key_badges` (the real binary).
 
@@ -428,10 +494,10 @@ by cell on each palette, round and square),
 `ansi` arm, and the reason the pre-run tier is a role at all. Sixteen colours
 hold no second blue, so there the tier keeps `accent`'s `Cyan` and the DIM
 baseline carries the whole distinction; at 24-bit it is a purple of its own,
-`#bb9af7`, so a queued or checking service and a busy one differ by hue, not by
+`#bb9af7` at night and `#8440dc` by day, so a queued or checking service and a busy one differ by hue, not by
 an attribute a terminal is free to ignore, and the DIM goes.
 
-`inherit` is the same `Reset` in both arms on purpose. It means "the terminal's
+`inherit` is the same `Reset` in every arm on purpose. It means "the terminal's
 own foreground", which is exactly what the connector was peeled off to get; a
 triple there would reintroduce the tint. At 24-bit the ground then paints it as
 text, like every other unhued cell, so the connector and the name it leads stay

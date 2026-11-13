@@ -401,7 +401,8 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
 
     // The shell is RAII-restored on every return and panic; a no-TTY `afkd top` refuses.
     let mut model = attached_model(&first, &target);
-    // The best depth the terminal advertises; `NO_COLOR` still outranks it in the shell.
+    // The best depth the terminal advertises; `NO_COLOR` still outranks it in the shell, which
+    // then asks a 24-bit terminal for its ground to pick the day or night look.
     let palette = palette::detect(std::env::var_os("COLORTERM").as_deref());
     let keymap = Keymap::default();
     let Ok(mut shell) = Shell::enter(Arc::new(SystemLogClock::new()), keymap, palette) else {

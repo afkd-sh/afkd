@@ -281,8 +281,12 @@ q Quit
 i/Esc Back to list
 q Quit
 ? Close help";
-        for depth in [Palette::Ansi, Palette::Plain, Palette::Rgb] {
-            let sigils = if depth.night() { NIGHT_SIGILS } else { SIGILS };
+        for depth in [Palette::Ansi, Palette::Plain, Palette::Night, Palette::Day] {
+            let sigils = if depth.truecolor() {
+                NIGHT_SIGILS
+            } else {
+                SIGILS
+            };
             let goldens = [
                 format!("{grouped}{sigils}"),
                 format!("{flat}{sigils}"),
@@ -367,7 +371,7 @@ q Quit
             .filter_map(|&action| stock().primary(action))
             .collect();
         assert_eq!(refused, ["Ctrl+R"], "the drain refuses the reload alone");
-        for depth in [Palette::Ansi, Palette::Plain, Palette::Rgb] {
+        for depth in [Palette::Ansi, Palette::Plain, Palette::Night, Palette::Day] {
             for (what, view, flat) in legends() {
                 let want: Vec<Hint> = help_lines(&view, flat, depth, stock())
                     .into_iter()
