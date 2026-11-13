@@ -1406,20 +1406,21 @@ move the machine between the two, and a bare `afkd cloud` says which it is in:
 ```text
 Organization    acme
 Machine         orbit
-Configurations  develop
+Configurations  develop, ops
 Server          https://app.afkd.sh
-Daemon          runs develop
+Daemon          runs develop, ops
 ```
 
 `Configurations` is what the server says the machine is in, `none: it runs nothing until it is put
 in one` when it is in none. `Daemon` is what this machine's daemon runs and how its link stands:
 `not running`; `connecting to` the server; `linked to` the server with `no configuration sent yet`;
-`runs develop`; `in no configuration: it runs nothing`; `acme is not paid for: it runs nothing until
-an owner pays for it`, naming the organization; `waiting for` the server, with the reason, while it
-`runs nothing` or `still runs` the configuration it was sent; `refused by` the server; or, on a
-daemon not reloaded since the join, `runs this machine's own files: afkd reload links it`. While a
-configuration's plugins install, the row adds `installing` them `for` that configuration, and once
-the configuration it was sent does not run, it adds why.
+`runs develop, ops`, naming each configuration it runs; `in no configuration: it runs nothing`;
+`acme is not paid for: it runs nothing until an owner pays for it`, naming the organization;
+`waiting for` the server, with the reason, while it `runs nothing` or `still runs` the configuration
+it was sent; `refused by` the server; or, on a daemon not reloaded since the join, `runs this
+machine's own files: afkd reload links it`. While a configuration's plugins install, the row adds
+`installing` them `for` that configuration, and once the configuration it was sent does not run, it
+adds why.
 
 On its own, it prints `This machine is in no organization: afkd runs its own files,` and the
 path of the config it runs.
@@ -1449,11 +1450,11 @@ organization to leave first, and sends nothing.
 leaves them untouched. It keeps one link open to [app.afkd.sh](https://app.afkd.sh), a
 WebSocket over TLS that it opens itself, so a machine behind NAT needs no open port. Until an
 owner puts it in a configuration on the configuration's settings page, it runs nothing. Put in
-one, it is sent the configuration's files over the link and runs them; every change saved in
-the configuration is sent the moment it is saved, so nothing polls. The files are held in
-memory only: they are validated and loaded there, their imports resolved among the
-configuration's own files, against the plugins this machine has installed, and no file of
-them is ever written on the machine.
+one or several, it is sent each configuration's files over the link and runs them side by
+side; every change saved in a configuration is sent the moment it is saved, so nothing polls.
+The files are held in memory only: they are validated and loaded there, their imports resolved
+among the configuration's own files, against the plugins this machine has installed, and no
+file of them is ever written on the machine.
 
 **Plugins under the configuration.** A configuration sets the settings of each installed plugin
 in its own `plugins/@scope/name.afkd`, and the machine's plugin config files are not read for
@@ -1479,7 +1480,8 @@ saved there and when its daemon restarts, the machine installs each such plugin 
 <name>` does: it looks the name up in the plugin index, fetches what the plugin's source holds
 at that moment and places it in its plugins directory. A plugin installed already is left as it
 is, so two machines of one configuration can run different versions of it. While a plugin
-installs, the machine runs what it ran, and `afkd cloud` says so:
+installs, the configuration importing it runs what it ran, the machine's other configurations
+run as sent, and `afkd cloud` says so:
 
 ```text
 Daemon          runs develop; installing @acme/jobs for develop
@@ -1500,14 +1502,16 @@ machine, tries it again. Since a saved `import` is all it takes, joining an orga
 its members choose which plugins this machine fetches. A machine on its own files never
 installs a plugin by itself: a config importing one that is not installed is refused.
 
-A change saved in the configuration reloads as a local reload does: the services it adds are
-added, a service it changes takes its new config, and one it removes goes. On a joined machine
-no one stands by to start what a reload leaves stopped, so the daemon does it: it starts the
-added services that start with the daemon, and it stops a changed or removed service as
-`afkd stop` does, so a build in flight keeps going to its end, then starts the changed one
-again on its new config. Taken out of the configuration, or with the configuration deleted,
-the machine lets its runs finish and drops that config; moved to another configuration, it
-starts the new one's services once the old ones have stopped.
+A change saved in a configuration reloads that configuration only, as a local reload does: the
+services it adds are added, a service it changes takes its new config, and one it removes goes. The
+machine's other configurations are not read again, and nothing of theirs restarts. On a joined
+machine no one stands by to start what a reload leaves stopped, so the daemon does it: it starts the
+added services that start with the daemon, and it stops a changed or removed service as `afkd stop`
+does, so a build in flight keeps going to its end, then starts the changed one again on its new
+config. Taken out of a configuration, or with that configuration deleted, the machine lets that
+configuration's runs finish and drops its config, while its other configurations run on; put in
+another, it starts that one's services at once. `afkd reload` on the machine reads every
+configuration again.
 
 **An organization not paid for.** Each organization on app.afkd.sh is paid for on its own, and
 while one is not, the server sends its machines no configuration and says why. A machine does
@@ -1550,12 +1554,12 @@ Daemon        waiting for https://app.afkd.sh (cannot connect to app.afkd.sh:443
 It runs nothing until the server sends it a configuration, or keeps running the one it was sent
 before the link dropped. `afkd cloud` itself exits `1` there, since it could not ask the server
 either. A joined daemon's `status.json` carries the same state in a `cloud` block: `server`, `link`
-(`connecting`, `connected`, `waiting` or `refused`), the `configuration` it runs, `null` until it is
-sent one, `assigned`, whether it has taken an assignment since it started, the server's or none once
-refused or reloaded first, the `reason` it waits for, `since_ms`, when the link came to that state,
-the `fault` that says why the configuration it was last sent does not run, what it is
-`installing`: the `configuration` and its `plugins`, and `unpaid`, `true` while the organization
-is not paid for. A daemon that runs its own files has no `cloud` block.
+(`connecting`, `connected`, `waiting` or `refused`), the `configurations` it runs, a list of their
+names, `[]` until it is sent one, `assigned`, whether it has taken an assignment since it started,
+the server's or none once refused or reloaded first, the `reason` it waits for, `since_ms`, when the
+link came to that state, the `fault` that says why the configuration it was last sent does not run,
+what it is `installing`: the `configuration` and its `plugins`, and `unpaid`, `true` while the
+organization is not paid for. A daemon that runs its own files has no `cloud` block.
 
 Started bare, `afkd` names the organization; given a config path, it is refused until you
 leave. When its config directory still holds a `daemon.afkd`, the daemon also warns once as it
@@ -1576,7 +1580,7 @@ was removed and exits `1`. It stays joined on this machine, running nothing, unt
 
 **Leaving.** `afkd cloud leave` takes the machine out of its organization and deletes the
 credential, so afkd goes back to the config in its files. A running daemon closes its link,
-stops its configuration's services so a run in flight finishes, reloads its files and starts
+stops its configurations' services so a run in flight finishes, reloads its files and starts
 the services that start with it, as [`afkd --install`](#afkd---install-file--hand-a-files-services-to-the-daemon)
 does; one with `autostart false` stays stopped. A machine the server has already
 removed counts as left. When the server cannot be reached, the machine stays in and the

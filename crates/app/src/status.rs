@@ -596,7 +596,7 @@ mod tests {
         let waiting = CloudStatus {
             server: "https://app.afkd.sh".to_owned(),
             link: LinkState::Waiting,
-            configuration: Some("媒体 builds".to_owned()),
+            configurations: vec!["媒体 builds".to_owned(), "ops".to_owned()],
             assigned: true,
             reason: Some("Connection refused (os error 111)".to_owned()),
             since_ms: 1_762_900_000_000,
@@ -614,7 +614,7 @@ mod tests {
             serde_json::json!({
                 "server": "https://app.afkd.sh",
                 "link": "waiting",
-                "configuration": "媒体 builds",
+                "configurations": ["媒体 builds", "ops"],
                 "assigned": true,
                 "reason": "Connection refused (os error 111)",
                 "since_ms": 1_762_900_000_000_u64,

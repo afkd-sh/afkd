@@ -415,6 +415,18 @@ impl QueueRegistry {
     /// only at boot and on an accepted reload, never inside a build that may be refused; a
     /// reload that drops a `capacity 2` puts that lane back to 1.
     pub fn apply_capacity(&self, queues: &[afkd_lang::Queue]) {
+        self.apply_capacity_where(queues, |_| true);
+    }
+
+    /// [`apply_capacity`](Self::apply_capacity) that writes the declared capacity back only onto
+    /// the lanes whose name `reassert` accepts: every one of `queues` is still declared, and a
+    /// missing lane is still minted at its declared capacity, but a live lane `reassert` refuses
+    /// keeps the capacity it has, an operator's runtime `+` included.
+    pub fn apply_capacity_where(
+        &self,
+        queues: &[afkd_lang::Queue],
+        reassert: impl Fn(&str) -> bool,
+    ) {
         *lock(&self.declared) = queues.to_vec();
         // The slots are collected under the registry lock and retuned with it dropped:
         // `set_capacity` notifies waiters.
@@ -422,11 +434,12 @@ impl QueueRegistry {
             let mut map = lock(&self.slots);
             queues
                 .iter()
-                .map(|q| {
+                .filter_map(|q| {
+                    let minted = !map.contains_key(&q.name);
                     let slot = map
                         .entry(q.name.clone())
                         .or_insert_with(|| QueueSlot::with_capacity(&q.name, q.capacity));
-                    (Arc::clone(slot), q.capacity)
+                    (minted || reassert(&q.name)).then(|| (Arc::clone(slot), q.capacity))
                 })
                 .collect()
         };
@@ -1573,5 +1586,62 @@ mod tests {
         registry.apply_capacity(&[declared("重い.heavy", 0)]);
         assert_eq!(registry.readings(), [reading("重い.heavy", 0, 0, 0)]);
         assert!(registry.existing("gpu").is_some());
+    }
+
+    #[test]
+    fn a_partial_apply_records_every_lane_and_retunes_only_those_asked() {
+        // A joined daemon's save in `develop` reads `ops` not again: `ops`'s lanes stay
+        // declared, so the census and `reset_capacity` still see them, but an operator's `+`
+        // on one stands.
+        let registry = QueueRegistry::new();
+        registry.apply_capacity(&[declared("develop/heavy", 1), declared("ops/重い", 1)]);
+        for name in ["develop/heavy", "ops/重い"] {
+            registry.slot(name).set_capacity(3);
+        }
+        registry.apply_capacity_where(
+            &[
+                declared("develop/heavy", 1),
+                declared("ops/重い", 1),
+                declared("develop/gpu", 2),
+            ],
+            |name| name.starts_with("develop/"),
+        );
+        let capacity = |name: &str| registry.existing(name).map(|slot| slot.capacity());
+        assert_eq!(
+            capacity("develop/heavy"),
+            Some(1),
+            "an asked lane is put back"
+        );
+        assert_eq!(
+            capacity("ops/重い"),
+            Some(3),
+            "a lane not asked was retuned"
+        );
+        assert_eq!(
+            capacity("develop/gpu"),
+            Some(2),
+            "a new lane is minted at its declared capacity"
+        );
+        let names: Vec<String> = registry.declared().into_iter().map(|q| q.name).collect();
+        assert_eq!(names, ["develop/heavy", "ops/重い", "develop/gpu"]);
+        let reading = |name: &str, capacity| LaneReading {
+            name: name.to_owned(),
+            capacity,
+            held: 0,
+            waiting: 0,
+        };
+        assert_eq!(
+            registry.readings(),
+            [
+                reading("develop/gpu", 2),
+                reading("develop/heavy", 1),
+                reading("ops/重い", 3)
+            ],
+            "every lane is in the census, the one not asked at its live capacity"
+        );
+
+        // A lane not minted yet is minted at its declared capacity, asked or not.
+        registry.apply_capacity_where(&[declared("ops/fresh", 4)], |_| false);
+        assert_eq!(capacity("ops/fresh"), Some(4));
     }
 }

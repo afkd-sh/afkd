@@ -532,8 +532,8 @@ fn an_unpaid_organization_lets_its_run_finish_then_runs_nothing_until_it_is_paid
     );
     assert_eq!(cloud_block(home.path())["unpaid"], true);
     assert_eq!(
-        cloud_block(home.path())["configuration"],
-        serde_json::Value::Null
+        cloud_block(home.path())["configurations"],
+        serde_json::json!([])
     );
 
     // Paid again: the same configuration is sent, and its next run starts.
@@ -941,15 +941,11 @@ fn json_lines(home: &Path, name: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-#[test]
-fn two_configurations_setting_one_plugin_each_send_their_own_call_and_companion_settings() {
-    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
-    let home = joined_home(server.base_url());
-    let dir = home.path().display().to_string();
-    let plugins = plugins_root(home.path());
-
-    // The provider's child for each call logs the request it is sent; the companion logs its
-    // `hello` beside its pid, answers, and waits for stdin to close.
+/// Installs `@acme/kanban` under `home`: its child for each call logs the request it is sent to
+/// `calls.jsonl`. The machine's own settings file sets a token no configuration it runs is sent.
+fn kanban_provider(home: &Path) {
+    let dir = home.display().to_string();
+    let plugins = plugins_root(home);
     let kanban = plugins.join("@acme/kanban");
     fs::create_dir_all(&kanban).expect("mk the provider's dir");
     fs::write(kanban.join("afkd-plugin.toml"), KANBAN_MANIFEST).expect("the provider's manifest");
@@ -960,6 +956,23 @@ fn two_configurations_setting_one_plugin_each_send_their_own_call_and_companion_
              printf '%s\\n' '{{\"ok\":true}}'\n"
         ),
     );
+    fs::write(
+        plugins.join("@acme/kanban.afkd"),
+        "token \"machine — 機械\"\n",
+    )
+    .expect("the machine's kanban file");
+}
+
+#[test]
+fn two_configurations_setting_one_plugin_each_send_their_own_call_and_companion_settings() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let dir = home.path().display().to_string();
+    let plugins = plugins_root(home.path());
+
+    // The provider's child for each call logs the request it is sent; the companion logs its
+    // `hello` beside its pid, answers, and waits for stdin to close.
+    kanban_provider(home.path());
     let webui = plugins.join("@acme/webui");
     fs::create_dir_all(webui.join("bin")).expect("mk the companion's dir");
     fs::write(webui.join("afkd-plugin.toml"), WEBUI_MANIFEST).expect("the companion's manifest");
@@ -971,12 +984,7 @@ fn two_configurations_setting_one_plugin_each_send_their_own_call_and_companion_
              printf '%s\\n' '{{\"ok\":true,\"proto\":2}}'\nwhile IFS= read -r rest; do :; done\n"
         ),
     );
-    // The machine's own settings files, which no configuration it runs is sent.
-    fs::write(
-        plugins.join("@acme/kanban.afkd"),
-        "token \"machine — 機械\"\n",
-    )
-    .expect("the machine's kanban file");
+    // The machine's own settings file, which no configuration it runs is sent.
     fs::write(
         plugins.join("@acme/webui.afkd"),
         "title \"machine — 機械\"\n",
@@ -1046,6 +1054,218 @@ fn two_configurations_setting_one_plugin_each_send_their_own_call_and_companion_
             hello["hello"]["settings"],
             serde_json::json!({ "title": title_of(name) }),
             "{hello}"
+        );
+    }
+
+    drain(daemon);
+    assert_eq!(
+        files_holding(home.path(), MARKER),
+        Vec::<PathBuf>::new(),
+        "a configuration file reached the disk"
+    );
+}
+
+// --- a machine in several configurations reloads and drops each one alone ---
+
+/// A poster beside [`CLOUD_LANED`]'s builder: it notes `@NAME@` on the board.
+const LANED_POSTER: &str = r#"
+// 掲示 — notes @NAME@ on the board
+poster :: service(interval) {
+  every 200ms
+
+  on_run proc(run: afkd.Run) {
+    kanban.note("@NAME@")
+  }
+}
+"#;
+
+/// The files of configuration `name`: [`CLOUD_LANED`] whose builder runs `every` and waits for
+/// the file `<name>-gate`, with [`LANED_POSTER`], and its own `@acme/kanban` token.
+fn apart(name: &str, every: &str) -> [(&'static str, String); 2] {
+    let daemon = CLOUD_LANED
+        .replacen(
+            "import \"service:interval\"",
+            "import \"service:interval\"\nimport \"@acme/kanban\"",
+            1,
+        )
+        .replace("every     200ms", &format!("every     {every}"))
+        .replace("@HOME@/gate", "@HOME@/@NAME@-gate")
+        .replace("@EXTRA@", LANED_POSTER)
+        .replace("@NAME@", name);
+    [
+        ("daemon.afkd", daemon),
+        (
+            "plugins/@acme/kanban.afkd",
+            settings_file("token", &token_of(name)),
+        ),
+    ]
+}
+
+/// The frame of `configurations`, each its name and its files.
+fn frame_of(home: &Path, configurations: &[(&str, &[(&'static str, String); 2])]) -> String {
+    let files: Vec<(&str, [(&str, &str); 2])> = configurations
+        .iter()
+        .map(|(name, files)| {
+            (
+                *name,
+                files.each_ref().map(|(path, text)| (*path, text.as_str())),
+            )
+        })
+        .collect();
+    let sent: Vec<(&str, &[(&str, &str)])> = files
+        .iter()
+        .map(|(name, files)| (*name, &files[..]))
+        .collect();
+    frame(home, &sent)
+}
+
+/// The daemon log under `home` past its first `from` bytes.
+fn log_since(home: &Path, from: usize) -> String {
+    log(home).get(from..).unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_alone() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    kanban_provider(home.path());
+    let (develop, ops) = (apart("develop", "200ms"), apart("ops", "200ms"));
+    server.set(&frame_of(
+        home.path(),
+        &[("develop", &develop), ("ops", &ops)],
+    ));
+    let daemon = start_daemon(home.path());
+
+    // Both configurations run at once, each held by its own lane alone, and nothing above the
+    // lanes holds one configuration's runs against the other's.
+    eventually_logged(home.path(), "both builders run", || {
+        let mut started = lines(home.path(), "started");
+        started.sort();
+        started == ["develop/builder", "ops/builder"]
+    });
+    // Each poster's call is sent its own configuration's token, never the other's or the
+    // machine's.
+    eventually_logged(home.path(), "both posters' calls", || {
+        let calls = json_lines(home.path(), "calls.jsonl");
+        ["develop", "ops"]
+            .iter()
+            .all(|name| calls.iter().any(|call| call["args"]["text"] == *name))
+    });
+    for call in json_lines(home.path(), "calls.jsonl") {
+        let name = call["args"]["text"].as_str().expect("a text").to_owned();
+        assert_eq!(
+            call["settings"],
+            serde_json::json!({ "token": token_of(&name) }),
+            "{call}"
+        );
+    }
+    eventually("afkd cloud names both", || {
+        cloud_rows(home.path()).contains("\nDaemon        runs develop, ops\n")
+    });
+    assert_eq!(
+        cloud_block(home.path())["configurations"],
+        serde_json::json!(["develop", "ops"])
+    );
+
+    // A save in `develop` while both builds wait: `develop` alone is read again and its builder
+    // staged; `ops` is not read, and its run in flight goes on.
+    let from = log(home.path()).len();
+    let saved = apart("develop", "300ms");
+    server.set(&frame_of(
+        home.path(),
+        &[("develop", &saved), ("ops", &ops)],
+    ));
+    eventually_logged(home.path(), "the save reloads develop", || {
+        log_since(home.path(), from).contains("Service `develop/builder` config changed")
+    });
+    let said = log_since(home.path(), from);
+    assert_eq!(
+        said.matches("configuration develop: config from").count(),
+        1,
+        "{said}"
+    );
+    assert!(!said.contains("configuration ops: config from"), "{said}");
+    assert!(!said.contains("Service `ops/"), "{said}");
+    assert_eq!(runs_of(home.path(), "ops/builder"), 1);
+    assert!(
+        status_row(home.path(), "ops/builder").contains(" busy "),
+        "{}",
+        status_row(home.path(), "ops/builder")
+    );
+    // Its build let go, `develop`'s builder runs again, on the saved config.
+    fs::write(home.path().join("develop-gate"), "").expect("open develop's gate");
+    eventually_logged(home.path(), "develop's builder runs again", || {
+        runs_of(home.path(), "develop/builder") >= 2
+    });
+
+    // Taken out of `ops` while its build waits: that build is let finish, `develop` runs on.
+    let from = log(home.path()).len();
+    server.set(&frame_of(home.path(), &[("develop", &saved)]));
+    eventually_logged(home.path(), "the take-out reloads", || {
+        log_since(home.path(), from).contains("service `ops/builder` removed from config")
+    });
+    let developed = runs_of(home.path(), "develop/builder");
+    eventually_logged(home.path(), "develop runs on beside the drain", || {
+        runs_of(home.path(), "develop/builder") > developed
+    });
+    assert_eq!(runs_of(home.path(), "ops/builder"), 1, "the run was cut");
+    assert!(
+        status_names(home.path()).contains(&"ops/builder".to_owned()),
+        "ops's build in flight was dropped"
+    );
+    let said = log_since(home.path(), from);
+    assert!(
+        !said.contains("configuration develop: config from"),
+        "{said}"
+    );
+    assert!(!said.contains("Service `develop/"), "{said}");
+
+    // Once its run finished, `ops`'s services go, and `develop`'s run on.
+    fs::write(home.path().join("ops-gate"), "").expect("open ops's gate");
+    eventually_logged(home.path(), "ops's services go", || {
+        !status_names(home.path())
+            .iter()
+            .any(|name| name.starts_with("ops/"))
+    });
+    eventually("afkd cloud names develop alone", || {
+        cloud_rows(home.path()).contains("\nDaemon        runs develop\n")
+    });
+    assert_eq!(
+        cloud_block(home.path())["configurations"],
+        serde_json::json!(["develop"])
+    );
+    let developed = runs_of(home.path(), "develop/builder");
+    eventually_logged(home.path(), "develop runs on after the drop", || {
+        runs_of(home.path(), "develop/builder") > developed
+    });
+    assert_eq!(
+        runs_of(home.path(), "ops/builder"),
+        1,
+        "ops ran after the drop"
+    );
+
+    // Each configuration's runs are kept under its own root, and its builder worked in that
+    // root's working dir; neither root holds the other's.
+    let runs = state_dir(home.path()).join("runs");
+    for (name, other) in [("develop", "ops"), ("ops", "develop")] {
+        let kept = runs.join(name).join("builder");
+        let held = fs::read_dir(&kept).map_or(0, Iterator::count);
+        assert!(
+            held >= 1,
+            "no run of {name}'s builder in {}",
+            kept.display()
+        );
+        let work = fs::canonicalize(runs.join(name).join(".work")).expect("the working dir");
+        let pwd = lines(home.path(), &format!("{name}-pwd"));
+        assert!(
+            !pwd.is_empty() && pwd.iter().all(|dir| Path::new(dir) == work),
+            "{name} worked in {pwd:?}, not {}",
+            work.display()
+        );
+        assert_eq!(
+            files_holding(&runs.join(name), &format!("{other}/")),
+            Vec::<PathBuf>::new(),
+            "{name}'s root holds {other}'s"
         );
     }
 

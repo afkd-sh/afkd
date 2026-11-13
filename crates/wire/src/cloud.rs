@@ -119,9 +119,8 @@ pub struct CloudStatus {
     pub server: String,
     /// Where the link stands.
     pub link: LinkState,
-    /// The configurations whose configs the daemon runs, their names joined by `, `, `None`
-    /// for none.
-    pub configuration: Option<String>,
+    /// The configurations whose configs the daemon runs, by name; empty for none.
+    pub configurations: Vec<String>,
     /// Whether the daemon has taken an assignment since it started: a frame the server sent, or
     /// none in its place once the server refused it or a reload came first; `false` until then.
     pub assigned: bool,
@@ -487,7 +486,7 @@ mod tests {
 
         // A block written before a daemon had it to say reads as paid for.
         let block: CloudStatus = serde_json::from_str(
-            r#"{"server":"https://app.afkd.sh","link":"connected","configuration":null,"assigned":true,"reason":null,"since_ms":1762900000000,"fault":null,"installing":null}"#,
+            r#"{"server":"https://app.afkd.sh","link":"connected","configurations":[],"assigned":true,"reason":null,"since_ms":1762900000000,"fault":null,"installing":null}"#,
         )
         .unwrap();
         assert!(!block.unpaid);
@@ -507,7 +506,7 @@ mod tests {
     fn a_cloud_block_without_a_fault_or_an_install_reads_as_neither() {
         // The block a daemon writes that has never had either to say.
         let block: CloudStatus = serde_json::from_str(
-            r#"{"server":"https://app.afkd.sh","link":"connected","configuration":"媒体 builds","assigned":true,"reason":null,"since_ms":1762900000000}"#,
+            r#"{"server":"https://app.afkd.sh","link":"connected","configurations":["媒体 builds","ops"],"assigned":true,"reason":null,"since_ms":1762900000000}"#,
         )
         .unwrap();
         assert_eq!(

@@ -42,7 +42,8 @@ use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
 use crate::cloud::link::LinkEvent;
 use crate::cloud::transport::{Connect, Tungstenite};
 use crate::cloud::{
-    Applied, ConfigSource, Daemon as CloudDaemon, InstallOutcome, Installed, Machine,
+    of_configuration, Applied, ConfigSource, Daemon as CloudDaemon, InstallOutcome, Installed,
+    Machine,
 };
 use crate::companion::{Companions, Limits};
 use crate::configurations::{self, Admitted, Candidate};
@@ -542,8 +543,8 @@ pub fn run_headless(
         )
     };
 
-    // Block until the drain, servicing reloads and the link. While an assignment waits for a
-    // drain, look every tick whether it has settled.
+    // Block until the drain, servicing reloads and the link. While a configuration drains, look
+    // every tick whether it has settled.
     loop {
         // Say how the link stands and what it runs before blocking: only a wake changes either.
         reporter.set_cloud(machine.as_ref().map(Machine::status));
@@ -786,12 +787,14 @@ fn headless_reload(
             let build = build(&providers, crate::load(path, &providers));
             (providers, build)
         }
-        // Each configuration loads from memory against this machine's plugins, apart from the
-        // others, and runs beside them only if it builds there; one that does not keeps its
-        // last good config, or runs nothing, and is its fault alone.
+        // Each configuration read loads from memory against this machine's plugins, apart from
+        // the others, and runs beside them only if it builds there; one that does not keeps its
+        // last good config, or runs nothing, and is its fault alone. One unchanged runs on the
+        // config it runs, unread, and is admitted first, so a save elsewhere cannot evict it.
         ConfigSource::Cloud {
             server,
             configurations: sent,
+            unchanged,
             refused,
         } => {
             let providers = discover()?;
@@ -806,28 +809,33 @@ fn headless_reload(
                 );
                 return Err(why);
             };
-            let candidates = sent
-                .iter()
-                .map(|(name, files)| {
-                    log_detail(&format!("configuration {name}: config from {server}"));
-                    let new = match refused.get(name) {
-                        Some(why) => Err(why.clone()),
-                        None => configurations::prepare(
-                            name,
-                            files,
-                            &providers,
-                            process_groups.has_confiner(),
-                            state_dir,
-                        ),
-                    };
-                    Candidate {
-                        name: name.clone(),
-                        new,
-                        last_good: cor.configurations.get(name).cloned(),
-                    }
+            let unread = unchanged.iter().filter_map(|name| {
+                let config = cor.configurations.get(name)?;
+                Some(Candidate {
+                    name: name.clone(),
+                    new: Ok(config.clone()),
+                    last_good: Some(config.clone()),
                 })
-                .collect();
-            admitted = configurations::admit(&providers, candidates);
+            });
+            let read = sent.iter().map(|(name, files)| {
+                log_detail(&format!("configuration {name}: config from {server}"));
+                let new = match refused.get(name) {
+                    Some(why) => Err(why.clone()),
+                    None => configurations::prepare(
+                        name,
+                        files,
+                        &providers,
+                        process_groups.has_confiner(),
+                        state_dir,
+                    ),
+                };
+                Candidate {
+                    name: name.clone(),
+                    new,
+                    last_good: cor.configurations.get(name).cloned(),
+                }
+            });
+            admitted = configurations::admit(&providers, unread.chain(read).collect());
             let build = build(&providers, Ok(std::mem::take(&mut admitted.config)));
             (providers, build)
         }
@@ -871,8 +879,13 @@ fn headless_reload(
             // Put every lane back to its declared capacity, above the no-op fast path: an
             // operator's runtime `+` leaves the file untouched, so the reload meant to undo
             // it is exactly one that behaves and renders the same. Only the two failure arms
-            // leave the live lanes alone.
-            let lanes = reassert_lanes(queues, &new.queues, host, log_detail);
+            // leave the live lanes alone, and so does a configuration not read again: its
+            // lanes stay declared, at the capacity they have.
+            let reassert = |lane: &str| {
+                !matches!(source, ConfigSource::Cloud { unchanged, .. }
+                    if unchanged.iter().any(|name| of_configuration(lane, name)))
+            };
+            let lanes = reassert_lanes(queues, &new.queues, host, log_detail, reassert);
 
             // No-op only if the config behaves the same and every card renders the same:
             // an `icon` change or a respelled duration is invisible to the first and visible
@@ -1200,23 +1213,26 @@ fn narrate_reload(
     }
 }
 
-/// Writes every declared lane's capacity back onto the live registry, narrating and
-/// broadcasting only the lanes that moved: an operator's runtime `+` lives in memory alone, so
-/// no config comparison can see it. A slot-less lane counts as unmoved. Returns how many moved,
-/// which the verdict carries as its own clause: every footer holds one line, so the lane flash
-/// is overwritten in the same millisecond.
+/// Records every declared lane on the live registry and writes the declared capacity back onto
+/// each one `reassert` accepts, narrating and broadcasting only the lanes that moved: an
+/// operator's runtime `+` lives in memory alone, so no config comparison can see it. A
+/// slot-less lane counts as unmoved. Returns how many moved, which the verdict carries as its
+/// own clause: every footer holds one line, so the lane flash is overwritten in the same
+/// millisecond.
 fn reassert_lanes(
     queues: &QueueRegistry,
     declared: &[afkd_lang::Queue],
     host: Option<&SocketHost>,
     log_detail: impl Fn(&str),
+    reassert: impl Fn(&str) -> bool,
 ) -> usize {
     // Read before the apply, so "moved" is a fact about the registry.
     let before: Vec<(&str, usize)> = declared
         .iter()
+        .filter(|q| reassert(&q.name))
         .filter_map(|q| Some((q.name.as_str(), queues.existing(&q.name)?.capacity())))
         .collect();
-    queues.apply_capacity(declared);
+    queues.apply_capacity_where(declared, &reassert);
     let mut moved = 0;
     for (name, was) in before {
         let Some(now) = queues.existing(name).map(|slot| slot.capacity()) else {
@@ -1871,7 +1887,7 @@ impl DaemonDialer for NoDialer {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
     use afkd_engine::sync::StopToken;
@@ -3180,10 +3196,23 @@ mod tests {
         state: &Path,
     ) -> Result<Applied, String> {
         let daemon = Arc::new(DaemonLog::disabled());
+        cloud_reload_over(cor, sent, &[], &QueueRegistry::new(), state, &daemon)
+    }
+
+    /// [`cloud_reload`] that keeps the configurations `unchanged` running unread, onto the lanes
+    /// `queues`, its lines in the daemon log `daemon`.
+    fn cloud_reload_over(
+        cor: &mut ConfigOfRecord,
+        sent: &[(&str, &str)],
+        unchanged: &[&str],
+        queues: &Arc<QueueRegistry>,
+        state: &Path,
+        daemon: &Arc<DaemonLog>,
+    ) -> Result<Applied, String> {
         let reporter = Arc::new(HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
-            Arc::clone(&daemon),
+            Arc::clone(daemon),
             Arc::new(NoDialer),
         ));
         // Held, not dropped: the apply path sends each added service's `Insert` down it.
@@ -3196,17 +3225,19 @@ mod tests {
                 ((*name).to_owned(), files)
             })
             .collect();
+        let unchanged: BTreeSet<String> = unchanged.iter().map(|name| (*name).to_owned()).collect();
         headless_reload(
             ConfigSource::Cloud {
                 server: "https://app.afkd.example",
                 configurations: &configurations,
+                unchanged: &unchanged,
                 refused: &BTreeMap::new(),
             },
             &PluginsRoot::default(),
             Some(state),
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
-            &QueueRegistry::new(),
+            queues,
             &ProviderSettings::new(BTreeMap::new()),
             &control,
             &reporter,
@@ -3214,10 +3245,94 @@ mod tests {
             cor,
             LogFormat::Console,
             None,
-            &daemon,
-            &test_autoscale(&reporter, &control, &daemon),
+            daemon,
+            &test_autoscale(&reporter, &control, daemon),
             None,
         )
+    }
+
+    #[test]
+    fn a_reload_reads_only_the_configurations_sent_and_keeps_the_others() {
+        let state = tempfile::tempdir().expect("a state dir");
+        let home = tempfile::TempDir::new().expect("a home");
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            LogFormat::Console,
+            Arc::new(SystemLogClock::new()),
+        ));
+        let queues = QueueRegistry::new();
+        let mut cor = ConfigOfRecord::default();
+        // The configuration's builder every `every`, on its lane `heavy` of one.
+        let laned = |every: &str| {
+            let src = configuration_src(false)
+                .replace("  every 1h\n", &format!("  every {every}\n  queue heavy\n"));
+            format!("{src}\n// 重い — the configuration's lane\nheavy :: queue {{ capacity 1 }}\n")
+        };
+        cloud_reload_over(
+            &mut cor,
+            &[("develop", &laned("1h")), ("ops", &laned("1h"))],
+            &[],
+            &queues,
+            state.path(),
+            &daemon,
+        )
+        .expect("both apply");
+        let develop_before = cor.configurations["develop"].clone();
+        let ops_before = cor.configurations["ops"].clone();
+        // An operator widened both lanes from `afkd top`.
+        for lane in ["develop/heavy", "ops/heavy"] {
+            queues.slot(lane).set_capacity(4);
+        }
+        let before = daemon_log_lines(home.path()).len();
+
+        // `develop` saved: it alone is read. `ops`'s files are not sent, and it runs on.
+        let applied = cloud_reload_over(
+            &mut cor,
+            &[("develop", &laned("2h"))],
+            &["ops"],
+            &queues,
+            state.path(),
+            &daemon,
+        )
+        .expect("the save applies");
+        assert_eq!(applied.services, ["develop/builder", "ops/builder"]);
+        assert!(applied.faults.is_empty(), "{:?}", applied.faults);
+        assert_eq!(cor.configurations["ops"], ops_before);
+        assert_ne!(
+            cor.configurations["develop"], develop_before,
+            "the save did not apply"
+        );
+        let lines = daemon_log_lines(home.path());
+        let said = &lines[before..];
+        let says = |text: &str| said.iter().any(|line| line.contains(text));
+        assert!(says("configuration develop: config from"), "{said:?}");
+        assert!(
+            !says("configuration ops: config from"),
+            "ops was read: {said:?}"
+        );
+        assert!(says("Service `develop/builder` config changed"), "{said:?}");
+        assert!(!says("ops/builder"), "ops's builder was touched: {said:?}");
+
+        // `develop`'s lane goes back to what its file declares; `ops`'s keeps the operator's
+        // width, and is still a lane the daemon declares, for `afkd queue` and the census.
+        assert_eq!(queues.slot("develop/heavy").capacity(), 1);
+        assert_eq!(queues.slot("ops/heavy").capacity(), 4);
+        assert!(
+            says("queue `develop/heavy` capacity back to the declared 1 (was 4)"),
+            "{said:?}"
+        );
+        assert!(!says("queue `ops/heavy`"), "{said:?}");
+        let declared: Vec<String> = queues.declared().into_iter().map(|q| q.name).collect();
+        assert_eq!(declared, ["develop/heavy", "ops/heavy"]);
+        let readings: Vec<(String, usize)> = queues
+            .readings()
+            .into_iter()
+            .map(|reading| (reading.name, reading.capacity))
+            .collect();
+        assert_eq!(
+            readings,
+            [("develop/heavy".to_owned(), 1), ("ops/heavy".to_owned(), 4)]
+        );
     }
 
     #[test]
