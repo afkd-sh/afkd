@@ -169,7 +169,7 @@ run_check :: proc(name: str, dir := ".") -> bool {
 - A setting whose list value ends in `,` continues on the next line. Blank lines and comment lines in between are skipped, and the next item either ends the value or carries it on with another `,`.
 - `\` continues a line only on a `$` line, where it belongs to the shell (§4.10).
 
-`jail :: sandbox { network off; read_only [ "/srv" ] }` is two settings, and without the `;` it is an error. `afkd fmt` puts `;`-separated items on lines of their own, so the examples on this page never show one.
+`jail :: sandbox { network []; read_only [ "/srv" ] }` is two settings, and without the `;` it is an error. `afkd fmt` puts `;`-separated items on lines of their own, so the examples on this page never show one.
 
 ```afkd
 import "afkd"
@@ -2384,7 +2384,7 @@ repo_dirs :: proc() -> List[str] {
 DIRS :: repo_dirs()
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write DIRS
   read_only  "/usr/", "/etc/ssl/"
 }
@@ -2423,7 +2423,7 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
 - **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, an interpolated string, a list or map literal, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
-- **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `network off`, `keep_runs on_fail`, `priority high`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
+- **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `keep_runs on_fail`, `priority high`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
 - **Lists without brackets.** A key typed as a `List` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
@@ -2482,7 +2482,7 @@ repo_dirs :: proc() -> List[str] {
 }
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write repo_dirs()
   read_only  "/usr/", "/etc/ssl/"
 }
@@ -3532,7 +3532,7 @@ groom :: service(kanban) {
 At run time:
 
 - **The process that runs the agent serves its tools.** The daemon serves a service's, and a script run with `afkd FILE` serves its own, with no daemon. Each call to an agent with tools opens a tool server of its own, which lives as long as the call, so two scripts, two services or two agents running at once never reach each other's procs. The agent's CLI reaches it as an MCP server named `afkd`, through `afkd tool-proxy` (see [the CLI](../cli.md)), so `run_check` is `mcp__afkd__run_check` to the agent.
-- **It reaches the agent in its sandbox.** The server is a socket in a private directory, not a port, and a confined agent is given that directory and the afkd binary, so an agent in a `network off` sandbox (§8) still calls its tools.
+- **It reaches the agent in its sandbox.** The server is a socket in a private directory, not a port, and a confined agent is given that directory and the afkd binary, so an agent in a `network []` sandbox (§8) still calls its tools.
 - **Without a prompt.** The agent may call every tool without asking, whatever its `allow` and `permission_mode` say. `deny` still wins, in every mode (§7.2).
 - **A tool call runs as the caller's code.** The proc runs in the context of the call that sent to the agent, as §6.5 says: the same work dir, env and sandbox, inside the same `with` scopes. Its node is under the agent's in the run tree. It may call an agent of its own, so an agent can start a subagent.
 - **A failing tool answers with why.** A proc that fails, whether by `fail`, a fault or a timeout of its own, such as a command's `timeout` it fails on, answers the agent with the failure's message, `<file>:<line>: <message>`, as a tool error, and the agent's call goes on. The run does not fail by it.
@@ -3566,7 +3566,7 @@ A sandbox is a named confinement policy for the commands and agents that run ins
 
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `network` | `off`, `loopback` or `host` | `off` | `off` has no network at all, `loopback` a loopback of its own, isolated from the host's, and `host` the host's network |
+| `network` | `List[str]` of `name:port` entries | `[ ]` | what the sandbox may connect to and listen on; nothing else is reached |
 | `read_only` | `List[str]` of absolute paths | `[ ]` | bound read-only |
 | `read_write` | `List[str]` of absolute paths | `[ ]` | bound read-write |
 | `memory` | a size string, such as `"8G"` | half of afkd's own memory limit, or of the machine's RAM | a ceiling on each command and agent |
@@ -3582,17 +3582,27 @@ A sandbox is a named confinement policy for the commands and agents that run ins
 - A `read_write` path at or under `/dev` is bound as a device, and a `read_only` one as a plain file.
 - A sandbox is a value of type `afkd.Sandbox` (§2.8). Its name is `lower_snake`, and it may be declared in a block of code as a local definition (§5.6).
 
+The network:
+
+- **An entry is `name:port`.** The name is a host name (`"github.com:443"`), `*` for every name (`"*:443"`), `*.` before a name for every name with one or more labels in front of it (`"*.crates.io:443"` reaches `index.crates.io`, not `crates.io`), an IP address (`"192.0.2.10:22"`, an IPv6 one in brackets), or `localhost`, the machine's own loopback. The port is a number, 1 to 65535. `localhost:*` alone takes every port.
+- **Nothing else is reached.** A sandbox reaches only what its list names. `network [ ]`, and a sandbox that sets no network, reach nothing, the machine's localhost included: nothing in it connects or listens.
+- **The machine's own network.** A sandbox has no network of its own, so its `localhost` is the machine's. A `localhost:<port>` entry lets it connect to that port, such as the machine's Postgres at `"localhost:5432"`, and listen on it, so a server it starts there is reached from the machine. It listens on the loopback only, never on `0.0.0.0` or another address. Only a `localhost` entry, or one that writes the `.localhost` name asked for (`"api.localhost:8080"`, `"*.localhost:8080"`), reaches the loopback; `*` never does, by any name.
+- **Names go through afkd's proxy.** A name is reached at that name and port and never at any other address on that port. afkd runs a proxy outside the sandbox, which checks the name each connection asks for and resolves it itself, and gives the sandbox its address in `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` and their lowercase forms, with `NO_PROXY` naming the loopback. A tool that reads them reaches a listed name; one that does not, and connects to an address of its own, is refused. The sandbox has no DNS of its own. `git` reaches a listed `github.com:22` through `GIT_SSH_COMMAND`, which afkd sets unless the step sets its own, and plain `ssh` to a name with `-o ProxyCommand="afkd sandbox-connect %h %p"`. An IP-address entry is reached at that address directly.
+- **No UDP.** Only TCP leaves a sandbox.
+- **A refusal is named.** A connection the list does not name is refused at once, and the step's stderr says so, as in `afkd: sandbox refused github.com:443, which its network list does not name`.
+- **What it needs.** A sandbox needs Linux 6.12 or later, for Landlock; one with a list also needs seccomp notifications and pidfds, which that kernel has. Where they are missing, a confined step fails closed and says what is missing.
+
 ```afkd
 REPO :: "/srv/afkd"
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "api.anthropic.com:443", "github.com:22", "*.crates.io:443", "localhost:5432"
   read_write REPO, "/srv/キャッシュ"
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
 offline :: sandbox {
-  network off
+  network [ ]
 }
 
 gpu :: sandbox {
@@ -3600,7 +3610,7 @@ gpu :: sandbox {
 }
 
 build_jail :: sandbox {
-  network    off
+  network    [ ]
   read_write REPO
   read_only  "/usr/", "/etc/"
   memory     "8G"
@@ -3612,8 +3622,14 @@ build_jail :: sandbox {
 
 - `sandbox "<name>" sets none of network, read_only and read_write`. Hint: `set at least one of them`.
 - `read_only takes an absolute path, not "./相対"`, and the same for `read_write`. Hint: `start it with /; a relative path, "." included, is an error here`.
-- `network has no value "loopbak"`, with the note `network takes off, loopback or host`. Hint: `did you mean "loopback"?`.
-- `network has no value "none"`, with the note `network takes off, loopback or host`. Hint: `write network off`.
+- `network has no value "host"`, with the note `network takes a list of name:port entries`. Hint: `list the names and ports it reaches, as network [ "github.com:443" ]`. For `loopback` the hint is `list the localhost ports it uses, as network [ "localhost:8080" ]`, and for `off` and `none` it is `nothing to reach is written network []`.
+- `unknown name "loopbak"`, with the same note. Hint: `write its entries, as network [ "github.com:443" ]`.
+- `"github.com" is not a network entry: the entry has no port`. Hint: `add one, as "github.com:443"`.
+- `"github.com:https" is not a network entry: the port is not a number`. Hint: `write it as a number, as "github.com:443"`.
+- `"github.com:*" is not a network entry: only localhost takes * as its port`. Hint: `name the port, as "github.com:443"`.
+- `"127.0.0.1:5432" is not a network entry: the loopback is written localhost`. Hint: `write "localhost:5432"`.
+- `"x:0" is not a network entry: the port must be 1 to 65535`.
+- `"git hub.com:443" is not a network entry: the name is not a host name`. Hint: `write a name such as "github.com:443"`.
 - `memory takes a size such as "8G", not "8 GB"`, and the same for `swap`. Hint: `write a whole number and one of K, M, G or T, counted in 1024s`.
 - `memory must be more than 0`. Hint: `a step with no memory cannot start; leave memory out for the default`.
 - Warning: `the run's scratch dir is bound automatically`, for a listed `run.scratch_dir`. Hint: `remove it: every sandbox binds the run's scratch dir read-write`.
@@ -3622,10 +3638,11 @@ build_jail :: sandbox {
 
 - **To a service.** The setting `sandbox repo_jail` confines every slot of the service (§10.2): `on_start`, `on_stop`, `on_run`, and a tracker's hooks. A plugin action a slot calls still runs in the plugin's own process: the sandbox confines the slot's commands and agents, not the plugin.
 - **To a block.** `with sandbox(repo_jail) { … }` confines one block (§4.12).
-- **Nesting tightens.** Nested sandboxes compose by meet: the network is the narrower of the two, the paths are those both bind, each with the lesser access, and the memory and swap ceilings are the lower of the two. An inner scope never widens the outer one.
+- **Nesting tightens.** Nested sandboxes compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, and the memory and swap ceilings are the lower of the two. An inner scope never widens the outer one, and an inner sandbox that sets no network takes the outer one's.
 - **Into calls.** The confinement reaches every proc called inside it and every agent called, calls on a session included (§6.5).
 - **A process tree per step.** Each confined command runs in its own pid namespace, so its process tree ends with it, and its pids are its own.
-- **To a request afkd sends itself.** An `http` call is sent by afkd, not by a confined process, so it reads the composed network itself: under `off` or `loopback` it sends nothing and returns an `http.Error` naming the sandbox, since a sandbox's loopback is its own and not the host's, and under `host` it sends (§14.17).
+- **To a request afkd sends itself.** An `http` call is sent by afkd, not by a confined process, so it checks the URL's host and port against every list itself, and each redirect before it follows it. Where every list names them it sends, through the daemon's own proxy if it has one; anywhere else it sends nothing and returns an `http.Error` naming the sandbox whose list does not (§14.17).
+- **afkd inside a sandbox.** An afkd that itself runs inside a sandbox with a network list, or with an empty network, cannot start a sandbox with a list: the kernel allows one seccomp supervisor per process, and the outer empty network allows afkd no proxy. Such a step fails closed and says which. A sandbox with an empty network starts anywhere.
 - A service whose `work_dir` is not at or under a path its sandbox binds is a warning: its commands would start in a directory they cannot see.
 
 ```afkd
@@ -3633,13 +3650,13 @@ import "afkd"
 import "service:manual"
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "static.crates.io:443", "index.crates.io:443"
   read_write "/srv/app"
   read_only  "/usr/", "/etc/ssl/"
 }
 
 no_network :: sandbox {
-  network off
+  network [ ]
 }
 
 ship :: service(manual) {
@@ -3827,7 +3844,7 @@ import "std:fs"
 REPO :: "/srv/afkd"
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write REPO
 }
 
@@ -6361,7 +6378,7 @@ main :: proc(args: List[str]) {
 - **The body read** is decoded as UTF-8, a byte that is not one read as U+FFFD, so a body that is not text is still a response. A body over 16 MiB (16 777 216 bytes), after any decompression, is an error, as `json`'s text limit is (§14.10).
 - **Redirects** are followed, at most 10 of them, and an 11th is an error. A 301, 302 or 303 is followed as a `GET`, a `HEAD` staying one. A 307 or 308 keeps the method, and one answering a `POST`, `PUT`, `PATCH` or `DELETE` is the error `redirect failed`, since its body is not sent again.
 - **`timeout`** bounds the whole call, redirects and the body included: `30s` by default, and `0s` gets no answer at all. A negative timeout fails the run.
-- **The sandbox's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call reads the network of the sandbox it runs in, composed as nested sandboxes compose. Under `network off` or `network loopback` it sends nothing and returns an `http.Error` that names the sandbox whose own `network` decided it: a sandbox's loopback is its own, so the host's loopback is not it. Under `network host`, or outside any sandbox, it sends.
+- **The sandbox's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call checks the URL's host and port against the network list of every sandbox it runs in, and checks each redirect before it follows it. Where every list names them, or outside any sandbox, it sends. Anywhere else it sends nothing and returns an `http.Error` that names the sandbox whose list does not name them. The loopback, as `localhost`, `127.0.0.1`, `[::1]` or a `.localhost` name, is named only as an entry names it. The check reads the URL's name, not where the daemon's resolver sends it: a listed name that resolves to the loopback is reached, as afkd itself sends the request.
 - **Each call is a node of the run tree**, labelled with its method and host, as `GET api.acme.example`, and, once an answer comes, its status, as `GET api.acme.example 200` (§17.7). The label never holds the URL's path, query or password. A call with no answer is a failed node.
 - Each call returns a result, read with `match` or `??` (§4.13).
 
@@ -6415,7 +6432,7 @@ main :: proc(args: List[str]) {
 - `http.get is a function`, for `http.get` read without a call. Hint: `call it: http.get(…)`.
 - `unknown name "post"`, for a bare `post(…)`. Hint: `did you mean "http.post()"?`, with the file's `as` name for `std:http`, and the same for `request`. A bare `get(…)` hints `did you mean "http.get()"?` in a file that imports `std:http` and not `std:env`, `did you mean "env.get()"?` in one that imports only `std:env`, and `did you mean "env.get()" or "http.get()"?` in one that imports neither.
 - `http is not imported in this file` (§12.5).
-- The call's error, an `http.Error` whose `message` says why no answer came: `not sent: sandbox "offline" has network off`; `not sent: sandbox "lab" has network loopback, which reaches only the sandbox's own loopback`; `no answer within 30s`, with the call's timeout; `more than 10 redirects`; `redirect failed`; `the response body is over the 16 MiB limit`; `connection refused`; `host not found`; `invalid url "<url>": <why>`; `invalid header name "<name>"`; `invalid value for header "<name>"`; `invalid method "<method>"`; and the client's own words for any other failure, such as a TLS one.
+- The call's error, an `http.Error` whose `message` says why no answer came: `not sent: sandbox "offline" does not list api.example.com:443`; `no answer within 30s`, with the call's timeout; `more than 10 redirects`; `redirect failed`; `the response body is over the 16 MiB limit`; `connection refused`; `host not found`; `invalid url "<url>": <why>`; `invalid header name "<name>"`; `invalid value for header "<name>"`; `invalid method "<method>"`; and the client's own words for any other failure, such as a TLS one.
 - Fails the run: `http.get's timeout cannot be negative`, and the same for `http.post` and `http.request`.
 
 ### 14.18 `path`

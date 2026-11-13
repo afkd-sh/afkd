@@ -19,7 +19,7 @@ repo_dirs :: proc() -> List[str] {
 DIRS :: repo_dirs()
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write DIRS
   read_only  "/usr/", "/etc/ssl/"
 }

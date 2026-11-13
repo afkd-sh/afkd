@@ -190,7 +190,7 @@ fn main(rest: &str) -> String {
 #[test]
 fn none_is_no_settings_word_and_password_nil_stays() {
     // lang-v2 §9.4, §10.1, §17.1: `nil` is the one spelling of an absent value, so a sandbox
-    // with no network is `network off`, an agent that starts a new conversation every send
+    // with no network is an empty list, an agent that starts a new conversation every send
     // is `session=.fresh`, and a written `none` for either is an error whose hint names the
     // word or member to write. `password nil` stays valid.
     let config = |network: &str, session: &str| {
@@ -214,8 +214,8 @@ fn none_is_no_settings_word_and_password_nil_stays() {
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     for line in [
         "error: network has no value \"none\"",
-        "hint: write network off",
-        "note: network takes off, loopback or host",
+        "hint: nothing to reach is written network []",
+        "note: network takes a list of name:port entries",
         "error: enum { fresh, per_item, shared } has no member \"none\"",
         "hint: its members are .fresh, .per_item and .shared",
     ] {
@@ -223,11 +223,86 @@ fn none_is_no_settings_word_and_password_nil_stays() {
     }
     assert_eq!(stderr.matches("error: ").count(), 2, "{stderr}");
 
-    let dir = dir_with_config(&config("off", "fresh"));
+    let dir = dir_with_config(&config("[]", "fresh"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(!stderr.contains("error: "), "{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
+    // lang-v2 §10.1: `network` lists the `name:port` entries a sandbox reaches. Each old
+    // word, and each entry that is not one, is an error whose hint says how to write it.
+    let jail = |network: &str| {
+        main(&format!(
+            "jail :: sandbox {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n\n{}",
+            service(
+                "notes",
+                "manual",
+                "",
+                "    with sandbox(jail) {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    $ echo done\n",
+            )
+        ))
+    };
+    for (network, lines) in [
+        (
+            "off",
+            &[
+                "error: network has no value \"off\"",
+                "hint: nothing to reach is written network []",
+            ][..],
+        ),
+        (
+            "loopback",
+            &["hint: list the localhost ports it uses, as network [ \"localhost:8080\" ]"],
+        ),
+        (
+            "host",
+            &["hint: list the names and ports it reaches, as network [ \"github.com:443\" ]"],
+        ),
+        (
+            "[ \"api.anthropic.com:443\", \"github.com\" ]",
+            &[
+                "error: \"github.com\" is not a network entry: the entry has no port",
+                "hint: add one, as \"github.com:443\"",
+            ],
+        ),
+        (
+            "\"github.com:https\"",
+            &[
+                "error: \"github.com:https\" is not a network entry: the port is not a number",
+                "hint: write it as a number, as \"github.com:443\"",
+            ],
+        ),
+        (
+            "\"github.com:*\"",
+            &[
+                "error: \"github.com:*\" is not a network entry: only localhost takes * as its port",
+                "hint: name the port, as \"github.com:443\"",
+            ],
+        ),
+        (
+            "\"127.0.0.1:5432\"",
+            &[
+                "error: \"127.0.0.1:5432\" is not a network entry: the loopback is written localhost",
+                "hint: write \"localhost:5432\"",
+            ],
+        ),
+    ] {
+        let dir = dir_with_config(&jail(network));
+        let (stdout, stderr, code) = validate(dir.path());
+        assert_eq!(code, Some(1), "{network}: {stdout}{stderr}");
+        for line in lines {
+            assert!(stderr.contains(line), "{network}: {line}:\n{stderr}");
+        }
+        assert_eq!(stderr.matches("error: ").count(), 1, "{network}: {stderr}");
+    }
+    let dir = dir_with_config(&jail(
+        "[ \"api.anthropic.com:443\", \"*.crates.io:443\", \"192.0.2.10:22\", \"localhost:*\" ]",
+    ));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
 }
 
 #[test]

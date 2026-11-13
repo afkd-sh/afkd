@@ -94,10 +94,17 @@ pub fn select_confiner(config: &Config) -> ConfinerSelection {
 /// chokepoint.
 pub(crate) fn joined_confiner() -> ConfinerSelection {
     if bwrap_available() {
-        ConfinerSelection::Confiner(Box::new(afkd_bwrap::BwrapConfiner))
+        ConfinerSelection::Confiner(bwrap_confiner())
     } else {
         ConfinerSelection::Unconfined
     }
+}
+
+/// The `bwrap` backend, starting each sandbox through this afkd binary's network launcher.
+pub(crate) fn bwrap_confiner() -> Box<dyn Confiner> {
+    Box::new(afkd_bwrap::BwrapConfiner::new(
+        afkd_system::tools::afkd_binary(),
+    ))
 }
 
 /// The pure selection over the host facts: the first sandboxed service, if any, and whether
@@ -111,7 +118,7 @@ fn decide_confiner(
     };
 
     if backend_available {
-        return ConfinerSelection::Confiner(Box::new(afkd_bwrap::BwrapConfiner));
+        return ConfinerSelection::Confiner(bwrap_confiner());
     }
 
     ConfinerSelection::Refused(ConfinementUnavailable {
@@ -191,7 +198,7 @@ mod tests {
         let cfg = load_src(
             r#"import "afkd"; import "service:interval"
 
-repo_only :: sandbox { network off; read_write [ "/repo" ] }
+repo_only :: sandbox { network []; read_write [ "/repo" ] }
 
 s :: service(interval) {
   every 1h

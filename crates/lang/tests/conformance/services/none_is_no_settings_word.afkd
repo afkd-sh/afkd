@@ -1,11 +1,11 @@
 // case: fail
 // spec: 9.1, 9.4, 10.1
-// No setting takes none: a sandbox's no network is off, an agent's cold start is .fresh,
-// and the hint names that word or member.
+// No setting takes none: a sandbox's no network is an empty list, an agent's cold start is
+// .fresh, and the hint names that list or member.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 jail :: sandbox {
-  network    none // error: network has no value "none" // hint: write network off // note: network takes off, loopback or host
+  network    none // error: network has no value "none" // hint: nothing to reach is written network [] // note: network takes a list of name:port entries
   read_write "/srv/リポジトリ"
 }
 

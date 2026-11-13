@@ -1,7 +1,7 @@
 //! The tool server an agent's CLI reaches its procs by (lang-v2 §9.8), on this machine: a
 //! Unix socket in a fresh `0700` directory per send, and the bridge the CLI starts as its
 //! stdio MCP server, `afkd tool-proxy <socket>`, which moves bytes between the two. A file
-//! socket, not a TCP port, so a confined agent with its network off reaches it once its
+//! socket, not a TCP port, so a confined agent whose network reaches nothing gets to it once its
 //! directory is bound.
 
 use std::ffi::OsStr;
@@ -64,6 +64,14 @@ fn open_in(base: &Path, running: PathBuf) -> Result<Box<dyn ToolListener>, Strin
         command,
         dir,
     }))
+}
+
+/// The afkd binary this process runs, as [`bridge_binary`] reads the path the kernel reports
+/// for it: what a sandbox starts through (ADR-0084) and a confined agent's bridge runs.
+/// `None` when the kernel reports no path.
+#[must_use]
+pub fn afkd_binary() -> Option<PathBuf> {
+    std::env::current_exe().ok().map(bridge_binary)
 }
 
 /// The afkd binary the bridge runs, given `running`, the path the kernel reports for this

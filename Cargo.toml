@@ -12,6 +12,7 @@ members = [
 
     # backends: implement a core seam for one mechanism
     "crates/bwrap",    # Confiner impl for bubblewrap
+    "crates/netguard", # a sandbox's network walls: Landlock, the seccomp supervisor, the proxy
 
     # plugin spine: the unit-drive base a plugin trigger runs on
     "crates/drive",    # poll → claim → attempt spine a plugin trigger runs on
@@ -33,7 +34,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.629"
+version = "0.2.630"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 homepage = "https://afkd.sh"
@@ -136,6 +137,7 @@ afkd-system = { path = "crates/system" }
 
 # backends
 afkd-bwrap = { path = "crates/bwrap" }
+afkd-netguard = { path = "crates/netguard" }
 
 # plugin spine
 afkd-drive = { path = "crates/drive" }

@@ -1,21 +1,21 @@
 // case: run
 // spec: 14.17, 10.2
-// A request afkd sends itself reads the network of the sandbox it runs in, composed by meet:
-// under `off` or `loopback` nothing is sent, and the error names the sandbox whose own
-// setting decided, an inner one that tightens an outer `host` included. A sandbox's loopback
-// is its own, so the host's port is never reached. The call is an `.err`, and the run goes on.
+// A request afkd sends itself goes only where every network list of the sandboxes it runs
+// in names: anywhere else nothing is sent, and the error names the sandbox whose list does
+// not name it, an inner one that tightens a wider outer list included. The loopback is
+// reached only by a localhost entry for its port. The call is an `.err`, and the run goes on.
 import "afkd"; import "service:manual"; import "std:http"
 
 offline :: sandbox {
-  network off
+  network [ ]
 }
 
 lab :: sandbox {
-  network loopback
+  network "localhost:8080"
 }
 
 wide :: sandbox {
-  network host
+  network "*:443"
 }
 
 pinger :: service(manual) {

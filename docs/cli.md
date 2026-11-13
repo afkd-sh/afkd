@@ -38,6 +38,8 @@ run; this page is the reference.
 | `afkd self-update` | nothing | Replaces this afkd with the newest release binary of its channel, nightly or stable, after checking its checksum. `--nightly` or `--stable` moves it to that channel. |
 | `afkd trace [PATH]` | a run to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
 | `afkd tool-proxy SOCKET` | the socket of a tool server | The bridge afkd starts for an agent given procs as tools: its CLI runs it as an MCP server. Not one you run by hand. |
+| `afkd sandbox-net NETWORK -- PROGRAM…` | a sandbox's network and what it runs | The launcher every sandbox starts through: it raises the network walls and runs the program behind them. Not one you run by hand. |
+| `afkd sandbox-connect HOST PORT` | a listed name and port | The bridge a confined `ssh` reaches a listed name through, as its `ProxyCommand`. |
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
 | `afkd restart SERVICE` | one service name | Drains a service and re-arms it, in one command. |
@@ -1347,6 +1349,30 @@ path. The bridge copies the CLI's lines to the socket and the server's answers b
 exits when the server closes. It reads no config and asks no daemon. A socket nothing
 listens on exits `1`, `afkd: cannot reach the tool server at <path>: <why>`; no socket at
 all prints a usage line and exits `2`.
+
+### `afkd sandbox-net` and `afkd sandbox-connect` — a sandbox's network
+
+Every confined step starts through `afkd sandbox-net`, which the daemon puts in front of
+`bwrap` with the sandbox's network lists, one per sandbox of the stack ([the
+reference](language/reference.md#81-declaring-a-sandbox)), before the `--` that ends them. It raises the
+network walls on the program it runs, and under a list serves the sandbox's proxy and
+checks every `connect`, `bind` and `listen` until the program ends, ending as it did. A
+refusal is one line on the step's stderr:
+
+```text
+afkd: sandbox refused github.com:443, which its network list does not name
+```
+
+Run with no network and no program, as `sandbox-net` followed by `fmt`'s `--check` flag
+alone, it says whether this kernel can raise the walls, exiting `0` when it can and `125`
+with what is missing when it cannot; a launch that cannot start its program exits `125`
+too.
+
+Inside a sandbox with a list, `afkd sandbox-connect HOST PORT` asks the proxy for
+`HOST:PORT` and moves its stdin and stdout over the connection, the `ProxyCommand` afkd
+gives `git` over ssh in `GIT_SSH_COMMAND`; plain `ssh` to a name takes the same
+`ProxyCommand="afkd sandbox-connect %h %p"` as an option. A refused name exits `1` with the proxy's
+answer.
 
 ### `afkd fmt [PATH...]` — format config files
 

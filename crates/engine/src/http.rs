@@ -1,8 +1,8 @@
 //! The http seam: [`HttpClient`], which sends the requests `std:http` makes (lang-v2
 //! §14.17). Satisfied in `afkd-system` and faked in tests, so the engine never opens a
 //! socket itself. A request is afkd's own, sent from the daemon rather than from a confined
-//! child, so the client is handed the run's [`SandboxStack`] and applies its network rule
-//! (§10.2) before it sends anything.
+//! child, so the client is handed the run's [`SandboxStack`] and applies its network list
+//! (§10.2) to every place it sends to, before it sends there.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -61,13 +61,13 @@ pub struct HttpResponse {
 /// Why a request got no answer: the `message` of the call's `http.Error` (§14.17).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HttpError {
-    /// The run's sandbox has no network the request may use, so nothing was sent.
-    #[error("not sent: {}", confined(sandbox.as_deref(), network))]
+    /// The run's sandbox does not list where the request goes, so nothing was sent there.
+    #[error("not sent: {} does not list {endpoint}", which(sandbox.as_deref()))]
     Confined {
-        /// The sandbox whose own `network` setting decided it, by its declared name.
+        /// The sandbox whose own `network` list refused it, by its declared name.
         sandbox: Option<String>,
-        /// That sandbox's composed network: `off` or `loopback`.
-        network: &'static str,
+        /// Where the request was going, `host:port`.
+        endpoint: String,
     },
     /// No whole answer came within the call's timeout.
     #[error("no answer within {}", interp_duration(*after))]
@@ -94,8 +94,8 @@ pub trait HttpClient {
     /// # Errors
     ///
     /// An [`HttpError`] when the request got no answer: refused by the sandbox's network
-    /// before it was sent, timed out, redirected too often, answered with a body over the
-    /// limit, or failed in the client.
+    /// list before it was sent, or before a redirect was followed, timed out, redirected
+    /// too often, answered with a body over the limit, or failed in the client.
     fn send(
         &self,
         request: &HttpRequest,
@@ -136,17 +136,12 @@ pub fn with_content_type(body: &str, mut headers: Vec<(String, String)>) -> Vec<
     headers
 }
 
-/// The refusal's reason for a request confined by `sandbox` to `network`.
-fn confined(sandbox: Option<&str>, network: &str) -> String {
-    let which = sandbox.map_or_else(
+/// The sandbox a refusal names: `sandbox "offline"`, or `the sandbox` when it has no name.
+fn which(sandbox: Option<&str>) -> String {
+    sandbox.map_or_else(
         || "the sandbox".to_owned(),
         |name| format!("sandbox \"{name}\""),
-    );
-    if network == "loopback" {
-        format!("{which} has network loopback, which reaches only the sandbox's own loopback")
-    } else {
-        format!("{which} has network {network}")
-    }
+    )
 }
 
 /// `after` as `#{…}` writes a duration: `30s`, `1m30s`, `250ms`.
@@ -217,24 +212,16 @@ mod tests {
             (
                 HttpError::Confined {
                     sandbox: Some("offline".into()),
-                    network: "off",
+                    endpoint: "api.例え.jp:443".into(),
                 },
-                "not sent: sandbox \"offline\" has network off",
-            ),
-            (
-                HttpError::Confined {
-                    sandbox: Some("lab".into()),
-                    network: "loopback",
-                },
-                "not sent: sandbox \"lab\" has network loopback, which reaches only the \
-                 sandbox's own loopback",
+                "not sent: sandbox \"offline\" does not list api.例え.jp:443",
             ),
             (
                 HttpError::Confined {
                     sandbox: None,
-                    network: "off",
+                    endpoint: "[::1]:9000".into(),
                 },
-                "not sent: the sandbox has network off",
+                "not sent: the sandbox does not list [::1]:9000",
             ),
             (
                 HttpError::TimedOut {

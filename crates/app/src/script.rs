@@ -79,7 +79,7 @@ pub fn run_script(
     dialer: Arc<dyn DaemonDialer>,
 ) -> Result<ScriptEnd, ConfigError> {
     let groups = if bwrap_available() {
-        ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner))
+        ChildProcessGroups::with_confiner(crate::confinement::bwrap_confiner())
     } else {
         // A sandboxed spawn then fails closed at the chokepoint.
         ChildProcessGroups::new()

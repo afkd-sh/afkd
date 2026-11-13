@@ -200,7 +200,7 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
         r#"import "afkd"; import "std:env"; import "std:git"; import "service:interval"
 
 locked :: sandbox {
-  network   off
+  network   []
   read_only [ "/usr", "/etc" ]
 }
 
@@ -310,7 +310,7 @@ fn with_sandbox_confines_commands_two_proc_levels_deep() {
         r#"import "afkd"; import "service:interval"
 
 locked :: sandbox {{
-  network   off
+  network   []
   read_only [ "/usr", "/etc" ]
 }}
 
@@ -431,7 +431,7 @@ fn for_wraps_sandbox_each_iteration() {
         r#"import "afkd"; import "service:interval"
 
 locked :: sandbox {{
-  network   off
+  network   []
   read_only [ "/usr", "/etc" ]
 }}
 
@@ -542,13 +542,13 @@ fn parallel_branches_are_sandboxes_two_distinct_policies() {
         r#"import "afkd"; import "service:interval"
 
 pol_a :: sandbox {{
-  network    off
+  network    []
   read_only  [ "/usr", "/etc" ]
   read_write [ "{zone_a}" ]
 }}
 
 pol_b :: sandbox {{
-  network    off
+  network    []
   read_only  [ "/usr", "/etc" ]
   read_write [ "{zone_b}" ]
 }}

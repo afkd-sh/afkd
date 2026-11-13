@@ -2,7 +2,7 @@
 // spec: 15.1, 7.8, 15
 import "std:env"; import "std:git"
 
-jail :: sandbox { network off }
+jail :: sandbox { network [ ] }
 
 scoped :: proc() {
   with 3 { // error: with takes an afkd.Scope, found int // hint: with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)

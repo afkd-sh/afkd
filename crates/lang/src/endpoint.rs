@@ -63,7 +63,7 @@ pub fn daemon_endpoint(text: &str) -> Result<String, String> {
 }
 
 /// `port` as a port number, 1 to 65535 in decimal digits.
-fn port_number(port: &str) -> Result<u16, String> {
+pub(crate) fn port_number(port: &str) -> Result<u16, String> {
     if port.is_empty() {
         return Err("it has no port after the colon".to_owned());
     }
@@ -78,7 +78,7 @@ fn port_number(port: &str) -> Result<u16, String> {
 /// Checks that `host` is a DNS name an IP address did not already read: labels of ASCII
 /// letters, digits and hyphens, each 1 to 63 bytes, none opening or closing with a hyphen,
 /// joined by single dots, at most 253 bytes in all.
-fn host_name(host: &str) -> Result<(), String> {
+pub(crate) fn host_name(host: &str) -> Result<(), String> {
     if !host
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')

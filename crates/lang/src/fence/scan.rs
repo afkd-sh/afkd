@@ -230,10 +230,10 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
         let (name, definition) = match (token.text, text(index + 1)) {
             ("sandbox", "(") if plain(index + 2) => {
                 let name = text(index + 2);
-                (name, format!("{name} :: sandbox {{ network off }}\n"))
+                (name, format!("{name} :: sandbox {{ network [] }}\n"))
             }
             ("sandbox", name) if setting() && plain(index + 1) => {
-                (name, format!("{name} :: sandbox {{ network off }}\n"))
+                (name, format!("{name} :: sandbox {{ network [] }}\n"))
             }
             ("queue", "(") if plain(index + 2) => {
                 let name = text(index + 2);

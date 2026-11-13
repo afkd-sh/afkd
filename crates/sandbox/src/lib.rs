@@ -25,8 +25,11 @@ use afkd_lang::{SettingsTree, SettingsValue};
 
 // Re-exported so a backend gets the port's data types from one place.
 pub use afkd_engine::sandbox::{ConfinementError, LaunchPlan};
+pub use afkd_lang::{
+    is_loopback, parse_network_entry, Destination, EntryHost, EntryPort, NetworkEntry,
+};
 
-/// The `network` intent key.
+/// The `network` intent key: a list of `name:port` entries.
 const KEY_NETWORK: &str = "network";
 /// The `read_only` intent key: a list of paths to bind read-only.
 const KEY_READ_ONLY: &str = "read_only";
@@ -52,52 +55,97 @@ const ALLOWED_KEYS: &[&str] = &[
 /// the tighter of the two.
 const REPEATABLE_KEYS: &[&str] = &[KEY_READ_ONLY, KEY_READ_WRITE];
 
-/// The `network` values accepted, in privilege order, each with the mode it names.
-const NETWORK_MODES: [(&str, NetworkMode); 3] = [
-    ("off", NetworkMode::Off),
-    ("loopback", NetworkMode::Loopback),
-    ("host", NetworkMode::Host),
-];
+/// The argument that opens a list in [`Network::to_args`].
+const LIST_FLAG: &str = "--list";
 
-/// The network privilege of a composed policy, a total order `Off < Loopback < Host`.
-/// The derived [`Ord`] is the privilege order, so the meet is [`Ord::min`] and the variant
-/// order must not change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub enum NetworkMode {
-    /// No network at all: the most restrictive mode and the default when no level sets it.
-    #[default]
-    Off,
-    /// An isolated loopback namespace only.
-    Loopback,
-    /// Full host network.
-    Host,
+/// The afkd command a confiner starts a sandbox with a network through, ahead of its own
+/// launcher (ADR-0084): `afkd sandbox-net <network> -- <program> …`, the network as
+/// [`Network::to_args`] writes it.
+pub const NET_LAUNCHER: &str = "sandbox-net";
+
+/// The afkd command a confined `ssh` reaches a listed name through, as its `ProxyCommand`:
+/// `afkd sandbox-connect HOST PORT`.
+pub const NET_CONNECTOR: &str = "sandbox-connect";
+
+/// The composed network of a policy: what every level that sets `network` lets through. An
+/// endpoint is reached only when there is at least one list and every list names it, so a
+/// nested sandbox can only narrow its parent's, and with no list at all nothing is reached.
+/// The lists are kept in a canonical order, each sorted and without repeats, so the meet's
+/// order does not show in the result.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Network {
+    /// The entries of each level that set `network`.
+    pub lists: Vec<Vec<NetworkEntry>>,
 }
 
-impl NetworkMode {
-    /// The mode as a `network` setting writes it: `off`, `loopback` or `host`.
+impl Network {
+    /// The network the levels' `lists` meet to, in canonical order.
     #[must_use]
-    pub fn name(self) -> &'static str {
-        NETWORK_MODES
-            .iter()
-            .find(|&&(_, mode)| mode == self)
-            .map_or("off", |&(name, _)| name)
+    pub fn of(lists: Vec<Vec<NetworkEntry>>) -> Self {
+        let mut lists: Vec<Vec<NetworkEntry>> = lists
+            .into_iter()
+            .map(|mut list| {
+                list.sort_by_key(ToString::to_string);
+                list.dedup();
+                list
+            })
+            .collect();
+        lists.sort_by_cached_key(|list| list.iter().map(ToString::to_string).collect::<Vec<_>>());
+        lists.dedup();
+        Self { lists }
     }
 
-    /// Parses a `network` value, or a [`PolicyError`] at `line` for an unrecognized one.
-    fn parse(value: &str, line: usize) -> Result<Self, PolicyError> {
-        NETWORK_MODES
-            .iter()
-            .find(|(name, _)| *name == value)
-            .map(|&(_, mode)| mode)
-            .ok_or_else(|| {
-                PolicyError::new(
-                    format!(
-                        "unknown `network` mode `{value}` (expected one of {})",
-                        NETWORK_MODES.map(|(name, _)| name).join(", ")
-                    ),
-                    line,
-                )
-            })
+    /// Whether a connection to `destination` at `port` is let through: every list names it.
+    #[must_use]
+    pub fn allows(&self, destination: &Destination, port: u16) -> bool {
+        !self.lists.is_empty()
+            && self
+                .lists
+                .iter()
+                .all(|list| list.iter().any(|entry| entry.allows(destination, port)))
+    }
+
+    /// Whether nothing at all is let through: no list, or a list with no entry.
+    #[must_use]
+    pub fn reaches_nothing(&self) -> bool {
+        self.lists.is_empty() || self.lists.iter().any(Vec::is_empty)
+    }
+
+    /// The network as arguments: `--list` opening each list, then its entries as written.
+    #[must_use]
+    pub fn to_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        for list in &self.lists {
+            args.push(LIST_FLAG.to_owned());
+            args.extend(list.iter().map(ToString::to_string));
+        }
+        args
+    }
+
+    /// The network [`Network::to_args`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// The entry that is not one, or an entry before the first `--list`, as a message.
+    pub fn from_args(args: &[String]) -> Result<Self, String> {
+        let mut lists: Vec<Vec<NetworkEntry>> = Vec::new();
+        for arg in args {
+            if arg == LIST_FLAG {
+                lists.push(Vec::new());
+                continue;
+            }
+            let entry =
+                parse_network_entry(arg).map_err(|err| format!("network entry `{arg}`: {err}"))?;
+            match lists.last_mut() {
+                Some(list) => list.push(entry),
+                None => {
+                    return Err(format!(
+                        "network entry `{arg}` comes before any {LIST_FLAG}"
+                    ))
+                }
+            }
+        }
+        Ok(Self::of(lists))
     }
 }
 
@@ -116,14 +164,14 @@ pub enum FsMode {
 /// A composed, validated, canonical policy, the output of [`compose`]. Deny by default:
 /// any path absent from [`fs`](Self::fs) is invisible. `fs` already includes the
 /// structural dirs forced read-write, sorted by path with one entry per path, and
-/// `network` is always concrete.
+/// `network` is the meet of every list.
 ///
 /// The two ceilings are not the confiner's: the spawn chokepoint enforces them with a
 /// cgroup of the child's own, so a backend ignores them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedPolicy {
-    /// The composed network privilege.
-    pub network: NetworkMode,
+    /// The composed network.
+    pub network: Network,
     /// The composed filesystem grant, `(path, mode)` sorted by path; any path absent is
     /// invisible.
     pub fs: Vec<(PathBuf, FsMode)>,
@@ -133,7 +181,7 @@ pub struct ResolvedPolicy {
     pub swap: Option<u64>,
 }
 
-/// An attachment that failed intent validation: an unknown key, a bad `network` value, a
+/// An attachment that failed intent validation: an unknown key, a bad `network` entry, a
 /// bad size or a non-string path, or at spawn a `@{run:KEY}` path this run has no value
 /// for. The offline, load-time failure class but for that last one, distinct from a
 /// backend's [`ConfinementError`] when a well-formed policy cannot be honoured on this
@@ -207,7 +255,7 @@ pub trait Confiner: Send + Sync {
 /// # Errors
 ///
 /// A [`PolicyError`] if any attachment declares an unknown key or a non-repeatable one
-/// twice, a bad `network` value, a size that is not one, a value that is not a single
+/// twice, a bad `network` entry, a size that is not one, a value that is not a single
 /// string where one is expected, or a path key with no path value; and, at line `0`, if a
 /// `@{run:KEY}` path names a key this run's context has no value for.
 pub fn compose(
@@ -257,22 +305,38 @@ pub fn validate(stack: &SandboxStack) -> Result<(), PolicyError> {
     Ok(())
 }
 
-/// The network a request afkd sends itself may use from inside a stack (§14.17), and the
-/// attachment that decided it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The network a request afkd sends itself may use from inside a stack (§14.17): the list
+/// of each attachment that sets `network`, with its place in the stack, so a refusal can
+/// name its sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkLimit {
-    /// The composed network, as [`compose`] meets it.
-    pub mode: NetworkMode,
-    /// The index in the stack, outermost first, of the attachment that decided `mode`: the
-    /// innermost one whose own `network` is `mode`, or the innermost of all when none sets
-    /// the axis and `mode` is the default `off`.
-    pub level: usize,
+    /// Each attachment's list, with its index in the stack, outermost first.
+    pub lists: Vec<(usize, Vec<NetworkEntry>)>,
+    /// The index of the innermost attachment, which a refusal names when none sets
+    /// `network`.
+    pub innermost: usize,
 }
 
-/// The network of `stack` for a request afkd sends itself (§14.17): the same meet
-/// [`compose`] takes for a spawn, and which attachment decided it, so a refusal can name
-/// its sandbox. An empty stack is `Ok(None)`, unsandboxed. A `@{run:KEY}` path is left
-/// unbound, since the network does not read it.
+impl NetworkLimit {
+    /// `None` when every list lets `destination` at `port` through, else the index of the
+    /// attachment that refuses it: the innermost one whose list does not name it, or the
+    /// innermost attachment when no attachment sets `network`, which reaches nothing.
+    #[must_use]
+    pub fn refusal(&self, destination: &Destination, port: u16) -> Option<usize> {
+        if self.lists.is_empty() {
+            return Some(self.innermost);
+        }
+        self.lists
+            .iter()
+            .rev()
+            .find(|(_, list)| !list.iter().any(|entry| entry.allows(destination, port)))
+            .map(|(level, _)| *level)
+    }
+}
+
+/// The network of `stack` for a request afkd sends itself (§14.17): the same lists
+/// [`compose`] meets for a spawn. An empty stack is `Ok(None)`, unsandboxed. A
+/// `@{run:KEY}` path is left unbound, since the network does not read it.
 ///
 /// # Errors
 ///
@@ -286,12 +350,12 @@ pub fn network_limit(stack: &SandboxStack) -> Result<Option<NetworkLimit>, Polic
     let Some(innermost) = levels.len().checked_sub(1) else {
         return Ok(None);
     };
-    let mode = meet_network(&levels);
-    let level = levels
-        .iter()
-        .rposition(|l| l.network == Some(mode))
-        .unwrap_or(innermost);
-    Ok(Some(NetworkLimit { mode, level }))
+    let lists = levels
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, level)| level.network.map(|list| (index, list)))
+        .collect();
+    Ok(Some(NetworkLimit { lists, innermost }))
 }
 
 /// Whether any attachment in `stack` declares a `@{run:KEY}` reference, for `doctor`'s
@@ -322,8 +386,9 @@ fn tree_names_run_path(tree: &SettingsTree) -> bool {
 /// One attachment, validated and lifted to its per-axis contribution. An axis the level
 /// did not set is ⊤ and ignored by the meet, so it inherits rather than clobbers.
 struct LevelPolicy {
-    /// The level's `network` mode, or `None` if it did not set the axis.
-    network: Option<NetworkMode>,
+    /// The level's `network` entries, or `None` if it did not set the axis; `network []`
+    /// is `Some` of none.
+    network: Option<Vec<NetworkEntry>>,
     /// The level's declared fs prefixes, or `None` if it set no fs line, so it inherits.
     /// Lifted for a spawn, its `@{run:KEY}` paths are already bound, so they are concrete.
     fs: Option<Vec<(PathBuf, FsMode)>>,
@@ -344,10 +409,7 @@ impl LevelPolicy {
         tree.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)
             .map_err(|e| PolicyError::new(e.problem, e.line))?;
 
-        let network = match find_scalar(tree, KEY_NETWORK)? {
-            Some((value, line)) => Some(NetworkMode::parse(value, line)?),
-            None => None,
-        };
+        let network = network_entries(tree)?;
 
         let ro = string_list(tree, KEY_READ_ONLY)?;
         let rw = string_list(tree, KEY_READ_WRITE)?;
@@ -372,6 +434,24 @@ impl LevelPolicy {
             swap,
         })
     }
+}
+
+/// The `network` entries of a level, `None` when it sets none, `Some` of none for
+/// `network []`. The language already refuses a bad entry, so this is the chokepoint's
+/// own defence.
+fn network_entries(tree: &SettingsTree) -> Result<Option<Vec<NetworkEntry>>, PolicyError> {
+    let Some(entry) = tree.entries().iter().find(|e| e.key == KEY_NETWORK) else {
+        return Ok(None);
+    };
+    tree.list(KEY_NETWORK)
+        .iter()
+        .map(|text| {
+            parse_network_entry(text).map_err(|err| {
+                PolicyError::new(format!("network entry `{text}`: {err}"), entry.line)
+            })
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// A size key's bytes, or `None` if absent; an error if it is not one size. The language
@@ -441,14 +521,10 @@ fn resolve_level_fs(read_only: &[String], read_write: &[String]) -> Vec<(PathBuf
     map.into_iter().collect()
 }
 
-/// The network meet: the min over the levels that set the axis, else
-/// [`NetworkMode::Off`].
-fn meet_network(levels: &[LevelPolicy]) -> NetworkMode {
-    levels
-        .iter()
-        .filter_map(|l| l.network)
-        .min()
-        .unwrap_or(NetworkMode::Off)
+/// The network meet: the lists of the levels that set the axis, which a connection must
+/// all pass; with none set, nothing is reached.
+fn meet_network(levels: &[LevelPolicy]) -> Network {
+    Network::of(levels.iter().filter_map(|l| l.network.clone()).collect())
 }
 
 /// A ceiling's meet: the min over the levels that set it, else `None`, so a nested
@@ -589,6 +665,20 @@ mod tests {
         SettingsValue::List(items.iter().map(ToString::to_string).collect())
     }
 
+    /// The network the written `lists` meet to.
+    fn network_of(lists: &[&[&str]]) -> Network {
+        Network::of(
+            lists
+                .iter()
+                .map(|list| {
+                    list.iter()
+                        .map(|entry| parse_network_entry(entry).expect(entry))
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
     /// The structural dirs and run context of one spawn.
     fn dirs(
         working_dir: Option<&str>,
@@ -630,12 +720,12 @@ mod tests {
             &'static str,
             Vec<SandboxPolicy>,
             SpawnDirs,
-            NetworkMode,
+            &'static [&'static [&'static str]],
             Vec<(&'static str, FsMode)>,
         );
         let none = || dirs(None, &[], &[], &[]);
         let work = || dirs(Some("/work"), &[], &[], &[]);
-        let net = |mode: &str| attach(vec![("network", scalar(mode), 1)]);
+        let net = |entries: &[&str]| attach(vec![("network", list(entries), 1)]);
         let rw = |path: &str| attach(vec![("read_write", scalar(path), 1)]);
         let ro = |path: &str| attach(vec![("read_only", scalar(path), 1)]);
         let scratch = "/home/u/.local/state/afkd/runs/build/RUN_ID";
@@ -650,40 +740,40 @@ mod tests {
             (
                 "one level is a no-op reduction that still forces the working dir",
                 vec![attach(vec![
-                    ("network", scalar("host"), 1),
+                    ("network", list(&["*:443"]), 1),
                     ("read_write", scalar("/repo"), 2),
                 ])],
                 work(),
-                NetworkMode::Host,
+                &[&["*:443"]],
                 vec![("/repo", Rw), ("/work", Rw)],
             ),
-            // §4.1: the min over the levels that set the axis.
+            // §4.1: the lists of the levels that set the axis, which a connection must all pass.
             (
-                "host meets none",
-                vec![net("host"), net("off")],
+                "a list meets an empty one",
+                vec![net(&["*:443"]), net(&[])],
                 none(),
-                NetworkMode::Off,
+                &[&[], &["*:443"]],
                 vec![],
             ),
             (
                 "a child cannot escalate past its parent",
-                vec![net("loopback"), net("host")],
+                vec![net(&["localhost:*"]), net(&["*:443"])],
                 none(),
-                NetworkMode::Loopback,
+                &[&["*:443"], &["localhost:*"]],
                 vec![],
             ),
             (
                 "a level silent on network inherits",
-                vec![net("host"), rw("/x")],
+                vec![net(&["*:443"]), rw("/x")],
                 none(),
-                NetworkMode::Host,
+                &[&["*:443"]],
                 vec![("/x", Rw)],
             ),
             (
-                "network unset everywhere is the secure default",
+                "network unset everywhere reaches nothing",
                 vec![rw("/a"), rw("/a")],
                 none(),
-                NetworkMode::Off,
+                &[],
                 vec![("/a", Rw)],
             ),
             // §4.2: the pointwise meet of the per-level access functions.
@@ -691,37 +781,37 @@ mod tests {
                 "both axes meet at once, so a child cannot upgrade ro",
                 vec![
                     attach(vec![
-                        ("network", scalar("host"), 1),
+                        ("network", list(&["*:443"]), 1),
                         ("read_write", scalar("/a"), 2),
                     ]),
                     attach(vec![
-                        ("network", scalar("loopback"), 1),
+                        ("network", list(&["localhost:*"]), 1),
                         ("read_only", scalar("/a"), 2),
                     ]),
                 ],
                 none(),
-                NetworkMode::Loopback,
+                &[&["*:443"], &["localhost:*"]],
                 vec![("/a", Ro)],
             ),
             (
                 "narrowing to a subtree drops the parent",
                 vec![rw("/a"), rw("/a/b")],
                 none(),
-                NetworkMode::Off,
+                &[],
                 vec![("/a/b", Rw)],
             ),
             (
                 "a level silent on fs inherits",
-                vec![rw("/a"), net("off")],
+                vec![rw("/a"), net(&[])],
                 none(),
-                NetworkMode::Off,
+                &[&[]],
                 vec![("/a", Rw)],
             ),
             (
                 "disjoint grants meet to empty",
                 vec![rw("/a"), rw("/b")],
                 none(),
-                NetworkMode::Off,
+                &[],
                 vec![],
             ),
             (
@@ -731,21 +821,21 @@ mod tests {
                     ("read_only", scalar("/a/b"), 2),
                 ])],
                 none(),
-                NetworkMode::Off,
+                &[],
                 vec![("/a", Rw), ("/a/b", Ro)],
             ),
             (
                 "across levels the most specific prefix clamps the subtree",
                 vec![rw("/a"), ro("/a/b")],
                 none(),
-                NetworkMode::Off,
+                &[],
                 vec![("/a/b", Ro)],
             ),
             (
                 "three levels compose pointwise",
                 vec![rw("/a"), rw("/a"), ro("/a/b")],
                 none(),
-                NetworkMode::Off,
+                &[],
                 vec![("/a/b", Ro)],
             ),
             (
@@ -755,7 +845,7 @@ mod tests {
                     ("read_only", scalar("/c"), 2),
                 ])],
                 none(),
-                NetworkMode::Off,
+                &[],
                 vec![("/a", Rw), ("/b", Rw), ("/c", Ro)],
             ),
             // The fs grants are declaration lists, so a repeated line adds to them.
@@ -763,12 +853,12 @@ mod tests {
                 "a repeated read_write adds every grant",
                 vec![attach(vec![
                     ("read_only", scalar("/usr/lib/afkd/skills"), 2),
-                    ("network", scalar("off"), 3),
+                    ("network", list(&[]), 3),
                     ("read_write", scalar("/srv/afkd/runs"), 4),
                     ("read_write", scalar("/home/dev/Ünïcødé 空間/📦"), 5),
                 ])],
                 none(),
-                NetworkMode::Off,
+                &[&[]],
                 vec![
                     ("/home/dev/Ünïcødé 空間/📦", Rw),
                     ("/srv/afkd/runs", Rw),
@@ -782,53 +872,53 @@ mod tests {
                     ("read_write", Some(scalar("/srv/déploiement")), 3),
                 ])],
                 none(),
-                NetworkMode::Off,
+                &[],
                 vec![("/srv/déploiement", Rw)],
             ),
             // §4.3: the structural dirs are forced read-write after the meet, never
             // narrowable, whatever the meet made of them.
             (
                 "only network set leaves just the structural dirs",
-                vec![net("host"), net("host")],
+                vec![net(&["*:443"]), net(&["*:443"])],
                 work(),
-                NetworkMode::Host,
+                &[&["*:443"]],
                 vec![("/work", Rw)],
             ),
             (
                 "the working dir and the backing store union are forced read-write",
-                vec![net("off")],
+                vec![net(&[])],
                 dirs(Some("/work"), &["/scratch", "/store"], &[], &[]),
-                NetworkMode::Off,
+                &[&[]],
                 vec![("/scratch", Rw), ("/store", Rw), ("/work", Rw)],
             ),
             (
                 "a structural dir the meet made none",
                 vec![rw("/a"), rw("/b")],
                 work(),
-                NetworkMode::Off,
+                &[],
                 vec![("/work", Rw)],
             ),
             (
                 "a structural dir the meet made read-only",
                 vec![ro("/work"), ro("/work")],
                 work(),
-                NetworkMode::Off,
+                &[],
                 vec![("/work", Rw)],
             ),
             // ADR-0015 §6: read-only islands inside the read-write store, after their
             // parent in canonical order so a later-bind-wins backend renders them so.
             (
                 "carve-outs are read-only inside their read-write parent",
-                vec![net("off")],
+                vec![net(&[])],
                 dirs(None, &["/store"], &["/store/locked", "/store/sealed"], &[]),
-                NetworkMode::Off,
+                &[&[]],
                 vec![("/store", Rw), ("/store/locked", Ro), ("/store/sealed", Ro)],
             ),
             (
                 "a policy naming a carve-out read-write cannot widen it",
                 vec![attach(vec![("read_write", list(&["/store/locked"]), 1)])],
                 dirs(None, &["/store"], &["/store/locked"], &[]),
-                NetworkMode::Off,
+                &[],
                 vec![("/store", Rw), ("/store/locked", Ro)],
             ),
             // §9.8: the program serving an agent's tools, bound read-only where nothing
@@ -836,10 +926,10 @@ mod tests {
             // read-only root, and its own mode kept where a grant names it exactly.
             (
                 "a read-only path is an island under a read-write dir",
-                vec![net("off")],
+                vec![net(&[])],
                 dirs(Some("/work"), &["/tmp/afkd-tools-x"], &[], &[])
                     .with_read_only_paths(vec![PathBuf::from("/work/bin/afkd")]),
-                NetworkMode::Off,
+                &[&[]],
                 vec![
                     ("/tmp/afkd-tools-x", Rw),
                     ("/work", Rw),
@@ -851,7 +941,7 @@ mod tests {
                 vec![ro("/usr")],
                 work()
                     .with_read_only_paths(vec![PathBuf::from("/home/u/.local/bin/デプロイ afkd")]),
-                NetworkMode::Off,
+                &[],
                 vec![
                     ("/home/u/.local/bin/デプロイ afkd", Ro),
                     ("/usr", Ro),
@@ -863,7 +953,7 @@ mod tests {
                 vec![rw("/opt/afkd")],
                 dirs(Some("/work"), &[], &[], &[])
                     .with_read_only_paths(vec![PathBuf::from("/opt/afkd"), PathBuf::from("/work")]),
-                NetworkMode::Off,
+                &[],
                 vec![("/opt/afkd", Rw), ("/work", Rw)],
             ),
             // §4.3: a deferred `@{run:KEY}` path binds against the run context per level,
@@ -872,7 +962,7 @@ mod tests {
                 "a deferred scratch ref resolves to the run's dir",
                 vec![rw("@{run:scratch_dir}")],
                 dirs(None, &[], &[], &[("scratch_dir", scratch)]),
-                NetworkMode::Off,
+                &[],
                 vec![(scratch, Rw)],
             ),
             (
@@ -887,7 +977,7 @@ mod tests {
                     &[],
                     &[("scratch_dir", "/runs/svc/RUN_ID"), ("name", "RUN_ID")],
                 ),
-                NetworkMode::Off,
+                &[],
                 vec![
                     ("/runs/svc/RUN_ID/RUN_ID", Rw),
                     ("/runs/svc/RUN_ID/cache", Ro),
@@ -897,7 +987,7 @@ mod tests {
                 "a plain path is untouched under a context",
                 vec![rw("/repo")],
                 dirs(None, &[], &[], &[("scratch_dir", "/runs/svc/RUN_ID")]),
-                NetworkMode::Off,
+                &[],
                 vec![("/repo", Rw)],
             ),
             (
@@ -909,7 +999,7 @@ mod tests {
                     ("read_write", scalar("@{run:scratch_dir}"), 4),
                 ])],
                 dirs(None, &[], &[], &[("scratch_dir", scratch)]),
-                NetworkMode::Off,
+                &[],
                 vec![
                     ("/etc/ssl", Ro),
                     (scratch, Rw),
@@ -923,21 +1013,21 @@ mod tests {
                 "a run path under a concrete parent grant keeps its mode",
                 vec![rw(runs), rw("@{run:scratch_dir}")],
                 in_runs(),
-                NetworkMode::Off,
+                &[],
                 vec![(run_dir, Rw)],
             ),
             (
                 "a run path meets the same dir named by its value",
                 vec![rw("@{run:scratch_dir}"), rw(run_dir)],
                 in_runs(),
-                NetworkMode::Off,
+                &[],
                 vec![(run_dir, Rw)],
             ),
             (
                 "a run path read-only under its parent's read-write clamps it",
                 vec![rw(runs), ro("@{run:scratch_dir}/cache")],
                 in_runs(),
-                NetworkMode::Off,
+                &[],
                 vec![("/var/lib/afkd/runs/build/RUN_ID/cache", Ro)],
             ),
             (
@@ -947,13 +1037,13 @@ mod tests {
                     ("read_write", scalar(run_dir), 2),
                 ])],
                 in_runs(),
-                NetworkMode::Off,
+                &[],
                 vec![(run_dir, Rw)],
             ),
         ];
         for (label, levels, dirs, network, fs) in cases {
             let expected = ResolvedPolicy {
-                network,
+                network: network_of(network),
                 fs: fs.into_iter().map(|(p, m)| (PathBuf::from(p), m)).collect(),
                 memory: None,
                 swap: None,
@@ -967,73 +1057,151 @@ mod tests {
     }
 
     #[test]
-    fn off_is_no_network_and_the_default() {
-        assert_eq!(NetworkMode::default(), NetworkMode::Off);
-        assert_eq!(NetworkMode::parse("off", 1), Ok(NetworkMode::Off));
-        assert_eq!(NetworkMode::parse("loopback", 1), Ok(NetworkMode::Loopback));
-        assert!(NetworkMode::parse("none", 1).is_err());
-    }
-
-    #[test]
-    fn every_network_mode_writes_its_setting() {
-        for (name, mode) in NETWORK_MODES {
-            assert_eq!(mode.name(), name);
-            assert_eq!(NetworkMode::parse(mode.name(), 1), Ok(mode));
+    fn a_connection_passes_only_when_every_list_names_it() {
+        type Reached<'a> = &'a [(&'a str, u16)];
+        let to = |host: &str, port: u16| (Destination::of(host), port);
+        // (label, the lists, what passes, what does not).
+        let cases: [(&str, &[&[&str]], Reached<'_>, Reached<'_>); 5] = [
+            (
+                "no list reaches nothing",
+                &[],
+                &[],
+                &[("github.com", 443), ("localhost", 1)],
+            ),
+            (
+                "an empty list reaches nothing, whatever the other lists name",
+                &[&[], &["*:443", "localhost:*"]],
+                &[],
+                &[("github.com", 443), ("127.0.0.1", 8080)],
+            ),
+            (
+                "one list reaches what it names",
+                &[&["github.com:22", "*.crates.io:443", "localhost:5432"]],
+                &[("github.com", 22), ("index.crates.io", 443), ("::1", 5432)],
+                &[("github.com", 443), ("crates.io", 443), ("localhost", 5433)],
+            ),
+            (
+                "nested lists reach only what both name",
+                &[
+                    &["*:443", "localhost:*"],
+                    &["api.anthropic.com:443", "localhost:5432"],
+                ],
+                &[("api.anthropic.com", 443), ("localhost", 5432)],
+                &[("github.com", 443), ("localhost", 8080)],
+            ),
+            (
+                "a wider inner list cannot widen the outer one",
+                &[&["github.com:443"], &["*:443", "localhost:*"]],
+                &[("github.com", 443)],
+                &[("example.org", 443), ("localhost", 80)],
+            ),
+        ];
+        for (label, lists, passes, refused) in cases {
+            let network = network_of(lists);
+            for &(host, port) in passes {
+                let (destination, port) = to(host, port);
+                assert!(network.allows(&destination, port), "{label}: {host}:{port}");
+            }
+            for &(host, port) in refused {
+                let (destination, port) = to(host, port);
+                assert!(
+                    !network.allows(&destination, port),
+                    "{label}: {host}:{port}"
+                );
+            }
+            assert_eq!(
+                network.reaches_nothing(),
+                passes.is_empty(),
+                "{label}: reaches nothing"
+            );
         }
     }
 
     #[test]
-    fn network_limit_meets_as_compose_and_names_the_deciding_level() {
-        let net = |mode: &str| attach(vec![("network", scalar(mode), 1)]);
+    fn a_network_reads_back_from_its_arguments() {
+        for lists in [
+            &[][..],
+            &[&[][..]],
+            &[
+                &["github.com:443", "[2001:db8::1]:443"][..],
+                &["localhost:*", "*.crates.io:443"],
+            ],
+        ] {
+            let network = network_of(lists);
+            assert_eq!(Network::from_args(&network.to_args()), Ok(network.clone()));
+        }
+        let args = |args: &[&str]| args.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            Network::from_args(&args(&["github.com:443"])),
+            Err("network entry `github.com:443` comes before any --list".to_owned())
+        );
+        assert_eq!(
+            Network::from_args(&args(&["--list", "github.com"])),
+            Err(
+                "network entry `github.com`: the entry has no port; add one, as \"github.com:443\""
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn network_limit_meets_as_compose_and_names_the_refusing_level() {
+        let net = |entries: &[&str]| attach(vec![("network", list(entries), 1)]);
         let rw = || attach(vec![("read_write", scalar("/srv/déploiement"), 1)]);
-        let limit = |mode, level| Some(NetworkLimit { mode, level });
-        // (label, levels outer to inner, the limit).
+        let api = (Destination::of("api.example.com"), 443);
+        // (label, levels outer to inner, the level that refuses api.example.com:443).
         let cases = [
-            ("outside any sandbox", vec![], None),
-            ("off alone", vec![net("off")], limit(NetworkMode::Off, 0)),
+            ("an empty list refuses", vec![net(&[])], Some(0)),
             (
-                "loopback alone",
-                vec![net("loopback")],
-                limit(NetworkMode::Loopback, 0),
-            ),
-            ("host alone", vec![net("host")], limit(NetworkMode::Host, 0)),
-            (
-                "an inner off tightens an outer host",
-                vec![net("host"), net("off")],
-                limit(NetworkMode::Off, 1),
+                "a list naming it lets it through",
+                vec![net(&["*:443"])],
+                None,
             ),
             (
-                "an inner host cannot widen an outer off",
-                vec![net("off"), net("host")],
-                limit(NetworkMode::Off, 0),
+                "an inner empty list tightens an outer one",
+                vec![net(&["*:443"]), net(&[])],
+                Some(1),
             ),
             (
-                "an inner level silent on network inherits the outer host",
-                vec![net("host"), rw()],
-                limit(NetworkMode::Host, 0),
+                "an inner wide list cannot widen an outer empty one",
+                vec![net(&[]), net(&["*:443"])],
+                Some(0),
             ),
             (
-                "the innermost of two equal levels decides",
-                vec![net("loopback"), net("host"), net("loopback")],
-                limit(NetworkMode::Loopback, 2),
+                "an inner level silent on network inherits the outer list",
+                vec![net(&["api.example.com:443"]), rw()],
+                None,
             ),
             (
-                "no level sets network, so the innermost is off by default",
+                "the innermost list that refuses is named",
+                vec![
+                    net(&["localhost:*"]),
+                    net(&["*:443"]),
+                    net(&["localhost:*"]),
+                ],
+                Some(2),
+            ),
+            (
+                "no level sets network, so the innermost refuses",
                 vec![rw(), rw()],
-                limit(NetworkMode::Off, 1),
+                Some(1),
             ),
         ];
-        for (label, levels, expected) in cases {
+        for (label, levels, refusing) in cases {
             let stack = SandboxStack(levels);
-            assert_eq!(network_limit(&stack), Ok(expected), "{label}");
-            let composed = compose(&stack, &SpawnDirs::default()).expect(label);
+            let limit = network_limit(&stack).expect(label).expect(label);
+            assert_eq!(limit.refusal(&api.0, api.1), refusing, "{label}");
+            let composed = compose(&stack, &SpawnDirs::default())
+                .expect(label)
+                .expect(label);
             assert_eq!(
-                composed.map(|policy| policy.network),
-                expected.map(|limit| limit.mode),
+                composed.network.allows(&api.0, api.1),
+                refusing.is_none(),
                 "{label}: one law with compose"
             );
         }
-        let bad = SandboxStack(vec![net("host"), net("vpn")]);
+        assert_eq!(network_limit(&SandboxStack::default()), Ok(None));
+        let bad = SandboxStack(vec![net(&["*:443"]), net(&["vpn"])]);
         assert_eq!(network_limit(&bad), validate(&bad).map(|()| None));
     }
 
@@ -1044,7 +1212,7 @@ mod tests {
         const M: u64 = 1 << 20;
         const G: u64 = 1 << 30;
         let sized = |memory: Option<&str>, swap: Option<&str>| {
-            let mut entries = vec![("network", scalar("loopback"), 1)];
+            let mut entries = vec![("network", list(&["localhost:*"]), 1)];
             entries.extend(memory.map(|m| ("memory", scalar(m), 2)));
             entries.extend(swap.map(|s| ("swap", scalar(s), 3)));
             attach(entries)
@@ -1090,7 +1258,7 @@ mod tests {
         let dirs = dirs(Some("/work"), &[], &[], &[]);
         for (label, levels, memory, swap) in cases {
             let expected = ResolvedPolicy {
-                network: NetworkMode::Loopback,
+                network: network_of(&[&["localhost:*"]]),
                 fs: vec![(PathBuf::from("/work"), FsMode::ReadWrite)],
                 memory,
                 swap,
@@ -1117,7 +1285,8 @@ mod tests {
         // (label, the one level, the spawn's dirs, the error as shown, its line, and
         // whether the offline `validate` refuses it too — a missing run-context key
         // is a spawn-time fault, so it validates clean).
-        let cases: Vec<Case> = vec![
+        let cases: Vec<Case> =
+            vec![
             (
                 "a run path the context cannot resolve fails closed",
                 attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]),
@@ -1145,15 +1314,15 @@ mod tests {
                 7,
                 true,
             ),
-            // `network` is a single mode, so a second line could only have meant an
-            // override that find-first would leave unapplied in silence.
+            // `network` is one list, so a second line could only have meant a
+            // replacement that find-first would leave unapplied in silence.
             (
                 "a repeated network",
                 attach(vec![
                     ("read_only", scalar("/usr/lib/afkd/skills"), 2),
-                    ("network", scalar("off"), 3),
+                    ("network", list(&[]), 3),
                     ("read_write", scalar("@{run:scratch_dir}"), 4),
-                    ("network", scalar("host"), 6),
+                    ("network", list(&["*:443"]), 6),
                 ]),
                 SpawnDirs::default(),
                 "invalid sandbox policy (line 6): setting `network` is set more than once \
@@ -1162,30 +1331,27 @@ mod tests {
                 true,
             ),
             (
-                "a bad network mode",
-                attach(vec![("network", scalar("vpn"), 4)]),
+                "a network entry with no port",
+                attach(vec![("network", list(&["api.anthropic.com:443", "github.com"]), 4)]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 4): unknown `network` mode `vpn` (expected one \
-                 of off, loopback, host)",
+                "invalid sandbox policy (line 4): network entry `github.com`: the entry has no \
+                 port; add one, as \"github.com:443\"",
                 4,
                 true,
             ),
-            // No network is `off`: `none` names no mode.
+            // The old word, as a lone item, is an entry with no port.
             (
-                "a network none",
-                attach(vec![("network", scalar("none"), 5)]),
+                "a network host",
+                attach(vec![("network", scalar("host"), 5)]),
                 SpawnDirs::default(),
-                "invalid sandbox policy (line 5): unknown `network` mode `none` (expected one \
-                 of off, loopback, host)",
+                "invalid sandbox policy (line 5): network entry `host`: the entry has no port; \
+                 add one, as \"host:443\"",
                 5,
                 true,
             ),
             (
                 "a memory that is not a size",
-                attach(vec![
-                    ("network", scalar("off"), 1),
-                    ("memory", scalar("8 GB"), 2),
-                ]),
+                attach(vec![("network", list(&[]), 1), ("memory", scalar("8 GB"), 2)]),
                 SpawnDirs::default(),
                 "invalid sandbox policy (line 2): setting `memory` expects a size such as \
                  `8G`, not `8 GB`",
@@ -1199,14 +1365,6 @@ mod tests {
                 "invalid sandbox policy (line 4): setting `swap` is set more than once \
                  (line 3 already set it); keep one",
                 4,
-                true,
-            ),
-            (
-                "a list for network",
-                attach(vec![("network", list(&["a", "b"]), 8)]),
-                SpawnDirs::default(),
-                "invalid sandbox policy (line 8): setting `network` expects a single value",
-                8,
                 true,
             ),
         ];
@@ -1230,7 +1388,7 @@ mod tests {
             (
                 "the sole read_write line",
                 vec![attach(vec![
-                    ("network", scalar("off"), 1),
+                    ("network", list(&[]), 1),
                     ("read_write", scalar("@{run:scratch_dir}"), 2),
                 ])],
                 true,
@@ -1265,7 +1423,7 @@ mod tests {
             (
                 "only the inner level names one",
                 vec![
-                    attach(vec![("network", scalar("off"), 1)]),
+                    attach(vec![("network", list(&[]), 1)]),
                     attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]),
                 ],
                 true,
@@ -1283,7 +1441,7 @@ mod tests {
             (
                 "literals only",
                 vec![attach(vec![
-                    ("network", scalar("off"), 1),
+                    ("network", list(&[]), 1),
                     ("read_write", scalar("/srv/repo"), 2),
                     (
                         "read_only",

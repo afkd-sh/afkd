@@ -285,7 +285,7 @@ repo_dirs :: proc() -> List[str] {
 DIRS :: repo_dirs()
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write DIRS
   read_only  "/usr/", "/etc/ssl/"
 }
@@ -357,7 +357,7 @@ lanes_here :: proc(names: List[str]) -> int {
 }
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write repo_dirs()
   read_only  "/usr/", "/etc/ssl/"
 }
@@ -511,7 +511,7 @@ fn the_before_after_program_lowers() {
     let [repo_only] = after.sandboxes.as_slice() else {
         panic!("one sandbox: {:?}", after.sandboxes);
     };
-    assert_eq!(repo_only.policy.opt_scalar("network"), Some("loopback"));
+    assert_eq!(repo_only.policy.list("network"), ["localhost:*"]);
     assert_eq!(
         repo_only.policy.list("read_write"),
         ["/srv/widgets", "@{run:scratch_dir}"]
@@ -768,7 +768,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
     effort=.high,
   )
   jail :: sandbox {
-    network off
+    network []
     read_only "/srv/日本"
   }
   helper :: proc(text: str) {

@@ -547,13 +547,13 @@ RELEASE :: "v1.2.0"
 #[test]
 fn settings_values_align_in_a_run() {
     let before = "jail :: sandbox {
-  network off
+  network []
   read_only \"/srv/リポジトリ\"
   memory \"8G\"
 }
 ";
     let after = "jail :: sandbox {
-  network   off
+  network   [ ]
   read_only \"/srv/リポジトリ\"
   memory    \"8G\"
 }
@@ -3061,13 +3061,13 @@ fn settings_lists_print_bare() {
 #[test]
 fn a_settings_list_too_long_for_a_line_wraps_under_its_first_item() {
     let before = r##"jail :: sandbox {
-  network    host
+  network    "*:443"
   read_only  [ "/usr/", "/etc/ssl/", "/etc/resolv.conf", "/srv/リポジトリ/設計 ノート/", "#{HOME}/.cargo/" ]
   read_write [ REPO ]
 }
 "##;
     let after = r##"jail :: sandbox {
-  network host
+  network "*:443"
   read_only "/usr/",
             "/etc/ssl/",
             "/etc/resolv.conf",

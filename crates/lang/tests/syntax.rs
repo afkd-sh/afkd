@@ -111,7 +111,7 @@ HOOK   :: env.get("HOOK_API") ?? "dev-hook"
 heavy  :: queue { capacity 2 }
 light  :: queue                 // 1 slot
 jail   :: sandbox {
-  network off
+  network []
 }
 open   :: sandbox
 coder  :: claude.agent(model="opus", effort=.high)
@@ -146,7 +146,7 @@ heavy :: queue
   capacity 2
 light :: queue
 jail :: sandbox
-  network off
+  network []
 open :: sandbox
 coder :: claude.agent(model="opus", effort=.high)
 board :: service(kanban.pr)

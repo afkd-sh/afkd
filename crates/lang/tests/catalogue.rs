@@ -438,7 +438,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/missing_semicolon",
             "missing `;`",
-            "jail :: sandbox { network off read_only [ \"/srv/リポジトリ\" ] }\n",
+            "jail :: sandbox { network [] read_only [ \"/srv/リポジトリ\" ] }\n",
         ),
         main_case("parser/unclosed", "unclosed `[`", "X :: [1, 2\n"),
         main_case("parser/nesting_too_deep", "nesting deeper than", &deep),
@@ -1563,7 +1563,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/every_slot_in_one_scope",
             "runs inside the same",
-            "import \"afkd\"; import \"service:manual\"\njail :: sandbox { network off }\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\njail :: sandbox { network [] }\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
         ),
         main_case(
             "check/whole_run_in_one_queue",
@@ -2692,12 +2692,27 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/size_not_a_size",
             "memory takes a size such as \"8G\", not \"8 GB\"",
-            "jail :: sandbox {\n  network off\n  memory  \"8 GB\"\n}\n",
+            "jail :: sandbox {\n  network []\n  memory  \"8 GB\"\n}\n",
         ),
         main_case(
             "settings/size_zero_memory",
             "memory must be more than 0",
-            "jail :: sandbox {\n  network off\n  memory  \"0\"\n}\n",
+            "jail :: sandbox {\n  network []\n  memory  \"0\"\n}\n",
+        ),
+        main_case(
+            "settings/network_old_word",
+            "network has no value \"host\"",
+            "jail :: sandbox {\n  network host\n}\n",
+        ),
+        main_case(
+            "settings/network_unknown_word",
+            "unknown name \"loopbak\"",
+            "jail :: sandbox {\n  network loopbak\n}\n",
+        ),
+        main_case(
+            "settings/network_entry_without_a_port",
+            "\"github.com\" is not a network entry: the entry has no port",
+            "jail :: sandbox {\n  network \"api.anthropic.com:443\", \"github.com\"\n}\n",
         ),
         main_case(
             "settings/home_path",
@@ -3191,7 +3206,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 428;
+const SITES: usize = 431;
 
 #[test]
 fn the_catalogue_covers_every_site() {

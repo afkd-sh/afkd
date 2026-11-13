@@ -75,7 +75,7 @@ fn can_confine() -> bool {
 
 /// A home whose `worker` confines all three slots through the whole-service `sandbox NAME`
 /// property: each body writes a permitted marker into its read-write working dir and
-/// attempts a blocked write to an out-of-grant absolute path, under `network off` +
+/// attempts a blocked write to an out-of-grant absolute path, under `network []` +
 /// `read_only [ "/usr", "/etc/ssl" ]` + `read_write [ <work> ]`. Driven to the drain
 /// (which runs `on_stop`), returning the home and its `work` and `leakzone` dirs.
 ///
@@ -104,7 +104,7 @@ fn run_confined_lifecycle() -> (tempfile::TempDir, std::path::PathBuf, std::path
         r#"import "afkd"; import "service:interval"
 
 confined :: sandbox {{
-  network    off
+  network    []
   read_only  [ "/usr", "/etc/ssl" ]
   read_write [ "{work}" ]
 }}
@@ -213,7 +213,7 @@ fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
         r#"import "afkd"; import "service:interval"; import "service:manual"
 
 locked :: sandbox {
-  network off
+  network []
 }
 
 boxed_none :: service(manual) {
@@ -308,7 +308,7 @@ fn a_memory_sandbox_refuses_its_step_on_an_unmanaged_daemon() {
         r#"import "afkd"; import "service:interval"
 
 capped :: sandbox {
-  network off
+  network []
   memory  "64M"
   swap    "0"
 }

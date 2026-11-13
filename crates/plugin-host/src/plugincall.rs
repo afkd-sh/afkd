@@ -1065,13 +1065,23 @@ mod tests {
         }]))
     }
 
+    /// A sandbox whose network reaches nothing, `network []`.
+    fn no_network() -> SandboxPolicy {
+        SandboxPolicy::new(SettingsTree::from_entries(vec![SettingsEntry {
+            key: "network".into(),
+            line: 0,
+            value: Some(SettingsValue::List(Vec::new())),
+            block: None,
+        }]))
+    }
+
     #[test]
     fn the_spawn_carries_the_contexts_sandbox_stack_to_the_chokepoint() {
         // A call inside `with sandbox(...)` is confined as the `$` line beside it is: the
         // context's whole stack reaches the one spawn chokepoint. Observed at a recording
         // confiner.
         use afkd_engine::sandbox::LaunchPlan;
-        use afkd_sandbox::{ConfinementError, Confiner, FsMode, NetworkMode, ResolvedPolicy};
+        use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
         use std::sync::Mutex;
 
         struct Recorder(Arc<Mutex<Vec<ResolvedPolicy>>>);
@@ -1095,7 +1105,7 @@ mod tests {
         let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups));
         let ro = tmp.path().join("ro");
         let ctx = ctx(tmp.path()).with_sandbox(SandboxStack(vec![
-            policy("network", "off"),
+            no_network(),
             policy("read_only", &ro.to_string_lossy()),
         ]));
         let end = adapter
@@ -1105,7 +1115,7 @@ mod tests {
 
         let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let composed = seen.last().expect("the confiner composed a policy");
-        assert_eq!(composed.network, NetworkMode::Off);
+        assert!(composed.network.reaches_nothing(), "{composed:?}");
         assert!(
             composed.fs.contains(&(ro, FsMode::ReadOnly)),
             "{:?}",
@@ -1125,7 +1135,7 @@ mod tests {
         let providers = installed(tmp.path(), &answering(&marker, r#"{"ok":true}"#));
         let groups = ChildProcessGroups::new();
         assert!(!groups.has_confiner(), "the fixture installs no backend");
-        let ctx = ctx(tmp.path()).with_sandbox(SandboxStack(vec![policy("network", "off")]));
+        let ctx = ctx(tmp.path()).with_sandbox(SandboxStack(vec![no_network()]));
         let end = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
             .call("@acme/kanban", "note", vec![(None, text("x"))], &ctx)
             .expect("a result");

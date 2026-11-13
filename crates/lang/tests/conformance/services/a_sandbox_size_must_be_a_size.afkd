@@ -6,27 +6,27 @@
 import "afkd"; import "service:manual"
 
 spaced :: sandbox {
-  network off
+  network [ ]
   memory  "8 GB" // error: memory takes a size such as "8G", not "8 GB" // hint: write a whole number and one of K, M, G or T, counted in 1024s
 }
 
 lowercase :: sandbox {
-  network off
+  network [ ]
   swap    "8g" // error: swap takes a size such as "8G", not "8g"
 }
 
 fractional :: sandbox {
-  network off
+  network [ ]
   memory  "1.5G" // error: memory takes a size such as "8G", not "1.5G"
 }
 
 starved :: sandbox {
-  network off
+  network [ ]
   memory  "0" // error: memory must be more than 0 // hint: a step with no memory cannot start; leave memory out for the default
 }
 
 no_swap :: sandbox {
-  network off
+  network [ ]
   memory  "256M"
   swap    "0"
 }

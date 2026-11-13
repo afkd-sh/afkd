@@ -326,7 +326,7 @@ Bubblewrap (`bwrap`) on Linux.
 
 | Key          | Type                                   | Default                      |
 |--------------|----------------------------------------|------------------------------|
-| `network`    | `off`, `loopback` or `host`            | `off`                        |
+| `network`    | `name:port` entries                    | nothing                      |
 | `read_only`  | `List[str]` of absolute paths          | nothing bound read-only      |
 | `read_write` | `List[str]` of absolute paths          | nothing bound read-write     |
 | `memory`     | a size string, such as `"8G"`          | half of afkd's own memory limit, or of the machine's RAM |
@@ -334,6 +334,11 @@ Bubblewrap (`bwrap`) on Linux.
 
 - A sandbox setting none of `network`, `read_only` and `read_write` is an error, and every
   path must be absolute.
+- **`network` lists what the sandbox reaches**, as `name:port` entries: `"github.com:443"`,
+  `"*.crates.io:443"`, `"192.0.2.10:22"`, or `"localhost:5432"` for a service on the
+  machine itself (`"localhost:*"` for every port). Nothing else is reached, and `network []`
+  reaches nothing. Names go through a proxy afkd runs, named in the `*_PROXY` variables, and
+  no UDP leaves. See [the reference](language/reference.md#81-declaring-a-sandbox).
 - **`memory` and `swap` are ceilings on each command and agent**, counted in 1024s
   (`"512M"`, `"8G"`; `swap "0"` allows none). Each runs in a cgroup of its own, and one
   over its ceiling is killed alone: its step fails and its `run.log` says `out of memory`.
@@ -373,7 +378,7 @@ REPO :: "/path/to/repo"
 
 // The run's scratch dir needs no entry: every sandbox binds it.
 repo_only :: sandbox {
-  network    off
+  network    [ ]
   read_write REPO
   read_only  "/usr/", "/etc/ssl/"
 }
@@ -648,7 +653,7 @@ import "std:fs"
 REPO :: "/home/user/Projects/widgets"
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }

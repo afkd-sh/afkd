@@ -113,6 +113,10 @@ afkd trace <svc>/<run>                    render a run's tree offline from its
                                           trace.jsonl, ended or still running
 afkd tool-proxy SOCKET                    the bridge afkd starts for an agent's ~tools: the
                                           stdio MCP server its CLI runs; not run by hand
+afkd sandbox-net NETWORK -- PROGRAM       the launcher a sandbox starts through, behind its
+                                          network walls; not run by hand
+afkd sandbox-connect HOST PORT            the bridge a confined ssh reaches a listed name
+                                          through, as its ProxyCommand
 afkd [@host] start|stop|restart|run SERVICE
                                           send one operator verb to a daemon and report what it
                                           did
@@ -551,7 +555,7 @@ A **sandbox** is a named OS confinement policy, enforced by the platform backend
 
 | Key          | Value                            | Default                         |
 |--------------|----------------------------------|---------------------------------|
-| `network`    | `off`, `loopback` or `host`      | `off`                           |
+| `network`    | `name:port` entries              | nothing                         |
 | `read_only`  | `List[str]` of absolute paths    | nothing bound read-only         |
 | `read_write` | `List[str]` of absolute paths    | nothing bound read-write        |
 | `memory`     | a size string, such as `"8G"`    | half of afkd's limit, or of RAM |
@@ -559,6 +563,14 @@ A **sandbox** is a named OS confinement policy, enforced by the platform backend
 
 - A sandbox setting none of `network`, `read_only` and `read_write` is an error, and every
   path must be absolute.
+- `network` lists what the sandbox reaches, as `name:port` entries: a host name
+  (`"github.com:443"`), `*` for every name, `*.crates.io:443` for every name under one, an
+  IP address, or `localhost:<port>` for a service on the machine itself (`localhost:*` for
+  every port). Nothing else is reached, connecting or listening, and `network []`, or no
+  `network`, reaches nothing. The sandbox has no network of its own, so its localhost is
+  the machine's. Names go through a proxy afkd runs outside the sandbox, named in the
+  `*_PROXY` variables, so a tool that reads them reaches a listed name; there is no DNS
+  inside and no UDP leaves. A refused connection is named on the step's stderr.
 - `memory` and `swap` are ceilings on each command and agent, counted in 1024s (`"512M"`,
   `"8G"`; `swap "0"` allows none). Each runs in a cgroup of its own; one over its ceiling
   is killed alone, its step fails, and its `run.log` says `out of memory`. Unsandboxed
@@ -579,7 +591,7 @@ A **sandbox** is a named OS confinement policy, enforced by the platform backend
 A sandbox is applied by the service setting `sandbox name`, which wraps every slot of the
 service — hooks included; a plugin action a hook calls still runs in the plugin's own
 process — or by `with sandbox(name) { … }` around one block. Nested sandboxes compose by
-**meet**: an inner one only tightens (the narrower network, the intersected paths), and
+**meet**: an inner one only tightens (what every network list names, the intersected paths), and
 confinement carries into every proc called and every agent called inside.
 
 ```conf
@@ -591,13 +603,13 @@ REPO  :: "/srv/widgets"
 TRUST :: [ "/usr/", "/etc/ssl/" ]
 
 repo_only :: sandbox {
-  network    loopback
+  network    "static.crates.io:443", "index.crates.io:443"
   read_write REPO
   read_only  TRUST + [ "/etc/resolv.conf" ]
 }
 
 offline :: sandbox {
-  network   off
+  network   [ ]
   read_only REPO
 }
 
@@ -878,7 +890,7 @@ import "std:fs"
 REPO :: "/home/user/Projects/widgets"
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
@@ -1503,7 +1515,7 @@ GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
 
 // The run's scratch dir is bound automatically.
 repo_only :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }

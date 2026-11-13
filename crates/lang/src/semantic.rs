@@ -196,7 +196,7 @@ daemon {
 MODEL :: "opus"
 
 strict :: sandbox {
-  network   off
+  network   []
   read_only "/usr", "/etc/ssl"
 }
 

@@ -1822,7 +1822,7 @@ pub(crate) fn bwrap_available() -> bool {
 }
 
 /// A **preflight probe**: can a confined run actually execute on this host? Spawns
-/// the real binary against [`confinement_probe_config`] (network off, `/usr` and `/etc`
+/// the real binary against [`confinement_probe_config`] (network [], `/usr` and `/etc`
 /// read-only) whose guarded body touches a marker, and returns whether the marker appears
 /// within a short budget, then quits. Unlike [`bwrap_available`] (a mere PATH probe), this
 /// is the honest gate for the confined tests: it also skips when `bwrap` is *present* but
@@ -1859,7 +1859,7 @@ pub(crate) fn confinement_probe_config(home: &Path) -> String {
         r#"import "afkd"; import "service:interval"
 
 locked :: sandbox {{
-  network    off
+  network    []
   read_only  [ "/usr", "/etc" ]
   read_write [ "{home}" ]
 }}

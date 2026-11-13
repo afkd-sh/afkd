@@ -930,7 +930,7 @@ role = "worker"
         // the one spawn chokepoint, so the backend wraps the plugin and everything it
         // forks. Observed at a recording confiner rather than asserted about the code.
         use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
-        use afkd_sandbox::{ConfinementError, Confiner, FsMode, NetworkMode, ResolvedPolicy};
+        use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
         use std::sync::Mutex;
 
         struct Recorder(Arc<Mutex<Vec<ResolvedPolicy>>>);
@@ -955,9 +955,9 @@ role = "worker"
         let groups = ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
         let worker = PluginWorker::new(&decl, BTreeMap::new(), groups);
 
-        // A single-element stack setting `network off` — composes to a real policy.
+        // A single-element stack setting `network []` — composes to a real policy.
         let stack = SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
-            entry("network", Some(SettingsValue::Scalar("off".into())), None),
+            entry("network", Some(SettingsValue::List(Vec::new())), None),
         ]))]);
         let task = WorkerTask {
             sandbox: stack,
@@ -970,9 +970,8 @@ role = "worker"
 
         let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let composed = seen.last().expect("the confiner composed a policy");
-        assert_eq!(
-            composed.network,
-            NetworkMode::Off,
+        assert!(
+            composed.network.reaches_nothing(),
             "the task's own policy reached the chokepoint"
         );
         // ...composed with the spec's structural dirs (ADR-0011 §4.3): the working dir

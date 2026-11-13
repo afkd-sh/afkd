@@ -7,7 +7,7 @@
 //                                service (`on_start`, `on_run`, `on_stop`) the same way.
 // There is no agent or per-call sandbox setting; confinement is only ever a scope.
 //
-// The policy keys are intent vocabulary (`network off|loopback|host` and the
+// The policy keys are intent vocabulary (the `network` entries it reaches and the
 // `read_only`/`read_write` paths), enforced by whichever platform backend afkd
 // selects. Paths MUST be absolute. Every sandbox also binds the run's own scratch
 // dir read-write, so it is never listed.
@@ -20,7 +20,7 @@ import "afkd"
 import "service:interval"
 
 repo_only :: sandbox {
-  network    off                // no network: maximum defense-in-depth
+  network    [ ]                // no network: maximum defense-in-depth
   read_write "/path/to/repo"    // the working tree is writable
   read_only  "/usr", "/etc/ssl" // toolchain + TLS roots visible, not writable
 }

@@ -3,15 +3,17 @@
 //! The v1.3a unit tests in `afkd-bwrap` are the **deterministic** proof of the
 //! policy → argv mapping (asserted without executing `bwrap`). This test is the
 //! complementary **live** validation: it builds a real [`BwrapConfiner`] launch
-//! plan and **actually exec's** a process under it through the production spawn
-//! chokepoint ([`ChildProcessGroups`]), then asserts real OS confinement:
+//! plan, which starts through the afkd binary's network launcher (ADR-0084), so it
+//! lives beside that binary in afkd-cli, and **actually exec's** a process under it
+//! through the production spawn chokepoint ([`ChildProcessGroups`]), then asserts real
+//! OS confinement:
 //!
 //! - it can **exec** a real command (`/bin/sh -c …`) — the check that surfaces
 //!   whether the v1 argv is *usable* (this is what proved `--proc`/`--dev` were
 //!   needed: without `/dev/null`, stdio redirection fails);
 //! - **filesystem**: it can write inside a declared `read_write` dir, and CANNOT
 //!   write a path that was not granted; it can read a declared `read_only` path;
-//! - **network `off`**: a connectivity attempt fails (the net namespace is empty);
+//! - **`network []`**: a connectivity attempt fails (no TCP socket at all);
 //! - **process teardown**: a job the step backgrounded is gone once the step
 //!   returns — the always-on `--unshare-pid` means the whole tree dies with the
 //!   sandbox, not just the one process `--die-with-parent` reaches.
@@ -38,7 +40,8 @@
 //! as read-write, §4.3) and handed to a real [`BwrapConfiner`].
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,11 +80,16 @@ fn stack_of(entries: Vec<(&str, SettingsValue)>) -> SandboxStack {
     SandboxStack(vec![SandboxPolicy::new(tree)])
 }
 
+/// The confiner under test, starting each sandbox through the afkd binary this test built.
+fn confiner() -> BwrapConfiner {
+    BwrapConfiner::new(Some(PathBuf::from(env!("CARGO_BIN_EXE_afkd"))))
+}
+
 /// Runs `sh -c script` confined under `stack` (with `working_dir` folded into the
 /// composed grant as read-write, §4.3), via the production chokepoint
 /// (`compose` → [`BwrapConfiner`]). Returns the child's exit success + stdout.
 fn run_confined(stack: &SandboxStack, working_dir: &Path, script: &str) -> (bool, String) {
-    let groups = ChildProcessGroups::with_confiner(Box::new(BwrapConfiner));
+    let groups = ChildProcessGroups::with_confiner(Box::new(confiner()));
     let spec = SpawnSpec::new("/bin/sh")
         .arg("-c")
         .arg(script)
@@ -96,34 +104,40 @@ fn run_confined(stack: &SandboxStack, working_dir: &Path, script: &str) -> (bool
     )
 }
 
-/// Whether unprivileged namespaces actually work here: exec a trivial confined
-/// `true` **through the real launch plan**, so the probe carries exactly the
-/// namespace flags a real spawn does (`--unshare-pid` and `--unshare-net`) rather
-/// than a hand-written subset that could pass where the real spawn would fail. If
-/// bwrap cannot set the namespaces up (nested sandbox, sysctl disabled, a kernel
-/// denying `CLONE_NEWPID`), this returns `false` and the live tests skip loudly.
-/// The minimal RO bind it
-/// needs to exec `/bin/sh` is just `/usr` — the backend reconstructs the host's
-/// `/bin`/`/lib*` usrmerge symlinks over it (the reconstruction under test), so no `/bin
-/// /lib /lib64` workaround is granted here.
+/// Whether unprivileged namespaces actually work here: a bare `bwrap` with the namespace a
+/// real spawn unshares, past the confiner, so a host that cannot sandbox is told apart from
+/// a launcher that cannot raise its walls. If bwrap cannot set the namespace up (nested
+/// sandbox, sysctl disabled, a kernel denying `CLONE_NEWPID`), this returns `false` and the
+/// live tests skip loudly.
 fn user_namespaces_work() -> bool {
-    let Ok(dir) = tempfile::TempDir::new() else {
-        return false;
-    };
-    let stack = stack_of(vec![
-        ("network", scalar("off")),
-        ("read_only", list(&["/usr", "/etc/ssl"])),
-    ]);
-    let groups = ChildProcessGroups::with_confiner(Box::new(BwrapConfiner));
-    let spec = SpawnSpec::new("/bin/sh")
-        .arg("-c")
-        .arg("exit 0")
-        .current_dir(dir.path())
-        .stdio(SpawnStdio::PipedCapture);
-    matches!(
-        groups.output_tracked("live-probe", &spec, &stack),
-        Ok(out) if out.status.success()
-    )
+    Command::new("bwrap")
+        .args([
+            "--die-with-parent",
+            "--unshare-pid",
+            "--ro-bind",
+            "/",
+            "/",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "true",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Why the launcher cannot raise a sandbox's walls on this kernel, as `afkd sandbox-net
+/// --check` says it, or `None` when it can.
+fn walls_missing() -> Option<String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_afkd"))
+        .args(["sandbox-net", "--check"])
+        .output()
+        .expect("the afkd binary runs");
+    (!out.status.success()).then(|| String::from_utf8_lossy(&out.stderr).trim().to_owned())
 }
 
 /// Skips-or-runs gate: bwrap present AND user namespaces actually functional here.
@@ -142,9 +156,16 @@ fn can_run_live() -> bool {
         skip_or_fail(
             "SKIP live_bwrap_confinement: bwrap is installed but unprivileged \
              namespaces are not usable here (likely nested inside a sandbox, \
-             where userns / `--unshare-pid` / `--unshare-net` is \
-             denied). The deterministic afkd-bwrap unit tests remain the proof.",
+             where userns or `--unshare-pid` is denied). The \
+             deterministic afkd-bwrap unit tests remain the proof.",
         );
+        return false;
+    }
+    if let Some(why) = walls_missing() {
+        skip_or_fail(&format!(
+            "SKIP live_bwrap_confinement: the launcher cannot raise a sandbox's walls \
+             here: {why}. The deterministic afkd-bwrap unit tests remain the proof."
+        ));
         return false;
     }
     true
@@ -183,7 +204,7 @@ fn confined_process_execs_and_filesystem_is_enforced() {
     let outside = tempfile::TempDir::new().expect("outside dir");
 
     let stack = stack_of(vec![
-        ("network", scalar("off")),
+        ("network", list(&[])),
         // The shipped default RO roots (`/usr` + `/etc/ssl`) are enough to exec
         // /bin/sh + its libs: the backend reconstructs the host's usrmerge symlinks
         // (`/bin -> usr/bin`, `/lib64 -> usr/lib`, …) over the bound `/usr`. No
@@ -274,7 +295,7 @@ fn a_granted_device_node_is_openable_in_the_sandbox() {
     let work = tempfile::TempDir::new().expect("workdir");
 
     let stack = stack_of(vec![
-        ("network", scalar("off")),
+        ("network", list(&[])),
         // `/usr` + `/etc/ssl`: the RO roots every case here needs to exec /bin/sh.
         ("read_only", list(&["/usr", "/etc/ssl"])),
         // The device grant under test.
@@ -335,7 +356,7 @@ fn run_scratch_probe(
     stack: &SandboxStack,
     label: &str,
 ) -> String {
-    let groups = ChildProcessGroups::with_confiner(Box::new(BwrapConfiner));
+    let groups = ChildProcessGroups::with_confiner(Box::new(confiner()));
     let spec = SpawnSpec::new("/bin/sh")
         .arg("-c")
         .arg(scratch_probe_script(scratch, ungranted))
@@ -373,7 +394,7 @@ fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
         let scratch = tempfile::TempDir::new().expect("scratch dir");
         let ungranted = tempfile::TempDir::new().expect("ungranted dir");
         let mut policy = vec![
-            ("network", scalar("off")),
+            ("network", list(&[])),
             ("read_only", list(&["/usr", "/etc/ssl"])),
         ];
         if named {
@@ -457,7 +478,7 @@ fn a_nested_run_path_under_its_parents_grant_is_writable() {
 fn init_repo() -> tempfile::TempDir {
     let dir = tempfile::TempDir::new().expect("repo dir");
     let run = |args: &[&str]| {
-        let ok = std::process::Command::new("git")
+        let ok = Command::new("git")
             .arg("-C")
             .arg(dir.path())
             .args(args)
@@ -481,7 +502,7 @@ fn init_repo() -> tempfile::TempDir {
 /// `core.hooksPath`-via-`config.worktree` escape vector (ADR-0015 §6).
 fn init_repo_with_worktree_config() -> tempfile::TempDir {
     let dir = init_repo();
-    let ok = std::process::Command::new("git")
+    let ok = Command::new("git")
         .arg("-C")
         .arg(dir.path())
         .args(["config", "extensions.worktreeConfig", "true"])
@@ -509,8 +530,7 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
         return;
     }
     let repo = init_repo();
-    let groups: Arc<ChildProcessGroups> =
-        ChildProcessGroups::with_confiner(Box::new(BwrapConfiner));
+    let groups: Arc<ChildProcessGroups> = ChildProcessGroups::with_confiner(Box::new(confiner()));
     let wts = GitWorktrees::new(repo.path(), Arc::clone(&groups));
     let token = RunToken::new("escape-test");
     let wt = wts.create("main", &token).expect("create worktree");
@@ -520,11 +540,11 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
         "the worktree must contribute a backing store"
     );
 
-    // The confined spawn under network off, with the host RO tree to exec git/sh,
+    // The confined spawn under network [], with the host RO tree to exec git/sh,
     // plus the worktree working tree (cwd, structural RW) and the backing store
     // (granted RW, with hooks/config carved RO).
     let stack = stack_of(vec![
-        ("network", scalar("off")),
+        ("network", list(&[])),
         ("read_only", list(&["/usr", "/etc"])),
     ]);
     let common_hooks = store
@@ -579,7 +599,7 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
 
     // The commit really landed on the host store (a fresh HEAD), proving the
     // read-write grant was effective, not faked.
-    let head = std::process::Command::new("git")
+    let head = Command::new("git")
         .arg("-C")
         .arg(wt.path())
         .args(["log", "--oneline"])
@@ -626,8 +646,7 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
     // script there; the security property is that it cannot make git RUN it.
     let evil = tempfile::TempDir::new().expect("evil dir");
 
-    let groups: Arc<ChildProcessGroups> =
-        ChildProcessGroups::with_confiner(Box::new(BwrapConfiner));
+    let groups: Arc<ChildProcessGroups> = ChildProcessGroups::with_confiner(Box::new(confiner()));
     let wts = GitWorktrees::new(repo.path(), Arc::clone(&groups));
     let token = RunToken::new("cfgwt-escape");
     let wt = wts.create("main", &token).expect("create worktree");
@@ -651,7 +670,7 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
     );
 
     let stack = stack_of(vec![
-        ("network", scalar("off")),
+        ("network", list(&[])),
         ("read_only", list(&["/usr", "/etc"])),
     ]);
 
@@ -719,7 +738,7 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
     // A subsequent UNCONFINED git op around the worktree must NOT execute the
     // planted hook (no PWNED file appears). This is the actual escape: code running
     // outside the sandbox.
-    let _ = std::process::Command::new("git")
+    let _ = Command::new("git")
         .arg("-C")
         .arg(wt.path())
         .args(["status"])
@@ -727,7 +746,7 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
         .expect("git status");
     // A commit is the strongest probe — pre-commit hooks fire here.
     std::fs::write(wt.path().join("seed.txt"), "post").expect("modify");
-    let _ = std::process::Command::new("git")
+    let _ = Command::new("git")
         .arg("-C")
         .arg(wt.path())
         .args(["commit", "-aqm", "unconfined"])
@@ -742,57 +761,42 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
     wts.teardown(wt);
 }
 
-/// `network off` must isolate the net namespace: no connectivity, because the
-/// namespace is fresh and empty (only loopback). We read `/proc/net/dev` from the
-/// `--proc` mount the backend always provides — a **private** procfs, because the
-/// backend also always unshares the pid namespace (without that, bubblewrap
-/// bind-mounts the host's `/proc` instead). `/proc/net/*` reflects the reader's
-/// *net* namespace, so the file lists the sandbox's interfaces, not the host's (a
-/// host `/sys` bind would still show host NICs and is deliberately not used). With
-/// `--unshare-net` the only
-/// interface is `lo`; without it, the host's NICs appear. So the absence of any
-/// non-loopback interface is direct, host-independent proof the net namespace was
-/// unshared and there is no path to the network.
+/// `network []` reaches nothing, the machine's own loopback included, though the sandbox has
+/// no network of its own: a service the host listens on at `127.0.0.1` is there and its
+/// port is not reached, and no TCP or UDP socket can be made to try (ADR-0084).
 #[test]
-fn network_off_isolates_the_net_namespace() {
+fn network_empty_reaches_nothing_the_machines_loopback_included() {
     if !can_run_live() {
         return;
     }
+    let host = std::net::TcpListener::bind("127.0.0.1:0").expect("a host service");
+    let port = host.local_addr().expect("its port").port();
     let work = tempfile::TempDir::new().expect("workdir");
     let stack = stack_of(vec![
-        ("network", scalar("off")),
+        ("network", list(&[])),
         ("read_only", list(&["/usr", "/etc/ssl"])),
     ]);
-
-    // `/proc/net/dev` (from the --proc mount, private by virtue of the always-on pid
-    // unshare) lists exactly the net namespace's interfaces: with `network off` it
-    // is `lo` only. We print each interface name
-    // (the leading token before `:`) and flag any non-loopback one as a leak.
-    let script = r#"
+    // bash's /dev/tcp and /dev/udp make the sockets; each refusal prints its own line.
+    let script = format!(
+        r"
         echo EXEC-OK
-        # Skip the two header lines; the iface name is the token before the first ':'.
-        tail -n +3 /proc/net/dev | while IFS= read -r line; do
-          name=$(echo "$line" | sed 's/[[:space:]]*\([^:]*\):.*/\1/')
-          echo "IFACE=$name"
-          if [ "$name" != "lo" ]; then echo "NONLO=$name"; fi
-        done
+        if (exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null; then echo TCP-REACHED; fi
+        if (echo x >/dev/udp/127.0.0.1/{port}) 2>/dev/null; then echo UDP-SENT; fi
         echo DONE
-    "#;
+    "
+    );
 
-    let (success, stdout) = run_confined(&stack, work.path(), script);
+    let (success, stdout) = run_confined(&stack, work.path(), &script);
     assert!(success, "confined sh must exit success; stdout=\n{stdout}");
     assert!(stdout.contains("EXEC-OK"), "process did not exec: {stdout}");
     assert!(stdout.contains("DONE"), "script did not complete: {stdout}");
-    assert!(
-        stdout.contains("IFACE=lo"),
-        "the namespace's own loopback must be present: {stdout}"
-    );
-    // `network off` ⇒ only loopback in the namespace; no host NIC reachable.
-    assert!(
-        !stdout.contains("NONLO="),
-        "network off must expose no non-loopback interface (net namespace not \
-         unshared?); stdout=\n{stdout}"
-    );
+    for leak in ["TCP-REACHED", "UDP-SENT"] {
+        assert!(
+            !stdout.contains(leak),
+            "network [] reached the host's loopback ({leak}); stdout=\n{stdout}"
+        );
+    }
+    drop(host);
 }
 
 /// A job the confined step **backgrounded** must be gone once the step returns.
@@ -821,12 +825,8 @@ fn a_backgrounded_grandchild_does_not_outlive_the_confined_step() {
         return;
     }
     let work = tempfile::TempDir::new().expect("workdir");
-    // `network host` on purpose: the teardown is independent of the network axis,
-    // and this way the test does not also depend on `--unshare-net` working here.
-    let stack = stack_of(vec![
-        ("network", scalar("host")),
-        ("read_only", list(&["/usr", "/etc/ssl"])),
-    ]);
+    // No network on purpose: the teardown is independent of the network axis.
+    let stack = stack_of(vec![("read_only", list(&["/usr", "/etc/ssl"]))]);
 
     let script = r"
         ( i=0
@@ -890,10 +890,7 @@ fn a_confined_step_sees_only_its_own_processes() {
         return;
     }
     let work = tempfile::TempDir::new().expect("workdir");
-    let stack = stack_of(vec![
-        ("network", scalar("host")),
-        ("read_only", list(&["/usr", "/etc/ssl"])),
-    ]);
+    let stack = stack_of(vec![("read_only", list(&["/usr", "/etc/ssl"]))]);
 
     let host_pid = std::process::id();
     let script = format!(

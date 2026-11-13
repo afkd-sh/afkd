@@ -237,9 +237,9 @@ daemon.afkd:1:1: error: unmatched `}`
 ^
   hint: nothing before it opens it: delete it, or add the `{` it closes
 == parser/missing_semicolon ==
-daemon.afkd:1:31: error: missing `;` between two settings on one line
-jail :: sandbox { network off read_only [ "/srv/リポジトリ" ] }
-                              ^^^^^^^^^
+daemon.afkd:1:30: error: missing `;` between two settings on one line
+jail :: sandbox { network [] read_only [ "/srv/リポジトリ" ] }
+                             ^^^^^^^^^
   hint: separate them with `;`, or put each on its own line
 == parser/unclosed ==
 daemon.afkd:1:6: error: unclosed `[`
@@ -2502,6 +2502,23 @@ daemon.afkd:3:11: error: memory must be more than 0
   memory  "0"
           ^^^
   hint: a step with no memory cannot start; leave memory out for the default
+== settings/network_old_word ==
+daemon.afkd:2:11: error: network has no value "host"
+  network host
+          ^^^^
+  hint: list the names and ports it reaches, as network [ "github.com:443" ]
+  note: network takes a list of name:port entries
+== settings/network_unknown_word ==
+daemon.afkd:2:11: error: unknown name "loopbak"
+  network loopbak
+          ^^^^^^^
+  hint: write its entries, as network [ "github.com:443" ]
+  note: network takes a list of name:port entries
+== settings/network_entry_without_a_port ==
+daemon.afkd:2:36: error: "github.com" is not a network entry: the entry has no port
+  network "api.anthropic.com:443", "github.com"
+                                   ^^^^^^^^^^^^
+  hint: add one, as "github.com:443"
 == settings/home_path ==
 daemon.afkd:3:9: error: a path in paths cannot start with ~
   paths "~/src/日本"

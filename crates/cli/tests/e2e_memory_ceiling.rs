@@ -38,7 +38,7 @@ fn config(work: &Path) -> String {
         r#"import "afkd"; import "service:manual"
 
 tight :: sandbox {{
-  network    off
+  network    []
   read_only  "/usr", "/etc"
   read_write "{work}"
   memory     "64M"

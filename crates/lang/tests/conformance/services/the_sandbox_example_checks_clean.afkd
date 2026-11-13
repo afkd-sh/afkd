@@ -8,13 +8,13 @@ import "afkd"; import "service:manual"
 REPO :: "/home/user/Projects/webshop"
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write REPO, "/dev/null"
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
 offline :: sandbox {
-  network off
+  network [ ]
 }
 
 build :: service(manual) {

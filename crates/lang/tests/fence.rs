@@ -825,7 +825,7 @@ fn a_called_name_nothing_declares_is_framed_as_an_agent() {
                  tidy :: proc() {\n  $ echo done\n}\n";
     assert_eq!(
         frame_definitions(steps, support::agents()),
-        "planner :: claude.agent()\nbox :: sandbox { network off }\ngpu :: queue\n"
+        "planner :: claude.agent()\nbox :: sandbox { network [] }\ngpu :: queue\n"
     );
     let bound = "ask :: proc(a: claude.Agent) {\n  r := a(\"p\")\n  for b in [a] {\n    \
                  _ = b(r.value ?? \"\")\n  }\n  c := a\n  _ = c(\"again\")\n}\n";

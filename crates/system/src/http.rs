@@ -1,17 +1,18 @@
 //! The real [`HttpClient`]: `std:http`'s requests (lang-v2 §14.17), sent by afkd itself
 //! through one `ureq` agent. A request is not a confined process, so the sandbox's network
-//! rule is applied here, before anything is sent: under a composed `off` or `loopback`
-//! nothing leaves, and only `host`, or no sandbox at all, sends.
+//! lists are applied here, to the URL before anything is sent and to every redirect before
+//! it is followed: a request goes only where every list names. The check reads the URL, not
+//! the address a connection is made to, so it holds when the daemon sends through a proxy.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use afkd_engine::eval::MAX_TEXT;
 use afkd_engine::http::{HttpClient, HttpError, HttpRequest, HttpResponse, MAX_REDIRECTS};
 use afkd_engine::sandbox::SandboxStack;
-use afkd_sandbox::{network_limit, NetworkLimit, NetworkMode};
+use afkd_sandbox::{network_limit, Destination, NetworkLimit};
 use ureq::http::{self, HeaderName, HeaderValue, Method, Uri};
 
 /// Sends `std:http`'s requests: a status of 400 or more is an answer, at most
@@ -64,6 +65,60 @@ impl UreqHttp {
             .build();
         self.agent.run(request)
     }
+
+    /// Runs one hop of `request` within `timeout`: a redirect is answered as it came, for
+    /// [`UreqHttp::follow_listed`] to check before it follows it.
+    fn run_hop(
+        &self,
+        request: http::Request<impl ureq::AsSendBody>,
+        timeout: Duration,
+    ) -> Result<http::Response<ureq::Body>, ureq::Error> {
+        let request = self
+            .agent
+            .configure_request(request)
+            .timeout_global(Some(timeout))
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .build();
+        self.agent.run(request)
+    }
+
+    /// Sends `request` from inside `sandbox`, whose lists are `limit`, following each
+    /// redirect as ureq would, after `limit` lets it through: at most [`MAX_REDIRECTS`] of
+    /// them, all within the request's timeout.
+    fn follow_listed(
+        &self,
+        request: &HttpRequest,
+        limit: &NetworkLimit,
+        sandbox: &SandboxStack,
+    ) -> Result<http::Response<ureq::Body>, HttpError> {
+        let deadline = Instant::now() + request.timeout;
+        let mut hop = request.clone();
+        let mut redirects = 0;
+        loop {
+            refuse_unlisted(&hop.url, limit, sandbox)?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(HttpError::TimedOut {
+                    after: request.timeout,
+                });
+            }
+            let builder = built(&hop)?;
+            let response = match &hop.body {
+                Some(body) => self.run_hop(request_of(builder, body.as_str())?, remaining),
+                None => self.run_hop(request_of(builder, ())?, remaining),
+            }
+            .map_err(|err| no_answer(err, request))?;
+            let Some(next) = redirected(&hop, &response)? else {
+                return Ok(response);
+            };
+            if redirects == MAX_REDIRECTS {
+                return Err(HttpError::TooManyRedirects);
+            }
+            redirects += 1;
+            hop = next;
+        }
+    }
 }
 
 impl HttpClient for UreqHttp {
@@ -72,21 +127,28 @@ impl HttpClient for UreqHttp {
         request: &HttpRequest,
         sandbox: &SandboxStack,
     ) -> Result<HttpResponse, HttpError> {
-        // The network rule holds whatever the arguments, so a refusal outranks every other
-        // error, a zero timeout's included.
-        refuse_confined(sandbox)?;
+        let limit = network_limit(sandbox).map_err(|err| HttpError::Failed(err.to_string()))?;
+        // The lists hold whatever the arguments, so a refusal outranks every other error, a
+        // zero timeout's included.
+        if let Some(limit) = &limit {
+            refuse_unlisted(&request.url, limit, sandbox)?;
+        }
         if request.timeout.is_zero() {
             return Err(HttpError::TimedOut {
                 after: request.timeout,
             });
         }
-        let builder = built(request)?;
         let fault = |err| no_answer(err, request);
-        let mut response = match &request.body {
-            Some(body) => self.run(request_of(builder, body.as_str())?, request.timeout),
-            None => self.run(request_of(builder, ())?, request.timeout),
-        }
-        .map_err(fault)?;
+        let mut response = if let Some(limit) = &limit {
+            self.follow_listed(request, limit, sandbox)?
+        } else {
+            let builder = built(request)?;
+            match &request.body {
+                Some(body) => self.run(request_of(builder, body.as_str())?, request.timeout),
+                None => self.run(request_of(builder, ())?, request.timeout),
+            }
+            .map_err(fault)?
+        };
         // ureq's limit refuses the read after its last allowed byte, so a body of exactly
         // the limit reads under one more, and the length check keeps the limit if that
         // changes.
@@ -118,25 +180,134 @@ impl HttpClient for UreqHttp {
     }
 }
 
-/// `Err` when `sandbox` composes to a network a request may not use: `off`, or
-/// `loopback`, which is the sandbox's own and not the host's. Names the sandbox whose own
-/// setting decided it.
-fn refuse_confined(sandbox: &SandboxStack) -> Result<(), HttpError> {
-    match network_limit(sandbox).map_err(|err| HttpError::Failed(err.to_string()))? {
-        None
-        | Some(NetworkLimit {
-            mode: NetworkMode::Host,
-            ..
-        }) => Ok(()),
-        Some(NetworkLimit { mode, level }) => Err(HttpError::Confined {
+/// `Err` when `url` goes where `limit`'s lists do not all name, naming the sandbox whose
+/// list refuses it. A URL that names no host goes on, to fail as one where the request is
+/// built.
+fn refuse_unlisted(
+    url: &str,
+    limit: &NetworkLimit,
+    sandbox: &SandboxStack,
+) -> Result<(), HttpError> {
+    let Ok(uri) = Uri::try_from(encoded(url)) else {
+        return Ok(());
+    };
+    let Some(host) = uri.host() else {
+        return Ok(());
+    };
+    let port = uri.port_u16().unwrap_or(match uri.scheme_str() {
+        Some("https") => 443,
+        _ => 80,
+    });
+    match limit.refusal(&Destination::of(host), port) {
+        None => Ok(()),
+        Some(level) => Err(HttpError::Confined {
             sandbox: sandbox
                 .0
                 .get(level)
                 .and_then(|p| p.name())
                 .map(str::to_owned),
-            network: mode.name(),
+            endpoint: format!("{host}:{port}"),
         }),
     }
+}
+
+/// The request a `response` to `hop` redirects to, as ureq 3 follows one, so a request in
+/// a sandbox ends as one outside it does: any 3xx but a 304 redirects; a 307 or 308 keeps
+/// the method, and after a `POST`, `PUT`, `PATCH` or `DELETE` fails the call, as ureq's
+/// `redirect failed`; any other turns every method but `GET` and `HEAD` into a `GET`; and
+/// the next request carries no `Authorization`, `Cookie` or `Content-Length`, and no body.
+/// `None` when the response is no redirect.
+///
+/// # Errors
+///
+/// An [`HttpError`] with ureq's own words for a redirect it would not follow, or one with no
+/// `Location` or a malformed one.
+fn redirected(
+    hop: &HttpRequest,
+    response: &http::Response<ureq::Body>,
+) -> Result<Option<HttpRequest>, HttpError> {
+    let status = response.status();
+    if !status.is_redirection() || status == http::StatusCode::NOT_MODIFIED {
+        return Ok(None);
+    }
+    let location = response
+        .headers()
+        .get(http::header::LOCATION)
+        .ok_or_else(|| HttpError::Failed("protocol: missing a location header".to_owned()))?;
+    let location = String::from_utf8_lossy(location.as_bytes());
+    let method = hop.method.as_str();
+    let method = if matches!(status.as_u16(), 307 | 308) {
+        if matches!(method, "POST" | "PUT" | "PATCH" | "DELETE") {
+            return Err(HttpError::Failed(ureq::Error::RedirectFailed.to_string()));
+        }
+        method.to_owned()
+    } else if matches!(method, "GET" | "HEAD") {
+        method.to_owned()
+    } else {
+        "GET".to_owned()
+    };
+    let headers = hop
+        .headers
+        .iter()
+        .filter(|(name, _)| {
+            !["authorization", "cookie", "content-length"]
+                .iter()
+                .any(|dropped| name.eq_ignore_ascii_case(dropped))
+        })
+        .cloned()
+        .collect();
+    Ok(Some(HttpRequest {
+        method,
+        url: joined(&hop.url, &location)?,
+        headers,
+        body: None,
+        timeout: hop.timeout,
+    }))
+}
+
+/// `location` read against `base` as ureq 3 reads a redirect's: a URL with a scheme as it
+/// is, one starting with `/` as the base's origin and that path, and any other beside the
+/// base's last path segment, `.` and `..` resolved and `..` above the root refused.
+///
+/// # Errors
+///
+/// ureq's own words for a `Location` it cannot read against the base.
+fn joined(base: &str, location: &str) -> Result<String, HttpError> {
+    let bad = || {
+        HttpError::Failed(format!(
+            "protocol: location header is malformed: {location}"
+        ))
+    };
+    if location
+        .parse::<Uri>()
+        .is_ok_and(|uri| uri.scheme().is_some())
+    {
+        return Ok(location.to_owned());
+    }
+    let base = Uri::try_from(encoded(base)).map_err(|_| bad())?;
+    let (Some(scheme), Some(authority)) = (base.scheme_str(), base.authority()) else {
+        return Err(bad());
+    };
+    let path = if location.starts_with('/') {
+        location.to_owned()
+    } else {
+        let mut joiner: Vec<&str> = base.path().split('/').collect();
+        if joiner.len() > 1 {
+            joiner.pop();
+        }
+        for segment in location.split('/') {
+            match segment {
+                "." => {}
+                ".." if joiner.len() == 1 => return Err(bad()),
+                ".." => {
+                    joiner.pop();
+                }
+                segment => joiner.push(segment),
+            }
+        }
+        joiner.join("/")
+    };
+    Ok(format!("{scheme}://{authority}{path}"))
 }
 
 /// The request's method, URL and headers as an `http` request builder, or the error that
@@ -206,6 +377,7 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
+    use afkd_engine::http::host_of;
     use afkd_engine::sandbox::SandboxPolicy;
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 
@@ -214,7 +386,14 @@ mod tests {
     /// A loopback server that answers each connection in turn with the next of `answers`,
     /// then closes it, and hands back every request it read, head and body, as text.
     fn serve(answers: Vec<Vec<u8>>) -> (String, thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        serve_on(TcpListener::bind("127.0.0.1:0").unwrap(), answers)
+    }
+
+    /// [`serve`] on `listener`.
+    fn serve_on(
+        listener: TcpListener,
+        answers: Vec<Vec<u8>>,
+    ) -> (String, thread::JoinHandle<Vec<String>>) {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             answers
@@ -286,13 +465,15 @@ mod tests {
         request("GET", url, &[], None)
     }
 
-    /// A sandbox declared `name` whose own `network` is `mode`, or that sets none.
-    fn sandbox(name: &str, network: Option<&str>) -> SandboxPolicy {
+    /// A sandbox declared `name` whose own `network` lists `entries`, or that sets none.
+    fn sandbox(name: &str, network: Option<&[&str]>) -> SandboxPolicy {
         let entries = network
-            .map(|mode| SettingsEntry {
+            .map(|entries| SettingsEntry {
                 key: "network".into(),
                 line: 1,
-                value: Some(SettingsValue::Scalar(mode.into())),
+                value: Some(SettingsValue::List(
+                    entries.iter().map(ToString::to_string).collect(),
+                )),
                 block: None,
             })
             .into_iter()
@@ -430,49 +611,58 @@ mod tests {
     }
 
     #[test]
-    fn each_network_sends_or_refuses_as_the_sandbox_composes() {
-        // `off` and `loopback` send nothing, naming the sandbox that decided; `host`, and no
-        // sandbox at all, send.
+    fn a_request_goes_only_where_every_list_names() {
+        // Each refusal names the sandbox whose list does not name where it goes; a request
+        // every list names, and one from no sandbox at all, is sent.
         for (stack, refusal) in [
             (
-                vec![sandbox("offline", Some("off"))],
-                "not sent: sandbox \"offline\" has network off",
+                vec![sandbox("offline", Some(&[]))],
+                "not sent: sandbox \"offline\" does not list 127.0.0.1:{port}",
             ),
             (
-                vec![sandbox("lab", Some("loopback"))],
-                "not sent: sandbox \"lab\" has network loopback, which reaches only the \
-                 sandbox's own loopback",
-            ),
-            (
-                vec![
-                    sandbox("wide", Some("host")),
-                    sandbox("offline", Some("off")),
-                ],
-                "not sent: sandbox \"offline\" has network off",
+                vec![sandbox("away", Some(&["api.example.com:443", "*:80"]))],
+                "not sent: sandbox \"away\" does not list 127.0.0.1:{port}",
             ),
             (
                 vec![
-                    sandbox("outer", Some("off")),
-                    sandbox("inner", Some("host")),
+                    sandbox("wide", Some(&["localhost:*"])),
+                    sandbox("offline", Some(&[])),
                 ],
-                "not sent: sandbox \"outer\" has network off",
+                "not sent: sandbox \"offline\" does not list 127.0.0.1:{port}",
+            ),
+            (
+                vec![
+                    sandbox("outer", Some(&["localhost:1"])),
+                    sandbox("inner", Some(&["localhost:*"])),
+                ],
+                "not sent: sandbox \"outer\" does not list 127.0.0.1:{port}",
             ),
             (
                 vec![sandbox("jail", None)],
-                "not sent: sandbox \"jail\" has network off",
+                "not sent: sandbox \"jail\" does not list 127.0.0.1:{port}",
             ),
         ] {
             let (listener, url) = untouched();
+            let port = listener.local_addr().unwrap().port().to_string();
             let err = client().send(&get(&url), &SandboxStack(stack)).unwrap_err();
-            assert_eq!(err.to_string(), refusal);
+            assert_eq!(err.to_string(), refusal.replace("{port}", &port));
             assert_untouched(&listener);
         }
+        let (listener, _) = untouched();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let listed = format!("localhost:{port}");
         for stack in [
-            vec![sandbox("wide", Some("host"))],
-            vec![sandbox("wide", Some("host")), sandbox("files", None)],
+            vec![sandbox("wide", Some(&["localhost:*"]))],
+            vec![sandbox("one", Some(&[listed.as_str()]))],
+            vec![
+                sandbox("wide", Some(&["localhost:*"])),
+                sandbox("files", None),
+            ],
             vec![],
         ] {
-            let (base, server) = serve(vec![answer("200 OK", &[], b"pong")]);
+            let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            let (base, server) = serve_on(listener, vec![answer("200 OK", &[], b"pong")]);
             let response = client().send(&get(&base), &SandboxStack(stack)).unwrap();
             assert_eq!((response.status, response.body.as_str()), (200, "pong"));
             assert_eq!(server.join().unwrap().len(), 1);
@@ -480,16 +670,291 @@ mod tests {
     }
 
     #[test]
+    fn a_star_never_reaches_the_loopback() {
+        // `*:P` names every host at P but the machine's own loopback, which a `.localhost`
+        // name is too, however the resolver would map it.
+        let (listener, url) = untouched();
+        let port = listener.local_addr().unwrap().port();
+        let star = format!("*:{port}");
+        let jail = SandboxStack(vec![sandbox("jail", Some(&[star.as_str()]))]);
+        for host in ["127.0.0.1", "localhost", "x.localhost"] {
+            let at = url.replace("127.0.0.1", host);
+            let err = client().send(&get(&at), &jail).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("not sent: sandbox \"jail\" does not list {host}:{port}"),
+                "{host}"
+            );
+        }
+        assert_untouched(&listener);
+    }
+
+    #[test]
+    fn the_loopback_by_any_name_is_a_localhost_entry() {
+        let jail = SandboxStack(vec![sandbox("jail", Some(&["localhost:*"]))]);
+        for host in ["127.0.0.1", "localhost"] {
+            let (base, server) = serve(vec![answer("200 OK", &[], b"hit")]);
+            let port = base.rsplit(':').next().unwrap();
+            let url = format!("http://{host}:{port}/x");
+            let response = client().send(&get(&url), &jail).unwrap();
+            assert_eq!(response.body, "hit", "{host}");
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_redirect_is_followed_only_where_the_lists_name() {
+        let jail = || {
+            SandboxStack(vec![sandbox(
+                "jail",
+                Some(&["localhost:*", "api.example.com:443"]),
+            )])
+        };
+        // Within the list, a redirect chain is followed as ureq follows one.
+        let (base, server) = serve(vec![
+            answer("302 Found", &["location: /hop/1"], b""),
+            answer("301 Moved Permanently", &["location: two"], b""),
+            answer("200 OK", &[], b"framme"),
+        ]);
+        let response = client()
+            .send(&get(&format!("{base}/a/b")), &jail())
+            .unwrap();
+        assert_eq!((response.status, response.body.as_str()), (200, "framme"));
+        let requests = server.join().unwrap();
+        assert!(requests[1].starts_with("GET /hop/1 "), "{}", requests[1]);
+        assert!(requests[2].starts_with("GET /hop/two "), "{}", requests[2]);
+
+        // A redirect off the list is refused after the first answer, and nothing is sent
+        // where it points.
+        let (listener, unlisted) = untouched();
+        drop(listener);
+        let off_list = unlisted.replace("127.0.0.1", "elsewhere.example");
+        let (base, server) = serve(vec![answer(
+            "302 Found",
+            &[&format!("location: {off_list}")],
+            b"",
+        )]);
+        let err = client().send(&get(&base), &jail()).unwrap_err();
+        let endpoint = host_of(&off_list).to_owned();
+        assert_eq!(
+            err.to_string(),
+            format!("not sent: sandbox \"jail\" does not list {endpoint}")
+        );
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_redirect_ends_inside_a_sandbox_as_outside_one() {
+        // (label, method, path asked, answers in turn).
+        type Fixture = (&'static str, &'static str, &'static str, Vec<Vec<u8>>);
+        // afkd follows a sandboxed request's redirects itself, to check each one, and ureq an
+        // unsandboxed one's: every fixture runs down both paths, and the call's end and the
+        // requests the server saw are the same.
+        let jail = || SandboxStack(vec![sandbox("jail", Some(&["localhost:*"]))]);
+        let redirect = |status: &str, to: &str| answer(status, &[&format!("location: {to}")], b"");
+        let ok = || answer("200 OK", &[], b"framme");
+        let headers = [
+            ("authorization", "Bearer s3cret"),
+            ("cookie", "a=1"),
+            ("x-keep", "日本"),
+        ];
+        let fixtures: Vec<Fixture> = vec![
+            (
+                "301 after a POST",
+                "POST",
+                "/a/b",
+                vec![redirect("301 Moved Permanently", "/c"), ok()],
+            ),
+            (
+                "302 after a POST",
+                "POST",
+                "/a/b",
+                vec![redirect("302 Found", "c"), ok()],
+            ),
+            (
+                "303 after a POST",
+                "POST",
+                "/a/b",
+                vec![redirect("303 See Other", "?q=1"), ok()],
+            ),
+            (
+                "307 after a GET",
+                "GET",
+                "/a/b",
+                vec![redirect("307 Temporary Redirect", "../c"), ok()],
+            ),
+            (
+                "307 after a POST",
+                "POST",
+                "/a/b",
+                vec![redirect("307 Temporary Redirect", "/c")],
+            ),
+            (
+                "308 after a DELETE",
+                "DELETE",
+                "/a",
+                vec![redirect("308 Permanent Redirect", "/c")],
+            ),
+            (
+                "a //host path",
+                "GET",
+                "/a/b",
+                vec![redirect("302 Found", "//c/d"), ok()],
+            ),
+            (
+                "a URL in the query",
+                "GET",
+                "/a/b",
+                vec![redirect("302 Found", "/next?u=http://x"), ok()],
+            ),
+            (
+                "above the root",
+                "GET",
+                "/a",
+                vec![redirect("302 Found", "../../c")],
+            ),
+            (
+                "no location",
+                "GET",
+                "/a",
+                vec![answer("302 Found", &[], b"")],
+            ),
+            (
+                "a 304 is an answer",
+                "GET",
+                "/a",
+                vec![answer("304 Not Modified", &[], b"")],
+            ),
+            (
+                "ten hops",
+                "GET",
+                "/",
+                (1..=10)
+                    .map(|hop| redirect("302 Found", &format!("/hop/{hop}")))
+                    .chain([ok()])
+                    .collect(),
+            ),
+            (
+                "eleven hops",
+                "GET",
+                "/",
+                (1..=11)
+                    .map(|hop| redirect("302 Found", &format!("/hop/{hop}")))
+                    .collect(),
+            ),
+        ];
+        let absolute = |base: &str| redirect("302 Found", &format!("{base}/abs"));
+        for (label, method, path, answers) in fixtures {
+            let mut ends = Vec::new();
+            for stack in [unconfined(), jail()] {
+                let (base, server) = serve(answers.clone());
+                let body = (method == "POST").then_some("{\"a\": 1}");
+                let sent = request(method, &format!("{base}{path}"), &headers, body);
+                let end = client().send(&sent, &stack).map(|r| (r.status, r.body));
+                let seen: Vec<String> = server
+                    .join()
+                    .unwrap()
+                    .iter()
+                    .map(|request| {
+                        let mut lines: Vec<&str> = request.lines().collect();
+                        lines.retain(|line| !line.to_ascii_lowercase().starts_with("host:"));
+                        lines.join("\n").to_ascii_lowercase()
+                    })
+                    .collect();
+                ends.push((end, seen));
+            }
+            assert_eq!(ends[0], ends[1], "{label}: outside, then inside");
+        }
+        // An absolute Location to the same server, which the base's port makes per run.
+        let mut ends = Vec::new();
+        for stack in [unconfined(), jail()] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let (_, server) = serve_on(listener, vec![absolute(&base), ok()]);
+            let end = client()
+                .send(&get(&format!("{base}/a")), &stack)
+                .map(|r| r.status);
+            let seen = server.join().unwrap().len();
+            ends.push((end, seen));
+        }
+        assert_eq!(ends[0], ends[1], "an absolute Location");
+        assert_eq!(ends[0], (Ok(200), 2));
+    }
+
+    #[test]
+    fn eleven_redirects_inside_a_sandbox_are_an_error() {
+        let jail = SandboxStack(vec![sandbox("jail", Some(&["localhost:*"]))]);
+        let answers = (1..=11)
+            .map(|hop| answer("302 Found", &[&format!("location: /hop/{hop}")], b""))
+            .collect();
+        let (base, server) = serve(answers);
+        assert_eq!(
+            client().send(&get(&base), &jail),
+            Err(HttpError::TooManyRedirects)
+        );
+        assert_eq!(server.join().unwrap().len(), 11);
+    }
+
+    #[test]
+    fn the_lists_hold_when_the_daemon_sends_through_a_proxy() {
+        // The proxy is a loopback server: an unlisted request never reaches it, and a listed
+        // one goes through it.
+        let (proxy, proxy_url) = untouched();
+        let port = proxy.local_addr().unwrap().port();
+        let through = || {
+            UreqHttp::new(Some(
+                ureq::Proxy::new(&format!("http://127.0.0.1:{port}")).unwrap(),
+            ))
+        };
+        let away = SandboxStack(vec![sandbox("away", Some(&["api.example.com:443"]))]);
+        let err = through()
+            .send(&get("http://elsewhere.example/v1"), &away)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "not sent: sandbox \"away\" does not list elsewhere.example:80"
+        );
+        assert_untouched(&proxy);
+        drop((proxy, proxy_url));
+
+        // ureq tunnels through the proxy: a CONNECT to where the URL points, then the
+        // request inside it.
+        let listed = SandboxStack(vec![sandbox("listed", Some(&["listed.example:80"]))]);
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let connect = read_request(&mut stream);
+            stream
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .unwrap();
+            let inner = read_request(&mut stream);
+            stream.write_all(&answer("200 OK", &[], b"via")).unwrap();
+            (connect, inner)
+        });
+        let response = through()
+            .send(&get("http://listed.example/v1"), &listed)
+            .unwrap();
+        assert_eq!(response.body, "via");
+        let (connect, inner) = server.join().unwrap();
+        assert!(
+            connect.starts_with("CONNECT listed.example:80 "),
+            "{connect}"
+        );
+        assert!(inner.starts_with("GET /v1 "), "{inner}");
+    }
+
+    #[test]
     fn zero_timeout_inside_an_offline_sandbox_reports_the_sandbox() {
         let (listener, url) = untouched();
         let mut sent = get(&url);
         sent.timeout = Duration::ZERO;
-        let offline = SandboxStack(vec![sandbox("offline", Some("off"))]);
+        let offline = SandboxStack(vec![sandbox("offline", Some(&[]))]);
+        let endpoint = host_of(&url).to_owned();
         assert_eq!(
             client().send(&sent, &offline),
             Err(HttpError::Confined {
                 sandbox: Some("offline".into()),
-                network: "off",
+                endpoint,
             })
         );
         assert_eq!(

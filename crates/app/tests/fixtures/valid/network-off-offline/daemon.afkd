@@ -1,11 +1,11 @@
-// An offline sandbox (network off) with explicit read-write and read-only roots,
+// An offline sandbox (network [ ]) with explicit read-write and read-only roots,
 // applied to a build region via `with sandbox`.
 //@ family: structural
 //@ expect: ok
 //@ services: 1
 //@ triggers: interval
 //@ sandboxes: offline
-//@ sandbox-net: offline off
+//@ sandbox-net: offline
 //@ sandbox-rw: offline /home/user/Projects/acme
 //@ sandbox-ro: offline /usr /etc/ssl
 
@@ -13,7 +13,7 @@ import "afkd"
 import "service:interval"
 
 offline :: sandbox {
-  network    off
+  network    [ ]
   read_write "/home/user/Projects/acme"
   read_only  "/usr", "/etc/ssl"
 }

@@ -1,7 +1,9 @@
 //! afkd's bubblewrap confinement backend: the real [`afkd_sandbox::Confiner`] for Linux,
 //! and the only place the tool name `bwrap` appears. It translates an already composed and
-//! validated [`ResolvedPolicy`] into a `bwrap` argv prefix the spawn chokepoint prepends;
-//! the meet, the structural dirs and key validation all happened in `afkd-sandbox`.
+//! validated [`ResolvedPolicy`] into an argv prefix the spawn chokepoint prepends: afkd's own
+//! network launcher, `afkd sandbox-net`, which raises the network walls (ADR-0084), then
+//! `bwrap` for the filesystem and the process tree. The meet, the structural dirs and key
+//! validation all happened in `afkd-sandbox`.
 //!
 //! It makes one narrow, read-only host probe: on a merged-/usr host binding `/usr` does
 //! not recreate the top-level `/bin`, `/lib`, `/lib64` and `/sbin` links, so a `/usr`-only
@@ -21,34 +23,49 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use afkd_sandbox::{ConfinementError, Confiner, FsMode, LaunchPlan, NetworkMode, ResolvedPolicy};
+use afkd_sandbox::{ConfinementError, Confiner, FsMode, LaunchPlan, ResolvedPolicy, NET_LAUNCHER};
 
 /// The `bwrap` program this backend prepends as the isolation launcher.
 const BWRAP: &str = "bwrap";
 
-/// The bwrap confinement backend. Stateless, so one instance is shared across the
-/// spawning threads.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct BwrapConfiner;
+/// The bwrap confinement backend: the afkd binary that launches a sandbox's network walls,
+/// and nothing else, so one instance is shared across the spawning threads.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BwrapConfiner {
+    /// The afkd binary run as `afkd sandbox-net`, or `None` when it could not be found, in
+    /// which case every sandbox fails closed.
+    launcher: Option<PathBuf>,
+}
+
+impl BwrapConfiner {
+    /// A confiner whose sandboxes start through `launcher`, the afkd binary, which a sandbox
+    /// with a network list also gets bound read-only, for `afkd sandbox-connect`.
+    #[must_use]
+    pub fn new(launcher: Option<PathBuf>) -> Self {
+        Self { launcher }
+    }
+}
 
 impl Confiner for BwrapConfiner {
     /// Translates the already composed `policy` into its `bwrap` argv prefix:
     ///
-    /// | composed input | `bwrap` argv |
+    /// | composed input | argv |
     /// |---|---|
+    /// | always | `<afkd> sandbox-net`, the network's lists as `--list ENTRY…`, then `--` |
     /// | always | `bwrap --die-with-parent --unshare-pid --proc /proc --dev /dev` |
-    /// | `network None` / `Loopback` | `--unshare-net` |
     /// | `fs (P, ReadOnly)` | `--ro-bind P P` |
     /// | `fs (P, ReadWrite)` | `--bind P P`, or `--dev-bind P P` at or under `/dev` |
+    /// | a network list | `--ro-bind <afkd> <afkd>`, after every grant, so none hides it |
     /// | each host usrmerge symlink over a bound read-only root | `--symlink TARGET /<name>` |
     /// | always | `--` |
     ///
-    /// Deny by default: nothing is bound that is not an `fs` entry.
+    /// Deny by default: nothing is bound that is not an `fs` entry, and the sandbox has no
+    /// network of its own; the launcher's walls decide what it reaches.
     ///
     /// # Errors
     ///
-    /// Infallible today; the fallible signature is the fail-closed contract, so a future
-    /// limitation returns [`ConfinementError`] rather than under-confining.
+    /// A [`ConfinementError`] when the confiner has no launcher: failing closed rather than
+    /// starting a sandbox whose network nothing walls.
     fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
         // - `--die-with-parent` is a PDEATHSIG on bwrap's own child only; it is not inherited
         //   across a fork, so a backgrounded or `setsid` grandchild would outlive us.
@@ -59,20 +76,27 @@ impl Confiner for BwrapConfiner {
         //   Mechanism, not policy, with no opt-out; pids become namespace-local.
         // - `--proc /proc` and `--dev /dev` are private and minimal, so deny-by-default holds,
         //   and mandatory: without `/dev/null` even the chokepoint's null stdin fails.
-        let mut argv: Vec<String> = vec![
-            BWRAP.to_owned(),
-            "--die-with-parent".to_owned(),
-            "--unshare-pid".to_owned(),
-            "--proc".to_owned(),
-            "/proc".to_owned(),
-            "--dev".to_owned(),
-            "/dev".to_owned(),
-        ];
-
-        // `Loopback`'s relay is deferred, so for now it is the same isolation as `None`.
-        if matches!(policy.network, NetworkMode::Off | NetworkMode::Loopback) {
-            argv.push("--unshare-net".to_owned());
-        }
+        let Some(launcher) = &self.launcher else {
+            return Err(ConfinementError::new(
+                "afkd cannot find its own binary, which starts every sandbox",
+            ));
+        };
+        let launcher = launcher.to_string_lossy().into_owned();
+        let mut argv: Vec<String> = vec![launcher.clone(), NET_LAUNCHER.to_owned()];
+        argv.extend(policy.network.to_args());
+        argv.extend(
+            [
+                "--",
+                BWRAP,
+                "--die-with-parent",
+                "--unshare-pid",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+            ]
+            .map(str::to_owned),
+        );
 
         // The composed `fs` is the whole grant, structural dirs included.
         for (path, mode) in &policy.fs {
@@ -80,6 +104,12 @@ impl Confiner for BwrapConfiner {
             argv.push(bind_flag(path, *mode).to_owned());
             argv.push(p.clone());
             argv.push(p);
+        }
+
+        // `sandbox-connect` for a confined `ssh`, bound after every grant so a read-write one
+        // above it neither hides nor opens it.
+        if !policy.network.reaches_nothing() {
+            argv.extend(["--ro-bind".to_owned(), launcher.clone(), launcher]);
         }
 
         // After the binds, since bwrap applies argv in order and a link's target must be
@@ -239,25 +269,34 @@ fn bind_flag(path: &Path, mode: FsMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use afkd_sandbox::Network;
     use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
-    /// Builds a [`ResolvedPolicy`] from a network mode and `(path, mode)` fs entries.
-    fn resolved(network: NetworkMode, fs: &[(&str, FsMode)]) -> ResolvedPolicy {
+    /// Builds a [`ResolvedPolicy`] that reaches no network from `(path, mode)` fs entries.
+    fn resolved(fs: &[(&str, FsMode)]) -> ResolvedPolicy {
         ResolvedPolicy {
-            network,
+            network: Network::default(),
             fs: fs.iter().map(|(p, m)| (PathBuf::from(p), *m)).collect(),
             memory: None,
             swap: None,
         }
     }
 
+    /// The afkd binary the tests' confiner launches through.
+    const AFKD: &str = "/opt/afkd/afkd";
+
+    /// A confiner launching through [`AFKD`].
+    fn confiner() -> BwrapConfiner {
+        BwrapConfiner::new(Some(PathBuf::from(AFKD)))
+    }
+
     /// The argv `BwrapConfiner` produces for `policy`.
     fn launcher_for(policy: &ResolvedPolicy) -> Vec<String> {
-        BwrapConfiner
+        confiner()
             .confine(policy)
-            .expect("v1 confine is infallible")
+            .expect("a policy confines")
             .launcher
     }
 
@@ -273,17 +312,14 @@ mod tests {
     #[test]
     fn launcher_argv_per_policy() {
         use FsMode::{ReadOnly as Ro, ReadWrite as Rw};
-        type Case<'a> = (
-            &'a str,
-            NetworkMode,
-            &'a [(&'a str, FsMode)],
-            bool,
-            &'a [&'a str],
-        );
-        // The mechanism prefix every policy gets, in documented order: the lifetime
-        // flag, then the pid unshare that both tears the whole tree down and makes
-        // the `/proc` mount private, then bwrap's own minimal /proc and /dev.
-        const PREFIX: [&str; 7] = [
+        type Case<'a> = (&'a str, &'a [(&'a str, FsMode)], &'a [&'a str]);
+        // The mechanism prefix every policy gets, in documented order: the launcher with no
+        // list, then the lifetime flag, then the pid unshare that both tears the whole tree
+        // down and makes the `/proc` mount private, then bwrap's own minimal /proc and /dev.
+        const PREFIX: [&str; 10] = [
+            AFKD,
+            "sandbox-net",
+            "--",
             "bwrap",
             "--die-with-parent",
             "--unshare-pid",
@@ -293,99 +329,60 @@ mod tests {
             "/dev",
         ];
         let awkward = "/home/åsa/My Projects/afkd — v2/data";
-        // (label, network, fs, whether the net is unshared, each entry's bind flag).
-        // The expected argv is PREFIX, the net flag, `flag P P` per entry in fs
-        // order, then `--`. A path is user data and the chokepoint execs this vector
-        // with no shell, so each path must stay ONE element.
+        // (label, fs, each entry's bind flag). The expected argv is PREFIX, `flag P P` per
+        // entry in fs order, then `--`. A path is user data and the chokepoint execs this
+        // vector with no shell, so each path must stay ONE element.
         let cases: &[Case<'_>] = &[
             (
                 "the full documented order",
-                NetworkMode::Off,
                 &[("/data", Rw), ("/dev/dri", Rw), ("/usr", Ro)],
-                true,
                 &["--bind", "--dev-bind", "--ro-bind"],
             ),
-            // v1: loopback is an isolated namespace, the same flag as off (relays
-            // deferred, ADR-0008 §12).
-            ("loopback", NetworkMode::Loopback, &[], true, &[]),
-            (
-                "host keeps the network",
-                NetworkMode::Host,
-                &[("/usr", Ro)],
-                false,
-                &["--ro-bind"],
-            ),
-            (
-                "an empty grant binds no host path",
-                NetworkMode::Off,
-                &[],
-                true,
-                &[],
-            ),
+            ("an empty grant binds no host path", &[], &[]),
             // `starts_with` is reflexive: the host /dev dev-binds over bwrap's own,
             // after it, so the later bind wins.
-            (
-                "a wholesale /dev grant",
-                NetworkMode::Off,
-                &[("/dev", Rw)],
-                true,
-                &["--dev-bind"],
-            ),
+            ("a wholesale /dev grant", &[("/dev", Rw)], &["--dev-bind"]),
             // bwrap has no read-only device bind, and a read-only mount stops neither
             // writes nor ioctls: device access is what read_write buys, and only that.
-            (
-                "read-only under /dev",
-                NetworkMode::Host,
-                &[("/dev/dri", Ro)],
-                false,
-                &["--ro-bind"],
-            ),
+            ("read-only under /dev", &[("/dev/dri", Ro)], &["--ro-bind"]),
             // Containment is component-wise, not a string prefix.
             (
                 "a /dev-prefixed sibling",
-                NetworkMode::Off,
                 &[("/dev-tools", Rw), ("/development", Rw)],
-                true,
                 &["--bind", "--bind"],
             ),
             (
                 "spaces and unicode in a path",
-                NetworkMode::Off,
                 &[(awkward, Rw), ("/usr", Ro)],
-                true,
                 &["--bind", "--ro-bind"],
             ),
             // ADR-0015 §6: bwrap's later-bind-wins renders the carve-outs read-only
             // inside the read-write store only if the parent is bound first.
             (
                 "carve-outs after their read-write parent",
-                NetworkMode::Off,
                 &[
                     ("/repo/.git", Rw),
                     ("/repo/.git/config", Ro),
                     ("/repo/.git/hooks", Ro),
                 ],
-                true,
                 &["--bind", "--ro-bind", "--ro-bind"],
             ),
             // A file binds as a dir does: the program serving an agent's tools, read-only
             // beside the read-write dir its socket is in.
             (
                 "a file bound read-only beside a socket dir",
-                NetworkMode::Off,
                 &[
                     ("/home/u/.local/bin/afkd", Ro),
                     ("/tmp/afkd-tools-Xy12", Rw),
                     ("/usr", Ro),
                 ],
-                true,
                 &["--ro-bind", "--bind", "--ro-bind"],
             ),
         ];
-        for &(label, network, fs, unshares_net, flags) in cases {
-            let plan = BwrapConfiner
-                .confine(&resolved(network, fs))
-                .expect("v1 confine is infallible");
+        for &(label, fs, flags) in cases {
+            let plan = confiner()
+                .confine(&resolved(fs))
+                .expect("a policy that reaches no network confines");
             // The plan's whole mechanism is the argv prefix: no env reaches the child.
             assert!(plan.env.is_empty(), "{label}: {:?}", plan.env);
             // The host's usrmerge `--symlink` triples are the next test's business.
@@ -399,15 +396,63 @@ mod tests {
                 }
             }
             let mut expected = PREFIX.to_vec();
-            if unshares_net {
-                expected.push("--unshare-net");
-            }
             for (flag, (path, _)) in flags.iter().zip(fs) {
                 expected.extend([*flag, path, path]);
             }
             expected.push("--");
             assert_eq!(argv, expected, "{label}");
         }
+    }
+
+    #[test]
+    fn a_network_list_goes_to_the_launcher_which_is_bound_after_every_grant() {
+        let entry = |text: &str| afkd_sandbox::parse_network_entry(text).expect(text);
+        let policy = ResolvedPolicy {
+            network: Network::of(vec![
+                vec![entry("localhost:*"), entry("api.anthropic.com:443")],
+                vec![entry("localhost:5432")],
+            ]),
+            ..resolved(&[("/opt", FsMode::ReadWrite), ("/usr", FsMode::ReadOnly)])
+        };
+        let argv = launcher_for(&policy);
+        let bwrap = argv.iter().position(|a| a == "bwrap").expect("bwrap runs");
+        assert_eq!(
+            argv[..bwrap],
+            [
+                AFKD,
+                "sandbox-net",
+                "--list",
+                "api.anthropic.com:443",
+                "localhost:*",
+                "--list",
+                "localhost:5432",
+                "--",
+            ],
+            "{argv:?}"
+        );
+        assert!(!argv.contains(&"--unshare-net".to_owned()), "{argv:?}");
+        let grants = argv
+            .windows(3)
+            .rposition(|w| w == ["--ro-bind", "/usr", "/usr"])
+            .expect("the grant is bound");
+        let own = argv
+            .windows(3)
+            .position(|w| w == ["--ro-bind", AFKD, AFKD])
+            .expect("the launcher is bound for sandbox-connect");
+        assert!(own > grants, "{argv:?}");
+        // With no list there is nothing for sandbox-connect to reach, so no bind.
+        let nothing = launcher_for(&resolved(&[("/usr", FsMode::ReadOnly)]));
+        assert!(!nothing.iter().skip(1).any(|a| a == AFKD), "{nothing:?}");
+    }
+
+    #[test]
+    fn a_confiner_without_its_launcher_fails_closed() {
+        assert_eq!(
+            BwrapConfiner::new(None).confine(&resolved(&[("/usr", FsMode::ReadOnly)])),
+            Err(ConfinementError::new(
+                "afkd cannot find its own binary, which starts every sandbox"
+            ))
+        );
     }
 
     #[test]
@@ -509,7 +554,7 @@ mod tests {
         // the predicate yields nothing so we assert nothing.
         let fs = fs_map(&[("/etc/ssl", FsMode::ReadOnly), ("/usr", FsMode::ReadOnly)]);
         let policy = ResolvedPolicy {
-            network: NetworkMode::Off,
+            network: Network::default(),
             fs: fs.iter().map(|(p, m)| (p.clone(), *m)).collect(),
             memory: None,
             swap: None,
@@ -520,7 +565,8 @@ mod tests {
             .windows(3)
             .position(|w| w == ["--ro-bind", "/usr", "/usr"])
             .expect("/usr is bound read-only");
-        let terminator = argv.iter().position(|a| a == "--").expect("terminator");
+        // bwrap's own `--`, the last one; the first ends the launcher's network.
+        let terminator = argv.iter().rposition(|a| a == "--").expect("terminator");
 
         // Mirror the shell: for each host top-level symlink, run the pure predicate.
         let mut expected_any = false;

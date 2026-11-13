@@ -160,10 +160,10 @@ Service      State                 Trigger            Last Activity   Next Run
  t  run now    o  output    Enter  peek    x  stop    ?  help
 ```
 
-## The workspace — 15 product crates
+## The workspace — 16 product crates
 
-Fifteen product crates, grouped core → effects → backends → vendor → frontend and
-anchored to the members list in [`Cargo.toml:3-33`](Cargo.toml#L3). The dependency
+Sixteen product crates, grouped core → effects → backends → vendor → frontend and
+anchored to the members list in [`Cargo.toml:3-34`](Cargo.toml#L3). The dependency
 arrows only point one way, and the rule the layering enforces is that the core
 knows no vendor: nothing in `lang`, `engine`, `sandbox` or `system` may name
 Claude, Codex, or Bubblewrap. Issue trackers are not in the workspace at all: each is a
@@ -178,7 +178,7 @@ flowchart TD
     system[system]
   end
   subgraph backends["backends"]
-    bwrap[bwrap]
+    bwrap[bwrap]; netguard[netguard]
   end
   subgraph vendor["vendor — triggers · workers"]
     drive[drive]; claude[claude]; codex[codex]
@@ -197,6 +197,7 @@ flowchart TD
 | [`sandbox`](crates/sandbox) | the `ResolvedPolicy` algebra and the `Confiner` port (ADR-0011) |
 | [`system`](crates/system) | effectful adapters: command, fs, git worktree, clock, signal |
 | [`bwrap`](crates/bwrap) | a `Confiner` implementation for Bubblewrap |
+| [`netguard`](crates/netguard) | a sandbox's network walls (ADR-0084): `afkd sandbox-net`'s Landlock rules, seccomp supervisor and proxy |
 | [`drive`](crates/drive) | the unit-drive spine a plugin trigger runs on |
 | [`claude`](crates/claude) · [`codex`](crates/codex) | the two `engine::Worker` implementations |
 | [`tui`](crates/tui) | the `afkd top` view-model and its ratatui shell |

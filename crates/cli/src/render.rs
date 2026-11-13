@@ -168,6 +168,14 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "The bridge afkd starts for an agent's tools; not run by hand.",
         ),
         (
+            "sandbox-net NETWORK -- PROGRAM",
+            "The launcher a sandbox starts through, behind its network walls; not run by hand.",
+        ),
+        (
+            "sandbox-connect HOST PORT",
+            "The bridge a confined ssh reaches a listed name through, as its ProxyCommand.",
+        ),
+        (
             "fmt [PATH...]",
             "Format .afkd files in place (a directory recursively; - for stdin).",
         ),

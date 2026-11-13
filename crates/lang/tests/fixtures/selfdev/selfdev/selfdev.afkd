@@ -55,7 +55,7 @@ critic :: claude.agent(
 // Confines the pipeline to the repo plus its Rust/claude toolchain.
 // The run's scratch dir is bound automatically.
 repo_jail :: sandbox {
-  network host
+  network "*:443"
 
   read_write REPO,
              PLUGINS,

@@ -132,8 +132,8 @@ fn names(v: &[&str]) -> Vec<String> {
 /// `au`.
 const A3_V2: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
 
-sa :: sandbox { network off }
-sb :: sandbox { network host }
+sa :: sandbox { network [] }
+sb :: sandbox { network "*:443" }
 
 aa :: claude.agent(timeout=1h, model="opus")
 ab :: claude.agent(model="sonnet")
@@ -278,16 +278,16 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
         (
             A3_V2,
             (
-                "sa :: sandbox { network off }".into(),
-                "sa :: sandbox { network loopback }".into(),
+                "sa :: sandbox { network [] }".into(),
+                "sa :: sandbox { network \"localhost:*\" }".into(),
             ),
             &["reacher"],
         ),
         (
             A3_V2,
             (
-                "sb :: sandbox { network host }".into(),
-                "sb :: sandbox { network off }".into(),
+                "sb :: sandbox { network \"*:443\" }".into(),
+                "sb :: sandbox { network [] }".into(),
             ),
             &["bystander"],
         ),

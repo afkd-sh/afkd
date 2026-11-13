@@ -222,6 +222,8 @@ pub enum StrRule {
         /// Whether `"0"` is a value.
         zero: bool,
     },
+    /// A sandbox's `network` entry such as `"github.com:443"` (§10.1).
+    NetworkEntry,
 }
 
 /// What a map key's keys must be.
@@ -478,8 +480,11 @@ pub fn queue() -> Schema {
 pub fn sandbox() -> Schema {
     let paths = || ValueType::list(ValueType::Str(StrRule::Absolute));
     Schema::new(vec![
-        Key::new("network", ValueType::words(&["off", "loopback", "host"]))
-            .default(str_value("off")),
+        Key::new(
+            "network",
+            ValueType::list(ValueType::Str(StrRule::NetworkEntry)),
+        )
+        .default(Value::List(Vec::new())),
         Key::new("read_only", paths()).default(Value::List(Vec::new())),
         Key::new("read_write", paths()).default(Value::List(Vec::new())),
         Key::new("memory", ValueType::Str(StrRule::Size { zero: false })),
@@ -1108,7 +1113,11 @@ fn list_value<'a, C: SettingsCx<'a>>(
     }
     if let ExprKind::Name(word) = &expr.kind {
         if !cx.resolves(word, expr.span) {
-            unknown_word(cx, word, expr.span, item);
+            if key.name == "network" {
+                network_word(cx, word, expr.span);
+            } else {
+                unknown_word(cx, word, expr.span, item);
+            }
             return;
         }
         if cx.std_package(word, expr.span) {
@@ -1189,7 +1198,22 @@ fn scalar<'a, C: SettingsCx<'a>>(
 const NIL_NOTE: &str = "only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint";
 /// The word each key takes for "nothing", where a written `none` is pointed: an absent
 /// value is spelled `nil` (§5.7), so no setting takes `none`.
-const NONE_WORDS: [(&str, &str); 2] = [("session", "fresh"), ("network", "off")];
+const NONE_WORDS: [(&str, &str); 1] = [("session", "fresh")];
+
+/// The words `network` took before it took a list (§10.1), each with how its sandbox writes
+/// it now. A bare word there is one of these far more often than a constant's misspelling.
+const OLD_NETWORK_WORDS: [(&str, &str); 4] = [
+    ("off", "nothing to reach is written network []"),
+    ("none", "nothing to reach is written network []"),
+    (
+        "loopback",
+        "list the localhost ports it uses, as network [ \"localhost:8080\" ]",
+    ),
+    (
+        "host",
+        "list the names and ports it reaches, as network [ \"github.com:443\" ]",
+    ),
+];
 
 /// A `password`'s value (§17.1): a non-empty string, or `nil` written as the value. A bare
 /// `none` is the old spelling of that `nil`. A `str?` types, so its value, not its type,
@@ -1371,6 +1395,18 @@ pub(crate) fn value_rules<'a, C: SettingsCx<'a>>(
                 ),
                 Some(_) => {}
             },
+            StrRule::NetworkEntry => {
+                if let Err(err) = crate::parse_network_entry(text) {
+                    let diag = Diagnostic::error(
+                        span,
+                        format!("\"{text}\" is not a network entry: {}", err.problem),
+                    );
+                    cx.push(match err.hint {
+                        Some(hint) => diag.hint(hint),
+                        None => diag,
+                    });
+                }
+            }
             StrRule::Any | StrRule::Absolute | StrRule::Relative => {}
         },
         (ValueType::List(item), Value::List(items)) => {
@@ -1535,6 +1571,20 @@ pub(crate) fn word_error(
         .note(takes)
 }
 
+/// A bare `word` written for a sandbox's `network` at `span`: one of the words it took
+/// before it took a list, pointed at how its sandbox writes it now, or any other word,
+/// pointed at an entry.
+fn network_word<'a, C: SettingsCx<'a>>(cx: &mut C, word: &str, span: Span) {
+    let diag = match OLD_NETWORK_WORDS.iter().find(|(old, _)| *old == word) {
+        Some((_, hint)) => {
+            Diagnostic::error(span, format!("network has no value \"{word}\"")).hint(*hint)
+        }
+        None => Diagnostic::error(span, format!("unknown name \"{word}\""))
+            .hint("write its entries, as network [ \"github.com:443\" ]"),
+    };
+    cx.push(diag.note("network takes a list of name:port entries"));
+}
+
 /// A value of `ty`, as a hint writes one: `"…"`, `1`, `5m`, an enum's first word; a
 /// list's as its one item.
 fn example(ty: &ValueType) -> String {
@@ -1545,6 +1595,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Bool => "true".into(),
         ValueType::Str(StrRule::Absolute) => "\"/…\"".into(),
         ValueType::Str(StrRule::Size { .. }) => "\"8G\"".into(),
+        ValueType::Str(StrRule::NetworkEntry) => "\"github.com:443\"".into(),
         ValueType::Str(_) | ValueType::Password => "\"…\"".into(),
         ValueType::Duration => "5m".into(),
         ValueType::Enum(words) | ValueType::Or(_, words) => {
@@ -2142,13 +2193,13 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_fresh_or_off_and_none_is_pointed_there() {
+    fn nothing_is_fresh_or_an_empty_network_and_none_is_pointed_there() {
         let default = |schema: Schema, key: &str| schema.key(key).unwrap().default.clone();
         assert_eq!(
             default(worker_common(), "session"),
             Some(str_value("fresh"))
         );
-        assert_eq!(default(sandbox(), "network"), Some(str_value("off")));
+        assert_eq!(default(sandbox(), "network"), Some(Value::List(Vec::new())));
         let hint = |key: &str, word: &str, words: &[&str]| {
             let words: Vec<String> = words.iter().map(ToString::to_string).collect();
             let diag = word_error(Span::default(), key, word, &words, String::new(), key);
@@ -2158,14 +2209,10 @@ mod tests {
             hint("session", "none", &["fresh", "per_item", "shared"]),
             "write session fresh"
         );
-        assert_eq!(
-            hint("network", "none", &["off", "loopback", "host"]),
-            "write network off"
-        );
         // A key of the same name whose words hold no such word gets the generic hint.
         assert_eq!(
-            hint("network", "none", &["wired", "wireless"]),
-            "write one of its words, such as network wired"
+            hint("session", "none", &["wired", "wireless"]),
+            "write one of its words, such as session wired"
         );
         assert_eq!(
             hint("session", "nope", &["fresh", "per_item", "shared"]),

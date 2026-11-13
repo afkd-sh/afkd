@@ -38,7 +38,7 @@ tool_dirs :: proc(extra: str) -> List[str] {
 }
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write repo_dirs()
   read_only  tool_dirs("/opt/日本 ✓/")
 }

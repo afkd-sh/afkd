@@ -3,7 +3,7 @@
 import "afkd"; import "service:daily"
 
 jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write [ "/srv/リポ", run.scratch_dir ] // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write
   read_only  [ run.scratch_dir, "/usr/" ] // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write
 }

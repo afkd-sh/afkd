@@ -273,7 +273,7 @@ fn doctor_flags_a_memory_sandbox_it_cannot_vouch_for() {
     let main = r#"import "afkd"; import "service:manual"
 
 tight :: sandbox {
-  network   off
+  network   []
   read_only "/usr", "/etc"
   memory    "64M"
   swap      "16M"

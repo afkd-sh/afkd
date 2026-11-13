@@ -367,13 +367,13 @@ mod tests {
     use afkd_sandbox::ResolvedPolicy;
     use std::sync::PoisonError;
 
-    /// A single-element stack setting `network off` — composes to a real policy.
+    /// A single-element stack setting `network []` — composes to a real policy.
     fn sandboxed_stack() -> SandboxStack {
         SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
             SettingsEntry {
                 key: "network".into(),
                 line: 1,
-                value: Some(SettingsValue::Scalar("off".into())),
+                value: Some(SettingsValue::List(Vec::new())),
                 block: None,
             },
         ]))])
@@ -389,7 +389,7 @@ mod tests {
             SettingsEntry {
                 key: "network".into(),
                 line: 2,
-                value: Some(SettingsValue::Scalar("off".into())),
+                value: Some(SettingsValue::List(Vec::new())),
                 block: None,
             },
             SettingsEntry {
@@ -672,7 +672,7 @@ mod tests {
         }
     }
 
-    /// A `network off` stack whose second level sets `memory "64M"`.
+    /// A `network []` stack whose second level sets `memory "64M"`.
     fn memory_stack() -> SandboxStack {
         let mut stack = sandboxed_stack();
         stack

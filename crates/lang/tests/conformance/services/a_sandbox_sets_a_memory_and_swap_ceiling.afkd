@@ -8,7 +8,7 @@ import "afkd"; import "service:manual"
 TIGHT :: "512M"
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write "/home/user/Projects/webshop"
   read_only  "/usr", "/etc"
   memory     "8G"
@@ -16,7 +16,7 @@ repo_jail :: sandbox {
 }
 
 probe :: sandbox {
-  network off
+  network [ ]
   memory  TIGHT
   swap    "0"
 }

@@ -555,7 +555,7 @@ mod tests {
 
 // 監視 — the lane both builders share
 heavy :: queue { capacity 2 }
-strict :: sandbox { network off }
+strict :: sandbox { network [] }
 reviewer :: claude.agent(model="opus")
 
 helper :: proc() {

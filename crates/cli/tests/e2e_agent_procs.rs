@@ -676,7 +676,7 @@ write_inside :: proc() {
 }
 
 jail :: sandbox {
-  network    off
+  network    []
   read_only  [ "/usr", "/etc", "@STUBS@" ]
   read_write [ "@WORK@" ]
 }

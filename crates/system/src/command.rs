@@ -604,13 +604,13 @@ mod tests {
         }
     }
 
-    /// A single-element stack setting `network off` — composes to a real policy.
+    /// A single-element stack setting `network []` — composes to a real policy.
     fn sandboxed_stack() -> SandboxStack {
         SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
             SettingsEntry {
                 key: "network".into(),
                 line: 1,
-                value: Some(SettingsValue::Scalar("off".into())),
+                value: Some(SettingsValue::List(Vec::new())),
                 block: None,
             },
         ]))])
@@ -899,7 +899,7 @@ mod tests {
         assert!(marker.exists(), "the launcher ran ahead of /bin/sh");
         let recorded = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let policy = recorded.last().expect("the port saw the composed policy");
-        assert_eq!(policy.network, afkd_sandbox::NetworkMode::Off);
+        assert!(policy.network.reaches_nothing(), "{policy:?}");
         assert_eq!(
             policy.fs,
             vec![

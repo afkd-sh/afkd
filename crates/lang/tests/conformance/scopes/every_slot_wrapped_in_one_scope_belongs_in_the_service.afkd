@@ -3,8 +3,8 @@
 import "afkd"; import "std:env"; import "service:manual"
 import "@test/kanban"
 
-jail  :: sandbox { network off }
-cage  :: sandbox { network host }
+jail  :: sandbox { network [ ] }
+cage  :: sandbox { network "*:443" }
 
 wrapped :: service(manual) { // error: every slot of service "wrapped" runs inside the same sandbox(jail) // hint: use the service's sandbox setting, which applies the sandbox to every slot
   on_start proc() {

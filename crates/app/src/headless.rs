@@ -3171,10 +3171,7 @@ mod tests {
     /// `sandboxed`.
     fn configuration_src(sandboxed: bool) -> String {
         let (policy, confined) = if sandboxed {
-            (
-                "strict :: sandbox { network off }\n\n",
-                "  sandbox strict\n",
-            )
+            ("strict :: sandbox { network [] }\n\n", "  sandbox strict\n")
         } else {
             ("", "")
         };
@@ -3503,7 +3500,7 @@ mod tests {
     fn confined_lane_src(declaration: &str) -> String {
         format!(
             "import \"afkd\"; import \"service:interval\"\n\n\
-             jail :: sandbox {{ network off; read_write [ \"/repo\" ] }}\n\n\
+             jail :: sandbox {{ network []; read_write [ \"/repo\" ] }}\n\n\
              {declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\

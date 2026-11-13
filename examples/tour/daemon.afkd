@@ -33,14 +33,14 @@ import "agents"
 REPO :: "/home/user/Projects/acme"
 
 // ---- A reusable confinement policy --------------------------------------------
-// A sandbox names WHAT to confine, never HOW: `network off|loopback|host` and the
-// `read_only`/`read_write` paths, enforced by the platform backend. Paths MUST be
+// A sandbox names WHAT to confine, never HOW: the `network` entries it may reach and
+// the `read_only`/`read_write` paths, enforced by the platform backend. Paths MUST be
 // absolute. Every sandbox also binds the run's own scratch dir read-write, so it is
 // never listed.
 repo_only :: sandbox {
-  network    host               // the agents reach their vendor's API
-  read_write REPO               // the working tree is writable
-  read_only  "/usr", "/etc/ssl" // toolchain + TLS roots visible, not writable
+  network    "api.anthropic.com:443" // the agents reach their vendor's API
+  read_write REPO                    // the working tree is writable
+  read_only  "/usr", "/etc/ssl"      // toolchain + TLS roots visible, not writable
 }
 
 // ---- A reusable proc ------------------------------------------------------------

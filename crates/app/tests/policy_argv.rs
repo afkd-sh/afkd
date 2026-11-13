@@ -12,14 +12,24 @@
 //!
 //! Every tree here is assembled in memory; nothing touches disk.
 
+use std::path::PathBuf;
+
 use afkd_bwrap::BwrapConfiner;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
 use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 use afkd_sandbox::{compose, Confiner};
 
+/// The afkd binary the confiner launches each sandbox through; never run here.
+const AFKD: &str = "/opt/afkd/afkd";
+
 /// A scalar settings value.
 fn scalar(v: &str) -> SettingsValue {
     SettingsValue::Scalar(v.into())
+}
+
+/// A list settings value.
+fn list(items: &[&str]) -> SettingsValue {
+    SettingsValue::List(items.iter().map(ToString::to_string).collect())
 }
 
 /// A `sandbox`-body settings tree from `(key, value)` entries.
@@ -49,7 +59,7 @@ fn argv(stack: &SandboxStack, dirs: &SpawnDirs) -> Vec<String> {
     let resolved = compose(stack, dirs)
         .expect("well-formed policy")
         .expect("a non-empty stack composes to a policy");
-    BwrapConfiner
+    BwrapConfiner::new(Some(PathBuf::from(AFKD)))
         .confine(&resolved)
         .expect("bwrap translates a composed policy")
         .launcher
@@ -68,8 +78,13 @@ fn no_dirs() -> SpawnDirs {
 
 #[test]
 fn the_always_present_prefix_leads_every_argv() {
-    let argv = argv(&stack(&[("network", scalar("off"))]), &no_dirs());
-    assert_eq!(argv[0], "bwrap");
+    let argv = argv(&stack(&[("network", list(&[]))]), &no_dirs());
+    // `network []` is one list with no entry, which the launcher reads as reaching nothing.
+    assert_eq!(
+        argv[..5],
+        [AFKD, "sandbox-net", "--list", "--", "bwrap"],
+        "the network launcher starts bwrap; argv={argv:?}"
+    );
     assert!(
         argv.contains(&"--die-with-parent".to_owned()),
         "the sandbox ties its lifetime to the parent"
@@ -95,18 +110,34 @@ fn the_always_present_prefix_leads_every_argv() {
 }
 
 #[test]
-fn each_network_mode_maps_to_its_namespace_flag() {
-    // `off` unshares the net namespace; `loopback`'s relay plumbing is deferred, so for v1
-    // it is namespace isolation too, the same flag (ADR-0011 §4.1); `host` leaves the host
-    // network in place.
-    for (mode, unshares) in [("off", true), ("loopback", true), ("host", false)] {
-        let argv = argv(&stack(&[("network", scalar(mode))]), &no_dirs());
-        assert_eq!(
-            argv.contains(&"--unshare-net".to_owned()),
-            unshares,
-            "network {mode}; argv={argv:?}"
-        );
-    }
+fn every_list_of_the_stack_reaches_the_launcher_and_no_network_is_unshared() {
+    // Each level's list goes to the launcher, which checks a connection against all of
+    // them; a level that sets none adds none. The sandbox never gets a network of its own.
+    let nested = SandboxStack(vec![
+        SandboxPolicy::new(tree(&[("network", list(&["localhost:*", "*:443"]))])),
+        SandboxPolicy::new(tree(&[("read_only", scalar("/usr"))])),
+        SandboxPolicy::new(tree(&[("network", list(&["localhost:5432"]))])),
+    ]);
+    let listed = argv(&nested, &no_dirs());
+    let end = listed
+        .iter()
+        .position(|a| a == "--")
+        .expect("the network ends");
+    assert_eq!(
+        listed[2..end],
+        ["--list", "*:443", "localhost:*", "--list", "localhost:5432"],
+        "argv={listed:?}"
+    );
+    assert!(
+        !listed.contains(&"--unshare-net".to_owned()),
+        "argv={listed:?}"
+    );
+    let nothing = argv(&stack(&[("read_only", scalar("/usr"))]), &no_dirs());
+    assert_eq!(
+        nothing[..3],
+        [AFKD, "sandbox-net", "--"],
+        "argv={nothing:?}"
+    );
 }
 
 #[test]
@@ -125,7 +156,7 @@ fn each_grant_binds_as_its_mode_says() {
     // `/dev` gains no device access: that is what a read_write grant buys, and only that.
     let argv = argv(
         &stack(&[
-            ("network", scalar("host")),
+            ("network", list(&[])),
             ("read_write", scalar("/dev/dri/renderD128")),
             ("read_write", scalar("/development")),
             ("read_write", scalar("/repo")),
@@ -182,7 +213,7 @@ fn the_scratch_dir_is_bound_only_when_the_policy_names_it() {
     // differs.
     for (grant, named) in [("@{run:scratch_dir}", true), ("/repo", false)] {
         let argv = argv(
-            &stack(&[("network", scalar("off")), ("read_write", scalar(grant))]),
+            &stack(&[("network", list(&[])), ("read_write", scalar(grant))]),
             &command_dirs(),
         );
         assert_eq!(
@@ -212,7 +243,7 @@ fn the_structural_working_dir_is_forced_read_write() {
     // policy that names it read_only cannot narrow the structural grant.
     let dirs = SpawnDirs::new(Some("/work".into()), Vec::new());
     let argv = argv(
-        &stack(&[("network", scalar("host")), ("read_only", scalar("/work"))]),
+        &stack(&[("network", list(&[])), ("read_only", scalar("/work"))]),
         &dirs,
     );
     assert!(
@@ -231,7 +262,7 @@ fn a_read_only_carveout_survives_over_its_read_write_parent() {
     // read-write, the carve-out binds read-only after it (ADR-0015 §6).
     let dirs = SpawnDirs::new(Some("/work".into()), Vec::new())
         .with_carveouts(vec!["/work/.git/hooks".into()]);
-    let argv = argv(&stack(&[("network", scalar("host"))]), &dirs);
+    let argv = argv(&stack(&[("network", list(&[]))]), &dirs);
     assert!(
         has_flag_arg(&argv, "--bind", "/work"),
         "the parent is bound read-write; argv={argv:?}"

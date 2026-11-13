@@ -77,7 +77,7 @@ ticker :: service(interval) {
         r#"import "afkd"; import "service:interval"
 
 jail :: sandbox {
-  network    off
+  network    []
   read_write [ "/tmp" ]
   read_only  [ "/usr" ]
 }
@@ -148,7 +148,7 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
         r#"import "afkd"; import "std:env"; import "service:interval"
 
 locked :: sandbox {
-  network   off
+  network   []
   read_only [ "/usr", "/etc" ]
 }
 

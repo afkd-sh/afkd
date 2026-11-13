@@ -84,6 +84,10 @@ fn readiness_outcome(readiness: &afkd_app::ReadinessReport) -> Outcome {
 }
 
 fn main() -> ExitCode {
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(code) = network_mode(&words) {
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     let outcome = match run() {
         Ok(outcome) => outcome,
         Err(err) => {
@@ -92,6 +96,25 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(outcome.exit_code())
+}
+
+/// `afkd sandbox-net` and `afkd sandbox-connect`, the launcher and the bridge a sandbox's
+/// network runs through (ADR-0084), when `words` names one: their words go to
+/// `afkd-netguard` as they are, since a network list's `--list` is no flag of afkd's, and
+/// they end with their program's exit code. `None` for any other command.
+fn network_mode(words: &[OsString]) -> Option<i32> {
+    let (first, rest) = words.split_first()?;
+    let rest: Vec<String> = rest
+        .iter()
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    if first == afkd_netguard::NET_LAUNCHER {
+        Some(afkd_netguard::launch(&rest))
+    } else if first == afkd_netguard::NET_CONNECTOR {
+        Some(afkd_netguard::connect(&rest))
+    } else {
+        None
+    }
 }
 
 /// Parses arguments and dispatches: a file named first that declares a `main` proc runs once

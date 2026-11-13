@@ -569,7 +569,7 @@ fn gather_host_requirements(services: &[SupervisedService]) -> Vec<HostRequireme
 /// `doctor` surfaces the fail-closed condition ahead of time.
 fn probe_confiner() -> Option<Box<dyn Confiner>> {
     if bwrap_available() {
-        Some(Box::new(afkd_bwrap::BwrapConfiner))
+        Some(confinement::bwrap_confiner())
     } else {
         None
     }
@@ -2622,8 +2622,8 @@ mod tests {
         let cfg = load_src(
             r#"import "afkd"; import "service:interval"
 
-            jail :: sandbox { network off; read_write [ "/tmp" ]; read_only [ "/usr" ] }
-            other :: sandbox { network host }
+            jail :: sandbox { network []; read_write [ "/tmp" ]; read_only [ "/usr" ] }
+            other :: sandbox { network "*:443" }
 
             inner :: proc() {
               with sandbox(jail) {
@@ -2783,7 +2783,7 @@ mod tests {
         let sandboxed = |setting: &str, body: &str| {
             format!(
                 "import \"afkd\"; import \"service:interval\"\n\n\
-                 repo_only :: sandbox {{ network off; read_write [ \"/repo\" ] }}\n\n\
+                 repo_only :: sandbox {{ network []; read_write [ \"/repo\" ] }}\n\n\
                  a :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  {setting}\n  \
                  on_run proc(run: afkd.Run) {{\n    {body}\n  }}\n}}\n"
             )
@@ -3776,7 +3776,7 @@ mod tests {
         // available on this host, since selection probes it.
         let sandboxed = r#"import "afkd"; import "service:interval"
 
-            repo_only :: sandbox { network off; read_write [ "/repo" ] }
+            repo_only :: sandbox { network []; read_write [ "/repo" ] }
 
             s :: service(interval) {
               every    1s
@@ -3789,7 +3789,7 @@ mod tests {
             "#
         .to_owned();
         let unconfined = service_src("interval", "every 1s");
-        let bwrap = || ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
+        let bwrap = || ChildProcessGroups::with_confiner(confinement::bwrap_confiner());
         for (what, groups, src, ready) in [
             (
                 "a sandbox on no confiner",
@@ -4143,7 +4143,7 @@ import "@acme/kanban"
 
 jail :: sandbox {
   read_only [ "/usr/", "/etc/" ]
-  network   off
+  network   []
 }
 
 develop :: service(kanban) {

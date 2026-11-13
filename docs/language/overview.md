@@ -1679,7 +1679,7 @@ import "service:daily"
 REPO :: "/srv/app"
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
@@ -1715,7 +1715,7 @@ import "afkd"
 import "service:manual"
 
 offline :: sandbox {
-  network    off
+  network    [ ]
   read_write "/srv/app"
   read_only  "/usr/", "/opt/cargo/"
 }
@@ -1816,7 +1816,7 @@ import "std:git"
 REPO :: "/srv/app"
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write REPO
   read_only  "/usr/"
 }

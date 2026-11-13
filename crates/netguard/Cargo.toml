@@ -1,0 +1,16 @@
+[package]
+name = "afkd-netguard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+description = "afkd's network walls for a sandbox (ADR-0084): `afkd sandbox-net`, which raises Landlock's port rules and a seccomp filter whose connect, bind and listen it checks and makes itself, and serves the proxy a sandbox reaches its listed names through."
+
+[lints]
+workspace = true
+
+[dependencies]
+afkd-sandbox.workspace = true
+libc.workspace = true

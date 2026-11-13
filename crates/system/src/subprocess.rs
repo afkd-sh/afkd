@@ -691,7 +691,7 @@ mod tests {
         }
     }
 
-    /// A single-element stack whose attachment sets `network off` — a non-empty
+    /// A single-element stack whose attachment sets `network []` — a non-empty
     /// stack that `compose` reduces to a real `ResolvedPolicy` (`Some`), so the
     /// confined path is exercised. (An *empty* stack composes to `None` ⇒
     /// unconfined.)
@@ -700,7 +700,7 @@ mod tests {
             SettingsEntry {
                 key: "network".into(),
                 line: 1,
-                value: Some(SettingsValue::Scalar("off".into())),
+                value: Some(SettingsValue::List(Vec::new())),
                 block: None,
             },
         ]))])
@@ -792,14 +792,12 @@ mod tests {
             "applied",
             "the original program ran after the launcher, under the plan's env"
         );
-        // `network off` with no fs grant (no structural dirs on this spec).
+        // `network []` with no fs grant (no structural dirs on this spec).
         let recorded = seen.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(!recorded.is_empty(), "the port saw the composed policy");
         assert!(
-            recorded
-                .iter()
-                .all(|p| p.network == afkd_sandbox::NetworkMode::Off),
-            "every composed policy reaching the port is `network off`"
+            recorded.iter().all(|p| p.network.reaches_nothing()),
+            "every composed policy reaching the port is `network []`"
         );
     }
 
@@ -931,7 +929,7 @@ mod tests {
         }
     }
 
-    /// A `network off` stack with a second level setting the ceiling `key` to `size`.
+    /// A `network []` stack with a second level setting the ceiling `key` to `size`.
     fn ceiling_stack(key: &str, size: &str) -> SandboxStack {
         let mut stack = sandboxed_stack();
         stack

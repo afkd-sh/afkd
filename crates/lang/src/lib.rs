@@ -30,12 +30,12 @@
 //! assert!(parsed.diagnostics.is_empty());
 //! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.name == "heavy"));
 //!
-//! let src = "jail :: sandbox { network off read_only [ \"/srv\" ] }\n";
+//! let src = "jail :: sandbox { network [] read_only [ \"/srv\" ] }\n";
 //! let file = SourceFile::new("kanban/kanban.afkd", src);
 //! let parsed = parse(file.text(), &[]);
 //! assert_eq!(
 //!     parsed.diagnostics[0].render(&file).lines().next(),
-//!     Some("kanban/kanban.afkd:1:31: error: missing `;` between two settings on one line"),
+//!     Some("kanban/kanban.afkd:1:30: error: missing `;` between two settings on one line"),
 //! );
 //! ```
 
@@ -76,6 +76,10 @@ pub use namespace::{
     configuration_of, fold_name, name_segment, qualified, unqualified, CONFIGURATION_SEPARATOR,
 };
 pub use naming::Case;
+pub use network::{
+    is_loopback, parse_network_entry, Destination, EntryHost, EntryPort, NetworkEntry,
+    NetworkEntryError,
+};
 pub use package::{
     declares_main, is_script, load, load_from, load_settings, service_names, FileDiagnostic,
     FileId, FileImports, InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage, PackageImport,
@@ -165,6 +169,8 @@ mod lower;
 mod model;
 #[cfg_attr(not(test), deny(clippy::expect_used))]
 mod namespace;
+#[cfg_attr(not(test), deny(clippy::expect_used))]
+mod network;
 #[cfg_attr(not(test), deny(clippy::expect_used))]
 mod report;
 #[cfg_attr(not(test), deny(clippy::expect_used))]

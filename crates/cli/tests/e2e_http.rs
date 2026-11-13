@@ -1,14 +1,14 @@
 //! End to end through the real daemon: a service's `http.get` calls (lang-v2 §14.17) under
-//! each network a sandbox composes to, against a loopback server. Under `off` and
-//! `loopback` nothing reaches the server and the call's error names the sandbox; under
-//! `host`, and outside any sandbox, the request is answered. Each call is an `http` node
-//! of the run's `trace.jsonl`.
+//! sandboxes whose network lists name the loopback server's port or not. Where a list does
+//! not name it nothing reaches the server and the call's error names the sandbox; where it
+//! does, and outside any sandbox, the request is answered. Each call is an `http` node of
+//! the run's `trace.jsonl`.
 //!
 //! Gated on `bwrap` on `PATH`: the daemon fails closed on a config that applies a sandbox
 //! policy where it cannot confine, whether or not anything spawns inside it. Nothing does
 //! here, so usable user namespaces are not needed. The always-on proof of the network rule
 //! is `afkd_system::http`'s adapter tests and the run case
-//! `conformance/run/http_sandbox_network_off_sends_nothing`.
+//! `conformance/run/http_goes_only_where_the_sandbox_lists`.
 
 use common::loopback::Loopback;
 use common::*;
@@ -33,7 +33,7 @@ fn bwrap_on_path() -> bool {
         eprintln!(
             "SKIP e2e_http: no `bwrap` on PATH, so a config applying a sandbox policy will \
              not boot here. The always-on proof is afkd_system::http's adapter tests and \
-             conformance/run/http_sandbox_network_off_sends_nothing."
+             conformance/run/http_goes_only_where_the_sandbox_lists."
         );
     }
     ok
@@ -52,15 +52,15 @@ fn an_http_call_sends_only_where_the_sandbox_network_lets_it() {
 URL :: "{url}"
 
 off_box :: sandbox {{
-  network off
+  network []
 }}
 
-lo_box :: sandbox {{
-  network loopback
+other_port :: sandbox {{
+  network "localhost:1"
 }}
 
-host_box :: sandbox {{
-  network host
+local :: sandbox {{
+  network "localhost:*"
 }}
 
 ping :: proc() -> str {{
@@ -80,10 +80,10 @@ caller :: service(interval) {{
       with sandbox(off_box) {{
         lines += [ ping() ]
       }}
-      with sandbox(lo_box) {{
+      with sandbox(other_port) {{
         lines += [ ping() ]
       }}
-      with sandbox(host_box) {{
+      with sandbox(local) {{
         lines += [ ping() ]
       }}
       lines += [ ping() ]
@@ -104,13 +104,12 @@ caller :: service(interval) {{
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
 
     let written = std::fs::read_to_string(dir.path().join("http.out")).expect("read http.out");
+    let host = server.base_url().trim_start_matches("http://").to_owned();
     assert_eq!(
         written.lines().collect::<Vec<_>>(),
         [
-            "Err|not sent: sandbox \"off_box\" has network off".to_owned(),
-            "Err|not sent: sandbox \"lo_box\" has network loopback, which reaches only the \
-             sandbox's own loopback"
-                .to_owned(),
+            format!("Err|not sent: sandbox \"off_box\" does not list {host}"),
+            format!("Err|not sent: sandbox \"other_port\" does not list {host}"),
             format!("200|{PONG}"),
             format!("200|{PONG}"),
         ],
@@ -122,11 +121,14 @@ caller :: service(interval) {{
         .map(|request| (request.method, request.target))
         .collect();
     let ping = ("GET".to_owned(), "/ping".to_owned());
-    assert_eq!(seen, [ping.clone(), ping], "only host and no sandbox send");
+    assert_eq!(
+        seen,
+        [ping.clone(), ping],
+        "only the listed port and no sandbox send"
+    );
 
     // The run's tree holds a node per call, labelled with its method and host, and the two
     // answered ones relabelled with their status.
-    let host = server.base_url().trim_start_matches("http://").to_owned();
     let trace = run_traces(dir.path(), "caller")
         .into_iter()
         .map(|path| std::fs::read_to_string(path).expect("read a trace"))

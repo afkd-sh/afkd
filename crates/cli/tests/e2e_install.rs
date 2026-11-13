@@ -363,7 +363,7 @@ fn holding_config() -> String {
 import "@local/linear"
 
 locked :: sandbox {
-  network off
+  network []
 }
 
 deep :: proc(run: afkd.Run) {

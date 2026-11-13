@@ -8,7 +8,7 @@ import "afkd"; import "service:daily"; import "std:fs"
 REPO :: "/home/user/Projects/webshop"
 
 repo_jail :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write REPO
 }
 

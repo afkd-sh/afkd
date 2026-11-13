@@ -504,7 +504,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
 }
 
 /// The words a manual may name without an allowlist entry, and need not: every bare enum
-/// word the live schemas accept as a value (`effort high`, `network off`, a monthly `day`
+/// word the live schemas accept as a value (`effort high`, `network []`, a monthly `day`
 /// token — sixty-odd of those in prose would be noise, not a reference), the fields every
 /// handle carries, the parameters the compiled-in kinds pass their slots (`run`,
 /// `changes`, `request`, `outcome`), and the case everything but a type or a constant is
@@ -2370,7 +2370,7 @@ scribe :: claude.agent(
 )
 
 repo_only :: sandbox {
-  network    off
+  network    []
   read_write [ REPO ]
 }
 
@@ -2419,7 +2419,7 @@ nightwatch :: claude.agent(
 )
 
 scratch_only :: sandbox {
-  network    off
+  network    []
   read_write [ "/tmp/scratch" ]
 }
 
@@ -2533,7 +2533,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
         defined,
         [
             "reviewer :: claude.agent()",
-            "repo_only :: sandbox { network off }",
+            "repo_only :: sandbox { network [] }",
             "heavy :: queue",
             "cleanup_pass :: service(manual) {",
             // …then the service the frame holds the steps in.

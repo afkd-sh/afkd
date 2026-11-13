@@ -225,7 +225,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     );
     assert_eq!(
         jail.get("network"),
-        Some(&SettingValue::Word("loopback".into()))
+        Some(&SettingValue::Value(Value::List(vec![text("localhost:*")])))
     );
 }
 

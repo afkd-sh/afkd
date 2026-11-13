@@ -7,7 +7,7 @@ import "afkd"
 import "service:interval"
 
 repo_only :: sandbox {
-  network    off
+  network    [ ]
   read_write "./workspace"
   read_only  "/usr", "/home/user/Projects/acme"
 }

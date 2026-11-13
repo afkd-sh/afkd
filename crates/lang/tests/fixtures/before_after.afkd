@@ -6,7 +6,7 @@ import "std:fs"
 REPO :: "/srv/widgets"
 
 repo_only :: sandbox {
-  network    loopback
+  network    "localhost:*"
   read_write REPO
   read_only  "/usr", "/etc/ssl", "/etc/resolv.conf"
 }

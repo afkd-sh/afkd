@@ -59,7 +59,7 @@ struct Header {
     agents: Vec<String>,
     sandboxes: Vec<String>,
     procs: Vec<String>,
-    sandbox_net: Vec<(String, String)>,
+    sandbox_net: Vec<(String, Vec<String>)>,
     sandbox_read_write: Vec<(String, Vec<String>)>,
     sandbox_read_only: Vec<(String, Vec<String>)>,
     agent_allow: Vec<(String, Vec<String>)>,
@@ -133,10 +133,9 @@ fn parse_header(source: &str, case: &str) -> Header {
             "agents" => agents = tokens,
             "sandboxes" => sandboxes = tokens,
             "procs" => procs = tokens,
-            "sandbox-net" => sandbox_net.push((
-                req(&tokens, 0, case, key).to_owned(),
-                req(&tokens, 1, case, key).to_owned(),
-            )),
+            "sandbox-net" => {
+                sandbox_net.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
+            }
             "sandbox-rw" => {
                 sandbox_read_write
                     .push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
@@ -313,11 +312,11 @@ fn run_valid_case(entry: &Path, header: &Header, name: &str) {
             "{name}: `procs` names `{proc}`, which is not defined"
         );
     }
-    for (sandbox, value) in &header.sandbox_net {
+    for (sandbox, entries) in &header.sandbox_net {
         let sb = find_sandbox(&config, sandbox, name);
         assert_eq!(
-            sb.policy.opt_scalar("network"),
-            Some(value.as_str()),
+            &sb.policy.list("network"),
+            entries,
             "{name}: sandbox `{sandbox}` network differs"
         );
     }
