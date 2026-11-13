@@ -145,17 +145,32 @@ const NO_CONFIGURATION: &str = r#"{"configurations":{}}"#;
 /// The frame of a machine whose organization is not paid for, as the server sends it.
 const UNPAID: &str = r#"{"configurations":{},"unpaid":true}"#;
 
+/// One configuration of a frame: its name, the machine's place among its machines and their
+/// count, and its files, each its path and its text.
+type Shared<'a> = (&'a str, (u32, u32), &'a [(&'a str, &'a str)]);
+
 /// The frame assigning each configuration its files, each with `@HOME@` and `@MARKER@` filled
-/// in.
+/// in, to the configuration's only machine.
 fn frame(home: &Path, configurations: &[(&str, &[(&str, &str)])]) -> String {
-    let configurations: BTreeMap<&str, BTreeMap<&str, String>> = configurations
+    let whole: Vec<Shared<'_>> = configurations
         .iter()
-        .map(|(name, files)| {
-            let files = files
+        .map(|(name, files)| (*name, (0, 1), *files))
+        .collect();
+    shared_frame(home, &whole)
+}
+
+/// The frame assigning each configuration its files, each with `@HOME@` and `@MARKER@` filled
+/// in, and the machine's share of it, its place and the count of the configuration's machines.
+fn shared_frame(home: &Path, configurations: &[Shared<'_>]) -> String {
+    let configurations: BTreeMap<&str, serde_json::Value> = configurations
+        .iter()
+        .map(|(name, (index, of), files)| {
+            let files: BTreeMap<&str, String> = files
                 .iter()
                 .map(|(path, text)| (*path, fill(home, text)))
                 .collect();
-            (*name, files)
+            let share = serde_json::json!({ "index": index, "of": of });
+            (*name, serde_json::json!({ "files": files, "share": share }))
         })
         .collect();
     serde_json::json!({ "configurations": configurations }).to_string()
@@ -551,7 +566,7 @@ fn an_unpaid_organization_lets_its_run_finish_then_runs_nothing_until_it_is_paid
         log(home.path())
     );
     eventually_logged(home.path(), "afkd cloud names the configuration", || {
-        cloud_rows(home.path()).contains("\nDaemon        runs develop\n")
+        cloud_rows(home.path()).contains("\nDaemon        runs develop  machine 1 of 1\n")
     });
     assert_eq!(cloud_block(home.path())["unpaid"], false);
     drain(daemon);
@@ -658,7 +673,7 @@ fn a_machine_runs_both_services_due_together_on_lanes_that_allow_both() {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     eventually("afkd cloud names what the daemon runs", || {
-        cloud().contains("\nDaemon        runs develop\n")
+        cloud().contains("\nDaemon        runs develop  machine 1 of 1\n")
     });
     fs::write(home.path().join("gate"), "").expect("open the gate");
     drain(daemon);
@@ -1160,7 +1175,8 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
         );
     }
     eventually("afkd cloud names both", || {
-        cloud_rows(home.path()).contains("\nDaemon        runs develop, ops\n")
+        cloud_rows(home.path())
+            .contains("\nDaemon        runs develop  machine 1 of 1, ops  machine 1 of 1\n")
     });
     assert_eq!(
         cloud_block(home.path())["configurations"],
@@ -1228,7 +1244,7 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
             .any(|name| name.starts_with("ops/"))
     });
     eventually("afkd cloud names develop alone", || {
-        cloud_rows(home.path()).contains("\nDaemon        runs develop\n")
+        cloud_rows(home.path()).contains("\nDaemon        runs develop  machine 1 of 1\n")
     });
     assert_eq!(
         cloud_block(home.path())["configurations"],
@@ -1275,6 +1291,225 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
         Vec::<PathBuf>::new(),
         "a configuration file reached the disk"
     );
+}
+
+// --- a configuration's copies spread over its machines ---
+
+/// A configuration of two `builder` copies: each run writes `builder.<copy>` to `started`, then
+/// waits for the file `gate-<copy>`.
+const CLOUD_COPIES: &str = r#"import "afkd"; import "service:interval"
+
+// @MARKER@ — 二つの写し
+builder :: service(interval) {
+  every     200ms
+  instances 2
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo builder.$AFKD_INSTANCE >> started; while [ ! -f gate-$AFKD_INSTANCE ]; do sleep 0.1; done"
+  }
+}
+"#;
+
+/// A configuration whose `ticker` writes `ops-ticks`.
+const CLOUD_OPS: &str = r#"import "afkd"; import "service:interval"
+
+// @MARKER@ — 運用
+ticker :: service(interval) {
+  every    300ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo 運用 >> ops-ticks"
+  }
+}
+"#;
+
+#[test]
+fn a_share_change_lets_the_leaving_copys_run_finish_and_keeps_the_rest_running() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let sent = |of: u32| {
+        shared_frame(
+            home.path(),
+            &[
+                ("develop", (0, of), &[("daemon.afkd", CLOUD_COPIES)]),
+                ("ops", (0, 1), &[("daemon.afkd", CLOUD_OPS)]),
+            ],
+        )
+    };
+    server.set(&sent(1));
+    let daemon = start_daemon(home.path());
+
+    // The machine holds `develop` whole: both copies run, each held at its gate.
+    eventually_logged(home.path(), "both copies run", || {
+        let mut started = lines(home.path(), "started");
+        started.sort();
+        started == ["builder.0", "builder.1"]
+    });
+    eventually_logged(home.path(), "ops ticks", || {
+        !lines(home.path(), "ops-ticks").is_empty()
+    });
+
+    // A second machine is put in `develop`: this one's share is the first of two, so the copy
+    // that left stops once its run finished, and nothing else is read or restarted.
+    let from = log(home.path()).len();
+    server.set(&sent(2));
+    eventually_logged(home.path(), "the share change reloads develop", || {
+        log_since(home.path(), from).contains("service `develop/builder.1` removed from config")
+    });
+    let said = log_since(home.path(), from);
+    assert_eq!(
+        said.matches("configuration develop: config from").count(),
+        1,
+        "{said}"
+    );
+    assert!(!said.contains("configuration ops: config from"), "{said}");
+    assert!(!said.contains("Service `develop/builder.0`"), "{said}");
+    assert!(!said.contains("Service `ops/"), "{said}");
+    let staying = status_row(home.path(), "develop/builder.0");
+    assert!(staying.contains(" busy "), "{staying}");
+    let leaving = status_row(home.path(), "develop/builder.1");
+    assert!(leaving.contains(" stopping "), "{leaving}");
+    assert_eq!(runs_of(home.path(), "builder.0"), 1, "builder.0 restarted");
+    assert_eq!(
+        runs_of(home.path(), "builder.1"),
+        1,
+        "builder.1's run was cut"
+    );
+
+    // Its run finished, the copy that left goes, and never runs here again.
+    fs::write(home.path().join("gate-1"), "").expect("open builder.1's gate");
+    eventually_logged(home.path(), "builder.1 goes", || {
+        !status_names(home.path()).contains(&"develop/builder.1".to_owned())
+    });
+    let mut names = status_names(home.path());
+    names.sort();
+    assert_eq!(names, ["develop/builder.0", "ops/ticker"], "{names:?}");
+    assert!(
+        status_row(home.path(), "develop/builder.0").contains(" busy "),
+        "{}",
+        status_row(home.path(), "develop/builder.0")
+    );
+
+    // The copy that stayed runs on: once its build is let go, it runs again.
+    fs::write(home.path().join("gate-0"), "").expect("open builder.0's gate");
+    eventually_logged(home.path(), "builder.0 runs again", || {
+        runs_of(home.path(), "builder.0") >= 2
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        runs_of(home.path(), "builder.1"),
+        1,
+        "builder.1 ran after it left"
+    );
+    let ticks = lines(home.path(), "ops-ticks").len();
+    eventually_logged(home.path(), "ops ticks on", || {
+        lines(home.path(), "ops-ticks").len() > ticks
+    });
+
+    drain(daemon);
+}
+
+/// A configuration of two `builder` copies, each run writing `builder.<copy>` to `copies`, and
+/// a one-instance `triage` writing `triage-ticks`.
+const CLOUD_SPREAD: &str = r#"import "afkd"; import "service:interval"
+
+// @MARKER@ — 二台に分ける
+builder :: service(interval) {
+  every     200ms
+  instances 2
+  work_dir  "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo builder.$AFKD_INSTANCE >> copies"
+  }
+}
+
+triage :: service(interval) {
+  every    200ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo トリアージ >> triage-ticks"
+  }
+}
+"#;
+
+#[test]
+fn two_machines_in_one_configuration_each_run_their_own_copies() {
+    // Two machines in `develop`, each with a server of its own that sends it its own place.
+    let machines: Vec<(CloudLink, tempfile::TempDir)> = (0..2)
+        .map(|_| {
+            let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+            let home = joined_home(server.base_url());
+            (server, home)
+        })
+        .collect();
+    for (index, (server, home)) in (0..).zip(&machines) {
+        server.set(&shared_frame(
+            home.path(),
+            &[("develop", (index, 2), &[("daemon.afkd", CLOUD_SPREAD)])],
+        ));
+    }
+    let daemons: Vec<Daemon> = machines
+        .iter()
+        .map(|(_, home)| start_daemon(home.path()))
+        .collect();
+    let (first, second) = (&machines[0].1, &machines[1].1);
+
+    // Each runs its own `builder` copy; `triage`'s name hashes to the first machine's place.
+    eventually_logged(
+        first.path(),
+        "the first machine runs builder.0 and triage",
+        || {
+            lines(first.path(), "copies").contains(&"builder.0".to_owned())
+                && !lines(first.path(), "triage-ticks").is_empty()
+        },
+    );
+    eventually_logged(second.path(), "the second machine runs builder.1", || {
+        lines(second.path(), "copies").contains(&"builder.1".to_owned())
+    });
+    std::thread::sleep(QUIET);
+    let mut names = status_names(first.path());
+    names.sort();
+    assert_eq!(names, ["develop/builder.0", "develop/triage"], "{names:?}");
+    assert_eq!(status_names(second.path()), ["develop/builder.1"]);
+    assert!(
+        lines(first.path(), "copies")
+            .iter()
+            .all(|line| line == "builder.0"),
+        "the first machine ran another copy: {:?}",
+        lines(first.path(), "copies")
+    );
+    assert!(
+        lines(second.path(), "copies")
+            .iter()
+            .all(|line| line == "builder.1"),
+        "the second machine ran another copy: {:?}",
+        lines(second.path(), "copies")
+    );
+    assert_eq!(
+        lines(second.path(), "triage-ticks"),
+        Vec::<String>::new(),
+        "triage ran on both machines"
+    );
+
+    // `afkd cloud` on each names its share.
+    for (home, place) in [(first, 1), (second, 2)] {
+        let want = format!("\nDaemon        runs develop  machine {place} of 2\n");
+        eventually_logged(home.path(), "afkd cloud names the share", || {
+            cloud_rows(home.path()).contains(&want)
+        });
+        assert_eq!(
+            cloud_block(home.path())["shares"],
+            serde_json::json!({ "develop": { "index": place - 1, "of": 2 } })
+        );
+    }
+
+    for daemon in daemons {
+        drain(daemon);
+    }
 }
 
 // --- a joined machine installs the plugins its configuration imports ---
@@ -1505,7 +1740,7 @@ fn a_machine_joining_a_configuration_whose_plugin_it_lacks_installs_it_first() {
         assert!(log_text.contains(line), "no `{line}` in\n{log_text}");
     }
     eventually_logged(home.path(), "afkd cloud names the configuration", || {
-        cloud_rows(home.path()).contains("\nDaemon        runs develop\n")
+        cloud_rows(home.path()).contains("\nDaemon        runs develop  machine 1 of 1\n")
     });
     drain(daemon);
 }
@@ -1564,7 +1799,9 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
         log(home.path())
     );
     eventually_logged(home.path(), "afkd cloud names the fault", || {
-        cloud_rows(home.path()).contains(&format!("\nDaemon        runs develop; {fault}\n"))
+        cloud_rows(home.path()).contains(&format!(
+            "\nDaemon        runs develop  machine 1 of 1; {fault}\n"
+        ))
     });
     // The server is told the same line status.json holds, for the machine's row.
     eventually_logged(home.path(), "the server is told the fault", || {

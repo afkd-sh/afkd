@@ -14,7 +14,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use afkd_engine::clock::Clock;
-use afkd_wire::cloud::{Assignment, CloudInstall, CloudStatus, LinkState, Membership};
+use afkd_wire::cloud::{
+    Assignment, CloudInstall, CloudStatus, Configuration, LinkState, Membership,
+};
 use afkd_wire::status::now_ms;
 
 use crate::configurations::ConfigurationFault;
@@ -34,9 +36,8 @@ pub(crate) enum ConfigSource<'a> {
     Cloud {
         /// The server they came from.
         server: &'a str,
-        /// The files of each configuration read again, by its name, keyed by their path from
-        /// its root.
-        configurations: &'a BTreeMap<String, BTreeMap<String, String>>,
+        /// Each configuration read again, by its name: its files and the machine's share of it.
+        configurations: &'a BTreeMap<String, Configuration>,
         /// The configurations that run on as they do, their files not read again: each keeps
         /// the config it runs, if it has one.
         unchanged: &'a BTreeSet<String>,
@@ -117,14 +118,11 @@ pub(crate) trait Daemon {
     fn note(&self, line: &str);
 }
 
-/// One configuration's files, keyed by their path from its root.
-type Files = BTreeMap<String, String>;
-
-/// What a frame asks of each configuration, against the files each was last applied with and
-/// what is live.
+/// What a frame asks of each configuration, against what each was last applied with and what is
+/// live.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
-    /// Read again: each new to the machine, each whose files changed, each one forced.
+    /// Read again: each new to the machine, each whose files or share changed, each one forced.
     pub reload: Vec<String>,
     /// Run on as they do, their files not read again.
     pub unchanged: Vec<String>,
@@ -134,13 +132,14 @@ pub(crate) struct Plan {
     pub drop: Vec<String>,
 }
 
-/// Decides what `frame` asks of each configuration, given the files each configuration was
-/// last `applied` with, the ones still `draining`, the applied `services` and the services
-/// `live` now. Each configuration is decided alone: one whose files are the same runs on
-/// unread unless `force` names it, so a save in one reads that one only. A configuration of
-/// the frame that is still draining is in none of the lists: it waits for its drain.
+/// Decides what `frame` asks of each configuration, given the files and share each
+/// configuration was last `applied` with, the ones still `draining`, the applied `services` and
+/// the services `live` now. Each configuration is decided alone: one whose files and share are
+/// the same runs on unread unless `force` names it, so a save in one reads that one only. A
+/// configuration of the frame that is still draining is in none of the lists: it waits for its
+/// drain.
 pub(crate) fn plan(
-    applied: &BTreeMap<String, Files>,
+    applied: &BTreeMap<String, Configuration>,
     draining: &BTreeMap<String, Vec<String>>,
     services: &[String],
     live: &HashSet<String>,
@@ -148,11 +147,11 @@ pub(crate) fn plan(
     force: impl Fn(&str) -> bool,
 ) -> Plan {
     let mut plan = Plan::default();
-    for (name, files) in &frame.configurations {
+    for (name, configuration) in &frame.configurations {
         if draining.contains_key(name) {
             continue;
         }
-        if !force(name) && applied.get(name) == Some(files) {
+        if !force(name) && applied.get(name) == Some(configuration) {
             plan.unchanged.push(name.clone());
         } else {
             plan.reload.push(name.clone());
@@ -208,10 +207,11 @@ struct Waiting {
 }
 
 /// A joined daemon's cloud side: its membership, the link and where it stands, the last assignment
-/// the server sent, the files each configuration was applied with and the ones whose config
-/// runs, the configurations draining, the plugins it tried to install and the install in flight,
-/// why each configuration it was last sent that does not run does not, whether the organization
-/// is paid for, and the plugins installed for the configurations it could not remove.
+/// the server sent, the files and share each configuration was applied with and the ones whose
+/// config runs, the configurations draining and the services leaving, the plugins it tried to
+/// install and the install in flight, why each configuration it was last sent that does not run
+/// does not, whether the organization is paid for, and the plugins installed for the
+/// configurations it could not remove.
 #[derive(Debug)]
 pub(crate) struct Machine {
     membership: Membership,
@@ -223,15 +223,18 @@ pub(crate) struct Machine {
     /// When the link came to `state` (epoch ms).
     since_ms: u64,
     held: Option<Assignment>,
-    /// The files each configuration was last applied with, by its name, whether its config runs
-    /// or not: one sent the same files again is not read again.
-    applied: BTreeMap<String, Files>,
+    /// The files and share each configuration was last applied with, by its name, whether its
+    /// config runs or not: one sent the same again is not read again.
+    applied: BTreeMap<String, Configuration>,
     /// Of those, the ones whose config runs, as sent or their last good one.
     running: Vec<String>,
     applied_services: Vec<String>,
     /// Each configuration that left the frame while services of its were live, and those
     /// services: it is forgotten once none of them is.
     draining: BTreeMap<String, Vec<String>>,
+    /// The services a reload removed while they ran, stopped: each goes once nothing of it is
+    /// live, or starts again if a later reload put it back meanwhile.
+    leaving: BTreeSet<String>,
     /// Whether the next take reloads though no configuration's files changed: a reapply asks
     /// for one, and after a refused reload what runs may still hold a configuration that left.
     reload_due: bool,
@@ -283,6 +286,7 @@ impl Machine {
             running: Vec::new(),
             applied_services: Vec::new(),
             draining: BTreeMap::new(),
+            leaving: BTreeSet::new(),
             reload_due: false,
             attempted: BTreeMap::new(),
             install: None,
@@ -299,14 +303,19 @@ impl Machine {
     }
 
     /// What `status.json`'s `cloud` block says of the machine: its link, the configurations it
-    /// runs, whether it was sent any, why the configurations it was sent do not run, what it
-    /// installs for them and whether the organization is paid for. The configurations an install
-    /// waits for are named in one line, joined by `, `.
+    /// runs and its share of each, whether it was sent any, why the configurations it was sent do
+    /// not run, what it installs for them and whether the organization is paid for. The
+    /// configurations an install waits for are named in one line, joined by `, `.
     pub(crate) fn status(&self) -> CloudStatus {
         CloudStatus {
             server: self.membership.server.clone(),
             link: self.state,
             configurations: self.running.clone(),
+            shares: self
+                .running
+                .iter()
+                .filter_map(|name| Some((name.clone(), self.applied.get(name)?.share)))
+                .collect(),
             assigned: self.held.is_some(),
             reason: self.reason.clone(),
             since_ms: self.since_ms,
@@ -335,9 +344,10 @@ impl Machine {
         })
     }
 
-    /// Whether a configuration drains, so the daemon looks again soon.
+    /// Whether a configuration drains or a removed service still stops, so the daemon looks
+    /// again soon.
     pub(crate) fn is_pending(&self) -> bool {
-        !self.draining.is_empty()
+        !self.draining.is_empty() || !self.leaving.is_empty()
     }
 
     /// Takes what the link of `generation` heard. An event of a link already replaced is
@@ -388,8 +398,9 @@ impl Machine {
 
     /// Takes what the install of `generation` and `ticket` did: records how each plugin fared,
     /// then reads again each configuration that waited for it, or, once the organization is not
-    /// paid for and nothing drains, removes the plugins installed for the configurations. An
-    /// install of a link already replaced, or not the one in flight, is dropped.
+    /// paid for and nothing drains or stops, removes the plugins installed for the
+    /// configurations. An install of a link already replaced, or not the one in flight, is
+    /// dropped.
     pub(crate) fn on_installed(
         &mut self,
         generation: u64,
@@ -431,16 +442,20 @@ impl Machine {
                 );
             }
         }
-        if self.unpaid && self.draining.is_empty() {
+        if self.unpaid && !self.is_pending() {
             self.drop_placed(daemon);
         }
     }
 
-    /// Forgets the services of each draining configuration once none of them is live, then
-    /// takes the last assignment again, so a configuration put back during its drain loads. Of
-    /// an organization not paid for, once nothing drains, it removes the plugins installed for
-    /// the configurations.
+    /// Forgets each removed service once nothing of it is live, or starts it again if the config
+    /// holds it once more. Forgets the services of each draining configuration once none of them
+    /// is live, then takes the last assignment again, so a configuration put back during its
+    /// drain loads. Of an organization not paid for, once nothing drains or stops, it removes
+    /// the plugins installed for the configurations.
     pub(crate) fn settle(&mut self, daemon: &mut dyn Daemon) {
+        if !self.leaving.is_empty() {
+            self.settle_leaving(daemon);
+        }
         if self.draining.is_empty() {
             return;
         }
@@ -465,6 +480,30 @@ impl Machine {
         }
         let frame = self.held.clone().unwrap_or_else(no_configuration);
         self.take(frame, &|_| false, daemon);
+    }
+
+    /// Forgets each leaving service nothing of which is live any more, or starts it again when
+    /// the config applied since builds it: it was armed when it left, so it is armed when it
+    /// comes back.
+    fn settle_leaving(&mut self, daemon: &dyn Daemon) {
+        let live = daemon.live();
+        let settled: Vec<String> = self
+            .leaving
+            .iter()
+            .filter(|service| !live.iter().any(|name| of_family(name, service)))
+            .cloned()
+            .collect();
+        for service in settled {
+            self.leaving.remove(&service);
+            if self.applied_services.contains(&service) {
+                daemon.start(&service);
+            } else {
+                daemon.forget(&service);
+            }
+        }
+        if self.unpaid && !self.is_pending() {
+            self.drop_placed(daemon);
+        }
     }
 
     /// Leaves the organization: stops the link and stops the configurations' live services, each
@@ -588,15 +627,15 @@ impl Machine {
                 })
                 .collect();
             for name in &reading {
-                if let Some(files) = frame.configurations.get(name) {
-                    self.applied.insert(name.clone(), files.clone());
+                if let Some(configuration) = frame.configurations.get(name) {
+                    self.applied.insert(name.clone(), configuration.clone());
                 }
             }
             self.fail(&reading, faults, daemon);
         }
-        // The plugins installed for the configurations go once nothing of them runs; a drain
-        // removes them as it settles, so none goes from under a run in flight.
-        if self.unpaid && self.draining.is_empty() {
+        // The plugins installed for the configurations go once nothing of them runs; a drain or a
+        // stop removes them as it settles, so none goes from under a run in flight.
+        if self.unpaid && !self.is_pending() {
             self.drop_placed(daemon);
         }
     }
@@ -657,10 +696,10 @@ impl Machine {
     /// the ones applied before, which run on unread, and does what no operator will: arms every
     /// service that `autostart`s of a configuration new to the machine; of one read again, arms
     /// the added ones that `autostart`, restarts each running service whose config changed, its
-    /// run finishing first, and stops the services the save removed. Nothing of a configuration
-    /// not read is armed, restarted or stopped, unless the merge no longer builds it: it is
-    /// dropped, its services stopped. One the reload refuses keeps what it runs and says why, and
-    /// the others run as sent.
+    /// run finishing first, and stops the services the save removed, each to go once it settled.
+    /// Nothing of a configuration not read is armed, restarted or stopped, unless the merge no
+    /// longer builds it: it is dropped, its services stopped. One the reload refuses keeps what
+    /// it runs and says why, and the others run as sent.
     fn apply(
         &mut self,
         frame: &Assignment,
@@ -668,7 +707,7 @@ impl Machine {
         refused: &BTreeMap<String, String>,
         daemon: &mut dyn Daemon,
     ) {
-        let configurations: BTreeMap<String, Files> = reading
+        let configurations: BTreeMap<String, Configuration> = reading
             .iter()
             .filter_map(|name| Some((name.clone(), frame.configurations.get(name)?.clone())))
             .collect();
@@ -756,14 +795,21 @@ impl Machine {
             daemon.restart(service);
         }
         // A dropped configuration's services are orphans too: each is stopped, its run
-        // finishing first, so none of them runs on unseen.
+        // finishing first, so none of them runs on unseen, and goes once it settled.
         for service in applied
             .orphaned
             .iter()
             .filter(|s| under(&edited, s) || under(&dropped, s))
         {
             daemon.stop(service);
+            self.leaving.insert(service.clone());
         }
+        // One that stopped and is built again before it settled is the reload's own: it was
+        // added afresh, and is not forgotten under it.
+        let live = daemon.live();
+        self.leaving.retain(|service| {
+            !applied.services.contains(service) || live.iter().any(|name| of_family(name, service))
+        });
         self.applied_services = applied.services;
     }
 
@@ -781,7 +827,7 @@ impl Machine {
         let missing: BTreeMap<&String, Vec<String>> = names
             .iter()
             .filter_map(|name| Some((name, frame.configurations.get(name)?)))
-            .map(|(name, files)| (name, daemon.missing_plugins(files)))
+            .map(|(name, configuration)| (name, daemon.missing_plugins(&configuration.files)))
             .filter(|(_, plugins)| !plugins.is_empty())
             .collect();
         let untried = |plugin: &&String| !self.attempted.contains_key(*plugin);
@@ -904,25 +950,41 @@ fn no_configuration() -> Assignment {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
     use std::sync::Mutex;
 
     use afkd_engine::testutil::FakeClock;
+    use afkd_wire::cloud::Share;
 
     use super::transport::{OpenFault, Session};
     use super::*;
 
-    /// The frame of `configurations`, each a `(name, daemon.afkd)`.
+    /// The frame of `configurations`, each a `(name, daemon.afkd)` this machine holds whole.
     fn frame(configurations: &[(&str, &str)]) -> Assignment {
         Assignment {
             configurations: configurations
                 .iter()
                 .map(|(name, daemon)| {
                     let files = BTreeMap::from([("daemon.afkd".to_owned(), (*daemon).to_owned())]);
-                    ((*name).to_owned(), files)
+                    let configuration = Configuration {
+                        files,
+                        share: Share::WHOLE,
+                    };
+                    ((*name).to_owned(), configuration)
                 })
                 .collect(),
             unpaid: false,
         }
+    }
+
+    /// `frame` with the machine's share of configuration `name` set to `index` of `of`.
+    fn sharing(mut frame: Assignment, name: &str, index: u32, of: u32) -> Assignment {
+        let configuration = frame
+            .configurations
+            .get_mut(name)
+            .expect("the configuration");
+        configuration.share = Share::new(index, of).expect("a share");
+        frame
     }
 
     fn names(names: &[&str]) -> Vec<String> {
@@ -1137,10 +1199,17 @@ mod tests {
                         .iter()
                         .map(|name| match (configurations.get(name), refused.get(name)) {
                             (_, Some(why)) => format!("refuse configuration {name}: {why}"),
-                            (Some(files), None) => format!(
-                                "reload configuration {name} {:?}",
-                                files.get("daemon.afkd")
-                            ),
+                            (Some(configuration), None) => {
+                                let mut line = format!(
+                                    "reload configuration {name} {:?}",
+                                    configuration.files.get("daemon.afkd")
+                                );
+                                // A share of several machines is named; a whole one is not.
+                                if configuration.share != Share::WHOLE {
+                                    let _ = write!(line, " ({})", configuration.share);
+                                }
+                                line
+                            }
                             (None, None) => format!("keep configuration {name}"),
                         })
                         .collect::<Vec<_>>()
@@ -1434,6 +1503,146 @@ mod tests {
         assert_eq!(daemon.calls(), ["forget ops/builder"]);
         assert!(!machine.is_pending());
         assert_eq!(machine.status().configurations, ["develop"]);
+    }
+
+    /// A machine running `develop`, whole, beside `ops`: `develop` has two `builder` copies and
+    /// `ops` one, all three live. A frame then halves `develop`'s share, and the reload removes
+    /// `develop/builder.1` while it runs.
+    fn halving_develop() -> (Machine, Recorder) {
+        let copies = names(&["develop/builder.0", "develop/builder.1", "ops/builder"]);
+        let mut daemon = Recorder {
+            applies: Some(Applied {
+                services: copies.clone(),
+                autostart: copies.clone(),
+                added: copies,
+                ..Applied::default()
+            }),
+            ..Recorder::default()
+        };
+        let mut machine = machine();
+        let both = frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]);
+        machine.on_event(3, LinkEvent::Assignment(both.clone()), &mut daemon);
+        daemon.calls();
+        daemon.live = live(&["develop/builder.0", "develop/builder.1", "ops/builder"]);
+        daemon.applies = Some(Applied {
+            services: names(&["develop/builder.0", "ops/builder"]),
+            autostart: names(&["develop/builder.0", "ops/builder"]),
+            orphaned: names(&["develop/builder.1"]),
+            ..Applied::default()
+        });
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(sharing(both, "develop", 0, 2)),
+            &mut daemon,
+        );
+        // `develop` alone is read again, its files the same, and `ops` runs on unread. The copy
+        // that left stops, its run finishing first; the one that stays is not restarted.
+        assert_eq!(
+            daemon.calls(),
+            [
+                "reload configuration develop Some(\"// 監視\\n\") (machine 1 of 2); keep \
+                 configuration ops",
+                "stop develop/builder.1"
+            ]
+        );
+        assert!(machine.is_pending());
+        (machine, daemon)
+    }
+
+    #[test]
+    fn a_copy_that_leaves_the_share_finishes_its_run_then_goes_and_the_rest_run_on() {
+        let (mut machine, mut daemon) = halving_develop();
+        let status = machine.status();
+        assert_eq!(status.configurations, ["develop", "ops"]);
+        assert_eq!(
+            status.shares,
+            BTreeMap::from([
+                ("develop".to_owned(), Share::new(0, 2).unwrap()),
+                ("ops".to_owned(), Share::WHOLE),
+            ])
+        );
+        machine.settle(&mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            Vec::<String>::new(),
+            "develop/builder.1 still runs"
+        );
+        assert!(machine.is_pending());
+
+        // Once its run finished, it is forgotten, and nothing else is touched.
+        daemon.live = live(&["develop/builder.0", "ops/builder"]);
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), ["forget develop/builder.1"]);
+        assert!(!machine.is_pending());
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+
+        // The same frame again, as a reconnect resends it, reads nothing.
+        let halved = sharing(
+            frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]),
+            "develop",
+            0,
+            2,
+        );
+        machine.on_event(3, LinkEvent::Assignment(halved), &mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_copy_put_back_while_it_stops_starts_again_once_it_settled() {
+        let (mut machine, mut daemon) = halving_develop();
+        // The machine holds `develop` whole again before `builder.1`'s run finished: the reload
+        // adopts the copy still running, so nothing starts it yet.
+        daemon.applies = Some(Applied {
+            services: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
+            autostart: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
+            ..Applied::default()
+        });
+        let whole = frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]);
+        machine.on_event(3, LinkEvent::Assignment(whole), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            ["reload configuration develop Some(\"// 監視\\n\"); keep configuration ops"]
+        );
+        machine.settle(&mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            Vec::<String>::new(),
+            "develop/builder.1 still runs"
+        );
+        assert!(machine.is_pending());
+
+        // Once it settled it is armed again, never forgotten.
+        daemon.live = live(&["develop/builder.0", "ops/builder"]);
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), ["start develop/builder.1"]);
+        assert!(!machine.is_pending());
+    }
+
+    #[test]
+    fn a_copy_put_back_after_it_stopped_is_the_reloads_own() {
+        let (mut machine, mut daemon) = halving_develop();
+        // Its run finished before any settle, and the machine holds `develop` whole again: the
+        // reload adds the copy afresh and arms it, and no settle forgets it.
+        daemon.live = live(&["develop/builder.0", "ops/builder"]);
+        daemon.applies = Some(Applied {
+            services: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
+            autostart: names(&["develop/builder.0", "develop/builder.1", "ops/builder"]),
+            added: names(&["develop/builder.1"]),
+            ..Applied::default()
+        });
+        let whole = frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]);
+        machine.on_event(3, LinkEvent::Assignment(whole), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "reload configuration develop Some(\"// 監視\\n\"); keep configuration ops",
+                "start develop/builder.1"
+            ]
+        );
+        assert!(!machine.is_pending());
+        machine.settle(&mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
     }
 
     #[test]
@@ -2389,6 +2598,26 @@ mod tests {
     const NOT_PAID: &str = "cloud: acme is not paid for; this machine runs nothing until it is";
 
     #[test]
+    fn an_unpaid_frame_keeps_the_plugins_until_a_copy_that_left_the_share_settled() {
+        let (mut machine, mut daemon) = halving_develop();
+        daemon.mark("@acme/jobs", "acme");
+        // Unpaid once every run but the leaving copy's finished: both configurations go at once,
+        // and the plugin stays while that run is in flight.
+        daemon.live = live(&["develop/builder.1"]);
+        machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
+        assert_eq!(daemon.calls(), ["reload nothing"]);
+        assert!(machine.is_pending());
+
+        daemon.live = live(&[]);
+        machine.settle(&mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            ["forget develop/builder.1", "uninstall @acme/jobs"]
+        );
+        assert!(!machine.is_pending());
+    }
+
+    #[test]
     fn an_unpaid_frame_drains_then_drops_the_config_and_its_plugins_and_a_paid_one_runs_again() {
         let mut daemon = importing();
         let mut machine = machine();
@@ -2622,6 +2851,7 @@ mod tests {
                 server: "https://app.afkd.sh".to_owned(),
                 link: LinkState::Connecting,
                 configurations: Vec::new(),
+                shares: BTreeMap::new(),
                 assigned: false,
                 reason: None,
                 since_ms: machine.since_ms,

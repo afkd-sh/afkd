@@ -268,6 +268,7 @@ mod tests {
     use std::collections::{BTreeMap, VecDeque};
 
     use afkd_engine::testutil::{FakeClock, Tick};
+    use afkd_wire::cloud::{Configuration, Share};
 
     use super::*;
 
@@ -414,13 +415,19 @@ mod tests {
     }
 
     fn frame(configuration: &str) -> String {
-        format!(r#"{{"configurations":{{"{configuration}":{{"daemon.afkd":"// 監視\n"}}}}}}"#)
+        format!(
+            r#"{{"configurations":{{"{configuration}":{{"files":{{"daemon.afkd":"// 監視\n"}},"share":{{"index":0,"of":1}}}}}}}}"#
+        )
     }
 
     fn assignment(configuration: &str) -> Assignment {
         let files = BTreeMap::from([("daemon.afkd".to_owned(), "// 監視\n".to_owned())]);
+        let sent = Configuration {
+            files,
+            share: Share::WHOLE,
+        };
         Assignment {
-            configurations: BTreeMap::from([(configuration.to_owned(), files)]),
+            configurations: BTreeMap::from([(configuration.to_owned(), sent)]),
             unpaid: false,
         }
     }

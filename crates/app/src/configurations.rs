@@ -2,15 +2,19 @@
 //! own files, apart from the others, and named under its own name ([`Config::under`]), so two
 //! that both declare a `builder` run two. One that does not load, or does not build beside the
 //! ones admitted before it, or would share a webhook route with one of them, is its own fault
-//! alone: it keeps its last good config, or runs nothing, and the others run as sent.
+//! alone: it keeps its last good config, or runs nothing, and the others run as sent. A
+//! configuration on several machines runs on each only the copies of its services that the
+//! machine's share holds.
 
 use std::collections::BTreeMap;
 use std::iter;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use afkd_lang::Config;
+use afkd_lang::{instance_split, Config, Service};
+use afkd_wire::cloud::Share;
 use afkd_wire::paths::RUNS_LEAF;
+use sha2::{Digest, Sha256};
 
 use crate::factories::webhook_route;
 use crate::{
@@ -74,8 +78,8 @@ fn is_configuration_name(name: &str) -> bool {
 
 /// Loads configuration `name` from its `files` against `providers` and checks it alone: its
 /// name, the settings only the machine has, and whether its sandboxes can be confined on a
-/// chokepoint that `has_confiner` or not. Makes its working dir under `state` and returns its
-/// config named under it.
+/// chokepoint that `has_confiner` or not. Keeps of its services the ones the machine's `share`
+/// [`holds`], makes its working dir under `state` and returns its config named under it.
 ///
 /// # Errors
 ///
@@ -83,6 +87,7 @@ fn is_configuration_name(name: &str) -> bool {
 pub(crate) fn prepare(
     name: &str,
     files: &BTreeMap<String, String>,
+    share: Share,
     providers: &ProviderRegistry,
     has_confiner: bool,
     state: &Path,
@@ -92,7 +97,7 @@ pub(crate) fn prepare(
             "`{name}` is not a configuration name the machine can run"
         ));
     }
-    let config = load_memory(files, providers).map_err(|err| err.to_string())?;
+    let mut config = load_memory(files, providers).map_err(|err| err.to_string())?;
     if config.runs_dir.is_some() {
         return Err(
             "`runs_dir` is the machine's own setting: a joined machine keeps each \
@@ -110,6 +115,9 @@ pub(crate) fn prepare(
     if let Some(why) = confinement_fault(select_confiner(&config), has_confiner) {
         return Err(why);
     }
+    // A service with no copy here is not loaded; its lanes, agents and sandboxes stay, since a
+    // copy that is here may share them.
+    config.services.retain(|service| holds(share, service));
     let work_root = work_root(state, name);
     std::fs::create_dir_all(&work_root).map_err(|err| {
         format!(
@@ -118,6 +126,29 @@ pub(crate) fn prepare(
         )
     })?;
     Ok(config.under(name, &work_root))
+}
+
+/// Whether the machine's `share` holds `service`, one of a configuration's services before it
+/// is named under the configuration: copy `n` of an `instances N` service when the share holds
+/// `n`, a one-instance service when it holds the service's [`placement_hash`], and an
+/// `instances auto` pool on every machine, each growing a pool of its own.
+fn holds(share: Share, service: &Service) -> bool {
+    if service.pool.is_some() {
+        return true;
+    }
+    match instance_split(&service.name) {
+        Some((_, copy)) => share.holds(copy as u64),
+        None => share.holds(placement_hash(&service.name)),
+    }
+}
+
+/// The number a one-instance service is placed by: the first 8 bytes of the SHA-256 of its
+/// `name`, read big-endian. A fixed hash, never a seeded one, so every machine places it alike.
+fn placement_hash(name: &str) -> u64 {
+    let digest = Sha256::digest(name.as_bytes());
+    let mut first = [0; 8];
+    first.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(first)
 }
 
 /// Folds `candidates`, in the order given, into one config: each configuration's new config
@@ -321,7 +352,7 @@ kick :: service(manual) {
         sent.iter()
             .map(|(name, files)| Candidate {
                 name: (*name).to_owned(),
-                new: prepare(name, files, providers, false, state),
+                new: prepare(name, files, Share::WHOLE, providers, false, state),
                 last_good: None,
             })
             .collect()
@@ -456,7 +487,7 @@ kick :: service(manual) {
         let providers = ProviderRegistry::builtin();
         let develop = configuration("develop", state.path(), true, false);
         let refusal = |name: &str, files: &BTreeMap<String, String>| {
-            prepare(name, files, &providers, false, state.path()).expect_err(name)
+            prepare(name, files, Share::WHOLE, &providers, false, state.path()).expect_err(name)
         };
         // A name that would not be one path segment, or one the server never makes.
         for name in [
@@ -503,14 +534,142 @@ kick :: service(manual) {
         assert!(refusal("nightly-2", &broken).contains("daemon.afkd"));
 
         // One that runs is named under its name, its working dir made in its own root.
-        let config = prepare("nightly-2", &develop, &providers, false, state.path())
-            .expect("the configuration prepares");
+        let config = prepare(
+            "nightly-2",
+            &develop,
+            Share::WHOLE,
+            &providers,
+            false,
+            state.path(),
+        )
+        .expect("the configuration prepares");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
             ["nightly-2/builder", "nightly-2/tester", "nightly-2/kick"]
         );
         assert!(state.path().join("runs/nightly-2/.work").is_dir());
+    }
+
+    /// A configuration of three `builder` copies, the one-instance `triage`, an `instances auto`
+    /// `pool` and its `jobs` package's `writer`.
+    fn spread() -> BTreeMap<String, String> {
+        let daemon = r#"import "afkd"; import "service:interval"
+import "jobs"
+
+// 分散 — builds spread over the configuration's machines
+builder :: service(interval) {
+  every     1h
+  instances 3
+  on_run proc(run: afkd.Run) {
+    $ echo "ビルド $AFKD_INSTANCE"
+  }
+}
+
+triage :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    $ echo "トリアージ"
+  }
+}
+
+pool :: service(interval) {
+  every     1h
+  instances auto
+  on_run proc(run: afkd.Run) {
+    $ true
+  }
+}
+"#;
+        let jobs = r#"import "afkd"; import "service:interval"
+
+writer :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    $ echo "ジョブ"
+  }
+}
+"#;
+        BTreeMap::from([
+            ("daemon.afkd".to_owned(), daemon.to_owned()),
+            ("jobs/jobs.afkd".to_owned(), jobs.to_owned()),
+        ])
+    }
+
+    #[test]
+    fn a_share_holds_every_ofth_copy_one_hashed_single_service_and_every_pool() {
+        let state = tempfile::tempdir().expect("a state dir");
+        let providers = ProviderRegistry::builtin();
+        let services = |share: Share| {
+            let config = prepare("develop", &spread(), share, &providers, false, state.path())
+                .expect("the configuration prepares");
+            let mut names: Vec<String> = config.services.into_iter().map(|s| s.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            services(Share::new(0, 2).unwrap()),
+            [
+                "develop/builder.0",
+                "develop/builder.2",
+                "develop/pool.0",
+                "develop/triage"
+            ]
+        );
+        assert_eq!(
+            services(Share::new(1, 2).unwrap()),
+            ["develop/builder.1", "develop/jobs.writer", "develop/pool.0"]
+        );
+        assert_eq!(
+            services(Share::WHOLE),
+            [
+                "develop/builder.0",
+                "develop/builder.1",
+                "develop/builder.2",
+                "develop/jobs.writer",
+                "develop/pool.0",
+                "develop/triage"
+            ]
+        );
+        // A copy keeps its count whatever machine it lands on.
+        let config = prepare(
+            "develop",
+            &spread(),
+            Share::new(1, 2).unwrap(),
+            &providers,
+            false,
+            state.path(),
+        )
+        .expect("the configuration prepares");
+        let builder = config
+            .services
+            .iter()
+            .find(|s| s.name == "develop/builder.1");
+        let env: Vec<(&str, &str)> = builder
+            .expect("builder.1")
+            .env
+            .iter()
+            .map(|binding| (binding.name.as_str(), binding.value.as_str()))
+            .collect();
+        assert!(env.contains(&("AFKD_INSTANCE", "1")), "{env:?}");
+        assert!(env.contains(&("AFKD_INSTANCE_COUNT", "3")), "{env:?}");
+    }
+
+    #[test]
+    fn the_placement_hash_is_the_first_eight_bytes_of_sha256() {
+        // Worked out with `printf %s <name> | sha256sum`, the first 16 hex digits.
+        assert_eq!(placement_hash("triage"), 0x0f91_6789_d300_a986);
+        assert_eq!(placement_hash("jobs.writer"), 0x1b7b_b5ef_ef99_a32b);
+        assert_eq!(placement_hash("トリアージ"), 0x85c1_2ea1_58e9_9be0);
+        let lands = |name: &str, of: u32| {
+            (0..of)
+                .find(|&index| Share::new(index, of).unwrap().holds(placement_hash(name)))
+                .expect("one place holds it")
+        };
+        assert_eq!(lands("triage", 2), 0);
+        assert_eq!(lands("triage", 3), 2);
+        assert_eq!(lands("jobs.writer", 2), 1);
+        assert_eq!(lands("トリアージ", 3), 0);
     }
 
     #[test]
@@ -588,7 +747,7 @@ kick :: service(manual) {
         let providers = ProviderRegistry::builtin();
         let prepared = |name: &str| {
             let files = configuration(name, state.path(), true, false);
-            prepare(name, &files, &providers, false, state.path()).expect(name)
+            prepare(name, &files, Share::WHOLE, &providers, false, state.path()).expect(name)
         };
         let develop = prepared("develop");
         let ops_good = prepared("ops");
@@ -645,7 +804,7 @@ kick :: service(manual) {
         let secret = "配備-7f3a-a-secret-long-enough-for-a-capability-url";
         let other = "運用-9c2e-another-secret-long-enough-for-a-capability";
         let prepared = |name: &str, files: &BTreeMap<String, String>| {
-            prepare(name, files, &providers, false, state.path()).expect(name)
+            prepare(name, files, Share::WHOLE, &providers, false, state.path()).expect(name)
         };
         let try_ops = |ops: &BTreeMap<String, String>, last_good: Option<Config>| {
             let develop = webhook(secret, "127.0.0.1:18787");

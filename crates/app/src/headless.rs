@@ -817,13 +817,14 @@ fn headless_reload(
                     last_good: Some(config.clone()),
                 })
             });
-            let read = sent.iter().map(|(name, files)| {
+            let read = sent.iter().map(|(name, configuration)| {
                 log_detail(&format!("configuration {name}: config from {server}"));
                 let new = match refused.get(name) {
                     Some(why) => Err(why.clone()),
                     None => configurations::prepare(
                         name,
-                        files,
+                        &configuration.files,
+                        configuration.share,
                         &providers,
                         process_groups.has_confiner(),
                         state_dir,
@@ -1892,6 +1893,7 @@ mod tests {
     use super::*;
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::RecordingReporter;
+    use afkd_wire::cloud::{Configuration, Share};
 
     use crate::testconfig::{broken_plugins_root, load_src, load_tree, load_tree_with, write_tree};
 
@@ -3218,11 +3220,15 @@ mod tests {
         // Held, not dropped: the apply path sends each added service's `Insert` down it.
         let (control, _control_rx) = control_channel();
         let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
-        let configurations: BTreeMap<String, BTreeMap<String, String>> = sent
+        let configurations: BTreeMap<String, Configuration> = sent
             .iter()
             .map(|(name, src)| {
                 let files = BTreeMap::from([("daemon.afkd".to_owned(), (*src).to_owned())]);
-                ((*name).to_owned(), files)
+                let configuration = Configuration {
+                    files,
+                    share: Share::WHOLE,
+                };
+                ((*name).to_owned(), configuration)
             })
             .collect();
         let unchanged: BTreeSet<String> = unchanged.iter().map(|name| (*name).to_owned()).collect();
