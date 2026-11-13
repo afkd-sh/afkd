@@ -1158,6 +1158,7 @@ impl CloudDaemon for MachineSide<'_> {
     }
 
     fn stop(&self, service: &str) {
+        delay_stop_on_request();
         self.control.send_request(ControlRequest {
             command: ServiceControl::Stop(service.to_owned()),
             ack: None,
@@ -1182,6 +1183,30 @@ impl CloudDaemon for MachineSide<'_> {
         self.daemon.reload(line);
     }
 }
+
+/// The test affordance holding back each stop a joined machine sends a service, by the
+/// milliseconds it names, read only in debug builds so a release build has no seam.
+#[cfg(debug_assertions)]
+const TEST_STOP_DELAY_ENV: &str = "AFKD_TEST_STOP_DELAY_MS";
+
+/// Waits the milliseconds [`TEST_STOP_DELAY_ENV`] names before a joined machine stops a
+/// service. A reload logs a copy that left its share before the stop that follows it reaches
+/// the copy, and on a loaded machine that gap is long enough to read: the e2e that reads the
+/// leaving copy's status after the line widens it with this, so the gap is there on every run.
+#[cfg(debug_assertions)]
+fn delay_stop_on_request() {
+    let delay = std::env::var(TEST_STOP_DELAY_ENV)
+        .ok()
+        .and_then(|ms| ms.parse().ok());
+    if let Some(ms) = delay {
+        thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+/// A release build has no test seam, so a stop is never held back.
+#[cfg(not(debug_assertions))]
+#[inline]
+fn delay_stop_on_request() {}
 
 /// Installs the plugin a configuration imports as `plugin`, as `afkd install <plugin>` does,
 /// marked as installed for `organization`'s configurations. A source that declares another

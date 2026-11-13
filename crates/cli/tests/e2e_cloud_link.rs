@@ -210,7 +210,13 @@ fn joined_home(server: &str) -> tempfile::TempDir {
 
 /// Starts a daemon under `home` and waits for its control socket.
 fn start_daemon(home: &Path) -> Daemon {
-    let daemon = spawn_headless(home, &[]);
+    start_daemon_with_env(home, &[])
+}
+
+/// Starts a daemon under `home` with each `(name, value)` of `env` set, and waits for its control
+/// socket.
+fn start_daemon_with_env(home: &Path, env: &[(&str, &str)]) -> Daemon {
+    let daemon = spawn_headless_with_env(home, &[], env);
     assert!(
         wait_for(&socket_path(home), BUDGET),
         "the daemon never bound its control socket"
@@ -1339,7 +1345,9 @@ fn a_share_change_lets_the_leaving_copys_run_finish_and_keeps_the_rest_running()
         )
     };
     server.set(&sent(1));
-    let daemon = start_daemon(home.path());
+    // Each stop the machine sends waits a second, as one can on a loaded machine, so the
+    // leaving copy's row is read before its stop has landed.
+    let daemon = start_daemon_with_env(home.path(), &[("AFKD_TEST_STOP_DELAY_MS", "1000")]);
 
     // The machine holds `develop` whole: both copies run, each held at its gate.
     eventually_logged(home.path(), "both copies run", || {
@@ -1367,10 +1375,13 @@ fn a_share_change_lets_the_leaving_copys_run_finish_and_keeps_the_rest_running()
     assert!(!said.contains("configuration ops: config from"), "{said}");
     assert!(!said.contains("Service `develop/builder.0`"), "{said}");
     assert!(!said.contains("Service `ops/"), "{said}");
+    // The reload logs the copy that left before the stop that follows it reaches the copy, so
+    // its row says `stopping` only once that stop has landed.
+    eventually_logged(home.path(), "the leaving copy stops", || {
+        status_row(home.path(), "develop/builder.1").contains(" stopping ")
+    });
     let staying = status_row(home.path(), "develop/builder.0");
     assert!(staying.contains(" busy "), "{staying}");
-    let leaving = status_row(home.path(), "develop/builder.1");
-    assert!(leaving.contains(" stopping "), "{leaving}");
     assert_eq!(runs_of(home.path(), "builder.0"), 1, "builder.0 restarted");
     assert_eq!(
         runs_of(home.path(), "builder.1"),
@@ -1594,12 +1605,7 @@ fn importing(home: &Path, plugin: &str, ticks: &str) -> String {
 /// Starts a daemon under `home` reading its plugin index at `index`, and waits for its control
 /// socket.
 fn start_daemon_indexed(home: &Path, index: &str) -> Daemon {
-    let daemon = spawn_headless_with_env(home, &[], &[("AFKD_PLUGIN_INDEX_URL", index)]);
-    assert!(
-        wait_for(&socket_path(home), BUDGET),
-        "the daemon never bound its control socket"
-    );
-    daemon
+    start_daemon_with_env(home, &[("AFKD_PLUGIN_INDEX_URL", index)])
 }
 
 /// The `cloud` block of the daemon's `status.json` under `home`.
