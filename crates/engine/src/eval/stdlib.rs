@@ -659,30 +659,15 @@ impl Evaluator<'_, '_> {
                 let text = string(frame, text, "float.from_str's argument")?;
                 Ok(parsed(parse_float(&text).map(Val::Float)))
             }
-            // The text `#{n}` gives.
-            (Some("int"), "to_str") => match self.bind(frame, args, ["n"], ctx)? {
-                [Some(n @ Val::Int(_))] => {
-                    n.interp_text().map(Val::Str).map_err(|m| frame.fault(m))
-                }
-                [other] => Err(frame.fault(expected_opt("int.to_str's n", "an int", other))),
-            },
-            (Some("float"), "to_str") => match self.bind(frame, args, ["x"], ctx)? {
-                [Some(x @ Val::Float(_))] => {
-                    x.interp_text().map(Val::Str).map_err(|m| frame.fault(m))
-                }
-                [other] => Err(frame.fault(expected_opt("float.to_str's x", "a float", other))),
-            },
+            (Some(ns @ ("int" | "float" | "bool")), "to_str") => {
+                let [value] = self.bind(frame, args, [to_str_param(ns)], ctx)?;
+                to_str(frame, ns, value)
+            }
             (Some("bool"), "from_str") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "bool.from_str's argument")?;
                 Ok(parsed(parse_bool(&text).map(Val::Bool)))
             }
-            (Some("bool"), "to_str") => match self.bind(frame, args, ["b"], ctx)? {
-                [Some(b @ Val::Bool(_))] => {
-                    b.interp_text().map(Val::Str).map_err(|m| frame.fault(m))
-                }
-                [other] => Err(frame.fault(expected_opt("bool.to_str's b", "a bool", other))),
-            },
             (Some("bool"), "parse_str") => {
                 let [text] = self.bind(frame, args, ["s"], ctx)?;
                 let text = string(frame, text, "bool.parse_str's argument")?;
@@ -762,6 +747,9 @@ impl Evaluator<'_, '_> {
                 | "ends_with" | "lower" | "upper",
             ) => self.str(frame, name, args, ctx),
             (Some("rnd"), "int" | "float" | "uuid_v4") => self.rnd(frame, name, args, ctx),
+            (Some("fn"), "map" | "filter" | "any" | "all" | "find" | "sort_by" | "compose") => {
+                self.higher(frame, name, args, ctx)
+            }
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -1503,6 +1491,43 @@ pub(super) fn def(frame: &Frame, value: Option<Val>, kind: DefKind) -> Result<St
         other => {
             let article = format!("a {}", kind.as_str());
             Err(frame.fault(expected_opt("the argument", &article, other)))
+        }
+    }
+}
+
+/// The parameter of `ns.to_str` (§14.9): `n` for `int`, `x` for `float`, `b` for `bool`.
+fn to_str_param(ns: &str) -> &'static str {
+    match ns {
+        "int" => "n",
+        "float" => "x",
+        _ => "b",
+    }
+}
+
+/// What `int.to_str`, `float.to_str` or `bool.to_str`, by `ns`, gives `value` (§14.9): the
+/// text `#{…}` gives it.
+///
+/// # Errors
+///
+/// A value of another type, which the checker rules out.
+pub(super) fn to_str(frame: &Frame, ns: &str, value: Option<Val>) -> Result<Val, Fault> {
+    let fits = matches!(
+        (ns, &value),
+        ("int", Some(Val::Int(_))) | ("float", Some(Val::Float(_))) | ("bool", Some(Val::Bool(_)))
+    );
+    match value {
+        Some(value) if fits => value
+            .interp_text()
+            .map(Val::Str)
+            .map_err(|m| frame.fault(m)),
+        other => {
+            let what = format!("{ns}.to_str's {}", to_str_param(ns));
+            let kind = match ns {
+                "int" => "an int",
+                "float" => "a float",
+                _ => "a bool",
+            };
+            Err(frame.fault(expected_opt(&what, kind, other)))
         }
     }
 }

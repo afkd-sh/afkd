@@ -598,6 +598,18 @@ fn rnd_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
+fn fn_is_a_namespace_only_before_a_dot() {
+    // `fn` paints as the std package by its position before a `.` alone, as every package
+    // does, so `fn` before a name, the habit error's word, stays plain, and so does one in a
+    // comment's aside.
+    let src = "fn deploy(repo) {\n}\n\nall :: proc(xs: List[int]) -> List[int] {\n  fn.map(xs, all) // fn 日本 ✓\n}\n";
+    assert_eq!(role_of(src, "fn", 0), Role::Plain);
+    assert_eq!(role_of(src, "fn", 1), Role::Identity);
+    assert_eq!(role_of(src, "fn", 2), Role::Aside);
+    assert_tiles(src);
+}
+
+#[test]
 fn csv_is_a_namespace_only_before_a_dot() {
     // Like `os`, `csv` paints as the std package only when a `.` follows it.
     let src = "count :: proc(csv: str) -> int {\n  rows := csv.decode_rows(csv) ?? [ ]\n  return len(rows) // csv 日本 ✓\n}\n";

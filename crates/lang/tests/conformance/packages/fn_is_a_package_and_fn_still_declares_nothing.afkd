@@ -1,0 +1,17 @@
+// case: fail
+// spec: 3.4, 14.21, 18.2
+// With `std:fn` imported, `fn.` reads the package, and `fn` before a name at the top level is
+// still the habit error that says a proc is declared with `::`.
+import "std:fn"
+import "std:io"
+
+double :: proc(n: int) -> int { n * 2 }
+
+fn deploy(repo) { // error: `fn` is not a keyword // hint: a proc is declared with `::`: write `deploy :: proc(…) { … }`
+  $ make deploy
+}
+
+main :: proc() {
+  doubled := fn.map([ 1, 2 ], double)
+  io.println("#{len(doubled)} — 日本 ✓")
+}

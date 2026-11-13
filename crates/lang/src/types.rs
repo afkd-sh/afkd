@@ -1013,6 +1013,9 @@ pub(crate) enum ParamTy {
     LaneName,
     /// An agent's `~tools`, a list of procs written in place (§9.8).
     Tools,
+    /// A proc an `fn` function takes (§14.21), which the call's rule checks against the
+    /// shape its parameter writes once every argument is bound.
+    Higher,
 }
 
 impl SigParam {
@@ -1045,7 +1048,8 @@ impl ParamTy {
             | Self::Numbers
             | Self::Type
             | Self::JsonData
-            | Self::Tools => Type::Unknown,
+            | Self::Tools
+            | Self::Higher => Type::Unknown,
             Self::ServiceName | Self::LaneName | Self::Command => Type::String,
             Self::Argv => Type::List(Box::new(Type::String)),
         }

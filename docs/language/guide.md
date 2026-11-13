@@ -3402,6 +3402,29 @@ main :: proc(args: List[str]) {
 
 - It draws random values through the `rnd` package, `import "std:rnd"`: `rnd.uuid_v4()` names a scratch file or a request nobody can guess, `rnd.int(5, 30)` picks a wait from 5 up to but not including 30 seconds, and `rnd.float() < 0.1` samples a tenth of the runs. They draw from the operating system's secure source with no seed, so no two runs draw alike, and none runs in a constant, where a random value is not yet known.
 
+- It sifts and sorts lists of its own types through the `fn` package, `import "std:fn"`: `fn.filter(cards, is_bug)` keeps the items a proc says yes to, `fn.sort_by(cards, age)` orders them by the key a proc gives each one, which `sort` cannot do for a struct, and `fn.map(cards, title)` turns each into what a proc returns. `fn.any`, `fn.all` and `fn.find` ask whether some or every item passes, or which one passes first, and `fn.compose(title, shout)` makes one proc of two. Each takes a proc by its name, and the types are checked when the file loads, so a `key` that returns a `bool` is an error before anything runs. This script lists the bugs, the youngest first:
+
+```afkd
+import "std:fn"
+import "std:io"
+
+Card :: struct { title: str, labels: List[str], age: int }
+
+is_bug :: proc(c: Card) -> bool { contains(c.labels, "bug") }
+age :: proc(c: Card) -> int { c.age }
+
+main :: proc() {
+  cards := [
+    Card{ title: "crash on start — 起動", labels: [ "bug" ], age: 9 },
+    Card{ title: "dark mode", labels: [ "feature" ], age: 3 },
+    Card{ title: "typo in the guide", labels: [ "bug", "docs" ], age: 2 },
+  ]
+  for card in fn.sort_by(fn.filter(cards, is_bug), age) {
+    io.println("#{card.title}, #{card.age} days old")
+  }
+}
+```
+
 ### 14.4 Handing its services to the daemon
 
 A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:

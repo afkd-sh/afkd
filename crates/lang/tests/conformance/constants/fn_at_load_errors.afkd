@@ -1,0 +1,44 @@
+// case: fail
+// spec: 5.2, 14.21
+// An `fn` function at load runs its proc as a direct call would: a `fail` in it fails the
+// load at the call, a proc that does not only compute is refused with the chain through the
+// `fn` call, and each call through the proc pays the load's steps, so the call that runs past
+// them is the steps error. A proc it calls at load is written in the call: one held in a
+// constant is a call through a value, which a call at load refuses, and so is one a proc at
+// load passes on from its parameter. A std value is not known at load, as everywhere at load.
+import "std:fn"
+import "std:int"
+
+shout :: proc(s: str) -> str {
+  $ echo #{s}
+  s
+}
+refuse :: proc(n: int) -> int {
+  if n > 2 { fail("too many — #{n}") }
+  n
+}
+spin :: proc(n: int) -> int {
+  total := 0
+  for _ in 0..<n {
+    total += 1
+  }
+  total
+}
+title :: proc(n: int) -> str { "#{n}" }
+apply :: proc(f: proc(x: int) -> str) -> List[str] {
+  fn.map([ 1, 2 ], f)
+}
+
+as_texts :: proc() -> List[str] {
+  fn.map([ 1 ], int.to_str)
+}
+
+PICK :: title
+
+LOUD :: fn.map([ "a — 日本" ], shout) // error: fn.map() cannot run at load: it reaches a `$` command at daemon.afkd:13, through fn.map -> shout // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run a `$` command in a slot
+FEW :: fn.map([ 1, 2, 3 ], refuse) // error: fn.map() failed at load: too many — 3 // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+HELD :: fn.map([ 1 ], PICK) // error: a constant must be known at load: the proc value PICK is not
+TEXTS :: fn.map([ 1 ], int.to_str) // error: a constant must be known at load: int.to_str is not
+PASSED :: apply(title) // error: apply() cannot run at load: it reaches the proc value f at daemon.afkd:29
+STD :: as_texts() // error: as_texts() cannot run at load: it reaches the proc value int.to_str at daemon.afkd:33
+LONG :: fn.map([ 600000, 600000 ], spin) // error: fn.map() ran past the load's 1000000 steps // hint: the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot

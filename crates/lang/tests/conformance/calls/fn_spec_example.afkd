@@ -1,0 +1,25 @@
+// case: check
+// spec: 14.21
+import "std:fn"
+import "std:io"
+
+Card :: struct { title: str, labels: List[str], age: int }
+
+is_bug :: proc(c: Card) -> bool { contains(c.labels, "bug") }
+age :: proc(c: Card) -> int { c.age }
+title :: proc(c: Card) -> str { c.title }
+
+bug_titles_by_age :: proc(cards: List[Card]) -> List[str] {
+  fn.map(fn.sort_by(fn.filter(cards, is_bug), age), title)
+}
+
+main :: proc(args: List[str]) {
+  cards := [
+    Card{ title: "crash on start — 起動", labels: [ "bug" ], age: 9 },
+    Card{ title: "dark mode", labels: [ "feature" ], age: 3 },
+    Card{ title: "typo in the guide", labels: [ "bug", "docs" ], age: 2 },
+  ]
+  for t in bug_titles_by_age(cards) {
+    io.println(t)
+  }
+}

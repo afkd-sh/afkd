@@ -551,7 +551,7 @@ daemon.afkd:1:8: error: unknown std package "std:filesystem"
 import "std:filesystem"
        ^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd
+  note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn
 == package/unknown_collection_core ==
 daemon.afkd:1:8: error: unknown collection "core"
 import "core:daemn"
@@ -1948,6 +1948,12 @@ daemon.afkd:5:22: error: bind sets each parameter by name
   f := bind(comment, card)
                      ^^^^
   hint: write card=card
+== check/fn_proc_leaves_its_letter_open ==
+daemon.afkd:6:27: error: expected proc(x: str) -> K, found proc(s: str) -> bool
+  _ = fn.sort_by([ "a" ], loud)
+                          ^^^^
+  note: parameter key of fn.sort_by takes a proc(x: str) -> K, where K is a str, an int or a float
+  hint: return the str or number to sort by, as in name :: proc(x: str) -> str { … }
 == check/bind_sets_twice ==
 daemon.afkd:4:32: error: bind sets card twice
   f := bind(comment, card="a", card="ü")

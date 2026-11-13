@@ -23,7 +23,8 @@ use crate::ast::{
 };
 use crate::check::{built_result, find_kind, CheckOptions, Checked, FoundKind};
 use crate::consts::{
-    self, apply_binary, apply_unary, coalesced, BoundProc, Entries, OpFault, ProcRef, Value,
+    self, apply_binary, apply_unary, coalesced, BoundProc, Composed, Entries, OpFault, ProcRef,
+    Value,
 };
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
@@ -353,6 +354,13 @@ fn name_local_procs(hoisted: &Hoisted, file: FileId, value: Value) -> Option<Val
                 .map(|value| name_local_procs(hoisted, file, value))
                 .collect::<Option<_>>()?,
         },
+        Value::Composed(composed) => {
+            let Composed { first, then } = *composed;
+            Value::Composed(Box::new(Composed {
+                first: name_local_procs(hoisted, file, first)?,
+                then: name_local_procs(hoisted, file, then)?,
+            }))
+        }
         value => value,
     })
 }

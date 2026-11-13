@@ -341,6 +341,7 @@ fn service(body: &str, rest: &str) -> String {
         ("std:path", &["path."]),
         ("std:str", &["str."]),
         ("std:rnd", &["rnd."]),
+        ("std:fn", &["fn."]),
         ("agent:claude", &["claude."]),
         ("agent:codex", &["codex."]),
         ("agent:quill", &["quill."]),
@@ -8418,6 +8419,56 @@ fn rnd_draws_from_the_random_seam() {
     );
     let kinds: Vec<NodeKind> = h.opened().into_iter().map(|(.., kind, _)| kind).collect();
     assert_eq!(kinds, [NodeKind::Cmd], "an rnd call opens no node");
+}
+
+#[test]
+fn fn_functions_call_their_proc_on_each_item_as_its_own_node() {
+    // §14.21: each call through the proc is a node named after the proc it holds, in order;
+    // on an empty list none is opened, and a composed proc opens its first proc's node, then
+    // its second's. A std value runs as its function does, opening none.
+    let h = Harness::case(run_case!("fn_functions_call_their_proc_on_each_item"));
+    assert_eq!(h.run(), Signal::Proceed);
+    let each = |proc: &str| vec![proc.to_owned(); 3];
+    let mut calls = each("said");
+    calls.extend(each("old"));
+    calls.push("title".to_owned());
+    for key in ["age", "rank", "word"] {
+        calls.extend(each(key));
+        calls.extend(each("title"));
+    }
+    calls.extend(["young", "young"].map(str::to_owned));
+    calls.extend(["old", "old", "old"].map(str::to_owned));
+    calls.extend(each("title_set"));
+    for _ in 0..3 {
+        calls.extend(["title", "shout"].map(str::to_owned));
+    }
+    calls.extend(["title", "shout"].map(str::to_owned));
+    assert_eq!(h.calls(), calls);
+}
+
+#[test]
+fn fn_any_all_and_find_call_no_further_than_the_item_that_settles_them() {
+    // §14.21: `any` stops at the first item that passes, `all` at the first that does not,
+    // `find` at the first that passes, so `check` runs on two items of each list and never
+    // on the third, where it would fail.
+    let h = Harness::case(run_case!(
+        "fn_any_all_and_find_stop_at_the_item_that_settles_them"
+    ));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.calls(), vec!["check".to_owned(); 6]);
+}
+
+#[test]
+fn a_fail_in_an_fn_proc_fails_the_run_at_the_fail() {
+    // §14.21: the proc's `fail` is the caller's, at its own line with its own reason, and
+    // `fn.map` calls nothing after it.
+    let h = Harness::case(run_case!("a_fail_in_an_fn_proc_fails_the_run"));
+    assert_eq!(
+        h.run(),
+        h.fault("fail(\"an empty name", "an empty name — 空")
+    );
+    assert_eq!(h.calls(), ["size", "size"]);
+    assert_eq!(h.commands.seen(), ["echo before"]);
 }
 
 #[test]

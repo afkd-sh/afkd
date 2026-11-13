@@ -105,16 +105,29 @@ enum StdTy {
     Proc,
     /// A proc value of the call's `Proc` argument, less the parameters the call sets.
     Bound,
+    /// `List[T]`: the list an `fn` function takes (§14.21), whose item type is the call's
+    /// `T`.
+    Items,
+    /// A proc an `fn` function takes, of the shape its parameter writes (§14.21).
+    Takes(Shape),
+    /// `List[U]`: `fn.map`'s, of what its proc returns.
+    Mapped,
+    /// `T?`: `fn.find`'s, one item of the call's list or `nil`.
+    Found,
+    /// `proc(x: A) -> C`: `fn.compose`'s, from its first proc's parameter to its second's
+    /// return.
+    Composed,
 }
 
 impl StdTy {
     /// What a parameter of the type takes, in a function of `agent`'s package if any.
     fn param(self, agent: Option<&'static AgentDecl>) -> ParamTy {
         match self {
+            Self::Takes(_) => ParamTy::Higher,
             Self::Sized => ParamTy::Sized,
             Self::AnyMap => ParamTy::AnyMap,
             Self::Key => ParamTy::Key,
-            Self::AnyList => ParamTy::AnyList,
+            Self::AnyList | Self::Items => ParamTy::AnyList,
             Self::Item => ParamTy::Item,
             Self::Ordered => ParamTy::Ordered,
             Self::ComparableList => ParamTy::ComparableList,
@@ -186,7 +199,55 @@ impl StdTy {
             | Self::Decoded
             | Self::JsonData
             | Self::Proc
-            | Self::Bound => Type::Unknown,
+            | Self::Bound
+            | Self::Items
+            | Self::Takes(_)
+            | Self::Mapped
+            | Self::Found
+            | Self::Composed => Type::Unknown,
+        }
+    }
+
+    /// The type a signature writes for an `fn` function's list, return or proc (§14.21),
+    /// in its letters: `List[T]`, `proc(x: T) -> U`; `None` for any other type.
+    fn higher_written(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Items => "List[T]",
+            Self::Takes(shape) => shape.written(),
+            Self::Mapped => "List[U]",
+            Self::Found => "T?",
+            Self::Composed => "proc(x: A) -> C",
+            _ => return None,
+        })
+    }
+}
+
+/// The proc an `fn` function takes (§14.21), by the shape its parameter writes, whose
+/// letters the call's list and procs fill in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// `proc(x: T) -> U`: `fn.map`'s `f`, of any one return.
+    Each,
+    /// `proc(x: T) -> bool`: `fn.filter`'s `keep`, and `fn.any`'s, `fn.all`'s and
+    /// `fn.find`'s `test`.
+    Test,
+    /// `proc(x: T) -> K`: `fn.sort_by`'s `key`, whose return `sort` orders.
+    Key,
+    /// `proc(x: A) -> B`: `fn.compose`'s `f`, of one parameter and one return.
+    First,
+    /// `proc(y: B) -> C`: `fn.compose`'s `g`, which takes what `f` returns.
+    Then,
+}
+
+impl Shape {
+    /// The proc type its parameter writes, in its letters.
+    pub(crate) fn written(self) -> &'static str {
+        match self {
+            Self::Each => "proc(x: T) -> U",
+            Self::Test => "proc(x: T) -> bool",
+            Self::Key => "proc(x: T) -> K",
+            Self::First => "proc(x: A) -> B",
+            Self::Then => "proc(y: B) -> C",
         }
     }
 }
@@ -348,6 +409,30 @@ impl StdFn {
     pub(crate) fn is_random(&self) -> bool {
         self.ns == Some(RND)
     }
+
+    /// Whether it is a function of the `fn` package (§14.21), which takes or gives a proc
+    /// value of a shape its call's arguments fill in.
+    pub(crate) fn higher(&self) -> bool {
+        self.ns == Some(FN)
+    }
+
+    /// Whether it calls the proc it is passed: every `fn` function but `compose`, which only
+    /// gives a proc value (§14.21).
+    pub(crate) fn calls_its_proc(&self) -> bool {
+        self.higher() && !matches!(self.ret, Some(StdTy::Composed))
+    }
+
+    /// Each of its parameters that takes a proc (§14.21), by its index among its signature's
+    /// parameters, with the shape it writes; none for a function outside the `fn` package.
+    pub(crate) fn takes(&self) -> impl Iterator<Item = (usize, Shape)> + '_ {
+        self.params
+            .iter()
+            .enumerate()
+            .filter_map(|(index, p)| match p.ty {
+                StdTy::Takes(shape) => Some((index, shape)),
+                _ => None,
+            })
+    }
 }
 
 /// A positional parameter a call must pass.
@@ -456,6 +541,32 @@ pub(crate) const SESSION_OPEN: &str = "session_open";
 /// The std package that draws random values (§14.20), whose every value is only known at run
 /// time.
 const RND: &str = "rnd";
+
+/// The std package of the functions that take or give a proc (§14.21).
+const FN: &str = "fn";
+
+/// An `fn` function's list and the proc it calls on each item, of `shape`, named `proc`.
+const fn over_items(proc: &'static str, shape: Shape) -> [StdParam; 2] {
+    [pos("xs", StdTy::Items), pos(proc, StdTy::Takes(shape))]
+}
+
+/// `fn.map`'s parameters.
+const MAPS: [StdParam; 2] = over_items("f", Shape::Each);
+
+/// `fn.filter`'s parameters.
+const KEEPS: [StdParam; 2] = over_items("keep", Shape::Test);
+
+/// `fn.any`'s, `fn.all`'s and `fn.find`'s parameters.
+const TESTS: [StdParam; 2] = over_items("test", Shape::Test);
+
+/// `fn.sort_by`'s parameters.
+const KEYS: [StdParam; 2] = over_items("key", Shape::Key);
+
+/// `fn.compose`'s parameters.
+const COMPOSES: [StdParam; 2] = [
+    pos("f", StdTy::Takes(Shape::First)),
+    pos("g", StdTy::Takes(Shape::Then)),
+];
 
 /// Every prelude and std function.
 static FUNCTIONS: &[StdFn] = &[
@@ -1596,6 +1707,56 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Str),
         "a random version 4 UUID, lowercase and hyphenated",
     ),
+    // §14.21
+    loads(fun(
+        Some(FN),
+        "map",
+        &MAPS,
+        Some(StdTy::Mapped),
+        "each item of `xs` through `f`, in order",
+    )),
+    loads(fun(
+        Some(FN),
+        "filter",
+        &KEEPS,
+        Some(StdTy::Same),
+        "the items of `xs` that `keep` returns `true` for, in order",
+    )),
+    loads(fun(
+        Some(FN),
+        "any",
+        &TESTS,
+        Some(StdTy::Bool),
+        "whether some item of `xs` passes `test`; `false` for an empty list",
+    )),
+    loads(fun(
+        Some(FN),
+        "all",
+        &TESTS,
+        Some(StdTy::Bool),
+        "whether every item of `xs` passes `test`; `true` for an empty list",
+    )),
+    loads(fun(
+        Some(FN),
+        "find",
+        &TESTS,
+        Some(StdTy::Found),
+        "the first item of `xs` that passes `test`, or `nil`",
+    )),
+    loads(fun(
+        Some(FN),
+        "sort_by",
+        &KEYS,
+        Some(StdTy::Same),
+        "the items of `xs` in the order `sort` gives their keys, equal keys keeping their order",
+    )),
+    loads(fun(
+        Some(FN),
+        "compose",
+        &COMPOSES,
+        Some(StdTy::Composed),
+        "a proc value that runs `f`, then `g` on its result",
+    )),
 ];
 
 /// Old spellings that are errors naming the function they were renamed to:
@@ -2453,6 +2614,46 @@ mod tests {
     }
 
     #[test]
+    fn fn_holds_the_functions_that_take_or_give_a_proc() {
+        // §14.21: each takes its list first and its proc after it, both positional, and all
+        // seven run at load. Six call their proc; `compose` only gives a proc value.
+        for (name, params) in [
+            ("map", ["xs", "f"]),
+            ("filter", ["xs", "keep"]),
+            ("any", ["xs", "test"]),
+            ("all", ["xs", "test"]),
+            ("find", ["xs", "test"]),
+            ("sort_by", ["xs", "key"]),
+            ("compose", ["f", "g"]),
+        ] {
+            let f = lookup(Some("fn"), name).unwrap();
+            assert!(f.higher(), "fn.{name}");
+            assert_eq!(f.calls_its_proc(), name != "compose", "fn.{name}");
+            assert!(f.at_load, "fn.{name}");
+            assert!(!f.value, "fn.{name}");
+            assert!(f.error.is_none(), "fn.{name}");
+            let sig = f.signature();
+            let shapes: Vec<_> = sig
+                .params
+                .iter()
+                .map(|p| (p.name.as_str(), p.named_only))
+                .collect();
+            assert_eq!(shapes, params.map(|p| (p, false)), "fn.{name}");
+        }
+        let xs = &lookup(Some("fn"), "map").unwrap().signature().params[0];
+        assert!(matches!(xs.ty, ParamTy::AnyList));
+        let any = lookup(Some("fn"), "any").unwrap().signature();
+        assert_eq!(any.rets, [Type::Bool]);
+        assert_eq!(
+            members("fn", agent::fixture()),
+            ["map", "filter", "any", "all", "find", "sort_by", "compose"]
+        );
+        assert_eq!(namespaces_of("sort_by", agent::fixture()), ["fn"]);
+        assert!(!lookup(None, "sort").unwrap().higher());
+        assert!(!lookup(Some("str"), "contains").unwrap().calls_its_proc());
+    }
+
+    #[test]
     fn io_read_line_takes_an_optional_prompt_and_returns_an_optional_string() {
         let read = lookup(Some("io"), "read_line").unwrap();
         assert!(read.error.is_none());
@@ -2928,6 +3129,13 @@ mod tests {
                 "str.ends_with",
                 "str.lower",
                 "str.upper",
+                "fn.map",
+                "fn.filter",
+                "fn.any",
+                "fn.all",
+                "fn.find",
+                "fn.sort_by",
+                "fn.compose",
             ],
             "the std functions marked to run at load"
         );

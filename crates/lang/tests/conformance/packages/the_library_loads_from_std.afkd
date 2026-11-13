@@ -1,11 +1,12 @@
 // case: check
 // spec: 3.4, 14
-// The library is the `std` collection: each of its eighteen packages loads from its `std:`
+// The library is the `std` collection: each of its nineteen packages loads from its `std:`
 // path and binds its own name, which reads the package's functions and names its types.
 import "std:bool"
 import "std:csv"
 import "std:env"
 import "std:float"
+import "std:fn"
 import "std:fs"
 import "std:git"
 import "std:hash"
@@ -63,6 +64,7 @@ main :: proc() {
   io.println("#{math.abs(n)} #{fs.is_file(dir)} #{time.now()}")
   io.println(git.rev_parse("HEAD") ?? "")
   io.println("#{rnd.int(1, 7)} #{rnd.float()} #{rnd.uuid_v4()}")
+  io.println(str.join(fn.map([ n, 7 ], int.to_str), " — "))
   errors := Errors{
     fs:      nil,
     git:     nil,

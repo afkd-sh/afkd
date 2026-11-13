@@ -133,7 +133,7 @@ const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
 
 /// The packages of `afkd`, `std` and `service`, in that order; the `agent` packages, which
 /// come after them, are the load's declared kinds'.
-pub const PACKAGES: [StdPackage; 26] = [
+pub const PACKAGES: [StdPackage; 27] = [
     std_package(RUNTIME, "afkd", &crate::types::AFKD_TYPES, true),
     std_package("std:fs", "fs", &["Error", "Stat"], true),
     std_package("std:git", "git", &["Error"], true),
@@ -153,6 +153,7 @@ pub const PACKAGES: [StdPackage; 26] = [
     std_package("std:path", "path", &[], true),
     std_package("std:str", "str", &[], true),
     std_package("std:rnd", "rnd", &[], true),
+    std_package("std:fn", "fn", &[], true),
     kind("service:interval", "interval"),
     kind("service:daily", "daily"),
     kind("service:hourly", "hourly"),
@@ -215,7 +216,7 @@ fn of_kind(kind: &str) -> Option<&'static StdPackage> {
 
 /// The names the std imports bind by default, in the collections' order: `afkd`, `fs`,
 /// `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `hash`, `re`, `math`,
-/// `csv`, `http`, `path`, `str`, `rnd`, `interval`, `daily`, `hourly`, `monthly`, `manual`,
+/// `csv`, `http`, `path`, `str`, `rnd`, `fn`, `interval`, `daily`, `hourly`, `monthly`, `manual`,
 /// `fswatch`, `webhook`, then the kinds `agents` declares.
 #[must_use]
 pub fn std_names(agents: &'static [AgentDecl]) -> Vec<&'static str> {
@@ -1079,6 +1080,7 @@ mod tests {
                 "std:path",
                 "std:str",
                 "std:rnd",
+                "std:fn",
                 "service:interval",
                 "service:daily",
                 "service:hourly",
@@ -1094,8 +1096,8 @@ mod tests {
             std_names(agents()),
             [
                 "afkd", "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os",
-                "hash", "re", "math", "csv", "http", "path", "str", "rnd", "interval", "daily",
-                "hourly", "monthly", "manual", "fswatch", "webhook", "claude", "codex"
+                "hash", "re", "math", "csv", "http", "path", "str", "rnd", "fn", "interval",
+                "daily", "hourly", "monthly", "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
         let kinds: Vec<&str> = all(agents())
@@ -1219,7 +1221,7 @@ mod tests {
             near.labels[1].message,
             "the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, \
              std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, \
-             std:path, std:str, std:rnd"
+             std:path, std:str, std:rnd, std:fn"
         );
         assert_eq!(
             find("agent:codex", Span::default(), agents())
@@ -1322,7 +1324,7 @@ mod tests {
     fn a_library_package_imported_from_core_means_its_std_package() {
         for leaf in [
             "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os", "hash", "re",
-            "math", "csv", "http", "path", "str", "rnd",
+            "math", "csv", "http", "path", "str", "rnd", "fn",
         ] {
             let package = moved_std(&format!("core:{leaf}")).unwrap();
             assert_eq!(package.path, format!("std:{leaf}"));

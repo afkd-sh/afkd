@@ -53,6 +53,7 @@ mod frame;
 mod fs;
 mod git;
 mod hash;
+mod higher;
 mod json;
 mod leaves;
 mod math;

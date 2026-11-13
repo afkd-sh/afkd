@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [trigger packages](#1421-trigger-packages), [agent packages](#1422-agent-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages)
 15. [Daemon configuration](#15-daemon-configuration): [the `daemon` block](#151-the-daemon-block)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -288,7 +288,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or plugin leaf name, not as an `import … as` name, and not as a package directory's name.
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
-- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path`, `str`, `rnd` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path`, `str`, `rnd`, `fn` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -299,7 +299,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 **Words from other languages.** A few spellings that other languages use are not words of this one. Each is one error whose hint writes the form this language uses:
 
 - `let x = v`, `var x = v` and `const X = v`: `` `let` is not a keyword `` (or `var`, `const`). At the top level the hint is ``a constant is declared with `::`: write `X :: v` ``; in a block it is ``a local is declared with `:=`: write `x := v` ``.
-- `fn`, `def`, `function` and `func` before a name: `` `fn` is not a keyword ``. Hint: ``a proc is declared with `::`: write `deploy :: proc(…) { … }` ``, the name in `lower_snake`.
+- `fn`, `def`, `function` and `func` before a name: `` `fn` is not a keyword ``. Hint: ``a proc is declared with `::`: write `deploy :: proc(…) { … }` ``, the name in `lower_snake`. `fn.` is the std package `std:fn` (§14.21), which a file imports.
 - `while`: `` `while` is not a keyword ``. Hint: ``loops are bounded: write `for _ in 0..<n { … }` ``.
 - `elif` and `elsif`: `` `elif` is not a keyword ``. Hint: ``write `} else if … {` on the closing brace's line``.
 - `null`, `None` and `undefined`: `unknown name "null"`. Hint: `afkd spells "no value" nil, and only a T? holds it`.
@@ -2102,7 +2102,7 @@ deploy :: service(manual) {
 - a `$` line on its own (§4.10) that exits non-zero, is killed by a signal, or times out;
 - `fail(…)` (§4.9);
 - a proc whose body failed: a proc's failure reaches its caller, which cannot catch it;
-- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, and a `parallel` `max` below 1; and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `afkd`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `http`'s (§14.17), `rnd`'s (§14.20), `claude.session`'s (§14.22), and a plugin's (§2.10, §13.5, §13.8).
+- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, and a `parallel` `max` below 1; and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `afkd`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `http`'s (§14.17), `rnd`'s (§14.20), `claude.session`'s (§14.23), and a plugin's (§2.10, §13.5, §13.8).
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
@@ -2324,8 +2324,8 @@ A constant names a value that is known at load.
 
 **Calls at load.** A top-level constant's value may call a top-level proc, `repo_dirs()` or `shared.repo_dirs()`, or a std function that runs at load, `str.lower(…)`, its arguments load-time values. The proc runs as the constant is evaluated, at each load and again at each reload, on the machine that loads the config, and what it returns is the constant's value, typed as the proc's return type. A local constant (§5.6), a setting (§5.3) and a parameter's default (§6.2) call a proc the same way, under the same rules, and what the proc returns is their value, checked against the type the place takes.
 
-- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, `bind`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them. `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name.
-- **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec` and `delete_key`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
+- **It only computes.** The proc, and every proc it calls, may use locals, `if`, `match`, `for`, operators, interpolation, its parameters, constants, instances, named procs, `.ok(…)` and `.err(…)`, `fail(…)`, `bind`, and the std functions that run at load (§14), `env.get(…)`, `os.platform()` and `os.hostname()` among them, and the `fn` functions, whose procs are written in the call: by name, as a `bind` of one or as an `fn.compose` of those (§14.21). `env.get` reads the environment of the process that loads, and `os.hostname()` that machine's name.
+- **Anything else is refused**, whatever branch would run: a `$` line, `with`, `parallel`, `sh`, `exec` and `delete_key`, every other std function, `time.now()`, `path.abs(…)` and `fs.read_file(…)` among them, a plugin action, an agent or any other definition, a call through a proc value or a slot, an `fn` function's proc held in a constant, a local or a parameter, and a local definition in its body, whose names are not bound yet at load. The error is at the call and names the first such thing, where it is, and the procs it is reached through.
 - **A std function at load** computes as in a run, from the same arguments, to the same value. One that can fail returns its error, which `??` and `match` read, and a fault fails the load as `fail` does. An empty list's `math.sum` is `0` or `0.0` by the item type its list is written with, as in a run: a parameter's or a local's type, `xs: List[float] = [ ]`, or the return type of the proc whose call gives the list, followed through untyped locals, constants and type aliases. An empty list written with no type, such as a `for` variable's, is refused.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
@@ -2888,7 +2888,7 @@ A named proc is a value of its whole proc type (§2.7) wherever a value of that 
 - `f := retry` gives `f` the proc's whole type, its `~` parameters and defaults included: `retry` of §6.2 is a `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`. So every call that loads on `retry` loads on `f` and binds the same way, and every call that fails on one fails on the other with the same message.
 - **Where a type is written,** a proc fits it by §2.7: the same parameters and returns, and a default for every parameter the type marks `= _`. `retry` fits `proc(cmd: str, tries: int) -> bool` too, whose calls always pass `tries`, and a proc with no default for `tries` does not fit `proc(cmd: str, tries: int = _) -> bool`.
 - **Bound procs.** `bind(p, name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `bind(comment, card=card)` is a `proc(text: str) -> str`.
-- **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
+- **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `fn` package's functions take a proc value and call it, or compose two (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
 - **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it. A bound proc carries the values bound and nothing else (§6.6).
 - **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), its arguments bound as a direct call's are (§3.7). A parameter the value's type marks `= _` may be left out, and the proc the value holds fills it with its own default, so two procs of one type with different defaults each use their own. For the call graph, it reaches every proc that the program uses as a value anywhere, in any package, whose type fits the value's, so a cycle closed through a value is the recursion error.
 - A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).
@@ -4677,6 +4677,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
 | `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper` | §14.19 |
 | `import "std:rnd"` | `rnd` | `rnd.int`, `rnd.float`, `rnd.uuid_v4` | §14.20 |
+| `import "std:fn"` | `fn` | `fn.map`, `fn.filter`, `fn.any`, `fn.all`, `fn.find`, `fn.sort_by`, `fn.compose` | §14.21 |
 | `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "service:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "service:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -4684,8 +4685,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "service:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "service:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "service:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "agent:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Session`, `claude.Error`, `claude.session` | §7, §14.22 |
-| `import "agent:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Session`, `codex.Error`, `codex.session` | §7, §14.22 |
+| `import "agent:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Session`, `claude.Error`, `claude.session` | §7, §14.23 |
+| `import "agent:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Session`, `codex.Error`, `codex.session` | §7, §14.23 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "std:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "agent:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Agent`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, a proc named `fs` beside `import "std:fs" as std_fs`, or a parameter named `afkd` in a file that does not import `afkd`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
@@ -4695,7 +4696,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 - **Retired spellings** are errors of the same kind, each naming the spelling to write and the import it needs: the bare `Process_Result` is `afkd.Process_Result`.
 - **`core` is `afkd`.** `import "core"` and `import "core:daemon"`, with or without `as`, are each an error at the whole import whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other old spellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is a retired spelling whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type.
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is an error whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
-- **The library is the `std` collection.** `import "core:fs"`, or any other of the eighteen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- **The library is the `std` collection.** `import "core:fs"`, or any other of the nineteen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - **A service kind is not a `core` package.** `import "core:daily"`, or any other of the seven kinds imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `service` import in its place, `as` and all: `write import "service:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afkd
@@ -4731,14 +4732,14 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path but those below. Hint: `the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `core.Run is now afkd.Run`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the error is `core.Run is now rt.Run`, hint `write rt.Run`.
 - `"core" is "afkd" now`, and `"core:daemon" is "afkd" now`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
 - `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
 - `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`.
-- `"core:fs" is "std:fs" now`, and the same for each of the eighteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- `"core:fs" is "std:fs" now`, and the same for each of the nineteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - `"core:daily" is not a core package: service kind daily is in the service collection`, for any of the seven kinds imported from `core`. Hint: `write import "service:daily"`, with the import's `as` when it has one.
 - `"vendor:claude" is "agent:claude" now`, and the same for `codex`, at the whole import, a retired spelling of the `agent` import. Hint: `write import "agent:claude"`, with the import's `as` when it has one, as in `write import "agent:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `"core:schedule" was split so that each schedule kind is its own package` (§11.1).
@@ -5105,8 +5106,9 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
 | `std:str` | `str` | text: splitting, joining, trimming, replacing, searching and changing case | §14.19 |
 | `std:rnd` | `rnd` | randomness: a whole number in a range, a fraction and a version 4 UUID | §14.20 |
-| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.21 |
-| `agent:claude`, `agent:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.22 |
+| `std:fn` | `fn` | procs over lists: mapping, filtering, testing, finding and sorting by a key, and composing two procs | §14.21 |
+| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.22 |
+| `agent:claude`, `agent:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.23 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns an `afkd.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
@@ -6556,7 +6558,70 @@ main :: proc(args: List[str]) {
 - `unknown name "uuid_v4"`, for a bare `uuid_v4()`. Hint: `did you mean "rnd.uuid_v4()"?`, with the file's `as` name for `std:rnd`.
 - `rnd is not imported in this file` (§12.5).
 
-### 14.21 Trigger packages
+### 14.21 `fn`
+
+| Signature | Does | At load |
+| --- | --- | --- |
+| `fn.map(xs: List[T], f: proc(x: T) -> U) -> List[U]` | each item of `xs` through `f`, in order | yes |
+| `fn.filter(xs: List[T], keep: proc(x: T) -> bool) -> List[T]` | the items of `xs` that `keep` returns `true` for, in order | yes |
+| `fn.any(xs: List[T], test: proc(x: T) -> bool) -> bool` | whether some item of `xs` passes `test`; `false` for an empty list | yes |
+| `fn.all(xs: List[T], test: proc(x: T) -> bool) -> bool` | whether every item of `xs` passes `test`; `true` for an empty list | yes |
+| `fn.find(xs: List[T], test: proc(x: T) -> bool) -> T?` | the first item of `xs` that passes `test`, or `nil` | yes |
+| `fn.sort_by(xs: List[T], key: proc(x: T) -> K) -> List[T]` | the items of `xs` in the order `sort` gives their keys, equal keys keeping their order | yes |
+| `fn.compose(f: proc(x: A) -> B, g: proc(y: B) -> C) -> proc(x: A) -> C` | a proc value that runs `f`, then `g` on its result | yes |
+
+- **Each takes its proc as a proc value** (§6.4): a proc by its name, an imported one (`deploy.ship`), a local proc, a `bind(…)` (§6.6), a std value such as `int.to_str` (§14.9), an `fn.compose(…)`, or a value of a proc type held in a local, a parameter or a field. It calls the proc with positional arguments, in the caller's context (§6.5), as a call through a value: each call is a node of the run's tree named after the proc it holds.
+- **What fits.** The proc fits the shape its parameter writes as any proc fits a proc type (§2.7). `T` is the item type of `xs`, and `U`, `K`, `B` and `C` are the type of the one value the proc returns. So `keep` is a `proc(x: T) -> bool` exactly: a proc of another parameter type, of a second parameter, defaulted or not, of a `~` parameter, or that returns another type does not fit, and neither does one that returns nothing, several values or `!` where a letter after the arrow is wanted. A `sort_by` key is a `str`, an `int` or a `float`, which `sort` orders (§14.2), and `compose`'s `g` takes what its `f` returns.
+- **`map`, `filter` and `sort_by` give new lists** and leave `xs` as it was. `sort_by` calls `key` once for each item, then orders the items by their keys as `sort` orders a list: strings byte-wise and numbers from least to greatest. It is stable, so items with equal keys keep their order.
+- **`any`, `all` and `find` stop at the first item that settles them**: `any` and `find` at the first item that passes, `all` at the first that does not, and the proc is never called on the items after it. `any` of an empty list is `false`, `all` of one is `true` and `find` of one is `nil`.
+- **`compose` calls nothing.** Its value carries `f` and `g` and nothing else, so it is no closure (§6.4). A call through it, `h(x)`, runs `f(x)`, then `g` on what `f` returned, each its own node. A call through a value of its type reaches what a call through `f` and through `g` reach, so a cycle closed through it is the recursion error (§6.3).
+- **The proc's failure is the caller's.** A `fail` in the proc, or a fault, fails the run as at a direct call (§4.13), with the proc's own reason.
+- **At load** (§5.2), each runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc an `fn` function calls at load is written in the call: by its name, as a `bind` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). `compose` calls nothing, so a constant may hold `fn.compose(build, ship)` whatever `build` does.
+- **A file that imports `std:fn` cannot also name a local, a parameter or a local definition `fn`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "std:fn" as each`. `fn` before a name at the top level is still the error that says a proc is declared with `::` (§1.6).
+
+```afkd
+import "std:fn"
+import "std:io"
+
+Card :: struct { title: str, labels: List[str], age: int }
+
+is_bug :: proc(c: Card) -> bool { contains(c.labels, "bug") }
+age :: proc(c: Card) -> int { c.age }
+title :: proc(c: Card) -> str { c.title }
+
+bug_titles_by_age :: proc(cards: List[Card]) -> List[str] {
+  fn.map(fn.sort_by(fn.filter(cards, is_bug), age), title)
+}
+
+main :: proc(args: List[str]) {
+  cards := [
+    Card{ title: "crash on start — 起動", labels: [ "bug" ], age: 9 },
+    Card{ title: "dark mode", labels: [ "feature" ], age: 3 },
+    Card{ title: "typo in the guide", labels: [ "bug", "docs" ], age: 2 },
+  ]
+  for t in bug_titles_by_age(cards) {
+    io.println(t)
+  }
+}
+```
+
+It prints `typo in the guide`, then `crash on start — 起動`: the two bugs, the younger first.
+
+**Errors**
+
+- `expected proc(x: Card) -> bool, found proc(c: Card) -> str`, for a `keep` that returns a `str`, with the note `parameter keep of fn.filter takes a proc(x: Card) -> bool`; the same for a proc of another parameter type, of a second parameter or of a `~` one.
+- `expected proc(x: Card) -> U, found proc(c: Card)`, for an `f` that returns nothing, several values or `!`, or a value that is no proc, with the note `parameter f of fn.map takes a proc(x: Card) -> U, where U is the type of the one value it returns`. Hint: `return one value from it, as in name :: proc(x: Card) -> str { … }`.
+- `expected proc(x: Card) -> K, found proc(c: Card) -> bool`, for a `sort_by` key that is no `str` or number, with the note `parameter key of fn.sort_by takes a proc(x: Card) -> K, where K is a str, an int or a float`. Hint: `return the str or number to sort by, as in name :: proc(x: Card) -> str { … }`.
+- `expected proc(x: A) -> B, found proc(a: int, b: int) -> int`, for a `compose` whose `f` is not one parameter to one value, with the note `parameter f of fn.compose takes a proc(x: A) -> B, where A and B are the types of its one parameter and the one value it returns`. Hint: `pass a proc of one parameter that returns one value`. A `g` that does not take what `f` returns is `expected proc(y: int) -> int, found proc(s: str) -> int`, with the note `parameter g of fn.compose takes a proc(y: int) -> int`.
+- `expected proc(x: Card) -> bool, found claude.Agent`, for an agent where a proc goes (§6.4).
+- `cannot infer the item type of an empty list`, for `fn.map([ ], title)` (§14.2).
+- `missing argument keep of fn.filter`; `std namespace fn has no member "mapp"`, whose hint is the member it is close to, `did you mean "map"?`; `fn.map is a function`, for `fn.map` read without a call. Hint: `call it: fn.map(…)`.
+- `unknown name "sort_by"`, for a bare `sort_by(…)`. Hint: `did you mean "fn.sort_by()"?`, with the file's `as` name for `std:fn`.
+- `fn is not imported in this file` (§12.5).
+- At load: `fn.map() cannot run at load: it reaches a $ command at daemon.afkd:4, through fn.map -> shout`, for a proc it calls that does not only compute; `a constant must be known at load: the proc value PICK is not`, for a proc value held in a constant; `fn.map() failed at load: <reason>`, for a proc that fails; and `fn.map() ran past the load's 1000000 steps`.
+- Fails the run: the proc's own failure, with its reason.
+
+### 14.22 Trigger packages
 
 Each compiled-in service kind is a package of its own, which binds the kind's name. Chapter 11 has each kind's settings and slots.
 
@@ -6579,7 +6644,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `webhook.Request is a type, not a value`. Hint: `write it where a type goes, as in p: webhook.Request`.
 - `service kind hourly is not imported in this file` (§11.1).
 
-### 14.22 Agent packages
+### 14.23 Agent packages
 
 `agent:claude` and `agent:codex` are afkd's compiled-in agent kinds, a package each of the `agent` collection.
 

@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the sixteen sources, so a new one cannot land without its case.
+//! diagnostic sites in the eighteen sources, so a new one cannot land without its case.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -2162,6 +2162,11 @@ fn cases() -> Vec<Case> {
             "comment :: proc(card: str, text: str) -> str { text }\n\ngo :: proc() {\n  card := \"c-1\"\n  f := bind(comment, card)\n}\n",
         ),
         main_case(
+            "check/fn_proc_leaves_its_letter_open",
+            "expected proc(x: str) -> K, found proc(s: str) -> bool",
+            "import \"std:fn\"\n\nloud :: proc(s: str) -> bool { s == \"日本\" }\n\ngo :: proc() {\n  _ = fn.sort_by([ \"a\" ], loud)\n}\n",
+        ),
+        main_case(
             "check/bind_sets_twice",
             "bind sets card twice",
             "comment :: proc(card: str, text: str) -> str { text }\n\ngo :: proc() {\n  f := bind(comment, card=\"a\", card=\"ü\")\n}\n",
@@ -3186,7 +3191,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 427;
+const SITES: usize = 428;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -3202,6 +3207,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/consts/run.rs"),
         include_str!("../src/check.rs"),
         include_str!("../src/check/bound.rs"),
+        include_str!("../src/check/higher.rs"),
         include_str!("../src/check/members.rs"),
         include_str!("../src/check/reply.rs"),
         include_str!("../src/check/settings.rs"),

@@ -3,8 +3,10 @@
 //! [`crate::stdcore`], [`crate::csv`] and [`crate::re`]. A twin binds its arguments as the
 //! engine does, gives the value or the std error a run's call gives, and fails with the
 //! fault's reason a run's call fails with, word for word. What the checker rules out, a
-//! wrong count, name or type of argument, gives no value.
+//! wrong count, name or type of argument, gives no value. The `fn` functions' twins run
+//! the procs of the program they call through the caller's [`CallProc`].
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -16,6 +18,8 @@ use crate::stdcore::{self, num, path};
 use crate::stdlib::{self, os_platform};
 
 use super::{apply_binary, BoundProc, Entries, ProcRef, Value};
+
+mod higher;
 
 /// What a call at load reads of the machine that loads: `env.get`'s environment and
 /// `os.hostname()`'s name.
@@ -40,6 +44,11 @@ type Args<'a> = Vec<(Option<&'a str>, Value)>;
 /// arguments the checker rules out.
 type Given = Option<Result<Value, String>>;
 
+/// Runs a proc of the program, a top-level proc or a `bind` of one, held as a value, on its
+/// positional arguments, as an `fn` function calls it (§14.21): what it gives as a twin
+/// does, `None` for a proc it cannot run.
+pub type CallProc<'c> = dyn FnMut(&Value, Vec<Value>) -> Given + 'c;
+
 /// What std function `name` of `ns` (the prelude's for `None`) gives for `args`, each
 /// with its name when it is named: `Some(Ok(value))`, `Some(Err(reason))` for a fault, which
 /// fails the load where it would fail a run, with the engine's reason word for word; `None`
@@ -47,6 +56,18 @@ type Given = Option<Result<Value, String>>;
 /// type, which the checker reports.
 #[must_use]
 pub fn call_at_load(ns: Option<&str>, name: &str, args: Args<'_>, host: &LoadHost<'_>) -> Given {
+    call_with_procs_at_load(ns, name, args, host, &mut |_, _| None)
+}
+
+/// What [`call_at_load`] gives, an `fn` function running the procs of the program it is
+/// passed through `call` (§14.21), and a std value or an `fn.compose` of them itself.
+pub fn call_with_procs_at_load(
+    ns: Option<&str>,
+    name: &str,
+    args: Args<'_>,
+    host: &LoadHost<'_>,
+    call: &mut CallProc<'_>,
+) -> Given {
     if !stdlib::lookup(ns, name).is_some_and(|f| f.at_load) {
         return None;
     }
@@ -76,6 +97,7 @@ pub fn call_at_load(ns: Option<&str>, name: &str, args: Args<'_>, host: &LoadHos
         (Some("csv"), _) => csv(name, args),
         (Some("path"), _) => path(name, args),
         (Some("str"), _) => str(name, args),
+        (Some("fn"), _) => higher::higher(name, args, host, call),
         _ => None,
     }
 }
@@ -235,20 +257,42 @@ fn equal(x: &Value, item: &Value) -> bool {
 /// greatest. The sort is stable, so `-0.0` and `0.0`, which are equal, keep their order.
 /// `None` for a list of anything else, or of two kinds, which the checker rules out.
 fn sorted(mut items: Vec<Value>) -> Option<Vec<Value>> {
-    let order = |a: &Value, b: &Value| match (a, b) {
+    if !orderable(&items) {
+        return None;
+    }
+    items.sort_by(|a, b| order(a, b).unwrap_or(Ordering::Equal));
+    Some(items)
+}
+
+/// `fn.sort_by`'s answer (§14.21): `items` in the order [`sorted`] gives `keys`, the key of
+/// each item at its index, items with equal keys keeping their order. `None` for keys
+/// `sort` cannot order, which the checker rules out.
+fn sorted_by(items: Vec<Value>, keys: Vec<Value>) -> Option<Vec<Value>> {
+    if !orderable(&keys) || keys.len() != items.len() {
+        return None;
+    }
+    let mut pairs: Vec<(Value, Value)> = keys.into_iter().zip(items).collect();
+    pairs.sort_by(|(a, _), (b, _)| order(a, b).unwrap_or(Ordering::Equal));
+    Some(pairs.into_iter().map(|(_, item)| item).collect())
+}
+
+/// How `sort` orders `a` before or after `b` (§14.1): two strings byte-wise, two ints or two
+/// floats by value; `None` for any other pair.
+fn order(a: &Value, b: &Value) -> Option<Ordering> {
+    match (a, b) {
         (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
         (Value::Float(a), Value::Float(b)) => Some(a.cmp(b)),
         (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
         _ => None,
-    };
-    let orderable = items
-        .first()
-        .is_none_or(|first| items.iter().all(|item| order(first, item).is_some()));
-    if !orderable {
-        return None;
     }
-    items.sort_by(|a, b| order(a, b).unwrap_or(std::cmp::Ordering::Equal));
-    Some(items)
+}
+
+/// Whether [`order`] orders every pair of `items`: they are all strings, all ints or all
+/// floats, or there are none.
+fn orderable(items: &[Value]) -> bool {
+    items
+        .first()
+        .is_none_or(|first| items.iter().all(|item| order(first, item).is_some()))
 }
 
 /// `unique`'s answer (§14.1): `items` without repeats, the first of each kept in order. A
@@ -609,6 +653,29 @@ mod tests {
 
     fn float(v: f64) -> Value {
         Value::Float(Float::new(v).unwrap())
+    }
+
+    #[test]
+    fn sorted_by_orders_items_by_their_keys_and_keeps_ties_in_order() {
+        let items = vec![
+            text("web — 日本"),
+            text("api"),
+            text("web docs"),
+            text("cli"),
+        ];
+        let keys = vec![float(9.0), float(3.0), float(9.0), float(-1.0)];
+        let sorted = sorted_by(items, keys);
+        let cli_first = vec![
+            text("cli"),
+            text("api"),
+            text("web — 日本"),
+            text("web docs"),
+        ];
+        assert_eq!(sorted, Some(cli_first));
+        assert_eq!(sorted_by(Vec::new(), Vec::new()), Some(Vec::new()));
+        let mixed = vec![Value::Int(1), text("1")];
+        assert_eq!(sorted_by(vec![text("a"), text("b")], mixed), None);
+        assert_eq!(sorted_by(vec![text("a")], vec![Value::Bool(true)]), None);
     }
 
     #[test]

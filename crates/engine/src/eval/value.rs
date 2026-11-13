@@ -59,6 +59,9 @@ pub(crate) enum Val {
     Proc(String),
     /// A proc with some of its parameters set (§8.6): code, and the values `bind` copied.
     Bound(Box<BoundVal>),
+    /// Two procs run one after the other (§14.21), what `fn.compose` gives: code, and
+    /// nothing else.
+    Composed(Box<ComposedVal>),
     /// What a proc with no `-> T` and `delete_key` return.
     Unit,
     /// `nil`: a `T?` that holds nothing (§5.7).
@@ -94,6 +97,14 @@ pub(crate) struct BoundVal {
     pub(crate) proc: String,
     /// Each parameter set, by name, to the copy of the value it was bound to.
     pub(crate) values: BTreeMap<String, Val>,
+}
+
+/// Two procs a call runs one after the other (§14.21): `first` on the call's argument, then
+/// `then` on what `first` returned, each a proc value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ComposedVal {
+    pub(crate) first: Val,
+    pub(crate) then: Val,
 }
 
 /// An `afkd.Process_Result` (§5.4).
@@ -295,6 +306,10 @@ impl Val {
                     .map(|(name, value)| (name.clone(), Self::from_value(value)))
                     .collect(),
             })),
+            Value::Composed(composed) => Self::Composed(Box::new(ComposedVal {
+                first: Self::from_value(&composed.first),
+                then: Self::from_value(&composed.then),
+            })),
         }
     }
 
@@ -351,6 +366,7 @@ impl Val {
             | Self::Time(_)
             | Self::Proc(_)
             | Self::Bound(_)
+            | Self::Composed(_)
             | Self::Unit
             | Self::Values(_) => return None,
         })
@@ -395,7 +411,7 @@ impl Val {
             Self::Session(_) => "a session",
             Self::Daemon(_) => "a daemon",
             Self::Time(_) => "a time",
-            Self::Proc(_) | Self::Bound(_) => "a proc",
+            Self::Proc(_) | Self::Bound(_) | Self::Composed(_) => "a proc",
             Self::Unit => "nothing",
             Self::Nil => "nil",
             Self::Values(_) => "several values",
@@ -474,20 +490,42 @@ pub(crate) fn contains(items: &[Val], x: &Val) -> bool {
 /// greatest. The sort is stable, so `-0.0` and `0.0`, which are equal, keep their order.
 /// A list of anything else, or of two kinds, which the checker rules out, is an `Err`.
 pub(crate) fn sorted(mut items: Vec<Val>) -> Result<Vec<Val>, String> {
-    let order = |a: &Val, b: &Val| match (a, b) {
-        (Val::Int(a), Val::Int(b)) => Some(a.cmp(b)),
-        (Val::Float(a), Val::Float(b)) => Some(a.cmp(b)),
-        (Val::Str(a), Val::Str(b)) => Some(a.cmp(b)),
-        _ => None,
-    };
-    let orderable = items
-        .first()
-        .is_none_or(|first| items.iter().all(|item| order(first, item).is_some()));
-    if !orderable {
+    if !orderable(&items) {
         return Err("sort takes a list of strings, ints or floats".to_owned());
     }
     items.sort_by(|a, b| order(a, b).unwrap_or(Ordering::Equal));
     Ok(items)
+}
+
+/// `fn.sort_by`'s answer (§14.21): `items` in the order [`sorted`] gives `keys`, the key of
+/// each item at its index, items with equal keys keeping their order. Keys `sort` cannot
+/// order, which the checker rules out, are an `Err`.
+pub(crate) fn sorted_by(items: Vec<Val>, keys: Vec<Val>) -> Result<Vec<Val>, String> {
+    if !orderable(&keys) || keys.len() != items.len() {
+        return Err("fn.sort_by's keys are strings, ints or floats".to_owned());
+    }
+    let mut pairs: Vec<(Val, Val)> = keys.into_iter().zip(items).collect();
+    pairs.sort_by(|(a, _), (b, _)| order(a, b).unwrap_or(Ordering::Equal));
+    Ok(pairs.into_iter().map(|(_, item)| item).collect())
+}
+
+/// How `sort` orders `a` before or after `b` (§14.1): two strings byte-wise, two ints or two
+/// floats by value; `None` for any other pair.
+fn order(a: &Val, b: &Val) -> Option<Ordering> {
+    match (a, b) {
+        (Val::Int(a), Val::Int(b)) => Some(a.cmp(b)),
+        (Val::Float(a), Val::Float(b)) => Some(a.cmp(b)),
+        (Val::Str(a), Val::Str(b)) => Some(a.cmp(b)),
+        _ => None,
+    }
+}
+
+/// Whether [`order`] orders every pair of `items`: they are all strings, all ints or all
+/// floats, or there are none.
+fn orderable(items: &[Val]) -> bool {
+    items
+        .first()
+        .is_none_or(|first| items.iter().all(|item| order(first, item).is_some()))
 }
 
 /// `unique`'s answer (§14.1): `items` without repeats, the first of each kept in order.
@@ -634,6 +672,21 @@ mod tests {
         assert_eq!(sorted(vec![Val::Int(1), Val::Str("1".to_owned())]), refused);
         assert_eq!(sorted(vec![Val::Bool(true)]), refused);
         assert_eq!(sorted(vec![Val::Nil, Val::Nil]), refused);
+    }
+
+    #[test]
+    fn sorted_by_orders_items_by_their_keys_and_keeps_ties_in_order() {
+        let items = texts(&["web — 日本", "api", "web docs", "cli"]);
+        let keys = [9, 3, 9, -1].map(Val::Int).to_vec();
+        assert_eq!(
+            sorted_by(items, keys),
+            Ok(texts(&["cli", "api", "web — 日本", "web docs"]))
+        );
+        assert_eq!(sorted_by(Vec::new(), Vec::new()), Ok(Vec::new()));
+        let refused = Err("fn.sort_by's keys are strings, ints or floats".to_owned());
+        let mixed = vec![Val::Int(1), Val::Str("1".to_owned())];
+        assert_eq!(sorted_by(texts(&["a", "b"]), mixed), refused);
+        assert_eq!(sorted_by(texts(&["a"]), vec![Val::Bool(true)]), refused);
     }
 
     #[test]

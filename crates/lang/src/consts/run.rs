@@ -30,6 +30,8 @@ use super::{
     State, Value,
 };
 
+mod higher;
+
 /// The most steps the procs a load calls run in all (§5.2).
 const MAX_LOAD_STEPS: usize = 1_000_000;
 
@@ -314,14 +316,22 @@ impl<'p> Scan<'_, 'p, '_> {
         match &expr.kind {
             ExprKind::Call { callee, args } => {
                 let locals = &self.locals;
-                match self
-                    .resolver
-                    .callee(self.file, &|name| locals.contains(name), callee)
-                {
+                let is_local = |name: &str| locals.contains(name);
+                match self.resolver.callee(self.file, &is_local, callee) {
                     Callee::Reaches(what) | Callee::NotAtLoad(what, _) => {
                         self.found(what, callee.span);
                     }
                     Callee::Proc(proc) => self.events.push(Event::Calls(proc)),
+                    // The procs an `fn` function calls are called here (§14.21).
+                    Callee::Std(f) if f.calls_its_proc() => {
+                        match self.resolver.higher_procs(self.file, &is_local, &f, args) {
+                            Ok(procs) => self.events.extend(procs.into_iter().map(Event::Calls)),
+                            Err(arg) => {
+                                let shown = self.resolver.text(self.file, arg.span);
+                                self.found(format!("the proc value {shown}"), arg.span);
+                            }
+                        }
+                    }
                     Callee::Member(_) | Callee::Builtin(_) | Callee::Std(_) | Callee::Open => {}
                 }
                 // A callee that is no name chain is an expression of its own.
@@ -524,6 +534,31 @@ impl<'p> Resolver<'p, '_> {
                         Err(_) => return None,
                     }
                 }
+                if f.calls_its_proc() {
+                    let procs = match self.higher_procs(cx.file, &|_| false, &f, args) {
+                        Ok(procs) => procs,
+                        Err(arg) => {
+                            let shown = format!("the proc value {}", self.text(cx.file, arg.span));
+                            return self.not_load_time(cx, arg.span, &shown);
+                        }
+                    };
+                    for &proc in &procs {
+                        if self.refused_at_load(cx.file, span, call, reader, proc, Some(call)) {
+                            return None;
+                        }
+                    }
+                    // A call before this one ran past the load's steps, and said so.
+                    if self.memo.steps > MAX_LOAD_STEPS {
+                        return None;
+                    }
+                    return match self.at_top(|this| this.higher_call(&f, &procs, passed)) {
+                        Ok(value) => Some(value),
+                        Err(stop) => {
+                            self.stopped_at_load(cx.file, span, call, stop);
+                            None
+                        }
+                    };
+                }
                 return match call_at_load(f.ns, f.name, passed, &self.load_host()) {
                     Some(Ok(value)) => Some(value),
                     Some(Err(reason)) => {
@@ -543,31 +578,57 @@ impl<'p> Resolver<'p, '_> {
         if self.memo.steps > MAX_LOAD_STEPS {
             return None;
         }
-        // A top-level proc reads none of the local definitions in scope at the call.
-        if let Some(found) = self.at_top(|this| this.reach(proc)) {
-            let cycle =
-                reader.and_then(|reader| self.read_back(cx.file, span, reader, proc, &found));
-            if let Some(cycle) = cycle {
-                self.push(cx.file, cycle);
-                return None;
-            }
-            let source = self.program.source(found.file);
-            let at = format!(
-                "{}:{}",
-                source.path(),
-                source.position(found.span.start).line
-            );
-            let chain = self.reach_chain(proc);
-            self.push(cx.file, reaches_at_load(span, call, &found, &at, &chain));
+        if self.refused_at_load(cx.file, span, call, reader, proc, None) {
             return None;
         }
         let passed = passed(args, values.into_iter().collect::<Option<Vec<_>>>()?);
         let stop = match self.at_top(|this| this.run_proc(proc, passed)) {
             Ok(mut values) if values.len() == 1 => return values.pop(),
             // A proc that gives no value, or several, is the checker's.
-            Ok(_) | Err(Stop::Stuck | Stop::Return(_) | Stop::Break) => return None,
+            Ok(_) => return None,
             Err(stop) => stop,
         };
+        self.stopped_at_load(cx.file, span, call, stop);
+        None
+    }
+
+    /// Whether `proc`, which the call `call` at `span` in `file` runs at load, is refused
+    /// there, and reported: as a cycle when what it reaches is a read of `reader`, the
+    /// definition whose setting calls it, and otherwise as reaching what does not only
+    /// compute, through `via` first when the call reaches it through an `fn` function. A
+    /// top-level proc reads none of the local definitions in scope at the call.
+    fn refused_at_load(
+        &mut self,
+        file: FileId,
+        span: Span,
+        call: &str,
+        reader: Option<&'p ast::Decl>,
+        proc: ProcAt<'p>,
+        via: Option<&str>,
+    ) -> bool {
+        let Some(found) = self.at_top(|this| this.reach(proc)) else {
+            return false;
+        };
+        let cycle = reader.and_then(|reader| self.read_back(file, span, reader, proc, &found));
+        if let Some(cycle) = cycle {
+            self.push(file, cycle);
+            return true;
+        }
+        let source = self.program.source(found.file);
+        let at = format!(
+            "{}:{}",
+            source.path(),
+            source.position(found.span.start).line
+        );
+        let mut chain: Vec<&str> = via.into_iter().collect();
+        chain.extend(self.reach_chain(proc));
+        self.push(file, reaches_at_load(span, call, &found, &at, &chain));
+        true
+    }
+
+    /// Reports `stop`, why the call `call` at `span` in `file` stopped at load before it gave
+    /// a value; a stop the checker or the resolver reports says nothing.
+    fn stopped_at_load(&mut self, file: FileId, span: Span, call: &str, stop: Stop) {
         let diagnostic = match stop {
             Stop::Fail(reason) => failed_at_load(span, call, &reason),
             Stop::Steps => past_the_steps(span, call),
@@ -575,10 +636,9 @@ impl<'p> Resolver<'p, '_> {
             Stop::TooLarge(over) => value_too_large(span, over, Bound::Value),
             Stop::TooDeep => value_too_deep(span),
             Stop::NoItemType => no_item_type_at_load(span, call),
-            Stop::Stuck | Stop::Return(_) | Stop::Break => return None,
+            Stop::Stuck | Stop::Return(_) | Stop::Break => return,
         };
-        self.push(cx.file, diagnostic);
-        None
+        self.push(file, diagnostic);
     }
 
     /// The cycle error at `span` when `found`, what `proc` reaches, is a read of `reader`, the
@@ -818,11 +878,19 @@ impl<'p> Resolver<'p, '_> {
         deps
     }
 
-    /// The top-level procs `expr`, written in `file`, calls, in source order.
+    /// The top-level procs `expr`, written in `file`, calls, in source order, those an `fn`
+    /// function calls among them (§14.21).
     fn called_procs(&self, file: FileId, expr: &'p Expr, out: &mut Vec<ProcAt<'p>>) {
-        if let ExprKind::Call { callee, .. } = &expr.kind {
-            if let Callee::Proc(proc) = self.callee(file, &|_| false, callee) {
-                out.push(proc);
+        if let ExprKind::Call { callee, args } = &expr.kind {
+            match self.callee(file, &|_| false, callee) {
+                Callee::Proc(proc) => out.push(proc),
+                Callee::Std(f) if f.calls_its_proc() => {
+                    out.extend(
+                        self.higher_procs(file, &|_| false, &f, args)
+                            .unwrap_or_default(),
+                    );
+                }
+                _ => {}
             }
         }
         for sub in expr.subexprs() {
@@ -1611,7 +1679,15 @@ impl<'p> Resolver<'p, '_> {
                 if f.ns == Some("math") && f.name == "sum" {
                     self.sum_args(frame.file, Some(frame), args, &mut passed)?;
                 }
-                let value = self.std_call(f.ns, f.name, passed)?;
+                let value = if f.calls_its_proc() {
+                    // The scan refused a proc argument that names no proc.
+                    let is_local = |name: &str| frame.get(name).is_some();
+                    let procs = self.higher_procs(frame.file, &is_local, &f, args);
+                    let procs = procs.map_err(|_| Stop::Stuck)?;
+                    self.higher_call(&f, &procs, passed)?
+                } else {
+                    self.std_call(f.ns, f.name, passed)?
+                };
                 self.measured(&value)?;
                 value
             }

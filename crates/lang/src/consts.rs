@@ -31,7 +31,7 @@ use crate::suggest::nearest;
 use crate::types::Type;
 
 pub use entries::Entries;
-pub use library::{call_at_load, LoadHost};
+pub use library::{call_at_load, call_with_procs_at_load, CallProc, LoadHost};
 
 mod entries;
 mod library;
@@ -81,6 +81,9 @@ pub enum Value {
     /// A proc with some of its parameters set (§8.6), `bind(comment, text="hi")`: code,
     /// and the values it was bound to.
     Bound(Box<BoundProc>),
+    /// Two procs run one after the other (§14.21), `fn.compose(title, shout)`: code, and
+    /// nothing else.
+    Composed(Box<Composed>),
     /// `nil`: a `T?` that holds nothing (§5.7).
     Nil,
 }
@@ -104,6 +107,16 @@ pub struct BoundProc {
     pub proc: ProcRef,
     /// The parameters set, in byte-wise name order.
     pub values: Entries,
+}
+
+/// What a [`Value::Composed`] is: the proc a call through it runs first, and the one it then
+/// runs on what the first returned, each a proc value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Composed {
+    /// `f`, run on the call's argument.
+    pub first: Value,
+    /// `g`, run on what `first` returned.
+    pub then: Value,
 }
 
 /// The identity a [`ProcRef::Named`] holds for the std function `name` of namespace `ns`
@@ -160,6 +173,7 @@ impl Value {
             | Self::Instance(_)
             | Self::Proc(_)
             | Self::Bound(_)
+            | Self::Composed(_)
             | Self::Nil => None,
         }
     }
@@ -284,6 +298,9 @@ impl fmt::Display for Value {
                     write!(f, ", {name}={value}")?;
                 }
                 f.write_str(")")
+            }
+            Self::Composed(composed) => {
+                write!(f, "fn.compose({}, {})", composed.first, composed.then)
             }
             Self::Nil => f.write_str("nil"),
         }
@@ -2312,6 +2329,10 @@ fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
         } => entries,
         Value::Instance(instance) => &instance.fields,
         Value::Bound(bound) => &bound.values,
+        Value::Composed(composed) => {
+            measure(&composed.first, size)?;
+            return measure(&composed.then, size);
+        }
         _ => return Ok(()),
     };
     entries.iter().try_for_each(|(key, item)| {
@@ -2321,8 +2342,8 @@ fn measure(value: &Value, size: &mut Size) -> Result<(), Over> {
 }
 
 /// Whether `value` nests deeper than `levels`, a value that holds no other being one
-/// level and each list, map, struct, std error, instance or bound proc one more than its
-/// deepest item. Looks at most `levels + 1` deep, however deep `value` is.
+/// level and each list, map, struct, std error, instance, bound proc or composed one more
+/// than its deepest item. Looks at most `levels + 1` deep, however deep `value` is.
 fn nests_deeper(value: &Value, levels: usize) -> bool {
     let Some(inner) = levels.checked_sub(1) else {
         return true;
@@ -2337,6 +2358,7 @@ fn nests_deeper(value: &Value, levels: usize) -> bool {
         } => entries.values().any(deeper),
         Value::Instance(instance) => instance.fields.values().any(deeper),
         Value::Bound(bound) => bound.values.values().any(deeper),
+        Value::Composed(composed) => deeper(&composed.first) || deeper(&composed.then),
         _ => false,
     }
 }

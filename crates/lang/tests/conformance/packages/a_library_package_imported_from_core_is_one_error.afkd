@@ -18,6 +18,7 @@ import "core:path" // error: "core:path" is "std:path" now // hint: write import
 import "core:re" as regex // error: "core:re" is "std:re" now // hint: write import "std:re" as regex
 import "core:str" // error: "core:str" is "std:str" now // hint: write import "std:str"
 import "core:rnd" as chance // error: "core:rnd" is "std:rnd" now // hint: write import "std:rnd" as chance
+import "core:fn" // error: "core:fn" is "std:fn" now // hint: write import "std:fn"
 import "core:int" as whole // error: "core:int" is "std:int" now // hint: write import "std:int" as whole
 import "core:float" // error: "core:float" is "std:float" now // hint: write import "std:float"
 import "core:bool" as flag // error: "core:bool" is "std:bool" now // hint: write import "std:bool" as flag

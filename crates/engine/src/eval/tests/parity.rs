@@ -1,16 +1,49 @@
 //! One datum, two paths: every std function that runs at load (§5.2) called through its
-//! load-time twin, [`afkd_lang::consts::call_at_load`], and through the interpreter, on the
-//! same arguments, giving the same value or failing with the same reason.
+//! load-time twin, [`afkd_lang::consts::call_with_procs_at_load`], and through the
+//! interpreter, on the same arguments, giving the same value or failing with the same reason.
+//! An `fn` function's twin runs the harness's procs through [`stand_in`], which gives what
+//! their bodies in [`PARITY_PROCS`] give, so the twin's walk of its list is held to the run's.
 
 use std::collections::BTreeSet;
 
-use afkd_lang::consts::{call_at_load, LoadHost, ProcRef};
+use afkd_lang::consts::{call_with_procs_at_load, std_proc_identity, Composed, LoadHost, ProcRef};
 use afkd_lang::{std_at_load, Entries, Float};
 
 use super::*;
 
 /// An argument row: each argument with its name when it is named.
 type Row = Vec<(Option<&'static str>, Value)>;
+
+/// The procs the `fn` rows call, declared beside the harness's service.
+const PARITY_PROCS: &str = "is_big :: proc(n: int) -> bool { n > 2 }
+word_len :: proc(s: str) -> int { len(s) }
+";
+
+/// What [`PARITY_PROCS`]'s procs give `args`, as a call at load runs them: `None` for any
+/// other proc.
+fn stand_in(proc: &Value, args: &[Value]) -> Option<Result<Value, String>> {
+    let Value::Proc(ProcRef::Named(identity)) = proc else {
+        return None;
+    };
+    match (identity.as_str(), args) {
+        ("is_big", [Value::Int(n)]) => Some(Ok(Value::Bool(*n > 2))),
+        ("word_len", [Value::Str(s)]) => {
+            let len = i64::try_from(s.chars().count()).unwrap_or(i64::MAX);
+            Some(Ok(Value::Int(len)))
+        }
+        _ => None,
+    }
+}
+
+/// A proc of [`PARITY_PROCS`] as a value.
+fn proc(name: &str) -> Value {
+    Value::Proc(ProcRef::Named(name.to_owned()))
+}
+
+/// The std function `ns.name` as a value (§6.4): `int.to_str`.
+fn std_value(ns: &str, name: &str) -> Value {
+    Value::Proc(ProcRef::Named(std_proc_identity(ns, name)))
+}
 
 fn text(s: &str) -> Value {
     Value::Str(s.to_owned())
@@ -249,6 +282,44 @@ fn cases() -> Vec<(&'static str, Row)> {
         ("str.ends_with", args([text("rapport.md"), text(".MD")])),
         ("str.lower", one(text("ÅSA İ ΣΑΣ"))),
         ("str.upper", one(text("straße ﬁ"))),
+        // `fn` (§14.21), over the harness's procs and std values.
+        ("fn.map", args([ints(&[3, -1]), std_value("int", "to_str")])),
+        ("fn.map", args([ints(&[]), proc("is_big")])),
+        ("fn.filter", args([ints(&[1, 3, 5, 2]), proc("is_big")])),
+        ("fn.any", args([ints(&[3, 1]), proc("is_big")])),
+        ("fn.any", args([ints(&[]), proc("is_big")])),
+        ("fn.all", args([ints(&[3, 1, 4]), proc("is_big")])),
+        ("fn.all", args([ints(&[]), proc("is_big")])),
+        ("fn.find", args([ints(&[1, 4, 9]), proc("is_big")])),
+        ("fn.find", args([ints(&[1, 2]), proc("is_big")])),
+        (
+            "fn.sort_by",
+            args([texts(&["ccc", "日本", "a", "bb"]), proc("word_len")]),
+        ),
+        (
+            "fn.sort_by",
+            vec![
+                (Some("key"), std_value("bool", "to_str")),
+                (
+                    Some("xs"),
+                    Value::List(vec![Value::Bool(true), Value::Bool(false)]),
+                ),
+            ],
+        ),
+        (
+            "fn.compose",
+            args([std_value("int", "to_str"), proc("word_len")]),
+        ),
+        (
+            "fn.map",
+            args([
+                ints(&[10, 7]),
+                Value::Composed(Box::new(Composed {
+                    first: std_value("int", "to_str"),
+                    then: proc("word_len"),
+                })),
+            ]),
+        ),
     ]
 }
 
@@ -281,7 +352,7 @@ fn every_function_that_runs_at_load_has_a_case() {
 
 #[test]
 fn each_twin_gives_what_the_engine_gives() {
-    let h = Harness::new("$ echo ready", "");
+    let h = Harness::new("$ echo ready", PARITY_PROCS);
     let interp = h.interp(&h.commands);
     let evaluator = Evaluator {
         seams: &interp,
@@ -317,8 +388,10 @@ fn each_twin_gives_what_the_engine_gives() {
                     .collect(),
             },
         };
-        let twin = call_at_load(ns, name, row, &host)
-            .unwrap_or_else(|| panic!("{shown}: the twin gave nothing"));
+        let twin = call_with_procs_at_load(ns, name, row, &host, &mut |proc, args| {
+            stand_in(proc, &args)
+        })
+        .unwrap_or_else(|| panic!("{shown}: the twin gave nothing"));
         let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 3);
         let engine = evaluator.eval(&mut frame, &expr, &ctx);
         match (twin, engine) {

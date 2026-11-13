@@ -422,7 +422,7 @@ fn part_refs(
 }
 
 /// Walks a value known at load for the procs it holds, in a list, map, struct, enum member,
-/// instance or bound proc.
+/// instance, bound proc or composed one.
 #[expect(
     clippy::unneeded_field_pattern,
     reason = "the destructure is exhaustive, so a new field does not build until it is handled"
@@ -477,6 +477,10 @@ fn value_refs(
             for item in values.values() {
                 value_refs(item, config, refs, seen_workflows);
             }
+        }
+        Value::Composed(composed) => {
+            value_refs(&composed.first, config, refs, seen_workflows);
+            value_refs(&composed.then, config, refs, seen_workflows);
         }
         // A scalar names nothing, nor does a std error's text, and the IR builder names every
         // local proc, so a built program holds none.

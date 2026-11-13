@@ -388,7 +388,8 @@ impl Lowering {
             Value::Int(_) | Value::Float(_) | Value::Bool(_) => value.interp_text()?,
             Value::Duration(_) => value.to_string(),
             // No schema type admits a struct, an enum's member that carries values, a std
-            // error, an instance or a proc, bound or not, so none reaches a setting.
+            // error, an instance or a proc, bound, composed or plain, so none reaches a
+            // setting.
             Value::List(_)
             | Value::Map(_)
             | Value::Struct { .. }
@@ -396,7 +397,8 @@ impl Lowering {
             | Value::Error(_)
             | Value::Instance(_)
             | Value::Proc(_)
-            | Value::Bound(_) => {
+            | Value::Bound(_)
+            | Value::Composed(_) => {
                 self.error(
                     at,
                     format!("{key}: a nested list or map has no v1 spelling"),

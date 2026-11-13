@@ -242,6 +242,11 @@ impl Evaluator<'_, '_> {
                 Callee::Value(value) => match self.eval(frame, value, ctx)? {
                     Val::Proc(identity) => self.call_proc(frame, &identity, args, ctx)?,
                     Val::Bound(bound) => self.call_bound(frame, &bound, args, ctx)?,
+                    // `fn.compose`'s value takes one argument, by its place (§14.21).
+                    composed @ Val::Composed(_) => {
+                        let (positional, _) = self.call_args(frame, args, ctx)?;
+                        self.call_value(frame, &composed, positional, ctx)?
+                    }
                     other => {
                         return Err(frame.fault(format!("{} is not callable", other.describe())))
                     }

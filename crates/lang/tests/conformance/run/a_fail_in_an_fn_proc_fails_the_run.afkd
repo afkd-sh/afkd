@@ -1,0 +1,21 @@
+// case: run
+// spec: 14.21, 7.10
+// A `fail` in a proc an `fn` function calls fails the run as at a direct call, at the line
+// of the `fail` and with its reason, and nothing after it runs.
+import "afkd"; import "service:manual"; import "std:fn"
+
+/// The length of `name`, which must not be empty.
+size :: proc(name: str) -> int {
+  if name == "" {
+    fail("an empty name — 空")
+  }
+  len(name)
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo before
+    sizes := fn.map([ "a", "", "b" ], size)
+    $ echo never #{len(sizes)}
+  }
+}

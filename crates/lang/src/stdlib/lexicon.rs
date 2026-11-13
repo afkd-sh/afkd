@@ -159,8 +159,10 @@ fn section<'a>(
 /// writes no arrow, and one that never returns `-> !`; one whose type is taken from its
 /// collection writes `List[T]`, one that returns the number it was given writes `int or
 /// float`, one that returns a value of the type it was given writes `T`, an agent's session,
-/// which replies as the agent it was given does, writes `[T]` on both, and `bind`, which
-/// sets parameters of its proc by name, writes `param=value, …` and a `proc(…)`.
+/// which replies as the agent it was given does, writes `[T]` on both, `bind`, which
+/// sets parameters of its proc by name, writes `param=value, …` and a `proc(…)`, and an `fn`
+/// function writes its list, procs and return in their letters, `List[T]`, `proc(x: T) ->
+/// U`, `T?`.
 fn written(f: &StdFn) -> String {
     // `bind` sets any of its proc's parameters by name.
     if f.binds_a_proc() {
@@ -168,6 +170,10 @@ fn written(f: &StdFn) -> String {
     }
     let params: Vec<String> = f.params.iter().map(|p| written_param(f, p)).collect();
     let mut text = format!("{}({})", qualified(f), params.join(", "));
+    if let Some(ret) = f.ret.and_then(StdTy::higher_written) {
+        let _ = write!(text, " -> {ret}");
+        return text;
+    }
     if matches!(f.ret, Some(StdTy::Same | StdTy::Values)) {
         text.push_str(" -> List[T]");
         return text;
@@ -190,11 +196,15 @@ fn written(f: &StdFn) -> String {
 }
 
 /// A parameter as a signature writes it: `~` before a named-only one, no type for one that
-/// takes several kinds of value, and a default written `name := value`, as `afkd fmt` prints
-/// one whose type is the default's, else `name: T = value`, as for `nil` or `{ }`.
+/// takes several kinds of value but an `fn` function's list and procs, written in their
+/// letters, and a default written `name := value`, as `afkd fmt` prints one whose type is the
+/// default's, else `name: T = value`, as for `nil` or `{ }`.
 fn written_param(f: &StdFn, p: &StdParam) -> String {
     let mark = if p.named_only { "~" } else { "" };
     let name = p.name;
+    if let Some(ty) = p.ty.higher_written() {
+        return format!("{mark}{name}: {ty}");
+    }
     let ty = match p.ty.param(f.agent) {
         ParamTy::Is(ty) => ty,
         // A daemon call's service or lane, which a call names as a string, `sh`'s `str` and
@@ -392,6 +402,30 @@ mod tests {
             "rnd.int(from: int, to: int) -> int"
         );
         assert_eq!(written_as(Some("rnd"), "uuid_v4"), "rnd.uuid_v4() -> str");
+        assert_eq!(
+            written_as(Some("fn"), "map"),
+            "fn.map(xs: List[T], f: proc(x: T) -> U) -> List[U]"
+        );
+        assert_eq!(
+            written_as(Some("fn"), "filter"),
+            "fn.filter(xs: List[T], keep: proc(x: T) -> bool) -> List[T]"
+        );
+        assert_eq!(
+            written_as(Some("fn"), "any"),
+            "fn.any(xs: List[T], test: proc(x: T) -> bool) -> bool"
+        );
+        assert_eq!(
+            written_as(Some("fn"), "find"),
+            "fn.find(xs: List[T], test: proc(x: T) -> bool) -> T?"
+        );
+        assert_eq!(
+            written_as(Some("fn"), "sort_by"),
+            "fn.sort_by(xs: List[T], key: proc(x: T) -> K) -> List[T]"
+        );
+        assert_eq!(
+            written_as(Some("fn"), "compose"),
+            "fn.compose(f: proc(x: A) -> B, g: proc(y: B) -> C) -> proc(x: A) -> C"
+        );
         assert_eq!(written_as(None, "sort"), "sort(xs) -> List[T]");
         assert_eq!(written_as(None, "reverse"), "reverse(xs) -> List[T]");
         assert_eq!(

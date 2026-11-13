@@ -59,6 +59,7 @@ use shown::ShownTypes;
 use value::{Gives, Joined, Want};
 
 mod bound;
+mod higher;
 mod members;
 mod reply;
 mod settings;
@@ -341,6 +342,9 @@ struct Checker<'a> {
     /// Each proc used as a value anywhere (§8.1), with its type, in walk order: what a
     /// call through a value of a proc type reaches.
     proc_values: Vec<(DeclKey, Arc<ProcSig>)>,
+    /// The type of each value `fn.compose` gives (§14.21), with the types of its two procs:
+    /// a call through a value of that type reaches what a call through either reaches.
+    composed: Vec<(Arc<ProcSig>, [Arc<ProcSig>; 2])>,
     /// The callee of each call through a value of a proc type, by file and span.
     value_calls: HashSet<(FileId, Span)>,
     /// The callee of each call of an agent or a session, by file and span.
@@ -739,6 +743,8 @@ struct Bound<'a> {
     follows: Option<Type>,
     /// The type of the list, map or string a prelude call was passed (§14.1).
     collection: Option<Type>,
+    /// The type each proc an `fn` call was passed got, by its parameter's index (§14.21).
+    procs: Vec<(usize, Type)>,
 }
 
 /// What the static part of a field chain names, before any value's fields.
@@ -796,6 +802,7 @@ impl<'a> Checker<'a> {
             field_types: HashMap::new(),
             field_typing: HashSet::new(),
             proc_values: Vec::new(),
+            composed: Vec::new(),
             value_calls: HashSet::new(),
             agent_calls: HashSet::new(),
             never_calls: HashSet::new(),
@@ -1625,16 +1632,27 @@ impl<'a> Checker<'a> {
     }
 
     /// The nodes `to` reaches: itself, each instance's written slot of the name, or each
-    /// proc used as a value of a type that fits the one called through (§8.2).
+    /// proc used as a value of a type that fits the one called through (§8.2), and what a
+    /// call through either proc of each `fn.compose` value of such a type reaches (§14.21).
     fn targets(&self, to: &To) -> Vec<Node> {
         match to {
             To::Node(node) => vec![*node],
-            To::AnyProc(sig) => self
-                .proc_values
-                .iter()
-                .filter(|(_, of)| of.fits(sig))
-                .map(|&(decl, _)| Node::Proc(decl))
-                .collect(),
+            To::AnyProc(sig) => {
+                let mut nodes = Vec::new();
+                let mut called: Vec<&Arc<ProcSig>> = vec![sig];
+                let mut seen: Vec<&Arc<ProcSig>> = Vec::new();
+                while let Some(sig) = called.pop() {
+                    if seen.contains(&sig) {
+                        continue;
+                    }
+                    seen.push(sig);
+                    let used = self.proc_values.iter().filter(|(_, of)| of.fits(sig));
+                    nodes.extend(used.map(|&(decl, _)| Node::Proc(decl)));
+                    let made = self.composed.iter().filter(|(made, _)| made.fits(sig));
+                    called.extend(made.flat_map(|(_, parts)| parts));
+                }
+                nodes
+            }
             To::AnySlot { schema, slot } => self
                 .instances
                 .get(schema)
@@ -5844,6 +5862,10 @@ impl<'a> Checker<'a> {
             if let Some(ty) = bound.collection.as_ref().and_then(|c| f.ret_from(c)) {
                 rets = vec![ty];
             }
+            // An `fn` function's procs fit the shapes its list fills in (§14.21).
+            if f.higher() {
+                rets = vec![self.higher_call(sc, expr.span, f, &sig, &bound, shown)];
+            }
         }
         // `json.decode` gives a result holding a value of the type it is passed (§14.10).
         if std.as_ref().is_some_and(StdFn::takes_a_type) {
@@ -6637,6 +6659,7 @@ impl<'a> Checker<'a> {
         let has_item = params.iter().any(|p| matches!(p.ty, ParamTy::Item));
         let mut follows: Option<Type> = None;
         let mut collection: Option<Type> = None;
+        let mut procs: Vec<(usize, Type)> = Vec::new();
         for arg in args {
             let slot = match &arg.name {
                 None => {
@@ -6839,6 +6862,8 @@ impl<'a> Checker<'a> {
                     let allow = spellings.contains(&"allow");
                     self.tool_items(sc, arg, allow);
                 }
+                // Checked against its shape once the list gives `T` (§14.21).
+                ParamTy::Higher => procs.push((i, self.expr(sc, &arg.value, None, pos))),
                 ParamTy::AnyList if has_item && is_empty_literal(&arg.value) => {
                     deferred = Some(arg);
                 }
@@ -6990,6 +7015,7 @@ impl<'a> Checker<'a> {
             args: bound,
             follows,
             collection,
+            procs,
         }
     }
 
