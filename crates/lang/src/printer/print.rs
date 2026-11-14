@@ -5,6 +5,7 @@
 //! their spelling and value never change. The items between a `// fmt: off` and its
 //! `// fmt: on` are not rendered: their lines are copied as written.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::mem;
 
@@ -732,12 +733,13 @@ impl<'s> Printer<'s> {
         let mut docs = Vec::new();
         for (i, item) in items.iter().enumerate() {
             let doc = self.expr_kind(item);
+            let trivia = outside(item);
             if i == last {
-                docs.extend(self.leading(item.trivia.leading()));
+                docs.extend(self.leading(trivia.leading()));
                 docs.push(doc);
-                self.hoisted.extend(item.trivia.trailing().iter().cloned());
+                self.hoisted.extend(trivia.trailing().iter().cloned());
             } else {
-                let item = self.list_item(&item.trivia, doc);
+                let item = self.list_item(&trivia, doc);
                 docs.extend([item.doc, Doc::text(",")]);
                 docs.extend(item.trailing);
                 docs.push(Doc::Line);
@@ -1139,7 +1141,7 @@ impl<'s> Printer<'s> {
 
     fn expr(&mut self, expr: &Expr) -> Doc {
         let doc = self.expr_kind(expr);
-        self.with_trivia(expr.span, &expr.trivia, doc)
+        self.with_trivia(expr.span, &outside(expr), doc)
     }
 
     fn expr_kind(&mut self, expr: &Expr) -> Doc {
@@ -1159,15 +1161,22 @@ impl<'s> Printer<'s> {
                     Some(last) if last.span.end == expr.span.end => End::Bare(expr.span.end),
                     _ => End::Closer(closer(expr.span)),
                 };
-                let items =
-                    self.deeper(|p| p.listed(items, end, |item| &item.trivia, Self::expr_kind));
-                comma_group("[", "]", "[ ]", items, true)
+                let items: Vec<_> = items.iter().map(|item| (item, outside(item))).collect();
+                let items = self.deeper(|p| {
+                    p.listed(
+                        &items,
+                        end,
+                        |(_, trivia)| trivia,
+                        |p, (item, _)| p.expr_kind(item),
+                    )
+                });
+                container("[", "]", "[ ]", items, held(expr), true)
             }
             ExprKind::Map(entries) => {
                 let end = End::Closer(closer(expr.span));
                 let entries =
                     self.deeper(|p| p.listed(entries, end, |entry| &entry.trivia, Self::map_entry));
-                comma_group("{", "}", "{ }", entries, true)
+                container("{", "}", "{ }", entries, held(expr), true)
             }
             ExprKind::StructLit { name, fields } => {
                 let fields = self.deeper(|p| {
@@ -1188,7 +1197,7 @@ impl<'s> Printer<'s> {
                 });
                 Doc::Concat(vec![
                     Doc::text(qname(name)),
-                    comma_group("{", "}", "{}", fields, true),
+                    container("{", "}", "{}", fields, held(expr), true),
                 ])
             }
             ExprKind::Paren(inner) => {
@@ -1219,7 +1228,7 @@ impl<'s> Printer<'s> {
                 let args = self.deeper(|p| args.iter().map(|a| p.arg(a)).collect());
                 Doc::Concat(vec![
                     self.expr(callee),
-                    comma_group("(", ")", "()", args, false),
+                    container("(", ")", "()", args, held(expr), false),
                 ])
             }
             ExprKind::Type(ty) => Doc::text(self.ty(ty)),
@@ -1538,6 +1547,71 @@ fn comma_group(open: &str, close: &str, empty: &str, items: Vec<ListItem>, space
         line(),
         Doc::text(close),
     ]))
+}
+
+/// [`comma_group`], or for a container with no item that holds comments, `open`, the
+/// `held` comments one per line one indent in, and `close` on a line of its own.
+fn container(
+    open: &str,
+    close: &str,
+    empty: &str,
+    items: Vec<ListItem>,
+    held: &[Comment],
+    spaced: bool,
+) -> Doc {
+    if !items.is_empty() || held.is_empty() {
+        return comma_group(open, close, empty, items, spaced);
+    }
+    let lines = held
+        .iter()
+        .flat_map(|comment| [Doc::HardLine, comment_doc(comment)])
+        .collect();
+    Doc::Concat(vec![
+        Doc::text(open),
+        Doc::indent(Doc::Concat(lines)),
+        Doc::HardLine,
+        Doc::text(close),
+    ])
+}
+
+/// The comments written inside `expr`'s brackets when it is an empty list, map, struct
+/// literal or argument list. With no item to lead or trail, they trail `expr` itself
+/// (see [`Trivia`]), so they are the run of its trailing comments that starts before its
+/// closer ends. Anything else holds none.
+fn held(expr: &Expr) -> &[Comment] {
+    let empty = match &expr.kind {
+        ExprKind::List(items) => items.is_empty(),
+        ExprKind::Map(entries) => entries.is_empty(),
+        ExprKind::StructLit { fields, .. } => fields.is_empty(),
+        ExprKind::Call { args, .. } => args.is_empty(),
+        _ => false,
+    };
+    if !empty {
+        return &[];
+    }
+    let trailing = expr.trivia.trailing();
+    let inside = trailing.partition_point(|comment| comment.span.start < expr.span.end);
+    &trailing[..inside]
+}
+
+/// `expr`'s comments outside its brackets: its trivia without the comments it
+/// [`held`], which its brackets print.
+fn outside(expr: &Expr) -> Cow<'_, Trivia> {
+    let held = held(expr).len();
+    if held == 0 {
+        return Cow::Borrowed(&expr.trivia);
+    }
+    let mut trivia = Trivia::NONE;
+    let leading = expr.trivia.leading();
+    if !leading.is_empty() {
+        trivia.extend_leading(leading.iter().cloned());
+    }
+    trivia.set_blank_lines(expr.trivia.blank_lines());
+    let after = &expr.trivia.trailing()[held..];
+    if !after.is_empty() {
+        trivia.extend_trailing(after.iter().cloned());
+    }
+    Cow::Owned(trivia)
 }
 
 /// Parentheses or index brackets: tight around `inner`, and broken around it only

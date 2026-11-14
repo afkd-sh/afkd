@@ -1362,6 +1362,129 @@ SAFE :: [
 }
 
 #[test]
+fn an_empty_list_holding_comments_prints_them_inside() {
+    // A comment on the opener's line goes on a line of its own, as in a list with items, and a
+    // block comment between the brackets too.
+    let before = r"Y :: [ // c
+  // d
+]
+B :: [ /* 未定 — none yet ✓ */ ]
+X :: [[ // c
+]]
+V :: [ // in
+] /* after */
+";
+    let after = r"Y :: [
+  // c
+  // d
+]
+B :: [
+  /* 未定 — none yet ✓ */
+]
+X :: [
+  [
+    // c
+  ],
+]
+V :: [
+  // in
+] /* after */
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn an_empty_container_holding_a_comment_keeps_it_inside() {
+    let before = r"Y :: [
+  // 未定 ✓
+]
+M :: {
+  // none yet 🚀
+}
+R :: Repo{
+  // later
+}
+X :: f(
+  // a
+  // b
+)
+
+f :: proc() {
+  g(
+    // why 媒体
+  )
+  x := g( // why
+  )
+  h(1, [
+    // 媒体
+  ])
+}
+";
+    let after = r"Y :: [
+  // 未定 ✓
+]
+M :: {
+  // none yet 🚀
+}
+R :: Repo{
+  // later
+}
+X :: f(
+  // a
+  // b
+)
+
+f :: proc() {
+  g(
+    // why 媒体
+  )
+  x := g(
+    // why
+  )
+  h(
+    1,
+    [
+      // 媒体
+    ],
+  )
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn an_empty_settings_list_holding_a_comment_keeps_it_inside() {
+    // The list breaks its setting over lines, so the next setting is not padded into a run
+    // with it.
+    let text = r#"import "service:manual"
+
+top :: service(manual) {
+  ignore [
+    // 未定 ✓
+  ]
+  every 1h
+}
+"#;
+    assert_format_keeps_values(text, text);
+}
+
+#[test]
+fn an_empty_container_without_comments_keeps_its_one_line_form() {
+    // A comment after the closer is not inside the container, and stays after it.
+    let text = r"A :: [ ]
+B :: { }
+C :: Repo{}
+D :: now()
+Z :: [ ] // after
+
+f :: proc() {
+  g() // after
+}
+";
+    assert_format_keeps_values(text, text);
+}
+
+#[test]
 fn arguments_maps_struct_literals_and_params_wrap() {
     let before = r##"gate :: proc(run: afkd.Run, phase: str, build: str, critique_text: str, verdict: Verdict) -> Verdict {
   notify(run, "the nightly release is blocked on review by #{REVIEWER}", channel="#releases", mention=true)

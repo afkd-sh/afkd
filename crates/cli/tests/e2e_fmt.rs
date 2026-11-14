@@ -5,7 +5,8 @@
 //! the same input, so these pin the command — which files it picks, which printer, what it
 //! writes and prints — rather than restating the style. To keep the printer from being the only
 //! judge, each fixture is also checked to need formatting at all, and one hand-written line of
-//! the canonical text (the joined `env` map) is asserted outright.
+//! the canonical text (the joined `env` map) is asserted outright. A test that pins one rule of
+//! the style through the binary, comments inside an empty list, writes its whole text by hand.
 
 use std::fs;
 use std::io::Write;
@@ -285,6 +286,23 @@ fn fmt_refuses_an_old_form_slot_and_leaves_the_file() {
         "{err}"
     );
     assert_eq!(read(root, "d/old.afk"), old);
+}
+
+#[test]
+fn fmt_keeps_comments_inside_an_empty_list() {
+    // The two comments of an empty list read back inside it: the expected text is written by
+    // hand, so the printer is not the judge of its own output.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "y.afk", "Y :: [ // c\n  // d\n]\n");
+    let (code, out, err) = afkd(root, &["fmt", "y.afk"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "y.afk\n", ""));
+    assert_eq!(read(root, "y.afk"), "Y :: [\n  // c\n  // d\n]\n");
+
+    // A second pass has nothing to do.
+    let (code, out, err) = afkd(root, &["fmt", "y.afk"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+    assert_eq!(read(root, "y.afk"), "Y :: [\n  // c\n  // d\n]\n");
 }
 
 /// A package file in `afkd fmt`'s style but for three stretches between `// fmt: off` and
