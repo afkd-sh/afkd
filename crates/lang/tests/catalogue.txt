@@ -1467,6 +1467,16 @@ daemon.afkd:2:3: error: break outside a for
   break
   ^^^^^
   hint: remove it: break ends the innermost for
+== check/continue_leaves_a_branch ==
+daemon.afkd:3:5: error: continue cannot leave a parallel branch
+    continue
+    ^^^^^^^^
+  hint: a branch ends at the end of its block; skip the rest with if
+== check/continue_outside_a_for ==
+daemon.afkd:2:3: error: continue outside a for
+  continue
+  ^^^^^^^^
+  hint: remove it: continue goes on with the innermost for's next iteration
 == check/expression_statement ==
 daemon.afkd:2:3: error: an expression statement must be a call
   n + 1
@@ -1487,7 +1497,7 @@ daemon.afkd:5:5: error: expected int, found str
 daemon.afkd:4:23: error: the if is used as a value, but this branch's last line gives nothing
   word := if urgent { io.println("日本") } else { "calm" }
                       ^^^^^^^^^^^^^^^^^^
-  hint: end it on the value it gives, or on return, break or fail(…)
+  hint: end it on the value it gives, or on return, break, continue or fail(…)
 == check/branch_assigns_outer ==
 daemon.afkd:4:5: error: a parallel branch cannot assign total, declared outside it
     total = 1
@@ -2817,7 +2827,7 @@ daemon.afkd:2:10: warning: this sh command duplicates fs.make_dir
 daemon.afkd:10:3: warning: code after match never runs
   return 0
   ^^^^^^^^
-  note: each arm of this match returns, breaks or fails (daemon.afkd:6)
+  note: each arm of this match returns, breaks, continues or fails (daemon.afkd:6)
 == warn/code_after_fail ==
 daemon.afkd:3:3: warning: code after fail(…) never runs
   $ echo #{card}

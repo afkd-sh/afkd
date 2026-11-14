@@ -1,9 +1,10 @@
 // case: check
 // spec: 7.1, 7.4, 7.12
-// A branch that ends its path with `return`, `break` or `fail(…)` gives no value, so it
-// fits beside a branch of any type: `.err(e) => fail(…)` beside `.ok(v) => v`, a `return`
-// that leaves the proc from inside a value, and a `break` that leaves the loop.
-import "std:io"
+// A branch that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value,
+// so it fits beside a branch of any type: `.err(e) => fail(…)` beside `.ok(v) => v`, a
+// `return` that leaves the proc from inside a value, a `break` that leaves the loop and a
+// `continue` that goes on with its next iteration.
+import "std:int"; import "std:io"
 
 lane_of :: proc(name: str) -> Result[int, str] {
   if name == "ops" {
@@ -27,4 +28,16 @@ first :: proc(names: List[str]) -> str {
   }
   label := if len(names) > 0 { "many" } else { return "none — 空" }
   label
+}
+
+tally :: proc(counts: List[str]) -> int {
+  total := 0
+  for text in counts {
+    n := match int.from_str(text) {
+      .ok(v) => v
+      .err(_) => continue
+    }
+    total += n
+  }
+  total
 }

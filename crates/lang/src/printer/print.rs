@@ -685,6 +685,7 @@ impl<'s> Printer<'s> {
                 Doc::Concat(docs)
             }
             StmtKind::Break => Doc::text("break"),
+            StmtKind::Continue => Doc::text("continue"),
             StmtKind::Block(block) => self.block(block),
             StmtKind::Expr(value) => self.expr(value),
             StmtKind::Shell(line) => self.string(&line.command),

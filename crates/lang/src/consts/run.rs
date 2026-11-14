@@ -124,6 +124,8 @@ enum Stop {
     Return(Vec<Value>),
     /// `break`.
     Break,
+    /// `continue`.
+    Continue,
     /// A `fail(…)`, or a fault such as a division by zero, with its message.
     Fail(String),
     /// The load ran past [`MAX_LOAD_STEPS`].
@@ -263,7 +265,7 @@ impl<'p> Scan<'_, 'p, '_> {
             }
             StmtKind::Block(block) => self.block(block),
             StmtKind::Expr(value) => self.expr(value),
-            StmtKind::Break => {}
+            StmtKind::Break | StmtKind::Continue => {}
             // Local definitions are registered after constants are evaluated, so a proc
             // running at load cannot name one.
             StmtKind::Decl(decl) => {
@@ -635,7 +637,7 @@ impl<'p> Resolver<'p, '_> {
             Stop::TooLarge(over) => value_too_large(span, over, Bound::Value),
             Stop::TooDeep => value_too_deep(span),
             Stop::NoItemType => no_item_type_at_load(span, call),
-            Stop::Stuck | Stop::Return(_) | Stop::Break => return,
+            Stop::Stuck | Stop::Return(_) | Stop::Break | Stop::Continue => return,
         };
         self.push(file, diagnostic);
     }
@@ -1023,7 +1025,7 @@ impl<'p> Resolver<'p, '_> {
         let values = match self.run_block(&mut frame, &proc.proc.body, tail) {
             Ok(value) => value.into_iter().collect(),
             Err(Stop::Return(values)) => values,
-            Err(Stop::Break) => return Err(Stop::Stuck),
+            Err(Stop::Break | Stop::Continue) => return Err(Stop::Stuck),
             Err(stop) => return Err(stop),
         };
         for value in &values {
@@ -1148,6 +1150,7 @@ impl<'p> Resolver<'p, '_> {
                 Err(Stop::Return(out))
             }
             StmtKind::Break => Err(Stop::Break),
+            StmtKind::Continue => Err(Stop::Continue),
             StmtKind::Block(block) => self.run_block(frame, block, false).map(drop),
             // A call on its own drops its values (§7.9).
             StmtKind::Expr(value) => self.run_values(frame, value).map(drop),
@@ -1276,7 +1279,7 @@ impl<'p> Resolver<'p, '_> {
         })();
         frame.scopes.pop();
         match out {
-            Ok(_) => Ok(true),
+            Ok(_) | Err(Stop::Continue) => Ok(true),
             Err(Stop::Break) => Ok(false),
             Err(stop) => Err(stop),
         }

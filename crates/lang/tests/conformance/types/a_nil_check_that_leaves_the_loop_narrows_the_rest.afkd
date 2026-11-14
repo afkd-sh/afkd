@@ -1,0 +1,23 @@
+// case: check
+// spec: 5.7, 7.5
+// The rest of a block after `if x == nil { continue }` or `{ break }` with no `else` sees `x`
+// narrowed, as after `{ return }`: the block runs on only when `x` holds a value.
+import "std:io"
+
+measure :: proc(names: List[str?]) -> int {
+  total := 0
+  for name in names {
+    if name == nil {
+      continue
+    }
+    total += len(name)
+  }
+  for name in names {
+    if name == nil {
+      break
+    }
+    io.println("名前: #{name}")
+    io.println(name)
+  }
+  total
+}

@@ -95,7 +95,7 @@ A **step** is one node of the run: a `$` line (a shell command), an agent call
 (`reviewer("…")`), a std call such as `fs.make_dir(…)` or `time.sleep(5s)`,
 a proc call, and the scopes — `with sandbox(…)`, `with git.worktree(…)` and
 `parallel { }`, each of whose branches is a node too — which wrap a block of other
-steps. Control flow (`if`, `for`, `break`) and `with env.vars(…)` open no node of
+steps. Control flow (`if`, `for`, `break`, `continue`) and `with env.vars(…)` open no node of
 their own: the steps they run take their place in the tree.
 
 A **proc** is a named, typed piece of code, called like a function —

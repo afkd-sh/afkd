@@ -1538,6 +1538,7 @@ impl AgentDecls<'_> {
             | ast::StmtKind::AssignMany { .. }
             | ast::StmtKind::Return(_)
             | ast::StmtKind::Break
+            | ast::StmtKind::Continue
             | ast::StmtKind::Expr(_)
             | ast::StmtKind::Shell(_) => {}
         }

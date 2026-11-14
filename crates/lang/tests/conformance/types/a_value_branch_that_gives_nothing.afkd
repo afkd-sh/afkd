@@ -10,16 +10,16 @@ lane_of :: proc(name: str) -> Result[int, str] {
 }
 
 label :: proc(name: str, urgent: bool) -> str {
-  a := if urgent { io.println("至急") } else { name } // error: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+  a := if urgent { io.println("至急") } else { name } // error: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
   b := match lane_of(name) {
     .ok(v) => {
-      for i in 0..<v { io.println("#{i}") } // error: the match is used as a value, but this arm gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+      for i in 0..<v { io.println("#{i}") } // error: the match is used as a value, but this arm gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
     }
     .err(e) => e
   }
-  c := with fs.temp_dir() { } // error: the with is used as a value, but its last line gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+  c := with fs.temp_dir() { } // error: the with is used as a value, but its last line gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
   d := if urgent {
-    // error-next: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+    // error-next: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
     $ echo #{name}
   } else {
     seen := name // error: the if is used as a value, but this branch's last line gives nothing

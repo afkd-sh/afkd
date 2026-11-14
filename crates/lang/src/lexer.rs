@@ -153,6 +153,8 @@ pub enum Keyword {
     Return,
     /// `break`
     Break,
+    /// `continue`
+    Continue,
     /// `with`
     With,
     /// `parallel`
@@ -175,7 +177,7 @@ pub enum Keyword {
 
 impl Keyword {
     /// Every keyword, in §2.5's order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Package,
         Self::Import,
         Self::Proc,
@@ -185,6 +187,7 @@ impl Keyword {
         Self::In,
         Self::Return,
         Self::Break,
+        Self::Continue,
         Self::With,
         Self::Parallel,
         Self::Struct,
@@ -209,6 +212,7 @@ impl Keyword {
             Self::In => "in",
             Self::Return => "return",
             Self::Break => "break",
+            Self::Continue => "continue",
             Self::With => "with",
             Self::Parallel => "parallel",
             Self::Struct => "struct",

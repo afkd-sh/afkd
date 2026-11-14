@@ -803,7 +803,9 @@ impl Stmt {
             }
             StmtKind::With { scope, .. } => vec![scope],
             StmtKind::Shell(line) => line.exprs().collect(),
-            StmtKind::Break | StmtKind::Block(_) | StmtKind::Decl(_) => Vec::new(),
+            StmtKind::Break | StmtKind::Continue | StmtKind::Block(_) | StmtKind::Decl(_) => {
+                Vec::new()
+            }
         }
     }
 
@@ -832,7 +834,9 @@ impl Stmt {
             }
             StmtKind::With { scope, .. } => vec![scope],
             StmtKind::Shell(line) => line.exprs_mut().collect(),
-            StmtKind::Break | StmtKind::Block(_) | StmtKind::Decl(_) => Vec::new(),
+            StmtKind::Break | StmtKind::Continue | StmtKind::Block(_) | StmtKind::Decl(_) => {
+                Vec::new()
+            }
         }
     }
 }
@@ -897,6 +901,8 @@ pub enum StmtKind {
     Return(Vec<Expr>),
     /// `break`
     Break,
+    /// `continue`
+    Continue,
     /// A bare `{ }`.
     Block(Block),
     /// An expression statement: a call, which the checker enforces.

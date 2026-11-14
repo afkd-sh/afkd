@@ -666,7 +666,7 @@ fn lits_in_stmt(stmt: &Stmt, out: &mut Vec<StrLit>) {
             lits_in_block(body, out);
         }
         StmtKind::Decl(decl) => lits_in_decl(decl, out),
-        StmtKind::Break => {}
+        StmtKind::Break | StmtKind::Continue => {}
     }
 }
 fn lits_in_for(stmt: &ForStmt, out: &mut Vec<StrLit>) {

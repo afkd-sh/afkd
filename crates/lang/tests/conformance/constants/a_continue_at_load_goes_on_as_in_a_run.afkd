@@ -1,0 +1,45 @@
+// case: run
+// spec: 5.2, 7.5
+// A proc called at load runs `continue` as a run does: the constant it builds and the same
+// call made in the run print the same list, the skipped items left out of both, and a
+// `continue` in an inner loop leaves the outer loop running.
+import "afkd"; import "service:manual"; import "std:str"
+
+LABELS :: [ "bug", "", "docs", "wip — 作業中", "", "日本語" ]
+
+keep_labels :: proc(labels: List[str]) -> List[str] {
+  out: List[str] = []
+  for label in labels {
+    if label == "" {
+      continue
+    }
+    if str.starts_with(label, "wip") {
+      continue
+    }
+    out += [ label ]
+  }
+  out
+}
+
+count_pairs :: proc(n: int) -> int {
+  count := 0
+  for i in 0..<n {
+    for j in 0..<n {
+      if i == j {
+        continue
+      }
+      count += 1
+    }
+  }
+  count
+}
+
+KEPT :: keep_labels(LABELS)
+PAIRS :: count_pairs(4)
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo load: #{str.join(KEPT, ",")} #{PAIRS}
+    $ echo run: #{str.join(keep_labels(LABELS), ",")} #{count_pairs(4)}
+  }
+}

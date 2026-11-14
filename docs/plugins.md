@@ -1336,7 +1336,7 @@ with kanban.lock(card) {
 ```
 
 afkd asks your plugin to set the scope up before the block's first statement, and to tear
-it down after its last, however the block ends: at its end, by `return` or `break`, by
+it down after its last, however the block ends: at its end, by `return`, `break` or `continue`, by
 `fail(…)`, by a statement that fails, or by a stop. Nested scopes are torn down innermost
 first. A withable's arguments are checked against its `[[withable.param]]`s at load, as an
 action's are.

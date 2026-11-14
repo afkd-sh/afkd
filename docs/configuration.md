@@ -1666,7 +1666,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_item` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
 
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |
-| scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
+| scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return`, `break` or `continue` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
 | daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a missing required plugin config key, an uninstalled or unimported plugin |
 
 `afkd validate` reports errors only. What loads and runs but may be a mistake is an
@@ -1676,7 +1676,7 @@ a short webhook `secret`, `instances auto` behind a trigger that claims nothing 
 capacity 1, a `monthly` day above 28 or a `fifth_<weekday>`, an unresolved skill, an unknown
 claude model, `password nil`, a sandboxed service whose `work_dir` is not bound, a sandbox that
 lists the scratch dir, a config file for a plugin that is not installed or takes no config, an
-`sh` command a std function covers, code after `return`, `break` or `fail(…)` that never runs,
+`sh` command a std function covers, code after `return`, `break`, `continue` or `fail(…)` that never runs,
 a call whose value is never used, an `as` that renames nothing, and a service a script skips.
 
 ---

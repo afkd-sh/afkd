@@ -240,7 +240,7 @@ fn stmt(stmt: &mut Stmt) {
         StmtKind::Shell(line) => shell(line),
         StmtKind::Block(b) => block(b),
         StmtKind::Decl(d) => decl(d),
-        StmtKind::Break => {}
+        StmtKind::Break | StmtKind::Continue => {}
     }
 }
 

@@ -12,7 +12,7 @@ label :: proc(name: str, urgent: bool) -> str {
   note := if name == "" {
     "—"
   } else {
-    if urgent { io.println(name) } // error: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+    if urgent { io.println(name) } // error: the if is used as a value, but this branch's last line gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
   }
   "#{tag} #{word} #{note}"
 }

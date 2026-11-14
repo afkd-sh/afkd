@@ -304,6 +304,32 @@ fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
 }
 
 #[test]
+fn continue_outside_a_for_is_a_load_error_and_inside_one_validates() {
+    // lang-v2 §7.5: `continue` goes on with the innermost `for`'s next iteration, so outside
+    // one it is one error with its hint, and moved into the loop the same tree validates.
+    let config = |body: &str| main(&service("notes", "manual", "", body));
+    let dir = dir_with_config(&config(
+        "    for word in [ \"夜間\", \"\", \"✓\" ] {\n      $ echo #{word}\n    }\n    continue\n",
+    ));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    for line in [
+        "error: continue outside a for",
+        "hint: remove it: continue goes on with the innermost for's next iteration",
+    ] {
+        assert!(stderr.contains(line), "{line}:\n{stderr}");
+    }
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+
+    let dir = dir_with_config(&config(
+        "    for word in [ \"夜間\", \"\", \"✓\" ] {\n      if word == \"\" {\n        continue\n      }\n      $ echo #{word}\n    }\n",
+    ));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
 fn a_service_kind_from_core_is_one_error_naming_its_service_import() {
     // lang-v2 §3.4: the service kinds are the `service` collection, so `import
     // "core:daily"` is one error at the import whose hint is the `service` import, and the

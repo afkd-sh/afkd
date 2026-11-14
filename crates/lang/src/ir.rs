@@ -393,7 +393,7 @@ impl Stmt {
                 }
             }
             StmtKind::Shell(line) => line.strip_lines(),
-            StmtKind::Break => {}
+            StmtKind::Break | StmtKind::Continue => {}
         }
     }
 }
@@ -471,6 +471,8 @@ pub enum StmtKind {
     Return(Vec<Expr>),
     /// `break`
     Break,
+    /// `continue`
+    Continue,
     /// `fail(…)` on a line of its own, the prelude call that ends the run (§7.10);
     /// `None` for `fail()`.
     Fail(Option<Expr>),

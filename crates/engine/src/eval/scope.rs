@@ -48,7 +48,7 @@ pub(super) enum Withable {
 
 impl Evaluator<'_, '_> {
     /// `with scope { body }`: the body run inside the scope, whose teardown runs
-    /// before the body's end, a `break` or `return` included, leaves it. A scope
+    /// before the body's end, a `break`, `continue` or `return` included, leaves it. A scope
     /// that cannot be set up fails at the `with`, its body not run: a plugin that
     /// refuses to set its scope up among them.
     pub(super) fn with_(
@@ -92,7 +92,7 @@ impl Evaluator<'_, '_> {
             let result = body(self, frame, inner);
             let signal = match &result {
                 Ok(_) => Signal::Proceed,
-                // A `return` or `break` that leaves a value's block is no failure.
+                // A `return`, `break` or `continue` that leaves a value's block is no failure.
                 Err(fault) if fault.unwinds.is_some() => Signal::Proceed,
                 Err(fault) => Signal::Fault(fault.reason.clone()),
             };

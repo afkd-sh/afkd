@@ -1,0 +1,14 @@
+0 日本
+0 ✓
+after 0
+1 日本
+1 ✓
+after 1
+exited 0
+exited 0
+[loop 1]
+[loop 2]
+[unset]
+lane 1
+lane 2
+lane free ✓

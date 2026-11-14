@@ -876,6 +876,20 @@ $ echo stopped after #{time.since(start)}, started #{start}
 - `time.now()` reads the clock, and `time.since(start)` says how long ago that was, as a duration. Both come from `import "std:time"`.
 - A reading interpolates as the date and time in the daemon's zone: `2026-10-09T15:16:00+02:00`.
 
+`continue` skips the rest of one iteration and goes on with the next. This loop passes over the rows already marked done, without an `if` around the rest of its body:
+
+<!-- validate: steps -->
+```afkd
+for row in [ "pricing", "done: support", "日本 — market" ] {
+  if str.starts_with(row, "done:") {
+    continue
+  }
+  $ echo researching #{row}
+}
+```
+
+- `continue` and `break` each act on the innermost `for`, and neither leaves a `parallel` branch.
+
 Full rules: [parameters](reference.md#62-parameters), [`for`](reference.md#46-for), [`time`](reference.md#148-time).
 
 ### 5.3 Returning several values
@@ -1873,7 +1887,7 @@ daemon.afkd:12:9: error: a parallel branch cannot assign failed, declared outsid
   hint: declare a local in the branch with :=, or assign after the parallel
 ```
 
-`return` and `break` never leave a branch either.
+`return`, `break` and `continue` never leave a branch either.
 
 Full rules: [`parallel`](reference.md#411-parallel).
 

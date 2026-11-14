@@ -12,12 +12,12 @@ add :: proc(name: str) -> int {
     .ok(lane) => return lane
     .err(e) => fail("lane: #{e}")
   }
-  0 // warning: code after match never runs // note: each arm of this match returns, breaks or fails (daemon.afkd:11)
+  0 // warning: code after match never runs // note: each arm of this match returns, breaks, continues or fails (daemon.afkd:11)
 }
 
 open_end :: proc(name: str) -> int {
   match lane_of(name) {
     .ok(lane) => lane
-    .err(e) => $ echo #{e} // error: the match is used as a value, but this arm gives nothing // hint: end it on the value it gives, or on return, break or fail(…)
+    .err(e) => $ echo #{e} // error: the match is used as a value, but this arm gives nothing // hint: end it on the value it gives, or on return, break, continue or fail(…)
   }
 }

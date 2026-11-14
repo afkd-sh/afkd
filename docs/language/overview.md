@@ -14,7 +14,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Locals and constants](#locals-and-constants): [inference and annotation](#inference-and-annotation), [value semantics](#value-semantics)
    - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [schemas](#schemas), [nil and optional types](#nil-and-optional-types), [handle types](#handle-types), [the runtime types](#the-runtime-types)
 2. **Control flow and procs**
-   - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return), [`match`](#match)
+   - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`continue`](#continue), [`return`](#return), [`match`](#match)
    - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values), [results](#results), [procs as values](#procs-as-values), [type aliases](#type-aliases)
    - [Failures](#failures): [`fail`](#fail), [checking a failure](#checking-a-failure), [reading a file](#reading-a-file)
 3. **Shell, agents and scopes**
@@ -733,7 +733,7 @@ Statements run in order, top to bottom, and every condition is a `bool`. `if …
 
 ### `if`
 
-Braces are required and parentheses are not. `else` and `else if` go on the same line as the closing `}`. An `if` with an `else` is also a value, the last line of the branch that runs, as `where` below, and every branch gives one type. Without `else` it gives nothing, so used as a value it is a load error. A branch that ends in `return`, `break` or `fail` gives no value and fits beside any other.
+Braces are required and parentheses are not. `else` and `else if` go on the same line as the closing `}`. An `if` with an `else` is also a value, the last line of the branch that runs, as `where` below, and every branch gives one type. Without `else` it gives nothing, so used as a value it is a load error. A branch that ends in `return`, `break`, `continue` or `fail` gives no value and fits beside any other.
 
 ```afkd
 import "afkd"
@@ -835,6 +835,31 @@ fetch :: service(manual) {
 ```
 
 Full rules: [`for`](../lang-v2.md#75-for).
+
+### `continue`
+
+`continue` ends the innermost `for`'s iteration at once and goes on with the next, so a check that rules an item out needs no `if` around the rest of the body. After `if x == nil { continue }`, the rest of the body sees `x` as a value, as after `return`.
+
+```afkd
+import "afkd"
+import "service:manual"
+import "std:str"
+
+REPOS :: [ "api", "", "# web — retired", "日本語-docs" ]
+
+pull :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    for repo in REPOS {
+      if repo == "" || str.starts_with(repo, "#") {
+        continue
+      }
+      $ git -C /srv/#{repo} pull --ff-only
+    }
+  }
+}
+```
+
+Like `break`, it never leaves a `parallel` branch. Full rules: [`for`](../lang-v2.md#75-for).
 
 ### `return`
 
@@ -1850,7 +1875,7 @@ Full rules: [`env`](../lang-v2.md#146-env), [child environment](../lang-v2.md#19
 
 ### Teardown
 
-A scope's teardown runs whenever its block ends: on success, `return`, `break`, `fail`, a failed command, a timeout or a stop. Nested scopes unwind innermost first. An inner scope sees the outer ones: a nested sandbox can only tighten, and env overlays stack.
+A scope's teardown runs whenever its block ends: on success, `return`, `break`, `continue`, `fail`, a failed command, a timeout or a stop. Nested scopes unwind innermost first. An inner scope sees the outer ones: a nested sandbox can only tighten, and env overlays stack.
 
 ```afkd
 import "afkd"
@@ -1903,7 +1928,7 @@ Full rules: [rules](../lang-v2.md#151-rules), [stops, timeouts and teardown](../
 
 ### Branches
 
-In `parallel { ... }` each statement is a branch, and a bare `{ ... }` groups several statements into one. The statement finishes when every branch has. A branch reads outer locals as they were when it started, and its `:=` locals are its own. Assigning an outer local, or `break` or `return` in a branch, is a load error.
+In `parallel { ... }` each statement is a branch, and a bare `{ ... }` groups several statements into one. The statement finishes when every branch has. A branch reads outer locals as they were when it started, and its `:=` locals are its own. Assigning an outer local, or `break`, `continue` or `return` in a branch, is a load error.
 
 ```afkd
 import "afkd"

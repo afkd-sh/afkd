@@ -208,6 +208,7 @@ impl Evaluator<'_, '_> {
         match ctl {
             Ctl::Next => Ok(()),
             Ctl::Break => Err(frame.fault("`break` cannot leave a parallel branch")),
+            Ctl::Continue => Err(frame.fault("`continue` cannot leave a parallel branch")),
             Ctl::Return(_) => Err(frame.fault("`return` cannot leave a parallel branch")),
         }
     }

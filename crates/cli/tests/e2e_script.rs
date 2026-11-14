@@ -237,6 +237,60 @@ main :: proc(args: List[str]) {
 }
 
 #[test]
+fn continue_skips_the_rest_of_an_iteration_in_a_script() {
+    // lang-v2 §7.5: `continue` ends the innermost `for`'s iteration and goes on with the
+    // next. The empty argument and the commented one are skipped, an inner loop's
+    // `continue` leaves the outer loop running, and one inside a `with` ends the scope first.
+    let place = Place::new();
+    let script = place.write(
+        "skip.afkd",
+        r##"import "std:env"
+import "std:io"
+import "std:str"
+
+main :: proc(args: List[str]) {
+  for a in args {
+    if a == "" {
+      continue
+    }
+    if str.starts_with(a, "#") {
+      continue
+    }
+    io.println("arg #{a}")
+  }
+  for i in 0..<3 {
+    for j in 0..<3 {
+      if i == j {
+        continue
+      }
+      io.println("#{i}#{j}")
+    }
+  }
+  for n in [ 1, 2 ] {
+    with env.vars({ SKIP_CASE: "日本 #{n}" }) {
+      $ printf '%s\n' "$SKIP_CASE"
+      continue
+    }
+  }
+  $ printf '%s\n' "${SKIP_CASE-unset}"
+}
+"##,
+    );
+    let out = place.run(&[
+        script.to_str().unwrap(),
+        "feature/x",
+        "",
+        "# skipped",
+        "日本 語 ✓",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "arg feature/x\narg 日本 語 ✓\n01\n02\n10\n12\n20\n21\n日本 1\n日本 2\nunset\n"
+    );
+}
+
+#[test]
 fn a_script_draws_random_values_from_the_operating_system() {
     // §14.20 through the real binary and the real source: every int stays in its range and
     // every number of it comes up, every float stays below 1.0, and two uuids are version 4
@@ -1095,7 +1149,8 @@ impl Place {
 #[test]
 fn piped_lines_are_read_then_nil() {
     // Two lines, the first wide and ended `\r\n`, an empty one, a last one with no newline,
-    // then the closed pipe: each is read whole and then `nil` ends the loop.
+    // then the closed pipe: each is read whole and then `nil` ends the loop, the `break` on
+    // it narrowing the line to a `str` for the rest of the body.
     let place = Place::new();
     let script = place.write(
         "lines.afkd",
@@ -1105,7 +1160,7 @@ main :: proc(args: List[str]) {
   for _ in 0..<10 {
     line := io.read_line("› ")
     if line == nil { break }
-    $ printf '[%s]\n' #{line ?? ""}
+    $ printf '[%s]\n' #{line}
   }
   $ echo eof
 }

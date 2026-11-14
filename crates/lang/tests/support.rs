@@ -451,6 +451,7 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             line(out, depth, &format!("return {}", values.join(", ")));
         }
         StmtKind::Break => line(out, depth, "break"),
+        StmtKind::Continue => line(out, depth, "continue"),
         StmtKind::Block(block) => {
             line(out, depth, "{block}");
             dump_stmts(block, depth + 1, out);
@@ -1018,7 +1019,7 @@ fn hold_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<Holder<'a>>) {
         }
         StmtKind::Block(block) => hold_block(block, out),
         StmtKind::Decl(decl) => hold_decl(decl, out),
-        StmtKind::Break | StmtKind::Shell(_) => {}
+        StmtKind::Break | StmtKind::Continue | StmtKind::Shell(_) => {}
     }
 }
 

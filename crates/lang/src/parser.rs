@@ -2568,6 +2568,10 @@ impl<'s> Parser<'s> {
                 self.bump();
                 StmtKind::Break
             }
+            TokenKind::Kw(Keyword::Continue) => {
+                self.bump();
+                StmtKind::Continue
+            }
             TokenKind::LBrace => StmtKind::Block(self.block()?),
             TokenKind::Shell(_) | TokenKind::ShellOptions(_) => StmtKind::Shell(self.shell_line()),
             TokenKind::Kw(Keyword::Package) => return Err(self.package_line()),

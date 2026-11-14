@@ -325,6 +325,7 @@ fn stmt_names(names: &mut Names<'_>, stmt: &Stmt) {
         | StmtKind::AssignMany { .. }
         | StmtKind::Return(_)
         | StmtKind::Break
+        | StmtKind::Continue
         | StmtKind::Expr(_)
         | StmtKind::Shell(_) => {}
     }

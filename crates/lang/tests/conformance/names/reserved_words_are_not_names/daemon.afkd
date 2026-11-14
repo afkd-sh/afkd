@@ -1,10 +1,12 @@
 // case: fail
 // spec: 2.4, 2.5, 7.2, 7.3
 import "float" // error: directory "float/" cannot be a package: "float" is a reserved word // hint: rename the directory
+import "continue" // error: directory "continue/" cannot be a package: "continue" is a reserved word // hint: rename the directory
 import "@test/kanban" as sh // error: "sh" is a reserved word and cannot be a name // hint: pick another name
 
 queue :: 3 // error: "queue" is a reserved word and cannot be a name // hint: pick another name
 if :: 3 // error: expected a declaration, found `if` // hint: `if` is a reserved word; pick another name
+continue :: 3 // error: expected a declaration, found `continue` // hint: `continue` is a reserved word; pick another name
 _ :: 4 // error: "_" discards a value and declares nothing // hint: give it a name
 delete_key :: 1 // error: "delete_key" is a reserved word and cannot be a name // hint: pick another name
 gate :: proc(len: int) { // error: "len" is a reserved word and cannot be a name // hint: pick another name

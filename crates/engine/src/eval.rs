@@ -278,9 +278,9 @@ pub(crate) struct Fault {
     /// Not a failure: the run's stdout is gone (§14.11), so it ends here as a success
     /// with nothing said.
     pub(crate) ends_quietly: bool,
-    /// Not a failure: a `return` or `break` inside a block of an `if`, `match` or `with`
-    /// whose value is used, leaving through the expression to the statement around it,
-    /// which ends as it (§7.1).
+    /// Not a failure: a `return`, `break` or `continue` inside a block of an `if`, `match` or
+    /// `with` whose value is used, leaving through the expression to the statement around
+    /// it, which ends as it (§7.1).
     unwinds: Option<Box<Ctl>>,
 }
 
@@ -301,11 +301,12 @@ impl Fault {
         }
     }
 
-    /// The unwinding `ctl`, a `return` or `break`, makes out of a value's block at `frame`.
+    /// The unwinding `ctl`, a `return`, `break` or `continue`, makes out of a value's block
+    /// at `frame`.
     fn unwinding(frame: &Frame, ctl: Ctl) -> Self {
         Self {
             unwinds: Some(Box::new(ctl)),
-            ..frame.fault("a return or break left a block whose value is used")
+            ..frame.fault("a return, break or continue left a block whose value is used")
         }
     }
 }
@@ -317,6 +318,8 @@ enum Ctl {
     Next,
     /// Leaves the innermost `for`.
     Break,
+    /// Ends the innermost `for`'s iteration, going on with its next.
+    Continue,
     /// Leaves the proc or slot, with the proc's value if it returns one.
     Return(Option<Val>),
 }
@@ -435,8 +438,8 @@ impl Evaluator<'_, '_> {
         Ok(Ctl::Next)
     }
 
-    /// Runs `stmt`. A `return` or `break` that unwinds out of a value inside it ends it
-    /// as that `return` or `break`.
+    /// Runs `stmt`. A `return`, `break` or `continue` that unwinds out of a value inside it
+    /// ends it as that statement.
     fn stmt(&self, frame: &mut Frame, stmt: &ir::Stmt, ctx: &RunContext) -> Result<Ctl, Fault> {
         match self.run_stmt(frame, stmt, ctx) {
             Err(Fault {
@@ -508,6 +511,7 @@ impl Evaluator<'_, '_> {
                 return Ok(Ctl::Return(value));
             }
             StmtKind::Break => return Ok(Ctl::Break),
+            StmtKind::Continue => return Ok(Ctl::Continue),
             StmtKind::Fail(reason) => return Err(self.fail(frame, reason.as_ref(), ctx)),
             StmtKind::Block(block) => return self.block(frame, block, ctx),
             StmtKind::Shell(line) => self.dollar(frame, line, ctx)?,
@@ -557,9 +561,9 @@ impl Evaluator<'_, '_> {
     }
 
     /// The value `stmts` give in the current scope: their last statement's, an
-    /// expression where the checker sees they give one. A `return` or `break` among them
-    /// unwinds out of the expression they are in to the statement around it, which then
-    /// runs on from its own line.
+    /// expression where the checker sees they give one. A `return`, `break` or `continue`
+    /// among them unwinds out of the expression they are in to the statement around it,
+    /// which then runs on from its own line.
     fn value_of(
         &self,
         frame: &mut Frame,
@@ -669,7 +673,7 @@ impl Evaluator<'_, '_> {
                 for i in lo..hi {
                     let index = Val::Int(i.saturating_sub(lo));
                     match self.iteration(frame, stmt, index, Val::Int(i), ctx)? {
-                        Ctl::Next => {}
+                        Ctl::Next | Ctl::Continue => {}
                         Ctl::Break => break,
                         ret @ Ctl::Return(_) => return Ok(ret),
                     }
@@ -678,7 +682,7 @@ impl Evaluator<'_, '_> {
             Iter::Expr(iter) => {
                 for (key, value) in self.pairs(frame, iter, ctx)? {
                     match self.iteration(frame, stmt, key, value, ctx)? {
-                        Ctl::Next => {}
+                        Ctl::Next | Ctl::Continue => {}
                         Ctl::Break => break,
                         ret @ Ctl::Return(_) => return Ok(ret),
                     }
@@ -932,7 +936,7 @@ impl Evaluator<'_, '_> {
             .closed(id, status, millis(elapsed), None, None, None, None);
         Ok(match ended? {
             Ctl::Return(Some(value)) => value,
-            Ctl::Return(None) | Ctl::Next | Ctl::Break => Val::Unit,
+            Ctl::Return(None) | Ctl::Next | Ctl::Break | Ctl::Continue => Val::Unit,
         })
     }
 

@@ -38,7 +38,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 1. [Lexical structure](#1-lexical-structure): [source files](#11-source-files), [comments](#12-comments), [statements and separators](#13-statements-and-separators), [identifiers](#14-identifiers), [naming conventions](#15-naming-conventions), [reserved words](#16-reserved-words), [literals](#17-literals), [strings](#18-strings)
 2. [Types](#2-types): [the types](#21-the-types), [primitive types](#22-primitive-types), [lists and maps](#23-lists-and-maps), [enums](#24-enums), [structs](#25-structs), [optional types and nil](#26-optional-types-and-nil), [proc types](#27-proc-types), [runtime and agent types](#28-runtime-and-agent-types), [error types](#29-error-types), [plugin handle types](#210-plugin-handle-types), [inference and annotation](#211-inference-and-annotation), [value semantics](#212-value-semantics), [results](#213-results), [aliases](#214-aliases)
 3. [Expressions](#3-expressions): [precedence](#31-precedence), [arithmetic and joining](#32-arithmetic-and-joining), [comparison](#33-comparison), [conditions and logical operators](#34-conditions-and-logical-operators), [fallback](#35-fallback), [field access and indexing](#36-field-access-and-indexing), [calls](#37-calls)
-4. [Statements](#4-statements): [blocks](#41-blocks), [expression statements](#42-expression-statements), [locals](#43-locals), [assignment](#44-assignment), [`if`](#45-if), [`for`](#46-for), [`break`](#47-break), [`return`](#48-return), [`fail`](#49-fail), [shell lines](#410-shell-lines), [`parallel`](#411-parallel), [`with`](#412-with), [failure rules](#413-failure-rules), [`match`](#414-match)
+4. [Statements](#4-statements): [blocks](#41-blocks), [expression statements](#42-expression-statements), [locals](#43-locals), [assignment](#44-assignment), [`if`](#45-if), [`for`](#46-for), [`break` and `continue`](#47-break-and-continue), [`return`](#48-return), [`fail`](#49-fail), [shell lines](#410-shell-lines), [`parallel`](#411-parallel), [`with`](#412-with), [failure rules](#413-failure-rules), [`match`](#414-match)
 
 **Part 2: declarations and definitions**
 
@@ -286,7 +286,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 | Group | Words |
 | --- | --- |
-| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
+| Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
 | Definition kinds | `sandbox` `queue` `service` |
 | Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
 
@@ -794,7 +794,7 @@ local_repo :: proc(path: str) -> Repo {
 - **Writing.** Any type `T` has an optional form `T?`: a parameter, a return value (one of several too), a struct field, a local, and a list or map item may be one. `T??` is an error. `?` binds to the nearest type, so `List[str]?` is an optional list and `List[str?]` a list of optional strings.
 - **Fitting.** A `T` fits where a `T?` is expected; a `T?` does not fit where a `T` is. `nil` is a value only where a `T?` is expected (§1.7), so `x := nil` is an error: `nil` gives a local no type.
 - **Using.** Reading a field of a `T?`, indexing or iterating it, calling it, passing it for a `T`, interpolating it, and using it as an operand or a condition are errors. Check it first, or give a fallback with `??` (§3.5).
-- **Narrowing.** Inside `if x != nil { … }`, `x` is a `T`. So it is in the `else` of `if x == nil`, and in the rest of a block after `if x == nil { return }` or `{ fail(…) }` with no `else`. The condition may combine checks with `&&`, `||`, `!` and parentheses: `x` is narrowed on the right of `x != nil && …`, and after `if a == nil || b == nil { return }`.
+- **Narrowing.** Inside `if x != nil { … }`, `x` is a `T`. So it is in the `else` of `if x == nil`, and in the rest of a block after `if x == nil { return }` or `{ fail(…) }` with no `else`, and in a `for` after `{ break }` or `{ continue }` (§4.7). The condition may combine checks with `&&`, `||`, `!` and parentheses: `x` is narrowed on the right of `x != nil && …`, and after `if a == nil || b == nil { return }`.
 - Only a local or a parameter narrows, never a field path such as `a.b`: copy it into a local first. The exception is the `error` of a local or parameter that is an `afkd.Outcome`, whose fields are read-only: `outcome.error` narrows as `x` does, so `if outcome.error != nil { fail(outcome.error.message) }` checks. An item's `outcomes[0].error` does not. An `=` to the local, or a destructuring that assigns it, ends the narrowing from there on, and a `for` whose body assigns it anywhere has it un-narrowed in the whole loop. `x += 1` keeps it, and so does writing a field through it, `x.f = v`.
 - **Reads that may be nil.** A map read `m["k"]` or `m[k]` is a `T?` for a map of `T`. `env.get(name)` is a `str?`: an unset variable is `nil`, and an empty one is `""`.
 - **Reads that are not.** A key path of literal keys off a constant, `SITES["blog"]["dir"]`, is a plain `T`: its keys are checked at load, so a missing one is a load error. Parentheses do not change that. A computed key, a key held in a name, and a read off a local, a parameter or a literal are `T?`.
@@ -1587,7 +1587,7 @@ nightly :: proc() {
 Statements stand in proc bodies and in code slots, and run in order. The top level of a file holds imports, declarations and the `daemon` block, never a statement.
 
 ```text
-statement = local | assignment | expr_stmt | if_stmt | match_stmt | for_stmt | 'break'
+statement = local | assignment | expr_stmt | if_stmt | match_stmt | for_stmt | 'break' | 'continue'
           | return_stmt | shell_line | parallel_stmt | with_stmt | block
           | local_declaration                              (§5.6)
 ```
@@ -1602,7 +1602,7 @@ block = '{' { statement } '}'
 - A bare block is a statement of its own, and gives nothing. Its main use is grouping several statements into one `parallel` branch (§4.11).
 - A block may also hold `::` declarations, which are visible in the whole block (§5.6).
 - A block whose value is used gives the value of its last statement when that statement is an expression, and no value otherwise. Such a block is the body of a proc that declares one return type, `-> T`, which returns that value (§4.8), and a branch of an `if … else` (§4.5), an arm of a `match` written `=> { … }` (§4.14) or the block of a `with` (§4.12) whose value is used: where a value stands, or as the last statement of a block whose value is used. The statements above the last run first, in the block's scope.
-- An `if … else`, a `match` or a `with` as that last statement gives the value its blocks give. When none of its blocks gives a value, each ending on a statement or on `return`, `break` or `fail(…)`, it is a statement, and the block gives nothing.
+- An `if … else`, a `match` or a `with` as that last statement gives the value its blocks give. When none of its blocks gives a value, each ending on a statement or on `return`, `break`, `continue` or `fail(…)`, it is a statement, and the block gives nothing.
 - A bare `{ … }` where a value stands is a map literal (§2.3), never a block.
 
 <!-- validate: steps -->
@@ -1755,9 +1755,9 @@ if_stmt = 'if' expr block [ 'else' ( if_stmt | block ) ]
 - The condition is a `bool` (§3.4). Braces are required, and parentheses around the condition are not.
 - `else` and `else if` follow the closing `}` on the same line.
 - A check against `nil` narrows a `T?` local or parameter where the check holds (§2.6).
-- When every branch of an `if … else` ends its path, with `return`, `break` or a call typed `!` such as `fail(…)`, code after it never runs, which is a warning.
+- When every branch of an `if … else` ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, code after it never runs, which is a warning.
 - An `if … else` where a value stands is a value: the value of the branch that runs, each branch's block giving its last expression (§4.1). Every branch gives one type. A typed local, a parameter or a return type gives each branch its type, so one branch's `nil` fits a `T?`.
-- A branch that ends its path with `return`, `break` or a call typed `!` such as `fail(…)` gives no value, so it fits beside a branch of any type. Its `return` or `break` leaves the statement the `if` stands in, as it would on a line of its own.
+- A branch that ends its path with `return`, `break`, `continue` or a call typed `!` such as `fail(…)` gives no value, so it fits beside a branch of any type. Its `return`, `break` or `continue` leaves the statement the `if` stands in, as it would on a line of its own.
 - An `if` without `else` gives no value. Where a value stands it is an error, and so is one that ends a block whose value is used when its own block ends on a value.
 - An `if`, `match` or `with` value is code, so a constant, a parameter's default and a setting, which are known at load, cannot be one (§5.2, §6.1).
 
@@ -1804,10 +1804,10 @@ settle :: proc(verdict: Verdict, hint: str?) {
 - `` expected `{`, found `<token>` ``, for a condition with no braced block after it.
 - `` `else` must follow `}` on the same line ``. Hint: ``write `} else {` ``, or ``write `} else if … {` ``.
 - `` `else` without `if` ``. Hint: ``` `else` follows an `if` block's `}` on the same line ```.
-- Warning: `code after if/else never runs`, with the note `each branch of this if/else returns, breaks or fails`.
+- Warning: `code after if/else never runs`, with the note `each branch of this if/else returns, breaks, continues or fails`.
 - `an if used as a value needs an else`, at `if`. Hint: `add an else that gives a value: if <condition> { … } else { … }`, the condition copied from the source.
 - `expected <first>, found <later>`, at the value of a later branch of another type, as in `expected str, found int`, with the note `the first branch gives <first> (<path>:<line>)`. Where a type is expected of the whole `if`, each branch is checked against it, with that type's note, as `local count is declared here (<path>:<line>)`. A branch that ends on an `if`, `match` or `with` of another type has the hint `end it on <first>, as the first branch does`, as in `end it on an int, as the first branch does`.
-- `the if is used as a value, but this branch's last line gives nothing`, at the branch's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break or fail(…)`.
+- `the if is used as a value, but this branch's last line gives nothing`, at the branch's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break, continue or fail(…)`.
 
 ### 4.6 `for`
 
@@ -1860,11 +1860,13 @@ The sites print in the order `blog`, `web-ui`, `日本`.
 - ``a `for` runs only inside a proc or a slot``, at the top level. Hint: `write each definition out, and put the part they repeat in a proc they call`.
 - `` `while` is not a keyword `` (§1.6), and `` `..` is not an operator `` (§1.7).
 
-### 4.7 `break`
+### 4.7 `break` and `continue`
 
 - `break` leaves the innermost `for`.
-- It never leaves a `parallel` branch (§4.11).
-- Code after a `break` in the same block never runs, which is a warning.
+- `continue` ends the innermost `for`'s iteration and goes on with its next.
+- Each is a statement of a `for` only, and never leaves a `parallel` branch (§4.11), a `parallel for`'s body included, whose `for` is the branch.
+- Code after a `break` or a `continue` in the same block never runs, which is a warning.
+- The rest of a block after `if x == nil { continue }` or `{ break }` with no `else` sees `x` narrowed (§2.6), as after `{ return }`.
 
 <!-- validate: steps -->
 ```afkd
@@ -1878,11 +1880,25 @@ for attempt in 0..<5 {
 }
 ```
 
+A `continue` skips the rest of one iteration. Here a blank line or a comment in the hosts file is passed over, and every other host is reached:
+
+<!-- validate: steps -->
+```afkd
+for line in str.lines(fs.read_file("hosts.txt") ?? "") {
+  host := str.trim(line)
+  if host == "" || str.starts_with(host, "#") {
+    continue
+  }
+  $ ssh #{host} uptime
+}
+```
+
 **Errors**
 
 - `break outside a for`. Hint: `remove it: break ends the innermost for`.
-- `break cannot leave a parallel branch`. Hint: `a branch ends at the end of its block; skip the rest with if`.
-- Warning: `code after break never runs`, with the note `break leaves the loop here`.
+- `continue outside a for`. Hint: `remove it: continue goes on with the innermost for's next iteration`.
+- `break cannot leave a parallel branch` and `continue cannot leave a parallel branch`. Hint: `a branch ends at the end of its block; skip the rest with if`.
+- Warning: `code after break never runs`, with the note `break leaves the loop here`, and `code after continue never runs`, with the note `continue goes on with the next iteration here`.
 
 ### 4.8 `return`
 
@@ -2053,7 +2069,7 @@ parallel_stmt = 'parallel' [ '(' 'max' '=' expr ')' ] ( block | for_stmt )
 - The statement ends when every branch has. A branch fails only when something in it faults (§4.13): a `$` line, a `fail(…)`, a failed proc or a run-time fault. A call whose failed value it drops does not fail it.
 - The first branch to fail cancels the rest, and the statement fails, which fails the run. Running commands get SIGTERM, then SIGKILL after 10 seconds, and agents are stopped.
 - A branch reads the outer locals as they were when it started. It never assigns one; a local it declares with `:=` is its own.
-- `return` and `break` never leave a branch.
+- `return`, `break` and `continue` never leave a branch.
 - `parallel` is a statement only, and gives no value.
 
 <!-- validate: steps -->
@@ -2079,7 +2095,7 @@ parallel(max=2) for site in sites {
 - `` `parallel` takes only `max=N` ``. Hint: ``` `parallel(max=2) { ... }` runs at most two branches at once ```.
 - `max must be at least 1, not 0`. Hint: `give max 1 or more, or drop it to start every branch at once`. A `max` known only at run time fails the run with the same message, before any branch starts.
 - `a parallel branch cannot assign <name>, declared outside it`, with a note at the declaration. Hint: `declare a local in the branch with :=, or assign after the parallel`.
-- `return cannot leave a parallel branch` and `break cannot leave a parallel branch` (§4.7, §4.8).
+- `return cannot leave a parallel branch`, `break cannot leave a parallel branch` and `continue cannot leave a parallel branch` (§4.7, §4.8).
 
 ### 4.12 `with`
 
@@ -2091,7 +2107,7 @@ with_stmt = 'with' expr block
 
 - `with` takes exactly one expression of type `afkd.Scope`, then a block. An `afkd.Scope` comes only from a withable, and is valid only directly after `with`: a withable as a statement, assigned or passed is an error.
 - The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); `fs.temp_dir()`, which makes a new directory under the run's scratch dir, moves the current directory into it, and removes it at teardown; `fs.lock(path)`, which holds an exclusive lock on the file `path` for the block; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.3's, §14.4's and §14.5's.
-- Teardown runs when the block ends for any reason: success, `return`, `break`, `fail(…)`, a failure of the run, a timeout or a stop.
+- Teardown runs when the block ends for any reason: success, `return`, `break`, `continue`, `fail(…)`, a failure of the run, a timeout or a stop.
 - A `with` where a value stands is a value: its block's value (§4.1), given once its teardown has run. `version := with git.worktree("origin/master") { fs.read_file("VERSION") ?? "" }` reads the file inside the worktree, and the worktree is gone by the time `version` holds it.
 - Scopes nest, and an inner scope sees the outer ones: sandboxes meet, env overlays stack with the inner value winning, and the current directory moves into a worktree or a temp dir.
 - Everything called inside the block runs in the scope, procs and agent calls included.
@@ -2130,7 +2146,7 @@ deploy :: service(manual) {
 - `expected afkd.Sandbox, found str`, and the like, for a withable's argument of the wrong type.
 - `every slot of service "<name>" runs inside the same sandbox(<sandbox>)`. Hint: `use the service's sandbox setting, which applies the sandbox to every slot`. For `env.vars(…)` the hint is `use the service's env setting, which applies the env overlay to every slot`.
 - `every run of service "<name>" runs inside queue(<lane>)`. Hint: `write queue <lane> on the service, which puts every run on the lane`, or, when the service's `queue` already names that lane, `remove the with: the service's queue setting already puts every run on <lane>`.
-- `the with is used as a value, but its last line gives nothing`, at the block's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break or fail(…)`.
+- `the with is used as a value, but its last line gives nothing`, at the block's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break, continue or fail(…)`.
 
 ### 4.13 Failure rules
 
@@ -2219,9 +2235,9 @@ place      = name | '_'
 - `_` alone takes every case no arm above it names, and is the last arm.
 - Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of an enclosing block or the package. Two arms may each bind the same name.
 - Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
-- A `match` each of whose arms ends its path, with `return`, `break` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
+- A `match` each of whose arms ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
-- A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { .ok(v) => v; .err(_) => 0 }`. An arm that ends its path with `return`, `break` or `fail(…)` gives no value and fits beside the others, so `.err(e) => fail(…)` stands next to `.ok(v) => v`.
+- A `match` where a value stands is a value: the value of the arm that runs, an arm's `=> v` or the last expression of its `=> { … }` block (§4.1), all of one type: `lane := match r { .ok(v) => v; .err(_) => 0 }`. An arm that ends its path with `return`, `break`, `continue` or `fail(…)` gives no value and fits beside the others, so `.err(e) => fail(…)` stands next to `.ok(v) => v`.
 - `match` is a keyword where a statement starts and no `::`, `:=`, `=`, `:`, `,`, `.`, `+=` or `-=` follows it, and where a value stands and a value follows it, but not a `(` that touches it. Elsewhere it is a name: fswatch's `match` setting (§11.6) and `re.match` (§14.14) keep the word. It is reserved, so `match := 1` is an error.
 - `afkd fmt` puts each arm on a line of its own, and keeps the comments between arms.
 
@@ -2275,9 +2291,9 @@ label :: proc(name: str) -> str {
 - `.failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `.failed carries 2 values` for `.failed` alone. Hint: `write .failed(_, _)`, a `_` for each value. For a member that carries none, `.queued(x)`, it is `.queued carries no values`, hint `write .queued`. On a result it is `.ok carries 1 value, found 2`, and `.ok carries 1 value` for `.ok` alone, hint `write .ok(_)`.
 - A missing member that carries values is written with its places in the coverage hint: `match does not cover .failed`, hint `add an arm for it: .failed(_, _) => …, or _ => … for the rest`.
 - `"<name>" is already declared`, for an arm that binds a name in scope (§4.3).
-- Warning: `code after match never runs`, with the note `each arm of this match returns, breaks or fails`.
+- Warning: `code after match never runs`, with the note `each arm of this match returns, breaks, continues or fails`.
 - `expected <first>, found <later>`, at the value of a later arm of another type, as in `expected int, found str`, with the note `the first arm gives <first> (<path>:<line>)`.
-- `the match is used as a value, but this arm gives nothing`, at the arm's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break or fail(…)`.
+- `the match is used as a value, but this arm gives nothing`, at the arm's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break, continue or fail(…)`.
 
 ## 5. Declarations and constants
 
@@ -3866,7 +3882,7 @@ _ = afkd.reset_capacity("heavy")
 
 `with queue(q) { … }` runs one block of a run on one place of lane `q`, so a run that needs the lane for one step, a build or a GPU job, takes it for that step alone and the rest of the run stays off it.
 
-- **Wait, hold, give back.** The block waits for a place on the lane, holds it while it runs, and gives it back when it ends for any reason, as every withable's teardown runs (§4.12): success, `return`, `break`, `fail(…)`, a failure, a timeout or a stop.
+- **Wait, hold, give back.** The block waits for a place on the lane, holds it while it runs, and gives it back when it ends for any reason, as every withable's teardown runs (§4.12): success, `return`, `break`, `continue`, `fail(…)`, a failure, a timeout or a stop.
 - **Order.** A waiting block is ordered as a waiting run is (§9.2), in the same line: by its service's `priority`, `normal` when the service has none, then by arrival.
 - **Capacity.** A block holding a place counts against the lane's capacity as a run does. A paused lane holds the block, and a capacity set by `afkd.set_capacity`, the CLI or the dashboard lets it in (§9.3).
 - **A lane the run holds.** A block on a lane the run already holds, through its service's `queue` or an enclosing `with queue(…)`, goes straight through and takes no second place, so a lane of capacity 1 never waits on itself. The `parallel` branches inside such a block hold it too. `on_start` and `on_stop` hold no lane, so a block in them waits for its place.
@@ -6953,7 +6969,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Types | every expression, argument, return value and setting value; enums and `.member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
 | Constants | values not known at load; cycles; faults while evaluating; size and nesting bounds | §5.2 |
 | Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; recursion; expression statements | §4.2, §4.3, §4.8, §6 |
-| Statements | assignment; `if`, `for`, `break` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
+| Statements | assignment; `if`, `for`, `break`, `continue` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
 | Agents | the retired form; arguments of another kind; `timeout`; `session=.per_item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; `priority` without a lane | §8, §9 |
@@ -6969,7 +6985,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | Rule | Warning | Section |
 | --- | --- | --- |
 | `unused-value` | `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
-| `never-runs` | `code after fail(…) never runs`, and the same after a call of a `-> !` proc (`code after die(…) never runs`), `return`, `break` and `if/else` | §4.7 to §4.9, §4.5, §6.1 |
+| `never-runs` | `code after fail(…) never runs`, and the same after a call of a `-> !` proc (`code after die(…) never runs`), `return`, `break`, `continue` and `if/else` | §4.7 to §4.9, §4.5, §6.1 |
 | `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
 | `pascal-case` | `<kind> "<name>" is PascalCase, not Ada_Case`, as in `struct "DeployTarget" is PascalCase, not Ada_Case`, with the hint `rename it to "Deploy_Target"` | §1.5 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
@@ -7081,7 +7097,7 @@ deploy :: service(manual) {
 ### 17.6 Stops, timeouts and teardown
 
 - **Faults.** A run that fails ends with its fault, which names where it happened: `<file>:<line>: <reason>`, the line of the statement that was running, in that statement's file. A fault inside a proc names the proc's line, and reaches every caller unchanged.
-- **Teardown.** Every open `with` scope tears down when its block ends, for any reason: success, `return`, `break`, `fail(…)`, a fault, a timeout or a stop. Nested scopes tear down innermost first (§4.12).
+- **Teardown.** Every open `with` scope tears down when its block ends, for any reason: success, `return`, `break`, `continue`, `fail(…)`, a fault, a timeout or a stop. Nested scopes tear down innermost first (§4.12).
 - **Deferred actions.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)` are queued, and sent when the slot's code ends, whether it ended well or not (§14.6). A proc has no service of its own, so a call in a proc on the service that runs it is sent when the slot that called the proc ends.
 - **Stops drain.** A stop or a restart of a service during a run, from `afkd stop`, the dashboard or `afkd.stop`, and a quit of the daemon, let the run finish. The step that is running is not signalled and runs to its end, and so does every statement after it. A `time.sleep`, and an `afkd.*` call's wait, return at once. No further attempt, poll or claim starts. The run decides its own outcome, and a tracker's hooks run as they would have. Then `on_stop` runs to its end, and the service stops, or starts again after a restart.
 - **Lane waits.** A `with queue(…)` block waiting for its place is a wait too: a stop or a drain ends it, and the run fails at the `with` with `stopped while waiting on queue <lane>`, its block not run (§9.4).

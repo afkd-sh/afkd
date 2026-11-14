@@ -1,7 +1,7 @@
 // case: fail
 // spec: 7.4, 7.7
-// A `return` or `break` inside an `if` used as a value leaves the statement around it,
-// so inside a `parallel` branch it is the error it is on a line of its own (§7.7).
+// A `return`, `break` or `continue` inside an `if` used as a value leaves the statement
+// around it, so inside a `parallel` branch it is the error it is on a line of its own (§7.7).
 import "std:io"
 
 fan :: proc(names: List[str]) -> int {
@@ -13,8 +13,13 @@ fan :: proc(names: List[str]) -> int {
     for name in names {
       word := if name == "ops" { break } else { name }
       io.println(word)
+      tag := if name == "" { continue } else { "#{name} ✓" }
+      io.println(tag)
     }
     io.println(if len(names) == 0 { break } else { "日本" }) // error: break cannot leave a parallel branch // hint: a branch ends at the end of its block; skip the rest with if
+  }
+  parallel for name in names {
+    io.println(if name == "" { continue } else { name }) // error: continue cannot leave a parallel branch // hint: a branch ends at the end of its block; skip the rest with if
   }
   len(names)
 }

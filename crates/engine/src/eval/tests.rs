@@ -2356,7 +2356,7 @@ struct WayOut {
 }
 
 /// Every (scope kind) × (way out of its block): the block's end, `return` from a proc,
-/// `break`, `fail`, `?? fail`, a failing `$` line, a timed-out `sh` read and failed, a
+/// `break`, `continue`, `fail`, `?? fail`, a failing `$` line, a timed-out `sh` read and failed, a
 /// plugin action the plugin refuses, and a stop mid-block. Each sets up once, tears down
 /// once, runs nothing after the way out, and a worktree's and a lane's node close as the run
 /// ended; a lane's place is given back, so the lane is free after every way out. A setup
@@ -2381,6 +2381,20 @@ fn every_scope_tears_down_however_its_block_ends() {
         },
         WayOut {
             body: "for _ in [ 1, 2 ] {\n  with SCOPE {\n    break\n    $ echo never\n  }\n}\n$ echo after",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+        },
+        WayOut {
+            body: "for _ in [ 1 ] {\n  with SCOPE {\n    continue\n    $ echo never\n  }\n}\n$ echo after",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+        },
+        WayOut {
+            body: "for _ in [ 1 ] {\n  n := with SCOPE {\n    if len(\"日本\") > 0 { continue } else { 1 }\n  }\n  $ echo never #{n}\n}\n$ echo after",
             rest: "",
             script: |_| {},
             stops: false,

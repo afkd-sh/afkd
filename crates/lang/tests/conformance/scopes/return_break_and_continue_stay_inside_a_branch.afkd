@@ -1,5 +1,5 @@
 // case: fail
-// spec: 7.7
+// spec: 7.5, 7.7
 
 
 early :: proc(xs: List[str]) {
@@ -7,13 +7,22 @@ early :: proc(xs: List[str]) {
     parallel {
       break // error: break cannot leave a parallel branch // hint: a branch ends at the end of its block; skip the rest with if
       return // error: return cannot leave a parallel branch // hint: return after the parallel
+      continue // error: continue cannot leave a parallel branch // hint: a branch ends at the end of its block; skip the rest with if
     }
   }
   parallel for x in xs {
     for y in xs {
       if y == x { break }
+      if y == "" { continue }
     }
     break // error: break cannot leave a parallel branch // hint: a branch ends at the end of its block; skip the rest with if
   }
+  parallel for x in xs {
+    continue // error: continue cannot leave a parallel branch // hint: a branch ends at the end of its block; skip the rest with if
+  }
   break // error: break outside a for // hint: remove it: break ends the innermost for
+}
+
+late :: proc() {
+  continue // error: continue outside a for // hint: remove it: continue goes on with the innermost for's next iteration
 }

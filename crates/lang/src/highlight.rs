@@ -162,6 +162,7 @@ fn paint_of(kind: &TokenKind) -> Paint<'_> {
             | Keyword::In
             | Keyword::Return
             | Keyword::Break
+            | Keyword::Continue
             | Keyword::With
             | Keyword::Parallel
             | Keyword::Struct

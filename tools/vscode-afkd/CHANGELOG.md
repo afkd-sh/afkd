@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.0
+
+- `continue`, which goes on with a `for`'s next iteration, paints as `break` does, a
+  control keyword.
+
 ## 0.12.0
 
 - `fn.partial`, which sets some of a proc's parameters, paints as any package's function

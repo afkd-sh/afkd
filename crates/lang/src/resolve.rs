@@ -58,7 +58,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 37] = [
+const RESERVED: [&str; 38] = [
     "package",
     "import",
     "proc",
@@ -69,6 +69,7 @@ const RESERVED: [&str; 37] = [
     "in",
     "return",
     "break",
+    "continue",
     "with",
     "parallel",
     "struct",
@@ -2322,7 +2323,7 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_expr(w, value, VALUE);
                 }
             }
-            StmtKind::Break => {}
+            StmtKind::Break | StmtKind::Continue => {}
             StmtKind::Shell(line) => self.walk_shell(w, line),
             StmtKind::Block(block) => self.walk_block(w, block),
             StmtKind::Expr(value) => self.walk_expr(w, value, VALUE),

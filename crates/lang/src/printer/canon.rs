@@ -240,7 +240,7 @@ impl Canon {
             }
             StmtKind::Block(block) => self.block(block),
             StmtKind::Decl(decl) => self.decl(decl),
-            StmtKind::Break | StmtKind::Shell(_) => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Shell(_) => {}
         }
         dollar(stmt);
     }

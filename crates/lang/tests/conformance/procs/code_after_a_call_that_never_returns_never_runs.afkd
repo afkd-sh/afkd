@@ -25,6 +25,6 @@ after_if :: proc(ok: bool) -> int {
   } else {
     fail("not ok")
   }
-  // warning-next: code after if/else never runs // note: each branch of this if/else returns, breaks or fails (daemon.afkd:23)
+  // warning-next: code after if/else never runs // note: each branch of this if/else returns, breaks, continues or fails (daemon.afkd:23)
   1
 }

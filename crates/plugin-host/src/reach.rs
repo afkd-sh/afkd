@@ -189,7 +189,7 @@ fn stmt_refs(
         }
         ir::StmtKind::Block(body) => block_refs(body, config, refs, seen_workflows),
         ir::StmtKind::Shell(line) => shell_refs(line, config, refs, seen_workflows),
-        ir::StmtKind::Break => {}
+        ir::StmtKind::Break | ir::StmtKind::Continue => {}
     }
 }
 

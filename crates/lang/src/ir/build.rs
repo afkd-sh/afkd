@@ -1487,6 +1487,7 @@ impl<'a> Builder<'a> {
                     .collect(),
             ),
             ast::StmtKind::Break => StmtKind::Break,
+            ast::StmtKind::Continue => StmtKind::Continue,
             ast::StmtKind::Block(block) => StmtKind::Block(self.block(cx, block)),
             ast::StmtKind::Expr(value) => match value.fail_call() {
                 Some(reason) => StmtKind::Fail(reason.map(|reason| self.expr(cx, reason, VALUE))),

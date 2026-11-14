@@ -2711,9 +2711,9 @@ impl<'a> Checker<'a> {
             }
             StmtKind::If(first) => {
                 self.if_value(sc, first, Want::Nothing, false);
-                // `if x == nil { return }`: the rest of the block runs only when the
-                // condition was false.
-                if first.else_.is_none() && self.terminates(sc.file, &first.then) {
+                // `if x == nil { return }`, or `{ break }` or `{ continue }` in a loop: the
+                // rest of the block runs only when the condition was false.
+                if first.else_.is_none() && self.block_ends(sc.file, &first.then, true).is_some() {
                     let (_, otherwise) = Self::nil_facts(sc, &first.cond);
                     sc.narrowed.extend(otherwise);
                 }
@@ -2727,24 +2727,13 @@ impl<'a> Checker<'a> {
                 self.with_value(sc, scope, body, Want::Nothing, false);
             }
             StmtKind::Return(values) => self.ret(sc, stmt.span, values),
-            StmtKind::Break => {
-                if sc.loops.last().is_some_and(|&n| n > 0) {
-                    return;
-                }
-                // A `parallel for`'s `for` is the branch, not a loop its body breaks.
-                let (message, hint) = if sc.branch > 0 {
-                    (
-                        "break cannot leave a parallel branch",
-                        "a branch ends at the end of its block; skip the rest with if",
-                    )
-                } else {
-                    (
-                        "break outside a for",
-                        "remove it: break ends the innermost for",
-                    )
-                };
-                self.push(sc.file, Diagnostic::error(stmt.span, message).hint(hint));
-            }
+            StmtKind::Break => self.loop_exit(sc, stmt.span, "break", "ends the innermost for"),
+            StmtKind::Continue => self.loop_exit(
+                sc,
+                stmt.span,
+                "continue",
+                "goes on with the innermost for's next iteration",
+            ),
             StmtKind::Shell(line) => self.shell_line(sc, line),
             StmtKind::Block(block) => self.block(sc, block),
             StmtKind::Expr(value) => self.expr_stmt(sc, value),
@@ -3875,6 +3864,23 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
+    /// §7.5: `word`, a `break` or `continue` at `span`, which `does` what its hint says, is
+    /// an error outside a `for` of the proc, slot or branch it is in.
+    fn loop_exit(&mut self, sc: &Scope<'a>, span: Span, word: &str, does: &str) {
+        if sc.loops.last().is_some_and(|&n| n > 0) {
+            return;
+        }
+        // A `parallel for`'s `for` is the branch, not a loop its body leaves.
+        let diag = if sc.branch > 0 {
+            Diagnostic::error(span, format!("{word} cannot leave a parallel branch"))
+                .hint("a branch ends at the end of its block; skip the rest with if")
+        } else {
+            Diagnostic::error(span, format!("{word} outside a for"))
+                .hint(format!("remove it: {word} {does}"))
+        };
+        self.push(sc.file, diag);
+    }
+
     /// §7.6: whether every path through `block`, in `file`, ends in a `return` or a
     /// statement that is a call typed `!`.
     fn terminates(&self, file: FileId, block: &Block) -> bool {
@@ -3882,12 +3888,13 @@ impl<'a> Checker<'a> {
     }
 
     /// What `stmt`, in `file`, ends every path with, if it does: a `return` or a statement
-    /// that is a call typed `!`, and a `break` when `breaks`. Asked once `stmt` is walked,
-    /// so the calls in it typed `!` are noted.
+    /// that is a call typed `!`, and a `break` or `continue` when `breaks`. Asked once `stmt`
+    /// is walked, so the calls in it typed `!` are noted.
     fn ends(&self, file: FileId, stmt: &Stmt, breaks: bool) -> Option<End> {
         let kind = match &stmt.kind {
             StmtKind::Return(_) => EndKind::Return,
             StmtKind::Break if breaks => EndKind::Break,
+            StmtKind::Continue if breaks => EndKind::Continue,
             StmtKind::Expr(value) if value.fail_call().is_some() => EndKind::Fail,
             StmtKind::Expr(value) => {
                 let call = strip_parens(value);
@@ -3948,6 +3955,7 @@ impl<'a> Checker<'a> {
         let after = match end.kind {
             EndKind::Return => "return".to_owned(),
             EndKind::Break => "break".to_owned(),
+            EndKind::Continue => "continue".to_owned(),
             EndKind::Fail => "fail(…)".to_owned(),
             EndKind::Call(callee) => call(callee),
             EndKind::If => "if/else".to_owned(),
@@ -3959,10 +3967,15 @@ impl<'a> Checker<'a> {
             }
             EndKind::Return => "return ends the slot here".to_owned(),
             EndKind::Break => "break leaves the loop here".to_owned(),
+            EndKind::Continue => "continue goes on with the next iteration here".to_owned(),
             EndKind::Fail => "fail(…) ends the run here".to_owned(),
             EndKind::Call(callee) => format!("{} ends the run here", call(callee)),
-            EndKind::If => "each branch of this if/else returns, breaks or fails".to_owned(),
-            EndKind::Match => "each arm of this match returns, breaks or fails".to_owned(),
+            EndKind::If => {
+                "each branch of this if/else returns, breaks, continues or fails".to_owned()
+            }
+            EndKind::Match => {
+                "each arm of this match returns, breaks, continues or fails".to_owned()
+            }
         };
         let note = format!("{note} {}", self.at(sc.file, end.span));
         self.push(
@@ -8625,7 +8638,8 @@ pub(crate) fn is_nil(expr: &Expr) -> bool {
 #[derive(Debug, Clone, Copy)]
 struct End {
     kind: EndKind,
-    /// The statement that ended them: the `return`, `break` or `fail(…)`, or the `if`.
+    /// The statement that ended them: the `return`, `break`, `continue` or `fail(…)`, or the
+    /// `if`.
     span: Span,
 }
 
@@ -8633,6 +8647,7 @@ struct End {
 enum EndKind {
     Return,
     Break,
+    Continue,
     Fail,
     /// A call of a proc that returns `!` (§8.1), with its callee's span.
     Call(Span),

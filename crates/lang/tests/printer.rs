@@ -1416,7 +1416,7 @@ fn nested_lists_wrap_outer_first() {
 
 #[test]
 fn a_one_line_block_stays_on_one_line() {
-    let before = r"watch :: service(webhook) {
+    let before = r#"watch :: service(webhook) {
   on_run proc(run: afkd.Run) {   task(run)   }
 }
 
@@ -1424,11 +1424,15 @@ retry :: proc(ok: bool) {
   for _ in 0..<3 {
     if ok {break}
   }
+  for name in [ "日本", "" ] {
+    if name == ""   {   continue   }
+    fetch(name)
+  }
 }
 
 heavy :: queue {capacity 2}
-";
-    let after = r"watch :: service(webhook) {
+"#;
+    let after = r#"watch :: service(webhook) {
   on_run proc(run: afkd.Run) { task(run) }
 }
 
@@ -1436,10 +1440,14 @@ retry :: proc(ok: bool) {
   for _ in 0..<3 {
     if ok { break }
   }
+  for name in [ "日本", "" ] {
+    if name == "" { continue }
+    fetch(name)
+  }
 }
 
 heavy :: queue { capacity 2 }
-";
+"#;
     assert_format_keeps_values(before, after);
 }
 

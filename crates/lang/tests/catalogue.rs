@@ -1685,6 +1685,16 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  break\n}\n",
         ),
         main_case(
+            "check/continue_leaves_a_branch",
+            "continue cannot leave a parallel branch",
+            "go :: proc(xs: List[str]) {\n  parallel for x in xs {\n    continue\n  }\n}\n",
+        ),
+        main_case(
+            "check/continue_outside_a_for",
+            "continue outside a for",
+            "go :: proc() {\n  continue\n}\n",
+        ),
+        main_case(
             "check/expression_statement",
             "must be a call",
             "go :: proc(n: int) {\n  n + 1\n}\n",
@@ -3220,7 +3230,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 435;
+const SITES: usize = 436;
 
 #[test]
 fn the_catalogue_covers_every_site() {

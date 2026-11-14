@@ -235,7 +235,7 @@ impl<'t> Tree<'t> {
             StmtKind::Block(block) => self.block(block),
             StmtKind::Decl(decl) => self.nodes[at].description = self.decl_parts(&mut decl.value),
             // A string's `#{…}`s hold no recorded comment.
-            StmtKind::Break | StmtKind::Shell(_) => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Shell(_) => {}
         }
     }
 
