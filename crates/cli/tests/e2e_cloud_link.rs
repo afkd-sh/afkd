@@ -891,6 +891,126 @@ fn a_runs_queue_wait_start_and_end_each_send_its_line_and_its_trace_follows() {
     assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
 }
 
+/// A configuration whose `broken`, run by hand, fails until the file `cloud-fixed` is there.
+const CLOUD_BROKEN: &str = r#"import "afkd"; import "service:interval"
+
+// @MARKER@ — 失败 until cloud-fixed is there
+broken :: service(interval) {
+  every    1h
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ test -e cloud-fixed
+  }
+}
+"#;
+
+/// The time now, in epoch ms.
+fn now_ms() -> u64 {
+    let since = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("after the epoch");
+    u64::try_from(since.as_millis()).expect("epoch ms fit a u64")
+}
+
+#[test]
+fn a_failing_services_line_tells_its_failures_and_next_try_until_a_run_ends_ok() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afk", CLOUD_BROKEN)])],
+    ));
+    let daemon = start_daemon(home.path());
+    eventually_sent(
+        home.path(),
+        &server,
+        "a lines frame names broken idle",
+        || {
+            server
+                .lines()
+                .iter()
+                .any(|frame| line_of(frame, "broken")["state"] == "idle")
+        },
+    );
+    let run_by_hand = || {
+        let run = run_subcommand_args(home.path(), &["run", "develop/broken"]);
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    };
+    let failed = |count: u64| {
+        server.lines().into_iter().find(|frame| {
+            let line = line_of(frame, "broken");
+            line["state"] == "idle" && line["failures"] == count && line["next_ms"].is_u64()
+        })
+    };
+
+    // Its first run fails: the line idles with one failure and the hour its trigger waits.
+    let began = now_ms();
+    run_by_hand();
+    eventually_sent(
+        home.path(),
+        &server,
+        "a lines frame names broken idle with one failure and its next try",
+        || failed(1).is_some(),
+    );
+    let seen = now_ms();
+    let line = line_of(&failed(1).expect("the frame just seen"), "broken");
+    let next = line["next_ms"].as_u64().expect("a next try");
+    let hour = 3_600_000;
+    assert!(
+        (began + hour - 1000..=seen + hour + 1000).contains(&next),
+        "the next try {next} is an hour after the run, between {began} and {seen}: {line}"
+    );
+
+    // Its second run fails too, then one ends ok with the file there.
+    run_by_hand();
+    eventually_sent(
+        home.path(),
+        &server,
+        "a lines frame names broken idle with two failures",
+        || failed(2).is_some(),
+    );
+    fs::write(home.path().join("cloud-fixed"), "").expect("fix the service");
+    run_by_hand();
+    eventually_sent(
+        home.path(),
+        &server,
+        "the last lines frame names broken idle without failures after a third run",
+        || {
+            let frames = server.lines();
+            let runs = frames
+                .iter()
+                .filter(|frame| line_of(frame, "broken")["state"] == "running")
+                .count();
+            let last = frames.last().map(|frame| line_of(frame, "broken"));
+            runs >= 3
+                && last.is_some_and(|last| {
+                    last["state"] == "idle"
+                        && last.get("failures").is_none()
+                        && last.get("next_ms").is_none()
+                })
+        },
+    );
+    drain(daemon);
+
+    // A running retry carries neither field, however many failed before it.
+    for frame in server.lines() {
+        let line = line_of(&frame, "broken");
+        if line["state"] == "running" {
+            assert!(
+                line.get("failures").is_none() && line.get("next_ms").is_none(),
+                "{line}"
+            );
+        }
+    }
+    assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
+}
+
 /// A configuration whose `stepper` builds in the proc `build_step`, whose `$` line writes
 /// `stepping` and waits for the file `gate`.
 const CLOUD_STEPS: &str = r#"import "afkd"; import "service:interval"

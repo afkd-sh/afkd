@@ -12,6 +12,7 @@
 //! where every run is without the events it missed.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -80,10 +81,12 @@ impl TraceSink for FeedTraceSink {
     }
 }
 
-/// One service's place in the feed: its line, the run in flight, and whether it is armed.
+/// One service's place in the feed: its line, the run in flight, whether it is armed, and how
+/// its runs have failed.
 #[derive(Debug, Clone)]
 struct Entry {
-    /// The line as the frame carries it.
+    /// The line as the frame carries it, before [`line`](Self::line) adds the failures: its
+    /// `failures` and `next_ms` stay unset here.
     line: Line,
     /// The run in flight, its start and its issue, while there is one: what a wait inside it
     /// comes back to.
@@ -91,6 +94,27 @@ struct Entry {
     /// Whether the service is armed: one the last reload did not load, an `instances auto` copy,
     /// is listed only while it is.
     armed: bool,
+    /// How many runs in a row ended failed: one more at each failed end, back to 0 when a run
+    /// ends ok or the service is armed.
+    failures: u32,
+    /// When the trigger next checks (epoch ms), as its last beat said: cleared by a run's start
+    /// and by a disarm.
+    next_ms: Option<u64>,
+}
+
+impl Entry {
+    /// The line as the frame carries it: an idle one after a failed run also tells how many
+    /// failed in a row and when the trigger tries next.
+    fn line(&self) -> Line {
+        let mut line = self.line.clone();
+        if line.state == LineState::Idle {
+            if let Some(failures) = NonZeroU32::new(self.failures) {
+                line.failures = Some(failures);
+                line.next_ms = self.next_ms;
+            }
+        }
+        line
+    }
 }
 
 /// What a feed holds, under its one lock.
@@ -133,7 +157,7 @@ impl State {
             instances
                 .entry(configuration.to_owned())
                 .or_default()
-                .insert(instance.to_owned(), entry.line.clone());
+                .insert(instance.to_owned(), entry.line());
         }
         serde_json::to_string(&Instances { instances }).unwrap_or_default()
     }
@@ -373,7 +397,10 @@ impl Feed {
     fn armed(&self, service: &str, armed: bool) {
         self.change(service, |entry, now| {
             entry.armed = armed;
-            if !armed {
+            if armed {
+                entry.failures = 0;
+            } else {
+                entry.next_ms = None;
                 end(entry, now);
             }
         });
@@ -399,11 +426,14 @@ impl Feed {
             .entry(service.to_owned())
             .or_insert_with(|| idle(now));
         entry.run = Some((now, None));
+        entry.next_ms = None;
         entry.line = Line {
             state: LineState::Running,
             queue: None,
             issue: None,
             since_ms: now,
+            failures: None,
+            next_ms: None,
         };
         if let Some(frame) = state.push_lines() {
             state.starting = Some((service.to_owned(), frame));
@@ -449,6 +479,8 @@ impl Feed {
                 queue: Some(queue),
                 issue,
                 since_ms: now,
+                failures: None,
+                next_ms: None,
             };
         });
     }
@@ -461,6 +493,8 @@ impl Feed {
                     queue: None,
                     issue: issue.clone(),
                     since_ms: *since_ms,
+                    failures: None,
+                    next_ms: None,
                 };
             }
         });
@@ -474,9 +508,39 @@ impl Feed {
         });
     }
 
-    fn run_ended(&self, service: &str) {
-        self.change(service, end);
+    fn run_ended(&self, service: &str, failed: bool) {
+        self.change(service, |entry, now| {
+            entry.failures = if failed {
+                entry.failures.saturating_add(1)
+            } else {
+                0
+            };
+            end(entry, now);
+        });
         self.state().forget_steps(service);
+    }
+
+    /// Takes the trigger's word that `service` next checks in `remaining`, `None` while a check
+    /// runs. A beat tells of a service the feed already lists; it adds none.
+    fn next_run(&self, service: &str, remaining: Option<Duration>) {
+        let now = (self.now)();
+        let mut state = self.state();
+        if !state.on {
+            return;
+        }
+        let Some(entry) = state.entries.get_mut(service) else {
+            return;
+        };
+        // Keep the next try held through a check, which ends in a run start or a new beat.
+        if let Some(remaining) = remaining {
+            let due = now.saturating_add(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX));
+            // Hold the due time through each beat's drift, so a beating trigger sends no frame
+            // each beat.
+            if entry.next_ms.is_none_or(|held| held.abs_diff(due) > 1000) {
+                entry.next_ms = Some(due);
+            }
+        }
+        state.push_lines();
     }
 }
 
@@ -528,9 +592,13 @@ fn idle(now: u64) -> Entry {
             queue: None,
             issue: None,
             since_ms: now,
+            failures: None,
+            next_ms: None,
         },
         run: None,
         armed: false,
+        failures: 0,
+        next_ms: None,
     }
 }
 
@@ -623,12 +691,12 @@ impl Reporter for FeedReporter {
 
     fn run_ok(&self, service: &str, elapsed: Duration) {
         self.inner.run_ok(service, elapsed);
-        self.feed.run_ended(service);
+        self.feed.run_ended(service, false);
     }
 
     fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
         self.inner.run_failed(service, reason, elapsed);
-        self.feed.run_ended(service);
+        self.feed.run_ended(service, true);
     }
 
     fn agent_finished(
@@ -689,6 +757,7 @@ impl Reporter for FeedReporter {
 
     fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
         self.inner.service_next_run(service, remaining);
+        self.feed.next_run(service, remaining);
     }
 
     fn queue_waiting(&self, service: &str, queue: &str) {
@@ -868,10 +937,146 @@ mod tests {
             [
                 json!({"state": "waiting", "queue": "重い", "since_ms": 2000}),
                 json!({"state": "running", "since_ms": 3000}),
-                json!({"state": "idle", "since_ms": 4000}),
+                json!({"state": "idle", "failures": 1, "since_ms": 4000}),
+                // Only an idle line tells the failures.
                 json!({"state": "waiting", "queue": "重い", "since_ms": 5000}),
-                json!({"state": "idle", "since_ms": 6000}),
+                json!({"state": "idle", "failures": 1, "since_ms": 6000}),
             ]
+        );
+    }
+
+    /// The line of `develop/triage` in each of the frames the feed queued since they were last
+    /// taken.
+    fn triage_lines(feed: &Feed) -> Vec<Json> {
+        taken(feed)
+            .into_iter()
+            .map(|frame| frame["instances"]["develop"]["triage"].clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_run_idles_with_its_count_until_a_run_ends_ok_or_the_service_is_armed() {
+        let (feed, reporter) = develop(noop());
+        let fail = |reason: &str| {
+            reporter.run_started("develop/triage");
+            reporter.run_failed("develop/triage", reason, Duration::from_secs(2));
+        };
+        fail("boom — 失败\nexit 1");
+        assert_eq!(
+            triage_lines(&feed),
+            [
+                json!({"state": "running", "since_ms": 2000}),
+                json!({"state": "idle", "failures": 1, "since_ms": 3000}),
+            ]
+        );
+        fail("boom again");
+        assert_eq!(
+            triage_lines(&feed),
+            [
+                json!({"state": "running", "since_ms": 4000}),
+                json!({"state": "idle", "failures": 2, "since_ms": 5000}),
+            ],
+            "a running retry is a plain running line, and the count carries over it"
+        );
+        reporter.service_paused("develop/triage", true);
+        assert_eq!(
+            triage_lines(&feed),
+            Vec::<Json>::new(),
+            "a pause keeps the count"
+        );
+        reporter.service_paused("develop/triage", false);
+        assert_eq!(
+            triage_lines(&feed),
+            [json!({"state": "idle", "since_ms": 5000})],
+            "a resume arms the service, which resets the count"
+        );
+
+        fail("boom");
+        reporter.service_armed("develop/triage");
+        assert_eq!(
+            triage_lines(&feed),
+            [
+                json!({"state": "running", "since_ms": 8000}),
+                json!({"state": "idle", "failures": 1, "since_ms": 9000}),
+                json!({"state": "idle", "since_ms": 9000}),
+            ],
+            "arming resets the count"
+        );
+
+        fail("boom");
+        reporter.run_started("develop/triage");
+        reporter.run_ok("develop/triage", Duration::from_secs(1));
+        assert_eq!(
+            triage_lines(&feed),
+            [
+                json!({"state": "running", "since_ms": 11000}),
+                json!({"state": "idle", "failures": 1, "since_ms": 12000}),
+                json!({"state": "running", "since_ms": 13000}),
+                json!({"state": "idle", "since_ms": 14000}),
+            ],
+            "a run that ends ok resets the count"
+        );
+    }
+
+    #[test]
+    fn a_failed_lines_next_try_follows_the_beat_held_through_a_move_under_a_second() {
+        let (feed, reporter) = develop(noop());
+        reporter.run_started("develop/triage");
+        reporter.run_failed("develop/triage", "boom", Duration::ZERO);
+        taken(&feed);
+
+        // The beat reads the clock at 4000: due at 154 000.
+        reporter.service_next_run("develop/triage", Some(Duration::from_secs(150)));
+        assert_eq!(
+            triage_lines(&feed),
+            [json!({"state": "idle", "failures": 1, "since_ms": 3000, "next_ms": 154_000})]
+        );
+        // At 5000, due at 154 500: under a second from the one held.
+        reporter.service_next_run("develop/triage", Some(Duration::from_millis(149_500)));
+        assert_eq!(
+            triage_lines(&feed),
+            Vec::<Json>::new(),
+            "a drift under a second"
+        );
+        // A check runs: the one held stays.
+        reporter.service_next_run("develop/triage", None);
+        assert_eq!(triage_lines(&feed), Vec::<Json>::new(), "a check in flight");
+        // At 7000, due at 67 000.
+        reporter.service_next_run("develop/triage", Some(Duration::from_secs(60)));
+        assert_eq!(
+            triage_lines(&feed),
+            [json!({"state": "idle", "failures": 1, "since_ms": 3000, "next_ms": 67_000})]
+        );
+
+        reporter.run_started("develop/triage");
+        reporter.run_failed("develop/triage", "boom", Duration::ZERO);
+        assert_eq!(
+            triage_lines(&feed),
+            [
+                json!({"state": "running", "since_ms": 8000}),
+                json!({"state": "idle", "failures": 2, "since_ms": 9000}),
+            ],
+            "a run's start cleared the next try, and no beat has said it since"
+        );
+
+        reporter.service_next_run("develop/triage", Some(Duration::from_secs(30)));
+        reporter.service_paused("develop/triage", true);
+        assert_eq!(
+            triage_lines(&feed),
+            [
+                json!({"state": "idle", "failures": 2, "since_ms": 9000, "next_ms": 40_000}),
+                json!({"state": "idle", "failures": 2, "since_ms": 9000}),
+            ],
+            "a pause clears the next try and keeps the count"
+        );
+
+        // A beat of a service the feed does not list adds none.
+        reporter.service_next_run("develop/ghost", Some(Duration::from_secs(30)));
+        assert_eq!(taken(&feed), Vec::<Json>::new());
+        let lines: Json = serde_json::from_str(&feed.opened()[0]).unwrap();
+        assert!(
+            lines["instances"]["develop"].get("ghost").is_none(),
+            "{lines}"
         );
     }
 
@@ -892,7 +1097,7 @@ mod tests {
         reporter.service_armed("develop/bosse.1");
         assert_eq!(
             taken(&feed)[0]["instances"]["develop"]["bosse.1"],
-            json!({"state": "idle", "since_ms": 3000})
+            json!({"state": "idle", "since_ms": 4000})
         );
         reporter.service_paused("develop/bosse.1", true);
         let frames = taken(&feed);
@@ -914,7 +1119,7 @@ mod tests {
         assert_eq!(
             taken(&feed),
             [json!({"instances": {
-                "develop": {"builder.0": {"state": "idle", "since_ms": 6000}},
+                "develop": {"builder.0": {"state": "idle", "since_ms": 7000}},
                 "ops": {"builder": {"state": "running", "since_ms": 2000}},
             }})],
             "ops/builder ran since before ops was placed"

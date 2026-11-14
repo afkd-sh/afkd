@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
+use std::num::NonZeroU32;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -197,8 +198,9 @@ pub struct Instances {
     pub instances: BTreeMap<String, BTreeMap<String, Line>>,
 }
 
-/// One instance's line: whether it runs, waits or idles, the issue its run works on, and since
-/// when.
+/// One instance's line: whether it runs, waits or idles, the issue its run works on, since when,
+/// and, while it idles after a failed run, how many failed in a row and when its trigger tries
+/// next.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
@@ -213,6 +215,13 @@ pub struct Line {
     /// Since when (epoch ms, the machine's clock): a run's start, a wait's start, or when it last
     /// went idle.
     pub since_ms: u64,
+    /// How many of its runs in a row ended failed, while it idles after one; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failures: Option<NonZeroU32>,
+    /// When its trigger next checks (epoch ms, the machine's clock), beside `failures` alone and
+    /// once the trigger has said; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_ms: Option<u64>,
 }
 
 /// What an instance is doing.
@@ -831,6 +840,8 @@ mod tests {
                     ),
                 }),
                 since_ms: 1_762_900_000_000,
+                failures: None,
+                next_ms: None,
             }
         );
         assert_eq!(develop["builder.2"].state, LineState::Waiting);
@@ -898,6 +909,40 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&Report { fault: None }).unwrap(),
             r#"{"fault":null}"#
+        );
+    }
+
+    #[test]
+    fn a_failed_lines_count_and_next_try_round_trip_and_a_count_of_none_is_refused() {
+        const FAILED: &str = r#"{"instances":{"develop":{"triage":{"state":"idle","since_ms":1762899000000,"failures":2,"next_ms":1762902600000}}}}"#;
+        let lines: Instances = serde_json::from_str(FAILED).unwrap();
+        let triage = &lines.instances["develop"]["triage"];
+        assert_eq!(triage.failures, NonZeroU32::new(2));
+        assert_eq!(triage.next_ms, Some(1_762_902_600_000));
+        assert_eq!(
+            serde_json::to_string(&lines).unwrap(),
+            FAILED,
+            "the frame round-trips byte for byte"
+        );
+        assert!(
+            serde_json::from_str::<Instances>(
+                r#"{"instances":{"develop":{"triage":{"state":"idle","since_ms":1,"failures":0}}}}"#
+            )
+            .is_err(),
+            "a line with no failure leaves the count out"
+        );
+        assert_eq!(
+            serde_json::to_string(&Line {
+                state: LineState::Idle,
+                queue: None,
+                issue: None,
+                since_ms: 1_762_899_000_000,
+                failures: None,
+                next_ms: None,
+            })
+            .unwrap(),
+            r#"{"state":"idle","since_ms":1762899000000}"#,
+            "a line without failures has neither field"
         );
     }
 
