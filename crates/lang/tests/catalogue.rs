@@ -1371,6 +1371,11 @@ fn cases() -> Vec<Case> {
             "repo :: struct { url: str }\n",
         ),
         main_case(
+            "naming/pascal_case_type",
+            "is PascalCase, not Ada_Case",
+            "DeployTarget :: struct { url: str }\n",
+        ),
+        main_case(
             "naming/lower_snake",
             "is not lower_snake",
             "Go :: proc() {\n}\n",
@@ -3215,7 +3220,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 434;
+const SITES: usize = 435;
 
 #[test]
 fn the_catalogue_covers_every_site() {

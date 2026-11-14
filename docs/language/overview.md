@@ -456,7 +456,7 @@ release :: service(manual) {
 }
 ```
 
-Only the primitives, `int`, `float`, `bool`, `str` and `duration`, are written in small letters. `List`, `Map` and `Result`, the types that take other types in brackets, are `Ada_Case`, as every type a config declares is.
+Only the primitives, `int`, `float`, `bool`, `str` and `duration`, are written in small letters. `List`, `Map` and `Result`, the types that take other types in brackets, are `Ada_Case`, the case a config's own types are written in; a config's type named in `PascalCase` loads too, with an `afkd lint` warning.
 
 Full rules: [types](../lang-v2.md#51-types).
 

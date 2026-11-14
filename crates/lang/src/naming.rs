@@ -3,7 +3,8 @@
 //!
 //! - **Types are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`. That is a struct,
 //!   an enum, a schema or a type alias here, and a plugin's handle type where the app
-//!   reads its manifest.
+//!   reads its manifest. A type named here in `PascalCase`, `DeployTarget`, loads all the
+//!   same, and is a warning of `afkd lint`'s `pascal-case` rule instead of an error.
 //! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`.
 //! - **Everything else declared is `lower_snake`:** procs, definitions (local ones
 //!   too), schema instances, parameters, locals, loop variables, struct and schema
@@ -21,7 +22,7 @@ use crate::ast::{
     Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForStmt, Ident, IfStmt, ImportKind,
     Item, MatchStmt, ParallelBody, SettingValue, Stmt, StmtKind,
 };
-use crate::diag::Diagnostic;
+use crate::diag::{Diagnostic, Lint};
 use crate::lexer::is_identifier;
 use crate::parser::{alias_like, type_like};
 use crate::resolve::is_reserved_word;
@@ -106,6 +107,16 @@ fn words(name: &str) -> Vec<&str> {
         words.push(&piece[start..]);
     }
     words
+}
+
+/// Whether `name` is written in `PascalCase`: every word capitalised and the words joined with
+/// no `_`, which is its `Ada_Case` spelling with the `_`s dropped. `DeployTarget`,
+/// `HttpRequest` and `Http2Request` are, and `HTTPRequest`, `deployTarget` and `Deploy_Target`
+/// are not. A one-word type name such as `Repo` is both. afkd reads this spelling and never
+/// writes it, so it is no [`Case`]: a converter to it would not be its own fixed point, as
+/// `x_y` would give `XY`, which reads as one word.
+pub(crate) fn is_pascal_case(name: &str) -> bool {
+    !name.contains('_') && Case::Ada.spell(name).replace('_', "") == name
 }
 
 /// Whether `name` can name a package (§3.1): a `lower_snake` identifier that is not a
@@ -223,10 +234,13 @@ fn ada_constant(names: &mut Names<'_>, ident: &Ident, value: &Expr) {
         .src
         .get(value.span.start..value.span.end)
         .filter(|text| text.len() <= QUOTED_VALUE && !text.contains('\n'));
-    let note = match quoted {
-        Some(text) => format!("an Ada_Case name declares a type alias, and {text} is not a type"),
-        None => "an Ada_Case name declares a type alias, and its value is not a type".to_owned(),
+    let spelling = if is_pascal_case(name) && !Case::Ada.fits(name) {
+        "a PascalCase"
+    } else {
+        "an Ada_Case"
     };
+    let value = quoted.unwrap_or("its value");
+    let note = format!("{spelling} name declares a type alias, and {value} is not a type");
     let upper = Case::Upper.spell(name);
     names.diags.push(
         Diagnostic::error(
@@ -348,7 +362,9 @@ fn if_names(names: &mut Names<'_>, stmt: &IfStmt) {
 }
 
 /// `<noun> "<name>" is not <Case>` if `ident` is not written in `case`, with the name
-/// converted to it for the hint. `_` and reserved words are the resolver's to report.
+/// converted to it for the hint. A type's name written in `PascalCase` loads, so for it this
+/// is the `pascal-case` warning `<noun> "<name>" is PascalCase, not Ada_Case`, with the same
+/// hint. `_` and reserved words are the resolver's to report.
 fn misnamed(names: &mut Names<'_>, ident: &Ident, noun: &str, case: Case) {
     let name = ident.name.as_str();
     if name == "_" || is_reserved_word(name) || case.fits(name) {
@@ -358,18 +374,24 @@ fn misnamed(names: &mut Names<'_>, ident: &Ident, noun: &str, case: Case) {
         Some(fixed) => format!("rename it to \"{fixed}\""),
         None => "start it with a letter".to_owned(),
     };
-    names.diags.push(
+    let diagnostic = if case == Case::Ada && is_pascal_case(name) {
+        Diagnostic::warning(
+            Lint::PascalCase,
+            ident.span,
+            format!("{noun} \"{name}\" is PascalCase, not {}", case.label()),
+        )
+    } else {
         Diagnostic::error(
             ident.span,
             format!("{noun} \"{name}\" is not {}", case.label()),
         )
-        .hint(hint),
-    );
+    };
+    names.diags.push(diagnostic.hint(hint));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Case;
+    use super::{is_pascal_case, Case};
     use proptest::prelude::*;
 
     #[test]
@@ -420,7 +442,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pascal_case_is_capitalised_words_with_no_underscore() {
+        for name in [
+            "DeployTarget",
+            "HttpRequest",
+            "Http2Request",
+            "DeployTargetV2",
+            "Ab",
+        ] {
+            assert!(is_pascal_case(name), "{name} is PascalCase");
+        }
+        for name in [
+            "Repo_Info",
+            "Deploy_target",
+            "HTTPRequest",
+            "deployTarget",
+            "XY",
+            "DEPLOY",
+            "_Deploy",
+            "Deploy_",
+        ] {
+            assert!(!is_pascal_case(name), "{name} is not PascalCase");
+        }
+    }
+
     proptest! {
+        /// A `PascalCase` name's hint, its `Ada_Case` spelling, fits `Ada_Case` and is the
+        /// name with a `_` between its words, so the warning's hint always passes the check.
+        #[test]
+        fn a_pascal_case_name_spells_into_ada_case(name in "([A-Z][a-z][a-z0-9]{0,4}){1,4}") {
+            prop_assert!(is_pascal_case(&name), "{} is PascalCase", name);
+            let ada = Case::Ada.spell(&name);
+            prop_assert!(Case::Ada.fits(&ada), "{} fits Ada_Case", ada);
+            prop_assert_eq!(ada.replace('_', ""), name);
+        }
+
         /// The hint and the check agree: a converted name converts to itself, so it
         /// fits its case whenever it is a name at all.
         #[test]

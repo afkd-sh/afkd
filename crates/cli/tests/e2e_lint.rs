@@ -148,6 +148,18 @@ fn cases() -> Vec<Case> {
                        import binds fs without it",
         },
         Case {
+            rule: "pascal-case",
+            tree: entry(main(&format!(
+                "DeployTarget :: struct {{\n  path: str,\n}}\n\n{}",
+                manual(
+                    "    target := DeployTarget{ path: \"/srv/リポ/アプリ\" }\n    $ echo \
+                     #{target.path}\n"
+                )
+            ))),
+            headline: "daemon.afkd:3:1: warning: pascal-case: struct \"DeployTarget\" is \
+                       PascalCase, not Ada_Case",
+        },
+        Case {
             rule: "scratch-dir-bound",
             tree: entry(main(&format!(
                 "jail :: sandbox {{\n  read_write [ \"/srv/リポ\", run.scratch_dir ]\n}}\n\n{}",

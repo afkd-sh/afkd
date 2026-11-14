@@ -1144,6 +1144,11 @@ daemon.afkd:1:1: error: struct "repo" is not Ada_Case
 repo :: struct { url: str }
 ^^^^
   hint: rename it to "Repo"
+== naming/pascal_case_type ==
+daemon.afkd:1:1: warning: struct "DeployTarget" is PascalCase, not Ada_Case
+DeployTarget :: struct { url: str }
+^^^^^^^^^^^^
+  hint: rename it to "Deploy_Target"
 == naming/lower_snake ==
 daemon.afkd:1:1: error: proc "Go" is not lower_snake
 Go :: proc() {

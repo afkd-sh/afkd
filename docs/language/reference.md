@@ -245,15 +245,16 @@ Every declared name is written in the case its kind takes:
 
 | Case | Example | Applies to |
 | --- | --- | --- |
-| `Ada_Case` | `Repo`, `Http_Request` | types: structs, enums, schemas and type aliases, a plugin's handle types, which `afkd install` refuses otherwise, and the global types `List`, `Map` and `Result` |
+| `Ada_Case` | `Repo`, `Http_Request` | types: structs, enums, schemas and type aliases, which also load in `PascalCase` with a warning, a plugin's handle types, which `afkd install` refuses otherwise, and the global types `List`, `Map` and `Result` |
 | `UPPER_SNAKE` | `REPO`, `GIT_WRITES` | constants: every `name :: value`, top-level or in a block, that is not a definition, proc, struct, enum, schema, type alias or instance |
 | `lower_snake` | `run_tests`, `repo_jail` | everything else declared: procs, agents, sandboxes, queues, services, schema instances, parameters, locals, loop variables, struct and schema fields, enum members, package directories and `as` names |
 
 - A name is split into words at each `_` and wherever its case changes: `myRepo` is `my` `Repo`, `HTTPRequest` is `HTTP` `Request`, and `SHA256SUM` and `v2` are one word each.
 - `lower_snake` writes every word in lower case, `UPPER_SNAKE` every word in upper case, and `Ada_Case` capitalises each word. The words are joined by one `_`, so a leading, trailing or doubled `_` is out of case.
-- A name out of case is an error whose hint writes it in case: `myRepo` to `my_repo`, `MyStruct` to `My_Struct`, `sites` to `SITES`, a struct `repo_info` to `Repo_Info`.
+- A name out of case is an error whose hint writes it in case: `myRepo` to `my_repo`, `sites` to `SITES`, a struct `repo_info` to `Repo_Info`.
+- A struct, enum, schema or type alias may be named in `PascalCase` instead, every word capitalised and the words joined with no `_`: `DeployTarget`, `HttpRequest`. Such a name loads and means the same as any other type's name, and a config writes it as declared wherever it uses the type. `afkd lint` warns at each such declaration with its `pascal-case` rule, whose hint writes the name in `Ada_Case`, `DeployTarget` to `Deploy_Target`, since `Ada_Case` is the language's own style (§16.4). A name in capitals, `HTTPRequest`, or with a lower-case first word, `deployTarget`, is in neither case and is an error. A plugin's handle type stays `Ada_Case`.
 - Map keys are data and are not checked, and neither are afkd's and plugins' own words: enum words, kind names, and the names a plugin gives its actions and fields.
-- Only the five primitives, `int`, `float`, `bool`, `str` and `duration`, are types written in small letters (§2.2). Every other type is `Ada_Case`, the global `List`, `Map` and `Result` too (§2.1), and a declared struct, enum, schema or type alias cannot take one of those three names.
+- Only the five primitives, `int`, `float`, `bool`, `str` and `duration`, are types written in small letters (§2.2). Every other type is `Ada_Case`, or `PascalCase` with a warning, the global `List`, `Map` and `Result` too (§2.1), and a declared struct, enum, schema or type alias cannot take one of those three names.
 
 ```afkd
 Method :: enum { get, post }
@@ -276,7 +277,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 - `<kind> "<name>" is not <case>`, where `<kind>` is what the name declares: `constant "sites" is not UPPER_SNAKE`, `struct "HTTPRequest" is not Ada_Case`, `type alias "HTTPRequest" is not Ada_Case`, `parameter "phaseName" is not lower_snake`, `enum member "POST" is not lower_snake`. Hint: `rename it to "<name in case>"`.
 - For a name that no case can spell, such as `_1`, the hint is `start it with a letter`.
-- `constant "Again" is not UPPER_SNAKE`, for an `Ada_Case` name with a value after `::`, which would declare a type alias were the value a type (§2.14), with the note `an Ada_Case name declares a type alias, and retry is not a type`. Hint: `write AGAIN :: retry`. A value longer than 40 bytes or over more than one line is not quoted: the note reads `an Ada_Case name declares a type alias, and its value is not a type`, and the hint `write DEFAULTS :: …`.
+- `constant "Again" is not UPPER_SNAKE`, for an `Ada_Case` name with a value after `::`, which would declare a type alias were the value a type (§2.14), with the note `an Ada_Case name declares a type alias, and retry is not a type`. Hint: `write AGAIN :: retry`. A `PascalCase` name, `DeployStep :: retry`, gets the note `a PascalCase name declares a type alias, and retry is not a type`. A value longer than 40 bytes or over more than one line is not quoted: the note reads `an Ada_Case name declares a type alias, and its value is not a type`, and the hint `write DEFAULTS :: …`.
 - `proc "step" has no block`, for a `lower_snake` or `UPPER_SNAKE` name with a proc type and no block after `::`. Hint: `a proc needs a block, and a type alias is Ada_Case: Step :: proc(…)`, the name in `Ada_Case`.
 - `"List" is a global type and cannot be declared`, and the same for `Map` and `Result`, at a struct, an enum, a schema or a type alias declared under one of those names, top-level or in a block. Hint: `pick another name`.
 - `directory "<path>/" cannot be a package: "<dir>" is not a lower_snake name`, where `<dir>` is the path's last directory, as in `directory "clients/Acme-Corp/" cannot be a package: "Acme-Corp" is not a lower_snake name`. Hint: `rename the directory to "<name in case>"`, or `rename the directory to a lower_snake name` where no such name can be made, as for `05-jobs`.
@@ -1273,7 +1274,7 @@ run_all :: proc(checks: List[Check], dirs: Paths) {
 CHECKS :: [ Check{ name: "lint", step: retry } ]
 ```
 
-- **Which `::` declares one.** An `Ada_Case` name (§1.5) with a type after `::` declares an alias, at the top level or in a block as a local definition (§5.6). What follows `::` is told by its spelling: a type that ends the line and whose name, if it is one, reads as a type's, a capital first and a lower-case letter in it. So `Step :: shared.Step` and `Paths :: List[str]` name types, while `Step :: retry`, `Step :: MAX` and `Step :: Verdict.approved` are values, constants out of case. A name a constant may have too, a lone capital such as `A`, names a type only where no value is written so: `A :: List[A]` and `A :: B?` are aliases, and `A :: B` is a constant.
+- **Which `::` declares one.** An `Ada_Case` or `PascalCase` name (§1.5) with a type after `::` declares an alias, at the top level or in a block as a local definition (§5.6). What follows `::` is told by its spelling: a type that ends the line and whose name, if it is one, reads as a type's, a capital first and a lower-case letter in it. So `Step :: shared.Step` and `Paths :: List[str]` name types, while `Step :: retry`, `Step :: MAX` and `Step :: Verdict.approved` are values, constants out of case. A name a constant may have too, a lone capital such as `A`, names a type only where no value is written so: `A :: List[A]` and `A :: B?` are aliases, and `A :: B` is a constant.
 - **A proc type with no block.** After `::`, `proc(…)` declares a proc when its block opens on the header's line (§6.1), and a type when the line ends first, whatever the name's case.
 - **What it names.** Any type a parameter takes: a primitive, a `List`, `Map` or `Result`, a `T?`, a proc type, a struct, an enum, a schema, an `afkd` or agent type such as `afkd.Run` or `claude.Agent[Verdict]`, a plugin's handle type, another package's type, `shared.Step`, or another alias. It is judged as the type written out: a handle type its plugin does not declare is the error a parameter's would be (§2.10), and `afkd.Scope`, valid only after `with`, cannot be aliased.
 - **The same type.** An alias is the type it names: a value of the one is a value of the other everywhere, in both directions. `retry` fits `Step` as it fits the type written out, and a `List[str]` fits `Paths`, a `Paths` a `List[str]`. An alias goes wherever a type is written: a parameter, a return, an annotated local, a struct or schema field, a list or map item, a `T?`, a proc type, `json.decode`'s type argument (§14.10) and an agent's reply type, `claude.agent[Verdict](…)` (§7.4).
@@ -1647,7 +1648,7 @@ daemon.afkd:9:5: warning: unused-value: the Result[str, claude.Error] that revie
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match reviewer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
-✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 16 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 17 rules over 1 file
 ```
 
 **Errors**
@@ -6970,6 +6971,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `unused-value` | `the <type> that <callee> returns is never used`, and `the 2 values that <callee> returns are never used` | §4.2 |
 | `never-runs` | `code after fail(…) never runs`, and the same after a call of a `-> !` proc (`code after die(…) never runs`), `return`, `break` and `if/else` | §4.7 to §4.9, §4.5, §6.1 |
 | `redundant-as` | `"as <name>" renames nothing: the import binds <name> without it` | §12.4 |
+| `pascal-case` | `<kind> "<name>" is PascalCase, not Ada_Case`, as in `struct "DeployTarget" is PascalCase, not Ada_Case`, with the hint `rename it to "Deploy_Target"` | §1.5 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |
 | `unknown-model` | `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written `` | §7.2 |

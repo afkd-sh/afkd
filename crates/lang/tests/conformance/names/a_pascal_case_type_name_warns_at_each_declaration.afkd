@@ -1,0 +1,48 @@
+// case: fail
+// spec: 2.4, 18.3
+// A type named in PascalCase loads: one warning at each declaration, top-level or local,
+// whose hint writes the name in Ada_Case, and its uses report nothing more. A name that is
+// neither, an acronym in capitals or a lower-case first word, is still an error, and a
+// PascalCase name with a value after `::` is a constant out of case whose note says so.
+import "afkd"; import "service:manual"
+
+DeployTarget :: struct { host: str, port: int } // warning: struct "DeployTarget" is PascalCase, not Ada_Case // hint: rename it to "Deploy_Target"
+BuildPhase :: enum { draft, live } // warning: enum "BuildPhase" is PascalCase, not Ada_Case // hint: rename it to "Build_Phase"
+ReleaseTarget :: schema { host: str, retries: int = 3 } // warning: schema "ReleaseTarget" is PascalCase, not Ada_Case // hint: rename it to "Release_Target"
+TargetList :: List[DeployTarget] // warning: type alias "TargetList" is PascalCase, not Ada_Case // hint: rename it to "Target_List"
+
+HTTPRequest :: struct { url: str } // error: struct "HTTPRequest" is not Ada_Case // hint: rename it to "Http_Request"
+deployJob :: struct { cmd: str } // error: struct "deployJob" is not Ada_Case // hint: rename it to "Deploy_Job"
+DeployStep :: retry // error: constant "DeployStep" is not UPPER_SNAKE // note: a PascalCase name declares a type alias, and retry is not a type // hint: write DEPLOY_STEP :: retry
+
+staging :: ReleaseTarget {
+  host "staging.example.com — 日本"
+}
+
+retry :: proc(cmd: str) -> bool {
+  match sh(cmd) {
+    .ok(_) => true
+    .err(_) => false
+  }
+}
+
+pick :: proc(targets: TargetList, phase: BuildPhase) -> DeployTarget? {
+  CheckResult :: struct { ok: bool, target: DeployTarget } // warning: struct "CheckResult" is PascalCase, not Ada_Case // hint: rename it to "Check_Result"
+  for target in targets {
+    result := CheckResult{ ok: target.port > 0, target: target }
+    if result.ok && phase == BuildPhase.live {
+      return result.target
+    }
+  }
+  nil
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    targets := [ DeployTarget{ host: "ブログ.example.com", port: 443 } ]
+    found := pick(targets, .live)
+    if found != nil {
+      $ echo #{found.host} #{staging.host} #{staging.retries} #{run.id}
+    }
+  }
+}

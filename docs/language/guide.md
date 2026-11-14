@@ -2121,7 +2121,7 @@ daemon.afkd:8:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Pro
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 16 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 17 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -2918,9 +2918,11 @@ Every name you declare is written in the case of what it names:
 
 | Case | For | Right | Wrong |
 | --- | --- | --- | --- |
-| `Ada_Case` | types: a `struct`, an `enum`, a `schema` or a type alias, and the global `List`, `Map` and `Result` | `Deploy_Target`, `Check` | `deployTarget`, `DeployTarget` |
+| `Ada_Case` | types: a `struct`, an `enum`, a `schema` or a type alias, and the global `List`, `Map` and `Result` | `Deploy_Target`, `Check` | `deployTarget`, `DEPLOY_TARGET` |
 | `UPPER_SNAKE` | constants | `SITES`, `GIT_WRITES` | `sites`, `GitWrites` |
 | `lower_snake` | everything else: procs, agents, sandboxes, queues, services, schema instances, parameters, locals, fields, enum members and package directories | `fetch_card`, `build_jail` | `fetchCard`, `Build_Jail` |
+
+A type named in `PascalCase`, `DeployTarget`, is the one exception: it loads and works as `Deploy_Target` would, and `afkd lint` warns at its declaration with the `Ada_Case` spelling as its hint, since `Ada_Case` is the language's style.
 
 Only the primitive types, `int`, `float`, `bool`, `str` and `duration`, are written in small letters. A list, a map and a result are `List[T]`, `Map[T]` and `Result[T, E]`, and `list`, `map` or `result` where a type goes is a load error whose hint writes the capital, `write List`. As names the three stay free, and no struct, enum, schema or alias may take `List`, `Map` or `Result`.
 

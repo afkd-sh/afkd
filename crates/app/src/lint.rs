@@ -90,6 +90,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "No `as` renames an import to the name it binds without it.",
     ),
     load_rule(
+        Lint::PascalCase,
+        "Every type's name is `Ada_Case`, not `PascalCase`.",
+    ),
+    load_rule(
         Lint::ScratchDirBound,
         "No sandbox lists the run's scratch dir, which every sandbox binds.",
     ),
@@ -695,15 +699,15 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afkd", 0, 1),
-            "✓ /h/daemon.afkd: no findings — 16 rules over 1 file"
+            "✓ /h/daemon.afkd: no findings — 17 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afkd", 1, 3),
-            "✗ /h/daemon.afkd: 1 finding — 16 rules over 3 files"
+            "✗ /h/daemon.afkd: 1 finding — 17 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afkd", 2, 2),
-            "✗ daemon.afkd: 2 findings — 16 rules over 2 files"
+            "✗ daemon.afkd: 2 findings — 17 rules over 2 files"
         );
     }
 }
