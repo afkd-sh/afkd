@@ -125,7 +125,8 @@ impl Column {
 /// default is a blank [`RowKind::Spacer`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
-    /// The service cell: connector, icon and name; under a group header the name is the leaf.
+    /// The service cell: connector, icon and name, and a family's copy count; under a group
+    /// header the name is the leaf.
     pub service: String,
     /// The fully qualified name, or a group header's package: what selection, dispatch and
     /// every `name ==` match read, so none has to strip the composed cell back apart. Empty
@@ -133,7 +134,8 @@ pub struct Row {
     pub name: String,
     /// The byte range of the displayed name inside [`service`](Self::service), computed from
     /// the composed prefix's length rather than by searching the cell, so it always lands on a
-    /// char boundary and never mistakes text in a user icon for the name.
+    /// char boundary and never mistakes text in a user icon for the name. The shell elides a
+    /// name too wide for its column through it, so only the name is cut.
     pub name_range: Range<usize>,
     /// The trigger·cadence label.
     pub trigger: String,

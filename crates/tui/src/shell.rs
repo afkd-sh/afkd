@@ -4,6 +4,7 @@
 //! fallible call maps to an [`io::Result`]. `crossterm` is reached only through
 //! `ratatui::crossterm`, so it is the one version `ratatui` resolved.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, IsTerminal, Read, Stdout, Write};
@@ -1125,11 +1126,15 @@ fn render_list(
         .style(column_header_style(palette));
 
     // The selected row carries a background bar; the per-cell status fgs stay on top of it.
+    let service_w = column_render_width(Column::Service, view.service_content_width, area.width);
     let body: Vec<TableRow<'_>> = view
         .rows
         .iter()
         .enumerate()
-        .map(|(i, r)| render_row(r, &cols, Some(i) == view.selected, palette, area.width))
+        .map(|(i, r)| {
+            let selected = Some(i) == view.selected;
+            render_row(r, &cols, selected, palette, area.width, service_w)
+        })
         .collect();
 
     // Selection is a style, not a width, so no highlight gutter is reserved and nothing shifts
@@ -1754,12 +1759,16 @@ fn render_split_header(
     area: Rect,
     palette: Palette,
 ) {
+    let content = service_cell_content_width(header_row);
     let widths: Vec<Constraint> = cols
         .iter()
-        .map(|c| column_constraint(*c, service_cell_content_width(header_row), area.width))
+        .map(|c| column_constraint(*c, content, area.width))
         .collect();
+    let service_w = column_render_width(Column::Service, content, area.width);
     let table = Table::new(
-        vec![render_row(header_row, cols, false, palette, area.width)],
+        vec![render_row(
+            header_row, cols, false, palette, area.width, service_w,
+        )],
         widths,
     )
     .column_spacing(COLUMN_SPACING)
@@ -1942,7 +1951,7 @@ fn render_overlays(
     } else if let Some(pending) = model.pending_confirm() {
         // The confirm modal; the verb picks the wording. The keys whiten through
         // `hint_line`, so a service name above them can never dress as a key.
-        let (title, lines): (std::borrow::Cow<'_, str>, Vec<Line<'_>>) = match &pending.verb {
+        let (title, lines): (Cow<'_, str>, Vec<Line<'_>>) = match &pending.verb {
             ConfirmVerb::Force => {
                 // Two honesty lines before `y`: how many stuck services it hits, and that it
                 // kills the running work but abandons a wedged thread, which keeps the
@@ -2025,7 +2034,7 @@ fn fanout_confirm_modal<'a>(
     targets: &'a [String],
     skipped: usize,
     verb: Verb,
-) -> (std::borrow::Cow<'a, str>, Vec<Line<'a>>) {
+) -> (Cow<'a, str>, Vec<Line<'a>>) {
     const NAME_CAP: usize = 10;
     let count = targets.len();
     let mut lines: Vec<Line<'_>> = Vec::new();
@@ -2299,6 +2308,36 @@ fn service_prefix_spans(
     styled_partition(service, &runs)
 }
 
+/// A `Service` cell's text fitted to the column's `width`: the displayed name elides through
+/// [`treeview::truncate_width`], so the cut shows as `…`, while the lead before it (connector,
+/// chevron, icon, marker) and the copy count after it stay whole. A cell that fits is the
+/// row's own. Where the lead and the count leave the name no cell, the whole cell elides
+/// instead, so it still never outgrows its column.
+fn fit_service_cell(row: &Row, width: u16) -> Cow<'_, str> {
+    let width = usize::from(width);
+    let service = row.service.as_str();
+    if service.width() <= width {
+        return Cow::Borrowed(service);
+    }
+    let parts = service
+        .get(..row.name_range.start)
+        .zip(service.get(row.name_range.clone()))
+        .zip(service.get(row.name_range.end..));
+    let Some(((lead, name), tail)) = parts else {
+        return Cow::Owned(treeview::truncate_width(service, width));
+    };
+    match width
+        .checked_sub(lead.width() + tail.width())
+        .filter(|&budget| budget >= 1)
+    {
+        Some(budget) => Cow::Owned(format!(
+            "{lead}{}{tail}",
+            treeview::truncate_width(name, budget)
+        )),
+        None => Cow::Owned(treeview::truncate_width(service, width)),
+    }
+}
+
 /// The style of a default icon's text mark. At 24-bit the hue alone: the parked blue, the
 /// accent while it executes, the alarm while it is troubled, faint while it is stopped. Below
 /// it the weight baseline applies, as a badge's does, so `NO_COLOR` still tells the marks
@@ -2374,8 +2413,15 @@ fn row_line_style(badge: Badge, selected: bool, palette: Palette) -> Style {
 
 /// One cell of a rendered [`Row`], keyed by its [`Column`], minted through [`aligned_cell`]
 /// so its edge is the column's own. `selected` matters to the two recedes that resolve
-/// differently on the selection bar.
-fn row_cell(row: &Row, col: Column, selected: bool, palette: Palette, term_w: u16) -> Cell<'_> {
+/// differently on the selection bar; `service_w` is the `Service` column's render width.
+fn row_cell(
+    row: &Row,
+    col: Column,
+    selected: bool,
+    palette: Palette,
+    term_w: u16,
+    service_w: u16,
+) -> Cell<'_> {
     match col {
         // A group header surfaces only a crash, the one state that must survive a collapse.
         Column::State => match &row.kind {
@@ -2396,17 +2442,28 @@ fn row_cell(row: &Row, col: Column, selected: bool, palette: Palette, term_w: u1
         // weight while the content recedes.
         // The mark keeps its own look on a receding row too, so a stopped service that failed
         // still shows its alarm.
+        // The layout measures the column from these very cells, so a name too wide for it
+        // elides here, as the trigger does, against the width the column actually got.
         Column::Service => match &row.kind {
             RowKind::Service { mark, icon, .. } => {
-                let mark = mark.map(|mark| (icon.clone(), mark_style(mark, selected, palette)));
+                let fitted = fit_service_cell(row, service_w);
+                // The lead is kept whole, so the icon's range still addresses the icon unless
+                // the whole cell elided through it; then the mark's run is dropped.
+                let kept = fitted
+                    .get(icon.clone())
+                    .is_some_and(|text| row.service.get(icon.clone()) == Some(text));
+                let mark = mark
+                    .filter(|_| kept)
+                    .map(|mark| (icon.clone(), mark_style(mark, selected, palette)));
                 aligned_cell(
-                    Line::from(service_prefix_spans(row.service.as_str(), mark, palette)),
+                    Line::from(service_prefix_spans(&fitted, mark, palette)),
                     col,
                 )
             }
             // Bold, so the header reads as a section title.
             RowKind::Group { .. } => {
-                aligned_cell(Line::from(row.service.as_str()), col).style(GROUP_NAME_STYLE)
+                aligned_cell(Line::from(fit_service_cell(row, service_w)), col)
+                    .style(GROUP_NAME_STYLE)
             }
             // An empty peek's guide keeps the connector's weight, so the group `│` reads
             // unbroken; a real peek's cell is emptied and overpainted.
@@ -2501,13 +2558,15 @@ fn time_cell_style(
 }
 
 /// One neutral [`Row`] as a `ratatui` table row over `cols`: the whole-row line style, with
-/// the per-cell styles cascading over it. `term_w` bounds the one self-eliding cell.
+/// the per-cell styles cascading over it. `term_w` and `service_w`, the `Service` column's
+/// render width, bound the two self-eliding cells.
 fn render_row<'a>(
     row: &'a Row,
     cols: &[Column],
     selected: bool,
     palette: Palette,
     term_w: u16,
+    service_w: u16,
 ) -> TableRow<'a> {
     // The cursor never sits on a peek, spacer or `Queues` header row.
     let selected = selected
@@ -2527,7 +2586,7 @@ fn render_row<'a>(
     };
     TableRow::new(
         cols.iter()
-            .map(|c| row_cell(row, *c, selected, palette, term_w)),
+            .map(|c| row_cell(row, *c, selected, palette, term_w, service_w)),
     )
     .style(line_style)
 }
@@ -4934,7 +4993,7 @@ mod tests {
     fn a_long_group_name_extends_the_service_width_and_truncates_gracefully() {
         // A group header rides the content-fit Service column, so a long name just extends
         // the measured width (no fixed-width concern) — and at a terminal too narrow to hold the
-        // whole cell, that name truncates gracefully via the existing path (no panic, no
+        // whole cell, that name elides with `…` behind its chevron and icon (no panic, no
         // overflow past the column).
         use crate::layout::list_view;
         use crate::model::{CardModel, DashboardModel};
@@ -5000,6 +5059,210 @@ mod tests {
         assert!(
             !header_row.contains(long),
             "…while the long name is still cut from it: {header_row:?}",
+        );
+        assert!(
+            header_row.contains('…'),
+            "the cut shows as an ellipsis: {header_row:?}",
+        );
+    }
+
+    /// Names that outgrow a narrow `Service` column, every card `Idle`, grouped and fully
+    /// expanded on the first `ViewToggle` (the groups are stamped before `seed`, as
+    /// [`crate::model::testkit::packages`] does): a one-copy family under a short group, a long
+    /// group over a fitting member, a fitting top-level row, and an orphan whose name mixes an
+    /// emoji, a diacritic and wide CJK behind its 🪦 marker, so a budget is spent in cells.
+    fn long_names() -> DashboardModel {
+        use crate::model::CardModel;
+        let card = |name: &str, group: &str, orphan: bool| {
+            let mut c = CardModel::seed(name, "monthly", false);
+            c.group = group.to_owned();
+            c.badge = Badge::Idle;
+            c.orphan = orphan;
+            c
+        };
+        let long_group = "trädgårdar_och_blomsterlådor_för_shoppen_a";
+        DashboardModel::seed(
+            "daemon.afk",
+            Instant::now(),
+            vec![
+                card("acmeshop.content_butiksskyltning.0", "acmeshop", false),
+                card(&format!("{long_group}.vakt"), long_group, false),
+                card("nightly", "", false),
+                card("reports_📈_début_宽字符", "", true),
+            ],
+        )
+    }
+
+    #[test]
+    fn fit_service_cell_cuts_only_the_name_and_never_outgrows_its_width() {
+        // Swept over every width from the narrowest unsqueezed table up, grouped and flat (so
+        // qualified names and the flat lead are covered): a fitting cell is the row's own, and
+        // a cut one keeps its lead and its count around a name ending in `…`.
+        let mut m = long_names();
+        for _ in 0..2 {
+            m.apply_intent(UiIntent::ViewToggle);
+            let view = list_view(&m, m.started, stock());
+            let named = view
+                .rows
+                .iter()
+                .filter(|r| matches!(r.kind, RowKind::Service { .. } | RowKind::Group { .. }));
+            for row in named {
+                let lead = &row.service[..row.name_range.start];
+                let tail = &row.service[row.name_range.end..];
+                for w in 30..=200 {
+                    let cw = column_render_width(Column::Service, view.service_content_width, w);
+                    let fitted = fit_service_cell(row, cw);
+                    assert!(
+                        fitted.width() <= usize::from(cw),
+                        "{fitted:?} outgrows its {cw} cells at {w}",
+                    );
+                    if row.service.width() <= usize::from(cw) {
+                        assert!(
+                            matches!(fitted, Cow::Borrowed(s) if s == row.service),
+                            "a fitting {:?} is the row's own at {w}: {fitted:?}",
+                            row.service,
+                        );
+                    } else if lead.width() + tail.width() < usize::from(cw) {
+                        assert!(
+                            fitted.starts_with(lead) && fitted.ends_with(&format!("…{tail}")),
+                            "{:?} cuts only its name at {w}: {fitted:?}",
+                            row.service,
+                        );
+                    }
+                }
+            }
+        }
+
+        // One family row by hand: exactly fitting, one cell short, and too narrow for the
+        // lead and count to leave the name a cell.
+        let view = list_view(&m, m.started, stock());
+        let row = view
+            .rows
+            .iter()
+            .find(|r| r.service.ends_with("×1"))
+            .expect("the family row");
+        let whole = row.service.width() as u16;
+        assert_eq!(
+            fit_service_cell(row, whole),
+            row.service.as_str(),
+            "an exact fit"
+        );
+        let short = fit_service_cell(row, whole - 1);
+        assert!(
+            short.ends_with("… ×1") && short.width() == usize::from(whole - 1),
+            "one cell short: {short:?}",
+        );
+        let lead = row.service[..row.name_range.start].width() as u16;
+        let squeezed = fit_service_cell(row, lead + 3);
+        assert!(
+            squeezed.ends_with('…') && squeezed.width() <= usize::from(lead + 3),
+            "no cell left for the name, so the whole cell elides: {squeezed:?}",
+        );
+    }
+
+    #[test]
+    fn a_long_name_elides_in_its_column_keeping_its_lead_and_count() {
+        // A service or group name wider than the `Service` column ends in `…` inside it, as a
+        // trigger does, so the cut shows; the connector, chevron, icon, marker and a family's
+        // `×1` stay whole, and a fitting name renders unchanged. Read off a real `TestBackend`
+        // at a shed rung where the board outgrows the column.
+        let mut m = long_names();
+        m.apply_intent(UiIntent::ViewToggle);
+        let now = m.started;
+        let view = list_view(&m, now, stock());
+        let w = shed_rung(2);
+        let cw = service_col_width(view.service_content_width, w);
+        assert_eq!(
+            cw, 22,
+            "the board outgrows the column, which sits at its clamp"
+        );
+
+        // Each named row's Service cell, read cell by cell with a wide glyph once.
+        let cells = |w: u16, palette: Palette| {
+            let terminal = render_list_buf_at(&m, now, w, 16, palette);
+            let buf = terminal.backend().buffer().clone();
+            let cw = column_render_width(Column::Service, view.service_content_width, w);
+            let named =
+                view.rows.iter().enumerate().filter(|(_, r)| {
+                    matches!(r.kind, RowKind::Service { .. } | RowKind::Group { .. })
+                });
+            let cells: Vec<(u16, String)> = named
+                .map(|(i, _)| {
+                    let y = LIST_TITLE_ROWS + 1 + i as u16;
+                    (y, spelled_from(&buf, y, 0, cw).trim_end().to_owned())
+                })
+                .collect();
+            (buf, cw, cells)
+        };
+
+        let (buf, _, narrow) = cells(w, Palette::Plain);
+        let spelled: Vec<&str> = narrow.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(
+            spelled,
+            [
+                "⊟ 📦 acmeshop",
+                "└─ ◇ content_butik… ×1",
+                "⊟ 📦 trädgårdar_och_b…",
+                "└─ ◇ vakt",
+                "  ◇ nightly",
+                "  ◇ 🪦reports_📈_débu…",
+            ],
+            "only the names that outgrow the column elide, and only their names",
+        );
+        for (y, cell) in &narrow {
+            assert!(
+                cell.width() <= usize::from(cw),
+                "{cell:?} fits its {cw} cells"
+            );
+            assert_eq!(
+                column_slice(&buf, w, cw, COLUMN_SPACING, *y),
+                " ".repeat(usize::from(COLUMN_SPACING)),
+                "{cell:?} leaves the gutter before `State` blank",
+            );
+        }
+
+        // At a wide terminal every name fits and renders whole.
+        let (_, _, wide) = cells(200, Palette::Plain);
+        let whole: Vec<&str> = view
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Service { .. } | RowKind::Group { .. }))
+            .map(|r| r.service.as_str())
+            .collect();
+        let spelled: Vec<&str> = wide.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(
+            spelled, whole,
+            "a name that fits is drawn as the row composed it"
+        );
+
+        // The elided family row keeps its connector's and its mark's hues on their glyphs.
+        let (narrow_buf, _, narrow) = cells(w, Palette::Night);
+        let (wide_buf, _, wide) = cells(200, Palette::Night);
+        let (ny, wy) = (narrow[1].0, wide[1].0);
+        for (x, what) in [(0, "connector"), (3, "mark")] {
+            assert_eq!(
+                (glyph(&narrow_buf, x, ny), cell_fg(&narrow_buf, x, ny)),
+                (glyph(&wide_buf, x, wy), cell_fg(&wide_buf, x, wy)),
+                "the elided row's {what} keeps its glyph and hue",
+            );
+        }
+
+        // The run view's pinned header elides against the width its own constraint gets.
+        let card = m
+            .row_card("acmeshop.content_butiksskyltning")
+            .expect("the family's row card");
+        let header_row = layout::service_row(&m, card, "", layout::NameStyle::Qualified, now);
+        let terminal = render_header_buf(&header_row, w, Palette::Plain);
+        let hw = service_col_width(service_cell_content_width(&header_row), w);
+        let header = spelled_from(terminal.backend().buffer(), 0, 0, hw);
+        let header = header.trim_end();
+        assert!(
+            header.starts_with("◇ acmeshop.") && header.ends_with("… ×1"),
+            "the header's name elides between its mark and its count: {header:?}",
+        );
+        assert!(
+            header.width() <= usize::from(hw),
+            "{header:?} fits its {hw} cells"
         );
     }
 

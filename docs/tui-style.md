@@ -661,7 +661,10 @@ renamed, filtered or collapsed; the content-fit `Service` fold therefore governs
 rungs alone. Below the floor nothing changes — the un-consumed remainder still parks on
 the right edge — so the narrow end is byte-identical. The `Trigger` cell elides against
 its *stretched* width, so a config-sourced duration that ends in `…` at the floor renders
-whole once the column has grown past it.
+whole once the column has grown past it. The `Service` cell elides the same way, against the
+column's render width: only the displayed name is cut, with `…`, while the connector, chevron,
+icon, orphan or stale marker and a family's `×N` stay whole, and a name that fits renders
+unchanged.
 
 *Enforced by* `layout::tests::every_column_declares_its_edge` (the alignment map
 itself, keyed per variant so a new column must choose an edge),
@@ -673,7 +676,10 @@ and `Next Run` go),
 and — for the stretch —
 `shell::tests::the_column_widths_fit_then_fill_the_terminal`,
 `shell::tests::a_wide_board_holds_every_column_x_through_add_rename_filter_collapse_and_view`
-and `shell::tests::the_trigger_cell_elides_against_its_stretched_width`.
+and `shell::tests::the_trigger_cell_elides_against_its_stretched_width`; for the
+`Service` cell's elision,
+`shell::tests::a_long_name_elides_in_its_column_keeping_its_lead_and_count` and
+`shell::tests::fit_service_cell_cuts_only_the_name_and_never_outgrows_its_width`.
 
 ## 7. Cross-view footer / legend parity
 
