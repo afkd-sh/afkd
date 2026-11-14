@@ -1586,7 +1586,9 @@ the trigger claimed one, or `waiting` for a queue, and since when. It sends ever
 whenever one changes and each time the link opens, so a configuration's page on app.afkd.sh lists
 each instance with the machine it runs on. It also sends each run's trace as `afkd top` gets it,
 every step as it opens and closes, with its label, the command of a `$` line as it ran included.
-What a run does while the link is down is not sent later.
+Each time the link opens it sends, right after the lines, the steps still open in each run in
+flight, so the server knows where every run is; the rest of what a run did while the link was
+down is not sent later.
 
 A link that drops is opened again after a pause that grows from one second to a minute, and
 the machine is sent its configuration anew once it is back; the services it runs keep running

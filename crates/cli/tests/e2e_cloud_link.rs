@@ -900,6 +900,118 @@ fn a_runs_queue_wait_start_and_end_each_send_its_line_and_its_trace_follows() {
     assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
 }
 
+/// A configuration whose `stepper` builds in the proc `build_step`, whose `$` line writes
+/// `stepping` and waits for the file `gate`.
+const CLOUD_STEPS: &str = r#"import "afkd"; import "service:interval"
+
+// @MARKER@ — 段階
+build_step :: proc() {
+  $ sh -c "echo 段階 >> stepping; while [ ! -f gate ]; do sleep 0.1; done"
+}
+
+stepper :: service(interval) {
+  every    200ms
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    build_step()
+  }
+}
+"#;
+
+/// The trace event of `frame`, a frame a machine sent, when it is a trace frame of `develop`'s
+/// `stepper`.
+fn stepper_event(frame: &serde_json::Value) -> Option<&serde_json::Value> {
+    let trace = frame.get("trace")?;
+    (trace["configuration"] == "develop" && trace["instance"] == "stepper")
+        .then_some(&trace["event"])
+}
+
+#[test]
+fn a_link_opened_again_mid_run_is_sent_the_steps_still_open_right_after_the_lines() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afkd", CLOUD_STEPS)])],
+    ));
+    let daemon = start_daemon(home.path());
+    let parsed = || -> Vec<serde_json::Value> {
+        server
+            .frames()
+            .iter()
+            .map(|text| serde_json::from_str(text).expect("a frame is JSON"))
+            .collect()
+    };
+    let opens_the_line = |frame: &serde_json::Value| {
+        stepper_event(frame)
+            .is_some_and(|event| event["op"] == "opened" && event["node"]["kind"] == "cmd")
+    };
+    eventually_sent(home.path(), &server, "the `$` line's step is sent", || {
+        parsed().iter().any(opens_the_line)
+    });
+
+    // The link drops with the run holding its proc and its `$` line open, and opens again.
+    let before = server.frames().len();
+    let upgrades = server.upgrades();
+    server.drop_links();
+    eventually_sent(
+        home.path(),
+        &server,
+        "the new link is sent the `$` line's step again",
+        || server.upgrades() > upgrades && parsed()[before..].iter().any(opens_the_line),
+    );
+    let again = parsed().split_off(before);
+    let lines = again
+        .iter()
+        .position(|frame| frame.get("instances").is_some())
+        .unwrap_or_else(|| panic!("no lines frame after the open: {again:#?}"));
+    assert_eq!(
+        again[lines]["instances"]["develop"]["stepper"]["state"], "running",
+        "{again:#?}"
+    );
+    let steps: Vec<&serde_json::Value> =
+        again[lines + 1..].iter().map_while(stepper_event).collect();
+    let proc = steps
+        .iter()
+        .find(|event| {
+            event["node"]["kind"] == "workflow"
+                && event["node"]["label"]
+                    .as_str()
+                    .is_some_and(|label| label.ends_with("build_step"))
+        })
+        .unwrap_or_else(|| panic!("the proc's step is caught up: {again:#?}"));
+    let line = steps
+        .iter()
+        .find(|event| event["node"]["kind"] == "cmd")
+        .unwrap_or_else(|| panic!("the `$` line's step is caught up: {again:#?}"));
+    assert!(
+        steps.iter().all(|event| event["op"] == "opened"),
+        "the catch-up opens steps alone: {steps:#?}"
+    );
+    assert_eq!(
+        line["node"]["parent"], proc["node"]["id"],
+        "the `$` line is caught up under its proc"
+    );
+    assert!(
+        line["node"]["label"]
+            .as_str()
+            .is_some_and(|label| label.contains("echo 段階 >> stepping")),
+        "{line}"
+    );
+
+    // The gate opens: the run ends, its `$` line and its proc closing over the new link.
+    fs::write(home.path().join("gate"), "").expect("open the gate");
+    eventually_sent(home.path(), &server, "the run's steps close", || {
+        parsed()[before..].iter().any(|frame| {
+            stepper_event(frame)
+                .is_some_and(|event| event["op"] == "closed" && event["id"] == line["node"]["id"])
+        })
+    });
+    drain(daemon);
+    assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
+}
+
 // --- a joined machine runs several configurations side by side ---
 
 /// A configuration's `daemon.afkd` as `@NAME@`: its `builder`, on its own lane `heavy` of one and

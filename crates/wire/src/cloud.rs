@@ -47,7 +47,9 @@ impl fmt::Debug for Membership {
 /// The path of the WebSocket a joined daemon opens to its server, which pushes it an
 /// [`Assignment`] on open and again whenever what it runs changes. The machine sends its
 /// [`Report`] and its [`Instances`] on each open and again whenever either changes, and a
-/// [`TraceFrame`] for each trace event of a run while the link is open.
+/// [`TraceFrame`] for each trace event of a run while the link is open. On each open, right after
+/// its `Instances`, it sends the opening event of each step still open in each run in flight, so
+/// the server knows where every run is without the events it missed.
 pub const LINK_PATH: &str = "/api/machine/link";
 
 /// The close code the server ends a link with when its credential no longer names a machine.

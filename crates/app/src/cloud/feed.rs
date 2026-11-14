@@ -5,6 +5,11 @@
 //! [`Machine`](super::Machine) says which configurations and services it runs, and the link sends
 //! what is queued, the current lines first on each open. Frames are queued in order and never
 //! merged, so a run shorter than the link's read tick still sends its start and its end.
+//!
+//! The feed also folds each run's events into the steps still open in it, after the rules
+//! `afkd top`'s run tree reconciles a lost event by. A link that opens mid-run, after a drop or as
+//! the server restarts, is sent each run's open steps right after the lines, so the server knows
+//! where every run is without the events it missed.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -18,6 +23,7 @@ use afkd_engine::trace::{TraceEvent as EngineTraceEvent, TraceSink};
 use afkd_lang::Value;
 use afkd_wire::cloud::{InstanceTrace, Instances, Issue, Line, LineState, TraceFrame};
 use afkd_wire::convert::trace_event_to_wire;
+use afkd_wire::proto::TraceEvent;
 use afkd_wire::status::now_ms;
 
 use super::of_configuration;
@@ -25,6 +31,10 @@ use super::of_configuration;
 /// The most frames a feed holds for the link; past it the oldest goes. A lines frame is whole, so
 /// a later one makes up for a dropped one, and the trace is lossy by design.
 const PENDING_FRAMES: usize = 4096;
+
+/// The most open steps a feed holds of one run for a link's catch-up; past it the oldest goes, so
+/// the steps a run is in now stay.
+const OPEN_STEPS_HELD: usize = 256;
 
 /// The feed the daemon's trace tap hands every run's events to, once the daemon installs one.
 static FEED: OnceLock<Arc<Feed>> = OnceLock::new();
@@ -102,6 +112,10 @@ struct State {
     /// The service whose run start queued the newest pending frame, and that frame, which the
     /// item its run claimed takes the place of while it is still pending.
     starting: Option<(String, String)>,
+    /// The steps still open in each instance's run, by its configuration and its name there, then
+    /// by id: the event that opened each one, its label as last relabelled. What a link opening
+    /// mid-run is caught up with.
+    open: BTreeMap<(String, String), BTreeMap<u64, TraceEvent>>,
 }
 
 impl State {
@@ -110,7 +124,7 @@ impl State {
     fn frame(&self) -> String {
         let mut instances: BTreeMap<String, BTreeMap<String, Line>> = BTreeMap::new();
         for (service, entry) in &self.entries {
-            if !entry.armed && !self.roster.contains(service) {
+            if !self.is_listed(service, entry) {
                 continue;
             }
             let Some((configuration, instance)) = self.place_of(service) else {
@@ -122,6 +136,48 @@ impl State {
                 .insert(instance.to_owned(), entry.line.clone());
         }
         serde_json::to_string(&Instances { instances }).unwrap_or_default()
+    }
+
+    /// Whether the lines frame lists `service`, whose entry is `entry`: one the last reload
+    /// loaded or still finishing a run, or an armed one.
+    fn is_listed(&self, service: &str, entry: &Entry) -> bool {
+        entry.armed || self.roster.contains(service)
+    }
+
+    /// The trace frames that catch a link up on every run in flight of an instance the lines
+    /// frame lists: the opening event of each step still open in it, the oldest first.
+    fn catch_up(&self) -> Vec<String> {
+        let mut frames = Vec::new();
+        for (service, entry) in &self.entries {
+            if entry.run.is_none() || !self.is_listed(service, entry) {
+                continue;
+            }
+            let Some((configuration, instance)) = self.place_of(service) else {
+                continue;
+            };
+            let key = (configuration.to_owned(), instance.to_owned());
+            for event in self.open.get(&key).into_iter().flat_map(BTreeMap::values) {
+                let frame = TraceFrame {
+                    trace: InstanceTrace {
+                        configuration: key.0.clone(),
+                        instance: key.1.clone(),
+                        event: event.clone(),
+                    },
+                };
+                if let Ok(text) = serde_json::to_string(&frame) {
+                    frames.push(text);
+                }
+            }
+        }
+        frames
+    }
+
+    /// Forgets the steps held open of `service`'s run, as a run starts or ends.
+    fn forget_steps(&mut self, service: &str) {
+        if let Some((configuration, instance)) = self.place_of(service) {
+            let key = (configuration.to_owned(), instance.to_owned());
+            self.open.remove(&key);
+        }
     }
 
     /// Where `service` is among what the machine runs: the configuration it is of and its name
@@ -239,17 +295,19 @@ impl Feed {
         state.push_lines();
     }
 
-    /// The frames a link sends as it opens, after its report: the current lines frame, while a
-    /// machine is joined. What was queued before is not sent: the lines frame holds it.
+    /// The frames a link sends as it opens, after its report, while a machine is joined: the
+    /// current lines frame, then the steps still open in each run in flight, the oldest first. What
+    /// was queued before is not sent: the lines frame and the open steps hold where each run is.
     pub(crate) fn opened(&self) -> Vec<String> {
         let mut state = self.state();
         state.pending.clear();
         state.starting = None;
-        if state.on {
-            vec![state.lines.clone()]
-        } else {
-            Vec::new()
+        if !state.on {
+            return Vec::new();
         }
+        let mut frames = vec![state.lines.clone()];
+        frames.extend(state.catch_up());
+        frames
     }
 
     /// The frames queued since the link last took them, oldest first.
@@ -269,17 +327,28 @@ impl Feed {
             .map(|(configuration, instance)| (configuration.to_owned(), instance.to_owned()))
     }
 
-    /// Queues `event`, a trace event of a run of the instance `instance` of `configuration`.
+    /// Queues `event`, a trace event of a run of the instance `instance` of `configuration`, and
+    /// folds it into the steps open in that run, under the one lock, so a link's catch-up and the
+    /// queue part at the same event.
     fn trace(&self, (configuration, instance): (String, String), event: EngineTraceEvent) {
+        let event = trace_event_to_wire(event);
+        let mut state = self.state();
+        fold_open(
+            state
+                .open
+                .entry((configuration.clone(), instance.clone()))
+                .or_default(),
+            &event,
+        );
         let frame = TraceFrame {
             trace: InstanceTrace {
                 configuration,
                 instance,
-                event: trace_event_to_wire(event),
+                event,
             },
         };
         if let Ok(text) = serde_json::to_string(&frame) {
-            self.state().push(text);
+            state.push(text);
         }
     }
 
@@ -311,6 +380,7 @@ impl Feed {
         if !armed {
             // Forget a copy no reload loaded: its line left the frame with its stop.
             let mut state = self.state();
+            state.forget_steps(service);
             if !state.roster.contains(service) {
                 state.entries.remove(service);
             }
@@ -323,6 +393,7 @@ impl Feed {
         if !state.on {
             return;
         }
+        state.forget_steps(service);
         let entry = state
             .entries
             .entry(service.to_owned())
@@ -405,6 +476,47 @@ impl Feed {
 
     fn run_ended(&self, service: &str) {
         self.change(service, end);
+        self.state().forget_steps(service);
+    }
+}
+
+/// Folds `event` into `open`, the steps still open in one run, after the rules `afkd top`'s run
+/// tree reconciles a lost event by: an opening holds its step, and a root's first abandons every
+/// step still held, since a run's roots follow one another; a closing drops its step and every
+/// step held under it, whose own closings were lost; a relabel rewrites a held step's label. Past
+/// [`OPEN_STEPS_HELD`] the oldest step goes. Two differ from the tree's: a closing of a step not
+/// held still drops the steps held under it, and a step whose parent is not held keeps that parent
+/// as it was sent, where the tree makes it a root.
+fn fold_open(open: &mut BTreeMap<u64, TraceEvent>, event: &TraceEvent) {
+    match event {
+        TraceEvent::Opened { node, .. } => {
+            if node.parent.is_none() {
+                open.clear();
+            }
+            open.insert(node.id, event.clone());
+            while open.len() > OPEN_STEPS_HELD {
+                open.pop_first();
+            }
+        }
+        TraceEvent::Closed { id, .. } => {
+            // A step opens after its parent, so its id is higher: one pass from the closed id
+            // up reaches every step under it.
+            let mut closed = BTreeSet::from([*id]);
+            for (step, opened) in open.range(*id..) {
+                if let TraceEvent::Opened { node, .. } = opened {
+                    if node.parent.is_some_and(|parent| closed.contains(&parent)) {
+                        closed.insert(*step);
+                    }
+                }
+            }
+            open.retain(|step, _| !closed.contains(step));
+        }
+        TraceEvent::Relabeled { id, label } => {
+            if let Some(TraceEvent::Opened { node, .. }) = open.get_mut(id) {
+                node.label.clone_from(label);
+            }
+        }
+        TraceEvent::Unknown => {}
     }
 }
 
@@ -903,14 +1015,20 @@ mod tests {
     }
 
     #[test]
-    fn an_open_sends_the_current_lines_alone_and_a_feed_no_machine_started_tells_nothing() {
+    fn an_open_sends_the_current_lines_and_open_steps_and_a_feed_no_machine_started_tells_nothing()
+    {
         let (feed, reporter) = develop(noop());
         reporter.run_started("develop/triage");
         trace(&feed, "develop/triage", opened("echo before the open"));
         let first = feed.opened();
-        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(first.len(), 2, "{first:?}");
         let lines: Json = serde_json::from_str(&first[0]).unwrap();
         assert_eq!(lines["instances"]["develop"]["triage"]["state"], "running");
+        let step: Json = serde_json::from_str(&first[1]).unwrap();
+        assert_eq!(
+            step["trace"]["event"]["node"]["label"], "echo before the open",
+            "{step}"
+        );
         assert_eq!(
             feed.pending(),
             Vec::<String>::new(),
@@ -1139,5 +1257,255 @@ mod tests {
         // A stop reads `stopped` on the row and `idle` on the line.
         reporter.service_paused("develop/triage", true);
         agree("a stop");
+    }
+
+    /// An event opening the step `id` under `parent`, of `kind`, labelled `label`.
+    fn step(id: u64, parent: Option<u64>, kind: NodeKind, label: &str) -> EngineTraceEvent {
+        EngineTraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind,
+                label: label.to_owned(),
+                detail: String::new(),
+            },
+            at: StampTime {
+                year: 2026,
+                month: 11,
+                day: 14,
+                hour: 9,
+                minute: 30,
+                second: 0,
+                millis: 0,
+            },
+        }
+    }
+
+    /// An event closing the step `id`, ok.
+    fn closed(id: u64) -> EngineTraceEvent {
+        EngineTraceEvent::Closed {
+            id,
+            status: NodeStatus::Ok,
+            elapsed_ms: 5,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        }
+    }
+
+    /// A build's run as a flow runs one, its events in order: a sandbox, a proc, the builder agent
+    /// calling the build tool, a build whose `$` line, a whole script, has closed, a `times` loop
+    /// relabelled on its second pass, and a `parallel` whose first branch closed with the `$` line
+    /// under it still open, its own closing lost.
+    fn a_build() -> Vec<EngineTraceEvent> {
+        vec![
+            step(10, None, NodeKind::Sandbox, "flow.repo_jail"),
+            step(11, Some(10), NodeKind::Workflow, "shared.develop_issue"),
+            step(12, Some(11), NodeKind::Agent, "flow.builder"),
+            step(13, Some(12), NodeKind::Tool, "mcp__afkd__run_build"),
+            step(14, Some(13), NodeKind::Workflow, "shared.run_build"),
+            step(
+                15,
+                Some(14),
+                NodeKind::Cmd,
+                "{\n  cargo test 2>&1 | tail -40 # 仕分け\n}",
+            ),
+            closed(15),
+            step(16, Some(14), NodeKind::Repeat, "times 1/3"),
+            EngineTraceEvent::Relabeled {
+                id: 16,
+                label: "times 2/3".to_owned(),
+            },
+            step(17, Some(16), NodeKind::Parallel, "parallel"),
+            step(18, Some(17), NodeKind::Parallel, "branch 1"),
+            step(19, Some(17), NodeKind::Parallel, "branch 2 — ジョブ"),
+            step(20, Some(18), NodeKind::Cmd, "echo 監視"),
+            closed(18),
+        ]
+    }
+
+    /// The ids of the steps the catch-up frames among `frames` open, in order.
+    fn caught_up(frames: &[String]) -> Vec<u64> {
+        frames
+            .iter()
+            .map(|text| serde_json::from_str::<Json>(text).unwrap())
+            .filter_map(|frame| frame["trace"]["event"]["node"]["id"].as_u64())
+            .collect()
+    }
+
+    #[test]
+    fn a_link_opened_mid_run_is_sent_the_lines_then_each_step_still_open_oldest_first() {
+        let (feed, reporter) = develop(noop());
+        reporter.run_started("develop/builder.0");
+        for event in a_build() {
+            trace(&feed, "develop/builder.0", event);
+        }
+        let live = taken(&feed);
+        let frames: Vec<Json> = feed
+            .opened()
+            .iter()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .collect();
+        assert_eq!(
+            frames[0]["instances"]["develop"]["builder.0"]["state"], "running",
+            "the lines come first: {frames:#?}"
+        );
+        assert_eq!(
+            frames[1], live[1],
+            "a step is sent again as the event that opened it was"
+        );
+        let steps: Vec<(u64, Json, String)> = frames[1..]
+            .iter()
+            .map(|frame| {
+                let trace = &frame["trace"];
+                assert_eq!(
+                    (&trace["configuration"], &trace["instance"]),
+                    (&json!("develop"), &json!("builder.0")),
+                    "{frame}"
+                );
+                assert_eq!(trace["event"]["op"], "opened", "{frame}");
+                let node = &trace["event"]["node"];
+                (
+                    node["id"].as_u64().unwrap(),
+                    node["parent"].clone(),
+                    node["label"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let held =
+            |id: u64, parent: Option<u64>, label: &str| (id, json!(parent), label.to_owned());
+        assert_eq!(
+            steps,
+            [
+                held(10, None, "flow.repo_jail"),
+                held(11, Some(10), "shared.develop_issue"),
+                held(12, Some(11), "flow.builder"),
+                held(13, Some(12), "mcp__afkd__run_build"),
+                held(14, Some(13), "shared.run_build"),
+                held(16, Some(14), "times 2/3"),
+                held(17, Some(16), "parallel"),
+                held(19, Some(17), "branch 2 — ジョブ"),
+            ],
+            "the closed `$` line, the closed branch and the line under it are left out, and the \
+             loop reads as relabelled"
+        );
+        assert_eq!(feed.pending(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_run_that_ended_leaves_nothing_to_catch_up_and_one_waiting_inside_a_run_keeps_its_steps() {
+        let (feed, reporter) = develop(noop());
+        reporter.run_started("develop/builder.0");
+        trace(
+            &feed,
+            "develop/builder.0",
+            step(1, None, NodeKind::Workflow, "develop"),
+        );
+        reporter.run_ok("develop/builder.0", Duration::ZERO);
+        assert_eq!(caught_up(&feed.opened()), Vec::<u64>::new(), "it ended");
+
+        // A step still held as the next run starts, its closing lost, is not that run's.
+        trace(
+            &feed,
+            "develop/builder.0",
+            step(2, Some(1), NodeKind::Cmd, "echo lost"),
+        );
+        reporter.run_started("develop/builder.0");
+        assert_eq!(
+            caught_up(&feed.opened()),
+            Vec::<u64>::new(),
+            "the run starts with none"
+        );
+        trace(
+            &feed,
+            "develop/builder.0",
+            step(3, None, NodeKind::Workflow, "develop"),
+        );
+        trace(
+            &feed,
+            "develop/builder.0",
+            step(4, Some(3), NodeKind::QueueWait, "重い"),
+        );
+        reporter.run_queue_waiting("develop/builder.0", "develop/重い");
+        assert_eq!(
+            caught_up(&feed.opened()),
+            [3, 4],
+            "a run waiting for a queue inside it is still in flight"
+        );
+
+        // A stop ends the run, and what there was to catch up on with it.
+        reporter.service_paused("develop/builder.0", true);
+        assert_eq!(caught_up(&feed.opened()), Vec::<u64>::new());
+        reporter.service_armed("develop/builder.0");
+        reporter.run_started("develop/builder.0");
+        trace(
+            &feed,
+            "develop/builder.0",
+            step(5, Some(3), NodeKind::Cmd, "echo after"),
+        );
+        assert_eq!(
+            caught_up(&feed.opened()),
+            [5],
+            "a new run's steps are its own"
+        );
+    }
+
+    #[test]
+    fn past_the_most_open_steps_held_the_oldest_goes() {
+        let (feed, reporter) = develop(noop());
+        reporter.run_started("develop/builder.0");
+        trace(
+            &feed,
+            "develop/builder.0",
+            step(1000, None, NodeKind::Parallel, "parallel"),
+        );
+        let held = OPEN_STEPS_HELD as u64;
+        for n in 0..held {
+            trace(
+                &feed,
+                "develop/builder.0",
+                step(1001 + n, Some(1000), NodeKind::Cmd, &format!("sleep {n}")),
+            );
+        }
+        assert_eq!(
+            caught_up(&feed.opened()),
+            (1001..1001 + held).collect::<Vec<u64>>(),
+            "the parallel went, the newest stayed"
+        );
+    }
+
+    /// The steps `tree` holds open: each one's id, parent and label as `afkd top` shows it.
+    fn open_steps(tree: &afkd_tui::TraceTree) -> Vec<(u64, Option<u64>, String)> {
+        (0..=tree.newest().unwrap_or(0))
+            .filter_map(|id| tree.get(id))
+            .filter(|node| node.status == afkd_tui::tracetree::NodeStatus::Running)
+            .map(|node| {
+                let label = node.relabel.as_ref().unwrap_or(&node.label);
+                (node.id, node.parent, label.clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_catch_up_folds_to_the_steps_the_whole_run_left_open_in_afkd_tops_tree() {
+        let (feed, reporter) = develop(noop());
+        reporter.run_started("develop/builder.0");
+        let mut live = afkd_tui::TraceTree::default();
+        for event in a_build() {
+            live.apply(event.clone());
+            trace(&feed, "develop/builder.0", event);
+        }
+        let mut caught = afkd_tui::TraceTree::default();
+        for text in &feed.opened()[1..] {
+            let frame: TraceFrame = serde_json::from_str(text).unwrap();
+            let (_, event) = afkd_wire::convert::trace_to_engine(afkd_wire::proto::Trace {
+                service: "develop/builder.0".to_owned(),
+                event: frame.trace.event,
+            });
+            caught.apply(event);
+        }
+        assert_eq!(open_steps(&live).len(), 8, "{live:#?}");
+        assert_eq!(open_steps(&caught), open_steps(&live));
     }
 }

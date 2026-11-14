@@ -204,8 +204,8 @@ fn run(
 }
 
 /// Reads `session` until it ends or `stop`, sending `report` first and again on each change, and
-/// after it what `feed` holds, the current lines first: the fault that ended it (`None` for a
-/// stop), and whether it delivered an assignment.
+/// after it what `feed` holds, the current lines and the open steps first: the fault that ended it
+/// (`None` for a stop), and whether it delivered an assignment.
 fn read(
     mut session: Box<dyn Session>,
     stop: &StopToken,
@@ -271,7 +271,8 @@ fn send_report(
 }
 
 /// Sends over `session` what `feed` holds: on the first call of an open (`opened` false) what an
-/// open sends, the current lines, and after it each frame queued since, in order.
+/// open sends, the current lines and the steps open in each run, and after it each frame queued
+/// since, in order.
 fn send_feed(session: &mut dyn Session, feed: &Feed, opened: &mut bool) -> Result<(), LinkFault> {
     let frames = if *opened {
         feed.pending()
