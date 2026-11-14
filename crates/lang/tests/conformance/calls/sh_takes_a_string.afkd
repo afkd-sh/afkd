@@ -8,5 +8,8 @@ build :: proc(target: str, maybe: str?) -> bool {
   _ = sh("./server --port 8788", detached=true)
   _ = sh(maybe ?? "true", timeout=1m)
   _ = sh(("printf '%s\n' \"$HOME\""))
-  r.error == nil
+  match r {
+    .ok(_) => true
+    .err(_) => false
+  }
 }

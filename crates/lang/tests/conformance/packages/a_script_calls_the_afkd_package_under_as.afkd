@@ -18,7 +18,7 @@ halt :: proc(s: rt.Service, lane: str, q: rt.Queue, r: rt.Run, o: rt.Outcome, sb
     .ok(n) => io.println("容量 #{n}")
     .err(err) => show(err)
   }
-  io.println("#{r.id} #{o.duration} #{pr.code} — #{pe.message} / #{e.message}")
+  io.println("#{r.id} #{o.duration} #{pr.stdout} — #{pe.message} #{pe.code} / #{e.message}")
 }
 
 show :: proc(err: rt.Daemon_Error) {
@@ -26,9 +26,9 @@ show :: proc(err: rt.Daemon_Error) {
 }
 
 main :: proc(args: List[str]) {
-  reloaded := rt.reload()
-  if reloaded != nil {
-    show(reloaded)
+  match rt.reload() {
+    .ok(_) => { }
+    .err(err) => show(err)
   }
   _ = rt.quit()
 }

@@ -943,7 +943,7 @@ review :: proc(diff: str) -> bool {
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
     r := critic("is this safe? #{diff}") // asked each time
-    if r.error == nil { return true }
+    if (r ?? "") == "yes" { return true }
   }
   false
 }
@@ -968,7 +968,7 @@ review :: proc(diff: str) -> bool {
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
     r := critic("is this safe? #{diff}") // asked each time
-    if r.error == nil { return true }
+    if (r ?? "") == "yes" { return true }
   }
   false
 }
@@ -1820,16 +1820,20 @@ go :: proc(b: Build) {
 fn the_specs_retry_signature_writes_both_defaults_inferred() {
     let before = r"retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd).error == nil { return true }
-    time.sleep(pause)
+    match sh(cmd) {
+      .ok(_) => return true
+      .err(_) => time.sleep(pause)
+    }
   }
   false
 }
 ";
     let after = r"retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd).error == nil { return true }
-    time.sleep(pause)
+    match sh(cmd) {
+      .ok(_) => return true
+      .err(_) => time.sleep(pause)
+    }
   }
   false
 }
@@ -1980,8 +1984,10 @@ Repo :: struct {
 
 retry :: proc(cmd: str, tries: int = TRIES, ~pause: duration = 5s, ~tags: List[str] = [ "ci", "夜間" ], ~repo: Repo = Repo{ path: "." }, ~labels: Map[str] = { lang: "ja" }, ~verbose: bool = !false, ~ratio: float = 0.5, ~home: str = env.get("HOME") ?? "/root") -> bool {
   for _ in 0..<tries {
-    if sh(cmd).error == nil { return true }
-    time.sleep(pause)
+    match sh(cmd) {
+      .ok(_) => return true
+      .err(_) => time.sleep(pause)
+    }
   }
   return len(tags) > 0 && repo.path == "." && labels["lang"] == "ja" && verbose && ratio < 1.0 && home != ""
 }
@@ -2057,7 +2063,7 @@ fn a_bare_sh_statement_stays_a_call() {
 fn sh_values_become_dollar_values() {
     let before = r#"import "afkd"
 
-ship :: proc() -> afkd.Process_Result {
+ship :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
   r := sh("cargo test --workspace")
   r = sh("cargo test --doc -- 名前")
   r = sh("(cd web && make)")
@@ -2065,15 +2071,16 @@ ship :: proc() -> afkd.Process_Result {
   m := { k: r }
   m["k"] = sh("make check")
   health := sh("curl -fsS http://localhost:8080/health")
-  if health.error != nil {
-    return health
+  match health {
+    .ok(_) => { }
+    .err(_) => return health
   }
   return sh("cargo build --release")
 }
 "#;
     let after = r#"import "afkd"
 
-ship :: proc() -> afkd.Process_Result {
+ship :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
   r := $ cargo test --workspace
   r = $ cargo test --doc -- 名前
   r = $ (cd web && make)
@@ -2081,8 +2088,9 @@ ship :: proc() -> afkd.Process_Result {
   m := { k: r }
   m["k"] = $ make check
   health := $ curl -fsS http://localhost:8080/health
-  if health.error != nil {
-    return health
+  match health {
+    .ok(_) => { }
+    .err(_) => return health
   }
   return $ cargo build --release
 }
@@ -2100,15 +2108,18 @@ ship :: proc() -> afkd.Process_Result {
 #[test]
 fn sh_inside_an_expression_stays_a_call() {
     let canonical = r#"probe :: proc() -> int {
-  if sh("test -f v2.flag").error == nil {
-    report(sh("git status --porcelain"))
+  match sh("test -f v2.flag") {
+    .ok(_) => {
+      report(sh("git status --porcelain"))
+    }
+    .err(_) => { }
   }
-  ok := sh("cargo check").error != nil
-  code := sh("make").code
+  ok := sh("cargo check") ?? fail("no check")
+  out := (sh("make") ?? fail("no make")).stdout
   rs := [ sh("make a"), sh("make b") ]
-  head, tail := split(sh("ls").stdout)
-  total += sh("wc -l").code
-  sh("make").code
+  head, tail := split((sh("ls") ?? fail("no ls")).stdout)
+  total += len((sh("wc -l") ?? fail("no wc")).stdout)
+  len((sh("make") ?? fail("no make")).stdout)
 }
 "#;
     assert_format(canonical, canonical);
@@ -2133,7 +2144,7 @@ fn exec_stays_a_call() {
     // rewrites only an option-less plain `sh` string.
     let canonical = r##"import "afkd"
 
-ship :: proc(dir: str) -> afkd.Process_Result {
+ship :: proc(dir: str) -> Result[afkd.Process_Result, afkd.Process_Error] {
   r := exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ])
   _ = exec([ "make", "lint — 日本" ])
   r = exec([ "a b", "$HOME", ";ls" ], timeout=1h)
@@ -2209,8 +2220,11 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
 
   _ = sh("make install") /* as root */
   r := sh("make test") // the suite, 日本
-  if r.error != nil {
-    _ = sh("make clean")   // start over
+  match r {
+    .ok(_) => { }
+    .err(_) => {
+      _ = sh("make clean")   // start over
+    }
   }
 }
 "#;
@@ -2225,9 +2239,12 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
   _ = $ make install
   // the suite, 日本
   r := $ make test
-  if r.error != nil {
-    // start over
-    _ = $ make clean
+  match r {
+    .ok(_) => { }
+    .err(_) => {
+      // start over
+      _ = $ make clean
+    }
   }
 }
 ";
@@ -2329,6 +2346,15 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
   }
 }
 "#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_result_of_nil_prints_as_written() {
+    let before = "import \"std:fs\"\n\nmake :: proc(p: str) -> Result[  nil,fs.Error ] {\n  \
+                  match fs.make_dir(p) {.ok(_)=>.ok(nil);.err(e)=>.err(e)}\n}\n";
+    let after = "import \"std:fs\"\n\nmake :: proc(p: str) -> Result[nil, fs.Error] {\n  \
+                 match fs.make_dir(p) {\n    .ok(_) => .ok(nil)\n    .err(e) => .err(e)\n  }\n}\n";
     assert_format_keeps_values(before, after);
 }
 
@@ -2514,11 +2540,11 @@ pair :: proc() -> (int, str) {
   return 1, "二"
 }
 
-check :: proc() -> afkd.Process_Result {
+check :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
   return sh("cargo test")
 }
 
-test :: proc() -> afkd.Process_Result {
+test :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test --workspace
 }
 
@@ -2602,11 +2628,11 @@ pair :: proc() -> (int, str) {
   return 1, "二"
 }
 
-check :: proc() -> afkd.Process_Result {
+check :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test
 }
 
-test :: proc() -> afkd.Process_Result {
+test :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test --workspace
 }
 
@@ -2657,13 +2683,13 @@ fn shell_lines_are_untouched() {
 ";
     assert_format_keeps_values(before, after);
     // Options are the line's as written too: `afkd fmt` keeps them byte for byte.
-    let options = "prep :: proc() -> afkd.Process_Result {
+    let options = "prep :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
   $(timeout=10m,  cwd = \"web\") cargo test   --workspace
   r :=  $(capture=false) ls
   return $( env={ A: \"日本\" } ) make
 }
 ";
-    let options_after = "prep :: proc() -> afkd.Process_Result {
+    let options_after = "prep :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
   $(timeout=10m,  cwd = \"web\") cargo test   --workspace
   r := $(capture=false) ls
   return $( env={ A: \"日本\" } ) make
@@ -2678,7 +2704,7 @@ fn shell_values_are_untouched_after_their_operator() {
     // past the width limit and a continuation's own indentation included.
     let long = "x".repeat(110);
     let before = format!(
-        "prep :: proc(name: str) -> afkd.Process_Result {{
+        "prep :: proc(name: str) -> Result[afkd.Process_Result, afkd.Process_Error] {{
   status :=$   git status   --porcelain   // the shell's
      _ =   $ docker stop #{{name}}
   m := {{ k: status }}
@@ -2690,7 +2716,7 @@ fn shell_values_are_untouched_after_their_operator() {
 "
     );
     let after = format!(
-        "prep :: proc(name: str) -> afkd.Process_Result {{
+        "prep :: proc(name: str) -> Result[afkd.Process_Result, afkd.Process_Error] {{
   status := $   git status   --porcelain   // the shell's
   _ = $ docker stop #{{name}}
   m := {{ k: status }}
@@ -2753,8 +2779,7 @@ review :: proc(diff: str) -> str {
             `#{diff}` is the diff.
           ``
             )
-  if reply.error != nil { fail("critic: #{reply.error.message}") }
-  reply.value ?? ""
+  reply ?? fail("critic: no reply")
 }
 "#;
     let after = r#"import "agent:claude"
@@ -2767,8 +2792,7 @@ review :: proc(diff: str) -> str {
         `#{diff}` is the diff.
       ``
   )
-  if reply.error != nil { fail("critic: #{reply.error.message}") }
-  reply.value ?? ""
+  reply ?? fail("critic: no reply")
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -3242,27 +3266,27 @@ fn a_typed_local_keeps_its_annotation() {
         r#"import "agent:claude"
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
-  reply:claude.Reply=a(task)
+  reply:str=a(task)??""
   notes :   List[str]  = [ "café",   "日本" ]
   prompt: str = `
     Review the diff — 差分を確認.
     #{task}
     `
-  if reply.error == nil { last: str? = nil }
-  reply.error == nil && len(notes) > 0 && prompt != ""
+  if reply != "" { last: str? = nil }
+  reply != "" && len(notes) > 0 && prompt != ""
 }
 "#,
         r#"import "agent:claude"
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
-  reply: claude.Reply = a(task)
+  reply: str = a(task) ?? ""
   notes: List[str] = [ "café", "日本" ]
   prompt: str = `
     Review the diff — 差分を確認.
     #{task}
     `
-  if reply.error == nil { last: str? = nil }
-  reply.error == nil && len(notes) > 0 && prompt != ""
+  if reply != "" { last: str? = nil }
+  reply != "" && len(notes) > 0 && prompt != ""
 }
 "#,
     );

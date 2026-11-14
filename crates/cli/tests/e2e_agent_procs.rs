@@ -272,8 +272,10 @@ Check :: struct { name: str, ok: bool, log: str }
 /// @param name The check to run, such as lint.
 /// @return Whether it passed, and what it printed.
 run_check :: proc(name: str) -> Check {
-  r := exec([ "printf", "checked %s", name ])
-  Check{ name, ok: r.error == nil, log: r.stdout }
+  match exec([ "printf", "checked %s", name ]) {
+    .ok(r) => Check{ name, ok: true, log: r.stdout }
+    .err(e) => Check{ name, ok: false, log: e.stdout }
+  }
 }
 
 /// Refuses, always.
@@ -352,7 +354,7 @@ fn script(decls: &str, body: &str) -> String {
 /// with `settings` among its own.
 fn service(name: &str, settings: &str, body: &str) -> String {
     format!(
-        "{name} :: service(interval) {{\n  every     100ms\n  work_dir  \"@WORK@\"\n  keep_runs always\n{settings}\n  on_run proc(run: afkd.Run) {{\n    if sh(\"test ! -f {name}.{DONE}\").error == nil {{\n{}      $ touch {name}.{DONE}\n    }}\n  }}\n}}\n",
+        "{name} :: service(interval) {{\n  every     100ms\n  work_dir  \"@WORK@\"\n  keep_runs always\n{settings}\n  on_run proc(run: afkd.Run) {{\n    match sh(\"test ! -f {name}.{DONE}\") {{\n      .ok(_) => {{\n{}        $ touch {name}.{DONE}\n      }}\n      .err(_) => {{ }}\n    }}\n  }}\n}}\n",
         indented(body, 3)
     )
 }
@@ -765,7 +767,7 @@ const WHERE: &str = r#"
 /// Says where it runs.
 /// @return Its working directory and TOOL_ENV.
 where_am_i :: proc() -> str {
-  exec([ "sh", "-c", "pwd; printf %s \"$TOOL_ENV\"" ]).stdout
+  (exec([ "sh", "-c", "pwd; printf %s \"$TOOL_ENV\"" ]) ?? fail("no output")).stdout
 }
 "#;
 
@@ -825,9 +827,9 @@ fn a_tool_proc_past_its_own_timeout_answers_with_its_message() {
 /// Runs a check that takes too long.
 /// @return What it printed.
 bounded :: proc() -> str {
-  r := exec([ "sleep", "5" ], timeout=300ms)
-  if r.error != nil {
-    fail("check ran too long: #{r.error.message}")
+  r := match exec([ "sleep", "5" ], timeout=300ms) {
+    .ok(p) => p
+    .err(e) => fail("check ran too long: #{e.message}")
   }
   r.stdout
 }
@@ -884,7 +886,7 @@ fn the_agents_timeout_stops_a_running_tool() {
 /// Holds on a minute.
 /// @return Never.
 hold :: proc() -> str {
-  exec([ "sh", "-c", "echo $$ > hold.pid; exec sleep 60" ]).stdout
+  (exec([ "sh", "-c", "echo $$ > hold.pid; exec sleep 60" ]) ?? fail("no output")).stdout
 }
 "#;
     place.calls("hold", &["#hold 60"], &[call(1, "hold", &json!({}))]);
@@ -1034,7 +1036,7 @@ queued :: proc() -> str {
 /// @return What it saw.
 check_gone :: proc() -> str {
   seen := with queue(build) {
-    sh("sh gone.sh").stdout
+    (sh("sh gone.sh") ?? fail("no output")).stdout
   }
   "took the lane: #{seen}"
 }

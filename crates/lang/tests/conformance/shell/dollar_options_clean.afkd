@@ -13,7 +13,7 @@ limit :: proc() -> duration {
   30m
 }
 
-ship :: proc(name: str) -> afkd.Process_Result {
+ship :: proc(name: str) -> Result[afkd.Process_Result, afkd.Process_Error] {
   $(timeout=LONG, cwd=DIR) cargo build --release
   r := $(timeout=limit(), env={ NAME: name, LANG: "ja_JP.UTF-8" }) cargo test #{name}
   r = $(capture=false) git status --porcelain
@@ -25,9 +25,9 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     wait := 10s
     level: Level = .low
-    r := ship("web — 本番")
+    r := ship("web — 本番") ?? fail("no ship")
     match level {
-      .low => $(timeout=wait) echo #{r.code} low
+      .low => $(timeout=wait) echo #{r.duration} low
       .high => $ echo high
     }
     $ (cd web && make)

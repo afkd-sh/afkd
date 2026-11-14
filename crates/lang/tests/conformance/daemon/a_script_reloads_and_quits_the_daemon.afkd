@@ -5,10 +5,13 @@
 import "afkd"
 
 main :: proc() {
-  err := afkd.reload()
-  if err != nil {
-    $ echo "#{err.message} #{err.service}"
+  match afkd.reload() {
+    .ok(_) => { }
+    .err(err) => $ echo "#{err.message} #{err.service}"
   }
-  q := afkd.quit()
-  $ echo "#{q == nil}"
+  quit := match afkd.quit() {
+    .ok(_) => "quitting"
+    .err(err) => err.message
+  }
+  $ echo "#{quit}"
 }

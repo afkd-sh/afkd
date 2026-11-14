@@ -2,7 +2,8 @@
 // spec: 16.3, 6.3, 7.9
 // A plugin action that names `returns` gives a result, not a `chat.Error?`: it is never nil,
 // so `== nil` and `!= nil` cannot compare it, and it is not the message it holds until it
-// is read with `match` or `??`. An action that names no `returns` still compares with nil.
+// is read with `match` or `??`. An action that names no `returns` gives a result of `nil`,
+// read the same way.
 import "afkd"; import "service:interval"
 import "@test/chat"
 
@@ -17,6 +18,9 @@ nightly :: service(interval) {
     chat.send(c, t) // warning: the Result[chat.Message, chat.Error] that chat.send returns is never used // hint: match it, as in match chat.send(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = chat.send(…)
     _ = chat.edit(chat.send(c, t), "x") // error: expected chat.Message, found Result[chat.Message, chat.Error] // note: parameter message of chat.edit takes a chat.Message
     m := chat.send(c, t) ?? fail("not sent")
-    if chat.edit(m, "x") != nil { fail("not edited") }
+    match chat.edit(m, "x") {
+      .ok(_) => { }
+      .err(_) => fail("not edited")
+    }
   }
 }

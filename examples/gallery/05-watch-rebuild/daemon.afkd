@@ -33,7 +33,9 @@ rebuild_docs :: service(fswatch) {
     }
     // A `$` line stops at 10m; a build that can take longer is an `sh` call that writes
     // its own timeout, checked so its failure still fails the run.
-    docs := sh("make docs", timeout=30m)
-    if docs.error != nil { fail("make docs: #{docs.error.message}") }
+    match sh("make docs", timeout=30m) {
+      .ok(_) => { }
+      .err(docs) => fail("make docs: #{docs.message}")
+    }
   }
 }

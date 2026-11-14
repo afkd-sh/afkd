@@ -14,7 +14,10 @@ import "afkd"; import "service:manual"
 /// @returns Whether it passed. // error: unknown tag @returns on run_check // hint: write @return
 /// @since 1.0 // error: unknown tag @since on run_check // hint: a proc's /// lines take @param <name> <text> and @return <text>
 run_check :: proc(name: str, dir := ".") -> bool {
-  exec([ "make", "-C", dir, name ]).error == nil
+  match exec([ "make", "-C", dir, name ]) {
+    .ok(_) => true
+    .err(_) => false
+  }
 }
 
 /// Says hello.

@@ -14,13 +14,17 @@ main :: proc(args: List[str]) {
     }
     with fs.temp_dir() {
       for page in pages {
-        copied := fs.copy(page, path.base(page))
-        if copied != nil { fail("cannot copy #{copied.path}: #{copied.message}") }
+        match fs.copy(page, path.base(page)) {
+          .ok(_) => { }
+          .err(copied) => fail("cannot copy #{copied.path}: #{copied.message}")
+        }
       }
       $ tar -czf pages.tgz *.md
       _ = fs.make_dir("#{site}/releases", parents=true)
-      moved := fs.move("pages.tgz", "#{site}/releases/pages.tgz")
-      if moved != nil { fail("cannot keep the build: #{moved.message}") }
+      match fs.move("pages.tgz", "#{site}/releases/pages.tgz") {
+        .ok(_) => { }
+        .err(moved) => fail("cannot keep the build: #{moved.message}")
+      }
     }
     match fs.stat("#{site}/releases/pages.tgz") {
       .ok(stat) => io.println("#{stat.size} bytes at #{stat.modified}")

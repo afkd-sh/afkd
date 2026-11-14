@@ -4,7 +4,10 @@
 // error, whatever its value, and the argument is bound in its place.
 retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd).error == nil { return true }
+    match sh(cmd) {
+      .ok(_) => return true
+      .err(_) => { }
+    }
   }
   false
 }

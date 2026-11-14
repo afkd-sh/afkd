@@ -32,8 +32,10 @@ PROD_FLEET :: Fleet{
 nightly :: proc(repo: Repo, ~dry: bool = false) -> Repo {
   for check in repo.checks {
     if !dry {
-      r := sh(check)
-      if r.error != nil { fail("#{check}: #{r.error.message}") }
+      match sh(check) {
+        .ok(_) => { }
+        .err(r) => fail("#{check}: #{r.message}")
+      }
     }
   }
   copy := repo

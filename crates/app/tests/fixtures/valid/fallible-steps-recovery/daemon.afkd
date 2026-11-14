@@ -1,5 +1,5 @@
 // Fallible filesystem steps with a guarded recovery: a forced delete that no-ops on
-// absence, plus an `if sh(…).error == nil` recovery branch.
+// absence, plus a `match sh(…)` recovery branch.
 //@ family: structural
 //@ expect: ok
 //@ services: 1
@@ -20,8 +20,9 @@ nightly_job :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     $ ./scripts/build-report.sh cache
-    if sh("test -f cache/report.json").error == nil {
-      $ ./scripts/publish.sh cache/report.json
+    match sh("test -f cache/report.json") {
+      .ok(_) => $ ./scripts/publish.sh cache/report.json
+      .err(_) => { }
     }
   }
 

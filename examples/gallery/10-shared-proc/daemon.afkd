@@ -13,10 +13,14 @@ lint_and_test :: proc() {
   $ cargo fmt --check
   // A `$` line stops at 10m: the slower steps write their own timeouts, checked so a
   // failure still fails the run.
-  clippy := sh("cargo clippy -- -D warnings", timeout=30m)
-  if clippy.error != nil { fail("cargo clippy: #{clippy.error.message}") }
-  tests := sh("cargo test", timeout=30m)
-  if tests.error != nil { fail("cargo test: #{tests.error.message}") }
+  match sh("cargo clippy -- -D warnings", timeout=30m) {
+    .ok(_) => { }
+    .err(clippy) => fail("cargo clippy: #{clippy.message}")
+  }
+  match sh("cargo test", timeout=30m) {
+    .ok(_) => { }
+    .err(tests) => fail("cargo test: #{tests.message}")
+  }
 }
 
 // Nightly full run on a wall-clock schedule.

@@ -18,8 +18,8 @@
 // `wait` is `false` unless written: the call sends the action and returns at once.
 // `wait=true` waits, as here; an action on `self` is deferred until the current slot
 // returns and never waits. A wait is bounded by `timeout`, 10m unless written, so a drain
-// that can take longer writes its own: past it the call returns an `afkd.Daemon_Error`, and
-// the stop still goes ahead once the in-flight jobs end.
+// that can take longer writes its own: past it the call returns `.err` of an
+// `afkd.Daemon_Error`, and the stop still goes ahead once the in-flight jobs end.
 //
 // `afkd.set_capacity("name", n)` drives a shared QUEUE LANE rather than a service: it
 // sets the lane's capacity, how many runs it admits at once. The release holds `build`
@@ -62,8 +62,10 @@ background_worker :: service(interval) {
 
   on_run proc(run: afkd.Run) {
     // A drain can outlast a `$` line's 10m, so it writes its own bound.
-    drained := sh("./scripts/drain-queue.sh", timeout=1h)
-    if drained.error != nil { fail("drain: #{drained.error.message}") }
+    match sh("./scripts/drain-queue.sh", timeout=1h) {
+      .ok(_) => { }
+      .err(drained) => fail("drain: #{drained.message}")
+    }
   }
 }
 
@@ -72,22 +74,40 @@ release :: service(manual) {
   work_dir "/path/to/repo"
 
   on_run proc(run: afkd.Run) {
-    // Each call returns an `afkd.Daemon_Error?`; a refused one is checked, so it stops the
-    // release there.
+    // Each call returns a result; a refused one is matched, so it stops the release there.
     // Drain in-flight jobs first: one can outlast the 10m default, so wait up to an hour.
-    err := afkd.stop("background_worker", wait=true, timeout=1h)
-    if err != nil { fail("afkd.stop: #{err.message}") }
-    err = afkd.set_capacity("build", 1)              // hold the shared lane down for the swap
-    if err != nil { fail("afkd.set_capacity: #{err.message}") }
-    swapped := sh("./scripts/swap-release.sh", timeout=30m)
-    if swapped.error != nil { fail("swap: #{swapped.error.message}") }
-    err = afkd.reset_capacity("build")               // and put its declared capacity back
-    if err != nil { fail("afkd.reset_capacity: #{err.message}") }
-    err = afkd.restart("api_server", wait=true)      // bounce onto the new release
-    if err != nil { fail("afkd.restart: #{err.message}") }
-    err = afkd.start("background_worker", wait=true) // resume background jobs
-    if err != nil { fail("afkd.start: #{err.message}") }
-    err = afkd.run("api_server", wait=true)          // an immediate post-deploy run
-    if err != nil { fail("afkd.run: #{err.message}") }
+    match afkd.stop("background_worker", wait=true, timeout=1h) {
+      .ok(_) => { }
+      .err(err) => fail("afkd.stop: #{err.message}")
+    }
+    // Hold the shared lane down for the swap.
+    match afkd.set_capacity("build", 1) {
+      .ok(_) => { }
+      .err(err) => fail("afkd.set_capacity: #{err.message}")
+    }
+    match sh("./scripts/swap-release.sh", timeout=30m) {
+      .ok(_) => { }
+      .err(swapped) => fail("swap: #{swapped.message}")
+    }
+    // Put its declared capacity back.
+    match afkd.reset_capacity("build") {
+      .ok(_) => { }
+      .err(err) => fail("afkd.reset_capacity: #{err.message}")
+    }
+    // Bounce onto the new release.
+    match afkd.restart("api_server", wait=true) {
+      .ok(_) => { }
+      .err(err) => fail("afkd.restart: #{err.message}")
+    }
+    // Resume background jobs.
+    match afkd.start("background_worker", wait=true) {
+      .ok(_) => { }
+      .err(err) => fail("afkd.start: #{err.message}")
+    }
+    // An immediate post-deploy run.
+    match afkd.run("api_server", wait=true) {
+      .ok(_) => { }
+      .err(err) => fail("afkd.run: #{err.message}")
+    }
   }
 }

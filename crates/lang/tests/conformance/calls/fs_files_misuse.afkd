@@ -7,8 +7,8 @@ import "afkd"; import "service:manual"; import "std:fs"
 
 packer :: service(manual) {
   on_run proc(run: afkd.Run) {
-    a := fs.copy("rapport — 日本.md") // error: missing argument to of fs.copy
-    b := fs.symlink("releases/v2") // error: missing argument link of fs.symlink
+    _ = fs.copy("rapport — 日本.md") // error: missing argument to of fs.copy
+    _ = fs.symlink("releases/v2") // error: missing argument link of fs.symlink
     c := fs.glob(3) ?? [ ] // error: expected str, found int // note: parameter pattern of fs.glob takes a str // hint: write "3"
     d: List[str] = fs.list_dir("docs") // error: expected List[str], found Result[List[str], fs.Error] // note: local d is declared here (daemon.afkd:13)
     e := fs.glob("docs/**/*.md") ?? [ "README.md" ]
@@ -18,7 +18,7 @@ packer :: service(manual) {
     t := fs.temp_dir() // error: an afkd.Scope is valid only directly after with // hint: enter it: with fs.temp_dir() { … }
     fs.lock("build.lock") // error: an afkd.Scope is valid only directly after with // hint: enter it: with fs.lock("build.lock") { … }
     with fs.lock(1) { // error: expected str, found int // note: parameter path of fs.lock takes a str // hint: write "1"
-      $ echo #{a == nil} #{b == nil} #{len(c)} #{len(e)} #{f} 日本
+      $ echo #{len(c)} #{len(e)} #{f} 日本
     }
   }
 }

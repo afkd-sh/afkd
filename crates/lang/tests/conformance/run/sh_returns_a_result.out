@@ -1,6 +1,6 @@
 first line
 日本語 ✓ it's
-<false>
+<failed>
 <3>
 <first line
 日本語 ✓ it's
@@ -8,5 +8,4 @@ first line
 <warn: ünïcode
 >
 <exit status 3>
-<3>
--1 killed by SIGTERM -1
+-1 killed by SIGTERM

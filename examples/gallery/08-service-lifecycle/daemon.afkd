@@ -23,8 +23,10 @@ report_builder :: service(interval) {
   work_dir "/path/to/repo"
 
   on_start proc() {
-    err := fs.make_dir("cache", parents=true)
-    if err != nil { fail("cannot make cache: #{err.message}") }
+    match fs.make_dir("cache", parents=true) {
+      .ok(_) => { }
+      .err(err) => fail("cannot make cache: #{err.message}")
+    }
     if fs.is_file(".env") {
       $ ./scripts/load-secrets.sh
     }

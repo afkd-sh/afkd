@@ -5,14 +5,13 @@
 //!
 //! ## Beating watcher-arm timing
 //!
-//! The OS file watcher arms asynchronously after the service starts, so a single
-//! early write could be missed. Instead of guessing a fixed arm delay, the test
-//! **repeatedly touches** the watched path until the sentinel marker appears.
-//! The sentinel guard (`if sh("test ! -f done.marker").error == nil { … }`) makes every run
-//! past the first a no-op, so repeated writes are safe and the observable artifact is
-//! stable no matter how many change events land. This keeps the e2e deterministic
-//! rather than timing-sensitive (the pre-authorized fallback in the plan — demote
-//! to a smoke-level "arms and drains" assertion — proved unnecessary).
+//! The OS file watcher arms asynchronously after the service starts, so a single early write could
+//! be missed. Instead of guessing a fixed arm delay, the test **repeatedly touches** the watched
+//! path until the sentinel marker appears. The sentinel guard (`match sh("test ! -f done.marker") {
+//! .ok(_) => { … } … }`) makes every run past the first a no-op, so repeated writes are safe and
+//! the observable artifact is stable no matter how many change events land. This keeps the e2e
+//! deterministic rather than timing-sensitive (the pre-authorized fallback in the plan — demote to
+//! a smoke-level "arms and drains" assertion — proved unnecessary).
 
 use std::time::{Duration, Instant};
 
@@ -32,9 +31,12 @@ worker :: service(fswatch) {
   debounce 50ms
 
   on_run proc(run: afkd.Run, changes: List[str]) {
-    if sh("test ! -f done.marker").error == nil {
-      $ echo ran > result.txt
-      $ touch done.marker
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        $ echo ran > result.txt
+        $ touch done.marker
+      }
+      .err(_) => { }
     }
   }
 }

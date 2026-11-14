@@ -4,29 +4,44 @@ import "afkd"; import "std:fs"; import "std:git"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := sh("cargo test")
-    $ echo "#{r.error == nil} #{r.code} #{r.stdout} #{r.stderr} #{r.duration}"
-    if r.error != nil {
-      $ echo "#{r.error.message} #{r.error.code}"
+    match sh("cargo test") {
+      .ok(r) => {
+        $ echo "#{r.stdout} #{r.stderr} #{r.duration}"
+        // error-next: afkd.Process_Result has no field "error" // hint: it is what worked: the failure is its call's .err, as in .err(e) => … e.message …
+        $ echo #{r.error}
+      }
+      .err(r) => {
+        $ echo "#{r.message} #{r.code} #{r.stdout} #{r.stderr} #{r.duration}"
+        // error-next: afkd.Process_Error has no field "path" // hint: its fields are message, code, stdout, stderr and duration
+        $ echo #{r.path}
+      }
     }
-    d := fs.make_dir("out/ünï 日本")
-    if d != nil {
-      $ echo "#{d.message} — #{d.path}"
-      // error-next: fs.Error has no field "code" // hint: its fields are message and path
-      $ echo #{d.code}
+    match fs.make_dir("out/ünï 日本") {
+      .ok(_) => { }
+      .err(d) => {
+        $ echo "#{d.message} — #{d.path}"
+        // error-next: fs.Error has no field "code" // hint: its fields are message and path
+        $ echo #{d.code}
+      }
     }
-    f := git.fetch("origin", "main")
-    $ echo #{f.stdout}
-    s := afkd.reload()
-    if s != nil {
-      $ echo "#{s.message} #{s.service}"
-      // error-next: afkd.Daemon_Error has no field "path" // hint: its fields are message and service
-      $ echo #{s.path}
+    match git.fetch("origin", "main") {
+      .ok(f) => $ echo #{f.stdout}
+      .err(f) => $ echo "#{f.message}: #{f.stderr}"
     }
-    q := fs.remove_file("x")
-    if q != nil {
-      // error-next: fs.Error has no field "stdout" // hint: its fields are message and path
-      $ echo #{q.stdout}
+    match afkd.reload() {
+      .ok(_) => { }
+      .err(s) => {
+        $ echo "#{s.message} #{s.service}"
+        // error-next: afkd.Daemon_Error has no field "path" // hint: its fields are message and service
+        $ echo #{s.path}
+      }
+    }
+    match fs.remove_file("x") {
+      .ok(_) => { }
+      .err(q) => {
+        // error-next: fs.Error has no field "stdout" // hint: its fields are message and path
+        $ echo #{q.stdout}
+      }
     }
   }
 }

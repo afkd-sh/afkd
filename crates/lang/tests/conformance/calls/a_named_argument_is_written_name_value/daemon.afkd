@@ -61,9 +61,9 @@ site :: service(manual) {
       $ ./warm-cache.sh
     }
     reason := "deployed — 完了 ✓"
-    err := locker.release("deploy", reason=reason)
-    if err != nil {
-      fail(err.message)
+    match locker.release("deploy", reason=reason) {
+      .ok(_) => { }
+      .err(err) => fail(err.message)
     }
     chat := claude.session(coder, key="notes 日本")
     key := "notes — メモ ✓"
@@ -81,9 +81,9 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
   on_claim proc(card: kanban.Card) {
-    err := kanban.move_to(card, "In Progress — 進行中 ✓", at=.top)
-    if err != nil {
-      fail(err.message)
+    match kanban.move_to(card, "In Progress — 進行中 ✓", at=.top) {
+      .ok(_) => { }
+      .err(err) => fail(err.message)
     }
   }
   on_run proc(run: afkd.Run, card: kanban.Card) {

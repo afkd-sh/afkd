@@ -24,9 +24,9 @@ deploy :: service(manual) {
         $ make release NAME="#{run.id}"
       }
     }
-    err := locker.release("deploy")
-    if err != nil {
-      fail(err.message)
+    match locker.release("deploy") {
+      .ok(_) => { }
+      .err(err) => fail(err.message)
     }
   }
 }

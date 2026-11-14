@@ -209,10 +209,13 @@ fn services(repo: &Path, markers: &Path, every: &str) -> String {
   work_dir "{repo}"{extra}
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f {pid}").error == nil {{
-      with git.worktree("HEAD") {{
-        $ sh -c 'echo $$ > {pid}; exec sleep 20'
+    match sh("test ! -f {pid}") {{
+      .ok(_) => {{
+        with git.worktree("HEAD") {{
+          $ sh -c 'echo $$ > {pid}; exec sleep 20'
+        }}
       }}
+      .err(_) => {{ }}
     }}
   }}
 }}

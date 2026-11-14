@@ -10,20 +10,28 @@ main :: proc(args: List[str]) {
     .ok(branch) => on = branch ?? fail("HEAD is detached: check out a branch first")
     .err(err) => fail(err.message)
   }
-  stopped := git.rebase("origin/main")
-  if stopped != nil {
-    fail("the rebase onto origin/main stopped, and was aborted: #{stopped.message}")
+  match git.rebase("origin/main") {
+    .ok(_) => { }
+    .err(stopped) => fail("the rebase onto origin/main stopped, and was aborted: #{stopped.message}")
   }
-  wrote := fs.write_file("ノート/changelog — 日本.md", "# #{on}\n")
-  if wrote != nil { fail(wrote.message) }
+  match fs.write_file("ノート/changelog — 日本.md", "# #{on}\n") {
+    .ok(_) => { }
+    .err(wrote) => fail(wrote.message)
+  }
   if git.is_clean() ?? false { return }
-  staged := git.add([ "ノート" ])
-  if staged != nil { fail(staged.message) }
-  done := git.commit("docs: the changelog of #{on} ✓")
-  if done != nil { fail(done.message) }
+  match git.add([ "ノート" ]) {
+    .ok(_) => { }
+    .err(staged) => fail(staged.message)
+  }
+  match git.commit("docs: the changelog of #{on} ✓") {
+    .ok(_) => { }
+    .err(done) => fail(done.message)
+  }
   files := git.changed_files("HEAD~1") ?? [ ]
-  pushed := git.push("origin", "HEAD:refs/heads/#{on}")
-  if pushed != nil { fail("the push was refused: #{pushed.message}") }
+  match git.push("origin", "HEAD:refs/heads/#{on}") {
+    .ok(_) => { }
+    .err(pushed) => fail("the push was refused: #{pushed.message}")
+  }
   sha := git.rev_parse("HEAD") ?? "HEAD"
   io.println("pushed #{sha}, #{len(files)} files changed")
 }

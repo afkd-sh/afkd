@@ -13,7 +13,7 @@ sums :: proc(n: int, d: duration, xs: List[str], name: str) {
   i := xs + [ 1 ] // error: cannot apply + to List[str] and List[int] // hint: + takes two ints, two floats, two durations, two strings or two lists
   j := n < 3 && d >= 1m && name < "m"
   k := n == name // error: cannot compare int with str // hint: compare values of one type
-  l := sh("true") == sh("false") // error: afkd.Process_Result values cannot be compared // hint: compare their fields one by one
+  l := sh("true") == sh("false") // error: Result[afkd.Process_Result, afkd.Process_Error] values cannot be compared // hint: read a result with match or ??
   m := contains("abc", name) // error: expected a list, found str
   o := xs < xs // error: cannot order List[str] // hint: <, <=, > and >= take ints, floats, durations, strings and time.Time values
   p := d * 2 // error: cannot apply * to duration and int // hint: * takes two ints or two floats

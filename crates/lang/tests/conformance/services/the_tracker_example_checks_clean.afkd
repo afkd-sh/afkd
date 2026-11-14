@@ -19,22 +19,29 @@ develop :: service(kanban) {
   max_attempts 3
 
   on_claim proc(card: kanban.Card) {
-    added := kanban.add_member(card)
-    if added != nil { fail("kanban.add_member: #{added.message}") }
-    moved := kanban.move_to(card, "In Progress", at=.top)
-    if moved != nil { fail("kanban.move_to: #{moved.message}") }
+    match kanban.add_member(card) {
+      .ok(_) => { }
+      .err(added) => fail("kanban.add_member: #{added.message}")
+    }
+    match kanban.move_to(card, "In Progress", at=.top) {
+      .ok(_) => { }
+      .err(moved) => fail("kanban.move_to: #{moved.message}")
+    }
   }
   on_run proc(run: afkd.Run, card: kanban.Card) { task(run, card) }
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    err := kanban.comment(card, "landed in #{outcome.duration} ✓")
-    if err != nil { fail("kanban.comment: #{err.message}") }
+    match kanban.comment(card, "landed in #{outcome.duration} ✓") {
+      .ok(_) => { }
+      .err(err) => fail("kanban.comment: #{err.message}")
+    }
   }
   on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    last: kanban.Error? = nil
     if outcome.error != nil {
-      last = kanban.comment(card, "失敗: #{outcome.error.message}")
+      match kanban.comment(card, "失敗: #{outcome.error.message}") {
+        .ok(_) => { }
+        .err(err) => fail(err.message)
+      }
     }
-    if last != nil { fail(last.message) }
   }
 }
 

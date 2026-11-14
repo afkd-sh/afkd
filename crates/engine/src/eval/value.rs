@@ -31,10 +31,12 @@ pub(crate) enum Val {
     /// A member of an enum that carries values (§5.2), `.failed("red", 101)`: a member
     /// that carries none is its name, a [`Str`](Self::Str).
     Member(Box<MemberVal>),
-    /// What `sh(...)`, a `$` command or `git.fetch` returned: an `afkd.Process_Result` (§5.4).
+    /// What a program that exited 0 gave, the `.ok` of `sh(...)`, `exec(...)`, a `$` value or
+    /// `git.fetch`: an `afkd.Process_Result` (§5.4), whose `stdout`, `stderr` and `duration`
+    /// are read off it.
     Result(Box<CallResult>),
-    /// A package's error (§5.4): what a fallible call other than a process returned
-    /// when it failed; a call that worked gives `nil`.
+    /// A package's error (§5.4): what the `.err` of a fallible call holds, and an
+    /// outcome's `error` when the run failed.
     Error(Box<CallError>),
     /// `.ok(value)`: a `Result[T, E]` that worked (§5.4).
     Ok(Box<Self>),
@@ -108,7 +110,8 @@ pub(crate) struct ComposedVal {
     pub(crate) then: Val,
 }
 
-/// An `afkd.Process_Result` (§5.4).
+/// How a program ran (§5.4): what a `$` line on its own fails the run on, and what a call
+/// that runs one returns, through [`process`].
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallResult {
     pub(crate) code: i64,
@@ -121,12 +124,12 @@ pub(crate) struct CallResult {
 
 /// A package's error (§5.4): `fs.Error`, `afkd.Daemon_Error`, `git.Error`, `int.Error`,
 /// `json.Error`, an `http.Error`, a plugin's `<leaf>.Error`, an agent call's `.err`, or what
-/// a failed process's result or an outcome carries, which the checker tells apart.
+/// a failed process's `.err` or an outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {
     /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for an
-    /// `afkd.Daemon_Error`, `line` and `column` for a `csv.Error`, `code` for an
-    /// `afkd.Process_Error`.
+    /// `afkd.Daemon_Error`, `line` and `column` for a `csv.Error`, `code`, `stdout`,
+    /// `stderr` and `duration` for an `afkd.Process_Error`.
     pub(crate) fields: BTreeMap<String, Val>,
 }
 
@@ -164,6 +167,29 @@ pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
         Ok(value) => Val::Ok(Box::new(value)),
         Err(error) => Val::Err(Box::new(Val::Error(Box::new(error)))),
     }
+}
+
+/// A std call's `Result[nil, E]` (§5.4), when it gives nothing: `.ok(nil)` when it worked, or
+/// `.err` of `error`, its package's error of why it did not.
+pub(super) fn done(error: Option<CallError>) -> Val {
+    outcome(error.map_or(Ok(Val::Nil), Err))
+}
+
+/// A call's `Result[afkd.Process_Result, afkd.Process_Error]` (§5.4): `.ok` of the result when
+/// the program exited 0, or `.err` of an error of why it did not, which carries its exit status
+/// and its output too.
+pub(super) fn process(result: CallResult) -> Val {
+    let Some(message) = result.error.clone() else {
+        return Val::Ok(Box::new(Val::Result(Box::new(result))));
+    };
+    let mut error = CallError::new(message)
+        .with_code(result.code)
+        .with("stdout", result.stdout)
+        .with("stderr", result.stderr);
+    error
+        .fields
+        .insert("duration".to_owned(), Val::Duration(result.duration_ms));
+    outcome(Err(error))
 }
 
 /// A built-in value: a map of its fields, as a struct is at run time.

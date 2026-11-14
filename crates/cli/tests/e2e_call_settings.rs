@@ -38,16 +38,19 @@ worker :: service(interval) {{
   keep_runs always
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f {DONE}").error == nil {{
-      chat := claude.session(coder)
-      match chat("first — 一 ✓", model="opus", effort=.high) {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      match chat("second") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      match reviewer("third", model="gpt-5.1-codex-mini", effort=.xhigh) {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      match reviewer("fourth") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      notes := codex.session(reviewer, key="notes — メモ")
-      match notes("fifth", effort=.high) {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      match notes("sixth") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      $ touch {DONE}
+    match sh("test ! -f {DONE}") {{
+      .ok(_) => {{
+        chat := claude.session(coder)
+        match chat("first — 一 ✓", model="opus", effort=.high) {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        match chat("second") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        match reviewer("third", model="gpt-5.1-codex-mini", effort=.xhigh) {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        match reviewer("fourth") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        notes := codex.session(reviewer, key="notes — メモ")
+        match notes("fifth", effort=.high) {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        match notes("sixth") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        $ touch {DONE}
+      }}
+      .err(_) => {{ }}
     }}
   }}
 }}

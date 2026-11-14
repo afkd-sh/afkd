@@ -774,7 +774,7 @@ fn a_constant_runs_a_proc_on_the_loading_host() {
     assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
 
     let dir = dir_with_config(
-        "probe :: proc() -> str {\n  r := sh(\"uname -n\")\n  r.stdout\n}\n\n\
+        "probe :: proc() -> str {\n  r := sh(\"uname -n\") ?? fail(\"no host\")\n  r.stdout\n}\n\n\
          host_name :: proc() -> str {\n  probe()\n}\n\nHOST :: host_name()\n",
     );
     let (stdout, stderr, code) = validate(dir.path());

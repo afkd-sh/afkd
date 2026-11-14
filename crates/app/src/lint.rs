@@ -544,7 +544,7 @@ mod tests {
         );
         assert!(
             headlines(&found)[3].1.starts_with(
-                "lun/lun.afkd:5:5: warning: unused-value: the afkd.Process_Result that sh returns "
+                "lun/lun.afkd:5:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns "
             ),
             "{:?}",
             headlines(&found)
@@ -566,7 +566,7 @@ mod tests {
             vec![
                 (
                     "unused-value",
-                    "daemon.afkd:9:5: warning: unused-value: the afkd.Process_Result that sh returns is never used"
+                    "daemon.afkd:9:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used"
                 ),
                 (
                     "skipped-service",

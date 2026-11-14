@@ -360,8 +360,9 @@ fn a_core_kind_import_s_hint_checks_clean_written_over_it() {
 fn runtime_user(import: &str, ty: &str, call: &str) -> String {
     format!(
         "{import}\nimport \"service:manual\"\n\nnightly :: service(manual) {{\n  on_run \
-         proc(run: {ty}.Run) {{\n    err := {call}.reload()\n    if err != nil {{\n      \
-         $ echo \"再読込 #{{run.id}}: #{{err.message}}\"\n    }}\n  }}\n}}\n"
+         proc(run: {ty}.Run) {{\n    match {call}.reload() {{\n      .ok(_) => {{ }}\n      \
+         .err(err) => {{\n        $ echo \"再読込 #{{run.id}}: #{{err.message}}\"\n      }}\n    \
+         }}\n  }}\n}}\n"
     )
 }
 
@@ -737,7 +738,8 @@ fn catalog(imports: &str, ns: &str) -> String {
 
 catalog :: service(manual) {{
   on_run proc(run: afkd.Run) {{
-    page := sh("printf '%s' '{{\"items\":[{{\"id\":\"6ac7…\"}}],\"total\":690}}'")
+    ran := sh("printf '%s' '{{\"items\":[{{\"id\":\"6ac7…\"}}],\"total\":690}}'")
+    page := ran ?? fail("no page")
     ids := {ns}.strings(page.stdout, "items[].id")
     total := {ns}.int(page.stdout, "total")
     key := {ns}.string(page.stdout, "items[0].key")
@@ -860,7 +862,8 @@ fn fingerprinter(imports: &str, ns: &str) -> String {
 
 fingerprint :: service(manual) {{
   on_run proc(run: afkd.Run) {{
-    diff := $ git diff origin/master
+    ran := $ git diff origin/master
+    diff := ran ?? fail("git diff failed")
     key := {ns}.sha256(diff.stdout)
     archive := {ns}.sha256_file("dist/site — 日本.tar")
     match archive {{
@@ -902,7 +905,8 @@ fn subjects(imports: &str, ns: &str) -> String {
 
 subjects :: service(manual) {{
   on_run proc(run: afkd.Run) {{
-    log := $ git log --format=%s
+    ran := $ git log --format=%s
+    log := ran ?? fail("git log failed")
     breaking := {ns}.match("(?m)^\\w+!:", log.stdout)
     ids := {ns}.find_all("(?i)proj-(\\d+)", log.stdout)
     tidy := {ns}.replace("(?m)^(\\w+)\\(([^)]*)\\):", log.stdout, "[$2] $1:")
@@ -1152,7 +1156,7 @@ fn tidier(imports: &str, ns: &str) -> String {
 
 tidy :: service(manual) {{
   on_run proc(run: afkd.Run) {{
-    rows := {ns}.lines(sh("git branch --list").stdout)
+    rows := {ns}.lines((sh("git branch --list") ?? fail("no branches")).stdout)
     first := {ns}.trim(rows[0])
     words := {ns}.split(first, "-")
     title := {ns}.join(words, " ")

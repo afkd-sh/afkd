@@ -25,17 +25,20 @@ worker :: service(interval) {
   env   { GREETING: env.get("AFKD_E2E_UNSET_9D2B") ?? "fallback" }
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      e := env.get("AFKD_E2E_EMPTY")
-      prefix := "AFKD_E2E_"
-      u := env.get("#{prefix}UNSET_9D2B")
-      label := "set"
-      if u == nil {
-        label = "nil-ok"
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        e := env.get("AFKD_E2E_EMPTY")
+        prefix := "AFKD_E2E_"
+        u := env.get("#{prefix}UNSET_9D2B")
+        label := "set"
+        if u == nil {
+          label = "nil-ok"
+        }
+        rest := "[#{e ?? "nil"}]|#{label}"
+        $ printf '%s|%s|%s' #{C} "$GREETING" #{rest} > env-get.txt
+        $ touch done.marker
       }
-      rest := "[#{e ?? "nil"}]|#{label}"
-      $ printf '%s|%s|%s' #{C} "$GREETING" #{rest} > env-get.txt
-      $ touch done.marker
+      .err(_) => { }
     }
   }
 }
@@ -75,11 +78,14 @@ worker :: service(interval) {{
   env   {{ PATH: "{bin}:/usr/bin:/bin" }}
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f done.marker").error == nil {{
-      found := os.which("deploy-tool") ?? "none"
-      missing := os.which("afkd-no-such-program") ?? "none"
-      $ printf '%s|%s' #{{found}} #{{missing}} > which.txt
-      $ touch done.marker
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        found := os.which("deploy-tool") ?? "none"
+        missing := os.which("afkd-no-such-program") ?? "none"
+        $ printf '%s|%s' #{{found}} #{{missing}} > which.txt
+        $ touch done.marker
+      }}
+      .err(_) => {{ }}
     }}
   }}
 }}

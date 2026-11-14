@@ -19,7 +19,7 @@ web :: service(manual) {
 
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := afkd.start("web", wait=true)
+    started := afkd.start("web", wait=true)
     _ = afkd.stop(self)
     _ = afkd.restart("web", wait=true, timeout=5m)
     _ = afkd.run("web", wait=false)
@@ -28,9 +28,11 @@ upkeep :: service(manual) {
     _ = afkd.reset_capacity("heavy")
     q := afkd.reload()
     _ = afkd.quit()
-    $ echo "#{r == nil} — 再起動: #{q == nil} 容量 #{n ?? 0}"
-    if q != nil {
-      $ echo "#{q.message} #{q.service}"
+    $ echo "再起動 — 容量 #{n ?? 0}"
+    match q {
+      .ok(_) => { }
+      .err(err) => $ echo "#{err.message} #{err.service}"
     }
+    _ = started ?? fail("web did not start")
   }
 }

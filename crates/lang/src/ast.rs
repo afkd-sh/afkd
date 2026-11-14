@@ -561,6 +561,9 @@ pub enum TypeKind {
     /// `!`: the return type of a proc that never returns (lang-v2 §8.1), written only alone
     /// after the `->` of a proc or a proc type.
     Never,
+    /// `nil`: the value type of a result that gives nothing, as in `Result[nil, fs.Error]`
+    /// (lang-v2 §5.4), and written nowhere else.
+    Nil,
     /// Stands in for a type that could not be read; the error is already reported.
     Error,
 }

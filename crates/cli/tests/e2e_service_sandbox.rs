@@ -117,8 +117,11 @@ worker :: service(interval) {{
   }}
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f on_run.ok").error == nil {{
-      $ touch on_run.ok; ( touch '{leak}/on_run.leak' ) 2>/dev/null || true
+    match sh("test ! -f on_run.ok") {{
+      .ok(_) => {{
+        $ touch on_run.ok; ( touch '{leak}/on_run.leak' ) 2>/dev/null || true
+      }}
+      .err(_) => {{ }}
     }}
   }}
 
@@ -242,8 +245,11 @@ driver :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      $ touch done.marker
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        $ touch done.marker
+      }
+      .err(_) => { }
     }
   }
 }
@@ -324,8 +330,11 @@ driver :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      $ touch done.marker
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        $ touch done.marker
+      }
+      .err(_) => { }
     }
   }
 }

@@ -5,8 +5,10 @@
 import "afkd"; import "std:fs"; import "service:manual"
 
 note :: proc(run: afkd.Run, text: str) {
-  err := fs.write_file("#{run.scratch_dir}/note-#{run.id}.md", text)
-  if err != nil { fail(err.message) }
+  match fs.write_file("#{run.scratch_dir}/note-#{run.id}.md", text) {
+    .ok(_) => { }
+    .err(err) => fail(err.message)
+  }
 }
 
 develop :: service(manual) {

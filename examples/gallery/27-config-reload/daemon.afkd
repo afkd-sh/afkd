@@ -34,7 +34,9 @@ config_reload :: service(fswatch) {
 
   // Config-only reload: re-reads and reconciles in place, no drain-and-bounce.
   on_run proc(run: afkd.Run, changes: List[str]) {
-    err := afkd.reload()
-    if err != nil { fail("afkd.reload: #{err.message}") }
+    match afkd.reload() {
+      .ok(_) => { }
+      .err(err) => fail("afkd.reload: #{err.message}")
+    }
   }
 }

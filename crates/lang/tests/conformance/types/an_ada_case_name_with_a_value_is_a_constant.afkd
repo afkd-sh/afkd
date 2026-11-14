@@ -7,7 +7,10 @@
 import "afkd"; import "service:manual"
 
 retry :: proc(cmd: str) -> bool {
-  sh(cmd).error == nil
+  match sh(cmd) {
+    .ok(_) => true
+    .err(_) => false
+  }
 }
 
 Paths :: List[str]

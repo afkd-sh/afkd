@@ -6,7 +6,8 @@ import "@test/kanban"
 
 go :: proc(card: kanban.Card) {
   r := kanban.coment(card, "landed ✓") // error: plugin kanban has no action "coment" // hint: did you mean "comment"?
-  if r != nil {
-    $ echo #{r.message}
+  match r {
+    .ok(_) => { }
+    .err(e) => $ echo #{e.message}
   }
 }

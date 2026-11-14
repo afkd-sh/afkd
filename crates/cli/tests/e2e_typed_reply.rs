@@ -78,18 +78,21 @@ worker :: service(interval) {{
   keep_runs always
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f done.marker").error == nil {{
-      for ask in [ {prompts} ] {{
-        match finder(ask) {{
-          .ok(found) => {{
-            for bad in found {{
-              $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        for ask in [ {prompts} ] {{
+          match finder(ask) {{
+            .ok(found) => {{
+              for bad in found {{
+                $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+              }}
             }}
+            .err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
           }}
-          .err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
         }}
+        $ touch done.marker
       }}
-      $ touch done.marker
+      .err(_) => {{ }}
     }}
   }}
 }}
@@ -285,17 +288,20 @@ worker :: service(interval) {{
   keep_runs always
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f done.marker").error == nil {{
-      ask := "right"
-      match relay(finder, ask) {{
-        .ok(found) => {{
-          for bad in found {{
-            $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        ask := "right"
+        match relay(finder, ask) {{
+          .ok(found) => {{
+            for bad in found {{
+              $ echo #{{ask}} #{{bad.path}} #{{bad.reason}} #{{bad.lines["日本"] ?? 0}} #{{len(bad.lines)}} >> {VALUES}
+            }}
           }}
+          .err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
         }}
-        .err(e) => $ echo #{{ask}} #{{e.message}} >> {ERRORS}
+        $ touch done.marker
       }}
-      $ touch done.marker
+      .err(_) => {{ }}
     }}
   }}
 }}

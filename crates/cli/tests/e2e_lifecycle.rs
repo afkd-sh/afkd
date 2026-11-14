@@ -33,8 +33,11 @@ alpha :: service(interval) {
   keep_runs always
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f alpha.done").error == nil {
-      $ touch alpha.done
+    match sh("test ! -f alpha.done") {
+      .ok(_) => {
+        $ touch alpha.done
+      }
+      .err(_) => { }
     }
   }
 
@@ -47,8 +50,11 @@ beta :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f beta.done").error == nil {
-      $ touch beta.done
+    match sh("test ! -f beta.done") {
+      .ok(_) => {
+        $ touch beta.done
+      }
+      .err(_) => { }
     }
   }
 
@@ -141,10 +147,13 @@ driver :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f driven.marker").error == nil {
-      $ touch driven.marker
-      afkd.stop("db", wait=true)
-      $ echo driver-after >> order.log
+    match sh("test ! -f driven.marker") {
+      .ok(_) => {
+        $ touch driven.marker
+        afkd.stop("db", wait=true)
+        $ echo driver-after >> order.log
+      }
+      .err(_) => { }
     }
   }
 }
@@ -212,11 +221,14 @@ driver :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f driven.marker").error == nil {
-      $ touch driven.marker
-      afkd.stop("db")
-      $ echo driver-after >> order.log
-      $ touch driver.after
+    match sh("test ! -f driven.marker") {
+      .ok(_) => {
+        $ touch driven.marker
+        afkd.stop("db")
+        $ echo driver-after >> order.log
+        $ touch driver.after
+      }
+      .err(_) => { }
     }
   }
 }
@@ -290,10 +302,13 @@ deploy :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f driven.marker").error == nil {
-      $ touch driven.marker
-      afkd.stop("bosse", wait=true)
-      $ echo after >> parked.log
+    match sh("test ! -f driven.marker") {
+      .ok(_) => {
+        $ touch driven.marker
+        afkd.stop("bosse", wait=true)
+        $ echo after >> parked.log
+      }
+      .err(_) => { }
     }
   }
 }
@@ -368,11 +383,16 @@ driver :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f driven.marker").error == nil {
-      $ touch driven.marker
-      err := afkd.stop("db", wait=true, timeout=300ms)
-      if err != nil { fail("afkd.stop: #{err.message}") }
-      $ touch never.marker
+    match sh("test ! -f driven.marker") {
+      .ok(_) => {
+        $ touch driven.marker
+        match afkd.stop("db", wait=true, timeout=300ms) {
+          .ok(_) => { }
+          .err(err) => fail("afkd.stop: #{err.message}")
+        }
+        $ touch never.marker
+      }
+      .err(_) => { }
     }
   }
 }
@@ -423,9 +443,12 @@ probe :: service(interval) {
   }
 
   on_run proc(run: afkd.Run) {
-    if sh("test -f clean.marker -a ! -f done.marker").error == nil {
-      $ echo probed
-      $ touch done.marker
+    match sh("test -f clean.marker -a ! -f done.marker") {
+      .ok(_) => {
+        $ echo probed
+        $ touch done.marker
+      }
+      .err(_) => { }
     }
   }
 
@@ -438,10 +461,13 @@ flaky :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f failed.marker").error == nil {
-      $ touch failed.marker
-      $ echo "failing on purpose 日本"
-      fail("on purpose")
+    match sh("test ! -f failed.marker") {
+      .ok(_) => {
+        $ touch failed.marker
+        $ echo "failing on purpose 日本"
+        fail("on purpose")
+      }
+      .err(_) => { }
     }
     $ echo "clean again ✓"
     $ touch clean.marker
@@ -565,10 +591,13 @@ fn a_restarted_daemon_does_not_count_kept_failures_as_every_run() {
 
 flaky :: service(manual) {
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f flaky.failed").error == nil {
-      $ touch flaky.failed
-      $ echo "failing on purpose 日本"
-      fail("on purpose")
+    match sh("test ! -f flaky.failed") {
+      .ok(_) => {
+        $ touch flaky.failed
+        $ echo "failing on purpose 日本"
+        fail("on purpose")
+      }
+      .err(_) => { }
     }
     $ echo "clean ✓"
   }
@@ -578,10 +607,13 @@ keeper :: service(manual) {
   keep_runs always
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f keeper.failed").error == nil {
-      $ touch keeper.failed
-      $ echo "failing on purpose 日本"
-      fail("on purpose")
+    match sh("test ! -f keeper.failed") {
+      .ok(_) => {
+        $ touch keeper.failed
+        $ echo "failing on purpose 日本"
+        fail("on purpose")
+      }
+      .err(_) => { }
     }
     $ echo "clean ✓"
   }

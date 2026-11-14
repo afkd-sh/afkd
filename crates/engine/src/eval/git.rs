@@ -5,13 +5,14 @@
 //! `--end-of-options`, and a path follows `--`, so a value that starts with `-` never reaches
 //! git as a flag.
 //!
-//! - `git.fetch` hands back its `afkd.Process_Result`.
+//! - `git.fetch` returns the result of the program it runs, as `sh` does:
+//!   `.ok` of its `afkd.Process_Result`, or `.err` of an `afkd.Process_Error`.
 //! - The reads, `is_merged`, `rev_parse`, `current_branch`, `is_clean` and `changed_files`,
 //!   return a result: `.ok` of their value, or `.err` of a `git.Error`.
-//! - The writes, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, hand
-//!   back `nil` or a `git.Error`. A rebase that stops is aborted, so the branch and the tree
-//!   are as the call found them; one already in progress is left as it is, and git's refusal
-//!   to start another is the error.
+//! - The writes, `checkout`, `reset`, `rebase`, `add`, `commit`, `push` and `clone`, return
+//!   a result too: `.ok(nil)`, or `.err` of a `git.Error`. A rebase that stops is aborted, so
+//!   the branch and the tree are as the call found them; one already in progress is left as it
+//!   is, and git's refusal to start another is the error.
 //!
 //! A `git.Error`'s `message` is how git ended and what it said ([`error`]).
 
@@ -21,7 +22,7 @@ use afkd_lang::ir::Arg;
 
 use super::frame::Frame;
 use super::stdlib::{cannot_run_yet, captured, flag, string, strings};
-use super::value::{outcome, CallError, CallResult, Val};
+use super::value::{done, outcome, process, CallError, CallResult, Val};
 use super::{Evaluator, Fault};
 use crate::command::shell_quote;
 use crate::context::RunContext;
@@ -43,7 +44,7 @@ impl Evaluator<'_, '_> {
                 let remote = word(frame, remote, "the remote")?;
                 let reference = word(frame, reference, "the ref")?;
                 let line = format!("git fetch {remote} {reference}");
-                (line, |result| Val::Result(Box::new(result)))
+                (line, process)
             }
             "is_merged" => {
                 let [commit, into] = self.bind(frame, args, ["commit", "into"], ctx)?;
@@ -192,9 +193,9 @@ fn error(result: &CallResult) -> Option<CallError> {
     Some(CallError::new(message))
 }
 
-/// A write's end: `nil`, or the `git.Error` of why git failed.
+/// A write's result: `.ok(nil)`, or `.err` of the `git.Error` of why git failed.
 fn written(result: &CallResult) -> Val {
-    error(result).map_or(Val::Nil, |error| Val::Error(Box::new(error)))
+    done(error(result))
 }
 
 /// A read's result: `.ok` of what `value` makes of git's stdout, or `.err` of the `git.Error` of

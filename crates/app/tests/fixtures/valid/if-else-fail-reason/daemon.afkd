@@ -14,10 +14,9 @@ publish_or_fail :: service(interval) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: afkd.Run) {
-    if sh("test -f build/report.json").error == nil {
-      $ ./scripts/publish.sh build/report.json
-    } else {
-      fail("no report to publish")
+    match sh("test -f build/report.json") {
+      .ok(_) => $ ./scripts/publish.sh build/report.json
+      .err(_) => fail("no report to publish")
     }
   }
 }

@@ -30,9 +30,12 @@
 //!
 //! ```text
 //! on_run proc(run: afkd.Run) {
-//!   if sh("test ! -f done.marker").error == nil {
-//!     …work…
-//!     $ touch done.marker
+//!   match sh("test ! -f done.marker") {
+//!     .ok(_) => {
+//!       …work…
+//!       $ touch done.marker
+//!     }
+//!     .err(_) => { }
 //!   }
 //! }
 //! ```
@@ -1950,8 +1953,11 @@ worker :: service(interval) {{
   sandbox  locked
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f done.marker").error == nil {{
-      $ touch done.marker
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        $ touch done.marker
+      }}
+      .err(_) => {{ }}
     }}
   }}
 }}

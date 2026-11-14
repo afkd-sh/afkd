@@ -10,10 +10,14 @@ clock :: service(manual) {
   on_run proc(run: afkd.Run) {
     start := time.now()
     unix := time.to_unix(start)
-    near := sh("d=$(( $(date +%s) - #{unix} )); [ \"$d\" -ge 0 ] && [ \"$d\" -le 2 ]")
-    if near.error != nil { fail("time.to_unix is not the system clock: #{unix}") }
-    same := sh("test \"$(date -d @#{unix} +%Y-%m-%dT%H:%M:%S%:z)\" = '#{start}'")
-    if same.error != nil { fail("#{start} is not RFC 3339 in the local zone") }
+    match sh("d=$(( $(date +%s) - #{unix} )); [ \"$d\" -ge 0 ] && [ \"$d\" -le 2 ]") {
+      .ok(_) => { }
+      .err(near) => fail("time.to_unix is not the system clock: #{unix}")
+    }
+    match sh("test \"$(date -d @#{unix} +%Y-%m-%dT%H:%M:%S%:z)\" = '#{start}'") {
+      .ok(_) => { }
+      .err(same) => fail("#{start} is not RFC 3339 in the local zone")
+    }
     later := time.now()
     $ echo #{start <= later} #{later >= start} #{time.since(start) < 1s} #{time.since(later) >= 0s}
   }

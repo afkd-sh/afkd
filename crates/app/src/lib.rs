@@ -2667,11 +2667,14 @@ mod tests {
             in_else :: service(interval) {
               every 1s
               on_run proc(run: afkd.Run) {
-                if sh("true").error == nil {
-                  $ true
-                } else {
-                  with sandbox(jail) {
+                match sh("true") {
+                  .ok(_) => {
                     $ true
+                  }
+                  .err(_) => {
+                    with sandbox(jail) {
+                      $ true
+                    }
                   }
                 }
               }

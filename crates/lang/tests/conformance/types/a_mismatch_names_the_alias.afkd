@@ -16,7 +16,10 @@ Check :: struct {
 }
 
 strict :: proc(cmd: str) -> bool {
-  sh(cmd).error == nil
+  match sh(cmd) {
+    .ok(_) => true
+    .err(_) => false
+  }
 }
 
 run_one :: proc(step: Step) -> bool {
@@ -36,30 +39,30 @@ count_dirs :: proc(dirs: Dirs) -> int {
 }
 
 no_paths :: proc() -> Paths {
-  3 // error: expected Paths, found int // note: no_paths returns Paths (daemon.afkd:38) // note: Paths is List[str] (daemon.afkd:10)
+  3 // error: expected Paths, found int // note: no_paths returns Paths (daemon.afkd:41) // note: Paths is List[str] (daemon.afkd:10)
 }
 
 no_step :: proc() -> Step {
-  nil // error: expected Step, found nil // note: no_step returns Step (daemon.afkd:42) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9) // hint: declare the return type Step? to return nil
+  nil // error: expected Step, found nil // note: no_step returns Step (daemon.afkd:45) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9) // hint: declare the return type Step? to return nil
 }
 
-counted :: proc(n: int, at: Paths = 4) -> int { // error: expected Paths, found int // note: parameter at is declared here (daemon.afkd:46) // note: Paths is List[str] (daemon.afkd:10)
+counted :: proc(n: int, at: Paths = 4) -> int { // error: expected Paths, found int // note: parameter at is declared here (daemon.afkd:49) // note: Paths is List[str] (daemon.afkd:10)
   n
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    one := run_one(strict) // error: expected Step, found proc(cmd: str) -> bool // note: parameter step of run_one is declared here (daemon.afkd:22) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9)
+    one := run_one(strict) // error: expected Step, found proc(cmd: str) -> bool // note: parameter step of run_one is declared here (daemon.afkd:25) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9)
     stricts := [ strict ]
-    each := run_each(stricts) // error: expected List[Step], found List[proc(cmd: str) -> bool] // note: parameter steps of run_each is declared here (daemon.afkd:26) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9) // note: "stricts" is a List[proc(cmd: str) -> bool], declared here (daemon.afkd:53)
+    each := run_each(stricts) // error: expected List[Step], found List[proc(cmd: str) -> bool] // note: parameter steps of run_each is declared here (daemon.afkd:29) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9) // note: "stricts" is a List[proc(cmd: str) -> bool], declared here (daemon.afkd:56)
     check := Check{ name: "x", step: 3 } // error: expected Step, found int // note: field step of Check is declared here (daemon.afkd:15) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9)
     nums := [ 1 ]
-    dirs: Paths = nums // error: expected Paths, found List[int] // note: local dirs is declared here (daemon.afkd:57) // note: Paths is List[str] (daemon.afkd:10) // note: "nums" is a List[int], declared here (daemon.afkd:56)
-    n := in_dirs([ "a" ], strict) // error: expected proc(dir: Paths) -> Step?, found proc(cmd: str) -> bool // note: parameter each of in_dirs is declared here (daemon.afkd:30) // note: Paths is List[str] (daemon.afkd:10) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9)
-    m := counted("x") // error: expected int, found str // note: parameter n of counted is declared here (daemon.afkd:46)
-    gone: Step = nil // error: expected Step, found nil // note: local gone is declared here (daemon.afkd:60) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9) // hint: make local gone a Step? to hold nil
+    dirs: Paths = nums // error: expected Paths, found List[int] // note: local dirs is declared here (daemon.afkd:60) // note: Paths is List[str] (daemon.afkd:10) // note: "nums" is a List[int], declared here (daemon.afkd:59)
+    n := in_dirs([ "a" ], strict) // error: expected proc(dir: Paths) -> Step?, found proc(cmd: str) -> bool // note: parameter each of in_dirs is declared here (daemon.afkd:33) // note: Paths is List[str] (daemon.afkd:10) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9)
+    m := counted("x") // error: expected int, found str // note: parameter n of counted is declared here (daemon.afkd:49)
+    gone: Step = nil // error: expected Step, found nil // note: local gone is declared here (daemon.afkd:63) // note: Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afkd:9) // hint: make local gone a Step? to hold nil
     counts := [ 2 ]
-    k := count_dirs(counts) // error: expected Dirs, found List[int] // note: parameter dirs of count_dirs is declared here (daemon.afkd:34) // note: Dirs is List[str] (daemon.afkd:11) // note: "counts" is a List[int], declared here (daemon.afkd:61)
+    k := count_dirs(counts) // error: expected Dirs, found List[int] // note: parameter dirs of count_dirs is declared here (daemon.afkd:37) // note: Dirs is List[str] (daemon.afkd:11) // note: "counts" is a List[int], declared here (daemon.afkd:64)
     $ echo "#{one} #{each} #{check.name} #{len(dirs)} #{n} #{m} #{k} #{run.id}"
   }
 }

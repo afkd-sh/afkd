@@ -89,10 +89,11 @@ pub enum Type {
         /// The schema's name: `Target`.
         name: String,
     },
-    /// A package's error type (§5.4): what a fallible call other than a process
-    /// returns, as an optional that is `nil` when it worked.
+    /// A package's error type (§5.4): what the `.err` of a fallible call holds, and an
+    /// outcome's `error`, an optional that is `nil` when the run worked.
     Error(ErrorOf),
-    /// `afkd.Process_Result`: what `sh` and `git.fetch` return (§5.4).
+    /// `afkd.Process_Result`: what `sh`, `exec`, `git.fetch` and a `$` value give in their
+    /// `.ok` when the program exited 0 (§5.4).
     ProcessResult,
     /// What a call of an agent of a plugin's worker kind that declares reply fields gives
     /// when it worked (§9.3): `<leaf>.Reply` or `<leaf>.<Kind>_Reply`, holding the
@@ -109,6 +110,9 @@ pub enum Type {
     /// `!`: what `fail(…)` and a call of a proc declared `-> !` give (§7.10, §8.1); fits
     /// every type, and joins to the other side. Written only after a proc's `->`.
     Never,
+    /// `nil`: the value of a result that gives nothing, `Result[nil, fs.Error]` (§5.4), whose
+    /// one value is `nil`. Written only as a result's value type.
+    Nil,
     /// Already reported, or not typeable here; fits everything.
     Unknown,
 }
@@ -154,6 +158,7 @@ impl Type {
                     .collect(),
             })),
             TypeKind::Never => Self::Never,
+            TypeKind::Nil => Self::Nil,
             TypeKind::Error => Self::Unknown,
         }
     }
@@ -215,6 +220,16 @@ impl Type {
     #[must_use]
     pub fn is_optional(&self) -> bool {
         matches!(self, Self::Optional(_))
+    }
+
+    /// What a call that runs a program returns (§5.4): `Result[afkd.Process_Result,
+    /// afkd.Process_Error]`.
+    #[must_use]
+    pub fn process() -> Self {
+        Self::Result(
+            Box::new(Self::ProcessResult),
+            Box::new(Self::Error(ErrorOf::Process)),
+        )
     }
 
     /// Runtime type `afkd.<name>`, if it is one.
@@ -706,6 +721,7 @@ impl fmt::Display for Type {
             Self::Scope => f.write_str("afkd.Scope"),
             Self::Proc(sig) => write!(f, "{sig}"),
             Self::Never => f.write_str("!"),
+            Self::Nil => f.write_str("nil"),
             // Never shown: a mismatch with it is never reported.
             Self::Unknown => f.write_str("unknown"),
         }
@@ -766,12 +782,13 @@ pub(crate) const AFKD_TYPES: [&str; 11] = [
     "Daemon_Error",
 ];
 
-/// The fields of an `afkd.Process_Result` (§5.4).
-pub(crate) const PROCESS_RESULT_FIELDS: [&str; 5] =
-    ["code", "stdout", "stderr", "error", "duration"];
+/// The fields of an `afkd.Process_Result`, what a program that exited 0 gave (§5.4).
+pub(crate) const PROCESS_RESULT_FIELDS: [&str; 3] = ["stdout", "stderr", "duration"];
 
-/// The fields of an `afkd.Process_Error` (§5.4).
-pub(crate) const PROCESS_ERROR_FIELDS: [&str; 2] = ["message", "code"];
+/// The fields of an `afkd.Process_Error`, a program that failed: why, its exit status and
+/// what it gave (§5.4).
+pub(crate) const PROCESS_ERROR_FIELDS: [&str; 5] =
+    ["message", "code", "stdout", "stderr", "duration"];
 
 /// The fields of an `fs.Error`, a `json.Error` and a `hash.Error` (§5.4).
 pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
@@ -811,9 +828,7 @@ pub(crate) fn builtin_field(
     Some(match ty {
         Type::ProcessResult => (
             match name {
-                "code" => Some(Type::Int),
                 "stdout" | "stderr" => Some(Type::String),
-                "error" => Some(Type::optional(Type::Error(ErrorOf::Process))),
                 "duration" => Some(Type::Duration),
                 _ => None,
             },
@@ -821,8 +836,9 @@ pub(crate) fn builtin_field(
         ),
         Type::Error(ErrorOf::Process) => (
             match name {
-                "message" => Some(Type::String),
+                "message" | "stdout" | "stderr" => Some(Type::String),
                 "code" => Some(Type::Int),
+                "duration" => Some(Type::Duration),
                 _ => None,
             },
             &PROCESS_ERROR_FIELDS,
@@ -886,9 +902,10 @@ pub(crate) fn builtin_field(
 }
 
 /// Whether a value of `ty` reports a failure as its `error`, nil when it worked, and has
-/// no `ok` (§5.4, §13.8): a process result or an outcome.
+/// no `ok` (§5.4, §13.8): an outcome, which a post-run hook is handed rather than a call
+/// returns.
 pub(crate) fn failure_field(ty: &Type) -> bool {
-    matches!(ty, Type::ProcessResult | Type::Outcome)
+    matches!(ty, Type::Outcome)
 }
 
 /// What an agent of a plugin's worker kind has spent this run (§9.3).
@@ -1549,8 +1566,12 @@ mod tests {
             );
         }
         assert_eq!(
+            builtin_field(&Type::ProcessResult, "stdout"),
+            Some((Some(Type::String), &PROCESS_RESULT_FIELDS[..]))
+        );
+        assert_eq!(
             builtin_field(&Type::ProcessResult, "code"),
-            Some((Some(Type::Int), &PROCESS_RESULT_FIELDS[..]))
+            Some((None, &PROCESS_RESULT_FIELDS[..]))
         );
     }
 
@@ -1881,36 +1902,43 @@ mod tests {
 
     #[test]
     fn a_failure_is_an_error_of_the_values_own_domain() {
-        let error = |of| Some(Type::optional(Type::Error(of)));
-        assert_eq!(
-            builtin_field(&Type::ProcessResult, "error").map(|(ty, _)| ty),
-            Some(error(ErrorOf::Process))
-        );
+        // An outcome, which a hook is handed, carries its failure as its `error`; a process
+        // result, a call's `.ok`, has none, its failure being the call's `.err`.
         assert_eq!(
             builtin_field(&Type::Outcome, "error").map(|(ty, _)| ty),
-            Some(error(ErrorOf::Std("afkd")))
+            Some(Some(Type::optional(Type::Error(ErrorOf::Std("afkd")))))
         );
-        for ty in [Type::ProcessResult, Type::Outcome] {
-            assert_eq!(
-                builtin_field(&ty, "ok").map(|(ty, _)| ty),
-                Some(None),
-                "{ty}"
-            );
-            assert!(failure_field(&ty), "{ty}");
-        }
+        assert_eq!(
+            builtin_field(&Type::ProcessResult, "error").map(|(ty, _)| ty),
+            Some(None)
+        );
+        assert_eq!(
+            builtin_field(&Type::Outcome, "ok").map(|(ty, _)| ty),
+            Some(None)
+        );
+        assert!(failure_field(&Type::Outcome));
+        assert!(!failure_field(&Type::ProcessResult));
         assert!(!failure_field(&Type::reply(fast())));
         assert!(!failure_field(&Type::Error(ErrorOf::Process)));
-        assert!(!failure_field(&Type::optional(Type::ProcessResult)));
-        // A process's error carries its exit status; every other one only its message.
+        // A process's error carries its exit status and its output; every other one only
+        // its message.
         let process = Type::Error(ErrorOf::Process);
         assert_eq!(
             builtin_field(&process, "code"),
             Some((Some(Type::Int), &PROCESS_ERROR_FIELDS[..]))
         );
-        assert_eq!(
-            builtin_field(&process, "message").map(|(ty, _)| ty),
-            Some(Some(Type::String))
-        );
+        for (field, ty) in [
+            ("message", Type::String),
+            ("stdout", Type::String),
+            ("stderr", Type::String),
+            ("duration", Type::Duration),
+        ] {
+            assert_eq!(
+                builtin_field(&process, field).map(|(ty, _)| ty),
+                Some(Some(ty)),
+                "{field}"
+            );
+        }
         assert_eq!(
             builtin_field(&Type::Error(ErrorOf::Std("afkd")), "code"),
             Some((None, &ERROR_FIELDS[..]))

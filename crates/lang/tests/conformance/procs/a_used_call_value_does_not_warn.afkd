@@ -7,11 +7,14 @@ import "@test/kanban"
 
 critic :: claude.agent(model="opus")
 
-report :: proc(r: afkd.Process_Result) {
-  $ echo #{r.code}
+report :: proc(r: Result[afkd.Process_Result, afkd.Process_Error]) {
+  match r {
+    .ok(done) => $ echo #{done.stdout}
+    .err(e) => $ echo #{e.code}
+  }
 }
 
-uses :: proc(p: str, card: kanban.Card) -> afkd.Process_Result {
+uses :: proc(p: str, card: kanban.Card) -> Result[afkd.Process_Result, afkd.Process_Error] {
   _ = sh("make lint — 日本")
   _ = critic("review ✓")
   _ = git.is_merged("HEAD", into="origin/master")
@@ -22,11 +25,23 @@ uses :: proc(p: str, card: kanban.Card) -> afkd.Process_Result {
     Review the tree. 日本語でも可。
     `
   )
-  if sh("make check").error == nil {
-    $ echo #{r.error == nil} #{err == nil} #{reply ?? ""}
+  match sh("make check") {
+    .ok(_) => {
+      made := match err {
+        .ok(_) => "made"
+        .err(e) => e.message
+      }
+      tested := match r {
+        .ok(_) => "passed"
+        .err(e) => e.message
+      }
+      $ echo #{tested} #{made} #{reply ?? ""}
+    }
+    .err(_) => { }
   }
-  if fs.make_dir(p) != nil {
-    report(sh("make clean"))
+  match fs.make_dir(p) {
+    .ok(_) => { }
+    .err(_) => report(sh("make clean"))
   }
   rs := [ sh("a"), sh("b") ]
   $ echo #{len(rs)}

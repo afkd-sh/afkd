@@ -19,12 +19,15 @@ beat :: service(interval) {
     $ echo run: #{run.id}
     $ touch #{run.scratch_dir}/scratch.flag
     probe := $ test -f v2.flag
-    if probe.error == nil {
-      $ echo branch: seen
-      $ touch done.marker
-    } else {
-      $ echo branch: unset
-      $ touch v2.flag
+    match probe {
+      .ok(_) => {
+        $ echo branch: seen
+        $ touch done.marker
+      }
+      .err(_) => {
+        $ echo branch: unset
+        $ touch v2.flag
+      }
     }
     with env.vars({ GREETING: "hej 日本 ✓" }) {
       $ printf '%s\n' "$GREETING"

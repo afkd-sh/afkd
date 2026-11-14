@@ -583,7 +583,10 @@ fn precedence_follows_the_table() {
     assert_expr("(a + b) * c", "(((a + b)) * c)");
     // Postfix binds tightest, in any run.
     assert_expr("develop.1", "develop.1");
-    assert_expr("sh(\"x\", timeout=5m).error", "sh(\"x\", timeout=5m).error");
+    assert_expr(
+        "pick(\"x\", timeout=5m).name",
+        "pick(\"x\", timeout=5m).name",
+    );
     assert_expr("m[k].f(x)[0]", "m[k].f(x)[0]");
     assert_expr(
         "TRUST + [ \"/etc/resolv.conf\" ]",
@@ -705,8 +708,8 @@ fn interpolations(block: &Block) -> Vec<&Expr> {
 fn every_node_keeps_its_span() {
     let src = r#"import "@test/kanban" as board
 retry :: proc(cmd: str, ~pause: duration = 5s) -> bool {
-  r := sh("cargo test #{cmd}", timeout=10m)
-  return r.error == nil || r.stdout == "名前 🦀"
+  r := probe("cargo test #{cmd}", timeout=10m)
+  return r.passed || r.log == "名前 🦀"
 }
 develop :: service(kanban) {
   every 1m~3m
@@ -738,7 +741,7 @@ develop :: service(kanban) {
     let stmts = &proc.body.stmts;
     assert_eq!(
         text(stmts[0].span),
-        "r := sh(\"cargo test #{cmd}\", timeout=10m)"
+        "r := probe(\"cargo test #{cmd}\", timeout=10m)"
     );
     let StmtKind::Let { value, .. } = &stmts[0].kind else {
         panic!("a `:=`")
@@ -760,12 +763,12 @@ develop :: service(kanban) {
     let [ret] = values.as_slice() else {
         panic!("a return")
     };
-    assert_eq!(text(ret.span), "r.error == nil || r.stdout == \"名前 🦀\"");
+    assert_eq!(text(ret.span), "r.passed || r.log == \"名前 🦀\"");
     let ExprKind::Binary { op_span, rhs, .. } = &ret.kind else {
         panic!("a binary")
     };
     assert_eq!(text(*op_span), "||");
-    assert_eq!(text(rhs.span), "r.stdout == \"名前 🦀\"");
+    assert_eq!(text(rhs.span), "r.log == \"名前 🦀\"");
 
     let Item::Decl(develop) = &file.items[1] else {
         panic!("develop is a declaration")

@@ -69,6 +69,14 @@
 //! `Result[T, E]` replaced (§2.1), but for the lines of the one case that pins their errors
 //! ([`CONTAINER_WORD_CASE`]) and the lines that write one but no type
 //! ([`CONTAINER_WORD_ALLOWED`]).
+//!
+//! So are the old reads of a failure: no manual page and no `.afkd` file reads a call's
+//! failure off `nil` or `.error`, which its result's `.err`, read with `match` or `??`,
+//! replaced (§5.4). That is an `.error` read off anything but a base named for an outcome,
+//! which keeps its `error`, and a nil comparison of a call that gives a result now
+//! ([`RESULT_CALLS`] and a plugin's actions) or of a local bound from one, but for a case's
+//! lines whose marker expects the read's error and the manual's lines that name it
+//! ([`FAILURE_READ_LINES`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -2296,5 +2304,490 @@ fn a_tilde_at_a_call_is_found_and_a_signature_is_not() {
     assert_eq!(
         tilde_argument_lines(SPEC, Surface::Page, spec).0,
         [(3, "`sh(cmd, ~timeout=5m)`".to_owned())]
+    );
+}
+
+/// The calls that give a result where they gave an `E?` or an `afkd.Process_Result`, which a
+/// config read off `nil` or `.error` (§5.4): the writes, the daemon calls, the `git` writes and
+/// the calls that run a program.
+const RESULT_CALLS: &[&str] = &[
+    "fs.make_dir",
+    "fs.write_file",
+    "fs.remove_file",
+    "fs.remove_dir",
+    "fs.copy",
+    "fs.move",
+    "fs.append_file",
+    "fs.symlink",
+    "afkd.start",
+    "afkd.stop",
+    "afkd.restart",
+    "afkd.run",
+    "afkd.reload",
+    "afkd.quit",
+    "afkd.set_capacity",
+    "afkd.reset_capacity",
+    "git.checkout",
+    "git.reset",
+    "git.rebase",
+    "git.add",
+    "git.commit",
+    "git.push",
+    "git.clone",
+    "sh",
+    "exec",
+    "git.fetch",
+];
+
+/// The std packages, `afkd` and the agent packages. A call `<leaf>.<name>(…)` off any other
+/// lower-case leaf that no import of the scope binds but a plugin's is a plugin's action,
+/// which gives a result too (§16.3).
+const STD_LEAVES: &[&str] = &[
+    "afkd", "bool", "claude", "codex", "csv", "env", "float", "fn", "fs", "git", "hash", "http",
+    "int", "io", "json", "math", "os", "path", "re", "rnd", "str", "time",
+];
+
+/// The manual's lines that name an old failure read as the error that refuses it, as
+/// `(path, fragment)`: each is allowed in its own file only, and must still be there.
+const FAILURE_READ_LINES: &[(&str, &str)] = &[
+    (
+        SPEC,
+        "It has no fields: `r.value` and `r.error` are load errors",
+    ),
+    (
+        SPEC,
+        "`r.error`, `r.code` and `r.stdout` read off the call's result are load errors",
+    ),
+    (
+        SPEC,
+        "so `critic(p).value`, `r.error`, `r.session` and `r.ok` are load errors",
+    ),
+    (
+        "docs/language/reference.md",
+        "for `err != nil` on a call's result, such as `err := fs.make_dir(p)`",
+    ),
+];
+
+/// An old read of a failure (§5.4), which a call's `.err` and a `match` replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureRead {
+    /// `<x>.error`, read off anything but a base named for an outcome, `outcome…`, the name the
+    /// manual gives the one value that keeps its `error` (§12.6).
+    ErrorField,
+    /// `<x> == nil` or `<x> != nil` of a call's result, the local bound from the call or the
+    /// call itself.
+    NilCompare,
+}
+
+impl FailureRead {
+    /// What a case's marker says of the read where the case pins its error.
+    const fn expected(self) -> &'static str {
+        match self {
+            Self::ErrorField => "has no field \"error\"",
+            Self::NilCompare => "values cannot be compared",
+        }
+    }
+}
+
+/// The identifier that ends right before byte `end` of `code`, blanks skipped, or `""`.
+fn ident_before(code: &str, end: usize) -> &str {
+    let head = code[..end].trim_end();
+    let start = head
+        .bytes()
+        .rposition(|b| !is_word_byte(b))
+        .map_or(0, |at| at + 1);
+    &head[start..]
+}
+
+/// The leaves the imports of `scope` bind to a package that is no plugin, each under its `as`
+/// name or its last path segment: a std package, `afkd` or an agent package to its own name,
+/// read as that package's calls, and a package of the config's own to `None`. A plugin's,
+/// `@scope/name`, is not among them.
+fn package_leaves(scope: &[(usize, String)]) -> BTreeMap<String, Option<String>> {
+    scope
+        .iter()
+        .flat_map(|(_, line)| line.split("import \"").skip(1))
+        .filter_map(|rest| {
+            let (path, after) = rest.split_once('"')?;
+            if path.starts_with('@') {
+                return None;
+            }
+            let name = path.rsplit([':', '/']).next()?;
+            let leaf = match after.trim_start().strip_prefix("as ") {
+                Some(alias) => alias
+                    .trim_start()
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()?,
+                None => name,
+            };
+            let std = path == "afkd" || ["std:", "agent:"].iter().any(|at| path.starts_with(at));
+            Some((leaf.to_owned(), std.then(|| name.to_owned())))
+        })
+        .collect()
+}
+
+/// Whether a call of `callee`, a dotted name as written, gives a result where it gave an `E?`
+/// or a process result: one of [`RESULT_CALLS`], under the name `packages` gives its leaf, or a
+/// plugin's action, `<leaf>.<name>`, whose leaf is no std package and no package `packages`
+/// holds.
+fn gives_a_result(callee: &str, packages: &BTreeMap<String, Option<String>>) -> bool {
+    let Some((leaf, action)) = callee.split_once('.') else {
+        return RESULT_CALLS.contains(&callee);
+    };
+    match packages.get(leaf) {
+        Some(Some(package)) => RESULT_CALLS.contains(&format!("{package}.{action}").as_str()),
+        // A package of the config's own holds procs, not actions.
+        Some(None) => false,
+        None => {
+            RESULT_CALLS.contains(&callee)
+                || (!action.is_empty()
+                    && !action.contains('.')
+                    && leaf.starts_with(|c: char| c.is_ascii_lowercase())
+                    && !STD_LEAVES.contains(&leaf))
+        }
+    }
+}
+
+/// The dotted name that ends right before byte `end` of `code`, as `fs.make_dir`, or `""`.
+fn callee_before(code: &str, end: usize) -> &str {
+    let head = &code[..end];
+    let start = head
+        .bytes()
+        .rposition(|b| !(is_word_byte(b) || b == b'.'))
+        .map_or(0, |at| at + 1);
+    head[start..].trim_start_matches('.')
+}
+
+/// The locals `code` binds from a call that gives a result, `x := <call>(…)` or
+/// `x = <call>(…)`, or from a `$` value, `x := $ …`.
+fn result_bindings(code: &str, packages: &BTreeMap<String, Option<String>>) -> Vec<String> {
+    let bytes = code.as_bytes();
+    code.match_indices('=')
+        .filter(|&(at, _)| {
+            let before = at.checked_sub(1).map(|i| bytes[i]);
+            let after = bytes.get(at + 1).copied();
+            after != Some(b'=') && !before.is_some_and(|b| b"=!<>+-*/".contains(&b))
+        })
+        .filter_map(|(at, _)| {
+            let name_end = if at > 0 && bytes[at - 1] == b':' {
+                at - 1
+            } else {
+                at
+            };
+            let name = ident_before(code, name_end);
+            let rest = code[at + 1..].trim_start();
+            let bound = if rest.starts_with('$') {
+                true
+            } else {
+                let len = rest
+                    .bytes()
+                    .take_while(|&b| is_word_byte(b) || b == b'.')
+                    .count();
+                rest[len..].starts_with('(') && gives_a_result(&rest[..len], packages)
+            };
+            (bound && !name.is_empty()).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// The byte where the `(` that balances the `)` at byte `close` of `code` stands.
+fn opening_paren(code: &str, close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for at in (0..=close).rev() {
+        match code.as_bytes()[at] {
+            b')' => depth += 1,
+            b'(' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The old failure reads `code` writes, given the locals its scope binds from a call that
+/// gives a result and the packages its imports bind: every `.error` read off anything but an
+/// outcome, and every nil comparison of such a local or such a call.
+fn failure_reads(
+    code: &str,
+    bound: &BTreeSet<String>,
+    packages: &BTreeMap<String, Option<String>>,
+) -> Vec<FailureRead> {
+    let bytes = code.as_bytes();
+    let mut reads = Vec::new();
+    for (at, _) in code.match_indices(".error") {
+        if bytes.get(at + 6).copied().is_some_and(is_word_byte) {
+            continue;
+        }
+        let base_end = match at.checked_sub(1).map(|i| bytes[i]) {
+            // An item, `outcomes[0].error`, is read off its list.
+            Some(b']') => code[..at].rfind('[').unwrap_or(at),
+            _ => at,
+        };
+        if !ident_before(code, base_end).starts_with("outcome") {
+            reads.push(FailureRead::ErrorField);
+        }
+    }
+    for operator in ["== nil", "!= nil"] {
+        for (at, _) in code.match_indices(operator) {
+            if bytes
+                .get(at + operator.len())
+                .copied()
+                .is_some_and(is_word_byte)
+            {
+                continue;
+            }
+            let head = code[..at].trim_end();
+            let compared = if head.ends_with(')') {
+                opening_paren(head, head.len() - 1)
+                    .is_some_and(|open| gives_a_result(callee_before(head, open), packages))
+            } else {
+                let name = ident_before(code, at);
+                let local = head.len() == name.len()
+                    || head.as_bytes()[head.len() - name.len() - 1] != b'.';
+                !name.is_empty() && local && bound.contains(name)
+            };
+            if compared {
+                reads.push(FailureRead::NilCompare);
+            }
+        }
+    }
+    reads
+}
+
+/// The scopes a file's lines are read in, each a run of `(line, text)`: a page's fences one
+/// each and its prose lines one each, as a fence binds what a later line of it compares; an
+/// `.afkd` file whole.
+fn failure_read_scopes(path: &str, surface: Surface, text: &str) -> Vec<Vec<(usize, String)>> {
+    let lines: Vec<(usize, String)> = match surface {
+        Surface::Page => page_lines(path, text),
+        Surface::Afkd | Surface::Rust => {
+            return vec![text
+                .lines()
+                .enumerate()
+                .map(|(index, line)| (index + 1, line.to_owned()))
+                .collect()];
+        }
+    };
+    let (mut scopes, mut open, mut block) = (Vec::new(), None::<(char, usize)>, Vec::new());
+    for (number, line) in lines {
+        match (open, fence(&line)) {
+            (None, Some(opened)) => {
+                open = Some(opened);
+                block = Vec::new();
+            }
+            (Some((mark, run)), Some((closing, len))) if closing == mark && len >= run => {
+                open = None;
+                scopes.push(std::mem::take(&mut block));
+            }
+            (Some(_), _) => block.push((number, line)),
+            (None, None) => scopes.push(vec![(number, line)]),
+        }
+    }
+    scopes
+}
+
+/// The lines of the file at `path`, a manual page or an `.afkd` file as `surface` says, that
+/// read a failure the old way, as `(line, trimmed text)`, but for a line whose marker, on it or
+/// in the `// error-next` lines right above it, expects each read's error, and how many such
+/// marked lines there are. A page is read as [`page_lines`] reads it, but for its
+/// [`FAILURE_READ_LINES`]; a config whole, its comments included, a marker aside.
+fn failure_read_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, String)>, usize) {
+    let (mut found, mut pinned) = (Vec::new(), 0);
+    for scope in failure_read_scopes(path, surface, text) {
+        let packages = package_leaves(&scope);
+        let code_of = |line: &str| -> usize {
+            ["// error", "// warning"]
+                .iter()
+                .filter_map(|marker| line.find(marker))
+                .min()
+                .unwrap_or(line.len())
+        };
+        let bound: BTreeSet<String> = scope
+            .iter()
+            .flat_map(|(_, line)| result_bindings(&line[..code_of(line)], &packages))
+            .collect();
+        for (index, (number, line)) in scope.iter().enumerate() {
+            let code = &line[..code_of(line)];
+            let reads = failure_reads(code, &bound, &packages);
+            if reads.is_empty() {
+                continue;
+            }
+            let above = scope[..index]
+                .iter()
+                .rev()
+                .take_while(|(_, above)| above.trim_start().starts_with("// error-next"))
+                .map(|(_, above)| above.as_str());
+            let marker: String = above.chain([&line[code.len()..]]).collect();
+            if reads.iter().all(|read| marker.contains(read.expected())) {
+                pinned += 1;
+            } else if !FAILURE_READ_LINES
+                .iter()
+                .any(|(at, fragment)| *at == path && line.contains(fragment))
+            {
+                found.push((*number, line.trim().to_owned()));
+            }
+        }
+    }
+    (found, pinned)
+}
+
+#[test]
+fn no_manual_page_or_afkd_file_reads_a_failure_off_nil_or_error() {
+    let root = Path::new(REPO_ROOT);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run `git ls-files` in {}: {e}", root.display()));
+    assert!(
+        output.status.success(),
+        "`git ls-files` failed in {}",
+        root.display()
+    );
+    let listing = String::from_utf8(output.stdout).expect("git lists UTF-8 paths");
+    let (mut pages, mut configs, mut pinned, mut found) = (Vec::new(), 0, 0, Vec::new());
+    let mut used = BTreeSet::new();
+    for path in listing.split('\0').filter(|p| !p.is_empty()) {
+        let surface = match surface(path) {
+            Some(surface @ (Surface::Page | Surface::Afkd)) => surface,
+            Some(Surface::Rust) | None => continue,
+        };
+        let text = match std::fs::read_to_string(root.join(path)) {
+            Ok(text) => text,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        match surface {
+            Surface::Page => pages.push(path),
+            Surface::Afkd | Surface::Rust => configs += 1,
+        }
+        for (entry, (at, fragment)) in FAILURE_READ_LINES.iter().enumerate() {
+            if *at == path && text.contains(fragment) {
+                used.insert(entry);
+            }
+        }
+        let (lines, marked) = failure_read_lines(path, surface, &text);
+        pinned += marked;
+        found.extend(
+            lines
+                .into_iter()
+                .map(|(line, text)| format!("{path}:{line}: {text}")),
+        );
+    }
+    for page in PAGES {
+        assert!(
+            pages.contains(page),
+            "{page} was not read — is it still tracked?"
+        );
+    }
+    assert!(
+        configs > 1000,
+        "only {configs} .afkd files read — the walk is not reaching the tree"
+    );
+    assert!(
+        found.is_empty(),
+        "a call's failure is its result's .err, read with match or ??, not off nil or .error \
+         (§5.4):\n{}",
+        found.join("\n")
+    );
+    // The cases that pin each old read's error: `.error` off a result, a reply, an error and a
+    // process result, and a result compared with nil, bound and inline.
+    assert!(
+        pinned >= 10,
+        "only {pinned} marked lines pin an old failure read's error"
+    );
+    for (entry, (path, fragment)) in FAILURE_READ_LINES.iter().enumerate() {
+        assert!(
+            used.contains(&entry),
+            "allowed line {path} {fragment:?} matches no line"
+        );
+    }
+}
+
+#[test]
+fn an_old_failure_read_is_found_on_a_page_and_in_a_config() {
+    let config = "import \"afkd\"\nimport \"std:fs\"\nimport \"@test/kanban\" as board\n\
+                  err := fs.make_dir(\"out\")\n\
+                  if err != nil { fail(err.message) }\n\
+                  r := $ make\n\
+                  $ echo #{r.error.message}\n\
+                  if sh(\"test -f x\").error == nil { }\n\
+                  if git.push(\"origin\", \"main\") != nil { }\n\
+                  moved := board.move_to(card, \"Done\")\n\
+                  if moved == nil { }\n\
+                  if outcome.error != nil { $ echo #{outcome.error.message} }\n\
+                  name := env.get(\"X\")\n\
+                  if name == nil { }\n\
+                  found := fn.find(cards, old)\n\
+                  if found == nil { }\n\
+                  if a.err == nil { }\n";
+    assert_eq!(
+        failure_read_lines("x/y.afkd", Surface::Afkd, config)
+            .0
+            .iter()
+            .map(|(line, _)| *line)
+            .collect::<Vec<_>>(),
+        [5, 7, 8, 9, 11]
+    );
+    // An aliased std package's calls are std's, and a package of the config's own is no plugin.
+    let packages = "import \"std:fn\" as each\nimport \"shared\"\n\
+                    first := each.find(cards, old)\nif first != nil { }\n\
+                    lane := shared.lane_of(\"web\")\nif lane == nil { }\n\
+                    import \"afkd\"; import \"std:fs\" as files\n\
+                    err := files.read(p)\nif err == nil { }\n";
+    assert_eq!(
+        failure_read_lines("x/y.afkd", Surface::Afkd, packages).0,
+        [] as [(usize, String); 0]
+    );
+    // A std package under another name is read as its own.
+    let aliased = "import \"std:fs\" as files\nimport \"afkd\" as rt\n\
+                   d := files.make_dir(p)\nif d != nil { }\n\
+                   stopped := rt.stop(\"web\")\nif stopped == nil { }\n";
+    assert_eq!(
+        failure_read_lines("x/y.afkd", Surface::Afkd, aliased)
+            .0
+            .iter()
+            .map(|(line, _)| *line)
+            .collect::<Vec<_>>(),
+        [4, 6]
+    );
+    // A case's marked line pins the error it expects, on the line or on the one above.
+    let case = "err := fs.make_dir(\"out\")\n\
+                if err != nil { } // error: Result[nil, fs.Error] values cannot be compared\n\
+                // error-next: Result[str, claude.Error] has no field \"error\"\n\
+                $ echo #{reply.error}\n\
+                $ echo #{reply.error} // error: unknown name \"reply\"\n";
+    let (found, pinned) = failure_read_lines("x/y.afkd", Surface::Afkd, case);
+    assert_eq!(
+        found,
+        [(
+            5,
+            "$ echo #{reply.error} // error: unknown name \"reply\"".to_owned()
+        )]
+    );
+    assert_eq!(pinned, 2);
+    // A page binds in a fence, and a prose line on its own; its allowed lines and the spec's
+    // decisions are not read.
+    let page = "# Failures\n\nTest it with `r.error != nil`.\n\n```afkd\nmade := fs.make_dir(p)\n\
+                \n\nif made == nil { }\n```\n\nThen `made == nil` is fine here.\n";
+    assert_eq!(
+        failure_read_lines("docs/concepts.md", Surface::Page, page)
+            .0
+            .iter()
+            .map(|(line, _)| *line)
+            .collect::<Vec<_>>(),
+        [3, 9]
+    );
+    let spec = "## 5. Types\n\nIt has no fields: `r.value` and `r.error` are load errors.\n\n\
+                ## 22. Decisions\n\n| 166 | `r.error != nil` |\n";
+    assert_eq!(
+        failure_read_lines(SPEC, Surface::Page, spec).0,
+        [] as [(usize, String); 0]
     );
 }

@@ -9,7 +9,7 @@ use afkd_lang::ir::{Arg, Callee, DefRef, Expr, Part};
 use afkd_lang::Value;
 
 use super::frame::{missing_key, not_passed, out_of_range, Frame};
-use super::value::{binary, unary, CallError, MemberVal, Val};
+use super::value::{binary, outcome, process, unary, CallError, MemberVal, Val};
 use super::{self_ref, Evaluator, Fault};
 use crate::action::Made;
 use crate::context::RunContext;
@@ -106,15 +106,8 @@ impl Evaluator<'_, '_> {
             Expr::Field { base, name } => match self.eval(frame, base, ctx)? {
                 Val::Map(mut entries) => entries.remove(name).unwrap_or(Val::Nil),
                 Val::Result(result) => match name.as_str() {
-                    "code" => Val::Int(result.code),
                     "stdout" => Val::Str(result.stdout),
                     "stderr" => Val::Str(result.stderr),
-                    "error" => match result.error {
-                        Some(message) => {
-                            Val::Error(Box::new(CallError::new(message).with_code(result.code)))
-                        }
-                        None => Val::Nil,
-                    },
                     "duration" => Val::Duration(result.duration_ms),
                     _ => return Err(frame.fault(format!("a call's result has no field {name}"))),
                 },
@@ -277,7 +270,7 @@ impl Evaluator<'_, '_> {
                 settings,
                 tools,
             } => self.send(frame, agent, prompt, settings, tools.as_ref(), ctx)?,
-            Expr::Shell(line) => Val::Result(Box::new(self.dollar_value(frame, line, ctx)?)),
+            Expr::Shell(line) => process(self.dollar_value(frame, line, ctx)?),
             Expr::Fail(reason) => return Err(self.fail(frame, reason.as_deref(), ctx)),
         };
         Ok(value)
@@ -286,9 +279,8 @@ impl Evaluator<'_, '_> {
     /// `install.action(args)` (§16.3), sent over the context's trigger child when it
     /// serves `install`, and to a child of its own through the per-call seam otherwise:
     /// each argument evaluated to data, an enum value as its member's name. The plugin's
-    /// answer is `nil` when ok, and otherwise its `<leaf>.Error`, whose `message` is the
-    /// plugin's error; for an action that returns a handle, `.ok` of the handle it made, and
-    /// otherwise `.err` of that error.
+    /// answer is a result: `.ok` of the handle it made, or of `nil` for an action that makes
+    /// none, and otherwise `.err` of its `<leaf>.Error`, whose `message` is the plugin's error.
     fn plugin_action(
         &self,
         frame: &mut Frame,
@@ -304,13 +296,11 @@ impl Evaluator<'_, '_> {
             self.seams.plugin_calls.call(install, action, values, ctx)
         }
         .map_err(|m| frame.fault(m))?;
-        let error = Val::Error(Box::new(CallError::new(end.error)));
-        Ok(match (end.made, end.ok) {
-            (Made::Nothing, true) => Val::Nil,
-            (Made::Nothing, false) => error,
-            (Made::Handle(Some(item)), true) => Val::Ok(Box::new(super::slot::handle(&item))),
-            (Made::Handle(_), _) => Val::Err(Box::new(error)),
-        })
+        Ok(outcome(match (end.made, end.ok) {
+            (Made::Nothing, true) => Ok(Val::Nil),
+            (Made::Handle(Some(item)), true) => Ok(super::slot::handle(&item)),
+            (Made::Nothing | Made::Handle(_), _) => Err(CallError::new(end.error)),
+        }))
     }
 
     /// The arguments of a call of plugin `install`'s action or withable `name`, in written

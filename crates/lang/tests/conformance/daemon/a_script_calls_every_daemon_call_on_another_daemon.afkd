@@ -9,9 +9,9 @@ import "std:io"
 main :: proc(args: List[str]) {
   orion := afkd.connect("orion")
   lab := afkd.connect(args[0], password=env.get("LAB_PW") ?? "s3cret-秘密")
-  stopped := afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h)
-  if stopped != nil {
-    fail("stop on orion: #{stopped.message}")
+  match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
+    .ok(_) => { }
+    .err(stopped) => fail("stop on orion: #{stopped.message}")
   }
   _ = afkd.start("selfdev.develop", daemon=lab, wait=false)
   _ = afkd.restart(args[1], wait=true, daemon=lab)
@@ -22,9 +22,9 @@ main :: proc(args: List[str]) {
   }
   _ = afkd.set_capacity("ops.heavy", 1, daemon=lab)
   _ = afkd.reset_capacity("重い", daemon=lab)
-  reloaded := afkd.reload(daemon=orion)
-  if reloaded != nil {
-    io.println("reload on orion: #{reloaded.message}")
+  match afkd.reload(daemon=orion) {
+    .ok(_) => { }
+    .err(reloaded) => io.println("reload on orion: #{reloaded.message}")
   }
   _ = afkd.quit(daemon=lab)
   _ = afkd.reload()

@@ -36,14 +36,18 @@ nightly :: service(daily) {
   }
 
   on_start proc() {
-    err := fs.make_dir("cache/tmp", parents=true)
-    if err != nil { fail(err.message) }
+    match fs.make_dir("cache/tmp", parents=true) {
+      .ok(_) => { }
+      .err(err) => fail(err.message)
+    }
   }
   on_run proc(run: afkd.Run) {
     $ ./ship.sh production
   }
   on_stop proc() {
-    err := fs.remove_dir("cache/tmp", recursive=true, force=true)
-    if err != nil { fail(err.message) }
+    match fs.remove_dir("cache/tmp", recursive=true, force=true) {
+      .ok(_) => { }
+      .err(err) => fail(err.message)
+    }
   }
 }

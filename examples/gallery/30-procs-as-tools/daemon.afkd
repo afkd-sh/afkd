@@ -35,8 +35,10 @@ Check :: struct { name: str, ok: bool, log: str }
 /// @param target The make target, such as lint or test.
 /// @return Whether it passed, and what it printed.
 run_check :: proc(target: str) -> Check {
-  r := exec([ "make", target ], timeout=10m)
-  Check{ name: target, ok: r.error == nil, log: r.stdout + r.stderr }
+  match exec([ "make", target ], timeout=10m) {
+    .ok(r) => Check{ name: target, ok: true, log: r.stdout + r.stderr }
+    .err(e) => Check{ name: target, ok: false, log: e.stdout + e.stderr }
+  }
 }
 
 /// Asks a read-only agent a question about the repo.

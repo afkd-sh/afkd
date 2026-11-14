@@ -81,15 +81,15 @@ nightly :: service(daily) {
 
   on_run proc(run: afkd.Run) {
     r := $(timeout=30m) cargo test
-    if r.error != nil {
-      match fixer("Fix the tests:\n#{r.stderr}") {
-        .ok(_) => {
-          $ git commit -am "fix tests"
-          $ git push
-        }
+    match r {
+      .ok(_) => return
+      .err(t) => match fixer("Fix it: #{t.stderr}") {
+        .ok(_) => { }
         .err(e) => fail(e.message)
       }
     }
+    $ git commit -am "fix tests"
+    $ git push
   }
 }
 ```
@@ -302,8 +302,10 @@ SITES :: { blog: "/srv/blog", shop: "/srv/shop", "web-ui": "/srv/web-ui" }
 ci :: service(manual) {
   on_run proc(run: afkd.Run) {
     for check in CHECKS {
-      r := sh(check, timeout=10m)
-      if r.error != nil { fail("#{check}: #{r.error.message}") }
+      match sh(check, timeout=10m) {
+        .ok(_) => { }
+        .err(r) => fail("#{check}: #{r.message}")
+      }
     }
     $ ls #{SITES["blog"]} #{SITES["web-ui"]}
   }
@@ -331,8 +333,9 @@ deploy :: service(manual) {
     attempt := 1
     target := TARGET
     for _ in 0..<TRIES {
-      if exec([ "./deploy", target ]).error == nil {
-        return
+      match exec([ "./deploy", target ]) {
+        .ok(_) => return
+        .err(_) => { }
       }
       attempt += 1
       target = "#{TARGET}-#{attempt}"
@@ -357,8 +360,9 @@ RETRIES :: 3
 
 retry :: proc(cmd: str, tries := RETRIES, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd).error == nil {
-      return true
+    match sh(cmd) {
+      .ok(_) => return true
+      .err(_) => { }
     }
     time.sleep(pause)
   }
@@ -481,7 +485,11 @@ judge :: proc(passed: bool) -> Verdict {
 release :: service(manual) {
   on_run proc(run: afkd.Run) {
     ship(.staging)
-    if judge(sh("cargo test").error == nil) == .approved {
+    passed := match sh("cargo test") {
+      .ok(_) => true
+      .err(_) => false
+    }
+    if judge(passed) == .approved {
       ship(Target.production)
     }
   }
@@ -513,8 +521,10 @@ APP :: Repo{ path: "/srv/app", branch: "main", checks: [ "cargo test" ] }
 verify :: proc(repo: Repo) {
   $ git -C #{repo.path} checkout #{repo.branch}
   for check in repo.checks {
-    r := sh(check, timeout=30m)
-    if r.error != nil { fail("#{check}: #{r.error.message}") }
+    match sh(check, timeout=30m) {
+      .ok(_) => { }
+      .err(r) => fail("#{check}: #{r.message}")
+    }
   }
 }
 
@@ -643,8 +653,10 @@ triage :: service(kanban) {
 }
 
 note :: proc(card: kanban.Card) {
-  err := kanban.comment(card, "Picked up #{card.title}")
-  if err != nil { fail(err.message) }
+  match kanban.comment(card, "Picked up #{card.title}") {
+    .ok(_) => { }
+    .err(err) => fail(err.message)
+  }
 }
 ```
 
@@ -666,27 +678,27 @@ What the runtime itself hands you has a type in `import "afkd"`, a webhook's req
 | `afkd.Sandbox` | none | a sandbox's name |
 | `afkd.Queue` | none | a queue's name |
 
-What a call returns is a type of its own: `sh` returns an `afkd.Process_Result`, a call that can fail and gives a value returns a `Result[T, E]`, `.ok` of the value or `.err` of its package's error, and every other call that can fail returns its package's error, `nil` when it worked:
+What a call returns is a type of its own: every call that can fail returns a `Result[T, E]`, `.ok` of the value or `.err` of its package's error, a `Result[nil, E]` when it gives nothing, and `sh` a `Result[afkd.Process_Result, afkd.Process_Error]`:
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
-| `afkd.Process_Result` | `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, a `$` command used as a value |
-| `fs.Error?` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.symlink`, and the `.err` of `fs.read_file`, `fs.list_dir`, `fs.glob` and `fs.stat` |
-| `afkd.Daemon_Error?` | `message`, `service` | every `afkd` call to the daemon |
-| `git.Error?` | `message` | the `.err` of `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files`, and what the `git` writes return |
-| `time.Error?` | `message` | `time.parse`'s `.err` |
-| `int.Error?` | `message` | `int.from_str`'s `.err` |
-| `float.Error?` | `message` | `float.from_str`'s `.err` |
-| `bool.Error?` | `message` | `bool.from_str`'s `.err` |
-| `json.Error?` | `message`, `path` | the `.err` of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode` |
-| `hash.Error?` | `message`, `path` | `hash.sha256_file`'s `.err` |
-| `re.Error?` | `message` | the `.err` of `re.match`, `re.find_all` and `re.replace` |
-| `csv.Error?` | `message`, `line`, `column` | the `.err` of `csv.decode` and `csv.decode_rows` |
-| `http.Error?` | `message` | the `.err` of `http.get`, `http.post` and `http.request` |
-| `afkd.Process_Error?` | `message`, `code` | an `afkd.Process_Result`'s `error` |
+| `afkd.Process_Result` | `stdout`, `stderr`, `duration` | the `.ok` of `sh`, `exec`, `git.fetch` and a `$` command used as a value |
+| `afkd.Process_Error` | `message`, `code`, `stdout`, `stderr`, `duration` | their `.err` |
+| `fs.Error` | `message`, `path` | the `.err` of `fs.read_file`, `fs.list_dir`, `fs.glob` and `fs.stat`, and of `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` |
+| `afkd.Daemon_Error` | `message`, `service` | the `.err` of every `afkd` call to the daemon |
+| `git.Error` | `message` | the `.err` of `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean` and `git.changed_files`, and of the `git` writes |
+| `time.Error` | `message` | `time.parse`'s `.err` |
+| `int.Error` | `message` | `int.from_str`'s `.err` |
+| `float.Error` | `message` | `float.from_str`'s `.err` |
+| `bool.Error` | `message` | `bool.from_str`'s `.err` |
+| `json.Error` | `message`, `path` | the `.err` of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode` |
+| `hash.Error` | `message`, `path` | `hash.sha256_file`'s `.err` |
+| `re.Error` | `message` | the `.err` of `re.match`, `re.find_all` and `re.replace` |
+| `csv.Error` | `message`, `line`, `column` | the `.err` of `csv.decode` and `csv.decode_rows` |
+| `http.Error` | `message` | the `.err` of `http.get`, `http.post` and `http.request` |
 | `claude.Error`, `codex.Error` | `message` | the `.err` of a call to an agent of that kind |
 | `afkd.Error?` | `message` | an `afkd.Outcome`'s `error` |
-| `kanban.Error?` | `message` | every action of a plugin, here `kanban`'s |
+| `kanban.Error` | `message` | the `.err` of every action of a plugin, here `kanban`'s |
 
 `afkd.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results and errors included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `ask` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
 
@@ -806,9 +818,12 @@ fetch :: service(manual) {
   on_run proc(run: afkd.Run) {
     got := false
     for mirror in MIRRORS {
-      if exec([ "curl", "-fsSO", "#{mirror}/release.tar.gz" ]).error == nil {
-        got = true
-        break
+      match exec([ "curl", "-fsSO", "#{mirror}/release.tar.gz" ]) {
+        .ok(_) => {
+          got = true
+          break
+        }
+        .err(_) => { }
       }
     }
     if !got {
@@ -912,9 +927,12 @@ notify :: proc(channel: str, text: str, urgent := false) {
 backup :: service(manual) {
   on_run proc(run: afkd.Run) {
     notify("ops", "backup started")
-    if sh("./backup").error != nil {
-      notify("ops", "backup failed", true)
-      fail("backup failed")
+    match sh("./backup") {
+      .ok(_) => { }
+      .err(_) => {
+        notify("ops", "backup failed", true)
+        fail("backup failed")
+      }
     }
   }
 }
@@ -937,9 +955,12 @@ notify :: proc(channel: str, text: str, urgent := false, ~via: str, ~retries := 
 release :: service(manual) {
   on_run proc(run: afkd.Run) {
     notify("ops", "release started", via="slack")
-    if sh("./smoke-test", timeout=10m).error != nil {
-      notify("ops", "smoke test failed", true, via="pager", retries=5)
-      fail("smoke test failed")
+    match sh("./smoke-test", timeout=10m) {
+      .ok(_) => { }
+      .err(_) => {
+        notify("ops", "smoke test failed", true, via="pager", retries=5)
+        fail("smoke test failed")
+      }
     }
   }
 }
@@ -960,8 +981,9 @@ CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
 count_failures :: proc(checks: List[str]) -> int {
   failed := 0
   for check in checks {
-    if sh(check, timeout=20m).error != nil {
-      failed += 1
+    match sh(check, timeout=20m) {
+      .ok(_) => { }
+      .err(_) => failed += 1
     }
   }
   failed
@@ -1065,11 +1087,17 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: str) -> bool {
-  exec([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]).error == nil
+  match exec([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]) {
+    .ok(_) => true
+    .err(_) => false
+  }
 }
 
 run_tests :: proc(dir: str) -> bool {
-  exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=20m).error == nil
+  match exec([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=20m) {
+    .ok(_) => true
+    .err(_) => false
+  }
 }
 
 retry_with :: proc(step: proc(dir: str) -> bool, dir: str, tries := 3) -> bool {
@@ -1121,7 +1149,10 @@ Paths :: List[str]
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd, timeout=20m).error == nil { return true }
+    match sh(cmd, timeout=20m) {
+      .ok(_) => return true
+      .err(_) => { }
+    }
     time.sleep(pause)
   }
   false
@@ -1179,9 +1210,9 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 ### Checking a failure
 
-No call fails the run by itself. A call that can fail returns a process result, a `Result[T, E]` or an error: `sh` and `git.fetch` return a process result; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders and the `http` calls return a `Result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions their error, `nil` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a process result's `.error` is not `nil` and its `.message` says why, a `Result[T, E]` is an `.err`, read with `match` or given a fallback with `??`, and an error is not `nil`. To stop the run on one, check it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+No call fails the run by itself. A call that can fail returns a `Result[T, E]`: `sh`, `exec` and `git.fetch` return a `Result[afkd.Process_Result, afkd.Process_Error]`; an agent call, `fs.read_file`, `afkd.get_capacity`, `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `time.parse`, `int.from_str`, `float.from_str`, `bool.from_str`, the `json` getters, `json.decode`, `hash.sha256_file`, the `re` calls, the `csv` decoders and the `http` calls return a `Result[T, E]`; and the `fs` calls that change the disk, the `git` writes, the `afkd` calls and plugin actions a `Result[nil, E]`, `.ok(nil)` when they worked. Wherever the call stands, the run carries on, and the failure is yours to handle: a failed call's result is an `.err`, read with `match` or given a fallback with `??`, and its error's `message` says why. To stop the run on one, match it and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
-A call whose value is never used, standing alone as a statement, is a warning, which `afkd lint` reports with a hint that writes the check and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
+A call whose value is never used, standing alone as a statement, is a warning, which `afkd lint` reports with a hint that writes the `match` and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
 ```afkd
 import "afkd"
@@ -1189,29 +1220,33 @@ import "service:manual"
 import "std:fs"
 import "std:git"
 
-check :: proc(r: afkd.Process_Result) -> bool {
-  if r.error != nil {
-    $ notify "tests failed: #{r.error.message}"
+check :: proc(r: Result[afkd.Process_Result, afkd.Process_Error]) -> bool {
+  match r {
+    .ok(_) => true
+    .err(e) => {
+      $ notify "tests failed: #{e.message}"
+      false
+    }
   }
-  r.error == nil
 }
 
 publish :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ cargo build --release
 
-    fetched := git.fetch("origin", "main")
-    if fetched.error != nil {
-      fail("git fetch: #{fetched.error.message}")
+    match git.fetch("origin", "main") {
+      .ok(_) => { }
+      .err(fetched) => fail("git fetch: #{fetched.message}")
     }
 
-    if sh("docker stop old-web").error != nil {
-      $ echo no old container to stop
+    match sh("docker stop old-web") {
+      .ok(_) => { }
+      .err(_) => $ echo no old container to stop
     }
 
-    err := fs.remove_dir("dist/old — 古い", recursive=true)
-    if err != nil {
-      $ echo kept #{err.path}: #{err.message}
+    match fs.remove_dir("dist/old — 古い", recursive=true) {
+      .ok(_) => { }
+      .err(err) => $ echo kept #{err.path}: #{err.message}
     }
 
     if !check(sh("cargo test", timeout=20m)) {
@@ -1225,7 +1260,7 @@ publish :: service(manual) {
 }
 ```
 
-`r.error` reads `exit status 101` for a failing test run, or `timed out after 20m`.
+`e.message` reads `exit status 101` for a failing test run, or `timed out after 20m`.
 
 Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results and errors](../lang-v2.md#54-results-and-errors).
 
@@ -1263,7 +1298,7 @@ There are two ways to run a command: a `$` line for the everyday case, with opti
 
 ### Shell lines
 
-A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run: the one statement that does, where an `sh(…)` call on its own does not. As the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `afkd.Process_Result`, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line. Options go in parentheses right after the `$`, `$(timeout=30m, cwd="web") cargo test`: `sh`'s own, checked as its named arguments are, and the line is still a `$` line, its `#{…}` quoted and its failure failing the run. `$ (cd web && make)`, with a blank, is a command that starts with a subshell.
+A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run: the one statement that does, where an `sh(…)` call on its own does not. As the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `Result[afkd.Process_Result, afkd.Process_Error]`, read with `match` or `??` as [command results](#command-results) show, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line. Options go in parentheses right after the `$`, `$(timeout=30m, cwd="web") cargo test`: `sh`'s own, checked as its named arguments are, and the line is still a `$` line, its `#{…}` quoted and its failure failing the run. `$ (cd web && make)`, with a blank, is a command that starts with a subshell.
 
 ```afkd
 import "afkd"
@@ -1329,8 +1364,10 @@ ci :: service(manual) {
 
   on_run proc(run: afkd.Run) {
     for check in CHECKS {
-      r := sh(check, timeout=20m)
-      if r.error != nil { fail("#{check}: #{r.error.message}") }
+      match sh(check, timeout=20m) {
+        .ok(_) => { }
+        .err(r) => fail("#{check}: #{r.message}")
+      }
     }
     $(cwd="web", env={ NODE_ENV: "production" }, timeout=10m) pnpm build
     _ = $(detached=true) ./serve-preview --port 4321
@@ -1345,7 +1382,7 @@ Full rules: [prelude](../lang-v2.md#141-prelude).
 
 ### Command results
 
-`sh` returns an `afkd.Process_Result`: `code`, `stdout`, `stderr`, `error` and `duration`, its `error` an `afkd.Process_Error` that is `nil` when the program exited 0. It never fails the run by itself: check the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout (`error.message` is `timed out after 10m`), `127` when the program does not exist, and `capture=false` leaves `stdout` and `stderr` empty.
+`sh` returns a result: `.ok` of an `afkd.Process_Result`, its `stdout`, `stderr` and `duration`, when the program exited 0, and `.err` of an `afkd.Process_Error`, which has those three and a `message` and a `code` too, when it did not. It never fails the run by itself: match the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout (`message` is `timed out after 10m`), `127` when the program does not exist, and `capture=false` leaves `stdout` and `stderr` empty.
 
 ```afkd
 import "afkd"
@@ -1355,9 +1392,10 @@ tidy_check :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: afkd.Run) {
-    r := $(timeout=30s) git status --porcelain
-    if r.error != nil {
-      fail("git status exited #{r.code} after #{r.duration}: #{r.error.message}\n#{r.stderr}")
+    status := $(timeout=30s) git status --porcelain
+    r := match status {
+      .ok(p) => p
+      .err(e) => fail("git status exited #{e.code} after #{e.duration}: #{e.message}\n#{e.stderr}")
     }
     if len(r.stdout) == 0 {
       $ echo the tree is clean
@@ -1445,8 +1483,9 @@ develop :: service(manual) {
 
   on_run proc(run: afkd.Run) {
     for attempt in 1..<4 {
-      if sh("cargo test", timeout=20m).error == nil {
-        break
+      match sh("cargo test", timeout=20m) {
+        .ok(_) => break
+        .err(_) => { }
       }
       _ = coder("The tests fail. Implement task.md, try #{attempt} of 3.")
     }
@@ -1637,7 +1676,10 @@ import "std:io"
 /// @param target The make target, such as lint or test.
 /// @return Whether it passed.
 make :: proc(target: str) -> bool {
-  exec([ "make", target ], timeout=10m).error == nil
+  match exec([ "make", target ], timeout=10m) {
+    .ok(_) => true
+    .err(_) => false
+  }
 }
 
 /// Notes a finding in the run's report.
@@ -1695,8 +1737,9 @@ nightly :: service(daily) {
 
   on_run proc(run: afkd.Run) {
     r := $(timeout=30m) cargo test --offline
-    if r.error != nil {
-      match fixer("Fix the failing tests:\n#{r.stderr}") {
+    match r {
+      .ok(_) => { }
+      .err(t) => match fixer("Fix the failing tests:\n#{t.stderr}") {
         .ok(_) => { }
         .err(e) => fail("fixer: #{e.message}")
       }
@@ -1756,8 +1799,10 @@ review_master :: service(manual) {
   work_dir REPO
 
   on_run proc(run: afkd.Run) {
-    fetched := git.fetch("origin", "master")
-    if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
+    match git.fetch("origin", "master") {
+      .ok(_) => { }
+      .err(fetched) => fail("git fetch: #{fetched.message}")
+    }
     with git.worktree("origin/master") {
       $ cargo test
       match reviewer("Review the newest commit in this checkout.") {
@@ -1826,16 +1871,19 @@ release_check :: service(manual) {
   work_dir REPO
 
   on_run proc(run: afkd.Run) {
-    fetched := git.fetch("origin", "release")
-    if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
+    match git.fetch("origin", "release") {
+      .ok(_) => { }
+      .err(fetched) => fail("git fetch: #{fetched.message}")
+    }
     with sandbox(repo_jail) {
       with env.vars({ RUST_BACKTRACE: "1" }) {
         with git.worktree("origin/release") {
           if fs.is_file("SKIP_CHECKS") {
             return
           }
-          if sh("cargo test --release", timeout=45m).error != nil {
-            fail("the release branch fails its tests")
+          match sh("cargo test --release", timeout=45m) {
+            .ok(_) => { }
+            .err(_) => fail("the release branch fails its tests")
           }
           $ cargo bench --no-run
         }
@@ -1874,9 +1922,9 @@ ci :: service(manual) {
       }
       {
         r := $(timeout=30m) cargo test --workspace
-        $ echo tests took #{r.duration} >> #{log_file}
-        if r.error != nil {
-          fail("cargo test: #{r.error.message}")
+        match r {
+          .ok(done) => $ echo tests took #{done.duration} >> #{log_file}
+          .err(e) => fail("cargo test: #{e.message}")
         }
       }
     }
@@ -1906,7 +1954,10 @@ backup :: service(daily) {
         [ "rsync", "-a", "--delete", "#{path}/", "backup.internal:/backups/#{name}/" ],
         timeout=1h,
       )
-      if r.error != nil { fail("backup #{name}: #{r.error.message}") }
+      match r {
+        .ok(_) => { }
+        .err(e) => fail("backup #{name}: #{e.message}")
+      }
     }
   }
 }
@@ -1933,8 +1984,9 @@ rollout :: service(manual) {
       $ ./smoke api
     }
     parallel(max=3) for host in HOSTS {
-      if exec([ "./deploy", host ], timeout=15m).error != nil {
-        $ ./page-ops #{host} "deploy failed, carrying on"
+      match exec([ "./deploy", host ], timeout=15m) {
+        .ok(_) => { }
+        .err(_) => $ ./page-ops #{host} "deploy failed, carrying on"
       }
     }
   }
@@ -1967,10 +2019,14 @@ preview :: service(interval) {
   stop_on_fail true
 
   on_start proc() {
-    err := fs.make_dir(CACHE, parents=true)
-    if err != nil { fail("cannot make #{CACHE}: #{err.message}") }
-    server := exec([ "./serve-preview", "--port", "4321", "--root", CACHE ], detached=true)
-    if server.error != nil { fail("preview server: #{server.error.message}") }
+    match fs.make_dir(CACHE, parents=true) {
+      .ok(_) => { }
+      .err(err) => fail("cannot make #{CACHE}: #{err.message}")
+    }
+    match exec([ "./serve-preview", "--port", "4321", "--root", CACHE ], detached=true) {
+      .ok(_) => { }
+      .err(server) => fail("preview server: #{server.message}")
+    }
   }
 
   on_run proc(run: afkd.Run) {
@@ -2070,8 +2126,10 @@ mirror :: service(interval) {
   work_dir "/srv/mirror"
 
   on_run proc(run: afkd.Run) {
-    fetched := git.fetch("origin", "master")
-    if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
+    match git.fetch("origin", "master") {
+      .ok(_) => { }
+      .err(fetched) => fail("git fetch: #{fetched.message}")
+    }
     $ git reset --hard origin/master
   }
 }
@@ -2338,10 +2396,14 @@ develop :: service(kanban) {
   work_dir "/srv/app"
 
   on_claim proc(card: kanban.Card) {
-    added := kanban.add_member(card)
-    if added != nil { fail("kanban.add_member: #{added.message}") }
-    moved := kanban.move_to(card, "In Progress", at=.top)
-    if moved != nil { fail("kanban.move_to: #{moved.message}") }
+    match kanban.add_member(card) {
+      .ok(_) => { }
+      .err(added) => fail("kanban.add_member: #{added.message}")
+    }
+    match kanban.move_to(card, "In Progress", at=.top) {
+      .ok(_) => { }
+      .err(moved) => fail("kanban.move_to: #{moved.message}")
+    }
   }
 
   on_run proc(run: afkd.Run, card: kanban.Card) {
@@ -2349,8 +2411,10 @@ develop :: service(kanban) {
   }
 
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    moved := kanban.move_to(card, "Review", at=.top)
-    if moved != nil { fail("kanban.move_to: #{moved.message}") }
+    match kanban.move_to(card, "Review", at=.top) {
+      .ok(_) => { }
+      .err(moved) => fail("kanban.move_to: #{moved.message}")
+    }
     _ = kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
   }
 
@@ -2371,13 +2435,13 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins), [slots and pay
 
 ### Actions
 
-`kanban.action(card, ...)` sends one request to the plugin and returns a `kanban.Error?`: `nil` when the plugin did it, else the error, whose `message` is the plugin's reason. An action on an item takes its handle first. It never fails the slot by itself: check the error, `if err != nil { fail(err.message) }`, to stop on it, or drop it with `_ =`. Actions can be called from any slot or proc of a file that imports the plugin. A plugin exposes no values: "myself" is a parameter's default, as `kanban.add_member(card)` adds the token's own member, or an action that takes no argument, and anything else the config writes as a constant of its own or reads with `env.get`.
+`kanban.action(card, ...)` sends one request to the plugin and returns a `Result[nil, kanban.Error]`: `.ok(nil)` when the plugin did it, else `.err` of the error, whose `message` is the plugin's reason. An action on an item takes its handle first. It never fails the slot by itself: match it, `.err(e) => fail(e.message)`, to stop on it, or drop it with `_ =`. Actions can be called from any slot or proc of a file that imports the plugin. A plugin exposes no values: "myself" is a parameter's default, as `kanban.add_member(card)` adds the token's own member, or an action that takes no argument, and anything else the config writes as a constant of its own or reads with `env.get`.
 
 ```afkd
 import "afkd"
 import "@acme/kanban"
 
-report :: proc(card: kanban.Card, summary: str) -> kanban.Error? {
+report :: proc(card: kanban.Card, summary: str) -> Result[nil, kanban.Error] {
   kanban.comment(card, summary)
 }
 
@@ -2391,17 +2455,22 @@ develop :: service(kanban) {
 
   on_run proc(run: afkd.Run, card: kanban.Card) {
     tests := $(timeout=30m) cargo test --workspace
-    if tests.error != nil {
-      r := kanban.add_label(card, "needs-help")
-      if r != nil {
-        $ echo could not label #{card.key}: #{r.message} >> #{run.scratch_dir}/notes.txt
+    match tests {
+      .ok(_) => { }
+      .err(failed) => {
+        match kanban.add_label(card, "needs-help") {
+          .ok(_) => { }
+          .err(r) => {
+            $ echo could not label #{card.key}: #{r.message} >> #{run.scratch_dir}/notes.txt
+          }
+        }
+        fail("the tests fail: #{failed.message}")
       }
-      fail("the tests fail: #{tests.error.message}")
     }
     _ = report(card, "Tests pass for #{card.key}, run #{run.id}.")
-    err := kanban.move_to(card, "Review", at=.bottom)
-    if err != nil {
-      fail("cannot move #{card.key}: #{err.message}")
+    match kanban.move_to(card, "Review", at=.bottom) {
+      .ok(_) => { }
+      .err(err) => fail("cannot move #{card.key}: #{err.message}")
     }
   }
 }
@@ -2499,11 +2568,11 @@ Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority)
 
 ## The daemon
 
-`afkd.*` calls act on the running daemon from any slot or script, or on another daemon named by `daemon`: its services, its config and its queue lanes. Each returns an `afkd.Daemon_Error?`, `nil` when it worked, and never fails the slot by itself: check it to stop on a failure. The error's `service` names the service the call acted on, and is empty for the calls that name none.
+`afkd.*` calls act on the running daemon from any slot or script, or on another daemon named by `daemon`: its services, its config and its queue lanes. Each returns a `Result[nil, afkd.Daemon_Error]`, `.ok(nil)` when it worked, and never fails the slot by itself: match it to stop on a failure. The error's `service` names the service the call acted on, and is empty for the calls that name none.
 
 ### Controlling services
 
-`afkd.start`, `afkd.stop`, `afkd.restart` and `afkd.run` take a service's name as a string, `"web"`, or `self`, and the named arguments `wait` and `timeout`. A name written in a daemon config's code is checked when the config loads, so a misspelt one fails the load with the name it meant. `wait` is `false` unless written: the call sends the action and returns. `wait=true` waits for it, bounded by `timeout`, 10m unless written; on expiry the call returns an `afkd.Daemon_Error` and the action still goes ahead. `afkd.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
+`afkd.start`, `afkd.stop`, `afkd.restart` and `afkd.run` take a service's name as a string, `"web"`, or `self`, and the named arguments `wait` and `timeout`. A name written in a daemon config's code is checked when the config loads, so a misspelt one fails the load with the name it meant. `wait` is `false` unless written: the call sends the action and returns. `wait=true` waits for it, bounded by `timeout`, 10m unless written; on expiry the call returns `.err` of an `afkd.Daemon_Error` and the action still goes ahead. `afkd.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
 
 ```afkd
 import "afkd"
@@ -2539,11 +2608,15 @@ maintenance :: service(manual) {
   work_dir "/srv/app"
 
   on_run proc(run: afkd.Run) {
-    err := afkd.stop("web", wait=true, timeout=2m)
-    if err != nil { fail("afkd.stop: #{err.message}") }
+    match afkd.stop("web", wait=true, timeout=2m) {
+      .ok(_) => { }
+      .err(err) => fail("afkd.stop: #{err.message}")
+    }
     $ ./migrate --apply
-    err = afkd.start("web", wait=true)
-    if err != nil { fail("afkd.start: #{err.message}") }
+    match afkd.start("web", wait=true) {
+      .ok(_) => { }
+      .err(err) => fail("afkd.start: #{err.message}")
+    }
     _ = afkd.run("warm_cache", wait=true)
   }
 }
@@ -2558,8 +2631,9 @@ watchdog :: service(interval) {
       _ = afkd.stop(self)
       return
     }
-    if sh("curl -fsS http://127.0.0.1:8080/health", timeout=10s).error != nil {
-      _ = afkd.restart("web", wait=true)
+    match sh("curl -fsS http://127.0.0.1:8080/health", timeout=10s) {
+      .ok(_) => { }
+      .err(_) => _ = afkd.restart("web", wait=true)
     }
   }
 }
@@ -2629,12 +2703,15 @@ config_watch :: service(fswatch) {
 
   on_run proc(run: afkd.Run, changes: List[str]) {
     check := $(timeout=1m) afkd validate
-    if check.error != nil {
-      fail("#{len(changes)} changed file(s), and the config does not load:\n#{check.stdout}")
+    match check {
+      .ok(_) => { }
+      .err(e) => {
+        fail("#{len(changes)} changed file(s), and the config does not load:\n#{e.stdout}")
+      }
     }
-    err := afkd.reload()
-    if err != nil {
-      fail("reload: #{err.message}")
+    match afkd.reload() {
+      .ok(_) => { }
+      .err(err) => fail("reload: #{err.message}")
     }
   }
 }
@@ -2642,8 +2719,10 @@ config_watch :: service(fswatch) {
 upgrade :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ /usr/local/bin/install-afkd-release
-    err := afkd.quit()
-    if err != nil { fail("afkd.quit: #{err.message}") }
+    match afkd.quit() {
+      .ok(_) => { }
+      .err(err) => fail("afkd.quit: #{err.message}")
+    }
   }
 }
 ```
@@ -2666,8 +2745,10 @@ release :: service(manual) {
     orion := afkd.connect("orion", password=env.get("ORION_PASSWORD"))
     lab := afkd.connect("lab.internal:9000", password=env.get("LAB_PASSWORD"))
     for host in [ orion, lab ] {
-      err := afkd.stop("lunchbox.develop", wait=true, daemon=host, timeout=30m)
-      if err != nil { fail("stop: #{err.message}") }
+      match afkd.stop("lunchbox.develop", wait=true, daemon=host, timeout=30m) {
+        .ok(_) => { }
+        .err(err) => fail("stop: #{err.message}")
+      }
     }
     $ ./publish-release
     _ = afkd.start("lunchbox.develop", wait=true, daemon=orion)

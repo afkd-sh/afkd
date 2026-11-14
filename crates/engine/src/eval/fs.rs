@@ -12,7 +12,7 @@ use afkd_lang::ir::Arg;
 
 use super::frame::Frame;
 use super::stdlib::{read_reason, string, write_reason};
-use super::value::{outcome, record, CallError, Val};
+use super::value::{done, outcome, record, CallError, Val};
 use super::{Evaluator, Fault};
 use crate::context::RunContext;
 use crate::filesystem::{EntryKind, FileStat, FileSystem, TransferError};
@@ -114,7 +114,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `fs.copy(from, to)` or `fs.move(from, to)` (§14.2), `verb` naming which, as its own
-    /// node: `nil`, or the `fs.Error` of the side that failed.
+    /// node: `.ok(nil)`, or `.err` of the `fs.Error` of the side that failed.
     pub(super) fn fs_transfer(
         &self,
         frame: &mut Frame,
@@ -127,26 +127,25 @@ impl Evaluator<'_, '_> {
         let to = string(frame, to, &format!("fs.{verb}'s to"))?;
         let (source, dest) = (ctx.resolve_path(&from), ctx.resolve_path(&to));
         let fs = self.seams.fs;
-        let done = self.fs_node(format!("{verb} {from} {to}"), ctx, || {
+        let moved = self.fs_node(format!("{verb} {from} {to}"), ctx, || {
             if verb == "copy" {
                 fs.copy_path(&source, &dest)
             } else {
                 fs.move_path(&source, &dest)
             }
         });
-        Ok(match done {
-            Ok(()) => Val::Nil,
-            Err(TransferError::From(err)) => fs_error(read_reason(&err), from),
-            Err(TransferError::To(err)) => fs_error(onto_reason(&err), to),
-            Err(TransferError::IntoItself) => {
+        Ok(done(moved.err().map(|err| match err {
+            TransferError::From(err) => fs_error(read_reason(&err), from),
+            TransferError::To(err) => fs_error(onto_reason(&err), to),
+            TransferError::IntoItself => {
                 fs_error(format!("cannot {verb} a directory into itself"), to)
             }
-            Err(TransferError::SameFile) => fs_error("from and to are the same file".into(), to),
-        })
+            TransferError::SameFile => fs_error("from and to are the same file".into(), to),
+        })))
     }
 
-    /// `fs.append_file(path, text)` (§14.2) as its own node: `nil`, or the `fs.Error` of why
-    /// `text` could not be added.
+    /// `fs.append_file(path, text)` (§14.2) as its own node: `.ok(nil)`, or `.err` of the
+    /// `fs.Error` of why `text` could not be added.
     pub(super) fn fs_append_file(
         &self,
         frame: &mut Frame,
@@ -158,16 +157,15 @@ impl Evaluator<'_, '_> {
         let text = string(frame, text, "fs.append_file's text")?;
         let path = ctx.resolve_path(&given);
         let label = format!("append_file {given}");
-        Ok(
-            match self.fs_node(label, ctx, || self.seams.fs.append(&path, &text)) {
-                Ok(()) => Val::Nil,
-                Err(err) => fs_error(write_reason(&err), given),
-            },
-        )
+        let added = self.fs_node(label, ctx, || self.seams.fs.append(&path, &text));
+        Ok(done(
+            added.err().map(|err| fs_error(write_reason(&err), given)),
+        ))
     }
 
-    /// `fs.symlink(target, link)` (§14.2) as its own node: `nil`, or the `fs.Error` of why the
-    /// link could not be made, whose `path` is the link. The target is written as given.
+    /// `fs.symlink(target, link)` (§14.2) as its own node: `.ok(nil)`, or `.err` of the
+    /// `fs.Error` of why the link could not be made, whose `path` is the link. The target is
+    /// written as given.
     pub(super) fn fs_symlink(
         &self,
         frame: &mut Frame,
@@ -182,10 +180,9 @@ impl Evaluator<'_, '_> {
         let linked = self.fs_node(label, ctx, || {
             self.seams.fs.symlink(Path::new(&target), &link)
         });
-        Ok(match linked {
-            Ok(()) => Val::Nil,
-            Err(err) => fs_error(onto_reason(&err), given),
-        })
+        Ok(done(
+            linked.err().map(|err| fs_error(onto_reason(&err), given)),
+        ))
     }
 
     /// Runs `write` as one `Fs` node labelled `label`, closed ok or failed by its outcome.
@@ -213,8 +210,8 @@ impl Evaluator<'_, '_> {
 }
 
 /// An `fs.Error` whose `message` is `reason` and whose `path` is `path` as the call gave it.
-fn fs_error(reason: String, path: String) -> Val {
-    Val::Error(Box::new(CallError::new(reason).with("path", path)))
+fn fs_error(reason: String, path: String) -> CallError {
+    CallError::new(reason).with("path", path)
 }
 
 /// Why a directory could not be listed, in the language's words: `no such directory`, `not a

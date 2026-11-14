@@ -9,6 +9,9 @@ site :: service(manual) {
     name := "my box"
     r := exec([ "printf", "<%s>\n", "stop", name ])
     _ = exec([ "printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓", "" ])
-    $ echo #{r.error == nil}
+    match r {
+      .ok(_) => $ echo true
+      .err(e) => $ echo #{e.message}
+    }
   }
 }

@@ -47,9 +47,9 @@ upkeep :: service(manual) {
     }
     _ = afkd.set_capacity("heavy", 1)
     _ = afkd.reset_capacity("heavy")
-    reloaded := afkd.reload()
-    if reloaded != nil {
-      show(reloaded)
+    match afkd.reload() {
+      .ok(_) => { }
+      .err(reloaded) => show(reloaded)
     }
     _ = afkd.quit()
     ops.restart_all(web, "heavy")

@@ -8,6 +8,13 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     one := exec([ "echo", "a; echo b" ])
     two := sh("echo a; echo b")
-    $ echo #{one.error == nil && two.error == nil}
+    worked := match one {
+      .ok(_) => match two {
+        .ok(_) => true
+        .err(_) => false
+      }
+      .err(_) => false
+    }
+    $ echo #{worked}
   }
 }

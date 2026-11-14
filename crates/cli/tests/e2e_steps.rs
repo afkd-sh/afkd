@@ -62,8 +62,11 @@ ticker :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      $ touch done.marker
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        $ touch done.marker
+      }
+      .err(_) => { }
     }
   }
 }
@@ -154,13 +157,16 @@ worker :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      with env.vars({ K: "v" }) {
-        with sandbox(locked) {
-          $ printf '%s' "$K" > out
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        with env.vars({ K: "v" }) {
+          with sandbox(locked) {
+            $ printf '%s' "$K" > out
+          }
         }
+        $ touch done.marker
       }
-      $ touch done.marker
+      .err(_) => { }
     }
   }
 }

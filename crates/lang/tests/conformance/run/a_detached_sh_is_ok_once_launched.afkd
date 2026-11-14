@@ -1,11 +1,13 @@
 // case: run
 // spec: 14.1
-// A detached `sh` worked once it is launched: code 0, and a nil error.
+// A detached `sh` worked once it is launched: its result is `.ok`, with no output.
 import "afkd"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := sh("true", detached=true)
-    $ printf '[%s]\n' #{r.error == nil} #{r.code}
+    match sh("true", detached=true) {
+      .ok(r) => $ printf '[%s]\n' launched #{r.stdout}
+      .err(e) => $ printf '[%s]\n' #{e.message} #{e.code}
+    }
   }
 }

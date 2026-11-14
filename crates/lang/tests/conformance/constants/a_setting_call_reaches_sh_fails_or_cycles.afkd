@@ -8,7 +8,7 @@ import "afkd"; import "service:manual"
 import "std:env"
 
 probe :: proc() -> str {
-  r := sh("uname -n")
+  r := sh("uname -n") ?? fail("uname failed")
   r.stdout
 }
 

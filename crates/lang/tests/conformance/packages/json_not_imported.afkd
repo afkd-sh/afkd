@@ -6,7 +6,7 @@ import "afkd"; import "service:manual"
 
 catalog :: service(manual) {
   on_run proc(run: afkd.Run) {
-    page := sh("printf '%s' '{\"items\":[{\"id\":\"6ac7…\"}],\"total\":690}'")
+    page := sh("printf '%s' '{\"items\":[{\"id\":\"6ac7…\"}],\"total\":690}'") ?? fail("no page")
     ids := json.strings(page.stdout, "items[].id") ?? [ ] // error: json is not imported in this file // hint: add import "std:json" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     total := json.int(page.stdout, "total") ?? nil
     $ echo #{len(ids)} #{total ?? 0}

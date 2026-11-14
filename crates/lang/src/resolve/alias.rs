@@ -222,6 +222,7 @@ fn named_in<'t>(ty: &'t ast::Type, names: &mut Vec<&'t QName>) {
         | TypeKind::String
         | TypeKind::Duration
         | TypeKind::Never
+        | TypeKind::Nil
         | TypeKind::Error => {}
     }
 }

@@ -23,7 +23,7 @@ s :: service(manual) {
   }
 }
 
-p :: proc() -> (int, afkd.Process_Result) {
+p :: proc() -> (int, Result[afkd.Process_Result, afkd.Process_Error]) {
   a := 1
   // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
   return a, $ ls

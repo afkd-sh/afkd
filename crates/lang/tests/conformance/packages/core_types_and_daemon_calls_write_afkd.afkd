@@ -5,7 +5,7 @@
 // file lacks. A type the runtime never had is unknown in either spelling, and afkd.Result
 // writes the result type that replaced it.
 notes :: proc(run: core.Run, ran: Process_Result) -> core.Outcome? { // error: core.Run is now afkd.Run // hint: write afkd.Run, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: Process_Result is now afkd.Process_Result // hint: write afkd.Process_Result, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: core.Outcome is now afkd.Outcome // hint: write afkd.Outcome, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
-  $ echo "#{run.id} の終了コード #{ran.code}"
+  $ echo "#{run.id} の出力 #{ran.stdout}"
   nil
 }
 

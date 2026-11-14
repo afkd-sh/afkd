@@ -2022,8 +2022,8 @@ mod tests {
              heavy :: queue {{ capacity {capacity} }}\n\n\
              site :: service(manual) {{\n  queue heavy\n\n  on_run proc(run: afkd.Run) {{\n    \
              _ = afkd.set_capacity(\"heavy\", 5)\n    \
-             r := afkd.reset_capacity(\"heavy\")\n    \
-             if r != nil {{\n      fail(r.message)\n    }}\n  }}\n}}\n"
+             match afkd.reset_capacity(\"heavy\") {{\n      .ok(_) => {{ }}\n      \
+             .err(e) => fail(e.message)\n    }}\n  }}\n}}\n"
         )
     }
 

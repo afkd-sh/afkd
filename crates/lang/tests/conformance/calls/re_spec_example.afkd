@@ -4,7 +4,11 @@ import "std:re"
 
 main :: proc(args: List[str]) {
   log := $ git log --format=%s origin/main..HEAD
-  match re.find_all("(?i)\\bproj-(\\d+)\\b", log.stdout) {
+  subjects := match log {
+    .ok(out) => out.stdout
+    .err(e) => fail("git log: #{e.message}")
+  }
+  match re.find_all("(?i)\\bproj-(\\d+)\\b", subjects) {
     .ok(ids) => {
       for id in ids {
         $ echo closes PROJ-#{id}
@@ -12,9 +16,9 @@ main :: proc(args: List[str]) {
     }
     .err(err) => fail(err.message)
   }
-  if re.match("(?m)^\\w+(\\([^)]*\\))?!:", log.stdout) ?? false {
+  if re.match("(?m)^\\w+(\\([^)]*\\))?!:", subjects) ?? false {
     $ echo a breaking change — 日本 ✓
   }
-  title := re.replace("^(\\w+)\\(([^)]*)\\): ", log.stdout, "$2: ") ?? ""
+  title := re.replace("^(\\w+)\\(([^)]*)\\): ", subjects, "$2: ") ?? ""
   $ echo #{title}
 }

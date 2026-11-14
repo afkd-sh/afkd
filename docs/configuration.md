@@ -771,8 +771,9 @@ vite :: service(interval) {
   }
 
   on_run proc(run: afkd.Run) {
-    if sh("curl -fsS http://localhost:5173/", timeout=10s).error != nil {
-      fail("vite stopped answering")
+    match sh("curl -fsS http://localhost:5173/", timeout=10s) {
+      .ok(_) => { }
+      .err(_) => fail("vite stopped answering")
     }
   }
 
@@ -1345,17 +1346,23 @@ develop :: service(trello) {
   work_dir "/path/to/widgets"
 
   on_claim proc(card: trello.Card) {
-    added := trello.add_member(card)
-    if added != nil { fail("trello.add_member: #{added.message}") }
-    moved := trello.move_to(card, "In Progress", at=.top)
-    if moved != nil { fail("trello.move_to: #{moved.message}") }
+    match trello.add_member(card) {
+      .ok(_) => { }
+      .err(added) => fail("trello.add_member: #{added.message}")
+    }
+    match trello.move_to(card, "In Progress", at=.top) {
+      .ok(_) => { }
+      .err(moved) => fail("trello.move_to: #{moved.message}")
+    }
   }
 
   on_run proc(run: afkd.Run, card: trello.Card) { task(run, card) }
 
   on_done proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    moved := trello.move_to(card, "Review", at=.top)
-    if moved != nil { fail("trello.move_to: #{moved.message}") }
+    match trello.move_to(card, "Review", at=.top) {
+      .ok(_) => { }
+      .err(moved) => fail("trello.move_to: #{moved.message}")
+    }
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
@@ -1440,7 +1447,7 @@ under the name it imports it `as`:
 |--------------------------------|--------------------------------------------|-------------------------------------------|
 | its main kind, if it marks one | `service(leaf)`, `leaf.agent(…)`           | `service(gitea)`                          |
 | any other kind                 | `service(leaf.kind)`, `leaf.kind_agent(…)` | `service(gitea.pr)`, `acme.fast_agent(…)` |
-| actions, each a `leaf.Error?`  | `leaf.action(args)`                        | `trello.move_to(card, "Review", at=.top)` |
+| actions, each a `Result[nil, leaf.Error]` | `leaf.action(args)`                        | `trello.move_to(card, "Review", at=.top)` |
 | withables                      | `with leaf.name(args) { … }`               |                                           |
 | handle types                   | `leaf.Type`                                | `trello.Card`                             |
 | hooks, which are code slots    | settings of a service of its kind          | `on_claim`, `on_done`                     |

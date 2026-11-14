@@ -8,8 +8,7 @@ develop :: service(manual) {
   instances 2
   on_run proc(run: afkd.Run) {
     $ notify "#{self.name} as #{develop.1.name}"
-    r := sh("cargo test")
-    code := r.code + r.exit // error: afkd.Process_Result has no field "exit" // hint: its fields are code, stdout, stderr, error and duration
+    code := (sh("cargo test") ?? fail("no tests")).exit // error: afkd.Process_Result has no field "exit" // hint: its fields are stdout, stderr and duration
     reply := reviewer("review the diff")
     cost := reviewer.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
     turns := reviewer.turns + 1

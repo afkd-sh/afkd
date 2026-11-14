@@ -13,8 +13,10 @@ researcher :: claude.agent()
 
 catalog :: service(manual) {
   on_run proc(run: afkd.Run) {
-    page := sh("curl -fsS -H 'Authorization: Bearer #{KEY}' '#{BASE}?missing=true&limit=50'")
-    if page.error != nil { fail("catalog: #{page.error.message}") }
+    page := match sh("curl -fsS -H 'Authorization: Bearer #{KEY}' '#{BASE}?missing=true&limit=50'") {
+      .ok(p) => p
+      .err(e) => fail("catalog: #{e.message}")
+    }
     match json.strings(page.stdout, "items[].id") {
       .ok(ids) => {
         for id in ids {

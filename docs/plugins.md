@@ -400,7 +400,7 @@ import "@acme/kanban"
 develop :: service(kanban) { … }         the main kind, card
 reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
 fast    :: kanban.fast_agent(…)          a worker kind, made by a call
-kanban.move_to(card, "Review", at=.top)   an action, returning nil or an error
+kanban.move_to(card, "Review", at=.top)   an action, returning a result
 with kanban.lock(card) { … }             a withable
 kanban.Card                              a handle type
 ```
@@ -799,8 +799,10 @@ intake :: service(inbox) {
   }
 
   on_done proc(run: afkd.Run, item: inbox.Item, outcome: afkd.Outcome) {
-    archived := inbox.archive(item)
-    if archived != nil { fail("inbox.archive: #{archived.message}") }
+    match inbox.archive(item) {
+      .ok(_) => { }
+      .err(archived) => fail("inbox.archive: #{archived.message}")
+    }
     _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
   }
 }
@@ -1000,10 +1002,11 @@ move a card — declared as an [`[[action]]`](#the-tables) and called under the 
 imports your plugin as: `inbox.archive(item)`. A plugin exposes no values: for "myself",
 give the parameter a `default` or offer an action that takes no argument.
 
-An action returns your plugin's error type, `<leaf>.Error?` (`inbox.Error?`), which afkd
-provides without your manifest declaring it: `nil` when the action was done, else an error
-whose `message` is your reason. An action that names a handle type as its `returns` gives
-back what it made instead, as a `Result[<leaf>.<Handle>, <leaf>.Error]`
+An action returns a result of your plugin's error type, `Result[nil, <leaf>.Error]`
+(`Result[nil, inbox.Error]`), whose error afkd provides without your manifest declaring it:
+`.ok(nil)` when the action was done, else `.err` of an error whose `message` is your reason.
+An action that names a handle type as its `returns` gives back what it made instead, as a
+`Result[<leaf>.<Handle>, <leaf>.Error]`
 ([An action that returns a handle](#an-action-that-returns-a-handle)). Your plugin does the work, with its own API and its
 own credentials, and afkd never retries it: your implementation owns its retries.
 
@@ -1037,10 +1040,10 @@ else, an action gets [a child for one call](#a-child-for-one-call).
 What a failure does is the language's rule for any call that can fail
 ([lang-v2 §7.9](lang-v2.md), §13.8), not one actions invent:
 
-- **A refused action is an `inbox.Error`**, not a fault, its `message` your `error`. No
-  call fails its slot by itself: the slot carries on unless it checks the error and calls
-  `fail`, as in `if inbox.archive(item) != nil { fail(…) }`, and a call left alone as a
-  statement is a load warning.
+- **A refused action is `.err` of an `inbox.Error`**, not a fault, its `message` your
+  `error`. No call fails its slot by itself: the slot carries on unless it matches the result
+  and calls `fail`, as in `.err(e) => fail(e.message)`, and a call left alone as a statement
+  is a load warning.
 - **A failing `on_claim`** releases the claim and fails the run: `on_run` never starts.
 - **A failing post-run hook** is logged, and never changes the run's outcome.
 
@@ -1075,7 +1078,7 @@ answers it.
 - **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
   the unit your `poll` returned. The request has no `key` of its own, so act on the handle
   in `args` — a hook may pass another item than the one its run claimed.
-- **Your reply is the call's `<leaf>.Error?`**: `nil` when `ok`, else an error whose
+- **Your reply is the call's result**: `.ok(nil)` when `ok`, else `.err` of an error whose
   `message` is your `error`, or `the plugin refused the action` when you send none. A
   returning action's ok reply also carries the `handle` it made, and is the call's `.ok`
   ([An action that returns a handle](#an-action-that-returns-a-handle)).
@@ -1130,8 +1133,10 @@ digest :: service(interval) {
   every    1h
 
   on_run proc(run: afkd.Run) {
-    err := inbox.note("digest ran in #{run.id}", labels=[ "digest" ])
-    if err != nil { fail("inbox.note: #{err.message}") }
+    match inbox.note("digest ran in #{run.id}", labels=[ "digest" ]) {
+      .ok(_) => { }
+      .err(err) => fail("inbox.note: #{err.message}")
+    }
   }
 }
 ```
@@ -1213,7 +1218,7 @@ name = "delete"
 `telegram.send(chat, body)` then returns a `Result[telegram.Message, telegram.Error]`, as
 every call that gives a value or an error does ([lang-v2 §7.9](lang-v2.md)): `.ok` of the
 message your plugin sent, `.err` of your refusal. `edit` and `delete` name no `returns`, so
-each still returns `telegram.Error?`.
+each returns a `Result[nil, telegram.Error]`.
 
 Your reply to a returning action carries the handle beside `ok`. Here a config sends a
 message, then edits it:
@@ -1262,8 +1267,10 @@ nightly :: service(interval) {
     match telegram.send("-100", "nightly build — ビルド started") {
       .ok(msg) => {
         $ make nightly
-        edited := telegram.edit(msg, "#{msg.body}, done ✓")
-        if edited != nil { fail("telegram.edit: #{edited.message}") }
+        match telegram.edit(msg, "#{msg.body}, done ✓") {
+          .ok(_) => { }
+          .err(edited) => fail("telegram.edit: #{edited.message}")
+        }
       }
       .err(e) => fail("telegram.send: #{e.message}")
     }
@@ -1292,16 +1299,20 @@ deploys :: service(telegram) {
   work_dir "/srv/acme/widgets"
 
   on_claim proc(message: telegram.Message) {
-    seen := telegram.react(message, "👀")
-    if seen != nil { fail("telegram.react: #{seen.message}") }
+    match telegram.react(message, "👀") {
+      .ok(_) => { }
+      .err(seen) => fail("telegram.react: #{seen.message}")
+    }
   }
 
   on_run proc(run: afkd.Run, message: telegram.Message) {
     match telegram.reply(message, "deploying for #{message.sender_name} …") {
       .ok(sent) => {
         $ make deploy
-        edited := telegram.edit(sent, "deployed ✓")
-        if edited != nil { fail("telegram.edit: #{edited.message}") }
+        match telegram.edit(sent, "deployed ✓") {
+          .ok(_) => { }
+          .err(edited) => fail("telegram.edit: #{edited.message}")
+        }
       }
       .err(e) => fail("telegram.reply: #{e.message}")
     }

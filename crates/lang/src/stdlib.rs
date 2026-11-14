@@ -35,8 +35,8 @@ enum StdTy {
     Daemon,
     /// `afkd.Daemon?`
     OptDaemon,
-    /// A std error, optional: `fs.Error?`.
-    Error(StdError),
+    /// `nil`: the value of a result that gives nothing (§5.4), what an [`effect`] returns.
+    Nil,
     /// `str?`
     OptStr,
     /// `bool?`
@@ -165,7 +165,7 @@ impl StdTy {
             Self::Queue => Type::Queue,
             Self::Daemon => Type::Daemon,
             Self::OptDaemon => Type::optional(Type::Daemon),
-            Self::Error(error) => Type::optional(error.ty()),
+            Self::Nil => Type::Nil,
             Self::OptStr => Type::optional(Type::String),
             Self::OptBool => Type::optional(Type::Bool),
             Self::OptInt => Type::optional(Type::Int),
@@ -259,6 +259,8 @@ pub(crate) enum StdError {
     Of(&'static str),
     /// `afkd.Daemon_Error`, what a call of the running daemon gives.
     Daemon,
+    /// `afkd.Process_Error`, what a call that runs a program gives (§5.4).
+    Process,
 }
 
 impl StdError {
@@ -267,6 +269,7 @@ impl StdError {
         Type::Error(match self {
             Self::Of(ns) => ErrorOf::Std(ns),
             Self::Daemon => ErrorOf::Daemon,
+            Self::Process => ErrorOf::Process,
         })
     }
 }
@@ -482,6 +485,21 @@ const SERVICE_ACTION: &[StdParam] = &[
 /// over its control socket (§14.3, §14.4).
 const DAEMON: StdParam = named_default("daemon", StdTy::OptDaemon, "nil");
 
+/// A std function that acts and gives nothing back, which can fail: its call is a
+/// `Result[nil, E]`, `.ok(nil)` when it worked and `.err` of `error` when it did not (§5.4).
+const fn effect(
+    ns: Option<&'static str>,
+    name: &'static str,
+    params: &'static [StdParam],
+    error: StdError,
+    description: &'static str,
+) -> StdFn {
+    StdFn {
+        error: Some(error),
+        ..fun(ns, name, params, Some(StdTy::Nil), description)
+    }
+}
+
 const fn fun(
     ns: Option<&'static str>,
     name: &'static str,
@@ -571,34 +589,40 @@ const COMPOSES: [StdParam; 2] = [
 /// Every prelude and std function.
 static FUNCTIONS: &[StdFn] = &[
     // §14.1
-    fun(
-        None,
-        "sh",
-        &[
-            pos("cmd", StdTy::Command),
-            named_default("timeout", StdTy::Duration, "10m"),
-            named_default("detached", StdTy::Bool, "false"),
-            named_default("capture", StdTy::Bool, "true"),
-            named_default("cwd", StdTy::Str, "\".\""),
-            named_default("env", StdTy::Env, "{ }"),
-        ],
-        Some(StdTy::ProcessResult),
-        "runs `cmd` in the shell",
-    ),
-    fun(
-        None,
-        "exec",
-        &[
-            pos("argv", StdTy::Argv),
-            named_default("timeout", StdTy::Duration, "10m"),
-            named_default("detached", StdTy::Bool, "false"),
-            named_default("capture", StdTy::Bool, "true"),
-            named_default("cwd", StdTy::Str, "\".\""),
-            named_default("env", StdTy::Env, "{ }"),
-        ],
-        Some(StdTy::ProcessResult),
-        "runs `argv[0]` with each further item as one argument, and no shell",
-    ),
+    StdFn {
+        error: Some(StdError::Process),
+        ..fun(
+            None,
+            "sh",
+            &[
+                pos("cmd", StdTy::Command),
+                named_default("timeout", StdTy::Duration, "10m"),
+                named_default("detached", StdTy::Bool, "false"),
+                named_default("capture", StdTy::Bool, "true"),
+                named_default("cwd", StdTy::Str, "\".\""),
+                named_default("env", StdTy::Env, "{ }"),
+            ],
+            Some(StdTy::ProcessResult),
+            "runs `cmd` in the shell",
+        )
+    },
+    StdFn {
+        error: Some(StdError::Process),
+        ..fun(
+            None,
+            "exec",
+            &[
+                pos("argv", StdTy::Argv),
+                named_default("timeout", StdTy::Duration, "10m"),
+                named_default("detached", StdTy::Bool, "false"),
+                named_default("capture", StdTy::Bool, "true"),
+                named_default("cwd", StdTy::Str, "\".\""),
+                named_default("env", StdTy::Env, "{ }"),
+            ],
+            Some(StdTy::ProcessResult),
+            "runs `argv[0]` with each further item as one argument, and no shell",
+        )
+    },
     fun(
         None,
         "sandbox",
@@ -721,11 +745,11 @@ static FUNCTIONS: &[StdFn] = &[
             "the file's text; or the error of why it could not be read",
         )
     },
-    fun(
+    effect(
         Some("fs"),
         "write_file",
         &[pos("path", StdTy::Str), pos("text", StdTy::Str)],
-        Some(StdTy::Error(StdError::Of("fs"))),
+        StdError::Of("fs"),
         "writes `text` as the file's whole content",
     ),
     fun(
@@ -749,28 +773,28 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Bool),
         "whether anything is there",
     ),
-    fun(
+    effect(
         Some("fs"),
         "make_dir",
         &[
             pos("path", StdTy::Str),
             named_default("parents", StdTy::Bool, "false"),
         ],
-        Some(StdTy::Error(StdError::Of("fs"))),
+        StdError::Of("fs"),
         "creates a directory; `parents=true` creates its missing parents and accepts one that \
          exists",
     ),
-    fun(
+    effect(
         Some("fs"),
         "remove_file",
         &[
             pos("path", StdTy::Str),
             named_default("force", StdTy::Bool, "false"),
         ],
-        Some(StdTy::Error(StdError::Of("fs"))),
+        StdError::Of("fs"),
         "deletes a file; `force=true` accepts one that is missing",
     ),
-    fun(
+    effect(
         Some("fs"),
         "remove_dir",
         &[
@@ -778,7 +802,7 @@ static FUNCTIONS: &[StdFn] = &[
             named_default("recursive", StdTy::Bool, "false"),
             named_default("force", StdTy::Bool, "false"),
         ],
-        Some(StdTy::Error(StdError::Of("fs"))),
+        StdError::Of("fs"),
         "deletes an empty directory; `recursive=true` deletes a tree, `force=true` accepts one \
          that is missing",
     ),
@@ -803,25 +827,25 @@ static FUNCTIONS: &[StdFn] = &[
              pattern is wrong",
         )
     },
-    fun(
+    effect(
         Some("fs"),
         "copy",
         &[pos("from", StdTy::Str), pos("to", StdTy::Str)],
-        Some(StdTy::Error(StdError::Of("fs"))),
+        StdError::Of("fs"),
         "copies a file, or a directory whole, to `to`",
     ),
-    fun(
+    effect(
         Some("fs"),
         "move",
         &[pos("from", StdTy::Str), pos("to", StdTy::Str)],
-        Some(StdTy::Error(StdError::Of("fs"))),
+        StdError::Of("fs"),
         "moves a file or a directory to `to`",
     ),
-    fun(
+    effect(
         Some("fs"),
         "append_file",
         &[pos("path", StdTy::Str), pos("text", StdTy::Str)],
-        Some(StdTy::Error(StdError::Of("fs"))),
+        StdError::Of("fs"),
         "adds `text` at the file's end, creating a missing file",
     ),
     StdFn {
@@ -834,11 +858,11 @@ static FUNCTIONS: &[StdFn] = &[
             "the entry's size, modified time and kind; or the error of why it could not be read",
         )
     },
-    fun(
+    effect(
         Some("fs"),
         "symlink",
         &[pos("target", StdTy::Str), pos("link", StdTy::Str)],
-        Some(StdTy::Error(StdError::Of("fs"))),
+        StdError::Of("fs"),
         "makes `link` a symbolic link to `target`, replacing a link already there",
     ),
     fun(
@@ -856,47 +880,47 @@ static FUNCTIONS: &[StdFn] = &[
         "a withable: holds an exclusive lock on the file `path` for its block",
     ),
     // §14.3
-    fun(
+    effect(
         Some("afkd"),
         "start",
         SERVICE_ACTION,
-        Some(StdTy::Error(StdError::Daemon)),
+        StdError::Daemon,
         "starts service `s`; completes when it is started",
     ),
-    fun(
+    effect(
         Some("afkd"),
         "stop",
         SERVICE_ACTION,
-        Some(StdTy::Error(StdError::Daemon)),
+        StdError::Daemon,
         "stops service `s`; completes when it is drained and its `on_stop` is done",
     ),
-    fun(
+    effect(
         Some("afkd"),
         "restart",
         SERVICE_ACTION,
-        Some(StdTy::Error(StdError::Daemon)),
+        StdError::Daemon,
         "restarts service `s`; completes when it is started again",
     ),
-    fun(
+    effect(
         Some("afkd"),
         "run",
         SERVICE_ACTION,
-        Some(StdTy::Error(StdError::Daemon)),
+        StdError::Daemon,
         "delivers a run of service `s`; completes when the run is delivered, not finished",
     ),
     // §14.4
-    fun(
+    effect(
         Some("afkd"),
         "reload",
         &[DAEMON],
-        Some(StdTy::Error(StdError::Daemon)),
+        StdError::Daemon,
         "re-reads the config and applies it between runs",
     ),
-    fun(
+    effect(
         Some("afkd"),
         "quit",
         &[DAEMON],
-        Some(StdTy::Error(StdError::Daemon)),
+        StdError::Daemon,
         "quits afkd, which exits 0 for its process manager to start it again",
     ),
     StdFn {
@@ -909,7 +933,7 @@ static FUNCTIONS: &[StdFn] = &[
             "reads lane `q`'s capacity as it is now (§9.3)",
         )
     },
-    fun(
+    effect(
         Some("afkd"),
         "set_capacity",
         &[
@@ -917,14 +941,14 @@ static FUNCTIONS: &[StdFn] = &[
             pos("capacity", StdTy::Int),
             DAEMON,
         ],
-        Some(StdTy::Error(StdError::Daemon)),
+        StdError::Daemon,
         "sets lane `q`'s capacity, 0 to 32, in memory (§9.3)",
     ),
-    fun(
+    effect(
         Some("afkd"),
         "reset_capacity",
         &[pos("q", StdTy::LaneName), DAEMON],
-        Some(StdTy::Error(StdError::Daemon)),
+        StdError::Daemon,
         "restores lane `q`'s declared capacity",
     ),
     fun(
@@ -938,13 +962,16 @@ static FUNCTIONS: &[StdFn] = &[
         "names the daemon at `endpoint`, `host[:port]`, which each call made with it dials",
     ),
     // §14.5
-    fun(
-        Some("git"),
-        "fetch",
-        &[pos("remote", StdTy::Str), pos("ref", StdTy::Str)],
-        Some(StdTy::ProcessResult),
-        "`git fetch <remote> <ref>`",
-    ),
+    StdFn {
+        error: Some(StdError::Process),
+        ..fun(
+            Some("git"),
+            "fetch",
+            &[pos("remote", StdTy::Str), pos("ref", StdTy::Str)],
+            Some(StdTy::ProcessResult),
+            "`git fetch <remote> <ref>`",
+        )
+    },
     StdFn {
         error: Some(StdError::Of("git")),
         ..fun(
@@ -1008,45 +1035,45 @@ static FUNCTIONS: &[StdFn] = &[
              compare them",
         )
     },
-    fun(
+    effect(
         Some("git"),
         "checkout",
         &[pos("rev", StdTy::Str)],
-        Some(StdTy::Error(StdError::Of("git"))),
+        StdError::Of("git"),
         "checks out `rev`: its branch, or a detached head at it",
     ),
-    fun(
+    effect(
         Some("git"),
         "reset",
         &[
             pos("rev", StdTy::Str),
             named_default("hard", StdTy::Bool, "false"),
         ],
-        Some(StdTy::Error(StdError::Of("git"))),
+        StdError::Of("git"),
         "moves the current branch and the index to `rev`; `hard=true` the working tree too",
     ),
-    fun(
+    effect(
         Some("git"),
         "rebase",
         &[pos("onto", StdTy::Str)],
-        Some(StdTy::Error(StdError::Of("git"))),
+        StdError::Of("git"),
         "replays the current branch's commits onto `onto`; a rebase that stops is aborted",
     ),
-    fun(
+    effect(
         Some("git"),
         "add",
         &[pos("paths", StdTy::StrList)],
-        Some(StdTy::Error(StdError::Of("git"))),
+        StdError::Of("git"),
         "stages `paths`, their removals included",
     ),
-    fun(
+    effect(
         Some("git"),
         "commit",
         &[pos("message", StdTy::Str)],
-        Some(StdTy::Error(StdError::Of("git"))),
+        StdError::Of("git"),
         "commits what is staged with `message`",
     ),
-    fun(
+    effect(
         Some("git"),
         "push",
         &[
@@ -1054,14 +1081,14 @@ static FUNCTIONS: &[StdFn] = &[
             pos("ref", StdTy::Str),
             named_default("force", StdTy::Bool, "false"),
         ],
-        Some(StdTy::Error(StdError::Of("git"))),
+        StdError::Of("git"),
         "pushes `ref` to `remote`; `force=true` overwrites what is there",
     ),
-    fun(
+    effect(
         Some("git"),
         "clone",
         &[pos("url", StdTy::Str), pos("dir", StdTy::Str)],
-        Some(StdTy::Error(StdError::Of("git"))),
+        StdError::Of("git"),
         "clones `url` into the new directory `dir`",
     ),
     // §14.6
@@ -1882,14 +1909,14 @@ mod tests {
         let timeout = sh.params.iter().find(|p| p.name == "timeout").unwrap();
         assert!(timeout.named_only);
         assert_eq!(timeout.presence, Presence::Default);
-        assert_eq!(sh.rets, [Type::ProcessResult]);
+        assert_eq!(sh.rets, [Type::process()]);
         assert!(!sh.params[0].named_only);
         assert!(matches!(sh.params[0].ty, ParamTy::Command));
         let exec = lookup(None, "exec").unwrap().signature();
         let timeout = exec.params.iter().find(|p| p.name == "timeout").unwrap();
         assert!(timeout.named_only);
         assert_eq!(timeout.presence, Presence::Default);
-        assert_eq!(exec.rets, [Type::ProcessResult]);
+        assert_eq!(exec.rets, [Type::process()]);
         assert!(!exec.params[0].named_only);
         assert!(matches!(exec.params[0].ty, ParamTy::Argv));
     }
@@ -2230,8 +2257,8 @@ mod tests {
     #[test]
     fn fs_lists_copies_and_locks_by_path() {
         // The reads return a result holding an `fs.Error`, as `fs.read_file` does; the writes
-        // return the `fs.Error?` alone, and the withables a scope (§14.2).
-        let fs_error = Type::optional(Type::Error(ErrorOf::Std("fs")));
+        // a result of `nil` and an `fs.Error`, and the withables a scope (§14.2).
+        let fs_error = result(Type::Nil, "fs");
         let names = Type::List(Box::new(Type::String));
         let string = |name| (name, Some(&Type::String), false, Presence::Required);
         for (name, params, rets) in [
@@ -2323,7 +2350,7 @@ mod tests {
     fn fs_read_file_returns_a_result() {
         let read = lookup(Some("fs"), "read_file").unwrap().signature();
         assert_eq!(read.rets, [result(Type::String, "fs")]);
-        let fs_error = Type::optional(Type::Error(ErrorOf::Std("fs")));
+        let fs_error = result(Type::Nil, "fs");
         let write = lookup(Some("fs"), "write_file").unwrap().signature();
         assert_eq!(write.rets, std::slice::from_ref(&fs_error));
         for (param, name) in write.params.iter().zip(["path", "text"]) {
@@ -2336,20 +2363,31 @@ mod tests {
         let remove_dir = lookup(Some("fs"), "remove_dir").unwrap().signature();
         assert_eq!(remove_dir.rets, std::slice::from_ref(&fs_error));
         let reload = lookup(Some("afkd"), "reload").unwrap().signature();
-        assert_eq!(reload.rets, [Type::optional(Type::Error(ErrorOf::Daemon))]);
-        assert_eq!(reload.rets[0].to_string(), "afkd.Daemon_Error?");
+        assert_eq!(
+            reload.rets,
+            [Type::Result(
+                Box::new(Type::Nil),
+                Box::new(Type::Error(ErrorOf::Daemon))
+            )]
+        );
+        assert_eq!(reload.rets[0].to_string(), "Result[nil, afkd.Daemon_Error]");
+        // The calls that give a value; those that give nothing are `effect`s.
         let erring: Vec<_> = FUNCTIONS
             .iter()
+            .filter(|f| !matches!(f.ret, Some(StdTy::Nil)))
             .filter_map(|f| Some((f.ns, f.name, f.error?)))
             .collect();
         assert_eq!(
             erring,
             [
+                (None, "sh", StdError::Process),
+                (None, "exec", StdError::Process),
                 (Some("fs"), "read_file", StdError::Of("fs")),
                 (Some("fs"), "list_dir", StdError::Of("fs")),
                 (Some("fs"), "glob", StdError::Of("fs")),
                 (Some("fs"), "stat", StdError::Of("fs")),
                 (Some("afkd"), "get_capacity", StdError::Daemon),
+                (Some("git"), "fetch", StdError::Process),
                 (Some("git"), "is_merged", StdError::Of("git")),
                 (Some("git"), "rev_parse", StdError::Of("git")),
                 (Some("git"), "current_branch", StdError::Of("git")),
@@ -2382,6 +2420,75 @@ mod tests {
         assert_eq!(renamed("fs", "read_file"), None);
         assert!(lookup(None, "read").is_none());
         assert!(!members("fs", agent::fixture()).contains(&"read"));
+    }
+
+    #[test]
+    fn every_call_that_can_fail_returns_a_result() {
+        // No std call returns a bare `E?` or a process result whose failure is a field
+        // (§5.4): one that gives nothing gives `Result[nil, E]`, and one that runs a program
+        // `Result[afkd.Process_Result, afkd.Process_Error]`.
+        for f in FUNCTIONS {
+            let sig = f.signature();
+            let call = format!("{}.{}", f.ns.unwrap_or("prelude"), f.name);
+            for ret in &sig.rets {
+                assert!(
+                    !matches!(ret.non_nil(), Type::Error(_) | Type::ProcessResult),
+                    "{call} returns its failure outside a result: {ret}"
+                );
+            }
+        }
+        for (ns, name) in [(None, "sh"), (None, "exec"), (Some("git"), "fetch")] {
+            let sig = lookup(ns, name).unwrap().signature();
+            assert_eq!(
+                sig.rets[0].to_string(),
+                "Result[afkd.Process_Result, afkd.Process_Error]",
+                "{name}"
+            );
+        }
+        let effects: Vec<_> = FUNCTIONS
+            .iter()
+            .filter(|f| matches!(f.ret, Some(StdTy::Nil)))
+            .map(|f| {
+                let ret = &f.signature().rets[0];
+                (
+                    format!("{}.{}", f.ns.unwrap_or_default(), f.name),
+                    ret.to_string(),
+                )
+            })
+            .collect();
+        let gives = |error: &str| format!("Result[nil, {error}]");
+        let mut want: Vec<_> = [
+            "write_file",
+            "make_dir",
+            "remove_file",
+            "remove_dir",
+            "copy",
+            "move",
+            "append_file",
+            "symlink",
+        ]
+        .map(|name| (format!("fs.{name}"), gives("fs.Error")))
+        .to_vec();
+        want.extend(
+            [
+                "start",
+                "stop",
+                "restart",
+                "run",
+                "reload",
+                "quit",
+                "set_capacity",
+                "reset_capacity",
+            ]
+            .map(|name| (format!("afkd.{name}"), gives("afkd.Daemon_Error"))),
+        );
+        want.extend(
+            [
+                "checkout", "reset", "rebase", "add", "commit", "push", "clone",
+            ]
+            .map(|name| (format!("git.{name}"), gives("git.Error"))),
+        );
+        assert_eq!(effects, want);
     }
 
     #[test]
@@ -2919,9 +3026,9 @@ mod tests {
 
     #[test]
     fn git_calls_take_revisions_and_hand_back_a_git_error() {
-        // The reads return a result holding a `git.Error`, as `fs.read_file` does; the writes
-        // return the `git.Error?` alone (§14.5).
-        let git_error = Type::optional(Type::Error(ErrorOf::Std("git")));
+        // The reads return a result holding a `git.Error`, as `fs.read_file` does, and the
+        // writes a result of `nil` and a `git.Error` (§14.5).
+        let git_error = result(Type::Nil, "git");
         let string = |name| (name, Some(&Type::String), false, Presence::Required);
         let strings = Type::List(Box::new(Type::String));
         let off = |name| (name, Some(&Type::Bool), true, Presence::Default);
@@ -2958,7 +3065,7 @@ mod tests {
             ("clone", vec![string("url"), string("dir")]),
         ] {
             let write = lookup(Some("git"), name).unwrap();
-            assert!(write.error.is_none(), "git.{name}");
+            assert_eq!(write.error, Some(StdError::Of("git")), "git.{name}");
             let sig = write.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(shapes, params, "git.{name}");

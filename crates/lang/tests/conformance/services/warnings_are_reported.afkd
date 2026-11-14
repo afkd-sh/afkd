@@ -95,13 +95,13 @@ reviewer :: claude.agent(
 )
 
 tidy :: proc(run: afkd.Run) {
-  sh("git fetch origin master") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates git.fetch // hint: call git.fetch(…), which needs no shell
-  sh("rm -rf #{run.scratch_dir}/cache") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates fs.remove_dir // hint: call fs.remove_dir(…), which needs no shell
-  sh("mkdir -p build/日本") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates fs.make_dir // hint: call fs.make_dir(…), which needs no shell
-  sh("git merge-base --is-ancestor HEAD origin/master") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates git.is_merged // hint: call git.is_merged(…), which needs no shell
-  sh("rm -f $AFKD_SCRATCH_DIR/*.ok") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
-  sh("rm build/*.o") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
-  sh("git fetch origin master && git status") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
+  sh("git fetch origin master") // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates git.fetch // hint: call git.fetch(…), which needs no shell
+  sh("rm -rf #{run.scratch_dir}/cache") // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates fs.remove_dir // hint: call fs.remove_dir(…), which needs no shell
+  sh("mkdir -p build/日本") // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates fs.make_dir // hint: call fs.make_dir(…), which needs no shell
+  sh("git merge-base --is-ancestor HEAD origin/master") // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates git.is_merged // hint: call git.is_merged(…), which needs no shell
+  sh("rm -f $AFKD_SCRATCH_DIR/*.ok") // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
+  sh("rm build/*.o") // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
+  sh("git fetch origin master && git status") // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
   $ git fetch origin master
 }
 

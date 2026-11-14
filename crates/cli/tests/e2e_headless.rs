@@ -32,8 +32,11 @@ fn guarded_service(name: &str) -> String {
   every 100ms
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f {name}.marker").error == nil {{
-      $ touch {name}.marker
+    match sh("test ! -f {name}.marker") {{
+      .ok(_) => {{
+        $ touch {name}.marker
+      }}
+      .err(_) => {{ }}
     }}
   }}
 }}
@@ -683,9 +686,12 @@ r :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f ran.marker").error == nil {
-      $ touch ran.marker
-      afkd.quit()
+    match sh("test ! -f ran.marker") {
+      .ok(_) => {
+        $ touch ran.marker
+        afkd.quit()
+      }
+      .err(_) => { }
     }
   }
 }
@@ -756,9 +762,12 @@ worker :: service(interval) {
   every 200ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f started.marker").error == nil {
-      $ touch started.marker
-      $ echo $$ > child.pid; exec sleep 300
+    match sh("test ! -f started.marker") {
+      .ok(_) => {
+        $ touch started.marker
+        $ echo $$ > child.pid; exec sleep 300
+      }
+      .err(_) => { }
     }
   }
 }

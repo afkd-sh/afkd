@@ -31,8 +31,11 @@ worker :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      $ touch done.marker
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        $ touch done.marker
+      }
+      .err(_) => { }
     }
   }
 }

@@ -11,13 +11,17 @@ site :: service(manual) {
     r := $ printf '[%s]\n' #{p} "it's // the shell's" && exit 2
     _ = $ false
     t := tests()
-    if r.error != nil {
-      $ printf '<%s>\n' #{r.code} #{r.error.message} #{r.stdout} #{t.error == nil} #{t.stdout}
+    match r {
+      .ok(_) => { }
+      .err(e) => match t {
+        .ok(done) => $ printf '<%s>\n' #{e.code} #{e.message} #{e.stdout} passed #{done.stdout}
+        .err(_) => fail("the tests failed")
+      }
     }
   }
 }
 
-tests :: proc() -> afkd.Process_Result {
+tests :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
   return $ printf '%s\n' "日本 ✓" \
     --workspace
 }

@@ -223,6 +223,15 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 }
 
 #[test]
+fn nil_paints_as_a_literal_as_a_results_value_type_too() {
+    let src = "import \"std:fs\"\n\nmake :: proc(p: str) -> Result[nil, fs.Error] {\n  \
+               .ok(nil) // 日本 ✓\n}\n";
+    assert_eq!(role_of(src, "nil", 0), Role::Literal);
+    assert_eq!(role_of(src, "nil", 1), Role::Literal);
+    assert_tiles(src);
+}
+
+#[test]
 fn only_binding_and_the_shell_mark_are_the_operator() {
     // The two marks where a value moves take the operator role; every other operator
     // stays structure, on one line each so a multi-token mark cannot hide in a neighbour.

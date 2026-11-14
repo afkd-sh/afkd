@@ -17,8 +17,9 @@ Plan :: struct {
 
 retry :: proc(cmd: str, tries := 3) -> bool {
   for _ in 0..<tries {
-    if sh(cmd).error == nil {
-      return true
+    match sh(cmd) {
+      .ok(_) => return true
+      .err(_) => { }
     }
   }
   false

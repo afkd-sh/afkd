@@ -1560,9 +1560,12 @@ worker :: service(interval) {
   every 200ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f started.marker").error == nil {
-      $ touch started.marker; sleep 1
-      $ touch finished.marker
+    match sh("test ! -f started.marker") {
+      .ok(_) => {
+        $ touch started.marker; sleep 1
+        $ touch finished.marker
+      }
+      .err(_) => { }
     }
   }
 }
@@ -1605,9 +1608,12 @@ worker :: service(interval) {
   every 200ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f started.marker").error == nil {
-      $ touch started.marker
-      $ echo $$ > child.pid; exec sleep 30
+    match sh("test ! -f started.marker") {
+      .ok(_) => {
+        $ touch started.marker
+        $ echo $$ > child.pid; exec sleep 30
+      }
+      .err(_) => { }
     }
   }
 }

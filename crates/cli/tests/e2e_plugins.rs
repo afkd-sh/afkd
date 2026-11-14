@@ -374,14 +374,17 @@ cards :: service(interval) {{
   every    200ms
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f ran.marker").error == nil {{
-      $ touch ran.marker
-      r := reviewer(``
-        review the デプロイ notes
-          - touched `src/{{a,b}}.rs`
-        ``
-      ) ?? fail("no review")
-      $ printf '%s|%s|%s|%s' #{{r.value}} #{{r.verdict}} #{{r.score}} #{{len(r.tags)}} > reply.out
+    match sh("test ! -f ran.marker") {{
+      .ok(_) => {{
+        $ touch ran.marker
+        r := reviewer(``
+          review the デプロイ notes
+            - touched `src/{{a,b}}.rs`
+          ``
+        ) ?? fail("no review")
+        $ printf '%s|%s|%s|%s' #{{r.value}} #{{r.verdict}} #{{r.score}} #{{len(r.tags)}} > reply.out
+      }}
+      .err(_) => {{ }}
     }}
   }}
 }}
@@ -402,7 +405,7 @@ cards :: service(interval) {{
     let shown = format!("{out}{err}");
     assert_eq!(code, Some(1), "an undeclared reply field: {shown}");
     assert!(
-        shown.contains("daemon.afkd:24:")
+        shown.contains("daemon.afkd:25:")
             && shown.contains("echoer.Reply has no field \"verdikt\"")
             && shown.contains("did you mean \"verdict\"?"),
         "the read is refused where it is written, with the declared field as its hint:\n{shown}"

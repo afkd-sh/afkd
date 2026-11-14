@@ -11,12 +11,12 @@ import "afkd"; import "service:manual"; import "std:str"
 
 tidy :: service(manual) {
   on_run proc(run: afkd.Run) {
-    out := sh("printf 'ünï — 日本\\r\\n  b ✓\\t\\n\\nc\\n'").stdout
+    out := (sh("printf 'ünï — 日本\\r\\n  b ✓\\t\\n\\nc\\n'") ?? fail("no output")).stdout
     $ echo #{len(str.lines(out))} #{str.join(str.lines(out), "|")}
     $ echo #{str.join(str.split("a,b,,c", ","), "|")} #{len(str.split("", ","))} #{str.join(str.split("日本ü", ""), "|")} #{len(str.split("", ""))}
     s := "rapport,,— 日本,"
     $ echo [#{str.join([], ",")}] #{str.join([ "ü" ], ",")} #{str.join(str.split(s, ","), ",") == s}
-    crlf := sh("printf ' x\\r\\n'").stdout
+    crlf := (sh("printf ' x\\r\\n'") ?? fail("no output")).stdout
     $ echo [#{str.trim("　\t x ✓ \n")}] [#{str.trim(crlf)}] [#{str.trim(" 日本 ")}] [#{str.trim("​ü")}]
     $ echo #{str.replace("aaa", "aa", "b")} #{str.replace("abc", "", "-")} #{str.replace("rapport — 日本 日本", "日本", "ü")}
     $ echo #{str.contains("rapport — 日本", "日本")} #{str.contains("ABC", "b")} #{str.contains("", "")} #{str.starts_with("afk-12", "afk-")} #{str.starts_with("afk", "afk-")} #{str.ends_with("notes — 日本.md", "日本.md")} #{str.ends_with("x", "")}

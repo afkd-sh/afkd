@@ -13,6 +13,6 @@ site :: service(manual) {
   }
 }
 
-keep :: proc(r: afkd.Process_Result) -> afkd.Process_Result {
+keep :: proc(r: Result[afkd.Process_Result, afkd.Process_Error]) -> Result[afkd.Process_Result, afkd.Process_Error] {
   r
 }

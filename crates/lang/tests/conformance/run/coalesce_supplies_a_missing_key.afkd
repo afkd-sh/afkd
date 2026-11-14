@@ -9,7 +9,7 @@ site :: service(manual) {
     m := { a: 1 }
     name := "b"
     $ echo #{m["k"] ?? 3} #{m[name] ?? 4} #{m["a"] ?? 9}
-    r := m["a"] ?? sh("echo never").code
+    r := m["a"] ?? len((sh("echo never") ?? fail("no echo")).stdout)
     $ echo #{r}
   }
 }

@@ -952,7 +952,7 @@ fn a_chain_of_procs_called_at_load_nests_at_most_256_deep() {
     // What a proc reaches is found on a work stack, so a chain of 10,000 procs is
     // scanned to the `sh` at its end in constant stack, and the error names every link.
     let n = 10_000;
-    let leaf = "  r := sh(\"uname -n\")\n  $ echo #{r.stdout}\n";
+    let leaf = "  r := sh(\"uname -n\") ?? fail(\"uname failed\")\n  $ echo #{r.stdout}\n";
     let (diagnostics, _) = on_a_2_mib_thread(vec![("daemon.afkd".into(), proc_chain(n, leaf))]);
     let through: Vec<String> = (0..=n).map(|i| format!("p{i}")).collect();
     assert_eq!(

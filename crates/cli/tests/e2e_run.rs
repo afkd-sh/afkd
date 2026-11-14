@@ -32,9 +32,12 @@ worker :: service(daily) {
   timezone "UTC"
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      $ echo ran > result.txt
-      $ touch done.marker
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        $ echo ran > result.txt
+        $ touch done.marker
+      }
+      .err(_) => { }
     }
   }
 }
@@ -62,9 +65,12 @@ nightly :: service(daily) {
   at "03:00"
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      $ echo ran > result.txt
-      $ touch done.marker
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        $ echo ran > result.txt
+        $ touch done.marker
+      }
+      .err(_) => { }
     }
   }
 }
@@ -100,10 +106,13 @@ daily_wed :: service(daily) {
   timezone "UTC"
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      $ echo 水曜 ✓ > daily-wed.txt
-      $ sleep 1
-      $ touch done.marker
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        $ echo 水曜 ✓ > daily-wed.txt
+        $ sleep 1
+        $ touch done.marker
+      }
+      .err(_) => { }
     }
   }
 }
@@ -206,19 +215,22 @@ worker :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      $ echo outside > outside.txt
-      with env.vars({ K: "v" }) {
-        with git.worktree("HEAD") {
-          with sandbox(locked) {
-            parallel {
-              $ test "$K" = v && echo a > a.txt
-              $ test "$K" = v && echo b > b.txt
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        $ echo outside > outside.txt
+        with env.vars({ K: "v" }) {
+          with git.worktree("HEAD") {
+            with sandbox(locked) {
+              parallel {
+                $ test "$K" = v && echo a > a.txt
+                $ test "$K" = v && echo b > b.txt
+              }
             }
           }
         }
+        $ touch done.marker
       }
-      $ touch done.marker
+      .err(_) => { }
     }
   }
 }
@@ -331,11 +343,14 @@ worker :: service(interval) {{
   work_dir "{work}"
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f done.marker").error == nil {{
-      with sandbox(locked) {{
-        orchestrator()
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        with sandbox(locked) {{
+          orchestrator()
+        }}
+        $ touch done.marker
       }}
-      $ touch done.marker
+      .err(_) => {{ }}
     }}
   }}
 }}
@@ -439,13 +454,16 @@ worker :: service(interval) {{
   work_dir "{work}"
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f done.marker").error == nil {{
-      for _ in 0..<2 {{
-        with sandbox(locked) {{
-          $ echo x >> count.txt; ( touch '{leak}/x.leak' ) 2>/dev/null || true
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        for _ in 0..<2 {{
+          with sandbox(locked) {{
+            $ echo x >> count.txt; ( touch '{leak}/x.leak' ) 2>/dev/null || true
+          }}
         }}
+        $ touch done.marker
       }}
-      $ touch done.marker
+      .err(_) => {{ }}
     }}
   }}
 }}
@@ -557,16 +575,19 @@ worker :: service(interval) {{
   work_dir "{work}"
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f done.marker").error == nil {{
-      parallel {{
-        with sandbox(pol_a) {{
-          $ touch '{zone_a}/own_a.ok'; ( touch '{zone_b}/cross_a.leak' ) 2>/dev/null || true
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        parallel {{
+          with sandbox(pol_a) {{
+            $ touch '{zone_a}/own_a.ok'; ( touch '{zone_b}/cross_a.leak' ) 2>/dev/null || true
+          }}
+          with sandbox(pol_b) {{
+            $ touch '{zone_b}/own_b.ok'; ( touch '{zone_a}/cross_b.leak' ) 2>/dev/null || true
+          }}
         }}
-        with sandbox(pol_b) {{
-          $ touch '{zone_b}/own_b.ok'; ( touch '{zone_a}/cross_b.leak' ) 2>/dev/null || true
-        }}
+        $ touch done.marker
       }}
-      $ touch done.marker
+      .err(_) => {{ }}
     }}
   }}
 }}

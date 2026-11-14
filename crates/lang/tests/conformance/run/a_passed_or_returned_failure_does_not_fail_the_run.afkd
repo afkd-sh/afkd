@@ -9,23 +9,31 @@ site :: service(manual) {
     report(sh("false"))
     passed := check(sh("exit 101", timeout=30m))
     n, r := lint()
-    $ echo #{passed} #{n} #{r.code}
+    code := match r {
+      .ok(_) => 0
+      .err(e) => e.code
+    }
+    $ echo #{passed} #{n} #{code}
   }
 }
 
-report :: proc(r: afkd.Process_Result) {
-  if r.error != nil {
-    $ echo report: #{r.code} #{r.error.message}
+report :: proc(r: Result[afkd.Process_Result, afkd.Process_Error]) {
+  match r {
+    .ok(_) => { }
+    .err(e) => $ echo report: #{e.code} #{e.message}
   }
 }
 
-check :: proc(r: afkd.Process_Result) -> bool {
-  if r.error != nil {
-    $ echo "tests failed: #{r.error.message}"
+check :: proc(r: Result[afkd.Process_Result, afkd.Process_Error]) -> bool {
+  match r {
+    .ok(_) => true
+    .err(e) => {
+      $ echo "tests failed: #{e.message}"
+      false
+    }
   }
-  r.error == nil
 }
 
-lint :: proc() -> (int, afkd.Process_Result) {
+lint :: proc() -> (int, Result[afkd.Process_Result, afkd.Process_Error]) {
   return 1, sh("exit 2 # cargo clippy -- -D warnings")
 }

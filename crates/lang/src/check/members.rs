@@ -266,12 +266,15 @@ impl<'a> Checker<'a> {
         member: &str,
         carried: &Type,
     ) {
-        let types = member_types(member, std::slice::from_ref(carried));
+        let hint = if *carried == Type::Nil {
+            format!("a result that gives nothing carries nil: write .{member}(nil)")
+        } else {
+            let types = member_types(member, std::slice::from_ref(carried));
+            format!("write .{member}(…) with a value for each of {types}")
+        };
         self.push(
             sc.file,
-            Diagnostic::error(span, format!("{ty}.{member} takes {}", count_values(1))).hint(
-                format!("write .{member}(…) with a value for each of {types}"),
-            ),
+            Diagnostic::error(span, format!("{ty}.{member} takes {}", count_values(1))).hint(hint),
         );
     }
 

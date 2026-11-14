@@ -2151,8 +2151,10 @@ develop :: service(kanban) {
 {settings}
 
   on_claim proc(card: kanban.Card) {
-    err := kanban.move_to(card, "In Progress — 進行中", at=.top)
-    if err != nil { fail(err.message) }
+    match kanban.move_to(card, "In Progress — 進行中", at=.top) {
+      .ok(_) => { }
+      .err(err) => fail(err.message)
+    }
   }
 
   on_run proc(run: afkd.Run, card: kanban.Card) {
@@ -5314,8 +5316,11 @@ worker :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f started.marker").error == nil {
-      $ touch started.marker; sleep 30
+    match sh("test ! -f started.marker") {
+      .ok(_) => {
+        $ touch started.marker; sleep 30
+      }
+      .err(_) => { }
     }
   }
 }

@@ -1,21 +1,20 @@
 //! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.20) and `float`, `int`, `has_key`,
 //! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
-//! the seam or the interpreter's leaf that does it, its outcome a value, `nil` or a
-//! package's error, or an `afkd.Process_Result`; and the agent packages' `session`
-//! (§9.5), which only makes a value. `time.now` reads both clocks, and it, the other `time`
-//! calls but `time.sleep`, the json getters, `json.decode` and `json.encode`,
+//! the seam or the interpreter's leaf that does it, its outcome a value, or a result of a
+//! value or `nil` and a package's error; and the agent packages' `session` (§9.5), which
+//! only makes a value. `time.now` reads both clocks, and it, the other
+//! `time` calls but `time.sleep`, the json getters, `json.decode` and `json.encode`,
 //! `afkd.get_capacity` in a daemon's run, `io.read_line`, which asks the run's reporter,
 //! `io.print`, `io.println` and `io.eprintln`, which write through the command seam,
 //! `os.platform`, `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
 //! `hash.sha256_file`, which reads through the file seam, the `re`, `math`, `csv` and `str`
 //! calls, the `path` calls, of which `path.home` reads the host seam, and the `rnd` calls,
-//! which draw from the random seam, open no node. A
-//! script's `afkd` call on a service or a lane opens a `Lifecycle` node around the request its
-//! reporter sends to the daemon. The `git` calls but `git.worktree` run in [`super::git`],
-//! each as a `Cmd` node. An `http` call opens an `Http` node around the request it sends
-//! through the http seam. `fs.list_dir`, `fs.glob`, `fs.stat`, `fs.copy`, `fs.move`,
-//! `fs.append_file` and `fs.symlink` run in [`super::fs`], where the three reads open no node
-//! either.
+//! which draw from the random seam, open no node. A script's `afkd` call on a service or a
+//! lane opens a `Lifecycle` node around the request its reporter sends to the daemon. The
+//! `git` calls but `git.worktree` run in [`super::git`], each as a `Cmd` node. An `http` call
+//! opens an `Http` node around the request it sends through the http seam. `fs.list_dir`,
+//! `fs.glob`, `fs.stat`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` run in
+//! [`super::fs`], where the three reads open no node either.
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -34,7 +33,7 @@ use super::json::{self, Want};
 use super::leaves::{control_of, targets_self};
 use super::math;
 use super::rnd;
-use super::value::{self, outcome, record, CallError, Session, Time, Val};
+use super::value::{self, done, outcome, record, CallError, Session, Time, Val};
 use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
@@ -327,8 +326,8 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `fs.write_file(path, text)` (§14.2) as its own node: `nil`, or the `fs.Error` of why
-    /// `text` could not be written.
+    /// `fs.write_file(path, text)` (§14.2) as its own node: `.ok(nil)`, or `.err` of the
+    /// `fs.Error` of why `text` could not be written.
     fn fs_write_file(
         &self,
         frame: &mut Frame,
@@ -340,15 +339,10 @@ impl Evaluator<'_, '_> {
         let text = string(frame, text, "fs.write_file's text")?;
         let path = ctx.resolve_path(&given);
         let label = format!("write_file {given}");
-        Ok(
-            match self.fs_node(label, ctx, || self.seams.fs.write(&path, &text)) {
-                Ok(()) => Val::Nil,
-                Err(err) => {
-                    let reason = write_reason(&err);
-                    Val::Error(Box::new(CallError::new(reason).with("path", given)))
-                }
-            },
-        )
+        let written = self.fs_node(label, ctx, || self.seams.fs.write(&path, &text));
+        Ok(done(written.err().map(|err| {
+            CallError::new(write_reason(&err)).with("path", given)
+        })))
     }
 
     /// A json getter's result (§14.10): `.ok` of a single getter's value, `nil` where the path
@@ -822,14 +816,14 @@ impl Evaluator<'_, '_> {
                 let path = string(frame, path, "the path")?;
                 let parents = flag(frame, parents, "parents")?;
                 let fault = self.seams.create_dir(&path, parents, ctx);
-                Ok(fs_error(path, fault))
+                Ok(fs_done(path, fault))
             }
             (Some("fs"), "remove_file") => {
                 let [path, force] = self.bind(frame, args, ["path", "force"], ctx)?;
                 let path = string(frame, path, "the path")?;
                 let force = flag(frame, force, "force")?;
                 let fault = self.seams.delete_file(&path, force, ctx);
-                Ok(fs_error(path, fault))
+                Ok(fs_done(path, fault))
             }
             (Some("fs"), "remove_dir") => {
                 let [path, recursive, force] =
@@ -838,7 +832,7 @@ impl Evaluator<'_, '_> {
                 let recursive = flag(frame, recursive, "recursive")?;
                 let force = flag(frame, force, "force")?;
                 let fault = self.seams.delete_dir(&path, recursive, force, ctx);
-                Ok(fs_error(path, fault))
+                Ok(fs_done(path, fault))
             }
             (Some("afkd"), "start") => {
                 self.service_action(frame, LifecycleAction::Start, name, args, ctx)
@@ -872,7 +866,7 @@ impl Evaluator<'_, '_> {
                     None if call == "reload" => Interpreter::reload(ctx),
                     None => Interpreter::quit(ctx),
                 };
-                Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
+                Ok(done(fault.map(|fault| daemon_error("", fault))))
             }
             (Some("afkd"), "set_capacity") => {
                 let [queue, capacity, daemon] =
@@ -901,23 +895,18 @@ impl Evaluator<'_, '_> {
                         let request = DaemonRequest::ResetCapacity(queue.clone());
                         let node = lane_node(&queue, "declared capacity".to_owned());
                         let reply = self.over_endpoint(node, target, &request, ctx);
-                        return Ok(reply
-                            .err()
-                            .map_or(Val::Nil, |error| daemon_error("", error)));
+                        return Ok(done(reply.err().map(|error| daemon_error("", error))));
                     }
-                    Err(error) => return Ok(daemon_error("", error)),
+                    Err(error) => return Ok(done(Some(daemon_error("", error)))),
                 }
                 // The load bounds a declared capacity, so it is set as it is.
-                Ok(
-                    if let Some(declared) = self.declared_lane(&ctx.qualified(&queue)) {
-                        self.seams
-                            .set_queue_capacity(&declared.name, declared.capacity, ctx);
-                        Val::Nil
-                    } else {
-                        let error = format!("no queue {queue} is declared");
-                        daemon_error("", error)
-                    },
-                )
+                let Some(declared) = self.declared_lane(&ctx.qualified(&queue)) else {
+                    let error = format!("no queue {queue} is declared");
+                    return Ok(done(Some(daemon_error("", error))));
+                };
+                self.seams
+                    .set_queue_capacity(&declared.name, declared.capacity, ctx);
+                Ok(done(None))
             }
             (Some("afkd"), "connect") => {
                 let [endpoint, password] = self.bind(frame, args, ["endpoint", "password"], ctx)?;
@@ -1098,7 +1087,7 @@ impl Evaluator<'_, '_> {
                 command: control_of(action, name),
                 family,
             });
-            return Ok(Val::Nil);
+            return Ok(done(None));
         }
         match endpoint(&call, daemon.as_ref(), ctx) {
             Ok(None) => {}
@@ -1111,11 +1100,9 @@ impl Evaluator<'_, '_> {
                 };
                 let node = (NodeKind::Lifecycle, label, String::new());
                 let reply = self.over_endpoint(node, target, &request, ctx);
-                return Ok(reply
-                    .err()
-                    .map_or(Val::Nil, |error| daemon_error(&name, error)));
+                return Ok(done(reply.err().map(|error| daemon_error(&name, error))));
             }
-            Err(error) => return Ok(daemon_error(&name, error)),
+            Err(error) => return Ok(done(Some(daemon_error(&name, error)))),
         }
         let id = ctx
             .trace
@@ -1128,7 +1115,8 @@ impl Evaluator<'_, '_> {
     }
 
     /// Closes the `Lifecycle` node `id` opened at `started`, failed when the call returns
-    /// `error`, and returns the call's value: `nil`, or the `afkd.Daemon_Error` naming `name`.
+    /// `error`, and returns the call's value: `.ok(nil)`, or `.err` of the `afkd.Daemon_Error`
+    /// naming `name`.
     fn closed_lifecycle(
         &self,
         id: u64,
@@ -1145,7 +1133,7 @@ impl Evaluator<'_, '_> {
         };
         ctx.trace
             .closed(id, status, super::millis(elapsed), None, None, None, None);
-        error.map_or(Val::Nil, |error| daemon_error(name, error))
+        done(error.map(|error| daemon_error(name, error)))
     }
 
     /// `afkd.get_capacity(q)`'s result (§14.4): `.ok` of `queue`'s capacity as it is now, the
@@ -1171,12 +1159,12 @@ impl Evaluator<'_, '_> {
         if let Some(reply) = reply {
             return match reply {
                 Ok(capacity) => Val::Ok(Box::new(Val::Int(capacity))),
-                Err(error) => Val::Err(Box::new(daemon_error("", error))),
+                Err(error) => outcome(Err(daemon_error("", error))),
             };
         }
         let Some(declared) = self.declared_lane(&ctx.qualified(queue)) else {
             let error = format!("no queue {queue} is declared");
-            return Val::Err(Box::new(daemon_error("", error)));
+            return outcome(Err(daemon_error("", error)));
         };
         let places = self
             .seams
@@ -1187,8 +1175,9 @@ impl Evaluator<'_, '_> {
         Val::Ok(Box::new(Val::Int(capacity)))
     }
 
-    /// Sets `queue`'s capacity to `capacity`, or returns an `afkd.Daemon_Error` outside
-    /// `0..=MAX_QUEUE_CAPACITY` (§14.4). A script, or a call with a `daemon`, asks that daemon.
+    /// Sets `queue`'s capacity to `capacity`, `.ok(nil)`, or gives `.err` of an
+    /// `afkd.Daemon_Error` outside `0..=MAX_QUEUE_CAPACITY` (§14.4). A script, or a call with a
+    /// `daemon`, asks that daemon.
     fn set_capacity(
         &self,
         queue: &str,
@@ -1201,7 +1190,7 @@ impl Evaluator<'_, '_> {
             .filter(|&n| n <= MAX_QUEUE_CAPACITY)
         else {
             let error = format!("capacity must be 0 to {MAX_QUEUE_CAPACITY}, not {capacity}");
-            return daemon_error("", error);
+            return done(Some(daemon_error("", error)));
         };
         let request = DaemonRequest::SetCapacity {
             queue: queue.to_owned(),
@@ -1212,18 +1201,16 @@ impl Evaluator<'_, '_> {
             Ok(Some(target)) => {
                 let node = lane_node(queue, format!("capacity {capacity}"));
                 let reply = self.over_endpoint(node, target, &request, ctx);
-                return reply
-                    .err()
-                    .map_or(Val::Nil, |error| daemon_error("", error));
+                return done(reply.err().map(|error| daemon_error("", error)));
             }
-            Err(error) => return daemon_error("", error),
+            Err(error) => return done(Some(daemon_error("", error))),
         }
         let queue = ctx.qualified(queue);
         let queue = self
             .declared_lane(&queue)
             .map_or(queue.as_str(), |declared| &declared.name);
         self.seams.set_queue_capacity(queue, places, ctx);
-        Val::Nil
+        done(None)
     }
 
     /// Serves `request` on the daemon `target` names through the run's reporter, as the
@@ -1289,13 +1276,10 @@ fn http_response(response: HttpResponse) -> Val {
     ])
 }
 
-/// What an `fs` call on `path`, as the call was given it, returns: `nil`, or the
-/// `fs.Error` of its leaf's `fault`.
-fn fs_error(path: String, fault: Option<String>) -> Val {
-    match fault {
-        None => Val::Nil,
-        Some(fault) => Val::Error(Box::new(CallError::new(fault).with("path", path))),
-    }
+/// What an `fs` call on `path`, as the call was given it, returns: `.ok(nil)`, or `.err` of
+/// the `fs.Error` of its leaf's `fault`.
+fn fs_done(path: String, fault: Option<String>) -> Val {
+    done(fault.map(|fault| CallError::new(fault).with("path", path)))
 }
 
 /// A daemon call's `daemon`: the daemon it names, or `None` for the local one.
@@ -1342,10 +1326,8 @@ fn outcome_error(outcome: Option<LifecycleOutcome>, timeout: Duration) -> Option
 
 /// An `afkd.Daemon_Error` naming `service` (empty for a call on no service), whose `message`
 /// is `message`.
-fn daemon_error(service: &str, message: String) -> Val {
-    Val::Error(Box::new(
-        CallError::new(message).with("service", service.to_owned()),
-    ))
+fn daemon_error(service: &str, message: String) -> CallError {
+    CallError::new(message).with("service", service.to_owned())
 }
 
 /// Why a file could not be read, in the language's words: `no such file`, `permission

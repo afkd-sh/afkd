@@ -1016,8 +1016,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Runs `cmd`, the command of a call of `callee`, `sh` or `exec`, under the call's
-    /// `~timeout`, `~detached`, `~capture`, `~cwd` and `~env` values, as an
-    /// `afkd.Process_Result`.
+    /// `~timeout`, `~detached`, `~capture`, `~cwd` and `~env` values, as the call's result.
     fn command(
         &self,
         frame: &Frame,
@@ -1027,7 +1026,7 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
         let (req, vars) = request(frame, callee, cmd, options, true, ctx)?;
-        Ok(Val::Result(Box::new(self.shell(&req, &vars, ctx))))
+        Ok(value::process(self.shell(&req, &vars, ctx)))
     }
 
     /// Runs `req` with `vars` overlaid as a `Cmd` node labelled with its command, and

@@ -247,6 +247,9 @@ pub(crate) const REPLY_ARROW: &str = "a reply type is written in brackets";
 /// proc type (§8.1).
 const NEVER_ELSEWHERE: &str = "`!` is written only after the `->` of a proc or a proc type";
 
+/// The error for `nil` written as a type anywhere but as a result's value type (§5.4).
+const NIL_ELSEWHERE: &str = "`nil` is a type only as a result's value type";
+
 /// The error for a name given to a value an enum's member carries, in its declaration
 /// or where it is built (§5.2).
 pub(crate) const NAMELESS_VALUES: &str = "the values a member carries have no names";
@@ -1986,6 +1989,15 @@ impl<'s> Parser<'s> {
                     ));
                 TypeKind::Error
             }
+            // `nil` anywhere but as a result's value type, which the `Result` arm reads.
+            TokenKind::Kw(Keyword::Nil) => {
+                let span = self.bump();
+                self.diags.push(Diagnostic::error(span, NIL_ELSEWHERE).hint(
+                    "a call that gives nothing returns Result[nil, E], as in \
+                         Result[nil, fs.Error]",
+                ));
+                TypeKind::Error
+            }
             // A type in parentheses is the type itself (§5.1): `(proc() -> bool)?`.
             TokenKind::LParen => {
                 self.bump();
@@ -2021,7 +2033,14 @@ impl<'s> Parser<'s> {
                         let what = "`[` and the value and error types, as in \
                                     `Result[str, fs.Error]`";
                         self.expect(&TokenKind::LBracket, what)?;
-                        let value = Box::new(self.ty(owner)?);
+                        // `nil`, a result's value when it gives nothing, is a type here alone.
+                        let value = Box::new(match self.peek_kind() {
+                            TokenKind::Kw(Keyword::Nil) => Type {
+                                span: self.bump(),
+                                kind: TypeKind::Nil,
+                            },
+                            _ => self.ty(owner)?,
+                        });
                         let what = "`,` and the error type, as in `Result[str, fs.Error]`";
                         self.expect(&TokenKind::Comma, what)?;
                         let error = Box::new(self.ty(owner)?);

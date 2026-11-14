@@ -37,11 +37,14 @@ worker :: service(interval) {{
   keep_runs always
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f {DONE}").error == nil {{
-      a := double(2)
-      b := double(3)
-      io.println("doubled to #{{a}} and #{{b}} — 二倍 ✓")
-      $ touch {DONE}
+    match sh("test ! -f {DONE}") {{
+      .ok(_) => {{
+        a := double(2)
+        b := double(3)
+        io.println("doubled to #{{a}} and #{{b}} — 二倍 ✓")
+        $ touch {DONE}
+      }}
+      .err(_) => {{ }}
     }}
   }}
 }}

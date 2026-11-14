@@ -539,12 +539,12 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
     let discuss = service(&program, "selfdev.discuss");
     assert_eq!(slot_params(discuss, "on_run"), named(&["run", "card"]));
     // A post-run hook reads its outcome and passes its card, both slot parameters.
-    let StmtKind::Let {
+    let StmtKind::Match {
         value: Expr::Call { args, .. },
         ..
-    } = &slot(develop, "on_done")[2].kind
+    } = &slot(develop, "on_done")[1].kind
     else {
-        panic!("a call");
+        panic!("a match on a call");
     };
     assert_eq!(args[0], arg(Expr::Local("card".into())));
     let Expr::Str(parts) = &args[1].value else {
@@ -1741,7 +1741,7 @@ fn a_dollar_value_lowers_to_a_shell_expression() {
     let program = ir_of(
         r#"import "afkd"; import "service:manual"
 
-tests :: proc() -> afkd.Process_Result {
+tests :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test \
     --workspace
 }

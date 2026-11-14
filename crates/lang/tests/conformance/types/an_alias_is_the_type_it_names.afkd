@@ -59,8 +59,9 @@ judge :: claude.agent[Mood](model="opus")
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd, timeout=20m).error == nil {
-      return true
+    match sh(cmd, timeout=20m) {
+      .ok(_) => return true
+      .err(_) => { }
     }
     time.sleep(pause)
   }

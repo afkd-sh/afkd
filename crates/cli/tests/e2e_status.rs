@@ -7,15 +7,15 @@
 //!
 //! ## Why the fixture runs exactly once, then stops
 //!
-//! The remote report's `runs` count must not move between the barrier and the assertion,
-//! and a repeating trigger cannot give that: `runs` increments on *every completed run*,
-//! and the guarded-`on_run` idiom (`if sh("test ! -f …marker").error == nil`) only makes the
-//! run's **work** one-shot, not the count. Between the barrier clearing and the daemon serving the
-//! document there is an `afkd` spawn, a config load, a TCP connect, the handshake and the
-//! whole backfill burst — hundreds of milliseconds, several more runs on a short interval.
-//! So the fixture arms an `every 1h` interval (which settles idle and never runs on its
-//! own) and is run **once** by `afkd run`; the next run is an hour out, which freezes
-//! `runs 1`, `fail 0` and the `run …` figure across the read.
+//! The remote report's `runs` count must not move between the barrier and the assertion, and a
+//! repeating trigger cannot give that: `runs` increments on *every completed run*, and the
+//! guarded-`on_run` idiom (`match sh("test ! -f …marker") { .ok(_) => … }`) only makes the run's
+//! **work** one-shot, not the count. Between the barrier clearing and the daemon serving the
+//! document there is an `afkd` spawn, a config load, a TCP connect, the handshake and the whole
+//! backfill burst — hundreds of milliseconds, several more runs on a short interval. So the fixture
+//! arms an `every 1h` interval (which settles idle and never runs on its own) and is run **once**
+//! by `afkd run`; the next run is an hour out, which freezes `runs 1`, `fail 0` and the `run …`
+//! figure across the read.
 
 use std::time::Duration;
 
@@ -341,14 +341,18 @@ prober :: service(interval) {
     }
     _ = fs.write_file("probed", "1")
     who := "nosuch"
-    stopped := afkd.stop("#{who}", wait=true)
-    _ = fs.append_file("probe.log", "stop: #{stopped == nil}\n")
-    started := afkd.start("#{who}", wait=true)
-    _ = fs.append_file("probe.log", "start: #{started == nil}\n")
-    restarted := afkd.restart("#{who}", wait=true)
-    _ = fs.append_file("probe.log", "restart: #{restarted == nil}\n")
-    ran := afkd.run("#{who}", wait=true)
-    _ = fs.append_file("probe.log", "run: #{ran == nil}\n")
+    _ = fs.append_file("probe.log", "stop: #{worked(afkd.stop("#{who}", wait=true))}\n")
+    _ = fs.append_file("probe.log", "start: #{worked(afkd.start("#{who}", wait=true))}\n")
+    _ = fs.append_file("probe.log", "restart: #{worked(afkd.restart("#{who}", wait=true))}\n")
+    _ = fs.append_file("probe.log", "run: #{worked(afkd.run("#{who}", wait=true))}\n")
+  }
+}
+
+// Whether a daemon call worked.
+worked :: proc(r: Result[nil, afkd.Daemon_Error]) -> bool {
+  match r {
+    .ok(_) => true
+    .err(_) => false
   }
 }
 "##;

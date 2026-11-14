@@ -1,8 +1,8 @@
 // case: fail
 // spec: 5.4, 5.10, 9.3, 13.8
-// A process result and an outcome have no `ok`: a failure is the value's `error`, nil when
-// it worked. Reading `ok` is an error whose hint writes the test, the value's own text in
-// it. An agent call's result has none either, and its hint writes the `match`; a manifest
+// A result has no `ok`, a process call's and an agent call's alike: reading it is an error
+// whose hint writes the `match`. An outcome has none either: its failure is its `error`, nil
+// when the run worked, and the hint writes the test, the value's own text in it. A manifest
 // can never give a reply one.
 import "afkd"; import "std:git"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
@@ -13,24 +13,22 @@ reviewer :: codex.agent()
 
 built :: proc() -> bool {
   r := sh("cargo build — 日本")
-  if r.error != nil { fail(r.error.message) }
-  r.ok // error: afkd.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test r.error != nil, or r.error == nil for a success
+  r.ok // error: Result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match r { .ok(v) => …; .err(e) => … }
 }
 
 called :: proc() {
-  if !sh("exit 1").ok { fail("exit 1") } // error: afkd.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test sh("exit 1").error != nil, or sh("exit 1").error == nil for a success
+  if !sh("exit 1").ok { fail("exit 1") } // error: Result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match sh("exit 1") { .ok(v) => …; .err(e) => … }
 }
 
 fetched :: proc() -> bool {
   d := $ git diff --quiet
-  f := git.fetch("origin", "master")
-  // error-next: afkd.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test d.error != nil, or d.error == nil for a success
-  d.ok && f.error == nil
+  // error-next: Result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match d { .ok(v) => …; .err(e) => … }
+  d.ok
 }
 
 fetched_too :: proc() -> bool {
   f := git.fetch("origin", "ünï")
-  f.ok // error: afkd.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test f.error != nil, or f.error == nil for a success
+  f.ok // error: Result[afkd.Process_Result, afkd.Process_Error] has no field "ok" // hint: read the error with match: match f { .ok(v) => …; .err(e) => … }
 }
 
 asked :: proc(fast: kanban.Fast_Agent) {

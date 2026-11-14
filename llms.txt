@@ -624,8 +624,9 @@ fix_flaky :: service(interval) {
   on_run proc(run: afkd.Run) {
     for _ in 0..<3 {
       _ = fixer("Make `cargo test` pass. Keep changes minimal.")
-      if sh("cargo test", timeout=20m).error == nil {
-        break
+      match sh("cargo test", timeout=20m) {
+        .ok(_) => break
+        .err(_) => { }
       }
     }
     with sandbox(offline) {
@@ -749,10 +750,13 @@ hotfix :: service(manual) {
   priority high
 
   on_run proc(run: afkd.Run) {
-    err := afkd.set_capacity("heavy", 1) // hold the lane down for the swap
-    if err != nil { fail("afkd.set_capacity: #{err.message}") }
+    // Hold the lane down for the swap.
+    match afkd.set_capacity("heavy", 1) {
+      .ok(_) => { }
+      .err(err) => fail("afkd.set_capacity: #{err.message}")
+    }
     $ ./ship-hotfix.sh
-    _ = afkd.reset_capacity("heavy")     // and put it back
+    _ = afkd.reset_capacity("heavy") // and put it back
   }
 }
 
@@ -1194,17 +1198,23 @@ develop :: service(trello) {
   work_dir "/srv/widgets"
 
   on_claim proc(card: trello.Card) {
-    added := trello.add_member(card)
-    if added != nil { fail("trello.add_member: #{added.message}") }
-    moved := trello.move_to(card, "In Progress", at=.top)
-    if moved != nil { fail("trello.move_to: #{moved.message}") }
+    match trello.add_member(card) {
+      .ok(_) => { }
+      .err(added) => fail("trello.add_member: #{added.message}")
+    }
+    match trello.move_to(card, "In Progress", at=.top) {
+      .ok(_) => { }
+      .err(moved) => fail("trello.move_to: #{moved.message}")
+    }
   }
 
   on_run proc(run: afkd.Run, card: trello.Card) { task(run, card) }
 
   on_done proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    moved := trello.move_to(card, "Review", at=.top)
-    if moved != nil { fail("trello.move_to: #{moved.message}") }
+    match trello.move_to(card, "Review", at=.top) {
+      .ok(_) => { }
+      .err(moved) => fail("trello.move_to: #{moved.message}")
+    }
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
@@ -1244,8 +1254,8 @@ or `import "@acme/git" as acme_git`.
 | hooks                 | slots of a service of its kind             | `on_claim`, `on_done`       |
 | skills                | a name under its install name              | `@afkd/trello/trello`       |
 
-Every action returns the plugin's `<leaf>.Error?`, `nil` when it was done, and one that
-acts on an item takes its handle first: `trello.move_to(card, "Review", at=.top)`. afkd
+Every action returns a `Result[nil, <leaf>.Error]`, `.ok(nil)` when it was done, and one
+that acts on an item takes its handle first: `trello.move_to(card, "Review", at=.top)`. afkd
 provides `<leaf>.Error` for every provider; no manifest declares a handle type `Error`.
 
 A plugin exposes no values: `leaf.name` read as a value is a load error. For "myself" a
@@ -1319,10 +1329,8 @@ The daemon's settings are the `daemon` block of `package main`.
   while `listen` wants a numeric one.
 - `afkd top` reads no file: it attaches over the local socket or to an `@host[:port]`
   target, prompts for the password when that daemon wants one, answers its built-in keys
-  (`?` lists them) and paints 24-bit under `COLORTERM=truecolor` or `COLORTERM=24bit`,
-  else 16 colours, and none under `NO_COLOR`. A daemon call's `password` is only the one it
-  writes: `daemon=afkd.connect("orion")` with none dials with none, and a gated daemon
-  returns an error rather than a prompt.
+  (`?` lists them) and paints 24-bit under `COLORTERM=truecolor` or `COLORTERM=24bit`, else
+  16 colours, and none under `NO_COLOR`.
 
 ```conf
 import "std:env"
@@ -1435,9 +1443,9 @@ backup :: service(daily) {
   env      { BACKUP_DEST: "/srv/backups" }
 
   on_run proc(run: afkd.Run) {
-    made := fs.make_dir("/srv/backups/daily", parents=true)
-    if made != nil {
-      fail("cannot make the backup dir: #{made.message}")
+    match fs.make_dir("/srv/backups/daily", parents=true) {
+      .ok(_) => { }
+      .err(made) => fail("cannot make the backup dir: #{made.message}")
     }
     $(timeout=30m) ./backup.sh
     _ = fs.remove_file("/srv/data/.lock", force=true)
@@ -1465,8 +1473,9 @@ vite :: service(interval) {
   }
 
   on_run proc(run: afkd.Run) {
-    if sh("curl -fsS http://localhost:5173/", timeout=10s).error != nil {
-      fail("vite stopped answering")
+    match sh("curl -fsS http://localhost:5173/", timeout=10s) {
+      .ok(_) => { }
+      .err(_) => fail("vite stopped answering")
     }
   }
 

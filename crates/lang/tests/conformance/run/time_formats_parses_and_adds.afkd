@@ -12,16 +12,24 @@ stamp :: service(manual) {
     t := time.from_unix(n)
     layout := "%Y-%m-%d %H:%M:%S %:z %u %j %a %b — 日本 ✓"
     shown := time.format(t, layout)
-    same := sh("test \"$(LC_ALL=C date -d @#{n} '+#{layout}')\" = '#{shown}'")
-    if same.error != nil { fail("#{shown} is not what date writes") }
-    day := sh("test \"$(date -d @#{n} +%u)\" = #{time.weekday(t)}")
-    if day.error != nil { fail("weekday #{time.weekday(t)} is not date's") }
+    match sh("test \"$(LC_ALL=C date -d @#{n} '+#{layout}')\" = '#{shown}'") {
+      .ok(_) => { }
+      .err(same) => fail("#{shown} is not what date writes")
+    }
+    match sh("test \"$(date -d @#{n} +%u)\" = #{time.weekday(t)}") {
+      .ok(_) => { }
+      .err(day) => fail("weekday #{time.weekday(t)} is not date's")
+    }
     today := time.to_unix(time.today())
-    midnight := sh("test \"$(date -d \"$(date +%F)\" +%s)\" = #{today}")
-    if midnight.error != nil { fail("today #{today} is not date's midnight") }
+    match sh("test \"$(date -d \"$(date +%F)\" +%s)\" = #{today}") {
+      .ok(_) => { }
+      .err(midnight) => fail("today #{today} is not date's midnight")
+    }
     local := time.parse("2026-10-30 18:05", "%Y-%m-%d %H:%M") ?? fail("a local parse failed")
-    back := sh("test \"$(date -d '2026-10-30 18:05' +%s)\" = #{time.to_unix(local)}")
-    if back.error != nil { fail("a local parse is not date's") }
+    match sh("test \"$(date -d '2026-10-30 18:05' +%s)\" = #{time.to_unix(local)}") {
+      .ok(_) => { }
+      .err(back) => fail("a local parse is not date's")
+    }
 
     match time.parse(" 2026-10-30 18:05 +01:00\n", "%Y-%m-%d %H:%M %:z") {
       .ok(p) => $ echo #{time.to_unix(p)}

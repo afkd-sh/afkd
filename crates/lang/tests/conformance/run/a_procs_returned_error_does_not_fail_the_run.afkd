@@ -1,21 +1,21 @@
 // case: run
 // spec: 7.9, 14.2
-// So is a proc that returns a package's error: a non-nil one is dropped on its own line,
-// and read when assigned. `logs/` is missing, so the directory cannot be made.
+// So is a proc that returns a write's result: a failed one is dropped on its own line, and
+// read when matched. `logs/` is missing, so the directory cannot be made.
 import "afkd"; import "service:manual"; import "std:fs"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     make("logs/今日 ✓") // warning: never used
     $ echo next
-    err := make("logs/今日 ✓")
-    if err != nil {
-      $ echo #{err.path}
+    match make("logs/今日 ✓") {
+      .ok(_) => { }
+      .err(err) => $ echo #{err.path}
     }
     $ echo after
   }
 }
 
-make :: proc(p: str) -> fs.Error? {
+make :: proc(p: str) -> Result[nil, fs.Error] {
   fs.make_dir(p)
 }

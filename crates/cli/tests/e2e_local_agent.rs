@@ -38,14 +38,17 @@ worker :: service(interval) {{
   keep_runs always
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f {DONE}").error == nil {{
-      m := fs.read_file("model.txt") ?? fail("cannot read model.txt")
-      writer := claude.agent(model=str.trim(m), timeout=5m)
-      match writer("write one line about the repo — 一行 ✓") {{
-        .ok(_) => {{ }}
-        .err(e) => fail(e.message)
+    match sh("test ! -f {DONE}") {{
+      .ok(_) => {{
+        m := fs.read_file("model.txt") ?? fail("cannot read model.txt")
+        writer := claude.agent(model=str.trim(m), timeout=5m)
+        match writer("write one line about the repo — 一行 ✓") {{
+          .ok(_) => {{ }}
+          .err(e) => fail(e.message)
+        }}
+        $ touch {DONE}
       }}
-      $ touch {DONE}
+      .err(_) => {{ }}
     }}
   }}
 }}

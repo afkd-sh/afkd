@@ -16,7 +16,7 @@ nightly :: service(daily) {
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_done { // error: slot "on_done" needs proc and its parameters // hint: write on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) { … }
-    kanban.comment(card, "landed in #{outcome.duration} ✓") // warning: the kanban.Error? that kanban.comment returns is never used // hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
+    kanban.comment(card, "landed in #{outcome.duration} ✓") // warning: the Result[nil, kanban.Error] that kanban.comment returns is never used // hint: match it, as in match kanban.comment(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)
   }
   on_run proc(run: afkd.Run, card: kanban.Card) { }
 }

@@ -3,7 +3,8 @@
 import "std:str"
 
 main :: proc(args: List[str]) {
-  for line in str.lines(sh("git branch --list --no-color").stdout) {
+  branches := sh("git branch --list --no-color") ?? fail("cannot list the branches")
+  for line in str.lines(branches.stdout) {
     branch := str.trim(str.replace(line, "*", ""))
     stale := str.contains(str.lower(branch), "wip") || str.ends_with(branch, "-old")
     if str.starts_with(branch, "afk-") && !stale {

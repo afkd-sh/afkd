@@ -6,19 +6,22 @@ builder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Ran :: struct {
-  result: afkd.Process_Result,
+  result: Result[afkd.Process_Result, afkd.Process_Error],
   replies: List[Result[str, claude.Error]],
   last: Result[str, codex.Error]?,
 }
 
-check :: proc(r: afkd.Process_Result) -> bool {
-  if r.error != nil {
-    $ notify "tests failed: #{r.error.message}"
+check :: proc(r: Result[afkd.Process_Result, afkd.Process_Error]) -> bool {
+  match r {
+    .ok(_) => true
+    .err(e) => {
+      $ notify "tests failed: #{e.message}"
+      false
+    }
   }
-  r.error == nil
 }
 
-fetch :: proc() -> (int, fs.Error?) {
+fetch :: proc() -> (int, Result[nil, fs.Error]) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
 
@@ -30,17 +33,17 @@ draft :: proc(task: str) -> Result[str, claude.Error] {
   builder(task)
 }
 
-settle :: proc(r: fs.Error? = nil) -> str {
-  if r != nil {
-    return r.message
+settle :: proc(r: Result[nil, fs.Error]? = nil) -> str {
+  match r ?? .ok(nil) {
+    .ok(_) => "nothing failed"
+    .err(e) => e.message
   }
-  "nothing failed"
 }
 
-tally :: proc(runs: List[Ran], made: Map[fs.Error?]) -> int {
+tally :: proc(runs: List[Ran], made: Map[Result[nil, fs.Error]]) -> int {
   n := 0
   for ran in runs {
-    if ran.result.error == nil && len(ran.replies) > 0 {
+    if check(ran.result) && len(ran.replies) > 0 {
       n += len(ran.replies[0] ?? "")
     }
     last := ran.last
@@ -59,6 +62,6 @@ site :: service(manual) {
     made["logs"] = fs.make_dir("/var/log/ログ 📦")
     ran := Ran{ result: sh("make lint"), replies: [ draft("fix the lint"), builder("again") ], last: reviewer("review it") }
     plain := ask(reviewer, "summarise #{run.id}")
-    $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{plain ?? ""} #{ran.result.code}"
+    $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{plain ?? ""} #{check(ran.result)}"
   }
 }

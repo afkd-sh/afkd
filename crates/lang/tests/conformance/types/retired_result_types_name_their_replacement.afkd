@@ -8,25 +8,39 @@ ran :: proc(p: afkd.Process_Result) { }
 typo :: proc(e: fs.Eror) { } // error: unknown type "fs.Eror" // hint: did you mean "fs.Error"?
 odd :: proc(w: kanban.Widget, e: kanban.Error?) { } // error: plugin kanban has no handle type "Widget" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
 
+// An error a config holds of its own is still optional, and still no result.
+same :: proc(a: fs.Error?, b: fs.Error?, moved: kanban.Error?) -> bool {
+  if moved { // error: a condition is a bool, found kanban.Error? // hint: compare it with nil: moved != nil
+    return false
+  }
+  a == b // error: fs.Error? values cannot be compared // hint: an error compares only with nil: a != nil
+}
+
 develop :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_run proc(run: afkd.Run, card: kanban.Card) {
-    if fs.make_dir("cache ünï").ok { // error: fs.Error? has no field "ok" // hint: a call that can fail returns its error, nil when it worked: copy it into a local, err := fs.make_dir("cache ünï"), then test err == nil, and read err.message once err != nil
+    if fs.make_dir("cache ünï").ok { // error: Result[nil, fs.Error] has no field "ok" // hint: read the error with match: match fs.make_dir("cache ünï") { .ok(_) => { }; .err(e) => … }
       $ echo made
     }
     err := fs.remove_dir("old/日本", recursive=true)
-    err2 := fs.remove_file("old/notes — 古い.txt")
-    if err != nil {
-      // error-next: fs.Error has no field "error" // hint: it is the error itself: read err.message
-      $ echo #{err.error}
-      // error-next: cannot interpolate an fs.Error // hint: interpolate one of its fields: #{err.<field>}
-      $ echo "failed: #{err}"
+    if err != nil { // error: Result[nil, fs.Error] values cannot be compared // hint: read a result with match or ??
+      // error-next: Result[nil, fs.Error] has no field "message" // hint: read the error with match: match err { .ok(_) => { }; .err(e) => … }
+      $ echo #{err.message}
     }
-    if err == err2 { // error: fs.Error? values cannot be compared // hint: an error compares only with nil: err != nil
-      $ echo same
+    match fs.remove_file("old/notes — 古い.txt") {
+      .ok(_) => { }
+      .err(gone) => {
+        // error-next: fs.Error has no field "error" // hint: it is the error itself: read gone.message
+        $ echo #{gone.error}
+        // error-next: cannot interpolate an fs.Error // hint: interpolate one of its fields: #{gone.<field>}
+        $ echo "failed: #{gone}"
+        if gone == gone { // error: fs.Error values cannot be compared // hint: an error never compares: compare its fields, as in gone.message
+          $ echo same
+        }
+      }
     }
     moved := kanban.move_to(card, "Done ✓")
-    if moved { // error: a condition is a bool, found kanban.Error? // hint: compare it with nil: moved != nil
+    if moved { // error: a condition is a bool, found Result[nil, kanban.Error] // hint: match it: match moved { .ok(_) => …; .err(e) => … }
       $ echo moved
     }
   }

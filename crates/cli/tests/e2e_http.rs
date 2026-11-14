@@ -73,24 +73,27 @@ caller :: service(interval) {{
   keep_runs always
 
   on_run proc(run: afkd.Run) {{
-    if sh("test -f done.marker").error != nil {{
-      lines: List[str] = [ ]
-      with sandbox(off_box) {{
+    match sh("test -f done.marker") {{
+      .ok(_) => {{ }}
+      .err(_) => {{
+        lines: List[str] = [ ]
+        with sandbox(off_box) {{
+          lines += [ ping() ]
+        }}
+        with sandbox(other_port) {{
+          lines += [ ping() ]
+        }}
+        with sandbox(local) {{
+          lines += [ ping() ]
+        }}
         lines += [ ping() ]
+        out := ""
+        for line in lines {{
+          out = out + line + "\n"
+        }}
+        _ = fs.write_file("http.out", out)
+        $ touch done.marker
       }}
-      with sandbox(other_port) {{
-        lines += [ ping() ]
-      }}
-      with sandbox(local) {{
-        lines += [ ping() ]
-      }}
-      lines += [ ping() ]
-      out := ""
-      for line in lines {{
-        out = out + line + "\n"
-      }}
-      _ = fs.write_file("http.out", out)
-      $ touch done.marker
     }}
   }}
 }}

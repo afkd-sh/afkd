@@ -2,15 +2,15 @@ import "std:fs"; import "std:git"
 
 calls :: proc() {
   ok := false
-  sh("cargo test", timout=5m) // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // error: sh has no parameter "timout" // hint: did you mean "timeout"?
-  deploy() // error: missing arguments target and version of deploy // note: deploy is declared here (apps/procs.afkd:11)
-  deploy("staging") // error: missing argument version of deploy // note: deploy is declared here (apps/procs.afkd:11)
+  sh("cargo test", timout=5m) // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…) // error: sh has no parameter "timout" // hint: did you mean "timeout"?
+  deploy() // error: missing arguments target and version of deploy // note: deploy is declared here (apps/procs.afkd:14)
+  deploy("staging") // error: missing argument version of deploy // note: deploy is declared here (apps/procs.afkd:14)
   ok = git.is_merged("HEAD") ?? false // error: missing argument into of git.is_merged
-  sh("ls", cwd=".", cwd="/tmp") // error: cwd is passed twice // note: the first is here (apps/args.afkd:9) // hint: remove one of them // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
+  sh("ls", cwd=".", cwd="/tmp") // error: cwd is passed twice // note: the first is here (apps/args.afkd:9) // hint: remove one of them // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
   ok = retry("cargo test", cmd="cargo build") // error: cmd is passed twice // note: the first is here (apps/args.afkd:10) // hint: remove one of them
   ok = retry(cmd="cargo test") // error: cmd is positional // hint: pass it in its place
-  sh("cargo test", 5m) // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // error: timeout is named-only // hint: pass it by name: timeout=5m
-  sh(cwd="/tmp", "ls") // warning: the afkd.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…) // error: a positional argument cannot follow a named one // hint: pass positional arguments first
+  sh("cargo test", 5m) // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…) // error: timeout is named-only // hint: pass it by name: timeout=5m
+  sh(cwd="/tmp", "ls") // warning: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…) // error: a positional argument cannot follow a named one // hint: pass positional arguments first
   text := fs.read_file("a.md", "b.md") ?? "" // error: fs.read_file takes 1 positional argument // hint: remove the extra argument
   ok = retry(5) // error: expected str, found int // note: parameter cmd of retry is declared here (apps/procs.afkd:3) // hint: write "5"
   ok = retry("cargo test", 5, pause=1s)

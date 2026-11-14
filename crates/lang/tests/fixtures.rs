@@ -8,8 +8,8 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::ast::{
-    DeclValue, DefKind, ExprKind, ForIter, ImportKind, Item, SettingValue, Stmt, StmtKind,
-    TypeKind, UnaryOp,
+    DeclValue, DefKind, ExprKind, ForIter, ImportKind, Item, SettingValue, StmtKind, TypeKind,
+    UnaryOp,
 };
 use afkd_lang::{parse, Parsed};
 
@@ -176,14 +176,11 @@ fn the_complete_example_parses_clean() {
         .map(|p| (p.name.name.as_str(), p.ty.is_some()))
         .collect();
     assert_eq!(params, [("card", true)]);
-    // Each action's error is checked: `err := kanban.….(…)`, then `if err != nil { fail(…) }`.
-    assert_eq!(on_claim.body.stmts.len(), 4);
-    assert!(on_claim.body.stmts.chunks(2).all(|pair| matches!(
-        pair,
-        [
-            Stmt { kind: StmtKind::Let { value, .. }, .. },
-            Stmt { kind: StmtKind::If(_), .. },
-        ] if matches!(value.kind, ExprKind::Call { .. })
+    // Each action's result is matched: `match kanban.….(…) { .ok(_) => { }; .err(e) => fail(…) }`.
+    assert_eq!(on_claim.body.stmts.len(), 2);
+    assert!(on_claim.body.stmts.iter().all(|stmt| matches!(
+        &stmt.kind,
+        StmtKind::Match(m) if matches!(m.value.kind, ExprKind::Call { .. })
     )));
     let SettingValue::Slot(on_done) = setting("on_done") else {
         panic!("on_done is a code slot")
@@ -279,9 +276,11 @@ fn the_complete_example_reads_as_written() {
     assert_eq!(
         excerpt(SELFDEV, "prep"),
         r#"prep :: proc()
-  fetched := git.fetch("origin", "master")
-  if (fetched.error != nil)
-    fail("git fetch: #{fetched.error.message}")
+  match git.fetch("origin", "master")
+    .ok(_) =>
+      {block}
+    .err(fetched) =>
+      fail("git fetch: #{fetched.message}")
   $ git reset --hard
   $ git checkout -B master origin/master
   $ rm -f $AFKD_SCRATCH_DIR/plan.md $AFKD_SCRATCH_DIR/*.ok \\\n      $AFKD_SCRATCH_DIR/*.blocked $AFKD_SCRATCH_DIR/*-feedback.md
@@ -290,9 +289,11 @@ fn the_complete_example_reads_as_written() {
     assert_eq!(
         excerpt(SELFDEV, "discuss_task"),
         r#"discuss_task :: proc()
-  fetched := git.fetch("origin", "master")
-  if (fetched.error != nil)
-    fail("git fetch: #{fetched.error.message}")
+  match git.fetch("origin", "master")
+    .ok(_) =>
+      {block}
+    .err(fetched) =>
+      fail("git fetch: #{fetched.message}")
   with git.worktree("origin/master")
     match discusser(DISCUSS_PROMPT)
       .ok(_) =>
@@ -314,30 +315,44 @@ fn the_complete_example_reads_as_written() {
     assert_eq!(
         hooks,
         r#"  on_claim(card: kanban.Card)
-    added := kanban.add_member(card)
-    if (added != nil)
-      fail("kanban.add_member: #{added.message}")
-    moved := kanban.move_to(card, "In Progress", at=.top)
-    if (moved != nil)
-      fail("kanban.move_to: #{moved.message}")
+    match kanban.add_member(card)
+      .ok(_) =>
+        {block}
+      .err(added) =>
+        fail("kanban.add_member: #{added.message}")
+    match kanban.move_to(card, "In Progress", at=.top)
+      .ok(_) =>
+        {block}
+      .err(moved) =>
+        fail("kanban.move_to: #{moved.message}")
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
-    moved := kanban.move_to(card, "Review", at=.top)
-    if (moved != nil)
-      fail("kanban.move_to: #{moved.message}")
-    commented := kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
-    if (commented != nil)
-      fail("kanban.comment: #{commented.message}")
+    match kanban.move_to(card, "Review", at=.top)
+      .ok(_) =>
+        {block}
+      .err(moved) =>
+        fail("kanban.move_to: #{moved.message}")
+    match kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
+      .ok(_) =>
+        {block}
+      .err(commented) =>
+        fail("kanban.comment: #{commented.message}")
   on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
-    commented := kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
-    if (commented != nil)
-      fail("kanban.comment: #{commented.message}")
+    match kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
+      .ok(_) =>
+        {block}
+      .err(commented) =>
+        fail("kanban.comment: #{commented.message}")
   on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
-    moved := kanban.move_to(card, "Backlog", at=.bottom)
-    if (moved != nil)
-      fail("kanban.move_to: #{moved.message}")
-    labelled := kanban.add_label(card, "Problem")
-    if (labelled != nil)
-      fail("kanban.add_label: #{labelled.message}")
+    match kanban.move_to(card, "Backlog", at=.bottom)
+      .ok(_) =>
+        {block}
+      .err(moved) =>
+        fail("kanban.move_to: #{moved.message}")
+    match kanban.add_label(card, "Problem")
+      .ok(_) =>
+        {block}
+      .err(labelled) =>
+        fail("kanban.add_label: #{labelled.message}")
 "#
     );
     assert!(
@@ -450,7 +465,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r#"selfdev/selfdev.afkd:171:1: error: missing required setting "board" for service(kanban)
+        r#"selfdev/selfdev.afkd:175:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"

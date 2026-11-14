@@ -36,12 +36,15 @@ worker :: service(interval) {
   every 100ms
 
   on_run proc(run: afkd.Run) {
-    if sh("test ! -f done.marker").error == nil {
-      $ echo outside > outside.txt
-      with git.worktree("HEAD") {
-        $ echo leaked > leaked.txt
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        $ echo outside > outside.txt
+        with git.worktree("HEAD") {
+          $ echo leaked > leaked.txt
+        }
+        $ touch done.marker
       }
-      $ touch done.marker
+      .err(_) => { }
     }
   }
 }

@@ -84,9 +84,12 @@ worker :: service(interval) {{
   keep_runs always
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f done.marker").error == nil {{
-      codexer("post the reply")
-      $ touch done.marker
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        codexer("post the reply")
+        $ touch done.marker
+      }}
+      .err(_) => {{ }}
     }}
   }}
 }}

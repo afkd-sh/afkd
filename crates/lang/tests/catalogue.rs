@@ -527,6 +527,11 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  x: ! = fail(\"日本 ✓\")\n}\n",
         ),
         main_case(
+            "parser/nil_written_as_a_type",
+            "`nil` is a type only as a result's value type",
+            "Kept :: struct {\n  last: nil,\n  name: str,\n}\n\nX :: Kept{ last: nil, name: \"日本 ✓\" }\n",
+        ),
+        main_case(
             "parser/bang_made_optional",
             "`!` is never optional",
             "die :: proc(msg: str) -> !? {\n  fail(\"died: #{msg} — 日本 ✓\")\n}\n",
@@ -1454,7 +1459,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/proc_reaches_at_load",
             "cannot run at load",
-            "probe :: proc() -> str {\n  r := sh(\"uname -n\")\n  r.stdout\n}\n\nHOST :: probe()\n",
+            "probe :: proc() -> str {\n  r := sh(\"uname -n\") ?? fail(\"no host\")\n  r.stdout\n}\n\nHOST :: probe()\n",
         ),
         main_case(
             "consts/proc_fails_at_load",
@@ -1535,19 +1540,24 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/mismatch_return",
-            "expected bool, found fs.Error?",
+            "expected bool, found Result[nil, fs.Error]",
             "import \"std:fs\"\nmade :: proc() -> bool {\n  return fs.make_dir(\"/srv/キャッシュ\")\n}\n",
         )
         .bare("the message names both types; no one change turns one into the other"),
         main_case(
             "check/error_has_no_ok",
             "fs.Error? has no field \"ok\"",
-            "import \"std:fs\"\ngo :: proc() {\n  made := fs.make_dir(\"/srv/キャッシュ ✓\")\n  if made.ok {\n    $ echo made\n  }\n}\n",
+            "import \"std:fs\"\ngo :: proc(made: fs.Error?) {\n  if made.ok {\n    $ echo \"made /srv/キャッシュ ✓\"\n  }\n}\n",
+        ),
+        main_case(
+            "check/nil_of_a_result_compared",
+            "is always nil",
+            "import \"std:fs\"\ngo :: proc() {\n  match fs.make_dir(\"/srv/キャッシュ ✓\") {\n    .ok(made) => {\n      if made == nil {\n        $ echo made\n      }\n    }\n    .err(e) => fail(e.message)\n  }\n}\n",
         ),
         main_case(
             "check/ok_on_a_result",
             "afkd.Process_Result has no field \"ok\"",
-            "import \"afkd\"\ngo :: proc() -> bool {\n  built := sh(\"cargo build — 日本\")\n  return built.ok\n}\n",
+            "import \"afkd\"\ngo :: proc() -> bool {\n  built := sh(\"cargo build — 日本\") ?? fail(\"no build\")\n  return built.ok\n}\n",
         ),
         main_case(
             "check/default_not_known_at_load",
@@ -3205,7 +3215,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 431;
+const SITES: usize = 434;
 
 #[test]
 fn the_catalogue_covers_every_site() {

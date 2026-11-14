@@ -333,17 +333,17 @@ mod tests {
         assert_eq!(
             written_as(None, "sh"),
             "sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := \".\", \
-             ~env: Map[str] = { }) -> afkd.Process_Result"
+             ~env: Map[str] = { }) -> Result[afkd.Process_Result, afkd.Process_Error]"
         );
         assert_eq!(
             written_as(None, "exec"),
             "exec(argv: List[str], ~timeout := 10m, ~detached := false, ~capture := true, \
-             ~cwd := \".\", ~env: Map[str] = { }) -> afkd.Process_Result"
+             ~cwd := \".\", ~env: Map[str] = { }) -> Result[afkd.Process_Result, afkd.Process_Error]"
         );
         assert_eq!(
             written_as(Some("afkd"), "start"),
             "afkd.start(s: str, ~wait := false, ~timeout := 10m, ~daemon: afkd.Daemon? = nil) \
-             -> afkd.Daemon_Error?"
+             -> Result[nil, afkd.Daemon_Error]"
         );
         assert_eq!(
             written_as(Some("afkd"), "connect"),
@@ -352,7 +352,7 @@ mod tests {
         assert_eq!(
             written_as(Some("afkd"), "set_capacity"),
             "afkd.set_capacity(q: str, capacity: int, ~daemon: afkd.Daemon? = nil) -> \
-             afkd.Daemon_Error?"
+             Result[nil, afkd.Daemon_Error]"
         );
         assert_eq!(
             written_as(Some("git"), "is_merged"),
@@ -368,11 +368,11 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("git"), "push"),
-            "git.push(remote: str, ref: str, ~force := false) -> git.Error?"
+            "git.push(remote: str, ref: str, ~force := false) -> Result[nil, git.Error]"
         );
         assert_eq!(
             written_as(Some("git"), "add"),
-            "git.add(paths: List[str]) -> git.Error?"
+            "git.add(paths: List[str]) -> Result[nil, git.Error]"
         );
         assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\") -> !");
         assert_eq!(written_as(None, "delete_key"), "delete_key(m, key)");

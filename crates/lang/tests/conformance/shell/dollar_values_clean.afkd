@@ -2,19 +2,26 @@
 // spec: 7.11
 // The `// …` after each command is the shell's text.
 import "afkd"; import "service:manual"
-ship :: proc(name: str) -> afkd.Process_Result {
+ship :: proc(name: str) -> Result[afkd.Process_Result, afkd.Process_Error] {
   status := $ git status --porcelain
-  if status.stdout != "" { fail("dirty tree:\n#{status.stdout}") }
+  match status {
+    .ok(s) => {
+      if s.stdout != "" { fail("dirty tree:\n#{s.stdout}") }
+    }
+    .err(e) => fail("git status: #{e.message}")
+  }
 
   branch := $ git rev-parse --verify HEAD
   branch = $ git rev-parse --abbrev-ref HEAD
   _ = $ docker stop #{name}           // run it, ignore a failure
-  return $ cargo test --workspace     // in a proc returning afkd.Process_Result
+  return $ cargo test --workspace     // in a proc returning its result
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r := ship("web 日本")
-    $ echo #{r.code} #{r.stdout}
+    match ship("web 日本") {
+      .ok(r) => $ echo #{r.stdout}
+      .err(e) => $ echo #{e.code} #{e.stdout}
+    }
   }
 }

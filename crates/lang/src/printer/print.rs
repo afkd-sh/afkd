@@ -970,6 +970,7 @@ impl<'s> Printer<'s> {
                 format!("proc({}){}", params.join(", "), self.rets(&slot.rets))
             }
             TypeKind::Never => "!".into(),
+            TypeKind::Nil => "nil".into(),
             TypeKind::Error => self.slice(ty.span).to_owned(),
         }
     }

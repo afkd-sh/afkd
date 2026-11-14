@@ -6,7 +6,7 @@ import "afkd"; import "service:manual"; import "std:json"
 
 catalog :: service(manual) {
   on_run proc(run: afkd.Run) {
-    page := sh("printf '%s' '{\"items\":[{\"id\":7}]}'")
+    page := sh("printf '%s' '{\"items\":[{\"id\":7}]}'") ?? fail("no page")
     match json.strings(page.stdout, "items[].id") {
       .ok(ids) => $ echo #{len(ids)}
       .err(err) => {

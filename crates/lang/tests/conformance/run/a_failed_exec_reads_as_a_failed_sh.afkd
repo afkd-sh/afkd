@@ -10,8 +10,12 @@ site :: service(manual) {
     b := exec([ "afkd-conformance-no-such-command" ])
     sh("afkd-conformance-no-such-command") // warning: never used
     exec([ "afkd-conformance-no-such-command" ]) // warning: never used
-    if a.error != nil && b.error != nil {
-      $ echo #{a.code} #{a.error.message} / #{b.code} #{b.error.message}
+    match a {
+      .ok(_) => { }
+      .err(ae) => match b {
+        .ok(_) => { }
+        .err(be) => $ echo #{ae.code} #{ae.message} / #{be.code} #{be.message}
+      }
     }
   }
 }

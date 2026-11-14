@@ -1,9 +1,11 @@
 // case: fail
 // spec: 5.4, 5.7, 5.10, 9.3
-// A process result's and an outcome's `error` is a typed error of its own domain, nil when
-// it worked: tested against nil, never interpolated, never compared. The `error` of a local
-// or parameter narrows as the local would; a field path's, a call's and an item's does not.
-// A failed agent call's error is its result's `.err`, of its kind's domain.
+// A failure is an error of its own domain. A process call's is the `.err` of its result, an
+// `afkd.Process_Error` that carries the program's status and output beside its message, and
+// its `.ok` the `afkd.Process_Result` of what the program gave. An outcome's is its `error`,
+// nil when the run worked: tested against nil, never interpolated, never compared, and
+// narrowed read off a local or parameter, never off an item. A failed agent call's error is
+// its result's `.err`, of its kind's domain.
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 import "@test/kanban"
@@ -11,76 +13,73 @@ import "@test/kanban"
 writer :: claude.agent()
 reviewer :: codex.agent()
 
-Ran :: struct { result: afkd.Process_Result }
+Ran :: struct { result: Result[afkd.Process_Result, afkd.Process_Error] }
 
 typed :: proc(fast: kanban.Fast_Agent, outcome: afkd.Outcome) {
   r := sh("cargo test — 日本")
   reply: Result[str, claude.Error] = writer("summarise ✓")
   codex_reply: Result[str, codex.Error] = reviewer("review")
   k: Result[str, kanban.Error] = fast("triage")
-  e: afkd.Process_Error? = r.error
   o: afkd.Error? = outcome.error
-  w: claude.Error? = r.error // error: expected claude.Error?, found afkd.Process_Error? // note: local w is declared here (daemon.afkd:23)
-  _ = r.err // error: afkd.Process_Result has no field "err" // hint: did you mean "error"?
-  if e != nil && o != nil && w != nil { fail(e.message) }
+  match r {
+    .ok(p) => $ echo "#{p.stdout}#{p.stderr} #{p.duration}"
+    .err(e) => {
+      w: claude.Error = e // error: expected claude.Error, found afkd.Process_Error
+      $ echo "#{e.message} #{e.code} #{e.stdout}#{e.stderr} #{e.duration} #{w.message}"
+    }
+  }
+  if o != nil { fail(o.message) }
   $ echo "#{reply ?? ""} #{codex_reply ?? ""} #{k ?? ""}"
 }
 
+// What a process result carried of its own before is read off the call's result now.
 unchecked :: proc() {
   r := sh("make")
-  // error-next: cannot interpolate an afkd.Process_Error? // hint: r.error is nil when the call worked: check it first, then read a field: if r.error != nil { … #{r.error.message} … }
+  // error-next: Result[afkd.Process_Result, afkd.Process_Error] has no field "error" // hint: the .err carries the failure: match r { .ok(p) => …; .err(e) => … e.message … }
   $ echo "#{r.error}"
-  // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
-  $ echo #{r.error.message}
+  // error-next: Result[afkd.Process_Result, afkd.Process_Error] has no field "code" // hint: the .err carries the failure: match r { .ok(p) => …; .err(e) => … e.code … }
+  $ echo #{r.code}
+  // error-next: Result[afkd.Process_Result, afkd.Process_Error] has no field "stdout" // hint: read it off either side: match r { .ok(p) => … p.stdout …; .err(e) => … e.stdout … }
+  $ echo #{r.stdout}
   s := sh("make lint")
-  if r.error == s.error { return } // error: afkd.Process_Error? values cannot be compared
+  if r == s { return } // error: Result[afkd.Process_Result, afkd.Process_Error] values cannot be compared // hint: read a result with match or ??
+  match s {
+    .ok(p) => {
+      // error-next: afkd.Process_Result has no field "code" // hint: it is what worked: the failure is its call's .err, as in .err(e) => … e.code …
+      $ echo #{p.code}
+      // error-next: afkd.Process_Result has no field "ok" // hint: it is what worked: the failure is its call's .err, as in .err(e) => … e.message …
+      $ echo #{p.ok}
+      // error-next: afkd.Process_Result has no field "exit" // hint: its fields are stdout, stderr and duration
+      $ echo #{p.exit}
+    }
+    .err(e) => {
+      if e == e { return } // error: afkd.Process_Error values cannot be compared // hint: an error never compares: compare its fields, as in e.message
+    }
+  }
 }
 
 checked :: proc() {
-  r := sh("exit 3")
-  if r.error != nil {
-    $ echo "#{r.error.message} #{r.error.code}"
+  match sh("exit 3") {
+    .ok(_) => $ echo worked
+    .err(e) => {
+      if e.code > 1 { fail("exit #{e.code}: #{e.message}") }
+    }
   }
   match writer("go") {
     .ok(_) => { }
     .err(err) => fail(err.message)
   }
-  if r.error == nil {
-    $ echo worked
-  } else {
-    $ echo #{r.error.message}
-  }
-  if r.error != nil && r.error.code > 1 { fail("exit #{r.error.code}") }
 }
 
 after_a_return :: proc(outcome: afkd.Outcome) {
-  r := sh("exit 3")
-  if r.error == nil { return }
-  $ echo "#{r.error.message} #{r.error.code}"
-  if outcome.error == nil { fail("the run worked") }
+  if outcome.error == nil { return }
   $ echo #{outcome.error.message}
 }
 
-after_a_fail :: proc() {
-  r := sh("exit 3")
-  if r.error != nil { fail(r.error.message) }
-  // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
-  $ echo #{r.error.message}
-}
-
-through_an_optional :: proc(p: afkd.Process_Result?) {
-  if p != nil {
-    if p.error != nil { fail(p.error.message) }
-  }
-}
-
-assigned :: proc() {
-  r := sh("exit 3")
-  if r.error != nil {
-    r = sh("true")
-    // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
-    $ echo #{r.error.message}
-  }
+after_a_fail :: proc(outcome: afkd.Outcome) {
+  if outcome.error != nil { fail(outcome.error.message) }
+  // error-next: cannot read .message of an afkd.Error?, which may be nil
+  $ echo #{outcome.error.message}
 }
 
 codex_fields :: proc() {
@@ -93,18 +92,14 @@ codex_fields :: proc() {
   }
 }
 
-not_narrowed :: proc(ran: Ran, rs: List[afkd.Process_Result]) {
-  if ran.result.error != nil {
-    // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: copy it into a local and check that: x := ran.result.error, then if x != nil { … }
-    $ echo #{ran.result.error.message}
+not_narrowed :: proc(ran: Ran, outcomes: List[afkd.Outcome]) {
+  if outcomes[0].error != nil {
+    // error-next: cannot read .message of an afkd.Error?, which may be nil // hint: copy it into a local and check that: x := outcomes[0].error, then if x != nil { … }
+    $ echo #{outcomes[0].error.message}
   }
-  if sh("make").error != nil {
-    // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: copy it into a local and check that: x := sh("make").error, then if x != nil { … }
-    $ echo #{sh("make").error.message}
-  }
-  if rs[0].error != nil {
-    // error-next: cannot read .message of an afkd.Process_Error?, which may be nil // hint: copy it into a local and check that: x := rs[0].error, then if x != nil { … }
-    $ echo #{rs[0].error.message}
+  match ran.result {
+    .ok(_) => { }
+    .err(e) => $ echo #{e.message}
   }
 }
 
@@ -114,8 +109,6 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     unchecked()
     checked()
-    after_a_fail()
-    assigned()
     codex_fields()
   }
 }

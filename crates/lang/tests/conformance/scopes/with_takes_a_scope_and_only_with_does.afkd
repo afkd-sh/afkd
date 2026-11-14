@@ -8,7 +8,7 @@ scoped :: proc() {
   with 3 { // error: with takes an afkd.Scope, found int // hint: with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
     $ true
   }
-  with sh("make") { // error: with takes an afkd.Scope, found afkd.Process_Result // hint: with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
+  with sh("make") { // error: with takes an afkd.Scope, found Result[afkd.Process_Result, afkd.Process_Error] // hint: with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
     $ true
   }
   git.worktree("origin/master") // error: an afkd.Scope is valid only directly after with // hint: enter it: with git.worktree("origin/master") { … }

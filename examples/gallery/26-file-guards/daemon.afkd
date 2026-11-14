@@ -24,8 +24,10 @@ ingest :: service(interval) {
   // Idempotent setup: `parents=true` makes the whole tree and succeeds when it
   // already exists, so a restart runs `on_start` again safely.
   on_start proc() {
-    err := fs.make_dir("var/cache", parents=true)
-    if err != nil { fail("cannot make var/cache: #{err.message}") }
+    match fs.make_dir("var/cache", parents=true) {
+      .ok(_) => { }
+      .err(err) => fail("cannot make var/cache: #{err.message}")
+    }
   }
 
   // Gates the run on its preconditions: the inputs dir must exist AND be a directory,

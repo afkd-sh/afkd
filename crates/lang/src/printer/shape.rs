@@ -424,7 +424,8 @@ fn ty(t: &mut Type) {
         | TypeKind::Bool
         | TypeKind::String
         | TypeKind::Duration
-        | TypeKind::Never => {}
+        | TypeKind::Never
+        | TypeKind::Nil => {}
     }
 }
 

@@ -487,9 +487,8 @@ impl<'a> Named<'a> for Local<'a> {
 }
 
 /// A `T?` local known not to be `nil` (§5.7), by a condition the walk is under or an
-/// `if x == nil { return }` before it; or the `error` of a local process result, reply or
-/// outcome, or the `value` of a local reply, known the same way, whose fields are
-/// read-only.
+/// `if x == nil { return }` before it; or the `error` of a local outcome, known the same
+/// way, whose fields are read-only.
 #[derive(Clone)]
 struct Narrowed<'a> {
     name: &'a str,
@@ -497,7 +496,7 @@ struct Narrowed<'a> {
     at: Span,
     /// Cleared by an assignment to the local, from there on.
     live: bool,
-    /// The local's field that is not `nil`, `error` or `value`; `None` for the local
+    /// The local's field that is not `nil`, an outcome's `error`; `None` for the local
     /// itself.
     field: Option<&'a str>,
 }
@@ -569,7 +568,7 @@ impl<'a> Scope<'a> {
     }
 
     /// Whether `expr` is a field of a local that a nil check of it narrows (§5.7): the
-    /// `error` of a process result, reply or outcome, or the `value` of a reply.
+    /// `error` of an outcome.
     fn narrows_field(&self, expr: &Expr) -> bool {
         let ExprKind::Field {
             base,
@@ -2998,9 +2997,13 @@ impl<'a> Checker<'a> {
                 want.non_nil().clone()
             }
             None => {
-                let got = match self.expr(sc, value, None, VALUE) {
-                    Type::Unknown | Type::Never => None,
-                    got => Some(got),
+                let got = if ok && is_nil(value) {
+                    Some(Type::Nil)
+                } else {
+                    match self.expr(sc, value, None, VALUE) {
+                        Type::Unknown | Type::Never => None,
+                        got => Some(got),
+                    }
                 };
                 let shown = snippet(self.text(sc.file, call.span));
                 let (message, hint) = if ok {
@@ -3307,15 +3310,20 @@ impl<'a> Checker<'a> {
             }
             let ((ok, ok_body), (err, err_body)) = (arm(ok, "v", assigns), arm(err, "e", assigns));
             let shown = snippet(self.text(sc.file, value.span));
+            let arms = format!(".ok({ok}) => {ok_body}; .err({err}) => {err_body}");
+            // A `$` command is the whole right side of its line, so it is named to be matched.
+            let hint = if matches!(value.kind, ExprKind::Shell(_)) {
+                format!("give it one name and match that: r := {shown}, then match r {{ {arms} }}")
+            } else {
+                format!("match it: match {shown} {{ {arms} }}")
+            };
             self.push(
                 sc.file,
                 Diagnostic::error(
                     value.span,
                     format!("{shown} gives one {result}, not {n} values"),
                 )
-                .hint(format!(
-                    "match it: match {shown} {{ .ok({ok}) => {ok_body}; .err({err}) => {err_body} }}"
-                )),
+                .hint(hint),
             );
         } else if types != [Type::Unknown] {
             let shown = snippet(self.text(sc.file, value.span));
@@ -3613,14 +3621,15 @@ impl<'a> Checker<'a> {
         }
         let shown = self.text(sc.file, cond.span);
         let hint = match &ty {
-            Type::ProcessResult | Type::Outcome => {
-                format!("test whether it failed: {shown}.error != nil")
-            }
+            Type::Outcome => format!("test whether it failed: {shown}.error != nil"),
             Type::String => format!("compare it: {shown} != \"\""),
             Type::Int => format!("compare it: {shown} > 0"),
             Type::Float => format!("compare it: {shown} > 0.0"),
             Type::Duration => format!("compare it: {shown} > 0s"),
             Type::List(_) | Type::Map(_) => format!("test its length: len({shown}) > 0"),
+            Type::Result(value, _) if **value == Type::Nil => {
+                format!("match it: match {shown} {{ .ok(_) => …; .err(e) => … }}")
+            }
             Type::Result(..) => format!("read it with match, or give a fallback: {shown} ?? …"),
             Type::Optional(inner) if **inner == Type::Bool => {
                 format!("{shown} may be nil: give a fallback, {shown} ?? false")
@@ -3666,7 +3675,8 @@ impl<'a> Checker<'a> {
             ExprKind::Duration { .. } => Type::Duration,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Nil => match expected {
-                Some(ty @ (Type::Optional(_) | Type::Unknown)) => ty.clone(),
+                // A `T?`, or the value of a result that gives nothing, `.ok(nil)`.
+                Some(ty @ (Type::Optional(_) | Type::Nil | Type::Unknown)) => ty.clone(),
                 // Beside a `fail(…)`, which gives no type.
                 Some(Type::Never) => Type::Unknown,
                 Some(ty) => {
@@ -3686,7 +3696,7 @@ impl<'a> Checker<'a> {
             ExprKind::Str(lit) => self.string(sc, lit),
             ExprKind::Shell(line) => {
                 self.shell_line(sc, line);
-                Type::ProcessResult
+                Type::process()
             }
             ExprKind::SelfRef => match (sc.site, &sc.code) {
                 (Site::Code, Code::Slot { .. }) => Type::Service,
@@ -3976,7 +3986,7 @@ impl<'a> Checker<'a> {
         pos: Pos,
         why: Why<'_>,
     ) -> Type {
-        if is_nil(expr) && !matches!(expected, Type::Optional(_) | Type::Unknown) {
+        if is_nil(expr) && !matches!(expected, Type::Optional(_) | Type::Nil | Type::Unknown) {
             self.nil_mismatch(sc, expr, expected, why);
             return Type::Unknown;
         }
@@ -4377,7 +4387,7 @@ impl<'a> Checker<'a> {
                         Type::Optional(ref inner) if matches!(**inner, Type::Error(_)) => {
                             let x = snippet(self.text(sc.file, value.span));
                             format!(
-                                "{x} is nil when the call worked: check it first, then read a field: if {x} != nil {{ … #{{{x}.message}} … }}"
+                                "{x} may be nil: check it first, then read a field: if {x} != nil {{ … #{{{x}.message}} … }}"
                             )
                         }
                         Type::Proc(_) => {
@@ -4844,6 +4854,15 @@ impl<'a> Checker<'a> {
             return;
         }
         let shown = snippet(self.text(sc.file, other.span));
+        if ty == Type::Nil {
+            self.push(
+                sc.file,
+                Diagnostic::error(expr.span, format!("{shown} is always nil")).hint(
+                    "it is what a Result[nil, E] carries on .ok: match the result, .ok(_) => …",
+                ),
+            );
+            return;
+        }
         self.push(
             sc.file,
             Diagnostic::error(
@@ -4858,9 +4877,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The locals `cond` proves are not `nil` when it is true, and when it is false
-    /// (§5.7): `x != nil` and `x == nil` of a `T?` local or parameter, or `r.error != nil`
-    /// and `r.error == nil` of a local process result or outcome `r`, through `&&`, `||`,
-    /// `!` and parentheses.
+    /// (§5.7): `x != nil` and `x == nil` of a `T?` local or parameter, or `o.error != nil`
+    /// and `o.error == nil` of a local outcome `o`, through `&&`, `||`, `!` and
+    /// parentheses.
     fn nil_facts(sc: &Scope<'a>, cond: &Expr) -> (Vec<Narrowed<'a>>, Vec<Narrowed<'a>>) {
         match &strip_parens(cond).kind {
             ExprKind::Binary {
@@ -5040,8 +5059,8 @@ impl<'a> Checker<'a> {
     }
 
     /// `.ok` or `.error` read off `base` at `base_span`, a package's error `ty`, an `E` or
-    /// `E?` (§5.4): what a call that can fail returned before it returned its error.
-    /// `local` is the local `base` is, when it is one bare.
+    /// `E?` (§5.4), which is the failure itself and has neither. `local` is the local `base`
+    /// is, when it is one bare.
     fn retired_error_field(
         &mut self,
         sc: &Scope<'a>,
@@ -5065,8 +5084,8 @@ impl<'a> Checker<'a> {
                 )
             };
             format!(
-                "a call that can fail returns its error, nil when it worked: {copy}test {x} == \
-                 nil, and read {x}.message once {x} != nil"
+                "an optional error is nil or the error itself: {copy}test {x} != nil, and read \
+                 {x}.message there"
             )
         };
         self.push(
@@ -5081,7 +5100,12 @@ impl<'a> Checker<'a> {
     /// an agent call spent is read off the agent (§9.3).
     fn result_field(&mut self, sc: &Scope<'a>, base_span: Span, ty: &Type, field: &Ident) {
         let r = snippet(self.text(sc.file, base_span));
-        let arms = format!("match {r} {{ .ok(v) => …; .err(e) => … }}");
+        // A result that gives nothing has nothing to read on `.ok`.
+        let on_ok = match ty {
+            Type::Result(value, _) if **value == Type::Nil => ".ok(_) => { }",
+            _ => ".ok(v) => …",
+        };
+        let arms = format!("match {r} {{ {on_ok}; .err(e) => … }}");
         let agent_call = matches!(
             ty,
             Type::Result(_, error) if matches!(
@@ -5090,7 +5114,16 @@ impl<'a> Checker<'a> {
             ) || matches!(**error, Type::Error(ErrorOf::Plugin { .. }))
         );
         let f = &field.name;
+        let process = *ty == Type::process();
         let hint = match f.as_str() {
+            // What a process gave is on both sides; why it failed, and its status, on `.err`.
+            "stdout" | "stderr" | "duration" if process => format!(
+                "read it off either side: match {r} {{ .ok(p) => … p.{f} …; .err(e) => … e.{f} … }}"
+            ),
+            "error" | "code" if process => format!(
+                "the .err carries the failure: match {r} {{ .ok(p) => …; .err(e) => … e.{} … }}",
+                if f == "code" { "code" } else { "message" }
+            ),
             "value" => format!("read the value with ?? or match: {r} ?? …, or {arms}"),
             "cost" | "turns" | "duration" if agent_call => {
                 format!("read {f} off the agent, which sums its sends this run: <agent>.{f}")
@@ -5104,8 +5137,8 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// `.ok` read off `base` at `base_span`, a process result or an outcome `ty` (§5.4,
-    /// §13.8), whose failure is its `error`, nil when it worked.
+    /// `.ok` read off `base` at `base_span`, an outcome `ty` (§13.8), whose failure is its
+    /// `error`, nil when it worked.
     fn retired_ok_field(&mut self, sc: &Scope<'a>, base_span: Span, ty: &Type, field: &Ident) {
         let x = snippet(self.text(sc.file, base_span));
         self.push(
@@ -5185,8 +5218,7 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         // The base of the second member as a nil check names it, when the first reads
-        // `error` off a local process result or outcome `r`, which narrows as a local does
-        // (§5.7).
+        // `error` off a local outcome `r`, which narrows as a local does (§5.7).
         let field_base = match (local, members.first()) {
             (Some(r), Some(&(Member::Name(m), _))) => {
                 narrowing_field(&head.ty, &m.name).map(|field| format!("{r}.{field}"))
@@ -5241,8 +5273,8 @@ impl<'a> Checker<'a> {
                 }
             }
             let (mut next, key) = self.member(sc, &ty, member);
-            // `r.error` or `r.value` under a check that it is not nil, of a local `r`
-            // whose fields are read-only (§5.7).
+            // `o.error` under a check that it is not nil, of a local outcome `o`, whose
+            // fields are read-only (§5.7).
             if let (0, Some(r), Member::Name(name)) = (i, local, member) {
                 if narrowing_field(&ty, &name.name).is_some_and(|f| sc.field_narrowed(r, f)) {
                     next = next.non_nil().clone();
@@ -5499,6 +5531,20 @@ impl<'a> Checker<'a> {
                 }
                 let names: Vec<&str> = declared.iter().map(|(name, ..)| *name).collect();
                 self.push(sc.file, no_field(name.span, ty, field, &names));
+                return (Type::Unknown, false);
+            }
+            // What worked carries no failure: that is its call's `.err` (§5.4).
+            Type::ProcessResult if matches!(field, "ok" | "error" | "code" | "message") => {
+                let read = if field == "code" { "code" } else { "message" };
+                self.push(
+                    sc.file,
+                    Diagnostic::error(name.span, format!("{ty} has no field \"{field}\"")).hint(
+                        format!(
+                            "it is what worked: the failure is its call's .err, as in \
+                             .err(e) => … e.{read} …"
+                        ),
+                    ),
+                );
                 return (Type::Unknown, false);
             }
             Type::Error(_)
@@ -6230,9 +6276,9 @@ impl<'a> Checker<'a> {
 
     /// What a call of member `member` of the plugin `root` names binds against (§16.3):
     /// an action or withable the manifest declares binds as declared (an action returning
-    /// its `<leaf>.Error?`, or the `Result` of the handle it names as `returns`, and a
-    /// withable returning an `afkd.Scope`); any other member is reported. A plugin with no
-    /// schema is open.
+    /// the `Result` of the handle it names as `returns`, or `Result[nil, <leaf>.Error]` when
+    /// it names none, and a withable returning an `afkd.Scope`); any other member is
+    /// reported. A plugin with no schema is open.
     fn plugin_call(&mut self, sc: &Scope<'a>, root: &'a Expr, member: &'a Ident) -> Callee<'a> {
         let ExprKind::Name(name) = &root.kind else {
             return Callee::Open;
@@ -6244,10 +6290,8 @@ impl<'a> Checker<'a> {
             let error = Type::Error(ErrorOf::Plugin {
                 install: plugin.install.to_owned(),
             });
-            let ret = match &call.returns {
-                Some(handle) => Type::Result(Box::new(handle.clone()), Box::new(error)),
-                None => Type::optional(error),
-            };
+            let made = call.returns.clone().unwrap_or(Type::Nil);
+            let ret = Type::Result(Box::new(made), Box::new(error));
             return Callee::Action(Rc::new(plugin_sig(call, ret)), call);
         }
         if let Some(call) = plugin.schema.withables.get(&member.name) {
@@ -7858,7 +7902,7 @@ fn nil_hint(shown: &str, narrows: bool) -> String {
 }
 
 /// The field `field` of a local of type `ty` that a nil check narrows (§5.7): the `error`
-/// of a process result or outcome, whose fields are read-only.
+/// of an outcome, whose fields are read-only.
 fn narrowing_field(ty: &Type, field: &str) -> Option<&'static str> {
     match field {
         "error" if failure_field(ty) => Some("error"),
@@ -8442,26 +8486,27 @@ fn literal_bool(expr: &Expr) -> Option<bool> {
 }
 
 /// The hint for a call, written back as `form`, whose `ty` value is never used
-/// (§7.9): a `Result[T, E]` is matched, and a process result's error, and an error, are
-/// checked against `nil`.
+/// (§7.9): a `Result[T, E]` is matched, and an error is checked against `nil`.
 fn unused_hint(ty: &Type, form: &str) -> String {
     let error = match ty {
         Type::Optional(inner) => matches!(**inner, Type::Error(_)),
         ty => matches!(ty, Type::Error(_)),
     };
-    if let Type::Result(_, error) = ty {
+    if let Type::Result(value, error) = ty {
         // An error type's failure reads as its message; any other `E` is the caller's.
         let on_err = if matches!(**error, Type::Error(_)) {
             "fail(e.message)"
         } else {
             "…"
         };
+        // A result that gives nothing has nothing to read on `.ok`.
+        let on_ok = if **value == Type::Nil {
+            ".ok(_) => { }"
+        } else {
+            ".ok(v) => …"
+        };
         format!(
-            "match it, as in match {form} {{ .ok(v) => …; .err(e) => {on_err} }}, or drop it with _ = {form}"
-        )
-    } else if *ty == Type::ProcessResult {
-        format!(
-            "check it, as in r := {form} then if r.error != nil {{ fail(r.error.message) }}, or drop it with _ = {form}"
+            "match it, as in match {form} {{ {on_ok}; .err(e) => {on_err} }}, or drop it with _ = {form}"
         )
     } else if error {
         format!(

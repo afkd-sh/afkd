@@ -40,13 +40,16 @@ worker :: service(interval) {{
   keep_runs always
 
   on_run proc(run: afkd.Run) {{
-    if sh("test ! -f {DONE}").error == nil {{
-      match named("names") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      match ruled("a rule") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      match two_rules("two rules") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      match denied("denied") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      match unbounded("no allow") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
-      $ touch {DONE}
+    match sh("test ! -f {DONE}") {{
+      .ok(_) => {{
+        match named("names") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        match ruled("a rule") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        match two_rules("two rules") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        match denied("denied") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        match unbounded("no allow") {{ .ok(_) => {{ }}; .err(e) => fail(e.message) }}
+        $ touch {DONE}
+      }}
+      .err(_) => {{ }}
     }}
   }}
 }}

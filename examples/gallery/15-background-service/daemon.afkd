@@ -33,8 +33,10 @@ dev_server :: service(interval) {
   autostart false
 
   on_start proc() {
-    server := sh("echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080", detached=true)
-    if server.error != nil { fail("server did not launch: #{server.error.message}") }
+    match sh("echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080", detached=true) {
+      .ok(_) => { }
+      .err(server) => fail("server did not launch: #{server.message}")
+    }
     time.sleep(2s)
   }
 

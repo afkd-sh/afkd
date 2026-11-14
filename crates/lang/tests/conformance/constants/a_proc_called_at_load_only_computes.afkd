@@ -15,7 +15,7 @@ quiet :: Hooks { }
 gate :: proc() { }
 
 probe :: proc() -> str {
-  r := sh("uname -n")
+  r := sh("uname -n") ?? fail("uname failed")
   r.stdout
 }
 via_probe :: proc() -> str {

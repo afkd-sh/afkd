@@ -454,8 +454,8 @@ abridged to its steps and the failing test:
 261018 16:18:25.717 [nightly] [RUN] sh: cargo test
 261018 16:18:25.762 [nightly] [cargo] test tests::adds ... FAILED
 261018 16:18:25.763 [nightly] [ERR] sh: cargo test (exit 101, 45ms)
-261018 16:18:25.763 [nightly] [RUN] run_agent: fixer  prompt=Fix the tests:    Compiling app v0.1.0 (...
-261018 16:18:28.765 [nightly] [OK] run_agent: fixer  prompt=Fix the tests:    Compiling app v0.1.0 (... (14 turns, 3.00s, $0.83)
+261018 16:18:25.763 [nightly] [RUN] run_agent: fixer  prompt=Fix it:    Compiling app v0.1.0 (...
+261018 16:18:28.765 [nightly] [OK] run_agent: fixer  prompt=Fix it:    Compiling app v0.1.0 (... (14 turns, 3.00s, $0.83)
 261018 16:18:28.765 [nightly] [RUN] run_cmd: git commit -am "fix tests"
 261018 16:18:28.767 [nightly] [OK] run_cmd: git commit -am "fix tests" (exit 0, 2ms)
 261018 16:18:28.767 [nightly] [RUN] run_cmd: git push

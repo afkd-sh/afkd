@@ -28,9 +28,9 @@ restart_all :: proc(s: rt.Service, q: str) {
   }
   _ = rt.set_capacity(q, 3)
   _ = rt.reset_capacity(q)
-  reloaded := rt.reload()
-  if reloaded != nil {
-    show(reloaded)
+  match rt.reload() {
+    .ok(_) => { }
+    .err(err) => show(err)
   }
   _ = rt.quit()
 }

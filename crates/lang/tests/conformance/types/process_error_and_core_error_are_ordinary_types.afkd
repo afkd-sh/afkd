@@ -32,8 +32,17 @@ noted :: proc(outcome: afkd.Outcome) -> afkd.Error? {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    built := sh("cargo build — 日本 ✓")
+    build: afkd.Process_Error? = nil
+    match sh("cargo build — 日本 ✓") {
+      .ok(_) => { }
+      .err(err) => build = err
+    }
+    test: afkd.Process_Error? = nil
     tested := $ cargo test
+    match tested {
+      .ok(_) => { }
+      .err(err) => test = err
+    }
     review: claude.Error? = nil
     match writer("summarise") {
       .ok(_) => { }
@@ -44,8 +53,8 @@ site :: service(manual) {
       .ok(_) => { }
       .err(err) => second = err
     }
-    failures := Failures{ build: built.error, run: nil, review, second }
-    e := first([ built.error, tested.error ])
+    failures := Failures{ build, run: nil, review, second }
+    e := first([ build, test ])
     if e != nil { fail(why(e)) }
     if failures.review != nil || failures.second != nil { fail("an agent failed") }
   }

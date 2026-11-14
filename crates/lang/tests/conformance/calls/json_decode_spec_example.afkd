@@ -13,8 +13,11 @@ researcher :: claude.agent()
 
 catalog :: service(manual) {
   on_run proc(run: afkd.Run) {
-    page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
-    if page.error != nil { fail("catalog: #{page.error.message}") }
+    ran := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
+    page := match ran {
+      .ok(p) => p
+      .err(e) => fail("catalog: #{e.message}")
+    }
     rows: List[Row] = [ ]
     match json.decode(page.stdout, List[Row]) {
       .ok(decoded) => rows = decoded

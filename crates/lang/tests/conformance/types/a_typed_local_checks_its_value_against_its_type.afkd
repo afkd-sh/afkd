@@ -9,10 +9,14 @@ site :: service(manual) {
     ratio: float = 1 // error: expected float, found int // note: local ratio is declared here (daemon.afkd:9) // hint: write 1.0
     home: str? = nil
     dir := home ?? "/srv/ホーム"
-    status: afkd.Process_Result = $ git status --short
-    if status.error == nil { reply: Result[str, claude.Error] = builder("summarise #{dir}") }
+    status: Result[afkd.Process_Result, afkd.Process_Error] = $ git status --short
+    passed := match status {
+      .ok(_) => true
+      .err(_) => false
+    }
+    if passed { reply: Result[str, claude.Error] = builder("summarise #{dir}") }
     count: int = 1
-    count := 2 // error: "count" is already declared in this block // note: the first is here (daemon.afkd:14) // hint: use `=` to reassign
-    wrong: Result[str, claude.Error] = "not a reply" // error: expected Result[str, claude.Error], found str // note: local wrong is declared here (daemon.afkd:16)
+    count := 2 // error: "count" is already declared in this block // note: the first is here (daemon.afkd:18) // hint: use `=` to reassign
+    wrong: Result[str, claude.Error] = "not a reply" // error: expected Result[str, claude.Error], found str // note: local wrong is declared here (daemon.afkd:20)
   }
 }

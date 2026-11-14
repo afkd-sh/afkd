@@ -18,8 +18,8 @@ cards :: service(kanban) {
       touch(card)
     }
     card.id = "x" // error: fields of kanban.Card are read-only // hint: copy it into a local with :=
-    r := sh("make")
-    r.code = 1 // error: fields of afkd.Process_Result are read-only // hint: copy it into a local with :=
+    r := sh("make") ?? fail("make failed")
+    r.stdout = "" // error: fields of afkd.Process_Result are read-only // hint: copy it into a local with :=
     run.id = "r-2" // error: fields of afkd.Run are read-only // hint: copy it into a local with :=
     m := { title: "t" }
     m["title"] = "new"

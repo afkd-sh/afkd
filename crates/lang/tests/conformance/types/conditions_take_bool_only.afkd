@@ -5,7 +5,7 @@ import "agent:claude"
 critic :: claude.agent(model="opus")
 
 check :: proc(name: str, xs: List[str]) {
-  if sh("cargo test") { return } // error: a condition is a bool, found afkd.Process_Result // hint: test whether it failed: sh("cargo test").error != nil
+  if sh("cargo test") { return } // error: a condition is a bool, found Result[afkd.Process_Result, afkd.Process_Error] // hint: read it with match, or give a fallback: sh("cargo test") ?? …
   reply := critic(`
     Is this diff safe to ship? Answer yes or no.
     `
@@ -14,5 +14,9 @@ check :: proc(name: str, xs: List[str]) {
   if name { return } // error: a condition is a bool, found str // hint: compare it: name != ""
   if len(xs) { return } // error: a condition is a bool, found int // hint: compare it: len(xs) > 0
   if !name && xs || true { return } // error: a condition is a bool, found str // hint: compare it: name != "" // error: a condition is a bool, found List[str] // hint: test its length: len(xs) > 0
-  if sh("cargo test").error == nil && (reply ?? "") == "yes" && !(len(xs) > 0) { return }
+  passed := match sh("cargo test") {
+    .ok(_) => true
+    .err(_) => false
+  }
+  if passed && (reply ?? "") == "yes" && !(len(xs) > 0) { return }
 }

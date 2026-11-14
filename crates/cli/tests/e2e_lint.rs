@@ -122,8 +122,8 @@ fn cases() -> Vec<Case> {
         Case {
             rule: "unused-value",
             tree: entry(main(&manual("    sh(\"echo 日本\")\n"))),
-            headline: "daemon.afkd:5:5: warning: unused-value: the afkd.Process_Result that sh \
-                       returns is never used",
+            headline: "daemon.afkd:5:5: warning: unused-value: the Result[afkd.Process_Result, \
+                       afkd.Process_Error] that sh returns is never used",
         },
         Case {
             rule: "never-runs",

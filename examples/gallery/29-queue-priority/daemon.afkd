@@ -54,8 +54,10 @@ reindexer :: service(interval) {
   priority low
 
   on_run proc(run: afkd.Run) {
-    r := sh("./reindex.sh", timeout=45m)
-    if r.error != nil { fail("reindex: #{r.error.message}") }
+    match sh("./reindex.sh", timeout=45m) {
+      .ok(_) => { }
+      .err(r) => fail("reindex: #{r.message}")
+    }
   }
 }
 
@@ -68,8 +70,10 @@ builder :: service(fswatch) {
   queue    heavy
 
   on_run proc(run: afkd.Run, changes: List[str]) {
-    r := sh("./build.sh", timeout=10m)
-    if r.error != nil { fail("build: #{r.error.message}") }
+    match sh("./build.sh", timeout=10m) {
+      .ok(_) => { }
+      .err(r) => fail("build: #{r.message}")
+    }
   }
 }
 
@@ -82,7 +86,9 @@ hotfix :: service(manual) {
   priority high
 
   on_run proc(run: afkd.Run) {
-    r := sh("./ship-hotfix.sh", timeout=10m)
-    if r.error != nil { fail("hotfix: #{r.error.message}") }
+    match sh("./ship-hotfix.sh", timeout=10m) {
+      .ok(_) => { }
+      .err(r) => fail("hotfix: #{r.message}")
+    }
   }
 }

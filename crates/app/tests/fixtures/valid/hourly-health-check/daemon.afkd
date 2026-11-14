@@ -14,8 +14,9 @@ health_check :: service(hourly) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: afkd.Run) {
-    if sh("./scripts/health.sh").error == nil {
-      $ ./scripts/record-ok.sh
+    match sh("./scripts/health.sh") {
+      .ok(_) => $ ./scripts/record-ok.sh
+      .err(_) => { }
     }
     $ ./scripts/notify.sh
   }

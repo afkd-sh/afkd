@@ -84,7 +84,10 @@ bump :: proc() {
     }
     // no changes: the run ends here
     r := $ git commit -am deps
-    if r.error != nil { return }
+    match r {
+      .ok(_) => { }
+      .err(_) => return
+    }
     // don't take the agent's word
     $ cargo test
     $ git push origin HEAD
@@ -98,8 +101,10 @@ weekly_bump :: service(daily) {
   day      mon
 
   on_run proc(run: afkd.Run) {
-    r := git.fetch("origin", "main")
-    if r.error != nil { fail(r.error.message) }
+    match git.fetch("origin", "main") {
+      .ok(_) => { }
+      .err(r) => fail(r.message)
+    }
     bump()
   }
 }
