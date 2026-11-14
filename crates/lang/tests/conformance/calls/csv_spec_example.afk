@@ -5,15 +5,15 @@ import "std:fs"
 import "std:int"
 import "std:io"
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
-  prices: List[Map[str]] = [ ]
+  prices: list[map[str]] = [ ]
   match csv.decode(text, sep=";") {
     .ok(rows) => prices = rows
     .err(bad) => fail("priser — 日本.csv: #{bad.message}")
   }
   gone := csv.decode_rows(fs.read_file("utgått.csv") ?? "") ?? [ ]
-  skip: List[str] = [ ]
+  skip: list[str] = [ ]
   for row in gone { skip += [ row[0] ] }
   report := [ [ "vara", "öre" ] ]
   total := 0

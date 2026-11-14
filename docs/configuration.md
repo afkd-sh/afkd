@@ -84,14 +84,14 @@ Three settings are afkd's and every kind has them; the rest belong to the kind:
 | Argument          | Kinds          | Type                                                  | Default                 |
 |-------------------|----------------|-------------------------------------------------------|-------------------------|
 | `timeout`         | all            | `duration`                                            | `1h`                    |
-| `skills`          | all            | `List[str]`, resolved as [Skills](#skills) says       | `[ ]`                   |
+| `skills`          | all            | `list[str]`, resolved as [Skills](#skills) says       | `[ ]`                   |
 | `session`         | all            | `.fresh`, `.per_item` or `.shared` ([Sessions](#sessions)) | `.fresh`           |
 | `model`           | claude, codex  | `str`, forwarded verbatim                             | the vendor's            |
 | `effort`          | claude         | `claude.Effort`: `.low`, `.medium`, `.high`, `.xhigh`, `.max` | the vendor's    |
 | `effort`          | codex          | `codex.Effort`: `.minimal`, `.low`, `.medium`, `.high`, `.xhigh` | the vendor's |
 | `permission_mode` | claude         | `.accept_edits`, `.auto`, `.bypass_permissions`, `.dont_ask`, `.manual`, `.plan` | none emitted |
-| `allow`           | claude         | `List[str]`: built-in tools and rules it has and may use | every tool           |
-| `deny`            | claude         | `List[str]`: tool names and rules it may never use    | none emitted            |
+| `allow`           | claude         | `list[str]`: built-in tools and rules it has and may use | every tool           |
+| `deny`            | claude         | `list[str]`: tool names and rules it may never use    | none emitted            |
 | `tools`           | claude, codex  | a list of procs, written in place: the agent's tools  | none                    |
 
 Every setting is passed by name. A word is written as an enum's member, `effort=.high`, and
@@ -208,10 +208,10 @@ if reply == "yes" {
 }
 ```
 
-A call returns a result of its agent's kind: `Result[str, claude.Error]` from a claude
-agent, `Result[str, codex.Error]` from a codex one, and from a plugin worker kind
-`Result[<leaf>.Reply, <leaf>.Error]`, its reply holding `value` and the fields its manifest
-declares, or `Result[str, <leaf>.Error]` when it declares none. `.ok` holds the reply, and
+A call returns a result of its agent's kind: `result[str, claude.Error]` from a claude
+agent, `result[str, codex.Error]` from a codex one, and from a plugin worker kind
+`result[<leaf>.Reply, <leaf>.Error]`, its reply holding `value` and the fields its manifest
+declares, or `result[str, <leaf>.Error]` when it declares none. `.ok` holds the reply, and
 `.err` an error whose `message` says why, such as `timed out after 20m`, or `no reply`.
 
 What the agent has spent this run is read off the agent, and off a session:
@@ -232,7 +232,7 @@ agent:
 <!-- validate: decl -->
 ```conf
 ask :: proc(a: claude.Agent, prompt: str) -> str {
-  reply: Result[str, claude.Error] = a(prompt)
+  reply: result[str, claude.Error] = a(prompt)
   "#{reply ?? ""} ($#{a.cost})"
 }
 ```
@@ -240,13 +240,13 @@ ask :: proc(a: claude.Agent, prompt: str) -> str {
 `.ok` holds the agent's final message, a `str`, unless the agent declares the type of
 its reply in brackets after the call's name, `claude.agent[T](…)`. afkd then hands the agent's CLI a JSON schema of the type, and
 `.ok` holds that type. A reply that does not fit is an `.err` that says where: `the reply
-does not fit List[Bad_File]: value[1].path is a number, not a string`:
+does not fit list[Bad_File]: value[1].path is a number, not a string`:
 
 <!-- validate: decl -->
 ```conf
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[List[Bad_File]](model="sonnet")
+finder :: claude.agent[list[Bad_File]](model="sonnet")
 
 audit :: proc() -> int {
   match finder("Find every invalid file in the dir.") {
@@ -327,8 +327,8 @@ Bubblewrap (`bwrap`) on Linux.
 | Key          | Type                                   | Default                      |
 |--------------|----------------------------------------|------------------------------|
 | `network`    | `name:port` entries                    | nothing                      |
-| `read_only`  | `List[str]` of absolute paths          | nothing bound read-only      |
-| `read_write` | `List[str]` of absolute paths          | nothing bound read-write     |
+| `read_only`  | `list[str]` of absolute paths          | nothing bound read-only      |
+| `read_write` | `list[str]` of absolute paths          | nothing bound read-write     |
 | `memory`     | a size string, such as `"8G"`          | half of afkd's own memory limit, or of the machine's RAM |
 | `swap`       | a size string, such as `"1G"`          | half of afkd's own swap limit, or of the machine's swap  |
 
@@ -422,7 +422,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ ./build.sh
   }
 }
@@ -701,7 +701,7 @@ plugin's, may declare one:
 | `sandbox`      | a sandbox's name                       | unconfined               | wraps every slot, hooks included ([Sandboxes](#sandboxes)) |
 | `queue`        | a lane's name                          | no lane                  | [Queues](#queues) |
 | `priority`     | `low`, `normal` or `high`              | `normal`                 | requires `queue` |
-| `env`          | `Map[str]`                             | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
+| `env`          | `map[str]`                             | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
 | `autostart`    | `bool`                                 | `true`                   | `false` keeps the service stopped at boot |
 | `keep_runs`    | `always` or `on_fail`                  | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
 | `stop_on_fail` | `bool`                                 | `false`                  | stop the service after its first faulted run |
@@ -863,7 +863,7 @@ its hooks) and what each is passed.
 |--------------------------------------------------|-------------------------|-----------------------------------------------------|
 | every kind                                       | `on_start`, `on_stop`   | none                                                |
 | the clock kinds and `manual`                     | `on_run`                | `run: afkd.Run`                                     |
-| `fswatch`                                        | `on_run`                | `run: afkd.Run, changes: List[str]`                 |
+| `fswatch`                                        | `on_run`                | `run: afkd.Run, changes: list[str]`                 |
 | `webhook`                                        | `on_run`                | `run: afkd.Run, request: webhook.Request`      |
 | a tracker plugin                                 | `on_run`                | `run: afkd.Run, card: trello.Card` (the plugin's handle) |
 | a tracker plugin                                 | `on_done`, `on_park`, `on_fail` | the same, then `outcome: afkd.Outcome`      |
@@ -875,7 +875,7 @@ its hooks) and what each is passed.
   kind's order, each with exactly the kind's type — `on_run proc(run: afkd.Run, card: trello.Card)`.
   Names are free, and a parameter the slot does not read is simply unused. A missing type,
   a missing or extra parameter, or another type is an error whose hint writes the signature
-  to copy: `write on_run proc(run: afkd.Run, changes: List[str])`.
+  to copy: `write on_run proc(run: afkd.Run, changes: list[str])`.
 - Every run slot is passed the run first, an `afkd.Run`: `run.id` is the run's directory
   name under `runs/<identity>/` — what `afkd runs` lists — and `run.scratch_dir` its
   scratch directory. There is no ambient run: code that needs run data takes it from this
@@ -955,7 +955,7 @@ from:
 | `manual`   | you ask for a run (on demand only)            | [`22-on-demand`](../examples/gallery/22-on-demand/) |
 
 A kind nothing provides is an error with a did-you-mean. A setting that took one or more
-values is a `List`, written as its items with commas between them: `at "09:00", "17:30"`.
+values is a `list`, written as its items with commas between them: `at "09:00", "17:30"`.
 One item needs nothing more (`at "09:00"`), a line ending in `,` carries the list onto the
 next, and only the empty list keeps brackets: `[ ]`. Runs never overlap, and the
 `r`-restart, stop and reload behaviour below holds for every kind.
@@ -1007,9 +1007,9 @@ Runs at minutes past the hour, optionally within a window, on chosen weekdays.
 
 | Key        | Type                                             | Default      |
 |------------|--------------------------------------------------|--------------|
-| `at`       | `List[str]` of `":MM"`                           | required     |
-| `between`  | `List[str]` of exactly two `"HH:MM"`, half-open    | all day    |
-| `day`      | `List` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
+| `at`       | `list[str]` of `":MM"`                           | required     |
+| `between`  | `list[str]` of exactly two `"HH:MM"`, half-open    | all day    |
+| `day`      | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
 | `timezone` | `str`, an IANA zone name                         | system local |
 | `catch_up` | `bool`                                           | `false`      |
 
@@ -1033,8 +1033,8 @@ Runs at wall-clock times, on chosen weekdays.
 
 | Key        | Type                                             | Default      |
 |------------|--------------------------------------------------|--------------|
-| `at`       | `List[str]` of `"HH:MM"`, 24-hour                | required     |
-| `day`      | `List` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
+| `at`       | `list[str]` of `"HH:MM"`, 24-hour                | required     |
+| `day`      | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
 | `timezone` | `str`, an IANA zone name                         | system local |
 | `catch_up` | `bool`                                           | `false`      |
 
@@ -1064,8 +1064,8 @@ Runs at wall-clock times on chosen days of the month.
 
 | Key        | Type                                  | Default      |
 |------------|---------------------------------------|--------------|
-| `day`      | `List` of day tokens                  | required     |
-| `at`       | `List[str]` of `"HH:MM"`              | required     |
+| `day`      | `list` of day tokens                  | required     |
+| `at`       | `list[str]` of `"HH:MM"`              | required     |
 | `timezone` | `str`, an IANA zone name              | system local |
 | `catch_up` | `bool`                                | `false`      |
 
@@ -1108,10 +1108,10 @@ Runs when files change under one or more paths.
 
 | Key        | Type                                       | Default                 |
 |------------|--------------------------------------------|-------------------------|
-| `paths`    | `List[str]`                                | required                |
-| `events`   | `List` of `create`, `modify`, `delete`     | all three               |
-| `match`    | `List[str]` of globs                       | everything, any depth   |
-| `ignore`   | `List[str]` of globs                       | nothing                 |
+| `paths`    | `list[str]`                                | required                |
+| `events`   | `list` of `create`, `modify`, `delete`     | all three               |
+| `match`    | `list[str]` of globs                       | everything, any depth   |
+| `ignore`   | `list[str]` of globs                       | nothing                 |
 | `debounce` | `duration` (no jitter)                     | `500ms`                 |
 
 A burst of changes is collapsed into **one run** once the tree has been quiet for
@@ -1127,7 +1127,7 @@ the service starts, not at load, and a path that cannot be watched then **crashe
 service with the reason on its own card rather than leaving it idle forever; fix it and
 restart it with `r`.
 
-`on_run proc(run: afkd.Run, changes: List[str])` is passed the path of every event that passed `events`, `match` and
+`on_run proc(run: afkd.Run, changes: list[str])` is passed the path of every event that passed `events`, `match` and
 `ignore` in the window that started the run — relative to `work_dir` when under it, else
 absolute, each once, sorted. A run asked for by hand gets an empty list.
 
@@ -1142,7 +1142,7 @@ rebuild_docs :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     for path in changes {
       $ ./render.sh #{path}
     }
@@ -1447,7 +1447,7 @@ under the name it imports it `as`:
 |--------------------------------|--------------------------------------------|-------------------------------------------|
 | its main kind, if it marks one | `service(leaf)`, `leaf.agent(…)`           | `service(gitea)`                          |
 | any other kind                 | `service(leaf.kind)`, `leaf.kind_agent(…)` | `service(gitea.pr)`, `acme.fast_agent(…)` |
-| actions, each a `Result[nil, leaf.Error]` | `leaf.action(args)`                        | `trello.move_to(card, "Review", at=.top)` |
+| actions, each a `result[nil, leaf.Error]` | `leaf.action(args)`                        | `trello.move_to(card, "Review", at=.top)` |
 | withables                      | `with leaf.name(args) { … }`               |                                           |
 | handle types                   | `leaf.Type`                                | `trello.Card`                             |
 | hooks, which are code slots    | settings of a service of its kind          | `on_claim`, `on_done`                     |
@@ -1657,8 +1657,8 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 |------|--------|
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
 | packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afk` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
-| names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable, a struct, enum or schema named `List`, `Map` or `Result` |
-| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; `List`, `Map` or `Result` written in small letters, which only the primitives are; an `if` used as a value without `else`, branches of a value of two types, or one that gives nothing; interpolating what cannot be; a map key read or written with a dot; a struct literal missing or inventing a field |
+| names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable, a struct, enum or schema named `list`, `map` or `result`, or `List`, `Map` or `Result` |
+| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; `List`, `Map` or `Result` written with a capital, which no global type is; an `if` used as a value without `else`, branches of a value of two types, or one that gives nothing; interpolating what cannot be; a map key read or written with a dot; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
 | procs | a path that ends neither on its value nor on `return`, a last line that gives nothing in a proc with `-> T`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |

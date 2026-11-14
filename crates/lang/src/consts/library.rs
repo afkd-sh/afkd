@@ -561,7 +561,7 @@ fn str(name: &str, args: Args<'_>) -> Given {
     Some(Ok(value))
 }
 
-/// A std call's `Result[T, E]` (§5.4): `.ok` of the value it gave, or `.err` of its package's
+/// A std call's `result[T, E]` (§5.4): `.ok` of the value it gave, or `.err` of its package's
 /// error, of these fields, of why it failed.
 fn outcome(result: Result<Value, Entries>) -> Value {
     let (name, value) = match result {
@@ -601,7 +601,7 @@ fn float(value: Option<Value>) -> Option<Float> {
     }
 }
 
-/// A `List[str]` argument: its items.
+/// A `list[str]` argument: its items.
 fn strings(value: Option<Value>) -> Option<Vec<String>> {
     let Value::List(items) = value? else {
         return None;
@@ -609,7 +609,7 @@ fn strings(value: Option<Value>) -> Option<Vec<String>> {
     items.into_iter().map(|item| string(Some(item))).collect()
 }
 
-/// A `List[List[str]]` argument: its rows of fields.
+/// A `list[list[str]]` argument: its rows of fields.
 fn string_rows(value: Option<Value>) -> Option<Vec<Vec<String>>> {
     let Value::List(rows) = value? else {
         return None;
@@ -617,7 +617,7 @@ fn string_rows(value: Option<Value>) -> Option<Vec<Vec<String>>> {
     rows.into_iter().map(|row| strings(Some(row))).collect()
 }
 
-/// A `List[int]` or `List[float]` argument: its items, each a number.
+/// A `list[int]` or `list[float]` argument: its items, each a number.
 fn numbers(value: Option<Value>) -> Option<Vec<Value>> {
     let Value::List(items) = value? else {
         return None;

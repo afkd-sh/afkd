@@ -38,7 +38,7 @@ name = "Card"
 
   [[handle.field]]
   name = "labels"
-  type = "List[str]"
+  type = "list[str]"
 
 [[kind]]
 name = "card"
@@ -67,7 +67,7 @@ claims = true
 
   [[kind.setting]]
   name = "pick_from"
-  type = "List[str]"
+  type = "list[str]"
   required = true
 
   [[kind.setting]]
@@ -80,11 +80,11 @@ claims = true
 
   [[kind.setting]]
   name = "without_label"
-  type = "List[str]"
+  type = "list[str]"
 
   [[kind.setting]]
   name = "discuss_with"
-  type = "List[str]"
+  type = "list[str]"
 
   [[kind.setting]]
   name = "min_age"
@@ -350,7 +350,7 @@ name = "Message"
 
   [[handle.field]]
   name = "files"
-  type = "List[str]"
+  type = "list[str]"
 
 [[kind]]
 name = "message"
@@ -365,7 +365,7 @@ claims = true
 
   [[kind.setting]]
   name = "chats"
-  type = "List[str]"
+  type = "list[str]"
   required = true
 
   [[kind.setting]]

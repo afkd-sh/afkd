@@ -561,7 +561,7 @@ mod tests {
         );
         assert!(
             headlines(&found)[3].1.starts_with(
-                "lun/lun.afk:5:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns "
+                "lun/lun.afk:5:5: warning: unused-value: the result[afkd.Process_Result, afkd.Process_Error] that sh returns "
             ),
             "{:?}",
             headlines(&found)
@@ -583,7 +583,7 @@ mod tests {
             vec![
                 (
                     "unused-value",
-                    "daemon.afk:9:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used"
+                    "daemon.afk:9:5: warning: unused-value: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used"
                 ),
                 (
                     "skipped-service",
@@ -611,11 +611,11 @@ sync_dir :: proc(from: str, to: str, mode: str) {
   $ cp -#{mode} #{from} #{to}
 }
 
-ship :: proc(t: str, m: Map[int], site: str, names: List[str]) {
+ship :: proc(t: str, m: map[int], site: str, names: list[str]) {
   $ echo #{t} #{len(m)} #{site} #{len(names)}
 }
 
-deploy :: proc(target: str, site: str, tag: str, ~notes: List[str] = [ ], ~via: str) {
+deploy :: proc(target: str, site: str, tag: str, ~notes: list[str] = [ ], ~via: str) {
   $ echo #{target} #{site} #{tag} #{len(notes)} #{via}
 }
 
@@ -627,7 +627,7 @@ Step :: proc(dir: str, tag: str, site: str, dry: bool) -> bool
 
 docs :: service(fswatch) {
   paths [ "docs/", "日本語/メモ.md" ]
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ echo #{run.id} #{len(changes)}
   }
 }

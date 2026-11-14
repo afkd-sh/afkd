@@ -15,11 +15,11 @@ sync_dir :: proc(from: str, to: str, mode: str) {
   $ rsync -#{mode} #{from} #{to}
 }
 
-release :: proc(tag: str, site: str, dir: str, ~notes: List[str] = [ ], ~dry := false, ~via: str) {
+release :: proc(tag: str, site: str, dir: str, ~notes: list[str] = [ ], ~dry := false, ~via: str) {
   $ echo #{tag} #{site} #{dir} #{len(notes)} #{dry} #{via}
 }
 
-ship :: proc(t: str, m: Map[int], site: str, names: List[str]) { // warning: `ship` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+ship :: proc(t: str, m: map[int], site: str, names: list[str]) { // warning: `ship` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
   $ echo "#{t} → #{site} 日本" #{len(m)} #{len(names)}
 }
 
@@ -41,7 +41,7 @@ Hook :: proc(dir: str, tag: str, site: str, ~dry: bool = _)
 walk :: proc(
   root: str,
   step: proc(a: str, b: str, c: str, d: str)?, // warning: `step` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
-  steps: List[proc(a: str, b: str, c: str, d: str)], // warning: a proc type takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+  steps: list[proc(a: str, b: str, c: str, d: str)], // warning: a proc type takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
 ) {
   $ echo "#{root} #{len(steps)} #{step != nil}"
 }

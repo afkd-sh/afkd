@@ -1,14 +1,14 @@
 // case: check
 // spec: 16.3, 5.4, 7.12
 // `@test/chat` declares `send(chat: str, body: str)` with `returns = "Message"`, so its call
-// gives a `Result[chat.Message, chat.Error]`, read with `match` or `??`; `edit` and `delete`
-// name no `returns` and give a `Result[nil, chat.Error]`, which a typed local holds. The
+// gives a `result[chat.Message, chat.Error]`, read with `match` or `??`; `edit` and `delete`
+// name no `returns` and give a `result[nil, chat.Error]`, which a typed local holds. The
 // message `send` returns is the same type the plugin's `message` kind hands a run, so `edit`
 // and `delete` take either.
 import "afkd"; import "service:interval"
 import "@test/chat"
 
-post :: proc(to: str, body: str) -> Result[chat.Message, chat.Error] {
+post :: proc(to: str, body: str) -> result[chat.Message, chat.Error] {
   chat.send(to, body)
 }
 
@@ -26,7 +26,7 @@ nightly :: service(interval) {
       .err(e) => fail(e.message)
     }
     sent := chat.send("-100", "second line\n二行目") ?? fail("no message sent")
-    last: Result[nil, chat.Error] = chat.edit(sent, "x")
+    last: result[nil, chat.Error] = chat.edit(sent, "x")
     match last {
       .ok(_) => { }
       .err(e) => fail("#{sent.chat}/#{sent.id}: #{e.message}")
@@ -41,7 +41,7 @@ inbox :: service(chat) {
   chat "-100"
   on_run proc(run: afkd.Run, message: chat.Message) {
     sent := chat.send(message.chat, "seen: #{message.body}") ?? fail("no reply sent")
-    both: List[chat.Message] = [message, sent]
+    both: list[chat.Message] = [message, sent]
     for m in both {
       _ = chat.delete(m)
     }

@@ -25,7 +25,7 @@ show :: proc(err: afkd.Daemon_Error) {
   io.println("デーモン: #{err.message} (#{err.service})")
 }
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   match afkd.reload() {
     .ok(_) => { }
     .err(reloaded) => show(reloaded)

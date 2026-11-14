@@ -26,19 +26,19 @@ fn a_struct_declaration_parses() {
     let src = r"Repo :: struct {
   path:   str,
   branch: str,
-  checks: List[str],
+  checks: list[str],
 }
 
 Stage :: enum { canary, stable }
 
-Job :: struct { repo: shared.Repo, tags: Map[str], stage: Stage }
+Job :: struct { repo: shared.Repo, tags: map[str], stage: Stage }
 ";
     assert_text(&parse_diagnostics(src), "");
     assert_text(
         &tree(src),
-        r"Repo :: struct { path: str, branch: str, checks: List[str] }
+        r"Repo :: struct { path: str, branch: str, checks: list[str] }
 Stage :: enum { canary, stable }
-Job :: struct { repo: shared.Repo, tags: Map[str], stage: Stage }
+Job :: struct { repo: shared.Repo, tags: map[str], stage: Stage }
 ",
     );
 }
@@ -52,7 +52,7 @@ Y :: shared.Remote{
   name: "日本",
   url:  "https://git.example/日本.git",
 }
-p :: proc(ok: bool, repo: Repo, repos: List[Repo]) {
+p :: proc(ok: bool, repo: Repo, repos: list[Repo]) {
   if ok {
     $ echo yes
   }
@@ -75,7 +75,7 @@ p :: proc(ok: bool, repo: Repo, repos: List[Repo]) {
         &tree(src),
         r#"X :: Repo{path: "/srv", branch: MASTER, checks: ["cargo test"]}
 Y :: shared.Remote{name: "日本", url: "https://git.example/日本.git"}
-p :: proc(ok: bool, repo: Repo, repos: List[Repo])
+p :: proc(ok: bool, repo: Repo, repos: list[Repo])
   if ok
     $ echo yes
   if (repo == Repo{path: "/srv", branch: "main", checks: []})
@@ -117,7 +117,7 @@ Y :: shared.Repo{ path }
 site :: Target {
   host "日本"
 }
-p :: proc(name: str, ok: bool, log: str, n: int, paths: List[str]) {
+p :: proc(name: str, ok: bool, log: str, n: int, paths: list[str]) {
   c := Check{ log, name, ok: false }
   spaced := Check {
     ok,
@@ -137,7 +137,7 @@ p :: proc(name: str, ok: bool, log: str, n: int, paths: List[str]) {
 Y :: shared.Repo{path}
 site :: Target
   host "日本"
-p :: proc(name: str, ok: bool, log: str, n: int, paths: List[str])
+p :: proc(name: str, ok: bool, log: str, n: int, paths: list[str])
   c := Check{log, name, ok: false}
   spaced := Check{ok, log: "café — カフェ", name}
   if ok

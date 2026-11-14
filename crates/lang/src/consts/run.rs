@@ -175,7 +175,7 @@ struct Local {
     value: Value,
     size: Size,
     /// The zero `math.sum` gives an empty list it holds, by the item type of the type it is
-    /// written with: `0` for a `List[int]`, `0.0` for a `List[float]`. `None` where no type
+    /// written with: `0` for a `list[int]`, `0.0` for a `list[float]`. `None` where no type
     /// is written.
     zero: Option<Value>,
 }
@@ -2150,7 +2150,7 @@ fn no_item_type_at_load(span: Span, call: &str) -> Diagnostic {
         ),
     )
     .hint(
-        "write the list's type where it is bound, as in xs: List[float] = [ ], or call it in a \
+        "write the list's type where it is bound, as in xs: list[float] = [ ], or call it in a \
          slot",
     )
 }

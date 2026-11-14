@@ -5,7 +5,7 @@
 // `str?`, whose nil hint is the fix, nor `reverse`, which `str` has no twin of.
 import "std:str"
 
-go :: proc(name: str, maybe: str?, xs: List[str]) {
+go :: proc(name: str, maybe: str?, xs: list[str]) {
   a := contains("rapport — 日本", "日本") // error: expected a list, found str // hint: did you mean "str.contains()"?
   b := contains(name, "✓") // error: expected a list, found str // hint: did you mean "str.contains()"?
   c := contains(xs, name)

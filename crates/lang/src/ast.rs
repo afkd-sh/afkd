@@ -131,7 +131,7 @@ pub enum DeclValue {
     Schema(SchemaDecl),
     /// An instance of a schema: `Target { key value … }` (lang-v2 §5.11).
     Instance(InstanceDecl),
-    /// A type alias: `Paths :: List[str]`, a second name for the type written (lang-v2
+    /// A type alias: `Paths :: list[str]`, a second name for the type written (lang-v2
     /// §5.12).
     Alias(AliasDecl),
 }
@@ -535,11 +535,11 @@ pub enum TypeKind {
     String,
     /// `duration`
     Duration,
-    /// `List[T]`
+    /// `list[T]`
     List(Box<Type>),
-    /// `Map[T]`
+    /// `map[T]`
     Map(Box<Type>),
-    /// `Result[T, E]`: a `T` that worked or an `E` that did not (lang-v2 §5.4).
+    /// `result[T, E]`: a `T` that worked or an `E` that did not (lang-v2 §5.4).
     Result(Box<Type>, Box<Type>),
     /// `T?`, a `T` or `nil` (lang-v2 §5.7).
     Optional(Box<Type>),
@@ -547,7 +547,7 @@ pub enum TypeKind {
     /// handle type such as `kanban.Card`, or a user struct or enum, bare (`Repo`) or of
     /// another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
-    /// `claude.Agent[List[Bad_File]]`: a named agent, session or reply type and the type
+    /// `claude.Agent[list[Bad_File]]`: a named agent, session or reply type and the type
     /// of its reply's value (lang-v2 §9.3). The checker judges whether the name has one.
     Replying {
         /// The named type.
@@ -561,7 +561,7 @@ pub enum TypeKind {
     /// `!`: the return type of a proc that never returns (lang-v2 §8.1), written only alone
     /// after the `->` of a proc or a proc type.
     Never,
-    /// `nil`: the value type of a result that gives nothing, as in `Result[nil, fs.Error]`
+    /// `nil`: the value type of a result that gives nothing, as in `result[nil, fs.Error]`
     /// (lang-v2 §5.4), and written nowhere else.
     Nil,
     /// Stands in for a type that could not be read; the error is already reported.
@@ -1350,7 +1350,7 @@ pub enum ExprKind {
     /// or `return`; an `afkd.Process_Result`.
     Shell(ShellLine),
     /// A type written as a call's argument where it is not also an expression (lang-v2
-    /// §3.7): `List[Row?]`.
+    /// §3.7): `list[Row?]`.
     Type(Box<Type>),
     /// `if … { } else { }` where a value stands (lang-v2 §7.4): the value of the branch
     /// that runs. Boxed, so no expression grows.

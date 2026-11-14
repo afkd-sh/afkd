@@ -52,8 +52,8 @@ develop :: service(kanban) {
     near := Target.stagin // error: Target has no member "stagin" // hint: did you mean Target.staging?
     bare: Target = .qqq // error: Target has no member "qqq" // hint: its members are .staging and .production
     far := shared.Stage.canry // error: Stage has no member "canry" // hint: did you mean shared.Stage.canary?
-    kanban.move_to(card, "Review — 査読", at=top) // error: unknown name "top" // note: an enum value is written with a leading dot // hint: write .top // warning: the Result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
-    kanban.move_to(card, "Review — 査読", at=.middle) // warning: the Result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…) // error: enum { top, bottom } has no member "middle" // hint: its members are .top and .bottom
+    kanban.move_to(card, "Review — 査読", at=top) // error: unknown name "top" // note: an enum value is written with a leading dot // hint: write .top // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
+    kanban.move_to(card, "Review — 査読", at=.middle) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…) // error: enum { top, bottom } has no member "middle" // hint: its members are .top and .bottom
     Target = t // error: cannot assign to enum "Target" // hint: an enum is a type
   }
 

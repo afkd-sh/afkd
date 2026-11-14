@@ -5,7 +5,7 @@
 // runs, the `with`'s once its scope is torn down.
 import "afkd"; import "std:fs"; import "std:path"; import "service:manual"
 
-first_big :: proc(xs: List[int]) -> int {
+first_big :: proc(xs: list[int]) -> int {
   for x in xs {
     if x > 10 {
       return x
@@ -18,7 +18,7 @@ sign :: proc(n: int) -> str {
   if n < 0 { "minus — 負" } else if n == 0 { "zero" } else { "plus" }
 }
 
-lane_of :: proc(name: str) -> Result[int, str] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return .ok(7)
   }

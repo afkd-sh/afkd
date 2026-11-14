@@ -20,7 +20,7 @@ pub(super) type ShownTypes = HashMap<(FileId, Span), Option<Rc<Shown>>>;
 /// A written type that names an alias, as a message shows it.
 #[derive(Debug)]
 pub(super) struct Shown {
-    /// The type as written: `Step`, `List[Step]`.
+    /// The type as written: `Step`, `list[Step]`.
     pub(super) text: String,
     /// The type as written, under `?`: `Step?`, `(proc(dirs: Paths) -> bool)?`.
     pub(super) optional: String,
@@ -147,10 +147,10 @@ impl<'a> Checker<'a> {
             }
             TypeKind::List(item) => self
                 .shown_type(file, item, aliases)
-                .map(|item| format!("List[{item}]")),
+                .map(|item| format!("list[{item}]")),
             TypeKind::Map(item) => self
                 .shown_type(file, item, aliases)
-                .map(|item| format!("Map[{item}]")),
+                .map(|item| format!("map[{item}]")),
             TypeKind::Result(value, error) => {
                 let shown_value = self.shown_type(file, value, aliases);
                 let shown_error = self.shown_type(file, error, aliases);
@@ -159,7 +159,7 @@ impl<'a> Checker<'a> {
                 }
                 let value = shown_value.unwrap_or_else(|| self.checked(file, value));
                 let error = shown_error.unwrap_or_else(|| self.checked(file, error));
-                Some(format!("Result[{value}, {error}]"))
+                Some(format!("result[{value}, {error}]"))
             }
             TypeKind::Optional(inner) => {
                 let shown = self.shown_type(file, inner, aliases)?;

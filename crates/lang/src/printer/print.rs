@@ -1105,10 +1105,10 @@ impl<'s> Printer<'s> {
             TypeKind::Bool => "bool".into(),
             TypeKind::String => "str".into(),
             TypeKind::Duration => "duration".into(),
-            TypeKind::List(item) => format!("List[{}]", self.ty(item)),
-            TypeKind::Map(item) => format!("Map[{}]", self.ty(item)),
+            TypeKind::List(item) => format!("list[{}]", self.ty(item)),
+            TypeKind::Map(item) => format!("map[{}]", self.ty(item)),
             TypeKind::Result(value, error) => {
-                format!("Result[{}, {}]", self.ty(value), self.ty(error))
+                format!("result[{}, {}]", self.ty(value), self.ty(error))
             }
             // `?` binds to the nearest type, so an optional proc that returns something
             // keeps its parentheses; every other pair is dropped.

@@ -18,7 +18,7 @@ site :: service(manual) {
     _ = reviewer("x", "opus") // error: model is named-only // hint: pass it by name: model="opus"
     _ = reviewer("x", 5m) // error: timeout is named-only // hint: pass it by name: timeout=5m
     _ = reviewer("x", .high) // error: effort is named-only // hint: pass it by name: effort=.high
-    _ = reviewer("x", [ 1 ]) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes a List[int]
+    _ = reviewer("x", [ 1 ]) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes a list[int]
     _ = reviewer("x", .urgent) // error: reviewer takes 1 positional argument // hint: its named-only parameters are timeout, model, effort and tools, and none takes .urgent
     chat := claude.session(reviewer)
     _ = chat("x", "opus — 作品") // error: model is named-only // hint: pass it by name: model="opus — 作品"

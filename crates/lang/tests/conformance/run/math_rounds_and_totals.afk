@@ -14,8 +14,8 @@ ledger :: service(manual) {
     $ echo pow #{math.pow(2.0, 10.0)} #{math.pow(2.0, -1.0)} #{math.pow(9.0, 0.5)} #{math.pow(10.0, -400.0)}
     oere := [ 1250, 87, 3, 4999, 87 ]
     ratios := [ 0.25, 1.5, 0.75 ]
-    none: List[int] = []
-    nothing: List[float] = []
+    none: list[int] = []
+    nothing: list[float] = []
     $ echo ints #{math.min(oere)} #{math.max(oere)} #{math.sum(oere)} #{math.sum(none)}
     $ echo floats #{math.min(ratios)} #{math.max(ratios)} #{math.sum(ratios)} #{math.sum([ 0.1, 0.2 ])} #{math.sum(nothing)}
     total := math.sum(oere)

@@ -33,7 +33,7 @@ config_reload :: service(fswatch) {
   debounce 2s             // collapse a save's write burst into one run
 
   // Config-only reload: re-reads and reconciles in place, no drain-and-bounce.
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     match afkd.reload() {
       .ok(_) => { }
       .err(err) => fail("afkd.reload: #{err.message}")

@@ -47,23 +47,23 @@ pub const RETIRED_STR: &str = "string";
 /// How an item type builds its type around the type in its brackets.
 pub type BuildItemType = fn(Box<Type>) -> TypeKind;
 
-/// The types that take an item type in brackets (§5.1), `List[str]`, and what each
+/// The types that take an item type in brackets (§5.1), `list[str]`, and what each
 /// builds around it.
 pub const ITEM_TYPES: [(&str, BuildItemType); 2] =
-    [("List", TypeKind::List), ("Map", TypeKind::Map)];
+    [("list", TypeKind::List), ("map", TypeKind::Map)];
 
 /// The type that takes a value type and an error type in brackets (§5.4),
-/// `Result[str, fs.Error]`.
-pub const RESULT_TYPE: &str = "Result";
+/// `result[str, fs.Error]`.
+pub const RESULT_TYPE: &str = "result";
 
 /// The item types' retired spellings (§5.1), each with the word it is now: written as a
 /// type, each is an error, and the type is read as the new word's. Anywhere else each is
-/// an ordinary name, free for a local or a field.
-pub const RETIRED_ITEM_TYPES: [(&str, &str); 2] = [("list", "List"), ("map", "Map")];
+/// a name a declared type cannot take.
+pub const RETIRED_ITEM_TYPES: [(&str, &str); 2] = [("List", "list"), ("Map", "map")];
 
 /// The result type's retired spelling (§5.4), read as [`RESULT_TYPE`] where a type is
 /// written, as the item types' are.
-pub const RETIRED_RESULT: &str = "result";
+pub const RETIRED_RESULT: &str = "Result";
 
 /// The word that starts a match statement (§7.12): reserved, but lexed as a name, so it
 /// still keys a setting and names a member after a dot.
@@ -108,6 +108,12 @@ pub fn type_words() -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether `name` is the word of a global type that takes types in brackets (§5.1),
+/// `list`, `map` or `result`.
+pub(crate) fn is_global_type(name: &str) -> bool {
+    name == RESULT_TYPE || ITEM_TYPES.iter().any(|(item, _)| *item == name)
+}
+
 /// The error for the brackets of the call written `shown` that makes an agent, at
 /// `span`, when they hold no type (lang-v2 §9.3).
 pub(crate) fn reply_not_a_type(span: Span, shown: &str) -> Diagnostic {
@@ -115,12 +121,12 @@ pub(crate) fn reply_not_a_type(span: Span, shown: &str) -> Diagnostic {
         span,
         format!("the brackets after {shown} hold its reply type"),
     )
-    .hint(format!("write a type, as in {shown}[List[Bad_File]](…)"))
+    .hint(format!("write a type, as in {shown}[list[Bad_File]](…)"))
 }
 
 /// The type expression `expr` spells, when it spells one (§3.7): a type argument's own
 /// type; a name, `Row` or `str`, and [`RETIRED_STR`] read as `str`; a qualified name,
-/// `shared.Repo`; `List[…]` or `Map[…]` of one, with a retired `list` or `map` read as
+/// `shared.Repo`; `list[…]` or `map[…]` of one, with a retired `List` or `Map` read as
 /// its new word; or one in parentheses. Each part takes its expression's span.
 pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
     let kind = match &expr.kind {
@@ -174,7 +180,7 @@ pub(crate) fn string_is_str(span: Span) -> Diagnostic {
     Diagnostic::error(span, "string is str now").hint("write str")
 }
 
-/// The word a retired container word is now, `List` for `list`, when `word` is one of
+/// The word a retired container word is now, `list` for `List`, when `word` is one of
 /// [`RETIRED_ITEM_TYPES`] or [`RETIRED_RESULT`].
 pub(crate) fn retired_type(word: &str) -> Option<&'static str> {
     if word == RETIRED_RESULT {
@@ -186,7 +192,7 @@ pub(crate) fn retired_type(word: &str) -> Option<&'static str> {
         .map(|(_, new)| *new)
 }
 
-/// "list is List now" at `span`, a written type's retired word `old` for the global type
+/// "List is list now" at `span`, a written type's retired word `old` for the global type
 /// `new` (§5.1).
 pub(crate) fn retired_type_word(span: Span, old: &str, new: &str) -> Diagnostic {
     Diagnostic::error(span, format!("{old} is {new} now")).hint(format!("write {new}"))
@@ -545,6 +551,7 @@ struct Mark {
     pos: usize,
     last_end: usize,
     diags: usize,
+    retired: usize,
     depth: usize,
     too_deep: bool,
     map_depth: usize,
@@ -561,6 +568,8 @@ struct Parser<'s> {
     /// The end of the last token consumed, where a node being built ends.
     last_end: usize,
     diags: Vec<Diagnostic>,
+    /// How many of `diags` report a written type's retired word, `List` or `string`.
+    retired: usize,
     /// The spans of the file's lexical errors.
     broken: &'s [Span],
     /// Current nesting, against [`MAX_DEPTH`].
@@ -595,6 +604,7 @@ impl<'s> Parser<'s> {
             pos: 0,
             last_end: 0,
             diags: Vec::new(),
+            retired: 0,
             broken,
             depth,
             too_deep: false,
@@ -1202,12 +1212,13 @@ impl<'s> Parser<'s> {
     }
 
     /// The type after `Name ::` when the name is spelled as a type's and what follows reads
-    /// as one (§5.12), or none, with the parse back where it was: a type that reads without
-    /// an error and ends the declaration, and whose name, if it is one, reads as a type's
-    /// too. So `Step :: shared.Step` and `Paths :: List[str]` name types, and `Step ::
-    /// retry`, `Step :: MAX` and `Step :: Verdict.approved` are values. A name a constant may
-    /// have too, a lone capital such as `A`, names a type only when no value is written so,
-    /// so `A :: List[A]` and `A :: B?` are aliases and `A :: B` a constant.
+    /// as one (§5.12), or none, with the parse back where it was: a type that reads with no
+    /// error but a retired type word's, `List` or `string`, and ends the declaration, and
+    /// whose name, if it is one, reads as a type's too. So `Step :: shared.Step` and `Paths ::
+    /// list[str]` name types, and `Step :: retry`, `Step :: MAX` and `Step ::
+    /// Verdict.approved` are values. A name a constant may have too, a lone capital such as
+    /// `A`, names a type only when no value is written so, so `A :: list[A]` and `A :: B?`
+    /// are aliases and `A :: B` a constant.
     fn alias_type(&mut self, name: &str) -> Option<Type> {
         if !alias_like(name) {
             return None;
@@ -1221,7 +1232,9 @@ impl<'s> Parser<'s> {
             );
             let named = matches!(ty.kind, TypeKind::Named(_) | TypeKind::Replying { .. });
             let typed = spelled_as_type(&ty) && !(only_ada && named);
-            if ends && self.diags.len() == mark.diags && typed {
+            // A retired type word was reported and read as its new one, so it keeps the type.
+            let reported = self.diags.len() - mark.diags == self.retired - mark.retired;
+            if ends && reported && typed {
                 return Some(ty);
             }
         }
@@ -1989,12 +2002,12 @@ impl<'s> Parser<'s> {
                     ));
                 TypeKind::Error
             }
-            // `nil` anywhere but as a result's value type, which the `Result` arm reads.
+            // `nil` anywhere but as a result's value type, which the `result` arm reads.
             TokenKind::Kw(Keyword::Nil) => {
                 let span = self.bump();
                 self.diags.push(Diagnostic::error(span, NIL_ELSEWHERE).hint(
-                    "a call that gives nothing returns Result[nil, E], as in \
-                         Result[nil, fs.Error]",
+                    "a call that gives nothing returns result[nil, E], as in \
+                         result[nil, fs.Error]",
                 ));
                 TypeKind::Error
             }
@@ -2011,6 +2024,7 @@ impl<'s> Parser<'s> {
                 // Read a retired container word as its new one, so nothing cascades.
                 if let Some(new) = retired_type(&word) {
                     self.diags.push(retired_type_word(span, &word, new));
+                    self.retired += 1;
                     new.clone_into(&mut word);
                 }
                 let primitive = PRIMITIVE_TYPES.iter().find(|(name, _)| *name == word);
@@ -2020,6 +2034,7 @@ impl<'s> Parser<'s> {
                     // Read the retired word as the type it spelled, so nothing cascades.
                     (None, None) if word == RETIRED_STR => {
                         self.diags.push(string_is_str(span));
+                        self.retired += 1;
                         TypeKind::String
                     }
                     (None, Some((_, build))) => {
@@ -2031,7 +2046,7 @@ impl<'s> Parser<'s> {
                     }
                     (None, None) if word == RESULT_TYPE => {
                         let what = "`[` and the value and error types, as in \
-                                    `Result[str, fs.Error]`";
+                                    `result[str, fs.Error]`";
                         self.expect(&TokenKind::LBracket, what)?;
                         // `nil`, a result's value when it gives nothing, is a type here alone.
                         let value = Box::new(match self.peek_kind() {
@@ -2041,7 +2056,7 @@ impl<'s> Parser<'s> {
                             },
                             _ => self.ty(owner)?,
                         });
-                        let what = "`,` and the error type, as in `Result[str, fs.Error]`";
+                        let what = "`,` and the error type, as in `result[str, fs.Error]`";
                         self.expect(&TokenKind::Comma, what)?;
                         let error = Box::new(self.ty(owner)?);
                         self.expect(&TokenKind::RBracket, "`]`")?;
@@ -2074,7 +2089,7 @@ impl<'s> Parser<'s> {
     }
 
     /// The type `name`, with the reply type in brackets after it if there is one:
-    /// `claude.Agent[List[Bad_File]]` (§9.3). A reply type after `->` is reported and read
+    /// `claude.Agent[list[Bad_File]]` (§9.3). A reply type after `->` is reported and read
     /// as the brackets would be, so nothing cascades. The checker judges whether the name
     /// has a reply.
     fn named_type(&mut self, owner: Option<&str>, name: QName) -> PResult<TypeKind> {
@@ -4014,7 +4029,7 @@ impl<'s> Parser<'s> {
     }
 
     /// An argument's value: an expression, or a type where its tokens read as a type up
-    /// to the argument's end and not as a whole expression (§3.7), `List[Row?]`. Either way the
+    /// to the argument's end and not as a whole expression (§3.7), `list[Row?]`. Either way the
     /// tokens are read once more at most, so nested calls parse in linear time. A value
     /// that fails to parse is skipped and an `Error` stands in, as
     /// [`item_expr`](Self::item_expr) reads it.
@@ -4078,6 +4093,7 @@ impl<'s> Parser<'s> {
             pos: self.pos,
             last_end: self.last_end,
             diags: self.diags.len(),
+            retired: self.retired,
             depth: self.depth,
             too_deep: self.too_deep,
             map_depth: self.map_depth,
@@ -4089,6 +4105,7 @@ impl<'s> Parser<'s> {
         self.pos = mark.pos;
         self.last_end = mark.last_end;
         self.diags.truncate(mark.diags);
+        self.retired = mark.retired;
         self.depth = mark.depth;
         self.too_deep = mark.too_deep;
         self.map_depth = mark.map_depth;

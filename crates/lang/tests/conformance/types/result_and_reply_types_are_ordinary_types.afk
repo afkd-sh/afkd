@@ -6,12 +6,12 @@ builder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")
 
 Ran :: struct {
-  result: Result[afkd.Process_Result, afkd.Process_Error],
-  replies: List[Result[str, claude.Error]],
-  last: Result[str, codex.Error]?,
+  result: result[afkd.Process_Result, afkd.Process_Error],
+  replies: list[result[str, claude.Error]],
+  last: result[str, codex.Error]?,
 }
 
-check :: proc(r: Result[afkd.Process_Result, afkd.Process_Error]) -> bool {
+check :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> bool {
   match r {
     .ok(_) => true
     .err(e) => {
@@ -21,26 +21,26 @@ check :: proc(r: Result[afkd.Process_Result, afkd.Process_Error]) -> bool {
   }
 }
 
-fetch :: proc() -> (int, Result[nil, fs.Error]) {
+fetch :: proc() -> (int, result[nil, fs.Error]) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
 
-ask :: proc(who: codex.Agent, q: str) -> Result[str, codex.Error] {
+ask :: proc(who: codex.Agent, q: str) -> result[str, codex.Error] {
   who(q)
 }
 
-draft :: proc(task: str) -> Result[str, claude.Error] {
+draft :: proc(task: str) -> result[str, claude.Error] {
   builder(task)
 }
 
-settle :: proc(r: Result[nil, fs.Error]? = nil) -> str {
+settle :: proc(r: result[nil, fs.Error]? = nil) -> str {
   match r ?? .ok(nil) {
     .ok(_) => "nothing failed"
     .err(e) => e.message
   }
 }
 
-tally :: proc(runs: List[Ran], made: Map[Result[nil, fs.Error]]) -> int {
+tally :: proc(runs: list[Ran], made: map[result[nil, fs.Error]]) -> int {
   n := 0
   for ran in runs {
     if check(ran.result) && len(ran.replies) > 0 {

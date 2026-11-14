@@ -9,7 +9,7 @@
 // no proc, and a composed value is no tool.
 import "afkd"; import "agent:claude"; import "service:manual"; import "std:fn"
 
-Card :: struct { title: str, labels: List[str], age: int }
+Card :: struct { title: str, labels: list[str], age: int }
 
 title :: proc(c: Card) -> str { c.title }
 age :: proc(c: Card) -> int { c.age }
@@ -22,7 +22,7 @@ shout :: proc(c: Card) {
   $ echo #{c.title} — 日本
 }
 both :: proc(c: Card) -> (str, int) { return c.title, c.age }
-labels :: proc(c: Card) -> List[str] { c.labels }
+labels :: proc(c: Card) -> list[str] { c.labels }
 size :: proc(s: str) -> int { len(s) }
 add :: proc(a: int, b: int) -> int { a + b }
 
@@ -30,7 +30,7 @@ coder :: claude.agent()
 
 misuse :: service(manual) {
   on_run proc(run: afkd.Run) {
-    cards: List[Card] = [ ]
+    cards: list[Card] = [ ]
     _ = fn.filter(cards, title) // error: expected proc(x: Card) -> bool, found proc(c: Card) -> str // note: parameter keep of fn.filter takes a proc(x: Card) -> bool
     _ = fn.any(cards, odd) // error: expected proc(x: Card) -> bool, found proc(n: int) -> bool // note: parameter test of fn.any takes a proc(x: Card) -> bool
     _ = fn.all(cards, noted) // error: expected proc(x: Card) -> bool, found proc(c: Card, ~via: str) -> bool
@@ -40,7 +40,7 @@ misuse :: service(manual) {
     _ = fn.map(cards, both) // error: expected proc(x: Card) -> U, found proc(c: Card) -> (str, int)
     _ = fn.map(cards, "title — 日本") // error: expected proc(x: Card) -> U, found str
     _ = fn.sort_by(cards, is_bug) // error: expected proc(x: Card) -> K, found proc(c: Card) -> bool // note: parameter key of fn.sort_by takes a proc(x: Card) -> K, where K is a str, an int or a float // hint: return the str or number to sort by, as in name :: proc(x: Card) -> str { … }
-    _ = fn.sort_by(cards, labels) // error: expected proc(x: Card) -> K, found proc(c: Card) -> List[str]
+    _ = fn.sort_by(cards, labels) // error: expected proc(x: Card) -> K, found proc(c: Card) -> list[str]
     _ = fn.compose(add, size) // error: expected proc(x: A) -> B, found proc(a: int, b: int) -> int // note: parameter f of fn.compose takes a proc(x: A) -> B, where A and B are the types of its one parameter and the one value it returns // hint: pass a proc of one parameter that returns one value
     _ = fn.compose(age, size) // error: expected proc(y: int) -> int, found proc(s: str) -> int // note: parameter g of fn.compose takes a proc(y: int) -> int
     _ = fn.filter(cards, coder) // error: expected proc(x: Card) -> bool, found claude.Agent
@@ -48,7 +48,7 @@ misuse :: service(manual) {
     _ = fn.mapp(cards, title) // error: std namespace fn has no member "mapp" // hint: did you mean "map"?
     each := fn.map // error: fn.map is a function // hint: call it: fn.map(…)
     _ = fn.map([ ], title) // error: cannot infer the item type of an empty list
-    n: int = fn.map(cards, title) // error: expected int, found List[str]
+    n: int = fn.map(cards, title) // error: expected int, found list[str]
     t: str = fn.find(cards, is_bug) // error: expected str, found Card?
     h := fn.compose(title, size)
     s: str = h(Card{ title: "日本 ✓", labels: [ ], age: 1 }) // error: expected str, found int

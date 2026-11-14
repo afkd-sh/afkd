@@ -24,7 +24,7 @@ required = true
 
 [[config.setting]]
 name = "boards"
-type = "List[str]"
+type = "list[str]"
 
 [[config.setting]]
 name = "refresh"

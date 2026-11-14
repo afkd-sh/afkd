@@ -235,7 +235,7 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
         ),
         format!(
             "p :: proc(a: {}int{}) {{ }}\n",
-            "List[".repeat(n),
+            "list[".repeat(n),
             "]".repeat(n)
         ),
     ];
@@ -307,14 +307,14 @@ fn a_settings_list_ending_in_a_comma_keeps_its_item_and_the_settings_after_it() 
   paths    "docs",
   debounce 500ms
   match    "**/*.md",
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs
   }
 }
 "#;
     assert_eq!(
         support::tree(src),
-        "w :: service(fswatch)\n  paths [\"docs\"]\n  debounce 500ms\n  match [\"**/*.md\"]\n  on_run(run: afkd.Run, changes: List[str])\n    $ make docs\n"
+        "w :: service(fswatch)\n  paths [\"docs\"]\n  debounce 500ms\n  match [\"**/*.md\"]\n  on_run(run: afkd.Run, changes: list[str])\n    $ make docs\n"
     );
     // A next setting whose value is braced would read as a struct literal item.
     let src = "w :: service(fswatch) {\n  paths \"docs\",\n  env { FOO: \"ß 日本\" }\n  events create, modify\n}\n";

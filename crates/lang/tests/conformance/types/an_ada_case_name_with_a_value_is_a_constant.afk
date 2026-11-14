@@ -13,7 +13,7 @@ retry :: proc(cmd: str) -> bool {
   }
 }
 
-Paths :: List[str]
+Paths :: list[str]
 Step :: proc(cmd: str) -> bool
 
 Again :: retry // error: constant "Again" is not UPPER_SNAKE // note: an Ada_Case name declares a type alias, and retry is not a type // hint: write AGAIN :: retry

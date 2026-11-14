@@ -14,7 +14,7 @@ Reading :: struct {
   worse: float.Error?,
 }
 
-count_of :: proc(s: str) -> Result[int, int.Error] {
+count_of :: proc(s: str) -> result[int, int.Error] {
   int.from_str(s)
 }
 

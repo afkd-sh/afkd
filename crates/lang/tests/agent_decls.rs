@@ -46,11 +46,11 @@ values = ["fast", "slow"]
 
 [[agent.setting]]
 name = "allow"
-type = "List[str]"
+type = "list[str]"
 
 [[agent.setting]]
 name = "deny"
-type = "List[str]"
+type = "list[str]"
 "#;
 
 /// A kind with no session, no reply, no rules, no bypass and no tools.
@@ -73,7 +73,7 @@ type = "str"
 
 [[agent.setting]]
 name = "allow"
-type = "List[str]"
+type = "list[str]"
 "#;
 
 /// The fixture kinds, in the order the host declares them.
@@ -342,7 +342,7 @@ fn a_kind_without_a_reply_refuses_brackets() {
         )
     };
     let steps = |value: &str, kind: &str| {
-        format!("    t: Result[{value}, {kind}.Error] = b(\"go\")\n    _ = t\n")
+        format!("    t: result[{value}, {kind}.Error] = b(\"go\")\n    _ = t\n")
     };
     // The call's value is text: nothing on the `t` line is reported.
     let errors = errors(&config(&decls("stub"), &steps("str", "stub")));

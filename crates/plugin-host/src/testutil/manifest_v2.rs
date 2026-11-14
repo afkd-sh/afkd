@@ -55,13 +55,13 @@ claims = true
 
   [[kind.setting]]
   name = "labels"
-  type = "List[enum]"
+  type = "list[enum]"
   values = ["bug", "chore"]
   default = ["bug"]
 
   [[kind.setting]]
   name = "limits"
-  type = "Map[int]"
+  type = "map[int]"
   default = { open = 3, "in review" = 1 }
 
   [[kind.slot]]
@@ -138,7 +138,7 @@ role = "worker"
 
   [[kind.reply]]
   name = "labels"
-  type = "List[str]"
+  type = "list[str]"
 
 [[action]]
 name = "move_to"
@@ -508,12 +508,12 @@ mod tests {
         let companion = "[config]\n\
             [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
             [[config.setting]]\nname = \"token\"\ntype = \"str\"\nrequired = true\n\
-            [[config.setting]]\nname = \"allow\"\ntype = \"List[str]\"\n\
+            [[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
             [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
-            [[config.setting]]\nname = \"env\"\ntype = \"Map[str]\"\n";
+            [[config.setting]]\nname = \"env\"\ntype = \"map[str]\"\n";
         let provider = "\n[config]\n\
             [[config.setting]]\nname = \"token\"\ntype = \"str\"\nrequired = true\n\
-            [[config.setting]]\nname = \"boards\"\ntype = \"List[str]\"\n\
+            [[config.setting]]\nname = \"boards\"\ntype = \"list[str]\"\n\
             [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n";
         for (text, install, shape, names, listing) in [
             (
@@ -880,31 +880,31 @@ mod tests {
                 kind(
                     "fast",
                     "worker",
-                    "[[kind.reply]]\nname = \"summary\"\ntype = \"List[string]\"\n",
-                ),
-                kanban,
-                Provider,
-                no("declares reply field `summary` on kind `fast` with type `List[string]`; \
-                    `string` is `str` now: write `List[str]`"),
-            ),
-            // A list is `List`: a reply field typed `list` is refused with the rename, whose
-            // fix writes every retired word.
-            (
-                kind(
-                    "fast",
-                    "worker",
                     "[[kind.reply]]\nname = \"summary\"\ntype = \"list[string]\"\n",
                 ),
                 kanban,
                 Provider,
                 no("declares reply field `summary` on kind `fast` with type `list[string]`; \
-                    `list` is `List` now: write `List[str]`"),
+                    `string` is `str` now: write `list[str]`"),
+            ),
+            // A list is `list`: a reply field typed `List` is refused with the rename, whose
+            // fix writes every retired word.
+            (
+                kind(
+                    "fast",
+                    "worker",
+                    "[[kind.reply]]\nname = \"summary\"\ntype = \"List[string]\"\n",
+                ),
+                kanban,
+                Provider,
+                no("declares reply field `summary` on kind `fast` with type `List[string]`; \
+                    `List` is `list` now: write `list[str]`"),
             ),
             (
                 kind(
                     "fast",
                     "worker",
-                    "[[kind.reply]]\nname = \"votes\"\ntype = \"Map[int]\"\n",
+                    "[[kind.reply]]\nname = \"votes\"\ntype = \"map[int]\"\n",
                 ),
                 kanban,
                 Provider,
@@ -1101,7 +1101,7 @@ mod tests {
                 kanban,
                 Provider,
                 no("declares parameter `card` on action `move_to` with type `kanban.Card`; a \
-                    type is int, float, bool, str, duration, enum, List[T], Map[T] or a \
+                    type is int, float, bool, str, duration, enum, list[T], map[T] or a \
                     handle type it declares (Card, Pull_Request)"),
             ),
             (
@@ -1111,7 +1111,7 @@ mod tests {
                 kanban,
                 Provider,
                 no("declares parameter `card` on withable `lock` with type `Issue`; a type is \
-                    int, float, bool, str, duration, enum, List[T], Map[T] or a handle type \
+                    int, float, bool, str, duration, enum, list[T], map[T] or a handle type \
                     it declares (Card, Pull_Request)"),
             ),
             // With no handle type declared, the slot names none and a param's types are the
@@ -1136,18 +1136,18 @@ mod tests {
                     is `str` now: write `str`"),
             ),
             (
-                action("move_to", &param("weights", "type = \"map[int]\"\nrequired = true")),
+                action("move_to", &param("weights", "type = \"Map[int]\"\nrequired = true")),
                 kanban,
                 Provider,
-                no("declares parameter `weights` on action `move_to` with type `map[int]`; \
-                    `map` is `Map` now: write `Map[int]`"),
+                no("declares parameter `weights` on action `move_to` with type `Map[int]`; \
+                    `Map` is `map` now: write `map[int]`"),
             ),
             (
                 action("move_to", &param("card", "type = \"Card\"\nrequired = true")),
                 kanban,
                 Provider,
                 no("declares parameter `card` on action `move_to` with type `Card`; a type is \
-                    int, float, bool, str, duration, enum, List[T] or Map[T]"),
+                    int, float, bool, str, duration, enum, list[T] or map[T]"),
             ),
             // A handle parameter is the required first positional, a withable's as an
             // action's.
@@ -1298,12 +1298,12 @@ mod tests {
     fn a_float_is_a_scalar_whose_default_is_a_toml_float() {
         let tables = format!(
             "{}{}",
-            handle("Card", &[("score", "float"), ("weights", "Map[float]")]),
+            handle("Card", &[("score", "float"), ("weights", "map[float]")]),
             action(
                 "rank",
                 &format!(
                     "{}{}",
-                    param("cutoffs", "type = \"List[float]\"\nrequired = true"),
+                    param("cutoffs", "type = \"list[float]\"\nrequired = true"),
                     param("by", "type = \"float\"\nnamed_only = true\ndefault = -0.92"),
                 )
             ),
@@ -1356,7 +1356,7 @@ mod tests {
                 "{HEADER}{}",
                 handle(
                     "Card",
-                    &[("title", "str"), ("labels", "List[str]"), ("votes", "int")]
+                    &[("title", "str"), ("labels", "list[str]"), ("votes", "int")]
                 )
             ),
             "@acme/kanban",
@@ -1408,14 +1408,14 @@ mod tests {
                  now: write `str`",
             ),
             (
-                handle("Card", &[("labels", "list[str]")]),
-                "declares field `labels` on handle `Card` with type `list[str]`; `list` is \
-                 `List` now: write `List[str]`",
+                handle("Card", &[("labels", "List[str]")]),
+                "declares field `labels` on handle `Card` with type `List[str]`; `List` is \
+                 `list` now: write `list[str]`",
             ),
             (
                 handle("Card", &[("list", "enum")]),
                 "declares field `list` on handle `Card` with type `enum`; a type is int, float, \
-                 bool, str, duration, List[T] or Map[T]",
+                 bool, str, duration, list[T] or map[T]",
             ),
             (
                 handle("for", &[]),
@@ -1618,17 +1618,17 @@ mod tests {
             (
                 "type = \"text\"",
                 "declares setting `pick_from` on kind `card` with type `text`; a type is int, \
-                 float, bool, str, duration, enum, List[T] or Map[T]",
+                 float, bool, str, duration, enum, list[T] or map[T]",
             ),
             (
-                "type = \"Map[enum]\"\nvalues = [\"a\"]",
+                "type = \"map[enum]\"\nvalues = [\"a\"]",
                 "declares setting `pick_from` on kind `card` with `values`, but its type \
-                 `Map[enum]` is not an enum",
+                 `map[enum]` is not an enum",
             ),
             (
-                "type = \"List[List[int]]\"",
-                "declares setting `pick_from` on kind `card` with type `List[List[int]]`; a \
-                 type is int, float, bool, str, duration, enum, List[T] or Map[T]",
+                "type = \"list[list[int]]\"",
+                "declares setting `pick_from` on kind `card` with type `list[list[int]]`; a \
+                 type is int, float, bool, str, duration, enum, list[T] or map[T]",
             ),
             (
                 "type = \"enum\"",
@@ -1660,39 +1660,39 @@ mod tests {
                  `str` now: write `str`",
             ),
             (
-                "type = \"List[string]\"\ndefault = [\"Backlog — 未着手\"]",
-                "declares setting `pick_from` on kind `card` with type `List[string]`; \
-                 `string` is `str` now: write `List[str]`",
-            ),
-            (
-                "type = \"Map[string]\"",
-                "declares setting `pick_from` on kind `card` with type `Map[string]`; \
-                 `string` is `str` now: write `Map[str]`",
-            ),
-            (
-                "type = \"list[str]\"\ndefault = [\"Backlog — 未着手\"]",
-                "declares setting `pick_from` on kind `card` with type `list[str]`; `list` is \
-                 `List` now: write `List[str]`",
-            ),
-            (
-                "type = \"list[enum]\"\nvalues = [\"top\"]",
-                "declares setting `pick_from` on kind `card` with type `list[enum]`; `list` is \
-                 `List` now: write `List[enum]`",
+                "type = \"list[string]\"\ndefault = [\"Backlog — 未着手\"]",
+                "declares setting `pick_from` on kind `card` with type `list[string]`; \
+                 `string` is `str` now: write `list[str]`",
             ),
             (
                 "type = \"map[string]\"",
-                "declares setting `pick_from` on kind `card` with type `map[string]`; `map` is \
-                 `Map` now: write `Map[str]`",
+                "declares setting `pick_from` on kind `card` with type `map[string]`; \
+                 `string` is `str` now: write `map[str]`",
+            ),
+            (
+                "type = \"List[str]\"\ndefault = [\"Backlog — 未着手\"]",
+                "declares setting `pick_from` on kind `card` with type `List[str]`; `List` is \
+                 `list` now: write `list[str]`",
+            ),
+            (
+                "type = \"List[enum]\"\nvalues = [\"top\"]",
+                "declares setting `pick_from` on kind `card` with type `List[enum]`; `List` is \
+                 `list` now: write `list[enum]`",
+            ),
+            (
+                "type = \"Map[string]\"",
+                "declares setting `pick_from` on kind `card` with type `Map[string]`; `Map` is \
+                 `map` now: write `map[str]`",
             ),
             (
                 "type = \"list[list[int]]\"",
                 "declares setting `pick_from` on kind `card` with type `list[list[int]]`; a \
-                 type is int, float, bool, str, duration, enum, List[T] or Map[T]",
+                 type is int, float, bool, str, duration, enum, list[T] or map[T]",
             ),
             (
-                "type = \"result[int, str]\"",
-                "declares setting `pick_from` on kind `card` with type `result[int, str]`; a \
-                 type is int, float, bool, str, duration, enum, List[T] or Map[T]",
+                "type = \"Result[int, str]\"",
+                "declares setting `pick_from` on kind `card` with type `Result[int, str]`; a \
+                 type is int, float, bool, str, duration, enum, list[T] or map[T]",
             ),
             (
                 "type = \"string\"\nvalues = [\"top\"]",
@@ -1730,9 +1730,9 @@ mod tests {
                  type `enum`",
             ),
             (
-                "type = \"List[int]\"\ndefault = [1, \"2\"]",
+                "type = \"list[int]\"\ndefault = [1, \"2\"]",
                 "declares setting `pick_from` on kind `card` with a `default` that is not of \
-                 type `List[int]`",
+                 type `list[int]`",
             ),
             (
                 "type = \"str\"\nnamed_only = true",

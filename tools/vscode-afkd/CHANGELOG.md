@@ -3,6 +3,14 @@
 Entries before 0.15.0 show the language's file extension and scope suffix as 0.15.0 spells
 them, `.afk`.
 
+## 0.16.0
+
+- The global types are written `list[…]`, `map[…]` and `result[…]`, as the primitives are,
+  and each paints right before its `[` as a primitive type does,
+  `support.type.primitive.afk`. So does a local named `list` or `map` before an index, which
+  nothing in its position tells apart. `List`, `Map` and `Result` paint as any `Ada_Case`
+  word does.
+
 ## 0.15.0
 
 - The language is afk: its id is `afk`, it claims the `.afk` files, and its grammar's scope is

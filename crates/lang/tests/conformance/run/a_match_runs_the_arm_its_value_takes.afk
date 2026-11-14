@@ -7,7 +7,7 @@ import "afkd"; import "service:manual"
 
 Level :: enum { low, medium, high }
 
-lane_of :: proc(name: str) -> Result[int, str] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return .ok(1)
   }
@@ -23,7 +23,7 @@ word :: proc(level: Level) -> str {
   "page — 呼び出し"
 }
 
-first_lane :: proc(names: List[str]) -> int {
+first_lane :: proc(names: list[str]) -> int {
   for name in names {
     match lane_of(name) {
       .ok(lane) => return lane

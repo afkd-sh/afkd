@@ -11,4 +11,4 @@ main = true
 
   [[kind.setting]]
   name = "tools"
-  type = "List[str]"
+  type = "list[str]"

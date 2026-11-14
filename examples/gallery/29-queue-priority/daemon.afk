@@ -69,7 +69,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     match sh("./build.sh", timeout=10m) {
       .ok(_) => { }
       .err(r) => fail("build: #{r.message}")

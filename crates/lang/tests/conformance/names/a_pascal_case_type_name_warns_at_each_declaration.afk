@@ -9,7 +9,7 @@ import "afkd"; import "service:manual"
 DeployTarget :: struct { host: str, port: int } // warning: struct "DeployTarget" is PascalCase, not Ada_Case // hint: rename it to "Deploy_Target"
 BuildPhase :: enum { draft, live } // warning: enum "BuildPhase" is PascalCase, not Ada_Case // hint: rename it to "Build_Phase"
 ReleaseTarget :: schema { host: str, retries: int = 3 } // warning: schema "ReleaseTarget" is PascalCase, not Ada_Case // hint: rename it to "Release_Target"
-TargetList :: List[DeployTarget] // warning: type alias "TargetList" is PascalCase, not Ada_Case // hint: rename it to "Target_List"
+TargetList :: list[DeployTarget] // warning: type alias "TargetList" is PascalCase, not Ada_Case // hint: rename it to "Target_List"
 
 HTTPRequest :: struct { url: str } // error: struct "HTTPRequest" is not Ada_Case // hint: rename it to "Http_Request"
 deployJob :: struct { cmd: str } // error: struct "deployJob" is not Ada_Case // hint: rename it to "Deploy_Job"

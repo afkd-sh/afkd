@@ -78,11 +78,11 @@ pub struct Checked {
     /// The callee of each call of an agent or a session with its prompt (§9.3), by file and
     /// span: what tells the IR builder, which has no types, `critic(p)` from a proc's call.
     pub(crate) agent_calls: HashSet<(FileId, Span)>,
-    /// The callee of each `math.sum` over a `List[float]` (§14.15), by file and span: an
+    /// The callee of each `math.sum` over a `list[float]` (§14.15), by file and span: an
     /// empty list sums to `0.0` there, not `0`.
     pub(crate) float_sums: HashSet<(FileId, Span)>,
-    /// Each `??` whose left side is a `Result[T, E]` (§5.4), by file and span: it gives the
-    /// `.ok` value or the right side on `.err`, where any other `??`, a `Result[T, E]?`'s
+    /// Each `??` whose left side is a `result[T, E]` (§5.4), by file and span: it gives the
+    /// `.ok` value or the right side on `.err`, where any other `??`, a `result[T, E]?`'s
     /// included, gives the right side on `nil` alone.
     pub(crate) result_fallbacks: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text (§9.3), by the agent's file and
@@ -161,17 +161,17 @@ pub fn check<'p>(
 enum MainFault {
     /// A parameter is an `afkd.Run`, which a script's `main` is never passed.
     TakesRun(&'static str),
-    /// Any other signature than `()` or `(List[str])`.
+    /// Any other signature than `()` or `(list[str])`.
     Other(&'static str),
 }
 
 /// A script's `main` that takes no arguments, as a hint writes it.
 const MAIN_NO_ARGS: &str = "main :: proc()";
 /// A script's `main` that takes its arguments, as a hint writes it.
-const MAIN_WITH_ARGS: &str = "main :: proc(args: List[str])";
+const MAIN_WITH_ARGS: &str = "main :: proc(args: list[str])";
 
 /// What is wrong with `sig` as a script's `main` (§3.7), or `None` when it is one of the
-/// two signatures: `()` or `(List[str])`, the parameter positional and required,
+/// two signatures: `()` or `(list[str])`, the parameter positional and required,
 /// returning nothing. A parameter type already reported fits, and is not a run.
 fn script_main_fault(sig: &Signature) -> Option<MainFault> {
     let is_run = |param: &SigParam| matches!(param.ty, ParamTy::Is(Type::Run));
@@ -342,9 +342,9 @@ struct Checker<'a> {
     /// Each call typed `!`, `fail(…)` or a call of a proc that returns `!` (§8.1), by file
     /// and span, so a statement that is one ends its path.
     never_calls: HashSet<(FileId, Span)>,
-    /// The callee of each `math.sum` over a `List[float]`, by file and span.
+    /// The callee of each `math.sum` over a `list[float]`, by file and span.
     float_sums: HashSet<(FileId, Span)>,
-    /// Each `??` whose left side is a `Result[T, E]`, by file and span.
+    /// Each `??` whose left side is a `result[T, E]`, by file and span.
     result_fallbacks: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: HashMap<(FileId, Span), ReplyShape>,
@@ -1159,7 +1159,7 @@ impl<'a> Checker<'a> {
 
     /// The entry file's rules as a script (§3.7): it declares no queue and no `daemon`
     /// block, each service it declares is skipped with a warning, and its `main` takes `()` or
-    /// `(List[str])`, and no run. In a daemon config, `main` is a proc nobody calls.
+    /// `(list[str])`, and no run. In a daemon config, `main` is a proc nobody calls.
     fn script_rules(&mut self) {
         let Some((entry, main)) = self.entry_main() else {
             return;
@@ -1206,7 +1206,7 @@ impl<'a> Checker<'a> {
             }
             Some(MainFault::Other(form)) => Diagnostic::error(
                 main.name.span,
-                "a script's main takes () or (args: List[str])",
+                "a script's main takes () or (args: list[str])",
             )
             .hint(format!("write {form}")),
         };
@@ -2798,7 +2798,7 @@ impl<'a> Checker<'a> {
                 self.push(
                     sc.file,
                     Diagnostic::error(value.span, format!("cannot match {}", a(ty)))
-                        .hint("match takes a Result[T, E] or an enum value"),
+                        .hint("match takes a result[T, E] or an enum value"),
                 );
                 Cases::Open
             }
@@ -2881,7 +2881,7 @@ impl<'a> Checker<'a> {
                         sc.file,
                         Diagnostic::error(call.span, format!("expected {want}, found {word}(…)"))
                             .hint(
-                                ".ok(…) and .err(…) build a result, which only a Result[T, E] \
+                                ".ok(…) and .err(…) build a result, which only a result[T, E] \
                                  place holds",
                             ),
                     );
@@ -2907,7 +2907,7 @@ impl<'a> Checker<'a> {
                         format!("{shown} does not say its error type"),
                         local.map(|x| {
                             format!(
-                                "type the local: {}: Result[{t}, E] = {shown}, with E its \
+                                "type the local: {}: result[{t}, E] = {shown}, with E its \
                                  error's type",
                                 x.name
                             )
@@ -2919,7 +2919,7 @@ impl<'a> Checker<'a> {
                         format!("{shown} does not say its value type"),
                         local.map(|x| {
                             format!(
-                                "type the local: {}: Result[T, {e}] = {shown}, with T its \
+                                "type the local: {}: result[T, {e}] = {shown}, with T its \
                                  value's type",
                                 x.name
                             )
@@ -3696,7 +3696,7 @@ impl<'a> Checker<'a> {
                     }
                     _ => {
                         "only json.decode takes a type, as its second argument: \
-                         json.decode(text, List[Row])"
+                         json.decode(text, list[Row])"
                     }
                 };
                 self.push(
@@ -4688,7 +4688,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `left ?? right` (§6.4): the left side is a `T?`, and the right side gives the `T`
-    /// when it is `nil`, or a `Result[T, E]`, and the right side gives the `T` on `.err`.
+    /// when it is `nil`, or a `result[T, E]`, and the right side gives the `T` on `.err`.
     /// The result is a `T`, or a `T?` when the right side is one too, so `a ?? b ?? c`
     /// chains.
     fn coalesce(
@@ -4702,7 +4702,7 @@ impl<'a> Checker<'a> {
         let l = self.expr(sc, lhs, None, VALUE);
         let base = match l {
             // A result gives its `.ok` value, or the right side on `.err` (§5.4). The IR
-            // builder, having no types, is told so by the span; a `Result[T, E]?` is a `T?`.
+            // builder, having no types, is told so by the span; a `result[T, E]?` is a `T?`.
             Type::Result(value, _) => {
                 self.result_fallbacks.insert((sc.file, expr.span));
                 *value
@@ -4777,7 +4777,7 @@ impl<'a> Checker<'a> {
             self.push(
                 sc.file,
                 Diagnostic::error(expr.span, format!("{shown} is always nil")).hint(
-                    "it is what a Result[nil, E] carries on .ok: match the result, .ok(_) => …",
+                    "it is what a result[nil, E] carries on .ok: match the result, .ok(_) => …",
                 ),
             );
             return;
@@ -5860,7 +5860,7 @@ impl<'a> Checker<'a> {
                 **open = reply;
             }
         } else if let Some(f) = std.filter(StdFn::returns_its_number) {
-            // An empty `List[float]` sums to `0.0`, which the IR builder, having no types, is
+            // An empty `list[float]` sums to `0.0`, which the IR builder, having no types, is
             // told by the callee (§14.15).
             if f.name == "sum" && bound.follows == Some(Type::Float) {
                 self.float_sums.insert((sc.file, callee.span));
@@ -6186,7 +6186,7 @@ impl<'a> Checker<'a> {
 
     /// What a call of member `member` of the plugin `root` names binds against (§16.3):
     /// an action or withable the manifest declares binds as declared (an action returning
-    /// the `Result` of the handle it names as `returns`, or `Result[nil, <leaf>.Error]` when
+    /// the `result` of the handle it names as `returns`, or `result[nil, <leaf>.Error]` when
     /// it names none, and a withable returning an `afkd.Scope`); any other member is
     /// reported. A plugin with no schema is open.
     fn plugin_call(&mut self, sc: &Scope<'a>, root: &'a Expr, member: &'a Ident) -> Callee<'a> {
@@ -6902,7 +6902,7 @@ impl<'a> Checker<'a> {
                                 Type::List(item) => **item == Type::Unknown,
                                 _ => unknown,
                             };
-                            (fits, "a List[int] or a List[float]")
+                            (fits, "a list[int] or a list[float]")
                         }
                         ParamTy::Sliceable => (
                             matches!(ty, Type::List(_)) || ty.is_string() || unknown,
@@ -7463,7 +7463,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `exec`'s command (§14.1): a `List[str]`, whose literal is typed item by item. A string
+    /// `exec`'s command (§14.1): a `list[str]`, whose literal is typed item by item. A string
     /// is `sh`'s.
     fn argv(
         &mut self,
@@ -7484,7 +7484,7 @@ impl<'a> Checker<'a> {
             return;
         }
         if ty.fits(&Type::String) {
-            self.other_form(sc, cmd, args, callee, "a List[str]", "sh");
+            self.other_form(sc, cmd, args, callee, "a list[str]", "sh");
             return;
         }
         self.mismatch(sc, cmd, &strings, &ty, &Why::Param { param, callee });
@@ -8396,7 +8396,7 @@ fn literal_bool(expr: &Expr) -> Option<bool> {
 }
 
 /// The hint for a call, written back as `form`, whose `ty` value is never used
-/// (§7.9): a `Result[T, E]` is matched, and an error is checked against `nil`.
+/// (§7.9): a `result[T, E]` is matched, and an error is checked against `nil`.
 fn unused_hint(ty: &Type, form: &str) -> String {
     let error = match ty {
         Type::Optional(inner) => matches!(**inner, Type::Error(_)),
@@ -8442,7 +8442,7 @@ pub(crate) fn built_result(call: &Expr) -> Option<(bool, &[Arg])> {
 
 /// The cases a `match` takes (§7.12).
 enum Cases {
-    /// A `Result[T, E]`'s `.ok`, holding a `T`, and `.err`, holding an `E`.
+    /// A `result[T, E]`'s `.ok`, holding a `T`, and `.err`, holding an `E`.
     Result(Box<Type>, Box<Type>),
     /// An enum's members.
     Enum(Arc<EnumType>),

@@ -8,9 +8,9 @@
 import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
 
 Level :: enum { low, high }
-Bad_File :: struct { path: str, reason: str, level: Level, lines: Map[int] }
-Report :: struct { files: List[Bad_File], note: str? }
-Tree :: struct { name: str, kids: List[Tree] }
+Bad_File :: struct { path: str, reason: str, level: Level, lines: map[int] }
+Report :: struct { files: list[Bad_File], note: str? }
+Tree :: struct { name: str, kids: list[Tree] }
 
 plain :: claude.agent(model="sonnet")
 writer :: claude.agent[str](model="sonnet")
@@ -19,13 +19,13 @@ ratio :: claude.agent[float]()
 yes :: codex.agent[bool]()
 grader :: claude.agent[Level]()
 one :: claude.agent[(Bad_File)]()
-finder :: claude.agent[List[Bad_File]](
+finder :: claude.agent[list[Bad_File]](
   model="sonnet",
 )
-counts :: codex.agent[Map[int]]()
+counts :: codex.agent[map[int]]()
 reporter :: claude.agent[Report?]()
 mapper :: codex.agent[Tree]()
-deep :: claude.agent[Map[List[Bad_File?]]]()
+deep :: claude.agent[map[list[Bad_File?]]]()
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -36,8 +36,8 @@ site :: service(manual) {
     ok: bool = yes("safe to ship?") ?? false
     l: Level = grader("how bad?") ?? .low
     found := finder("find all invalid files in the dir — 日本")
-    files: List[Bad_File] = found ?? []
-    m: Map[int] = counts("count them") ?? {}
+    files: list[Bad_File] = found ?? []
+    m: map[int] = counts("count them") ?? {}
     d := deep("group them") ?? {}
     $ echo "#{label} #{same} #{n} #{x} #{ok} #{l} #{len(files)} #{len(m)} #{len(d)}"
     match one("the worst one") {
@@ -64,7 +64,7 @@ site :: service(manual) {
     }
     chat := claude.session(finder, key="files")
     turn := chat("and now?")
-    more: List[Bad_File] = turn ?? []
+    more: list[Bad_File] = turn ?? []
     tally := codex.session(count)
     total: int = tally("and now?") ?? 0
     $ echo "#{len(more)} #{total}"

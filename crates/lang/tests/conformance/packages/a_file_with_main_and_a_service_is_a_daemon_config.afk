@@ -5,7 +5,7 @@
 // service's do.
 import "afkd"; import "service:manual"
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   _ = afkd.run("hello", wait=true)
 }
 

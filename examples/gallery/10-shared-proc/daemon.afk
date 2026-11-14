@@ -42,7 +42,7 @@ check_on_change :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     lint_and_test()
   }
 }

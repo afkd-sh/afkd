@@ -1,22 +1,22 @@
 // case: check
 // spec: 5.4
-// A result that gives nothing is a `Result[nil, E]`: `.ok(nil)` builds one wherever its type is
+// A result that gives nothing is a `result[nil, E]`: `.ok(nil)` builds one wherever its type is
 // known, a return, a typed local, an argument, a field and the right of `??`, and `.ok(_)`
 // reads it.
 import "afkd"; import "std:fs"; import "service:manual"
 
 Step :: struct {
-  done: Result[nil, str],
+  done: result[nil, str],
 }
 
-tidy :: proc(dir: str) -> Result[nil, str] {
+tidy :: proc(dir: str) -> result[nil, str] {
   if dir == "" {
     return .err("no directory — ディレクトリなし")
   }
   .ok(nil)
 }
 
-said :: proc(r: Result[nil, str]) -> str {
+said :: proc(r: result[nil, str]) -> str {
   match r {
     .ok(_) => "done ✓"
     .err(why) => why
@@ -25,9 +25,9 @@ said :: proc(r: Result[nil, str]) -> str {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    first: Result[nil, fs.Error] = .ok(nil)
+    first: result[nil, fs.Error] = .ok(nil)
     step := Step{ done: .ok(nil) }
-    kept: Result[nil, str]? = nil
+    kept: result[nil, str]? = nil
     $ echo "#{said(tidy(run.scratch_dir))} #{said(.ok(nil))} #{said(step.done)} #{said(kept ?? .ok(nil))}"
     match first {
       .ok(_) => { }

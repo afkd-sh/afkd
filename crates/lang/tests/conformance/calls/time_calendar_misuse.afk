@@ -18,9 +18,9 @@ stamp :: service(manual) {
     g := time.from_unix("1793379900") // error: expected int, found str // note: parameter seconds of time.from_unix takes an int // hint: write 1793379900 without quotes
     h := time.add(t, 5) // error: expected duration, found int // note: parameter d of time.add takes a duration
     i := time.format(5, "%Y — 日本 ✓") // error: expected time.Time, found int // note: parameter t of time.format takes a time.Time
-    j: time.Time = time.parse("2026-11-02", "%F") // error: expected time.Time, found Result[time.Time, time.Error] // note: local j is declared here (daemon.afk:21)
+    j: time.Time = time.parse("2026-11-02", "%F") // error: expected time.Time, found result[time.Time, time.Error] // note: local j is declared here (daemon.afk:21)
     k := time.parse("2026-11-02", "%F") ?? time.from_unix(0)
-    if time.parse("02.11.26", "%d.%m.%y") == nil { return } // error: Result[time.Time, time.Error] values cannot be compared // hint: read a result with match or ??
+    if time.parse("02.11.26", "%d.%m.%y") == nil { return } // error: result[time.Time, time.Error] values cannot be compared // hint: read a result with match or ??
     l := time.fromunix(0) // error: std namespace time has no member "fromunix" // hint: did you mean "from_unix"?
     m := time.formatt(t, "%F") // error: std namespace time has no member "formatt" // hint: did you mean "format"?
     n := time.strftime(t, "%F") // error: std namespace time has no member "strftime" // hint: its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and parse

@@ -7,8 +7,8 @@
 // field.
 import "afkd"; import "service:manual"; import "agent:claude"; import "std:fs"; import "std:json"
 
-Report :: struct { summary: str, files: List[str], owner: str? }
-Note :: struct { title: str, string: int, tags: Map[str] }
+Report :: struct { summary: str, files: list[str], owner: str? }
+Note :: struct { title: str, string: int, tags: map[str] }
 
 Target :: schema {
   host:    str,
@@ -30,19 +30,19 @@ greet :: proc(name: str, owner: str?) -> str {
   "こんにちは, #{name} (#{owner ?? "nobody"}) ✓"
 }
 
-lane_of :: proc(name: str) -> Result[int, str] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops 🚦" {
     return .ok(1)
   }
   .err("no lane named #{name} — 日本")
 }
 
-notes :: proc(path: str) -> Result[str, fs.Error] {
+notes :: proc(path: str) -> result[str, fs.Error] {
   fs.read_file(path)
 }
 
-keep :: proc(paths: List[str], check: proc(dir: str) -> bool) -> List[str] {
-  kept: List[str] = []
+keep :: proc(paths: list[str], check: proc(dir: str) -> bool) -> list[str] {
+  kept: list[str] = []
   for p in paths {
     if check(p) {
       kept += [ p ]
@@ -62,12 +62,12 @@ ask :: proc(a: claude.Agent[str]) -> str {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     label: str = greet("Zoë 🦀", nil)
-    labels: Map[str] = { en: "build", ja: "ビルド" }
+    labels: map[str] = { en: "build", ja: "ビルド" }
     string := len(label)
     note := Note{ title: "夜間 ✓", string, tags: labels }
-    lane: Result[int, str] = lane_of("ops 🚦")
-    text: Result[str, fs.Error] = notes("notes ünï.md")
-    names: Result[List[str], json.Error] = json.decode(text ?? "[]", List[str])
+    lane: result[int, str] = lane_of("ops 🚦")
+    text: result[str, fs.Error] = notes("notes ünï.md")
+    names: result[list[str], json.Error] = json.decode(text ?? "[]", list[str])
     check: proc(dir: str) -> bool = named
     kept := keep(names ?? [], check)
     match reviewer("review the café diff — 差分") {

@@ -4,14 +4,14 @@
 // made empty at run time is no load error.
 import "afkd"; import "service:manual"; import "std:math"
 
-cheapest :: proc(costs: List[int]) -> int {
+cheapest :: proc(costs: list[int]) -> int {
   math.min(costs)
 }
 
 ledger :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ echo cheapest #{cheapest([ 1250, 87 ])} öre — 日本 ✓
-    none: List[int] = []
+    none: list[int] = []
     $ echo cheapest #{cheapest(none)}
     $ echo never
   }

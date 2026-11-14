@@ -2067,7 +2067,7 @@ mod tests {
     /// The whole `on_run` signature a `service(<kind>)` writes (lang-v2 §12.6).
     fn on_run_head(kind: &str) -> &'static str {
         match kind {
-            "fswatch" => "on_run proc(run: afkd.Run, changes: List[str])",
+            "fswatch" => "on_run proc(run: afkd.Run, changes: list[str])",
             "webhook" => "on_run proc(run: afkd.Run, request: webhook.Request)",
             _ => "on_run proc(run: afkd.Run)",
         }
@@ -2368,7 +2368,7 @@ mod tests {
                      source = \"https://example.com/{name}\"\nexec = \"bot\"\n\n\
                      [[kind]]\nname = \"{name}\"\nrole = \"trigger\"\nmain = true\n\
                      [[kind.setting]]\nname = \"board\"\ntype = \"str\"\n\
-                     [[kind.setting]]\nname = \"label\"\ntype = \"List[str]\"\n\
+                     [[kind.setting]]\nname = \"label\"\ntype = \"list[str]\"\n\
                      [[kind.setting]]\nname = \"every\"\ntype = \"duration\"\n\
                      [[kind.slot]]\nname = \"on_run\"\n\
                      param = [ {{ name = \"run\", type = \"afkd.Run\" }} ]\n"

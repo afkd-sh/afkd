@@ -4,7 +4,7 @@
 // narrowed, as after `{ return }`: the block runs on only when `x` holds a value.
 import "std:io"
 
-measure :: proc(names: List[str?]) -> int {
+measure :: proc(names: list[str?]) -> int {
   total := 0
   for name in names {
     if name == nil {

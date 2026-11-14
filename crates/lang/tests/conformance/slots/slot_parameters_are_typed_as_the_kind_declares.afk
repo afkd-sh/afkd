@@ -5,7 +5,7 @@ import "@test/kanban"
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     for c in changes {
       $ echo #{run.id} changed #{c} in #{run.scratch_dir}
     }
@@ -25,10 +25,10 @@ hook :: service(webhook) {
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_claim proc(item: kanban.Card) {
-    kanban.move_to(item, "進行中 🚧", at=.top) // warning: the Result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
+    kanban.move_to(item, "進行中 🚧", at=.top) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
   }
   on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    kanban.comment(card, "landed in #{outcome.duration}: #{outcome.error == nil}") // warning: the Result[nil, kanban.Error] that kanban.comment returns is never used // hint: match it, as in match kanban.comment(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)
+    kanban.comment(card, "landed in #{outcome.duration}: #{outcome.error == nil}") // warning: the result[nil, kanban.Error] that kanban.comment returns is never used // hint: match it, as in match kanban.comment(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.comment(…)
     if card == card {
       // error-next: cannot interpolate a kanban.Card // hint: interpolate one of its fields: #{card.<field>}
       $ echo #{card}

@@ -13,7 +13,7 @@ again :: proc(run: core.Run, failed: core.Process_Error) -> str { // error: core
   "#{run.id}: #{failed.message}"
 }
 
-keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write Result[T, E], as in Result[str, fs.Error]
+keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[str, fs.Error]
 
 ask :: proc(a: core.Agent) { } // error: unknown type "core.Agent" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo
 

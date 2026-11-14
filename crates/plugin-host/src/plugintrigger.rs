@@ -2157,7 +2157,7 @@ main = true
 
   [[kind.setting]]
   name = "label"
-  type = "List[str]"
+  type = "list[str]"
 
   [[kind.setting]]
   name = "every"

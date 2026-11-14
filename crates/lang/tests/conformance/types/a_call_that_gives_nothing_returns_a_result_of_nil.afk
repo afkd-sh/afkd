@@ -9,16 +9,16 @@ import "@test/kanban"
 NOTES :: "notes/今日 — draft.md"
 
 Tried :: struct {
-  last: Result[nil, afkd.Daemon_Error],
-  moved: Result[nil, kanban.Error],
-  fetched: Result[nil, git.Error]?,
+  last: result[nil, afkd.Daemon_Error],
+  moved: result[nil, kanban.Error],
+  fetched: result[nil, git.Error]?,
 }
 
-make :: proc(p: str) -> Result[nil, fs.Error] {
+make :: proc(p: str) -> result[nil, fs.Error] {
   fs.make_dir(p, parents=true)
 }
 
-exited :: proc(r: Result[afkd.Process_Result, afkd.Process_Error]) -> int {
+exited :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> int {
   match r {
     .ok(_) => 0
     .err(e) => e.code

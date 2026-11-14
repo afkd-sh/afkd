@@ -14,7 +14,7 @@ pub const REPLY_KEY: &str = "value";
 /// The type of an agent's reply as JSON data, with the structs and enums it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyShape {
-    /// The type as a message writes it: `List[Bad_File]`.
+    /// The type as a message writes it: `list[Bad_File]`.
     pub shown: String,
     /// The reply's value.
     pub root: Shape,
@@ -114,9 +114,9 @@ pub enum Shape {
         /// Its description, from the `///` lines above its declaration (lang-v2 §2.2).
         description: Option<String>,
     },
-    /// `List[T]`
+    /// `list[T]`
     List(Box<Self>),
-    /// `Map[T]`
+    /// `map[T]`
     Map(Box<Self>),
     /// `T?`: a `T`, or `null` or absent.
     Optional(Box<Self>),
@@ -472,9 +472,9 @@ fn pairs(json: &Json) -> Option<Map<String, Json>> {
 mod tests {
     use super::*;
 
-    /// `Report :: struct { level: Level, files: List[Bad_File], tree: Tree? }` with
-    /// `Bad_File :: struct { path: str, lines: Map[int], score: float, ok: bool }` and
-    /// `Tree :: struct { name: str, kids: List[Tree] }`: every position there is.
+    /// `Report :: struct { level: Level, files: list[Bad_File], tree: Tree? }` with
+    /// `Bad_File :: struct { path: str, lines: map[int], score: float, ok: bool }` and
+    /// `Tree :: struct { name: str, kids: list[Tree] }`: every position there is.
     fn report() -> ReplyShape {
         let levels = Shape::Enum {
             members: vec!["low".into(), "high".into()],
@@ -599,13 +599,13 @@ Bad_File :: struct {
   /// How bad it is.
   level: Level,
   /// Every level it was seen at.
-  seen: List[Level],
+  seen: list[Level],
   /// Who owns the file.
   owner: Owner,
   /// Who reviewed it, if anyone did.
   reviewer: Owner?,
   /// Line counts by author.
-  lines: Map[int],
+  lines: map[int],
   // Why it is wrong.
   reason: str,
 }
@@ -616,7 +616,7 @@ Level :: enum { low, high }
 // A person.
 Owner :: struct { name: str }
 
-finder :: claude.agent[List[Bad_File]](
+finder :: claude.agent[list[Bad_File]](
   timeout=5m,
 )
 ";
@@ -704,7 +704,7 @@ finder :: claude.agent[List[Bad_File]](
         let src = "import \"agent:claude\"
 
 /// Files the review found wrong — パス, ünï and all.
-Findings :: List[Bad_File]
+Findings :: list[Bad_File]
 
 /// A person's name, as written: 山田 太郎.
 Person_Name :: str
@@ -719,7 +719,7 @@ Sureness :: Level
 Level :: enum { low, high }
 
 /// Line counts by author.
-Counts :: Map[int]
+Counts :: map[int]
 
 Path :: str
 
@@ -727,7 +727,7 @@ Bad_File :: struct {
   path: Path,
   /// Who owns it.
   owner: Person_Name,
-  seen_by: List[Person_Name],
+  seen_by: list[Person_Name],
   signer: Signer,
   sure: Sureness,
   /// How sure a second reviewer is, if one looked.
@@ -834,7 +834,7 @@ finder :: claude.agent[Findings](
 Verdict :: enum {
   approve,
   /// It goes in once these change, one line each.
-  change(List[str]),
+  change(list[str]),
   /// It can never go in, and why.
   reject(str),
 }
@@ -996,9 +996,9 @@ mooder :: claude.agent[Mood]()
     fn an_enum_that_carries_itself_refers_to_its_own_def() {
         let src = "import \"agent:codex\"
 
-Expr :: enum { lit(int), add(List[Expr]), neg(Expr?, str) }
+Expr :: enum { lit(int), add(list[Expr]), neg(Expr?, str) }
 
-parser :: codex.agent[Map[Expr]]()
+parser :: codex.agent[map[Expr]]()
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
         let parser = config.agents.iter().find(|a| a.name == "parser");
@@ -1030,7 +1030,7 @@ parser :: codex.agent[Map[Expr]]()
 
     #[test]
     fn unpair_folds_the_pairs_inside_a_members_values() {
-        // `Found :: enum { none, lines(Map[int]), pair(string, Map[int]) }`.
+        // `Found :: enum { none, lines(map[int]), pair(string, map[int]) }`.
         let ints = || Shape::Map(Box::new(Shape::Int));
         let member = |name: &str, values| ShapeMember {
             name: name.into(),
@@ -1038,7 +1038,7 @@ parser :: codex.agent[Map[Expr]]()
             description: None,
         };
         let shape = ReplyShape {
-            shown: "List[Found]".into(),
+            shown: "list[Found]".into(),
             root: Shape::List(Box::new(Shape::Tagged(0))),
             structs: Vec::new(),
             enums: vec![ReplyEnum {
@@ -1076,7 +1076,7 @@ parser :: codex.agent[Map[Expr]]()
     #[test]
     fn a_shape_without_structs_has_no_defs() {
         let shape = ReplyShape {
-            shown: "Map[str?]".into(),
+            shown: "map[str?]".into(),
             root: Shape::Map(Box::new(Shape::Optional(Box::new(Shape::String)))),
             structs: Vec::new(),
             enums: Vec::new(),
@@ -1117,7 +1117,7 @@ parser :: codex.agent[Map[Expr]]()
     #[test]
     fn unpair_leaves_what_is_not_the_strict_form_for_the_decode() {
         let shape = ReplyShape {
-            shown: "List[Map[int]]".into(),
+            shown: "list[map[int]]".into(),
             root: Shape::List(Box::new(Shape::Map(Box::new(Shape::Int)))),
             structs: Vec::new(),
             enums: Vec::new(),

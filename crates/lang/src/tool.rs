@@ -86,7 +86,7 @@ Build :: enum {
 }
 
 /// A directory — ディレクトリ.
-Tree :: struct { name: str, kids: List[Tree] }
+Tree :: struct { name: str, kids: list[Tree] }
 
 /// Files a finding about the code.
 ///   It is kept until the next run.
@@ -106,7 +106,7 @@ file_finding :: proc(
   level: Level,
   build: Build,
   tree: Tree,
-  scores: List[Map[float]],
+  scores: list[map[float]],
   note: str?,
   line := 1,
   ~reviewer: str,

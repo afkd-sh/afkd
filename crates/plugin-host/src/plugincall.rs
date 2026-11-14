@@ -426,13 +426,13 @@ mod tests {
     use super::*;
 
     /// The manifest fixture's `@acme/kanban`, its `exec` the script each test writes, with
-    /// one more action beside `move_to`: `note`, a string then a named-only `List[str]`
+    /// one more action beside `move_to`: `note`, a string then a named-only `list[str]`
     /// defaulted to empty.
     fn manifest() -> String {
         format!(
             "{}\n[[action]]\nname = \"note\"\n\n  [[action.param]]\n  name = \"text\"\n  \
              type = \"str\"\n  required = true\n\n  [[action.param]]\n  name = \"labels\"\n  \
-             type = \"List[str]\"\n  named_only = true\n  default = []\n",
+             type = \"list[str]\"\n  named_only = true\n  default = []\n",
             crate::testutil::manifest_v2::kanban_fixture("@acme/kanban")
                 .replace("exec = \"afkd-kanban\"", "exec = \"bot\"")
         )
@@ -566,7 +566,7 @@ mod tests {
             })
         );
 
-        // A `List[str]` named-only param, given and defaulted.
+        // A `list[str]` named-only param, given and defaulted.
         for (args, labels) in [
             (
                 vec![

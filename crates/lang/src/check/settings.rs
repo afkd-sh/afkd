@@ -442,7 +442,7 @@ fn unread(field: &ast::SchemaField) -> bool {
 /// What a schema field of type `ty` takes in an instance's body: a list's items as
 /// their type takes them, a user enum's members as bare words when none carries values
 /// (§4.3, §5.2), a
-/// `List[T]?`, `Map[T]?` or enum `E?` as nil or what the non-optional type takes
+/// `list[T]?`, `map[T]?` or enum `E?` as nil or what the non-optional type takes
 /// (§5.11), anything else as a value of the type.
 fn field_value_type(ty: &Type) -> ValueType {
     match ty {
@@ -2396,7 +2396,7 @@ mod tests {
     #[test]
     fn an_agents_arguments_are_its_kinds_settings_by_name() {
         use Presence::{Default, Optional, Required};
-        let strings = "List[str]".to_owned();
+        let strings = "list[str]".to_owned();
         let claude = agent_params(&builtin("claude"), agent::fixture());
         assert_eq!(
             shown(&claude),

@@ -1,7 +1,7 @@
 import "afkd"; import "@test/kanban"
 
 /// Publishes what changed.
-publish :: proc(r: afkd.Run, changed: List[str]) {
+publish :: proc(r: afkd.Run, changed: list[str]) {
   for path in changed {
     $ echo "#{r.id} published #{path} — 公開"
   }

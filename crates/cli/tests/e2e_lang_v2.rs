@@ -291,7 +291,7 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
 const WALKER: &str = r#"
 Node :: struct {
   name: str,
-  children: List[Node],
+  children: list[Node],
 }
 
 walk :: proc(node: Node) -> int {

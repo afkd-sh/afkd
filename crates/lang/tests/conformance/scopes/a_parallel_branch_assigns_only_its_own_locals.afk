@@ -2,7 +2,7 @@
 // spec: 7.7, 19.5
 
 
-fanout :: proc(xs: List[str], total: int) {
+fanout :: proc(xs: list[str], total: int) {
   count := 0
   m := { done: 0 }
   parallel {

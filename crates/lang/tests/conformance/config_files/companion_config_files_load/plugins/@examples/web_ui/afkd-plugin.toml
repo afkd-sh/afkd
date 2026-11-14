@@ -22,9 +22,9 @@ required = true
 
 [[config.setting]]
 name = "origins"
-type = "List[str]"
+type = "list[str]"
 
 [[config.setting]]
 name = "panels"
-type = "List[enum]"
+type = "list[enum]"
 values = ["board", "runs", "log"]

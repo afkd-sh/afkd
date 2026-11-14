@@ -1,15 +1,15 @@
 
 import "shared"
 
-Node :: struct { name: str, kids: List[Node] }
-Nested :: struct { repo: Repo, tags: Map[str] }
+Node :: struct { name: str, kids: list[Node] }
+Nested :: struct { repo: Repo, tags: map[str] }
 
-same :: proc(a: Repo, b: Repo, repos: List[Repo], ~n: Nested, ~m: Nested, ~x: Node, ~y: Node) -> bool {
+same :: proc(a: Repo, b: Repo, repos: list[Repo], ~n: Nested, ~m: Nested, ~x: Node, ~y: Node) -> bool {
   a == b && a != Repo{ path: "/srv", branch: "main", checks: [ ] } && contains(repos, a) && n == m && x != y
 }
 
 Repo :: struct {
   path:   str,
   branch: str,
-  checks: List[str],
+  checks: list[str],
 }

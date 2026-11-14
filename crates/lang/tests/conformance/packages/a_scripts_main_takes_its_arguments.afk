@@ -19,7 +19,7 @@ greet :: proc(job: Job) {
   $ echo #{GREETING} #{job.name}
 }
 
-main :: proc(words: List[str]) {
+main :: proc(words: list[str]) {
   for w in words {
     greet(Job { name: w, mode: .quick })
   }

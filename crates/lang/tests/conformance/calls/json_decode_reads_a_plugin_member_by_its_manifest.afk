@@ -6,9 +6,9 @@
 import "std:json"
 import "@test/kanban"
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   t := args[0]
-  _ = json.decode(t, kanban.move_to) // error: kanban.move_to is an action of plugin kanban, not a value // hint: call it: kanban.move_to(…) // error: json.decode's second argument is a type, as in json.decode(text, List[Row])
+  _ = json.decode(t, kanban.move_to) // error: kanban.move_to is an action of plugin kanban, not a value // hint: call it: kanban.move_to(…) // error: json.decode's second argument is a type, as in json.decode(text, list[Row])
   _ = json.decode(t, kanban.Card) // error: json.decode reads JSON data, not a kanban.Card
   _ = json.decode(t, kanban.Crad) // error: plugin kanban has no handle type "Crad" // hint: did you mean "kanban.Card"?
 }

@@ -19,13 +19,13 @@ ship :: service(manual) {
     _ = git.reset("HEAD~1", true) // error: hard is named-only // hint: pass it by name: hard=true
     _ = git.push("origin", "HEAD:refs/heads/main", true) // error: force is named-only // hint: pass it by name: force=true
     _ = git.changed_files("origin/main", "feat/日本") // error: to is named-only // hint: pass it by name: to="feat/日本"
-    _ = git.add("notes — メモ.md") // error: expected List[str], found str // note: parameter paths of git.add takes a List[str] // hint: write [ "notes — メモ.md" ]
+    _ = git.add("notes — メモ.md") // error: expected list[str], found str // note: parameter paths of git.add takes a list[str] // hint: write [ "notes — メモ.md" ]
     _ = git.commit(3) // error: expected str, found int // note: parameter message of git.commit takes a str // hint: write "3"
     _ = git.checkuot("feat/日本") // error: std namespace git has no member "checkuot" // hint: did you mean "checkout"?
     _ = git.status() // error: std namespace git has no member "status" // hint: its members are fetch, is_merged, worktree, rev_parse, current_branch, is_clean, changed_files, checkout, reset, rebase, add, commit, push and clone
     b := git.current_branch // error: git.current_branch is a function // hint: call it: git.current_branch(…)
-    git.checkout("feat/日本 it's") // warning: the Result[nil, git.Error] that git.checkout returns is never used // hint: match it, as in match git.checkout(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = git.checkout(…)
-    git.rev_parse("HEAD") // warning: the Result[str, git.Error] that git.rev_parse returns is never used // hint: match it, as in match git.rev_parse(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = git.rev_parse(…)
+    git.checkout("feat/日本 it's") // warning: the result[nil, git.Error] that git.checkout returns is never used // hint: match it, as in match git.checkout(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = git.checkout(…)
+    git.rev_parse("HEAD") // warning: the result[str, git.Error] that git.rev_parse returns is never used // hint: match it, as in match git.rev_parse(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = git.rev_parse(…)
     $ echo #{b}
   }
 }

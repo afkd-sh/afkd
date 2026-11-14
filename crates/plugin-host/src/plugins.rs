@@ -757,7 +757,7 @@ main = true
 
   [[kind.setting]]
   name = "label"
-  type = "List[str]"
+  type = "list[str]"
 
   [[kind.setting]]
   name = "every"
@@ -811,7 +811,7 @@ exec = "webui"
 
   [[config.setting]]
   name = "allow"
-  type = "List[str]"
+  type = "list[str]"
 "#
         .trim_start()
         .to_owned()
@@ -1167,18 +1167,18 @@ exec = "webui"
                         .into(),
                 ),
             ),
-            // A list is `List`: a handle field typed `list[…]` refuses the whole plugin too.
+            // A list is `list`: a handle field typed `List[…]` refuses the whole plugin too.
             (
-                "a handle field typed list",
+                "a handle field typed List",
                 "@local/kanban",
                 crate::testutil::manifest_v2::kanban_fixture("@local/kanban").replacen(
                     "{ name = \"title\", type = \"str\" }",
-                    "{ name = \"titles\", type = \"list[str]\" }",
+                    "{ name = \"titles\", type = \"List[str]\" }",
                     1,
                 ),
                 Says::Exactly(
-                    "declares field `titles` on handle `Card` with type `list[str]`; `list` is \
-                     `List` now: write `List[str]`"
+                    "declares field `titles` on handle `Card` with type `List[str]`; `List` is \
+                     `list` now: write `list[str]`"
                         .into(),
                 ),
             ),
@@ -1347,7 +1347,7 @@ settings = ["port"]
             "name = \"@examples/web_ui\"\nversion = \"0.2.0\"\nproto = 2\n\
              shape = \"companion\"\nsource = \"/src/web_ui\"\nexec = \"web_ui\"\n\
              [[config.setting]]\nname = \"port\"\ntype = \"int\"\nrequired = true\n\
-             [[config.setting]]\nname = \"allow\"\ntype = \"List[str]\"\n\
+             [[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
              [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"1m\"\n\
              [[config.setting]]\nname = \"title\"\ntype = \"str\"\ndefault = \"監視 — afkd\"\n",
         );

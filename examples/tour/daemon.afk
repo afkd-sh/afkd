@@ -187,7 +187,7 @@ rebuild_docs :: service(fswatch) {
   work_dir REPO
 
   // `changes` is the list of paths that started this run.
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     match sh("make docs", timeout=30m) {
       .ok(_) => { }
       .err(docs) => fail("make docs: #{docs.message}")

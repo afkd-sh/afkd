@@ -7,7 +7,7 @@ import "std:io"
 
 Level :: enum { low, medium, high }
 
-lane_of :: proc(name: str) -> Result[int, str] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return .ok(1)
   }

@@ -149,7 +149,7 @@ pub struct Manifest {
 }
 
 /// The `type` spellings, for the fault naming them.
-const TYPES: &str = "int, float, bool, str, duration, enum, List[T] or Map[T]";
+const TYPES: &str = "int, float, bool, str, duration, enum, list[T] or map[T]";
 
 /// Reads the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
 /// header declares `shape`, or returns the one-line problem that refuses it.
@@ -912,7 +912,7 @@ fn typed(decl: &SettingDecl, handles: &str) -> Result<Key, String> {
 }
 
 /// The [`ValueType`] `ty` spells, with the enum words `values`. `enum` is allowed where
-/// `enums` is, as a type or a `List[…]`'s item. `handles` ends the list of what a type may
+/// `enums` is, as a type or a `list[…]`'s item. `handles` ends the list of what a type may
 /// be, where a handle type is one too: [`Handles::listed`].
 fn value_type(
     ty: &str,
@@ -970,7 +970,7 @@ fn value_type(
             TYPES.replace(", enum", "")
         };
         if !handles.is_empty() {
-            takes = takes.replace(" or Map[T]", ", Map[T]") + handles;
+            takes = takes.replace(" or map[T]", ", map[T]") + handles;
         }
         format!("type `{ty}`; a type is {takes}")
     };
@@ -993,15 +993,15 @@ fn value_type(
         }
         Ok(ValueType::Enum(words.to_vec()))
     };
-    let is_enum = outer == "enum" || (outer == "List" && inner == Some("enum"));
+    let is_enum = outer == "enum" || (outer == "list" && inner == Some("enum"));
     if values.is_some() && !(enums && is_enum) {
         return Err(format!("`values`, but its type `{ty}` is not an enum"));
     }
     match (outer, inner) {
         ("enum", None) if enums => enum_of(values),
-        ("List", Some("enum")) if enums => Ok(ValueType::list(enum_of(values)?)),
-        ("List", Some(item)) => scalar(item).map(ValueType::list).ok_or_else(unknown),
-        ("Map", Some(item)) => scalar(item)
+        ("list", Some("enum")) if enums => Ok(ValueType::list(enum_of(values)?)),
+        ("list", Some(item)) => scalar(item).map(ValueType::list).ok_or_else(unknown),
+        ("map", Some(item)) => scalar(item)
             .map(|item| ValueType::Map(Box::new(item), MapKeys::Any))
             .ok_or_else(unknown),
         (word, None) => scalar(word).ok_or_else(unknown),

@@ -1,6 +1,6 @@
 import "afkd"
 
-release :: proc(model: str, paths: List[str]) {
+release :: proc(model: str, paths: list[str]) {
   label :: proc() -> str {
     "v1 — ünï ✓"
   }

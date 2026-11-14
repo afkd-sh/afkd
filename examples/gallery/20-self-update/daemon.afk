@@ -58,7 +58,7 @@ afkd_selfrestart :: service(fswatch) {
 
   // Daemon-wide quit: drains every service on the same path `q` uses, then exits 0. The
   // process manager (`Restart=always`) relaunches afkd into the new binary.
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     match afkd.quit() {
       .ok(_) => { }
       .err(err) => fail("afkd.quit: #{err.message}")

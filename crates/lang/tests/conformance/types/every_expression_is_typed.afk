@@ -2,7 +2,7 @@
 // spec: 5.1, 5
 
 
-sums :: proc(n: int, d: duration, xs: List[str], ~name: str) {
+sums :: proc(n: int, d: duration, xs: list[str], ~name: str) {
   a := n + 1 * 2 - n / 3
   b := d + 30s - 1m
   c := xs + [ "日本" ]
@@ -10,11 +10,11 @@ sums :: proc(n: int, d: duration, xs: List[str], ~name: str) {
   f := n + d // error: cannot apply + to int and duration // hint: + takes two ints, two floats, two durations, two strings or two lists
   g := -d
   h := -name // error: cannot apply - to str // hint: - negates an int, float or duration
-  i := xs + [ 1 ] // error: cannot apply + to List[str] and List[int] // hint: + takes two ints, two floats, two durations, two strings or two lists
+  i := xs + [ 1 ] // error: cannot apply + to list[str] and list[int] // hint: + takes two ints, two floats, two durations, two strings or two lists
   j := n < 3 && d >= 1m && name < "m"
   k := n == name // error: cannot compare int with str // hint: compare values of one type
-  l := sh("true") == sh("false") // error: Result[afkd.Process_Result, afkd.Process_Error] values cannot be compared // hint: read a result with match or ??
+  l := sh("true") == sh("false") // error: result[afkd.Process_Result, afkd.Process_Error] values cannot be compared // hint: read a result with match or ??
   m := contains("abc", name) // error: expected a list, found str
-  o := xs < xs // error: cannot order List[str] // hint: <, <=, > and >= take ints, floats, durations, strings and time.Time values
+  o := xs < xs // error: cannot order list[str] // hint: <, <=, > and >= take ints, floats, durations, strings and time.Time values
   p := d * 2 // error: cannot apply * to duration and int // hint: * takes two ints or two floats
 }

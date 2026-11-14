@@ -6,7 +6,7 @@ import "afkd"; import "service:manual"; import "std:json"
 
 Tree :: struct {
   name: str,
-  children: List[Tree],
+  children: list[Tree],
 }
 
 DOC :: `

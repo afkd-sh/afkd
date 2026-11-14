@@ -8,21 +8,21 @@
 import "afkd"; import "service:manual"; import "std:math"
 
 Cents :: int
-Costs :: List[float]
+Costs :: list[float]
 
 /// Nothing spent yet.
 total :: proc() -> int {
-  xs: List[int] = [ ]
+  xs: list[int] = [ ]
   math.sum(xs)
 }
 
 /// What the costs `xs` add up to.
-added :: proc(xs: List[float]) -> float {
+added :: proc(xs: list[float]) -> float {
   math.sum(xs)
 }
 
 /// No costs.
-none :: proc() -> List[float] {
+none :: proc() -> list[float] {
   [ ]
 }
 
@@ -30,7 +30,7 @@ NO_COSTS :: none()
 
 /// Each way an empty list is bound, summed.
 sums :: proc() -> str {
-  cents: List[Cents] = [ ]
+  cents: list[Cents] = [ ]
   costs: Costs = [ ]
   copied := cents
   fetched := none()

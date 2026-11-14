@@ -10,19 +10,19 @@ Switches :: struct {
   dry:   bool,
   loud:  bool?,
   bad:   bool.Error?,
-  each:  List[bool],
-  named: Map[bool],
+  each:  list[bool],
+  named: map[bool],
 }
 
-read :: proc(dry: str, loud: str) -> Result[bool, bool.Error] {
+read :: proc(dry: str, loud: str) -> result[bool, bool.Error] {
   bool.from_str(dry)
 }
 
 gather :: proc(dry: str, loud: str, page: str) -> Switches {
   on: bool = bool.from_str(dry) ?? false
   maybe: bool? = bool.parse_str(loud)
-  each: List[bool] = json.decode(page, List[bool]) ?? []
-  named: Map[bool] = { "dry — 日本": on }
+  each: list[bool] = json.decode(page, list[bool]) ?? []
+  named: map[bool] = { "dry — 日本": on }
   e: bool.Error? = nil
   match read(dry, loud) {
     .ok(_) => {}

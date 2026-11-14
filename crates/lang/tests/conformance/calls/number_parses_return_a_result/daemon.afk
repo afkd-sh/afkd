@@ -13,7 +13,7 @@ total :: proc(text: str, e: int.Error?) -> int {
     .err(err) => fail("#{text}: #{err.message}")
   }
   ratio := float.from_str(" 0.5 — 日本 ✓") ?? 0.0
-  parsed: Result[float, float.Error] = float.from_str(text)
+  parsed: result[float, float.Error] = float.from_str(text)
   _ = int.from_str(text)
   match parsed {
     .ok(_) => $ echo parsed

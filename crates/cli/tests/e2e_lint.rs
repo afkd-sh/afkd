@@ -133,7 +133,7 @@ fn cases() -> Vec<Case> {
         Case {
             rule: "unused-value",
             tree: entry(main(&manual("    sh(\"echo 日本\")\n"))),
-            headline: "daemon.afk:5:5: warning: unused-value: the Result[afkd.Process_Result, \
+            headline: "daemon.afk:5:5: warning: unused-value: the result[afkd.Process_Result, \
                        afkd.Process_Error] that sh returns is never used",
         },
         Case {
@@ -173,7 +173,7 @@ fn cases() -> Vec<Case> {
         Case {
             rule: "too-many-positionals",
             tree: entry(main(&format!(
-                "ship :: proc(build: str, site: str, names: List[str], counts: Map[int]) {{\n  \
+                "ship :: proc(build: str, site: str, names: list[str], counts: map[int]) {{\n  \
                  $ echo #{{build}} #{{site}} #{{len(names)}} #{{len(counts)}}\n}}\n\n{}",
                 manual("    ship(\"v1.4 — 日本\", \"/srv/リポ\", [ \"web\" ], { web: 1 })\n")
             ))),

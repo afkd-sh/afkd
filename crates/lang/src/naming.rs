@@ -24,7 +24,7 @@ use crate::ast::{
 };
 use crate::diag::{Diagnostic, Lint};
 use crate::lexer::is_identifier;
-use crate::parser::{alias_like, type_like};
+use crate::parser::{alias_like, is_global_type, type_like};
 use crate::resolve::is_reserved_word;
 
 /// One of the three cases a declared name is written in.
@@ -168,13 +168,13 @@ fn decl_names(names: &mut Names<'_>, decl: &Decl) {
         DeclValue::Const(value) if type_like(&ident.name) => ada_constant(names, ident, value),
         DeclValue::Const(_) => misnamed(names, ident, "constant", Case::Upper),
         DeclValue::Struct(decl) => {
-            misnamed(names, ident, "struct", Case::Ada);
+            type_named(names, ident, "struct");
             for field in &decl.fields {
                 misnamed(names, &field.name, "field", Case::Lower);
             }
         }
         DeclValue::Enum(decl) => {
-            misnamed(names, ident, "enum", Case::Ada);
+            type_named(names, ident, "enum");
             for (i, member) in decl.members.iter().enumerate() {
                 // One differing only in case from an earlier one is the
                 // resolver's, whose hint is to rename one, not to recase it.
@@ -202,7 +202,7 @@ fn decl_names(names: &mut Names<'_>, decl: &Decl) {
             }
         }
         DeclValue::Schema(decl) => {
-            misnamed(names, ident, "schema", Case::Ada);
+            type_named(names, ident, "schema");
             for field in &decl.fields {
                 misnamed(names, &field.name, "field", Case::Lower);
                 for param in field.slot().iter().flat_map(|slot| &slot.params) {
@@ -214,11 +214,19 @@ fn decl_names(names: &mut Names<'_>, decl: &Decl) {
             misnamed(names, ident, "instance", Case::Lower);
             body_names(names, &decl.body);
         }
-        DeclValue::Alias(_) if alias_like(&ident.name) => {
-            misnamed(names, ident, "type alias", Case::Ada);
-        }
+        DeclValue::Alias(_) if alias_like(&ident.name) => type_named(names, ident, "type alias"),
+        // A global type's name is the resolver's, which no declared type may take.
+        DeclValue::Alias(_) if is_global_type(&ident.name) => {}
         // Only a proc type with no block names a type under a name not spelled as one.
         DeclValue::Alias(_) => blockless_proc(names, ident),
+    }
+}
+
+/// `<noun> "<name>" is not Ada_Case` for a type declared under `ident`, but for a global
+/// type's name, `list`, which the resolver reports as one no declared type may take.
+fn type_named(names: &mut Names<'_>, ident: &Ident, noun: &str) {
+    if !is_global_type(&ident.name) {
+        misnamed(names, ident, noun, Case::Ada);
     }
 }
 

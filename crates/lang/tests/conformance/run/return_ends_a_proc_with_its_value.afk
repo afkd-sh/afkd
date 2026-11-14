@@ -12,7 +12,7 @@ site :: service(manual) {
   }
 }
 
-first_big :: proc(xs: List[int]) -> int {
+first_big :: proc(xs: list[int]) -> int {
   for x in xs {
     if x > 10 {
       return x

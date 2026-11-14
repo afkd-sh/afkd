@@ -9,13 +9,13 @@ Label :: struct {
   show: proc(b: bool) -> str,
 }
 
-apply :: proc(xs: List[bool], f: proc(b: bool) -> str) -> List[str] {
-  out: List[str] = []
+apply :: proc(xs: list[bool], f: proc(b: bool) -> str) -> list[str] {
+  out: list[str] = []
   for x in xs { out = out + [f(x)] }
   out
 }
 
-flags :: proc(xs: List[bool]) -> List[str] {
+flags :: proc(xs: list[bool]) -> list[str] {
   write := bool.to_str
   label := Label{ name: "dry run — 日本", show: bool.to_str }
   apply(xs, bool.to_str) + [bool.to_str(true), write(false), label.show(true)]

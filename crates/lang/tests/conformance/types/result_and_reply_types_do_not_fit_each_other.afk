@@ -4,9 +4,9 @@ import "afkd"; import "std:fs"; import "service:manual"; import "agent:claude"; 
 
 builder :: claude.agent(model="opus")
 
-Ran :: struct { result: Result[afkd.Process_Result, afkd.Process_Error] }
+Ran :: struct { result: result[afkd.Process_Result, afkd.Process_Error] }
 
-said :: proc(r: Result[str, codex.Error]) -> str {
+said :: proc(r: result[str, codex.Error]) -> str {
   r ?? ""
 }
 
@@ -15,18 +15,18 @@ exited :: proc(r: afkd.Process_Result) -> int {
 }
 
 made :: proc() -> fs.Error? {
-  return sh("cargo build --release") // error: expected fs.Error?, found Result[afkd.Process_Result, afkd.Process_Error] // note: made returns fs.Error? (daemon.afk:17)
+  return sh("cargo build --release") // error: expected fs.Error?, found result[afkd.Process_Result, afkd.Process_Error] // note: made returns fs.Error? (daemon.afk:17)
 }
 
 stopped :: proc() -> afkd.Daemon_Error? {
-  fs.remove_dir("/srv/キャッシュ", recursive=true) // error: expected afkd.Daemon_Error?, found Result[nil, fs.Error] // note: stopped returns afkd.Daemon_Error? (daemon.afk:21)
+  fs.remove_dir("/srv/キャッシュ", recursive=true) // error: expected afkd.Daemon_Error?, found result[nil, fs.Error] // note: stopped returns afkd.Daemon_Error? (daemon.afk:21)
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    // error-next: expected Result[str, codex.Error], found Result[str, claude.Error] // note: parameter r of said is declared here (daemon.afk:9)
+    // error-next: expected result[str, codex.Error], found result[str, claude.Error] // note: parameter r of said is declared here (daemon.afk:9)
     $ echo #{said(builder("plan the release"))}
-    // error-next: expected afkd.Process_Result, found Result[nil, fs.Error] // note: parameter r of exited is declared here (daemon.afk:13)
+    // error-next: expected afkd.Process_Result, found result[nil, fs.Error] // note: parameter r of exited is declared here (daemon.afk:13)
     $ echo #{exited(fs.make_dir("/srv/キャッシュ"))}
     a := Ran{ result: sh("make") }
     b := Ran{ result: sh("make") }

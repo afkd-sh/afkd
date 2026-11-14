@@ -14,7 +14,7 @@ half :: proc(ok: bool) -> ! {
   }
 } // error: proc "half" returns !, but can reach its end // hint: end every path with fail(…) or a call to a proc that returns !
 
-looped :: proc(xs: List[str]) -> ! {
+looped :: proc(xs: list[str]) -> ! {
   for x in xs {
     stop(x)
   }

@@ -5,16 +5,16 @@ import "afkd"; import "service:manual"
 Repo :: struct { path: str }
 
 names :: proc() -> str {
-  // error-next: expected str, found Result[afkd.Process_Result, afkd.Process_Error] // note: names returns str (daemon.afk:7)
+  // error-next: expected str, found result[afkd.Process_Result, afkd.Process_Error] // note: names returns str (daemon.afk:7)
   return $ ls
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     s := "日本"
-    // error-next: expected str, found Result[afkd.Process_Result, afkd.Process_Error] // note: s is declared here (daemon.afk:14)
+    // error-next: expected str, found result[afkd.Process_Result, afkd.Process_Error] // note: s is declared here (daemon.afk:14)
     s = $ ls
-    // error-next: $ ls gives one Result[afkd.Process_Result, afkd.Process_Error], not 2 values // hint: give it one name and match that: r := $ ls, then match r { .ok(a) => …; .err(b) => … }
+    // error-next: $ ls gives one result[afkd.Process_Result, afkd.Process_Error], not 2 values // hint: give it one name and match that: r := $ ls, then match r { .ok(a) => …; .err(b) => … }
     a, b := $ ls
     repo := Repo{ path: "/srv/ünï" }
     // error-next: cannot interpolate a Repo // hint: interpolate one of its fields: #{repo.<field>}

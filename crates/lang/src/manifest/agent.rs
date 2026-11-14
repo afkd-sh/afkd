@@ -180,7 +180,7 @@ fn read_settings(decls: &[SettingDecl], owner: &str) -> Result<Vec<AgentSetting>
             _ => {
                 return Err(format!(
                     "declares setting `{name}`{owner} with type `{}`; an agent kind's setting \
-                     is str, List[str] or enum",
+                     is str, list[str] or enum",
                     decl.ty
                 ))
             }
@@ -319,7 +319,7 @@ values = ["careful", "yolo"]
 
 [[agent.setting]]
 name = "allow"
-type = "List[str]"
+type = "list[str]"
 "#;
 
     /// The `[agent]` table `table` under [`HEADER`], refused, as its message.
@@ -433,12 +433,12 @@ type = "List[str]"
         assert_eq!(
             setting("name = \"retries\"\ntype = \"int\"\n"),
             "declares setting `retries` on agent kind `mock` with type `int`; an agent \
-             kind's setting is str, List[str] or enum"
+             kind's setting is str, list[str] or enum"
         );
         assert_eq!(
-            setting("name = \"modes\"\ntype = \"List[enum]\"\nvalues = [\"a\"]\n"),
-            "declares setting `modes` on agent kind `mock` with type `List[enum]`; an agent \
-             kind's setting is str, List[str] or enum"
+            setting("name = \"modes\"\ntype = \"list[enum]\"\nvalues = [\"a\"]\n"),
+            "declares setting `modes` on agent kind `mock` with type `list[enum]`; an agent \
+             kind's setting is str, list[str] or enum"
         );
         assert_eq!(
             setting("name = \"effort\"\ntype = \"enum\"\n"),
@@ -573,7 +573,7 @@ type = "List[str]"
             "declares `rules = true` on agent kind `mock` with neither an `allow` nor a `deny` \
              setting; a rule is an item of one"
         );
-        let deny = "rules = true\n[[agent.setting]]\nname = \"deny\"\ntype = \"List[str]\"\n";
+        let deny = "rules = true\n[[agent.setting]]\nname = \"deny\"\ntype = \"list[str]\"\n";
         assert!(read_agent(&format!("{HEADER}[agent]\n{deny}")).is_ok());
     }
 }

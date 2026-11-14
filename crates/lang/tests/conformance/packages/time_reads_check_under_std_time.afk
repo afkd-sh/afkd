@@ -20,7 +20,7 @@ clock :: service(manual) {
     t := time.now()
     later := time.now()
     stamp := Stamp{began: t, ended: later}
-    readings: List[time.Time] = [t, later]
+    readings: list[time.Time] = [t, later]
     if contains(readings, t) && stamp.ended != nil {
       $ echo seen
     }

@@ -745,13 +745,13 @@ fn a_settings_file_reads_set_empty_and_unset_variables() {
 #[test]
 fn math_sum_lowers_with_its_zero() {
     // A list at run time carries no item type, so each `math.sum` is lowered with the zero
-    // an empty list sums to, `0.0` for a `List[float]`, through whatever name the file
+    // an empty list sums to, `0.0` for a `list[float]`, through whatever name the file
     // binds `std:math` as (§14.15). `math.min` takes no zero: an empty list fails it.
     for (import, ns) in [("", "math"), (" as numbers", "numbers")] {
         let src = format!(
             r#"import "std:math"{import}
 
-totals :: proc(oere: List[int], kronor: List[float]) {{
+totals :: proc(oere: list[int], kronor: list[float]) {{
   a := {ns}.sum(oere)
   b := {ns}.sum(kronor)
   c := {ns}.min(kronor)
@@ -801,10 +801,10 @@ totals :: proc(oere: List[int], kronor: List[float]) {{
 
 #[test]
 fn a_fallback_on_a_result_lowers_apart_from_one_on_nil() {
-    // `??` on a `Result[T, E]` unwraps an `.ok` and falls back on `.err` (§5.4); on a `T?`,
-    // a `Result[T, E]?` among them, it falls back on `nil` alone and keeps a result whole.
+    // `??` on a `result[T, E]` unwraps an `.ok` and falls back on `.err` (§5.4); on a `T?`,
+    // a `result[T, E]?` among them, it falls back on `nil` alone and keeps a result whole.
     let program = ir_of(
-        r#"lanes :: proc(r: Result[int, str], maybe: Result[int, str]?, n: int?) {
+        r#"lanes :: proc(r: result[int, str], maybe: result[int, str]?, n: int?) {
   a := r ?? 0
   b := maybe ?? .err("no lane — 車線なし")
   c := n ?? 1
@@ -870,10 +870,10 @@ fn json_decode_lowers_to_its_shape() {
             r#"import "std:json"{import}
 
 Level :: enum {{ low, high }}
-Row :: struct {{ name: str, level: Level, note: str?, tags: Map[int] }}
+Row :: struct {{ name: str, level: Level, note: str?, tags: map[int] }}
 
 read :: proc(text: str) {{
-  rows := {ns}.decode(text, List[Row])
+  rows := {ns}.decode(text, list[Row])
   maybe := {ns}.decode("null — 日本 ✓", Row?)
 }}
 "#
@@ -906,7 +906,7 @@ read :: proc(text: str) {{
                 (
                     &Expr::Local("text".into()),
                     &ReplyShape {
-                        shown: "List[Row]".into(),
+                        shown: "list[Row]".into(),
                         root: Shape::List(Box::new(Shape::Struct(0))),
                         structs: vec![row.clone()],
                         enums: Vec::new(),
@@ -946,7 +946,7 @@ read :: proc(text: str) {
     // A note, if any.
     note: str?,
   }
-  rows := json.decode(text, List[Row])
+  rows := json.decode(text, list[Row])
 }
 "#;
     let program = ir_of(src, &[]);
@@ -988,7 +988,7 @@ read :: proc(text: str) {
     assert_eq!(
         shape,
         &ReplyShape {
-            shown: "List[Row]".into(),
+            shown: "list[Row]".into(),
             root: Shape::List(Box::new(Shape::Struct(0))),
             structs: vec![row],
             enums: Vec::new(),
@@ -1061,7 +1061,7 @@ write :: proc(row: Row) {{
                     &Expr::List(vec![Expr::Value(text("日本 ✓"))]),
                     Some(&Expr::Value(Value::Bool(true))),
                     &ReplyShape {
-                        shown: "List[str]".into(),
+                        shown: "list[str]".into(),
                         root: Shape::List(Box::new(Shape::String)),
                         structs: vec![],
                         enums: Vec::new(),
@@ -1216,7 +1216,7 @@ w :: service(fswatch) {
   paths    [ "src" ]
   work_dir "#{BASE}/日本"
   sandbox  jail
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     for c in changes {
       $ echo #{run.id} #{c} → 本番
     }
@@ -1297,7 +1297,7 @@ warm :: proc() {
 
 Target :: schema {
   host: str,
-  pick: proc(xs: List[str]) -> str,
+  pick: proc(xs: list[str]) -> str,
 }
 
 staging :: Target {
@@ -1305,7 +1305,7 @@ staging :: Target {
   pick first_host
 }
 
-first_host :: proc(hosts: List[str]) -> str {
+first_host :: proc(hosts: list[str]) -> str {
   hosts[0]
 }
 "#,
@@ -1741,7 +1741,7 @@ fn a_dollar_value_lowers_to_a_shell_expression() {
     let program = ir_of(
         r#"import "afkd"; import "service:manual"
 
-tests :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
+tests :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test \
     --workspace
 }
@@ -1920,7 +1920,7 @@ docs :: service(fswatch) {
   events modify
   match  "**/*.md"
   sandbox jail
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make docs
   }
 }

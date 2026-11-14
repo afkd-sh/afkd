@@ -12,7 +12,7 @@ Bad_File :: struct { path: str, reason: str }
 
 Plan :: struct { effort: claude.Effort }
 
-count :: proc(a: claude.Agent[List[Bad_File]]) -> int {
+count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
   len(a("find every invalid file in the dir — 日本 ✓") ?? [])
 }
 
@@ -20,7 +20,7 @@ pick :: proc(model: str, t: duration, plan: Plan) -> str {
   effort := claude.Effort.high
   e2: claude.Effort = .low
   writer := claude.agent(model=model, effort=effort)
-  finder := claude.agent[List[Bad_File]](model=model, effort=e2, timeout=t)
+  finder := claude.agent[list[Bad_File]](model=model, effort=e2, timeout=t)
   planned := claude.agent(effort=plan.effort)
   sums := codex.agent[int](model=model, timeout=t)
   notes := scribe.agent(model=model)

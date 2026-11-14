@@ -7,7 +7,7 @@ import "afkd"
 import "service:manual"
 import "git"
 
-daemon_of :: proc(fs: str, env: Map[str], time: int) -> str {
+daemon_of :: proc(fs: str, env: map[str], time: int) -> str {
   io := "#{fs} #{time}"
   daily := env["home"] ?? "~"
   webhook := [ io, daily ]

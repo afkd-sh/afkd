@@ -2,7 +2,7 @@
 // spec: 14.11, 3.7
 import "std:io"
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   io.println("reviewing #{len(args)} branches")
   for branch in args {
     io.println("- #{branch}")

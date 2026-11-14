@@ -6,7 +6,7 @@
 
 import "std:time"
 
-go :: proc(m: Map[str], reason: str) {
+go :: proc(m: map[str], reason: str) {
   x := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()
   x2 := (fail("日本 — no value ✓")) // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail("日本 — no value ✓")
   a, b := fail() // error: fail never returns, so it has no value to bind // hint: call it on a line of its own: fail()

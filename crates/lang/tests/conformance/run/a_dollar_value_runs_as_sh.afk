@@ -21,7 +21,7 @@ site :: service(manual) {
   }
 }
 
-tests :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
+tests :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   return $ printf '%s\n' "日本 ✓" \
     --workspace
 }

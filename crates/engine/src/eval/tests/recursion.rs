@@ -172,7 +172,7 @@ fixer :: claude.agent(model="sonnet", tools=[ reach ])
 const WALK: &str = r#"
 Node :: struct {
   name: str,
-  children: List[Node],
+  children: list[Node],
 }
 
 build :: proc(node: Node, n: int) -> Node {

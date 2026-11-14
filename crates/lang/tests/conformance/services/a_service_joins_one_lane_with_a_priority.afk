@@ -12,7 +12,7 @@ builder :: service(fswatch) {
   queue    heavy
   priority high
 
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ ./build.sh
   }
 }

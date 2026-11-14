@@ -5,21 +5,21 @@
 // way ends the chain, so a struct may hold a list of itself through an alias.
 import "afkd"; import "service:manual"
 
-A :: List[A] // error: alias cycle: A -> A // hint: an alias names a type that already exists; declare a struct for a type that holds itself
+A :: list[A] // error: alias cycle: A -> A // hint: an alias names a type that already exists; declare a struct for a type that holds itself
 Left :: Right // error: alias cycle: Left -> Right -> Left // hint: an alias names a type that already exists; declare a struct for a type that holds itself
 Right :: Left
-B :: Map[C] // error: alias cycle: B -> C -> B // hint: an alias names a type that already exists; declare a struct for a type that holds itself
+B :: map[C] // error: alias cycle: B -> C -> B // hint: an alias names a type that already exists; declare a struct for a type that holds itself
 C :: proc(b: B?) -> bool
 
 Tree :: struct {
   name: str,
   kids: Kids,
 }
-Kids :: List[Tree]
+Kids :: list[Tree]
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    Loop :: Map[Loop]? // error: alias cycle: Loop -> Loop // hint: an alias names a type that already exists; declare a struct for a type that holds itself
+    Loop :: map[Loop]? // error: alias cycle: Loop -> Loop // hint: an alias names a type that already exists; declare a struct for a type that holds itself
     tree := Tree{ name: "根", kids: [ Tree{ name: "leaf", kids: [ ] } ] }
     $ echo "#{len(tree.kids)} #{run.id}"
   }

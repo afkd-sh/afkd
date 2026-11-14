@@ -346,7 +346,7 @@ main = true
 
   [[kind.reply]]
   name = "tags"
-  type = "List[str]"
+  type = "list[str]"
 "#;
 
 #[test]

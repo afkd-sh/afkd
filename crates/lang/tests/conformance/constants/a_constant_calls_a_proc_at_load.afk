@@ -13,7 +13,7 @@ Tier :: enum { small, large }
 HOME :: env.get("HOME") ?? "/root"
 
 /// The repo and its cache, where this machine keeps them.
-repo_dirs :: proc() -> List[str] {
+repo_dirs :: proc() -> list[str] {
   root := env.get("REPO_DIR") ?? "#{HOME}/src/日本 ✓"
   if os.hostname() == "afkd-docs" {
     root = "/srv/app"
@@ -27,8 +27,8 @@ size_of :: proc(dir: str, cutoff := 9) -> Tier {
 }
 
 /// Each dir with its tier's word, in order.
-labelled :: proc(dirs: List[str]) -> List[str] {
-  out: List[str] = [ ]
+labelled :: proc(dirs: list[str]) -> list[str] {
+  out: list[str] = [ ]
   for i, dir in dirs {
     word := match size_of(dir) {
       .small => "small"
@@ -40,7 +40,7 @@ labelled :: proc(dirs: List[str]) -> List[str] {
 }
 
 /// A port read from `text`, or why there is none.
-parse_port :: proc(text: str) -> Result[int, str] {
+parse_port :: proc(text: str) -> result[int, str] {
   if text == "" {
     return .err("no port")
   }

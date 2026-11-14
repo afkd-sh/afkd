@@ -7,12 +7,12 @@ import "std:float"
 import "std:int"
 
 total :: proc(text: str, e: int.Eror) -> int { // error: unknown type "int.Eror" // hint: int's only type is int.Error
-  sure: int = int.from_str(text) // error: expected int, found Result[int, int.Error] // note: local sure is declared here (daemon.afk:10)
-  // error-next: cannot interpolate a Result[float, float.Error] // hint: match it first, then interpolate the value
+  sure: int = int.from_str(text) // error: expected int, found result[int, int.Error] // note: local sure is declared here (daemon.afk:10)
+  // error-next: cannot interpolate a result[float, float.Error] // hint: match it first, then interpolate the value
   $ echo #{float.from_str(text)}
-  takes(int.from_str(text)) // error: expected int, found Result[int, int.Error] // note: parameter n of takes is declared here (daemon.afk:28)
-  int.from_str("合計 — 7") // warning: the Result[int, int.Error] that int.from_str returns is never used // hint: match it, as in match int.from_str(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = int.from_str(…)
-  n, err := int.from_str(text) // error: int.from_str(text) gives one Result[int, int.Error], not 2 values // hint: match it: match int.from_str(text) { .ok(n) => …; .err(err) => … }
+  takes(int.from_str(text)) // error: expected int, found result[int, int.Error] // note: parameter n of takes is declared here (daemon.afk:28)
+  int.from_str("合計 — 7") // warning: the result[int, int.Error] that int.from_str returns is never used // hint: match it, as in match int.from_str(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = int.from_str(…)
+  n, err := int.from_str(text) // error: int.from_str(text) gives one result[int, int.Error], not 2 values // hint: match it: match int.from_str(text) { .ok(n) => …; .err(err) => … }
   match int.from_str(text) {
     .ok(v) => v
     .err(bad) => {

@@ -6,7 +6,7 @@ import "afkd"; import "service:manual"; import "@test/scribe"
 writer :: scribe.agent(model="scribe-2")
 thinker :: scribe.deep_agent(tier=.large)
 
-draft :: proc(a: scribe.Agent, task: str) -> Result[scribe.Reply, scribe.Error] {
+draft :: proc(a: scribe.Agent, task: str) -> result[scribe.Reply, scribe.Error] {
   a(`
     Draft the release notes — リリースノート.
     #{task}
@@ -15,7 +15,7 @@ draft :: proc(a: scribe.Agent, task: str) -> Result[scribe.Reply, scribe.Error] 
 }
 
 ponder :: proc(a: scribe.Deep_Agent) -> bool {
-  r: Result[str, scribe.Error] = a("think it over ✓")
+  r: result[str, scribe.Error] = a("think it over ✓")
   (r ?? "") != ""
 }
 

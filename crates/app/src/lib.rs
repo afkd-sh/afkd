@@ -3864,7 +3864,7 @@ main = true
 
   [[kind.setting]]
   name = "label"
-  type = "List[str]"
+  type = "list[str]"
 
   [[kind.slot]]
   name = "on_run"

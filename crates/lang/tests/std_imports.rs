@@ -251,7 +251,7 @@ deploy :: service(manual) {
 rebuild :: service(fswatch) {
   paths [ "src/", "docs/日本語/" ]
 
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make #{changes[0]}
   }
 }
@@ -295,7 +295,7 @@ fn one_service(import: &str, kind: &str, name: &str) -> String {
         _ => "",
     };
     let params = match kind {
-        "fswatch" => ", changes: List[str]".to_owned(),
+        "fswatch" => ", changes: list[str]".to_owned(),
         "webhook" => format!(", request: {name}.Request"),
         _ => String::new(),
     };
@@ -717,7 +717,7 @@ fn flags(imports: &str, ns: &str) -> String {
 
 flags :: service(manual) {{
   on_run proc(run: afkd.Run) {{
-    dry: Result[bool, {ns}.Error] = {ns}.from_str(" false\n")
+    dry: result[bool, {ns}.Error] = {ns}.from_str(" false\n")
     loud: bool? = {ns}.parse_str("日本 — On ✓")
     t := {ns}.to_str(dry ?? false)
     $ echo "#{{loud ?? false}} #{{t}}"
@@ -1221,7 +1221,7 @@ fn a_list_function_given_no_string_takes_no_str_hint() {
     // and `reverse`, which `str` has no twin of, keep their errors without it.
     let src = r#"import "std:str"
 
-go :: proc(xs: List[str]) {
+go :: proc(xs: list[str]) {
   a := contains([ 1, 2 ], "日本")
   b := contains(xs, "✓")
   c := reverse("rapport — 日本")

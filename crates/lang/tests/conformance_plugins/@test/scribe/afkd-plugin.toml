@@ -28,7 +28,7 @@ main = true
 
   [[kind.reply]]
   name = "tags"
-  type = "List[str]"
+  type = "list[str]"
 
 [[kind]]
 name = "deep"
@@ -41,8 +41,8 @@ role = "worker"
 
   [[kind.setting]]
   name = "allow"
-  type = "List[str]"
+  type = "list[str]"
 
   [[kind.setting]]
   name = "deny"
-  type = "List[str]"
+  type = "list[str]"

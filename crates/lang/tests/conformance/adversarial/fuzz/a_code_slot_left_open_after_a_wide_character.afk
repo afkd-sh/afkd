@@ -3,9 +3,9 @@
 // character, is the parser's error: the checker does not also say it can reach its
 // end, at a span that splits the character.
 Target :: schema {
-  pick: proc(xs: List[str]) -> str,
+  pick: proc(xs: list[str]) -> str,
 }
 
 staging :: Target { // error: unclosed `{`
-  pick proc(xs: List[str]) { // error: unclosed `{`
+  pick proc(xs: list[str]) { // error: unclosed `{`
     $ echo 日本

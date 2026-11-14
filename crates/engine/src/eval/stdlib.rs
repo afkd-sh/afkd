@@ -274,7 +274,7 @@ impl Evaluator<'_, '_> {
                 .collect::<Result<_, _>>()?,
             Some(other) => {
                 let what = format!("http.{name}'s headers");
-                return Err(frame.fault(expected(&what, "a Map[str]", &other)));
+                return Err(frame.fault(expected(&what, "a map[str]", &other)));
             }
         };
         let timeout = match timeout {
@@ -1393,7 +1393,7 @@ fn float(frame: &Frame, value: Option<Val>, what: &str) -> Result<Float, Fault> 
     }
 }
 
-/// A `List[int]` or `List[float]` argument: its items, each checked to be a number, so no
+/// A `list[int]` or `list[float]` argument: its items, each checked to be a number, so no
 /// `+` or `<` over them reaches another kind of value.
 fn numbers(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Val>, Fault> {
     match value {
@@ -1414,7 +1414,7 @@ fn numbers(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Val>, Fa
     }
 }
 
-/// A `List[List[str]]` argument: its rows of fields, each checked to be a string.
+/// A `list[list[str]]` argument: its rows of fields, each checked to be a string.
 fn string_rows(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Vec<String>>, Fault> {
     let Some(Val::List(rows)) = value else {
         return Err(frame.fault(expected_opt(what, "a list", value)));
@@ -1435,7 +1435,7 @@ fn string_rows(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<Vec<
         .collect()
 }
 
-/// A `List[str]` argument: its items, each checked to be a string.
+/// A `list[str]` argument: its items, each checked to be a string.
 pub(super) fn strings(frame: &Frame, value: Option<Val>, what: &str) -> Result<Vec<String>, Fault> {
     let Some(Val::List(items)) = value else {
         return Err(frame.fault(expected_opt(what, "a list", value)));

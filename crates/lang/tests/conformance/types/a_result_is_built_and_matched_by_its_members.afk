@@ -9,40 +9,40 @@ import "std:fs"; import "std:io"
 
 Lookup :: struct {
   name: str,
-  lane: Result[int, str],
+  lane: result[int, str],
 }
 
 Verdict :: enum { ok, no }
 
-lane_of :: proc(name: str) -> Result[int, str] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return .ok(1)
   }
   .err("no lane named #{name} — 日本")
 }
 
-listing :: proc(path: str) -> Result[str, fs.Error]? {
+listing :: proc(path: str) -> result[str, fs.Error]? {
   if path == "" {
     return nil
   }
   .ok("📁 #{path}")
 }
 
-report :: proc(r: Result[int, str]) -> str {
+report :: proc(r: result[int, str]) -> str {
   match r {
     .ok(lane) => "lane #{lane + 1 - 1}"
     .err(e) => "✗ #{e}"
   }
 }
 
-worked :: proc(r: Result[int, str]) -> bool {
+worked :: proc(r: result[int, str]) -> bool {
   match r {
     .ok(_) => true
     .err(_) => false
   }
 }
 
-first_lane :: proc(r: Result[int, str]) -> int {
+first_lane :: proc(r: result[int, str]) -> int {
   match r {
     .ok(lane) => lane
     _ => 0
@@ -57,10 +57,10 @@ judge :: proc(lane: int) -> Verdict {
 }
 
 main :: proc() {
-  first: Result[int, str] = .ok(3)
-  missing: Result[int, str] = .err("none")
+  first: result[int, str] = .ok(3)
+  missing: result[int, str] = .err("none")
   lookup := Lookup{ name: "web", lane: .err("not yet") }
-  lanes: List[Result[int, str]] = [ .ok(2), .err("down — 停止"), first, missing, lookup.lane ]
+  lanes: list[result[int, str]] = [ .ok(2), .err("down — 停止"), first, missing, lookup.lane ]
   for r in lanes {
     io.println("#{report(r)} #{worked(r)} #{first_lane(r)}")
   }

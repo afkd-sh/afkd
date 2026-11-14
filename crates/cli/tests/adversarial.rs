@@ -543,7 +543,7 @@ fn expansion() -> Vec<Adversary> {
             let _ = writeln!(
                 text,
                 "w{i} :: service(fswatch) {{\n  paths \"src\"\n  ignore S0\n  work_dir \"/srv/w\"\n  \
-                 on_run proc(run: afkd.Run, changes: List[str]) {{\n    $ echo hi\n  }}\n}}"
+                 on_run proc(run: afkd.Run, changes: list[str]) {{\n    $ echo hi\n  }}\n}}"
             );
         }
         let spent: usize = (1..16).map(|j| 2 * ((1 << j) + 1)).sum();

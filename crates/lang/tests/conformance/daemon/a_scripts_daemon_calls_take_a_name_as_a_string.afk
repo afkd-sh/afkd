@@ -6,7 +6,7 @@ import "afkd"
 
 LANE :: "ops.heavy"
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   _ = afkd.start("selfdev.develop", wait=true)
   _ = afkd.stop(args[0], wait=true)
   _ = afkd.restart("ウェブ.サービス", wait=true, timeout=5m)

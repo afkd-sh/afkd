@@ -16,7 +16,7 @@ site :: service(manual) {
   }
 }
 
-grow :: proc(items: List[int]) {
+grow :: proc(items: list[int]) {
   items += [ 9 ]
   $ echo #{len(items)}
 }

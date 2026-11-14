@@ -1,18 +1,21 @@
 // case: check
 // spec: 5.1, 5.4
-// `list`, `map` and `result` are free names: a local may take one, and is a value
-// wherever it is written, before brackets too, as an index or as json.decode's text.
+// `list`, `map` and `result` are free names: a local may take one, a local named `result`
+// typed `result[…]` among them, and is a value wherever it is written, before brackets
+// too, as an index or as json.decode's text. A type written while a local takes the
+// word's name reads as the local, so json.decode's type comes before it.
 import "afkd"; import "service:manual"; import "std:json"; import "std:io"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    list := [ "[\"日本\"]", "Zoë 🦀" ]
+    rows := json.decode("[\"日本\", \"Zoë 🦀\"]", list[str]) ?? [ ]
+    list := [ "\"夜間\"", "Zoë 🦀" ]
     map := { a: 1, b: 2 }
-    result: Result[int, str] = .ok(len(list))
-    rows := json.decode(list[0], List[str]) ?? [ ]
+    result: result[int, str] = .ok(len(list))
+    night := json.decode(list[0], str) ?? ""
     total := map["a"] ?? 0
     match result {
-      .ok(n) => io.println("#{n + total} — #{len(rows)}")
+      .ok(n) => io.println("#{n + total} — #{len(rows)} #{night}")
       .err(e) => io.println("✗ #{e}")
     }
   }

@@ -7,7 +7,7 @@ import "std:io"
 
 X :: .ok(3) // error: a constant must be known at load: a call is not
 
-lane_of :: proc(name: str) -> Result[int, str] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return .ok(1)
   }
@@ -15,14 +15,14 @@ lane_of :: proc(name: str) -> Result[int, str] {
 }
 
 main :: proc() {
-  z: Result[int, str] = .ok() // error: .ok takes 1 value, found 0 // hint: write .ok(value)
-  w: Result[int, str] = .err("a", 2) // error: .err takes 1 value, found 2 // hint: write .err(error)
-  v: Result[int, str] = .ok(value=3) // error: the values a member carries have no names // hint: drop the names: .ok(3)
-  u: Result[int, str] = .ok // error: Result[int, str].ok takes 1 value // hint: write .ok(…) with a value for each of ok(int)
-  n: int = .ok(3) // error: expected int, found .ok(…) // hint: .ok(…) and .err(…) build a result, which only a Result[T, E] place holds
-  x := .ok(3) // error: .ok(3) does not say its error type // hint: type the local: x: Result[int, E] = .ok(3), with E its error's type
-  y := .err("不良 — bad") // error: .err("不良 — bad") does not say its value type // hint: type the local: y: Result[T, str] = .err("不良 — bad"), with T its value's type
-  m: Result[int, str] = .err(1) // error: expected str, found int
+  z: result[int, str] = .ok() // error: .ok takes 1 value, found 0 // hint: write .ok(value)
+  w: result[int, str] = .err("a", 2) // error: .err takes 1 value, found 2 // hint: write .err(error)
+  v: result[int, str] = .ok(value=3) // error: the values a member carries have no names // hint: drop the names: .ok(3)
+  u: result[int, str] = .ok // error: result[int, str].ok takes 1 value // hint: write .ok(…) with a value for each of ok(int)
+  n: int = .ok(3) // error: expected int, found .ok(…) // hint: .ok(…) and .err(…) build a result, which only a result[T, E] place holds
+  x := .ok(3) // error: .ok(3) does not say its error type // hint: type the local: x: result[int, E] = .ok(3), with E its error's type
+  y := .err("不良 — bad") // error: .err("不良 — bad") does not say its value type // hint: type the local: y: result[T, str] = .err("不良 — bad"), with T its value's type
+  m: result[int, str] = .err(1) // error: expected str, found int
   match lane_of("web") {
     .ok => io.println("ok") // error: .ok carries 1 value // hint: write .ok(_)
     .err(a, b) => io.println("err") // error: .err carries 1 value, found 2 // hint: write .err(_)

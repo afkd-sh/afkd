@@ -3,7 +3,7 @@
 
 Steps :: struct {
   before: proc(dir: str),
-  checks: List[proc(dir: str) -> bool],
+  checks: list[proc(dir: str) -> bool],
 }
 
 HOOKS :: { lint: lint, test: run_tests }

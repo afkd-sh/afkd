@@ -8,8 +8,8 @@ positive :: proc(n: int) -> bool {
   n > 0
 }
 
-count :: proc(items: List[int], keep: proc(n: int) -> bool) -> int {
-  Pair :: List[int]
+count :: proc(items: list[int], keep: proc(n: int) -> bool) -> int {
+  Pair :: list[int]
   Pick :: proc(n: int) -> bool
   kept: Pair = [ ]
   pick: Pick = keep
@@ -23,7 +23,7 @@ count :: proc(items: List[int], keep: proc(n: int) -> bool) -> int {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    Lanes :: Map[List[str]]
+    Lanes :: map[list[str]]
     lanes: Lanes = { "日本": [ "a" ], "Zoë": [ ] }
     $ echo "#{count([ 1, -2, 3 ], positive)} #{len(lanes)}"
   }

@@ -13,7 +13,7 @@ limit :: proc() -> duration {
   30m
 }
 
-ship :: proc(name: str) -> Result[afkd.Process_Result, afkd.Process_Error] {
+ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
   $(timeout=LONG, cwd=DIR) cargo build --release
   r := $(timeout=limit(), env={ NAME: name, LANG: "ja_JP.UTF-8" }) cargo test #{name}
   r = $(capture=false) git status --porcelain

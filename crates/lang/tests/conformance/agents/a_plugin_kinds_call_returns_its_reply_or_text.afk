@@ -1,8 +1,8 @@
 // case: check
 // spec: 9.3, 16.3
-// A call to an agent of a plugin's worker kind returns `Result[<leaf>.Reply, <leaf>.Error]`
+// A call to an agent of a plugin's worker kind returns `result[<leaf>.Reply, <leaf>.Error]`
 // when the manifest declares reply fields, the reply holding its `value` and those fields,
-// and `Result[str, <leaf>.Error]` when it declares none.
+// and `result[str, <leaf>.Error]` when it declares none.
 import "afkd"; import "service:manual"; import "@test/scribe"
 
 writer :: scribe.agent(model="scribe-2")
@@ -14,7 +14,7 @@ kept :: proc(r: scribe.Reply) -> str {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    r: Result[scribe.Reply, scribe.Error] = writer(`
+    r: result[scribe.Reply, scribe.Error] = writer(`
       Draft the release notes for #{run.id} — リリースノート ✓
         - keep it under 40 words
       `
@@ -23,7 +23,7 @@ site :: service(manual) {
       .ok(reply) => $ echo "#{reply.value} #{reply.verdict} #{reply.score} #{len(reply.tags)} #{kept(reply)}"
       .err(e) => fail(e.message)
     }
-    t: Result[str, scribe.Error] = thinker("think it over ✓")
+    t: result[str, scribe.Error] = thinker("think it over ✓")
     match t {
       .ok(text) => $ echo "#{text}"
       .err(e) => fail(e.message)

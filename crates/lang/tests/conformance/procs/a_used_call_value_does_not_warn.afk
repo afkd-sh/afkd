@@ -7,14 +7,14 @@ import "@test/kanban"
 
 critic :: claude.agent(model="opus")
 
-report :: proc(r: Result[afkd.Process_Result, afkd.Process_Error]) {
+report :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) {
   match r {
     .ok(done) => $ echo #{done.stdout}
     .err(e) => $ echo #{e.code}
   }
 }
 
-uses :: proc(p: str, card: kanban.Card) -> Result[afkd.Process_Result, afkd.Process_Error] {
+uses :: proc(p: str, card: kanban.Card) -> result[afkd.Process_Result, afkd.Process_Error] {
   _ = sh("make lint — 日本")
   _ = critic("review ✓")
   _ = git.is_merged("HEAD", into="origin/master")

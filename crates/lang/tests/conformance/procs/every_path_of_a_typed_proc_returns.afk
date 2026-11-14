@@ -6,13 +6,13 @@ pick :: proc(ok: bool) -> str {
   if ok { return "yes" }
 } // error: proc "pick" can reach its end without returning str // hint: end the body on its value, or every path with return or fail(…)
 
-scan :: proc(xs: List[str]) -> int {
+scan :: proc(xs: list[str]) -> int {
   for x in xs {
     return len(x)
   }
 } // error: proc "scan" can reach its end without returning int // hint: end the body on its value, or every path with return or fail(…)
 
-first :: proc(xs: List[str]) -> str {
+first :: proc(xs: list[str]) -> str {
   for x in xs {
     return x
   }

@@ -1,8 +1,8 @@
 // case: check
-// spec: 5.1, 5.4, 5.11, 9.3, 14.10
-// `List`, `Map` and `Result` are written in capitals, as every type but the primitives is,
-// and they take every place a type goes: a parameter, a return, a struct's and a schema's
-// field, a typed local, an optional, nested in one another, a typed agent's reply as its
+// spec: 5.1, 5.4, 5.11, 5.12, 9.3, 14.10
+// `list`, `map` and `result` are written in small letters, as the primitives are, and they
+// take every place a type goes: a parameter, a return, a struct's and a schema's field, a
+// typed local, an optional, nested in one another, an alias, a typed agent's reply as its
 // declaration and as a parameter, and json.decode's type.
 import "afkd"; import "service:manual"; import "agent:claude"; import "std:fs"
 import "std:json"; import "std:io"
@@ -11,38 +11,41 @@ Bad_File :: struct { path: str, reason: str }
 
 Repo :: struct {
   path: str,
-  checks: List[str],
-  owners: Map[int],
-  lanes: Map[List[int]]?,
+  checks: list[str],
+  owners: map[int],
+  lanes: map[list[int]]?,
+  spare: Lanes?,
 }
 
+Lanes :: map[list[int]]
+
 Target :: schema {
-  labels: List[str],
-  weights: Map[int]? = nil,
+  labels: list[str],
+  weights: map[int]? = nil,
 }
 
 nightly :: Target {
   labels [ "夜間", "Zoë 🦀" ]
 }
 
-finder :: claude.agent[List[Bad_File]](model="sonnet")
+finder :: claude.agent[list[Bad_File]](model="sonnet")
 
-lane_of :: proc(name: str) -> Result[int, str] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return .ok(1)
   }
   .err("no lane named #{name} — 日本")
 }
 
-owners_of :: proc(repo: Repo) -> List[str] {
+owners_of :: proc(repo: Repo) -> list[str] {
   sort(keys(repo.owners))
 }
 
-listing :: proc(path: str) -> Result[List[str], fs.Error] {
+listing :: proc(path: str) -> result[list[str], fs.Error] {
   .ok([ "📁 #{path}" ])
 }
 
-deepest :: proc(rows: List[Map[List[int]]], extra: List[str]?, seen: Map[int]?) -> int {
+deepest :: proc(rows: list[map[list[int]]], extra: list[str]?, seen: map[int]?) -> int {
   total := len(extra ?? [ ]) + len(seen ?? { })
   for row in rows {
     for _, items in row {
@@ -52,7 +55,7 @@ deepest :: proc(rows: List[Map[List[int]]], extra: List[str]?, seen: Map[int]?) 
   total
 }
 
-count :: proc(a: claude.Agent[List[Bad_File]]) -> int {
+count :: proc(a: claude.Agent[list[Bad_File]]) -> int {
   match a("find the files the café diff — 差分 ✓ — breaks") {
     .ok(files) => len(files)
     .err(_) => 0
@@ -61,11 +64,11 @@ count :: proc(a: claude.Agent[List[Bad_File]]) -> int {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    repo := Repo{ path: "/srv/日本", checks: [ "lint" ], owners: { "Zoë": 1 }, lanes: nil }
-    names: List[str] = owners_of(repo)
-    lane: Result[int, str] = lane_of(names[0])
+    repo := Repo{ path: "/srv/日本", checks: [ "lint" ], owners: { "Zoë": 1 }, lanes: nil, spare: nil }
+    names: list[str] = owners_of(repo)
+    lane: result[int, str] = lane_of(names[0])
     raw := "[{\"path\": \"a.rs\", \"reason\": \"🦀\"}]"
-    rows := json.decode(raw, List[Bad_File]) ?? [ ]
+    rows := json.decode(raw, list[Bad_File]) ?? [ ]
     match lane {
       .ok(n) => io.println("lane #{n}, #{len(rows)} rows, #{count(finder)} files")
       .err(e) => io.println("✗ #{e}")

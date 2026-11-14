@@ -5,7 +5,7 @@
 // struct, an enum, a schema, an afkd, agent and plugin type and another alias. Each goes wherever a type is
 // written, a parameter, a return, a field, a list or map item, an annotated local, a `T?`, a
 // proc type's parameter, a schema field and a type argument, and a value of the one is a value
-// of the other in both directions, so `retry` fits a `Step` and a `List[str]` a `Paths`. An
+// of the other in both directions, so `retry` fits a `Step` and a `list[str]` a `Paths`. An
 // alias of a struct builds it and one of an enum names its members, in code and constants.
 import "afkd"; import "service:manual"; import "agent:claude"; import "std:json"
 import "std:time"
@@ -14,9 +14,9 @@ import "@test/kanban"
 /// One step of a check: a command, tried until it passes.
 Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
 Text :: str
-Paths :: List[str]
+Paths :: list[str]
 Dirs :: Paths
-Owners :: Map[str]?
+Owners :: map[str]?
 Job :: Check
 Mood :: Verdict
 Run_Of :: afkd.Run
@@ -24,7 +24,7 @@ Critic :: claude.Agent[Mood]
 Card_Of :: kanban.Card
 Place :: Target
 Each :: proc(dirs: Paths) -> Text
-Outcome :: Result[Paths, Text]
+Outcome :: result[Paths, Text]
 
 Check :: struct {
   name: Text,
@@ -38,9 +38,9 @@ Verdict :: enum { yes, no }
 
 Batch :: struct {
   job: Job,
-  names: List[Text],
-  sets: List[Paths],
-  owned: Map[Owners],
+  names: list[Text],
+  sets: list[Paths],
+  owned: map[Owners],
 }
 
 Target :: schema {
@@ -68,7 +68,7 @@ retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   false
 }
 
-count_dirs :: proc(dirs: List[str]) -> str {
+count_dirs :: proc(dirs: list[str]) -> str {
   "#{len(dirs)}"
 }
 
@@ -91,7 +91,7 @@ step_of :: proc(job: Job, mood: Mood) -> Step {
   job.step
 }
 
-paths_of :: proc(names: List[Text], sets: Map[Paths]) -> Paths {
+paths_of :: proc(names: list[Text], sets: map[Paths]) -> Paths {
   names + (sets["src"] ?? [ ])
 }
 
@@ -121,7 +121,7 @@ asked :: proc(critic: Critic) -> Mood {
   critic("is it ready?") ?? Mood.no
 }
 
-dirs_of :: proc(place: Place) -> List[str] {
+dirs_of :: proc(place: Place) -> list[str] {
   place.dirs
 }
 
@@ -144,8 +144,8 @@ maybe :: proc(step: Step?, dirs: Paths?) -> bool {
   len(dirs ?? [ ]) > 0
 }
 
-steps :: proc(jobs: List[Job], moods: Map[Mood], held: List[Card_Of], ~places: Map[Place]) -> List[Step] {
-  out: List[Step] = [ ]
+steps :: proc(jobs: list[Job], moods: map[Mood], held: list[Card_Of], ~places: map[Place]) -> list[Step] {
+  out: list[Step] = [ ]
   for job in jobs {
     out += [ job.step ]
   }

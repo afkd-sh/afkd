@@ -19,7 +19,7 @@ translate_content :: service(fswatch) {
 
   work_dir "/home/user/Projects/site"
 
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     translator("Translate the newly added article into the configured locales.")
   }
 }

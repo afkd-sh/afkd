@@ -4,7 +4,7 @@ import "std:env"
 import "std:int"
 import "std:time"
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   now := time.now()
   if time.weekday(now) >= 6 {
     $ echo no releases at the weekend — 週末 ✓

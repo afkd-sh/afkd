@@ -5,7 +5,7 @@
 // holds like any result (§5.4).
 import "std:git"
 
-ship :: proc(branch: str, notes: List[str]) -> str {
+ship :: proc(branch: str, notes: list[str]) -> str {
   sha := ""
   match git.rev_parse("origin/#{branch}^{commit}") {
     .ok(found) => sha = found
@@ -18,14 +18,14 @@ ship :: proc(branch: str, notes: List[str]) -> str {
   }
   if on == nil { fail("HEAD is detached at #{sha}") }
   clean := git.is_clean() ?? false
-  changed: Result[List[str], git.Error] = git.changed_files("origin/main")
+  changed: result[list[str], git.Error] = git.changed_files("origin/main")
   _ = git.changed_files("v1.0", to="feat/日本 it's")
   files := git.changed_files("HEAD~1", to="HEAD") ?? [ ]
   match changed {
     .ok(_) => $ echo changed since origin/main
     .err(_) => return ""
   }
-  checked_out: Result[nil, git.Error] = git.checkout("feat/日本 — \"ünï\" it's")
+  checked_out: result[nil, git.Error] = git.checkout("feat/日本 — \"ünï\" it's")
   match checked_out {
     .ok(_) => { }
     .err(failed) => fail(failed.message)

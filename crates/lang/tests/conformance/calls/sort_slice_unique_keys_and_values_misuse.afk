@@ -12,13 +12,13 @@ greet :: proc() {
   $ echo hi
 }
 
-FIRST :: sort([ true ]) // error: expected a list of strings or numbers, found List[bool]
+FIRST :: sort([ true ]) // error: expected a list of strings or numbers, found list[bool]
 
-go :: proc(names: List[str], counts: Map[int]) {
+go :: proc(names: list[str], counts: map[int]) {
   _ = sort() // error: missing argument xs of sort
   _ = sort(3) // error: expected a list of strings or numbers, found int
-  _ = sort([ true ]) // error: expected a list of strings or numbers, found List[bool]
-  _ = sort([ Target.staging, .production ]) // error: expected a list of strings or numbers, found List[Target]
+  _ = sort([ true ]) // error: expected a list of strings or numbers, found list[bool]
+  _ = sort([ Target.staging, .production ]) // error: expected a list of strings or numbers, found list[Target]
   _ = sortt(names) // error: unknown name "sortt" // hint: did you mean "sort"?
   _ = sort([ ]) // error: cannot infer the item type of an empty list // hint: write it where its type is known
   _ = reverse() // error: missing argument xs of reverse
@@ -37,17 +37,17 @@ go :: proc(names: List[str], counts: Map[int]) {
   _ = uniqe(names) // error: unknown name "uniqe" // hint: did you mean "unique"?
   _ = unique([ greet ]) // error: proc() values cannot be compared // hint: a proc value is code, not data
   _ = keys() // error: missing argument m of keys
-  _ = keys([ 1 ]) // error: expected a map, found List[int]
+  _ = keys([ 1 ]) // error: expected a map, found list[int]
   _ = key(counts) // error: unknown name "key" // hint: did you mean "keys"?
   _ = keys // error: prelude function "keys" is not a value // hint: call it: keys(…)
   _ = values() // error: missing argument m of values
   _ = values("x") // error: expected a map, found str
   _ = valus(counts) // error: unknown name "valus" // hint: did you mean "values"?
-  n: List[str] = values({ a: 1 }) // error: expected List[str], found List[int]
+  n: list[str] = values({ a: 1 }) // error: expected list[str], found list[int]
   report(n)
-  reverse(names) // warning: the List[str] that reverse returns is never used // hint: drop it with _ = reverse(…)
+  reverse(names) // warning: the list[str] that reverse returns is never used // hint: drop it with _ = reverse(…)
 }
 
-report :: proc(names: List[str]) {
+report :: proc(names: list[str]) {
   $ echo #{len(names)}
 }

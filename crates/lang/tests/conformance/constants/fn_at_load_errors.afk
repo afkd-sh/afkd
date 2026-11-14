@@ -25,11 +25,11 @@ spin :: proc(n: int) -> int {
   total
 }
 title :: proc(n: int) -> str { "#{n}" }
-apply :: proc(f: proc(x: int) -> str) -> List[str] {
+apply :: proc(f: proc(x: int) -> str) -> list[str] {
   fn.map([ 1, 2 ], f)
 }
 
-as_texts :: proc() -> List[str] {
+as_texts :: proc() -> list[str] {
   fn.map([ 1 ], int.to_str)
 }
 

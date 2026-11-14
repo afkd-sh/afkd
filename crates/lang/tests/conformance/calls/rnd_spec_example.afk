@@ -2,7 +2,7 @@
 // spec: 14.20
 import "std:rnd"
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   id := rnd.uuid_v4()
   wait := rnd.int(5, 30)
   if rnd.float() < 0.1 {

@@ -323,7 +323,7 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
 /// `match` and `secret`. The lowered key it is stored under is never a word of the headline.
 #[test]
 fn a_lowering_error_names_a_renamed_key_as_written() {
-    const FSWATCH: &str = "import \"afkd\"; import \"service:fswatch\"\n\nwatch :: service(fswatch) {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: afkd.Run, changes: List[str]) {\n    $ true\n  }\n}\n";
+    const FSWATCH: &str = "import \"afkd\"; import \"service:fswatch\"\n\nwatch :: service(fswatch) {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ true\n  }\n}\n";
     const WEBHOOK: &str = "import \"afkd\"; import \"service:webhook\"\n\ndeploy :: service(webhook) {\n  secret \"@{run:x}-0123456789abcdef0123456789abcdef\"\n  on_run proc(run: afkd.Run, request: webhook.Request) {\n    $ true\n  }\n}\n";
     for (text, written, lowered) in [(FSWATCH, "match", "glob"), (WEBHOOK, "secret", "id")] {
         let (_dir, outcome) = load(&[("daemon.afk", text)]);
@@ -422,7 +422,7 @@ fn headlines(outcome: &LoadOutcome) -> (Vec<String>, Vec<String>) {
 
 /// A file with `main` and services: `tick` before `main`, a three-copy `pool` after it,
 /// and daemon calls in both kinds of code.
-const MIXED: &str = "import \"afkd\"; import \"service:manual\"\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: List[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances 3\n  description \"工作 — a pool of three, each its own copy\"\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n";
+const MIXED: &str = "import \"afkd\"; import \"service:manual\"\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances 3\n  description \"工作 — a pool of three, each its own copy\"\n  on_run proc(run: afkd.Run) {\n    $ echo pool\n  }\n}\n";
 
 /// The service names a config lowered.
 fn service_names(outcome: &LoadOutcome) -> Vec<String> {
@@ -478,7 +478,7 @@ fn a_file_with_main_and_services_loads_as_a_daemon_config() {
 /// stays a valid daemon file (§3.7).
 #[test]
 fn a_scripts_service_errors_are_the_daemons() {
-    let text = "import \"afkd\"; import \"service:interval\"\n\nmain :: proc(args: List[str]) {\n}\n\nodd :: service(nope) {\n}\n\nbeat :: service(interval) {\n  on_run proc(run: afkd.Run) {\n    $ echo 鼓動\n  }\n}\n";
+    let text = "import \"afkd\"; import \"service:interval\"\n\nmain :: proc(args: list[str]) {\n}\n\nodd :: service(nope) {\n}\n\nbeat :: service(interval) {\n  on_run proc(run: afkd.Run) {\n    $ echo 鼓動\n  }\n}\n";
     let errors = |by_hand| {
         let (_, outcome) = load_entry_as(&[("m.afk", text)], "m.afk", by_hand);
         let mut errors = headlines(&outcome).0;
@@ -500,7 +500,7 @@ fn a_scripts_service_errors_are_the_daemons() {
 /// while a service's slot and a proc it defines get the daemon's.
 #[test]
 fn a_mixed_files_daemon_calls_take_names_as_strings() {
-    let text = "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: List[str]) {\n  _ = afkd.run(\"tick\")\n  poke :: proc() {\n    _ = afkd.restart(\"tick\")\n  }\n  poke()\n}\n\nhalt :: proc() {\n  _ = afkd.stop(\"other\")\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"other\")\n    nudge :: proc() {\n      _ = afkd.start(\"other\")\n    }\n    nudge()\n  }\n}\n\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 他\n  }\n}\n";
+    let text = "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[str]) {\n  _ = afkd.run(\"tick\")\n  poke :: proc() {\n    _ = afkd.restart(\"tick\")\n  }\n  poke()\n}\n\nhalt :: proc() {\n  _ = afkd.stop(\"other\")\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"other\")\n    nudge :: proc() {\n      _ = afkd.start(\"other\")\n    }\n    nudge()\n  }\n}\n\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 他\n  }\n}\n";
     let skipped = [
         "tick is a service and is skipped when the file runs as a script",
         "other is a service and is skipped when the file runs as a script",
@@ -568,10 +568,10 @@ fn a_mixed_script_still_declares_no_queue_or_daemon_block() {
 const DAEMON: &str = "import \"afkd\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
 
 /// An installed script: `main` and a service of its own.
-const A_FILE: &str = "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: List[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\na_svc :: service(manual) {\n  description \"一つ目 — the first installed file, its run a long line of 日本語\"\n  on_run proc(run: afkd.Run) {\n    $ echo a\n  }\n}\n";
+const A_FILE: &str = "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\na_svc :: service(manual) {\n  description \"一つ目 — the first installed file, its run a long line of 日本語\"\n  on_run proc(run: afkd.Run) {\n    $ echo a\n  }\n}\n";
 
 /// Another installed script, its `main` further down and defining a proc it calls.
-const B_FILE: &str = "// 二つ目のスクリプト\n// installed beside a.afk\nimport \"afkd\"; import \"service:manual\"\n\nb_svc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo b\n  }\n}\n\nmain :: proc(args: List[str]) {\n  poke :: proc() {\n    $ echo \"突く\"\n  }\n  poke()\n}\n";
+const B_FILE: &str = "// 二つ目のスクリプト\n// installed beside a.afk\nimport \"afkd\"; import \"service:manual\"\n\nb_svc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo b\n  }\n}\n\nmain :: proc(args: list[str]) {\n  poke :: proc() {\n    $ echo \"突く\"\n  }\n  poke()\n}\n";
 
 /// The 1-based line of `text`'s first top-level `main ::`.
 fn main_line(text: &str) -> usize {

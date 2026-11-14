@@ -36,8 +36,8 @@ either_order :: proc(name: str, ok: bool) -> Check {
   }
 }
 
-uploads :: proc(paths: List[str]) -> List[Upload] {
-  out: List[Upload] = [ ]
+uploads :: proc(paths: list[str]) -> list[Upload] {
+  out: list[Upload] = [ ]
   for path in paths {
     out += [ Upload { path, size: 3 } ]
   }

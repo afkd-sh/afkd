@@ -15,5 +15,5 @@ report :: proc(repo: Repo) {
 Repo :: struct {
   path:   str,
   branch: str,
-  checks: List[str],
+  checks: list[str],
 }

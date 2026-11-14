@@ -403,7 +403,7 @@ TEXT [TEXT] = "2d12h 2h30m 2s"
 fn an_instance_field_written_as_a_list_keeps_it_and_a_lone_item_is_a_list_of_it() {
     // A lone value of a list field is the list of it, and a value that already is a
     // list is that list (§4.3, §5.11), at every level of a nested list type: a
-    // `List[List[int]]` field written as a constant once came back a level deeper than
+    // `list[list[int]]` field written as a constant once came back a level deeper than
     // its type, and a four-deep one three levels deeper.
     let main = r#"
 A2   :: [ [ 1, 2 ], [ ] ]
@@ -411,13 +411,13 @@ A4   :: [ [ [ [ 1 ] ], [ ] ], [ ] ]
 TAGS :: [ "日本 ✓", "b" ]
 
 Batch :: schema {
-  pairs:   List[List[int]],
-  maybe:   List[List[int]]?,
-  summed:  List[List[int]],
-  deep:    List[List[List[List[int]]]],
-  wrapped: List[List[int]],
-  one:     List[str],
-  names:   List[str],
+  pairs:   list[list[int]],
+  maybe:   list[list[int]]?,
+  summed:  list[list[int]],
+  deep:    list[list[list[list[int]]]],
+  wrapped: list[list[int]],
+  one:     list[str],
+  names:   list[str],
 }
 
 big :: Batch {
@@ -452,11 +452,11 @@ N :: big.names
 
 #[test]
 fn an_optional_list_or_map_field_written_nil_is_nil_and_a_lone_value_is_still_a_list() {
-    // `nil` may be written for a `T?` field (§5.11), a `List[T]?` or `Map[T]?` one
+    // `nil` may be written for a `T?` field (§5.11), a `list[T]?` or `map[T]?` one
     // included, and so may a value that may be `nil`: the field is then `nil`. These
-    // were refused as "expected List[int], found nil", and the evaluator made a list of
+    // were refused as "expected list[int], found nil", and the evaluator made a list of
     // the `nil`. Any other lone value is still the list of it (§4.3), and an item of
-    // a `List[List[int]?]` may be `nil` alike.
+    // a `list[list[int]?]` may be `nil` alike.
     let dir = config_dir(&[(
         "daemon.afk",
         r#"import "std:env"
@@ -468,16 +468,16 @@ UNSET :: env.get("LANG_UNSET")
 Color :: enum { red, green }
 
 Batch :: schema {
-  items:  List[int]?,
-  labels: Map[str]?,
-  hues:   List[Color]?,
-  paren:  List[int]?,
-  one:    List[str]?,
-  names:  List[str]?,
-  set:    List[str]?,
-  unset:  List[str]?,
-  rows:   List[List[int]?],
-  left:   List[int]?,
+  items:  list[int]?,
+  labels: map[str]?,
+  hues:   list[Color]?,
+  paren:  list[int]?,
+  one:    list[str]?,
+  names:  list[str]?,
+  set:    list[str]?,
+  unset:  list[str]?,
+  rows:   list[list[int]?],
+  left:   list[int]?,
 }
 
 big :: Batch {
@@ -522,7 +522,7 @@ fn an_optional_enum_field_written_nil_is_nil_and_a_word_is_still_a_member() {
     // `nil` may be written for an enum `E?` field (§5.11), and for an `E?` item of a list
     // or value of a map: the field or item is then `nil`. These were refused as "nil has no type
     // here" and "hue takes a bare word". A bare word is still the member, a lone one into
-    // a `List[E?]` still the list of it (§4.3), and an unknown word one error with its
+    // a `list[E?]` still the list of it (§4.3), and an unknown word one error with its
     // did-you-mean, as for an `E` field.
     let dir = config_dir(&[(
         "daemon.afk",
@@ -534,9 +534,9 @@ Batch :: schema {
   tint:  Color?,
   paren: Color?,
   left:  Color?,
-  order: List[Color?],
-  one:   List[Color?],
-  by:    Map[Color?],
+  order: list[Color?],
+  one:   list[Color?],
+  by:    map[Color?],
 }
 
 big :: Batch {
@@ -604,7 +604,7 @@ daemon.afk:11:10: error: pinned has no value "redd"
 #[test]
 fn a_map_field_of_a_user_enum_takes_its_members_bare_and_an_unknown_word_once() {
     // An entry value of a map that is a setting's whole value takes a bare enum word as a
-    // list item does (§4.3, §5.11), a `Map[E?]`'s `nil` and a `Map[E]?`'s members
+    // list item does (§4.3, §5.11), a `map[E?]`'s `nil` and a `map[E]?`'s members
     // included. Every member was refused as `unknown name "red"`, by the resolver and
     // again by the evaluator. An unknown word is one error with its did-you-mean, as for
     // an `E` field.
@@ -614,9 +614,9 @@ fn a_map_field_of_a_user_enum_takes_its_members_bare_and_an_unknown_word_once() 
 Color :: enum { red, green }
 
 Batch :: schema {
-  by:  Map[Color],
-  opt: Map[Color?],
-  may: Map[Color]?,
+  by:  map[Color],
+  opt: map[Color?],
+  may: map[Color]?,
 }
 
 big :: Batch {
@@ -642,9 +642,9 @@ M :: big.may
 Color :: enum { red, green }
 
 Batch :: schema {
-  by:  Map[Color],
-  opt: Map[Color?],
-  may: Map[Color]?,
+  by:  map[Color],
+  opt: map[Color?],
+  may: map[Color]?,
 }
 
 big :: Batch {
@@ -691,11 +691,11 @@ Color :: enum { red, green }
 
 Batch :: schema {
   one:  Color,
-  days: List[Color],
-  dot:  Map[Color],
-  opt:  Map[Color?],
-  may:  Map[Color]?,
-  q:    Map[Color],
+  days: list[Color],
+  dot:  map[Color],
+  opt:  map[Color?],
+  may:  map[Color]?,
+  q:    map[Color],
 }
 
 big :: Batch {
@@ -754,12 +754,12 @@ Color :: enum { red, green }
 
 Batch :: schema {
   one:  Color,
-  days: List[Color],
-  bad:  Map[Color],
-  dot:  Map[Color],
-  opt:  Map[Color?],
-  may:  Map[Color]?,
-  q:    Map[Color],
+  days: list[Color],
+  bad:  map[Color],
+  dot:  map[Color],
+  opt:  map[Color?],
+  may:  map[Color]?,
+  q:    map[Color],
 }
 
 big :: Batch {
@@ -1103,7 +1103,7 @@ fn a_chain_that_wraps_255_deep_loads_and_one_more_is_the_bound() {
 #[test]
 fn the_checker_bounds_a_constant_type_whose_value_stays_shallow() {
     // `{ a: [ C1 ] }[K]` reads a computed key, so every link's value is `nil`, while its
-    // type, `List[…]?`, nests one level deeper per link. The checker cuts the type by
+    // type, `list[…]?`, nests one level deeper per link. The checker cuts the type by
     // the value's bound, so the chain is one error where its type crosses it, and every
     // cut above that one, over the `Unknown` it left, is silent.
     let (diagnostics, values) =
@@ -1220,7 +1220,7 @@ fn a_constant_forced_inside_another_counts_only_its_own_reads() {
     // copies 88,890 values (`big` whole, 11,113, and seven `A4`), and would cross the
     // bound if it paid for `big`'s 11,111 too.
     let main = format!(
-        "INST :: [ big.held.items, {} ]\n\nHolder :: struct {{ items: List[List[List[List[int]]]] }}\n\
+        "INST :: [ big.held.items, {} ]\n\nHolder :: struct {{ items: list[list[list[list[int]]]] }}\n\
          Batch :: schema {{ held: Holder }}\n\nbig :: Batch {{\n  held Holder{{ items: A4 }}\n}}\n\n{}",
         ["A4"; 7].join(", "),
         tens(),
@@ -1402,8 +1402,8 @@ fn a_crossing_is_reported_by_the_constant_whose_own_read_crossed() {
     let main = |held: &str, extra: &str| {
         format!(
             "{}R3 :: {}\nINST :: [ big.held.items ]\n\nbig :: Batch {{\n  held Holder{{ items: {held} }}\n}}\n\n\
-             Holder :: struct {{ items: List[List[List[List[int]]]] }}\n\
-             Batch :: schema {{ held: Holder, extra: List[List[List[List[int]]]] = {extra} }}\n",
+             Holder :: struct {{ items: list[list[list[list[int]]]] }}\n\
+             Batch :: schema {{ held: Holder, extra: list[list[list[list[int]]]] = {extra} }}\n",
             read_twice(),
             list_of("A4", 7),
         )
@@ -1428,7 +1428,7 @@ fn a_crossing_is_reported_by_the_constant_whose_own_read_crossed() {
         main("[ A3 ]", &list_of("A3", 9)),
     )]);
     let batch = format!(
-        "Batch :: schema {{ held: Holder, extra: List[List[List[List[int]]]] = {} }}",
+        "Batch :: schema {{ held: Holder, extra: list[list[list[list[int]]]] = {} }}",
         list_of("A3", 9)
     );
     assert_text(
@@ -1516,16 +1516,16 @@ fn every_code_and_setting_read_of_a_constant_counts() {
     // or `H` once more at load, so `before` reads `P` three times there.
     let services = "import \"afkd\"\nimport \"service:fswatch\"\nimport \"service:interval\"\n";
     let box_of_h = format!(
-        "Box :: schema {{\n  items: List[str],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
+        "Box :: schema {{\n  items: list[str],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
         list_of_strings("H", "h", 99_999),
     );
     let forms: [(&str, &str, usize, &str, &str, &str); 7] = [
-        ("", "", 4, "after :: proc() -> List[str] {\n  return P\n}\n", "  return P", "P"),
+        ("", "", 4, "after :: proc() -> list[str] {\n  return P\n}\n", "  return P", "P"),
         (
             "import \"other\"\n",
             "",
             4,
-            "after :: proc() -> List[str] {\n  return other.Q\n}\n",
+            "after :: proc() -> list[str] {\n  return other.Q\n}\n",
             "  return other.Q",
             "other.Q",
         ),
@@ -1533,7 +1533,7 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             "",
             "",
             3,
-            "after :: proc() -> List[str] {\n  L :: P\n  return L\n}\n",
+            "after :: proc() -> list[str] {\n  L :: P\n  return L\n}\n",
             "  return L",
             "L",
         ),
@@ -1541,7 +1541,7 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             "",
             &box_of_h,
             3,
-            "after :: proc() -> List[str] {\n  return b.items\n}\n",
+            "after :: proc() -> list[str] {\n  return b.items\n}\n",
             "  return b.items",
             "b",
         ),
@@ -1557,8 +1557,8 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             "",
             "",
             4,
-            "after :: proc(x := P) -> List[str] {\n  return x\n}\n",
-            "after :: proc(x := P) -> List[str] {",
+            "after :: proc(x := P) -> list[str] {\n  return x\n}\n",
+            "after :: proc(x := P) -> list[str] {",
             "P",
         ),
         (
@@ -1566,7 +1566,7 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             "",
             4,
             "w :: service(fswatch) {\n  paths \"src\"\n  ignore P\n  work_dir \"/srv/w\"\n  \
-             on_run proc(run: afkd.Run, changes: List[str]) {\n    $ echo hi\n  }\n}\n",
+             on_run proc(run: afkd.Run, changes: list[str]) {\n    $ echo hi\n  }\n}\n",
             "  ignore P",
             "P",
         ),
@@ -1595,7 +1595,7 @@ fn an_instance_field_and_a_constant_value_are_counted_once() {
     // values, and `Q` reads `P`, 100,000; each with three reads of `P` in code is under
     // or at the bound, and builds, where counting the read twice would cross it.
     let box_of_h = format!(
-        "Box :: schema {{\n  items: List[str],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
+        "Box :: schema {{\n  items: list[str],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
         list_of_strings("H", "h", 99_999),
     );
     for decls in [box_of_h.as_str(), "Q :: P\n"] {

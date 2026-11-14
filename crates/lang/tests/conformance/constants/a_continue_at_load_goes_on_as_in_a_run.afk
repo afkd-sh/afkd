@@ -7,8 +7,8 @@ import "afkd"; import "service:manual"; import "std:str"
 
 LABELS :: [ "bug", "", "docs", "wip — 作業中", "", "日本語" ]
 
-keep_labels :: proc(labels: List[str]) -> List[str] {
-  out: List[str] = []
+keep_labels :: proc(labels: list[str]) -> list[str] {
+  out: list[str] = []
   for label in labels {
     if label == "" {
       continue

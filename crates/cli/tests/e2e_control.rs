@@ -473,7 +473,7 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
 /// of a script whose body is `body`.
 fn remote_script(body: &str) -> String {
     format!(
-        "import \"afkd\"\n\nsay :: proc(r: Result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    .ok(_) => $ echo nil\n    .err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc() {{\n{body}}}\n"
+        "import \"afkd\"\n\nsay :: proc(r: result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    .ok(_) => $ echo nil\n    .err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc() {{\n{body}}}\n"
     )
 }
 

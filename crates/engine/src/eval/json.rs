@@ -1257,9 +1257,9 @@ mod tests {
         }
     }
 
-    /// `Report :: struct { level: Level, files: List[Bad_File], tree: Tree?, counts:
-    /// Map[int] }`, with `Bad_File :: struct { path: str, score: float, ok: bool, lines:
-    /// Map[int] }` and the recursive `Tree :: struct { name: str, kids: List[Tree] }`.
+    /// `Report :: struct { level: Level, files: list[Bad_File], tree: Tree?, counts:
+    /// map[int] }`, with `Bad_File :: struct { path: str, score: float, ok: bool, lines:
+    /// map[int] }` and the recursive `Tree :: struct { name: str, kids: list[Tree] }`.
     fn report() -> ReplyShape {
         let field = |name: &str, shape| ShapeField {
             name: name.to_owned(),
@@ -1701,7 +1701,7 @@ mod tests {
 
     #[test]
     fn a_position_written_as_a_described_alias_reads_and_writes_as_its_type() {
-        // `/// Names, as written.` over `Names :: List[Name?]`, `/// A name — 日本.` over
+        // `/// Names, as written.` over `Names :: list[Name?]`, `/// A name — 日本.` over
         // `Name :: str`, and a struct whose optional field is written as an alias.
         let names = decoding(described(
             Shape::List(Box::new(Shape::Optional(Box::new(described(

@@ -2,7 +2,7 @@
 // spec: 6.6
 import "afkd"
 
-stop :: proc(name: str, argv: List[str]) -> bool {
+stop :: proc(name: str, argv: list[str]) -> bool {
   r := exec(["docker", "stop", name])
   _ = exec(argv, timeout=1h, capture=false, cwd="/srv/日本", env={K: "v ü"})
   _ = exec(["printf", "[%s]\n", "a b", "$HOME", ";ls", "--name=#{name}"], detached=true)

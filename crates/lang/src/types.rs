@@ -27,11 +27,11 @@ pub enum Type {
     String,
     /// `duration`
     Duration,
-    /// `List[T]`
+    /// `list[T]`
     List(Box<Self>),
-    /// `Map[T]`
+    /// `map[T]`
     Map(Box<Self>),
-    /// `Result[T, E]` (§5.4): a `T` that `.ok(…)` holds or an `E` that `.err(…)` holds.
+    /// `result[T, E]` (§5.4): a `T` that `.ok(…)` holds or an `E` that `.err(…)` holds.
     Result(Box<Self>, Box<Self>),
     /// `T?`: a `T` or `nil` (§5.7). Never of an `Optional` or of `Unknown`; build one
     /// with [`Type::optional`].
@@ -110,7 +110,7 @@ pub enum Type {
     /// `!`: what `fail(…)` and a call of a proc declared `-> !` give (§7.10, §8.1); fits
     /// every type, and joins to the other side. Written only after a proc's `->`.
     Never,
-    /// `nil`: the value of a result that gives nothing, `Result[nil, fs.Error]` (§5.4), whose
+    /// `nil`: the value of a result that gives nothing, `result[nil, fs.Error]` (§5.4), whose
     /// one value is `nil`. Written only as a result's value type.
     Nil,
     /// Already reported, or not typeable here; fits everything.
@@ -222,7 +222,7 @@ impl Type {
         matches!(self, Self::Optional(_))
     }
 
-    /// What a call that runs a program returns (§5.4): `Result[afkd.Process_Result,
+    /// What a call that runs a program returns (§5.4): `result[afkd.Process_Result,
     /// afkd.Process_Error]`.
     #[must_use]
     pub fn process() -> Self {
@@ -676,7 +676,7 @@ impl EnumType {
     }
 }
 
-/// The §5.1 spelling: `List[str]`, `Target`, `claude.Agent`, `claude.Session`.
+/// The §5.1 spelling: `list[str]`, `Target`, `claude.Agent`, `claude.Session`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -686,11 +686,11 @@ impl fmt::Display for Type {
             Self::String => f.write_str("str"),
             Self::Duration => f.write_str("duration"),
             // An empty literal where no collection was expected.
-            Self::List(item) if **item == Self::Unknown => f.write_str("List"),
-            Self::Map(item) if **item == Self::Unknown => f.write_str("Map"),
-            Self::List(item) => write!(f, "List[{item}]"),
-            Self::Map(item) => write!(f, "Map[{item}]"),
-            Self::Result(value, error) => write!(f, "Result[{value}, {error}]"),
+            Self::List(item) if **item == Self::Unknown => f.write_str("list"),
+            Self::Map(item) if **item == Self::Unknown => f.write_str("map"),
+            Self::List(item) => write!(f, "list[{item}]"),
+            Self::Map(item) => write!(f, "map[{item}]"),
+            Self::Result(value, error) => write!(f, "result[{value}, {error}]"),
             // `?` binds to the nearest type, so a proc that returns something is
             // parenthesized: `(proc() -> bool)?`, as `afkd fmt` prints it.
             Self::Optional(inner) if inner.parenthesized() => write!(f, "({inner})?"),
@@ -729,7 +729,7 @@ impl fmt::Display for Type {
 }
 
 /// An agent, session or reply type `name` whose reply is of type `reply`: the name alone
-/// for text or any reply type, `claude.Agent[List[Bad_File]]` for another.
+/// for text or any reply type, `claude.Agent[list[Bad_File]]` for another.
 fn typed(f: &mut fmt::Formatter<'_>, name: &str, reply: &Type) -> fmt::Result {
     if shows_reply(reply) {
         write!(f, "{name}[{reply}]")
@@ -744,7 +744,7 @@ fn shows_reply(reply: &Type) -> bool {
     !matches!(reply, Type::String | Type::Unknown)
 }
 
-/// `ty` with its article: `an int`, `a claude.Agent`, `a List[str]`, `an Item`,
+/// `ty` with its article: `an int`, `a claude.Agent`, `a list[str]`, `an Item`,
 /// `an fs.Error` (said "ef-ess").
 pub(crate) fn with_article(ty: &Type) -> String {
     article(&ty.to_string())
@@ -1014,11 +1014,11 @@ pub(crate) enum ParamTy {
     Sliceable,
     /// `sh`'s command, a `str`; a list is `exec`'s.
     Command,
-    /// `exec`'s command: a `List[str]`, the program and its arguments.
+    /// `exec`'s command: a `list[str]`, the program and its arguments.
     Argv,
     /// An int or a float: `math.abs`'s.
     Number,
-    /// A `List[int]` or a `List[float]`: `math.min`'s, `math.max`'s and `math.sum`'s.
+    /// A `list[int]` or a `list[float]`: `math.min`'s, `math.max`'s and `math.sum`'s.
     Numbers,
     /// A type, written as the argument (§3.7): `json.decode`'s `T`.
     Type,
@@ -1229,11 +1229,11 @@ mod tests {
     fn types_print_as_written() {
         assert_eq!(
             Type::Map(Box::new(list(Type::String))).to_string(),
-            "Map[List[str]]"
+            "map[list[str]]"
         );
         let target = user_enum("shared", "Target", &["staging", "production"]);
         assert_eq!(target.to_string(), "Target");
-        assert_eq!(list(target.clone()).to_string(), "List[Target]");
+        assert_eq!(list(target.clone()).to_string(), "list[Target]");
         assert_eq!(with_article(&target), "a Target");
         let at = words(&["top", "bottom", "in_review"]);
         assert_eq!(at.to_string(), "enum { top, bottom, in_review }");
@@ -1271,11 +1271,11 @@ mod tests {
         // function's parameter takes it, shows none.
         let files = list(user_enum("main", "Level", &["low", "high"]));
         let typed = Type::Agent(claude_kind(), Box::new(files.clone()));
-        assert_eq!(typed.to_string(), "claude.Agent[List[Level]]");
-        assert_eq!(with_article(&typed), "a claude.Agent[List[Level]]");
+        assert_eq!(typed.to_string(), "claude.Agent[list[Level]]");
+        assert_eq!(with_article(&typed), "a claude.Agent[list[Level]]");
         assert_eq!(
             Type::optional(typed).to_string(),
-            "claude.Agent[List[Level]]?",
+            "claude.Agent[list[Level]]?",
             "the brackets close the reply type, so a ? after them needs no parentheses"
         );
         assert_eq!(
@@ -1284,7 +1284,7 @@ mod tests {
         );
         assert_eq!(
             Type::Session(claude_kind(), Box::new(files)).to_string(),
-            "claude.Session[List[Level]]"
+            "claude.Session[list[Level]]"
         );
         assert_eq!(
             Type::Agent(codex_kind(), Box::new(Type::Unknown)).to_string(),
@@ -1364,7 +1364,7 @@ mod tests {
     #[test]
     fn a_float_is_its_own_type_never_an_int() {
         assert_eq!(Type::Float.to_string(), "float");
-        assert_eq!(list(Type::Float).to_string(), "List[float]");
+        assert_eq!(list(Type::Float).to_string(), "list[float]");
         assert!(Type::Float.ordered() && Type::Float.interpolates() && Type::Float.comparable());
         assert!(!Type::Float.fits(&Type::Int) && !Type::Int.fits(&Type::Float));
         assert_eq!(Type::Int.join(&Type::Float), None);
@@ -1388,7 +1388,7 @@ mod tests {
         assert_eq!(repo("main").join(&repo("shared")), None);
         assert_eq!(repo("main").join(&Type::Unknown), Some(repo("main")));
         assert_eq!(repo("shared").to_string(), "Repo");
-        assert_eq!(Type::Map(Box::new(repo("main"))).to_string(), "Map[Repo]");
+        assert_eq!(Type::Map(Box::new(repo("main"))).to_string(), "map[Repo]");
         assert!(!repo("main").interpolates() && !repo("main").ordered());
     }
 
@@ -1417,7 +1417,7 @@ mod tests {
         assert_eq!(Type::Int.non_nil(), &Type::Int);
         assert_eq!(
             Type::Map(Box::new(maybe(list(repo.clone())))).to_string(),
-            "Map[List[Repo]?]"
+            "map[list[Repo]?]"
         );
         assert_eq!(with_article(&maybe(Type::Int)), "an int?");
         assert!(maybe(repo.clone()).comparable() && !maybe(Type::Run).comparable());
@@ -1444,12 +1444,12 @@ mod tests {
             Some(read.clone())
         );
         assert_eq!(read.join(&result(Type::Int, fs_error.clone())), None);
-        assert_eq!(read.to_string(), "Result[str, fs.Error]");
+        assert_eq!(read.to_string(), "result[str, fs.Error]");
         assert_eq!(
             Type::optional(result(list(Type::Int), Type::String)).to_string(),
-            "Result[List[int], str]?"
+            "result[list[int], str]?"
         );
-        assert_eq!(with_article(&read), "a Result[str, fs.Error]");
+        assert_eq!(with_article(&read), "a result[str, fs.Error]");
         assert!(!read.comparable() && !list(read.clone()).comparable());
         assert!(!read.interpolates() && !read.ordered());
     }
@@ -1778,7 +1778,7 @@ mod tests {
         for written in [
             "proc()",
             "proc(dir: str) -> bool",
-            "proc(a: int, names: List[str]) -> (int, str)",
+            "proc(a: int, names: list[str]) -> (int, str)",
             "proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool",
             "proc(~via: str) -> str",
             "proc() -> proc(x: int) -> bool",
@@ -1786,8 +1786,8 @@ mod tests {
             "proc() -> bool?",
             "(proc() -> bool)?",
             "proc() -> (proc() -> bool)?",
-            "List[(proc(dir: str) -> bool)?]",
-            "Map[proc() -> (proc()?, duration)]",
+            "list[(proc(dir: str) -> bool)?]",
+            "map[proc() -> (proc()?, duration)]",
         ] {
             let src = format!("p :: proc(t: {written}) {{ }}\n");
             assert_eq!(
@@ -1846,12 +1846,12 @@ mod tests {
         // write the same: the reply type in brackets takes a `?` of its own, and so does
         // the type the brackets close.
         for written in [
-            "claude.Agent[List[int]]",
+            "claude.Agent[list[int]]",
             "codex.Session[int?]",
-            "claude.Session[List[bool]]?",
-            "List[codex.Agent[Map[int]]?]",
+            "claude.Session[list[bool]]?",
+            "list[codex.Agent[map[int]]?]",
             "proc() -> claude.Agent[int]",
-            "Map[claude.Session[List[Map[bool?]]]]",
+            "map[claude.Session[list[map[bool?]]]]",
         ] {
             let (src, checked) = written_param(written);
             assert_eq!(
@@ -1873,7 +1873,7 @@ mod tests {
         // A plugin kind's agent and any other type have no reply type to write.
         assert_eq!(written_param("kanban.Fast_Agent[int]").1, Type::Unknown);
         assert_eq!(written_param("Repo[int]").1, Type::Unknown);
-        assert_eq!(written_param("List[Repo[int]]").1, list(Type::Unknown));
+        assert_eq!(written_param("list[Repo[int]]").1, list(Type::Unknown));
     }
 
     #[test]

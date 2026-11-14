@@ -16,7 +16,7 @@ optimize_assets :: service(fswatch) {
 
   work_dir "/home/user/Projects/site"
 
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ ./scripts/optimize-images.sh
   }
 }

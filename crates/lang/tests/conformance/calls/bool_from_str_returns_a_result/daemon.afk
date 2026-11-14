@@ -11,7 +11,7 @@ dry_run :: proc(text: str, e: bool.Error?) -> bool {
     .err(err) => fail("DRY_RUN=#{text}: #{err.message}")
   }
   quick := bool.from_str(" false\n") ?? true
-  parsed: Result[bool, bool.Error] = bool.from_str(text)
+  parsed: result[bool, bool.Error] = bool.from_str(text)
   _ = bool.from_str(text)
   match parsed {
     .ok(_) => $ echo parsed

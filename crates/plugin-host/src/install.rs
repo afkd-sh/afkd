@@ -1300,7 +1300,7 @@ main = true
 
   [[kind.setting]]
   name = "label"
-  type = "List[str]"
+  type = "list[str]"
 
   [[kind.slot]]
   name = "on_run"
@@ -1453,7 +1453,7 @@ role = "worker"
         // protocol this build does not speak, proto 1 (the untyped `[[trigger]]` list with its
         // nested `[[trigger.block]]` vocabulary) and a newer one alike, both integers named;
         // typed tables the manifest reader refuses, a `[[value]]` and a setting typed `string`
-        // or `list` (its other refusals are `manifest_v2`'s rows); an `exec` that climbs out of the
+        // or `List` (its other refusals are `manifest_v2`'s rows); an `exec` that climbs out of the
         // plugin's directory, which discovery tolerates because it never runs anything, but
         // install *places* the tree and the daemon would then run a file the plugin does not
         // own; a name that becomes a path escape under the plugins root; and a manifest still
@@ -1507,14 +1507,14 @@ role = "worker"
                     .into(),
             ),
             (
-                "a setting typed list[str]",
+                "a setting typed List[str]",
                 linear().replacen(
-                    "  name = \"label\"\n  type = \"List[str]\"",
                     "  name = \"label\"\n  type = \"list[str]\"",
+                    "  name = \"label\"\n  type = \"List[str]\"",
                     1,
                 ),
-                "declares setting `label` on kind `linear` with type `list[str]`; `list` is \
-                 `List` now: write `List[str]`"
+                "declares setting `label` on kind `linear` with type `List[str]`; `List` is \
+                 `list` now: write `list[str]`"
                     .into(),
             ),
             (

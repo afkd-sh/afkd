@@ -18,7 +18,7 @@ Build :: enum {
   /// The gate said no: why, and the exit code.
   failed(str, int),
   /// What it would change, one line each.
-  changes(List[str]),
+  changes(list[str]),
   done(Ran),
 }
 
@@ -83,11 +83,11 @@ go :: proc(name: str, level: Level) {
   report(name, Build.changes([ "rename x", "" ]))
   report(name, .done(Ran{ sha: "d4e5f6", took: 2m }))
   job := Job{ name, state: .running(lane_of(state_of(name))) }
-  states: List[Build] = [ .queued, .running(1), RED, job.state ]
+  states: list[Build] = [ .queued, .running(1), RED, job.state ]
   io.println("#{contains(states, .running(1))} #{b == .failed("timed out — タイムアウト", 124)}")
   io.println("#{b != RED} #{SAME} #{state_of(name) == state_of("ops")}")
   io.println(review(shared.Verdict.reject("unsafe — 危険")))
   io.println(review(shared.Verdict.change([ "rename x" ])))
-  counts: Map[int] = { low: 1, high: 2 }
+  counts: map[int] = { low: 1, high: 2 }
   io.println("#{level} #{counts[level] ?? 0}")
 }

@@ -25,7 +25,7 @@ split :: proc(s: str) -> (str, str) {
   return "a", "b"
 }
 
-quote :: proc(xs: List[str]) -> (str, str) {
+quote :: proc(xs: list[str]) -> (str, str) {
   for x in xs {
     if x == "日本 x" {
       return x, "it's"
@@ -34,6 +34,6 @@ quote :: proc(xs: List[str]) -> (str, str) {
   return "none", "line one\nline two"
 }
 
-counted :: proc(xs: List[str]) -> (int, List[str]) {
+counted :: proc(xs: list[str]) -> (int, list[str]) {
   return len(xs), xs
 }

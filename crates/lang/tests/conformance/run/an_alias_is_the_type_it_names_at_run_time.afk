@@ -28,7 +28,7 @@ feel :: proc(ok: bool) -> Mood {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    Lanes :: Map[List[str]]
+    Lanes :: map[list[str]]
     lanes: Lanes = { "Zoë": [ "a", "b" ] }
     for job in [ JOBS[0], Job{ name: "fail", step: retry } ] {
       mood := feel(job.step(job.name, pause=0s))

@@ -11,7 +11,7 @@ HOME  :: env.get("HOME") ?? "/root"
 LANES :: [ "build", "test", "ship" ]
 
 /// The repo and its cache, where this machine keeps them.
-repo_dirs :: proc() -> List[str] {
+repo_dirs :: proc() -> list[str] {
   root := env.get("REPO_DIR") ?? "#{HOME}/src/app"
   if os.hostname() == "build-01" {
     root = "/srv/app"
@@ -33,7 +33,7 @@ poll_gap :: proc(elsewhere: duration) -> duration {
 }
 
 /// The tools a jail reads, by platform.
-tool_dirs :: proc(extra: str) -> List[str] {
+tool_dirs :: proc(extra: str) -> list[str] {
   [ "/usr/", "/etc/ssl/", extra ]
 }
 

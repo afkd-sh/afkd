@@ -886,10 +886,10 @@ impl StdBindings {
 }
 
 /// Type `ty` of `package`, which the file names `name`, with `fix` when it has one;
-/// `afkd.Result` is the error that writes a `Result[T, E]` (§2.9).
+/// `afkd.Result` is the error that writes a `result[T, E]` (§2.9).
 fn type_in(package: PackageRef, name: &str, ty: &str, fix: Option<StdFix>) -> StdType {
     if package.path() == RUNTIME && ty == "Result" {
-        return StdType::Unknown("write Result[T, E], as in Result[str, fs.Error]".to_owned());
+        return StdType::Unknown("write result[T, E], as in result[str, fs.Error]".to_owned());
     }
     match type_of(package, ty) {
         Some(found) => StdType::Found(found, fix),
@@ -1817,7 +1817,7 @@ mod tests {
         }
         assert_eq!(
             none.std_type(&["afkd", "Result"]),
-            StdType::Unknown("write Result[T, E], as in Result[str, fs.Error]".into())
+            StdType::Unknown("write result[T, E], as in result[str, fs.Error]".into())
         );
     }
 

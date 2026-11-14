@@ -54,7 +54,7 @@ deploy_by_hand :: service(manual) {
 rebuild :: service(fswatch) {
   paths [ "src/" ]
 
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     $ make #{changes[0]}
   }
 }

@@ -3,7 +3,7 @@
 
 Pair :: struct { head: str, tail: str }
 
-go :: proc(line: str) -> (int, List[str]) {
+go :: proc(line: str) -> (int, list[str]) {
   head, tail := split(line)
   head2, _ := split(line)
   _, tail2 := (split(line))

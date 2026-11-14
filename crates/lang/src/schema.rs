@@ -146,7 +146,7 @@ pub enum ValueType {
     /// A `map` of the type, keyed as the rule says.
     Map(Box<Self>, MapKeys),
     /// `nil`, a value that may be `nil`, or a value the first type takes: a user
-    /// schema's `List[T]?`, `Map[T]?` or enum `E?` field (§5.11), of the declared type.
+    /// schema's `list[T]?`, `map[T]?` or enum `E?` field (§5.11), of the declared type.
     Optional(Box<Self>, Type),
     /// A sandbox's name.
     Sandbox,
@@ -376,7 +376,7 @@ pub struct PluginSchema {
     /// A companion's or provider's config file schema, if it declares one.
     pub config: Option<Schema>,
     /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, or a
-    /// `Result[<leaf>.<Handle>, <leaf>.Error]` when it names what it returns, and one that acts
+    /// `result[<leaf>.<Handle>, <leaf>.Error]` when it names what it returns, and one that acts
     /// on an item takes its handle first (§16.3).
     pub actions: BTreeMap<String, CallSchema>,
     /// What it offers to `with`, by name: each returns an `afkd.Scope` (§15.2).
@@ -1094,7 +1094,7 @@ fn list_value<'a, C: SettingsCx<'a>>(
     optional: bool,
 ) {
     // A list of bare words holds nothing else, so a lone value is an item; a lone `nil`
-    // is the list's value, not an item's, as for any `List[T?]`.
+    // is the list's value, not an item's, as for any `list[T?]`.
     let words = match item {
         ValueType::Enum(_) => true,
         ValueType::Optional(words, _) => matches!(**words, ValueType::Enum(_)) && !is_nil(expr),
@@ -2232,7 +2232,7 @@ mod tests {
         for kind in ["interval", "daily", "hourly", "monthly", "manual"] {
             assert_eq!(on_run(kind), "(run: afkd.Run)", "{kind}");
         }
-        assert_eq!(on_run("fswatch"), "(run: afkd.Run, changes: List[str])");
+        assert_eq!(on_run("fswatch"), "(run: afkd.Run, changes: list[str])");
         assert_eq!(
             on_run("webhook"),
             "(run: afkd.Run, request: webhook.Request)"

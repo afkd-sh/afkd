@@ -519,7 +519,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/reply_type_after_an_arrow",
             "a reply type is written in brackets",
-            "import \"agent:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ncount :: proc(a: claude.Agent -> List[Bad_File]) -> int {\n  return len(a(\"find every invalid file — 日本 ✓\")?? [])\n}\n",
+            "import \"agent:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\ncount :: proc(a: claude.Agent -> list[Bad_File]) -> int {\n  return len(a(\"find every invalid file — 日本 ✓\")?? [])\n}\n",
         ),
         main_case(
             "parser/bang_written_as_a_type",
@@ -573,8 +573,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "parser/a_retired_container_word",
-            "list is List now",
-            "count :: proc(names: list[str]) -> int {\n  len(names) // 日本 ✓\n}\n",
+            "List is list now",
+            "count :: proc(names: List[str]) -> int {\n  len(names) // 日本 ✓\n}\n",
         ),
         main_case(
             "parser/top_level_for",
@@ -599,7 +599,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/dangling_list_comma",
             "the list after `paths` ends in `,`, but no item follows",
-            "import \"afkd\"; import \"service:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/設計\",\n  debounce 500ms\n  on_run proc(run: afkd.Run, changes: List[str]) {\n    $ make docs\n  }\n}\n",
+            "import \"afkd\"; import \"service:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/設計\",\n  debounce 500ms\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ make docs\n  }\n}\n",
         ),
         main_case(
             "parser/typed_local_without_value",
@@ -684,12 +684,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/bar_before_a_match_arm",
             "unexpected `|` before a match arm",
-            "half :: proc(n: int) -> Result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    | .ok(v) => return v\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    | .ok(v) => return v\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
         ),
         main_case(
             "parser/a_retired_result_word",
             "Err is .err now",
-            "half :: proc(n: int) -> Result[int, str] {\n  if n < 0 {\n    return Err(\"負 — #{n}\")\n  }\n  return .ok(n / 2)\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  if n < 0 {\n    return Err(\"負 — #{n}\")\n  }\n  return .ok(n / 2)\n}\n",
         ),
         main_case(
             "parser/parallel_argument",
@@ -905,7 +905,7 @@ fn cases() -> Vec<Case> {
             "package/a_script_imports_no_local_package",
             "a script is a single file: it cannot import the package \"shared\"",
             &[
-                (D, "import \"shared\"\n\nmain :: proc(args: List[str]) {\n}\n"),
+                (D, "import \"shared\"\n\nmain :: proc(args: list[str]) {\n}\n"),
                 ("shared/x.afk", "\n"),
             ],
         ),
@@ -913,7 +913,7 @@ fn cases() -> Vec<Case> {
             "package/a_script_imports_no_conf_pack",
             "a script is a single file: it cannot import the conf pack \"@local/tools\"",
             &[
-                (D, "import \"@local/tools\"\n\nmain :: proc(args: List[str]) {\n}\n"),
+                (D, "import \"@local/tools\"\n\nmain :: proc(args: list[str]) {\n}\n"),
                 ("plugins/@local/tools/x.afk", "\n"),
             ],
         )
@@ -978,7 +978,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/a_global_type_declared",
             "is a global type",
-            "Result :: struct { passed: bool, note: str }\n",
+            "result :: struct { passed: bool, note: str }\n",
         ),
         main_case(
             "resolve/field_name_not_declared",
@@ -1119,7 +1119,7 @@ fn cases() -> Vec<Case> {
                 (D, "go :: proc() {\n  main([\"再実行\"])\n}\n"),
                 (
                     "a.afk",
-                    "main :: proc(args: List[str]) {\n  $ echo \"起動\"\n}\n",
+                    "main :: proc(args: list[str]) {\n  $ echo \"起動\"\n}\n",
                 ),
             ],
         ),
@@ -1347,7 +1347,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/alias_cycle",
             "alias cycle",
-            "Steps :: List[Each]\nEach :: Map[Steps]\n",
+            "Steps :: list[Each]\nEach :: map[Steps]\n",
         ),
         // --- Naming ---------------------------------------------------------------------
         main_case(
@@ -1474,7 +1474,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/empty_sum_item_type_at_load",
             "cannot run at load: math.sum of an empty list",
-            "import \"std:math\"\n\nopening :: proc(groups: List[List[int]]) -> int {\n  for g in groups {\n    return math.sum(g)\n  }\n  0\n}\n\nN :: opening([ [ ] ])\n",
+            "import \"std:math\"\n\nopening :: proc(groups: list[list[int]]) -> int {\n  for g in groups {\n    return math.sum(g)\n  }\n  0\n}\n\nN :: opening([ [ ] ])\n",
         ),
         main_case(
             "consts/load_steps",
@@ -1485,7 +1485,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/definition_cycle",
             "sandbox cycle",
-            "repo_dirs :: proc() -> List[str] {\n  jail := repo_jail\n  [ \"/srv/リポ\" ]\n}\n\nrepo_jail :: sandbox {\n  read_write repo_dirs()\n}\n",
+            "repo_dirs :: proc() -> list[str] {\n  jail := repo_jail\n  [ \"/srv/リポ\" ]\n}\n\nrepo_jail :: sandbox {\n  read_write repo_dirs()\n}\n",
         ),
         main_case(
             "consts/default_calls_a_local_proc",
@@ -1505,7 +1505,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/an_empty_literal_where_a_struct_goes",
-            "expected Repo, found Map",
+            "expected Repo, found map",
             "Repo :: struct { path: str }\n\nbuild :: proc(repo: Repo) {\n}\n\ngo :: proc() {\n  build({ })\n}\n",
         ),
         main_case(
@@ -1530,8 +1530,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/mismatch_one_item_list",
-            "expected List[str], found str",
-            "run_all :: proc(cmds: List[str]) {\n}\n\ngo :: proc() {\n  run_all(\"cargo test — 日本\")\n}\n",
+            "expected list[str], found str",
+            "run_all :: proc(cmds: list[str]) {\n}\n\ngo :: proc() {\n  run_all(\"cargo test — 日本\")\n}\n",
         ),
         main_case(
             "check/mismatch_enum",
@@ -1540,12 +1540,12 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/mismatch_struct_from_map",
-            "expected Repo, found Map[str]",
+            "expected Repo, found map[str]",
             "Repo :: struct { url: str, branch: str }\n\nbuild :: proc(r: Repo) {\n}\n\ngo :: proc() {\n  build({ url: \"/srv/リポ\", branch: \"main\" })\n}\n",
         ),
         main_case(
             "check/mismatch_return",
-            "expected bool, found Result[nil, fs.Error]",
+            "expected bool, found result[nil, fs.Error]",
             "import \"std:fs\"\nmade :: proc() -> bool {\n  return fs.make_dir(\"/srv/キャッシュ\")\n}\n",
         )
         .bare("the message names both types; no one change turns one into the other"),
@@ -1647,7 +1647,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/schema_slot_can_reach_its_end",
             "slot \"pick\" of \"staging\" can reach its end without returning str",
-            "Target :: schema { pick: proc(xs: List[str]) -> str }\n\nstaging :: Target {\n  pick proc(xs: List[str]) {\n    if len(xs) > 0 {\n      return xs[0]\n    }\n  }\n}\n",
+            "Target :: schema { pick: proc(xs: list[str]) -> str }\n\nstaging :: Target {\n  pick proc(xs: list[str]) {\n    if len(xs) > 0 {\n      return xs[0]\n    }\n  }\n}\n",
         ),
         main_case(
             "check/schema_literal",
@@ -1682,7 +1682,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/continue_leaves_a_branch",
             "continue cannot leave a parallel branch",
-            "go :: proc(xs: List[str]) {\n  parallel for x in xs {\n    continue\n  }\n}\n",
+            "go :: proc(xs: list[str]) {\n  parallel for x in xs {\n    continue\n  }\n}\n",
         ),
         main_case(
             "check/continue_outside_a_for",
@@ -1761,7 +1761,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/a_result_as_a_condition",
-            "a condition is a bool, found Result[bool, git.Error]",
+            "a condition is a bool, found result[bool, git.Error]",
             "import \"std:git\"\ngo :: proc() {\n  if !git.is_merged(\"feat/ünï — 日本\", into=\"origin/master\") {\n    fail(\"not merged\")\n  }\n}\n",
         ),
         main_case(
@@ -1884,7 +1884,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/an_enum_carrying_values_keys_no_map",
             "a Build cannot key a map",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\ngo :: proc(b: Build, counts: Map[int]) -> int {\n  return counts[b] ?? 0\n}\n",
+            "Build :: enum { queued, running(int), failed(str, int) }\n\ngo :: proc(b: Build, counts: map[int]) -> int {\n  return counts[b] ?? 0\n}\n",
         ),
         main_case(
             "check/bare_enum_word",
@@ -1894,8 +1894,8 @@ fn cases() -> Vec<Case> {
         .installed(&[("@test/kanban", Provider)]),
         main_case(
             "check/cannot_interpolate",
-            "cannot interpolate a List[str]",
-            "go :: proc(xs: List[str]) {\n  $ echo #{xs}\n}\n",
+            "cannot interpolate a list[str]",
+            "go :: proc(xs: list[str]) {\n  $ echo #{xs}\n}\n",
         ),
         main_case(
             "check/empty_literal",
@@ -1934,8 +1934,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/cannot_order",
-            "cannot order List[str]",
-            "go :: proc(xs: List[str]) {\n  less := xs < xs\n}\n",
+            "cannot order list[str]",
+            "go :: proc(xs: list[str]) {\n  less := xs < xs\n}\n",
         ),
         main_case(
             "check/contains_item_type",
@@ -1954,7 +1954,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/destructured_result_call",
-            "gives one Result[float, float.Error], not 2 values",
+            "gives one result[float, float.Error], not 2 values",
             "import \"std:float\"\ngo :: proc(reply: str) {\n  ratio, err := float.from_str(reply)\n  $ echo \"比率 — #{ratio} ✓\"\n}\n",
         ),
         main_case(
@@ -2009,18 +2009,18 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/index_an_optional",
-            "cannot index a List[str]?",
-            "go :: proc(names: List[str]?) {\n  $ echo #{names[0]}\n}\n",
+            "cannot index a list[str]?",
+            "go :: proc(names: list[str]?) {\n  $ echo #{names[0]}\n}\n",
         ),
         main_case(
             "check/iterate_an_optional",
-            "cannot iterate a List[str]?",
-            "go :: proc(names: List[str]?) {\n  for name in names {\n    $ echo #{name}\n  }\n}\n",
+            "cannot iterate a list[str]?",
+            "go :: proc(names: list[str]?) {\n  for name in names {\n    $ echo #{name}\n  }\n}\n",
         ),
         main_case(
             "check/copy_selector",
             "selects a service's instance copy",
-            "go :: proc(m: Map[str]) {\n  x := m.1\n}\n",
+            "go :: proc(m: map[str]) {\n  x := m.1\n}\n",
         ),
         main_case(
             "check/std_namespace_not_a_value",
@@ -2070,7 +2070,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/map_key_with_a_dot",
             "a map key is read with brackets",
-            "go :: proc(m: Map[str]) {\n  blog := m.blog\n}\n",
+            "go :: proc(m: map[str]) {\n  blog := m.blog\n}\n",
         ),
         // --- Calls and scopes ---------------------------------------------------------
         main_case(
@@ -2268,7 +2268,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/exec_takes_a_list",
-            "exec takes a List[str]",
+            "exec takes a list[str]",
             "go :: proc() {\n  _ = exec(\"make test — 日本\")\n}\n",
         ),
         main_case(
@@ -2330,7 +2330,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/unsupported_pattern",
             "backreferences are not supported",
-            "import \"std:re\"\n\ngo :: proc(text: str) -> List[str] {\n  return re.find_all(\"(\\\\w+) \\\\1\", text) ?? [ ]\n}\n",
+            "import \"std:re\"\n\ngo :: proc(text: str) -> list[str] {\n  return re.find_all(\"(\\\\w+) \\\\1\", text) ?? [ ]\n}\n",
         ),
         main_case(
             "check/pattern_class_not_found",
@@ -2356,7 +2356,7 @@ fn cases() -> Vec<Case> {
         ),
         case(
             "check/type_argument_is_a_value",
-            "json.decode's second argument is a type, as in json.decode(text, List[Row])",
+            "json.decode's second argument is a type, as in json.decode(text, list[Row])",
             &[
                 (
                     D,
@@ -2368,22 +2368,22 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/type_is_not_a_value",
             "a type is not a value",
-            "Row :: struct { name: str }\n\ngo :: proc() -> int {\n  return len(List[Row]?) + len(List[Row?])\n}\n",
+            "Row :: struct { name: str }\n\ngo :: proc() -> int {\n  return len(list[Row]?) + len(list[Row?])\n}\n",
         ),
         main_case(
             "check/decode_not_json_data",
             "json.decode reads JSON data, and Row.when is a duration",
-            "import \"std:json\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(text: str) {\n  rows := json.decode(text, List[Row])\n  d := json.decode(text, duration)\n}\n",
+            "import \"std:json\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(text: str) {\n  rows := json.decode(text, list[Row])\n  d := json.decode(text, duration)\n}\n",
         ),
         main_case(
             "check/encode_not_json_data",
             "json.encode writes JSON data, and Row.when is a duration",
-            "import \"std:json\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(rows: List[Row], wait: duration) -> str {\n  return json.encode(rows) + json.encode(wait, indent=true)\n}\n",
+            "import \"std:json\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(rows: list[Row], wait: duration) -> str {\n  return json.encode(rows) + json.encode(wait, indent=true)\n}\n",
         ),
         main_case(
             "check/reply_type_not_json_data",
             "a reply is JSON data, and Bad_File.when is a duration",
-            "import \"agent:claude\"\n\nBad_File :: struct { path: str, when: duration }\n\nfinder :: claude.agent[List[Bad_File]](model=\"sonnet\")\n",
+            "import \"agent:claude\"\n\nBad_File :: struct { path: str, when: duration }\n\nfinder :: claude.agent[list[Bad_File]](model=\"sonnet\")\n",
         ),
         main_case(
             "check/reply_type_on_a_type_without_replies",
@@ -2411,7 +2411,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/retired_agent_form",
             "an agent is made by a call: claude.agent(…)",
-            "import \"agent:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\nfinder :: agent(claude) -> List[Bad_File] {\n  model \"sonnet\"\n  effort high\n  tools \"Read\", \"Grep\"\n  skills \"review — 日本\"\n}\n",
+            "import \"agent:claude\"\n\nBad_File :: struct { path: str, reason: str }\n\nfinder :: agent(claude) -> list[Bad_File] {\n  model \"sonnet\"\n  effort high\n  tools \"Read\", \"Grep\"\n  skills \"review — 日本\"\n}\n",
         ),
         main_case(
             "check/agent_call_outside_a_declaration",
@@ -2431,7 +2431,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/plugin_agent_declares_a_reply_type",
             "only a claude or codex agent declares its reply type",
-            "import \"@test/scribe\"\n\nwriter :: scribe.agent[List[str]](model=\"scribe-2\")\n",
+            "import \"@test/scribe\"\n\nwriter :: scribe.agent[list[str]](model=\"scribe-2\")\n",
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
@@ -2461,27 +2461,27 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_script_declares_no_queue",
             "a script cannot declare a queue",
-            "heavy :: queue { capacity 1 }\n\nmain :: proc(args: List[str]) {\n}\n",
+            "heavy :: queue { capacity 1 }\n\nmain :: proc(args: list[str]) {\n}\n",
         ),
         main_case(
             "check/a_script_declares_no_daemon_block",
             "a script cannot declare a daemon block",
-            "daemon {\n}\n\nmain :: proc(args: List[str]) {\n}\n",
+            "daemon {\n}\n\nmain :: proc(args: list[str]) {\n}\n",
         ),
         main_case(
             "check/a_scripts_main_has_one_of_two_signatures",
-            "a script's main takes () or (args: List[str])",
-            "main :: proc(args: List[int]) {\n}\n",
+            "a script's main takes () or (args: list[str])",
+            "main :: proc(args: list[int]) {\n}\n",
         ),
         main_case(
             "check/a_scripts_main_takes_no_run",
             "a script's main takes no run",
-            "import \"afkd\"\n\nmain :: proc(run: afkd.Run, args: List[str]) {\n}\n",
+            "import \"afkd\"\n\nmain :: proc(run: afkd.Run, args: list[str]) {\n}\n",
         ),
         main_case(
             "check/a_script_names_no_skipped_service",
             "a script cannot name the service tick, which it skips",
-            "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: List[str]) {\n  _ = afkd.run(tick)\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[str]) {\n  _ = afkd.run(tick)\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n",
         )
         .by_hand(),
         main_case(
@@ -2492,7 +2492,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_match_case_with_two_arms",
             ".ok has two arms",
-            "half :: proc(n: int) -> Result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .ok(v) => $ echo #{v}\n    .ok(w) => $ echo #{w}\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .ok(v) => $ echo #{v}\n    .ok(w) => $ echo #{w}\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
         ),
         main_case(
             "check/a_match_missing_a_case",
@@ -2516,23 +2516,23 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/a_member_pattern_on_a_result",
-            ".low is not a pattern of a Result[int, str]",
-            "half :: proc(n: int) -> Result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
+            ".low is not a pattern of a result[int, str]",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  match half(n) {\n    .low => $ echo 日本\n    _ => $ echo other\n  }\n}\n",
         ),
         main_case(
             "check/a_result_member_takes_one_value",
             ".ok takes 1 value, found 2",
-            "go :: proc(n: int) -> Result[int, str] {\n  return .ok(n, \"半分\")\n}\n",
+            "go :: proc(n: int) -> result[int, str] {\n  return .ok(n, \"半分\")\n}\n",
         ),
         main_case(
             "check/a_result_member_names_its_value",
             "the values a member carries have no names",
-            "go :: proc(n: int) -> Result[int, str] {\n  return .err(error=\"半分 — 日本\")\n}\n",
+            "go :: proc(n: int) -> result[int, str] {\n  return .err(error=\"半分 — 日本\")\n}\n",
         ),
         main_case(
             "check/a_result_member_without_its_value",
-            "Result[int, str].ok takes 1 value",
-            "go :: proc() -> Result[int, str] {\n  return .ok\n}\n",
+            "result[int, str].ok takes 1 value",
+            "go :: proc() -> result[int, str] {\n  return .ok\n}\n",
         ),
         main_case(
             "check/ok_where_no_result_is_expected",
@@ -2552,17 +2552,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_result_has_no_value_field",
             "has no field \"value\"",
-            "half :: proc(n: int) -> Result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  r := half(n)\n  $ echo #{r.value}\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  r := half(n)\n  $ echo #{r.value}\n}\n",
         ),
         main_case(
             "check/a_result_never_compares",
             "values cannot be compared",
-            "half :: proc(n: int) -> Result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  if half(n) == half(2) {\n    $ echo 日本\n  }\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  if half(n) == half(2) {\n    $ echo 日本\n  }\n}\n",
         ),
         main_case(
             "check/a_result_does_not_interpolate",
-            "cannot interpolate a Result[int, str]",
-            "half :: proc(n: int) -> Result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  $ echo \"半分 — #{half(n)}\"\n}\n",
+            "cannot interpolate a result[int, str]",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) {\n  $ echo \"半分 — #{half(n)}\"\n}\n",
         ),
         // --- Settings -----------------------------------------------------------------
         main_case(
@@ -2644,7 +2644,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/no_jitter_range",
             "takes no jitter range",
-            "import \"afkd\"; import \"service:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/日本\"\n  debounce 1s~2s\n  on_run proc(run: afkd.Run, changes: List[str]) {\n    $ make docs\n  }\n}\n",
+            "import \"afkd\"; import \"service:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/日本\"\n  debounce 1s~2s\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ make docs\n  }\n}\n",
         ),
         main_case(
             "settings/jitter_end_not_a_duration",
@@ -2693,7 +2693,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "settings/list_mismatch",
-            "expected List[str], found int",
+            "expected list[str], found int",
             "import \"afkd\"; import \"service:daily\"\nPORT :: 8787\n\nnightly :: service(daily) {\n  at PORT\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names both types; no one change turns one into the other"),
@@ -2736,7 +2736,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/home_path",
             "cannot start with ~",
-            "import \"afkd\"; import \"service:fswatch\"\ndocs :: service(fswatch) {\n  paths \"~/src/日本\"\n  on_run proc(run: afkd.Run, changes: List[str]) {\n    $ make docs\n  }\n}\n",
+            "import \"afkd\"; import \"service:fswatch\"\ndocs :: service(fswatch) {\n  paths \"~/src/日本\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ make docs\n  }\n}\n",
         ),
         main_case(
             "settings/takes_a_bare_word",
@@ -2930,7 +2930,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/session_per_item_in_a_script",
             "session=.per_item needs a trigger that claims work",
-            "import \"agent:claude\"\ncoder :: claude.agent(\n  session=.per_item,\n)\n\nmain :: proc(args: List[str]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
+            "import \"agent:claude\"\ncoder :: claude.agent(\n  session=.per_item,\n)\n\nmain :: proc(args: list[str]) {\n  _ = coder(\"remember the word «kiwi» — 覚えて\")\n}\n",
         ),
         main_case(
             "settings/plugin_setting_without_a_file",
@@ -2953,7 +2953,7 @@ fn cases() -> Vec<Case> {
         .installed(&[("@examples/web_ui", Companion)]),
         config_case(
             "settings/cannot_interpolate",
-            "cannot interpolate a List[int]",
+            "cannot interpolate a list[int]",
             "token \"#{[ 1 ]}-ウェブ\"\n",
         ),
         config_case(
@@ -3031,7 +3031,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/code_after_match",
             "code after match never runs",
-            "half :: proc(n: int) -> Result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    .ok(v) => return v\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n  return 0\n}\n",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    .ok(v) => return v\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n  return 0\n}\n",
         ),
         main_case(
             "warn/code_after_fail",
@@ -3054,7 +3054,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/a_scripts_service_is_skipped",
             "tick is a service and is skipped when the file runs as a script",
-            "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: List[str]) {\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n",
+            "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[str]) {\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n",
         )
         .by_hand(),
         case(
@@ -3066,7 +3066,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/too_many_positionals",
             "takes 4 positional parameters",
-            "ship :: proc(target: str, site: str, names: List[str], counts: Map[int]) {\n  $ echo \"#{target} → #{site} 日本\" #{len(names)} #{len(counts)}\n}\n",
+            "ship :: proc(target: str, site: str, names: list[str], counts: map[int]) {\n  $ echo \"#{target} → #{site} 日本\" #{len(names)} #{len(counts)}\n}\n",
         ),
     ]
 }
@@ -3131,18 +3131,18 @@ fn every_error_says_what_to_do() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// Whether `line` prints a retired container word as a type: `list[`, `map[` or `result[`
-/// where a word starts, or a bare `list` or `map` straight after `found ` or `expected `,
+/// Whether `line` prints a retired container word as a type: `List[`, `Map[` or `Result[`
+/// where a word starts, or a bare `List` or `Map` straight after `found ` or `expected `,
 /// an empty literal's type.
 fn prints_a_retired_type_word(line: &str) -> bool {
     let bytes = line.as_bytes();
     let word_byte = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
-    ["list", "map", "result"].iter().any(|word| {
+    ["List", "Map", "Result"].iter().any(|word| {
         line.match_indices(word).any(|(at, _)| {
             let end = at + word.len();
             let starts = at == 0 || !(word_byte(&bytes[at - 1]) || bytes[at - 1] == b'.');
             let bracketed = bytes.get(end) == Some(&b'[');
-            let bare = *word != "result"
+            let bare = *word != "Result"
                 && ["found ", "expected "]
                     .iter()
                     .any(|before| line[..at].ends_with(before))
@@ -3170,7 +3170,7 @@ fn no_message_prints_a_retired_type_word() {
         "messages that print a retired type word:\n{}",
         retired.join("\n")
     );
-    for printed in ["found Map", "List["] {
+    for printed in ["found map", "list["] {
         assert!(
             messages.iter().any(|line| line.contains(printed)),
             "no message prints {printed:?}, so the scan read nothing it guards"
@@ -3182,21 +3182,22 @@ fn no_message_prints_a_retired_type_word() {
 fn a_retired_type_word_is_found_only_where_a_type_is_printed() {
     for line in [
         "error: expected List[str], found list[str]",
-        "hint: type the local: x: result[int, E] = f()",
-        "error: expected Repo, found map",
-        "error: expected list, found int",
-        "note: (map[int])",
+        "hint: type the local: x: Result[int, E] = f()",
+        "error: expected Repo, found Map",
+        "error: expected List, found int",
+        "note: (Map[int])",
     ] {
         assert!(prints_a_retired_type_word(line), "{line:?} is missed");
     }
     for line in [
-        "error: list is List now",
-        "hint: write Map",
+        "error: List is list now",
+        "hint: write map",
         "error: expected a list, map or str, found int",
-        "error: expected Repo, found Map",
-        "error: unknown name \"mylist\"",
-        "hint: read it with x.map[k]",
-        "error: expected Repo, found maps",
+        "error: expected Repo, found map",
+        "error: unknown name \"MyList\"",
+        "error: unknown type \"afkd.Result\"",
+        "hint: read it with x.Map[k]",
+        "error: expected Repo, found Maps",
         "hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them",
     ] {
         assert!(!prints_a_retired_type_word(line), "{line:?} is found");

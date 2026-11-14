@@ -38,9 +38,9 @@ pub(crate) enum Val {
     /// A package's error (§5.4): what the `.err` of a fallible call holds, and an
     /// outcome's `error` when the run failed.
     Error(Box<CallError>),
-    /// `.ok(value)`: a `Result[T, E]` that worked (§5.4).
+    /// `.ok(value)`: a `result[T, E]` that worked (§5.4).
     Ok(Box<Self>),
-    /// `.err(error)`: a `Result[T, E]` that did not (§5.4).
+    /// `.err(error)`: a `result[T, E]` that did not (§5.4).
     Err(Box<Self>),
     /// A tracker's claimed item (§13.8).
     Handle(Box<Handle>),
@@ -160,7 +160,7 @@ impl CallError {
     }
 }
 
-/// A std call's `Result[T, E]` (§5.4): `.ok` of the value it gave, or `.err` of its package's
+/// A std call's `result[T, E]` (§5.4): `.ok` of the value it gave, or `.err` of its package's
 /// error of why it failed.
 pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
     match result {
@@ -169,13 +169,13 @@ pub(super) fn outcome(result: Result<Val, CallError>) -> Val {
     }
 }
 
-/// A std call's `Result[nil, E]` (§5.4), when it gives nothing: `.ok(nil)` when it worked, or
+/// A std call's `result[nil, E]` (§5.4), when it gives nothing: `.ok(nil)` when it worked, or
 /// `.err` of `error`, its package's error of why it did not.
 pub(super) fn done(error: Option<CallError>) -> Val {
     outcome(error.map_or(Ok(Val::Nil), Err))
 }
 
-/// A call's `Result[afkd.Process_Result, afkd.Process_Error]` (§5.4): `.ok` of the result when
+/// A call's `result[afkd.Process_Result, afkd.Process_Error]` (§5.4): `.ok` of the result when
 /// the program exited 0, or `.err` of an error of why it did not, which carries its exit status
 /// and its output too.
 pub(super) fn process(result: CallResult) -> Val {

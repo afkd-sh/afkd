@@ -64,10 +64,10 @@
 //! it is: the lines of the cases that pin it ([`TILDE_ARGUMENT_CASES`]) where their marker
 //! expects it, their comment lines, and a page's lines that name it.
 //!
-//! So are the small-letter container types: no manual page, no `.afk` file and no plugin
-//! manifest writes `list[`, `map[` or `result[`, which `List[T]`, `Map[T]` and
-//! `Result[T, E]` replaced (§2.1), but for the lines of the one case that pins their errors
-//! ([`CONTAINER_WORD_CASE`]) and the lines that write one but no type
+//! So are the capitalised container types: no manual page, no `.afk` file and no plugin
+//! manifest writes `List[`, `Map[` or `Result[`, which `list[T]`, `map[T]` and
+//! `result[T, E]` replaced (§2.1), but for the lines of the one case that pins their errors
+//! ([`CONTAINER_WORD_CASE`]) and the lines that quote the manifest refusal
 //! ([`CONTAINER_WORD_ALLOWED`]).
 //!
 //! So are the old reads of a failure: no manual page and no `.afk` file reads a call's
@@ -247,32 +247,38 @@ const GONE_TOOL_LINES: &[(&str, &str)] = &[
 ];
 
 /// The retired container type words, each matched case and all before its `[`, where a
-/// word starts and not after a `.`: a list, a map and a result are `List[T]`, `Map[T]` and
-/// `Result[T, E]` (§2.1).
-const CONTAINER_WORDS: &[&str] = &["list[", "map[", "result["];
+/// word starts and not after a `.`: a list, a map and a result are `list[T]`, `map[T]` and
+/// `result[T, E]` (§2.1).
+const CONTAINER_WORDS: &[&str] = &["List[", "Map[", "Result["];
 
 /// The one `.afk` file that writes a [`CONTAINER_WORDS`] word as a type: the case that pins
 /// their errors. In it a line may write one only where its marker expects that word's error.
 const CONTAINER_WORD_CASE: &str =
-    "crates/lang/tests/conformance/types/list_map_and_result_are_capitalised_now.afk";
+    "crates/lang/tests/conformance/types/list_map_and_result_are_written_in_small_letters_now.afk";
 
-/// The case that indexes locals named `list` and `map`, which stay free names.
-const LOCAL_NAME_CASE: &str =
-    "crates/lang/tests/conformance/types/a_local_may_be_named_list_map_or_result.afk";
-
-/// The lines that write a [`CONTAINER_WORDS`] word but no type, as `(path, fragment)`: a
-/// local indexed, and the manual's quotes of the manifest refusal. Each is allowed in its
-/// own file only, and must still be there.
+/// The lines that write a [`CONTAINER_WORDS`] word to be refused or to quote its refusal, as
+/// `(path, fragment)`: the refused manifest's type and its case's expected refusal, and the
+/// manual's quotes of that refusal. Each is allowed in its own file only, and must still be
+/// there.
 const CONTAINER_WORD_ALLOWED: &[(&str, &str)] = &[
-    (LOCAL_NAME_CASE, "list[0]"),
-    (LOCAL_NAME_CASE, "map[\"a\"]"),
+    (
+        "crates/lang/tests/conformance/types/a_manifest_type_written_list_is_refused/daemon.afk",
+        "with type `List[str]`; `List` is `list` now",
+    ),
+    (
+        concat!(
+            "crates/lang/tests/conformance/types/a_manifest_type_written_list_is_refused",
+            "/plugins/@test/shelf/afkd-plugin.toml"
+        ),
+        "type = \"List[str]\"",
+    ),
     (
         "docs/language/reference.md",
-        "with type `list[str]`; `list` is `List` now",
+        "with type `List[str]`; `List` is `list` now",
     ),
     (
         "docs/plugins.md",
-        "with type `list[str]`; `list` is `List` now",
+        "with type `List[str]`; `List` is `list` now",
     ),
 ];
 
@@ -1106,8 +1112,8 @@ fn ok_and_err_are_found_whole_before_a_paren() {
         [(3, "Build one with `Ok(3)`.".to_owned())]
     );
     let case = "// `Ok` and `Err` before a `(` are retired.\n\
-                a: Result[int, str] = Ok(3) // error: Ok is .ok now // hint: write .ok(3)\n\
-                b: Result[int, str] = Err(1) // error: Ok is .ok now\n\
+                a: result[int, str] = Ok(3) // error: Ok is .ok now // hint: write .ok(3)\n\
+                b: result[int, str] = Err(1) // error: Ok is .ok now\n\
                 c := Ok(2)\n";
     let (found, pinned) = result_word_lines(RESULT_WORD_CASE, Surface::Afk, case);
     assert_eq!(pinned, 1);
@@ -1461,8 +1467,7 @@ fn container_word_lines(path: &str, lines: Vec<(usize, String)>) -> ContainerWor
         }
         let expected = words.iter().all(|word| {
             let word = word.trim_end_matches('[');
-            let mut new = word.to_owned();
-            new[..1].make_ascii_uppercase();
+            let new = word.to_ascii_lowercase();
             marker.contains(&format!("error: {word} is {new} now"))
         });
         let allowed = CONTAINER_WORD_ALLOWED
@@ -1480,7 +1485,7 @@ fn container_word_lines(path: &str, lines: Vec<(usize, String)>) -> ContainerWor
 }
 
 #[test]
-fn no_manual_page_afk_file_or_manifest_writes_a_lowercase_container_type() {
+fn no_manual_page_afk_file_or_manifest_writes_a_capitalised_container_type() {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
@@ -1544,13 +1549,13 @@ fn no_manual_page_afk_file_or_manifest_writes_a_lowercase_container_type() {
         "only {configs} .afk files read — the walk is not reaching the tree"
     );
     assert!(
-        manifests >= 9,
+        manifests >= 10,
         "only {manifests} afkd-plugin.toml files read — the walk is not reaching them"
     );
-    // Two fields, a typed agent, a parameter, a return and json.decode's type.
+    // Two fields, an alias, a typed agent, a parameter, a return and json.decode's type.
     assert!(
-        pinned.is_some_and(|n| n >= 6),
-        "{CONTAINER_WORD_CASE} was not read with its six marked lines: {pinned:?}"
+        pinned.is_some_and(|n| n >= 7),
+        "{CONTAINER_WORD_CASE} was not read with its seven marked lines: {pinned:?}"
     );
     for (path, fragment) in CONTAINER_WORD_ALLOWED {
         assert!(
@@ -1560,8 +1565,8 @@ fn no_manual_page_afk_file_or_manifest_writes_a_lowercase_container_type() {
     }
     assert!(
         found.is_empty(),
-        "a list, a map and a result are List[T], Map[T] and Result[T, E] (§2.1), and \
-         list, map and result are no types:\n{}",
+        "a list, a map and a result are list[T], map[T] and result[T, E] (§2.1), and \
+         List, Map and Result are no types:\n{}",
         found.join("\n")
     );
 }
@@ -1569,22 +1574,22 @@ fn no_manual_page_afk_file_or_manifest_writes_a_lowercase_container_type() {
 #[test]
 fn container_words_are_types_and_only_the_listed_quotes_pass() {
     for hit in [
-        "x: list[str]",
-        "-> result[int, str]",
-        r#""a\nmap[int]""#,
-        "labels: list[…]",
-        r#"type = "list[enum]""#,
+        "x: List[str]",
+        "-> Result[int, str]",
+        r#""a\nMap[int]""#,
+        "labels: List[…]",
+        r#"type = "List[enum]""#,
     ] {
         assert!(!container_words(hit).is_empty(), "{hit:?} is not found");
     }
     for miss in [
-        "List[str]",
-        "fs.list_dir(p)",
-        "`list`",
-        "a list",
-        "x.map[k]",
-        "mylist[0]",
-        "Result[int, str]",
+        "list[str]",
+        "kanban.List[str]",
+        "`List`",
+        "a List",
+        "x.Map[k]",
+        "MyList[0]",
+        "result[int, str]",
     ] {
         assert!(container_words(miss).is_empty(), "{miss:?} is found");
     }
@@ -1594,10 +1599,10 @@ fn container_words_are_types_and_only_the_listed_quotes_pass() {
             .map(|(index, line)| (index + 1, line.to_owned()))
             .collect()
     };
-    let case = "// `list` before a `[` is retired.\n\
-                a: list[str] = [ ] // error: list is List now // hint: write List\n\
-                b: List[map[int]] = [ ] // error: list is List now\n\
-                c: list[str] = [ \"日本\" ]\n";
+    let case = "// `List` before a `[` is retired.\n\
+                a: List[str] = [ ] // error: List is list now // hint: write list\n\
+                b: List[Map[int]] = [ ] // error: List is list now\n\
+                c: List[str] = [ \"日本\" ]\n";
     let read = container_word_lines(CONTAINER_WORD_CASE, numbered(case));
     assert_eq!(read.pinned, 1);
     assert_eq!(
@@ -1609,13 +1614,13 @@ fn container_words_are_types_and_only_the_listed_quotes_pass() {
         container_word_lines("x/y.afk", numbered(case)).found.len(),
         3
     );
-    let quote = "``declares setting `labels` on kind `issue` with type `list[str]`; `list` is \
-                 `List` now: write `List[str]` ``.";
-    let page = format!("# Manifests\n\n{quote}\nA type is `list[str]` no more.\n");
+    let quote = "``declares setting `labels` on kind `issue` with type `List[str]`; `List` is \
+                 `list` now: write `list[str]` ``.";
+    let page = format!("# Manifests\n\n{quote}\nA type is `List[str]` no more.\n");
     let read = container_word_lines("docs/plugins.md", page_lines("docs/plugins.md", &page));
     assert_eq!(
         read.found,
-        [(4, "A type is `list[str]` no more.".to_owned())]
+        [(4, "A type is `List[str]` no more.".to_owned())]
     );
     assert_eq!(read.allowed.len(), 1);
     let read = container_word_lines("docs/guide.md", page_lines("docs/guide.md", &page));
@@ -2755,8 +2760,8 @@ fn an_old_failure_read_is_found_on_a_page_and_in_a_config() {
     );
     // A case's marked line pins the error it expects, on the line or on the one above.
     let case = "err := fs.make_dir(\"out\")\n\
-                if err != nil { } // error: Result[nil, fs.Error] values cannot be compared\n\
-                // error-next: Result[str, claude.Error] has no field \"error\"\n\
+                if err != nil { } // error: result[nil, fs.Error] values cannot be compared\n\
+                // error-next: result[str, claude.Error] has no field \"error\"\n\
                 $ echo #{reply.error}\n\
                 $ echo #{reply.error} // error: unknown name \"reply\"\n";
     let (found, pinned) = failure_read_lines("x/y.afk", Surface::Afk, case);

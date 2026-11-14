@@ -25,7 +25,7 @@ Build :: enum {
 }
 
 /// A directory and what it holds — 日本語 included.
-Tree :: struct { name: str, kids: List[Tree], note: str? }
+Tree :: struct { name: str, kids: list[Tree], note: str? }
 
 /// One check's outcome.
 Check :: struct { name: str, ok: bool, log: str }
@@ -65,8 +65,8 @@ file_finding :: proc(
   ~level: Level,
   ~build: Build,
   ~tree: Tree,
-  ~counts: Map[List[int]],
-  ~tags: List[str]?,
+  ~counts: map[list[int]],
+  ~tags: list[str]?,
   ~reviewer: str? = nil,
   ~urgent: bool,
 ) -> str {
@@ -94,7 +94,7 @@ ci :: service(manual) {
     /// Lists what a directory holds.
     /// @param dir The directory, from the repo root.
     /// @return Each entry's name.
-    list_dir :: proc(dir: str) -> List[str] {
+    list_dir :: proc(dir: str) -> list[str] {
       [ dir ]
     }
     local := codex.agent(model="gpt-5.1-codex", tools=[ run_check, list_dir ])

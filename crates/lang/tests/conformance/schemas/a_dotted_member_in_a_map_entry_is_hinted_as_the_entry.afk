@@ -6,8 +6,8 @@ Stage :: enum { canary, stable }
 
 Target :: schema {
   pinned: Stage,
-  order:  List[Stage],
-  by:     Map[Stage],
+  order:  list[Stage],
+  by:     map[Stage],
 }
 
 staging :: Target {

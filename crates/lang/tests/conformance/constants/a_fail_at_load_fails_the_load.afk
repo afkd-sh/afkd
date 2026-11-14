@@ -31,7 +31,7 @@ key :: proc() -> int {
   sites["web-ui"] += 1
   sites["blog"] ?? 0
 }
-lowest :: proc(xs: List[int]) -> int {
+lowest :: proc(xs: list[int]) -> int {
   math.min(xs)
 }
 

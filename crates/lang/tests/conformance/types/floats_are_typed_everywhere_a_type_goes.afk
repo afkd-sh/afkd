@@ -2,7 +2,7 @@
 // spec: 5.1, 5
 
 
-Ratio :: struct { value: float, parts: List[float] }
+Ratio :: struct { value: float, parts: list[float] }
 
 LIMITS :: { soft: 0.87, hard: 0.92 }
 
@@ -10,7 +10,7 @@ scale :: proc(x: float, ~by: float = 2.0) -> float {
   x * by
 }
 
-floats :: proc(n: int, x: float, xs: List[float], ~m: Map[float]) {
+floats :: proc(n: int, x: float, xs: list[float], ~m: map[float]) {
   a := x + 0.5 - x * 2.0 / 1_000.25
   b := -x
   c := x < 1.5 && x >= 0.0 && x == 2.0 && x != -0.5 && contains(xs, 0.5)

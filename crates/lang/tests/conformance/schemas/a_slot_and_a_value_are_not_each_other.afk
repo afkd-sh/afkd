@@ -9,7 +9,7 @@ Target :: schema {
   retries: int = 3,
   notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: List[str]) -> str,
+  pick:    proc(xs: list[str]) -> str,
 }
 
 staging :: Target {
@@ -17,7 +17,7 @@ staging :: Target {
     $ echo staging
   }
   on_done "./notify.sh" // error: on_done is a code slot // hint: write on_done proc() { statements }
-  pick { // error: slot "pick" needs proc and its parameters // hint: write pick proc(xs: List[str]) { … }
+  pick { // error: slot "pick" needs proc and its parameters // hint: write pick proc(xs: list[str]) { … }
     return "x"
   }
 }

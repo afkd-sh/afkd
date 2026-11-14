@@ -1,7 +1,7 @@
 // case: fail
 // spec: 3.7
-// A script's main takes () or (args: List[str]): one that declares no parameter is
+// A script's main takes () or (args: list[str]): one that declares no parameter is
 // shown the nearer form, which takes nothing.
-main :: proc() -> int { // error: a script's main takes () or (args: List[str]) // hint: write main :: proc()
+main :: proc() -> int { // error: a script's main takes () or (args: list[str]) // hint: write main :: proc()
   0
 }

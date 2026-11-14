@@ -17,9 +17,9 @@ Hook :: schema {
 
 takes :: proc(x: !) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
 
-items :: proc(xs: List[!]) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+items :: proc(xs: list[!]) { } // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
 
-result :: proc() -> Result[!, str] { // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
+result :: proc() -> result[!, str] { // error: `!` is written only after the `->` of a proc or a proc type // hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
   fail("no result — 日本 ✓")
 }
 

@@ -350,9 +350,9 @@ Target :: schema {
   mode4:   Mode = MODES["a"],
   mode5:   Mode = MODE_LIST[0],
   mode6:   Mode = PRESET.mode,
-  tags:    List[Stage] = [ Stage.canary ],
-  labels:  Map[Stage] = { a: Stage.canary },
-  names:   List[str] = [ "日本" ],
+  tags:    list[Stage] = [ Stage.canary ],
+  labels:  map[Stage] = { a: Stage.canary },
+  names:   list[str] = [ "日本" ],
 }
 "#;
     let folded = |schemas: &str| {

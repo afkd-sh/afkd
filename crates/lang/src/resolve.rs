@@ -107,8 +107,8 @@ fn is_primitive(word: &str) -> bool {
         .any(|(primitive, _)| *primitive == word)
 }
 
-/// Whether a word before brackets in a type position names an item type (§5.1), `List` or
-/// `Map`, or a retired spelling of one, which is read as it.
+/// Whether a word before brackets in a type position names an item type (§5.1), `list` or
+/// `map`, or a retired spelling of one, which is read as it.
 fn is_item_type(word: &str) -> bool {
     let word = parser::retired_type(word).unwrap_or(word);
     ITEM_TYPES.iter().any(|(item, _)| *item == word)
@@ -195,8 +195,8 @@ pub struct Resolved<'p> {
 /// What a type argument (§3.7), `json.decode`'s `T`, is read as.
 #[derive(Debug)]
 pub(crate) enum TypeArg {
-    /// A type: written as one, `List[Row?]`, or an expression that spells one and names
-    /// nothing but types, `List[Row]`.
+    /// A type: written as one, `list[Row?]`, or an expression that spells one and names
+    /// nothing but types, `list[Row]`.
     Type(ast::Type),
     /// A value, which the checker reports where a type goes.
     Value,
@@ -693,27 +693,28 @@ impl<'p, 'o> Resolver<'p, 'o> {
     }
 
     /// Reports `decl` when it declares a struct, enum, schema or type alias under a global
-    /// type's name, `List :: struct { … }` (§5.1), which every written type reads as the
-    /// global one. Returns whether it did.
+    /// type's name, `list :: struct { … }` (§5.1), or under a retired spelling of one,
+    /// `List :: struct { … }`, which every written type reads as the global one. Returns
+    /// whether it did.
     fn global_type_declared(&mut self, file: FileId, decl: &ast::Decl) -> bool {
         let ident = &decl.name;
         let name = ident.name.as_str();
-        let global =
-            name == parser::RESULT_TYPE || ITEM_TYPES.iter().any(|(item, _)| *item == name);
         let declares_type = matches!(
             decl.value,
             DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) | DeclValue::Alias(_)
         );
-        if !(global && declares_type) {
+        if !declares_type {
             return false;
         }
+        let message = match parser::retired_type(name) {
+            Some(global) => format!("\"{name}\" is read as the global type {global}"),
+            None if parser::is_global_type(name) => format!("\"{name}\" is a global type"),
+            None => return false,
+        };
         self.push(
             file,
-            Diagnostic::error(
-                ident.span,
-                format!("\"{name}\" is a global type and cannot be declared"),
-            )
-            .hint("pick another name"),
+            Diagnostic::error(ident.span, format!("{message} and cannot be declared"))
+                .hint("pick another name"),
         );
         true
     }
@@ -1914,7 +1915,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 return;
             }
-            // A primitive, `List` or `Map`: a type that is not a struct.
+            // A primitive, `list` or `map`: a type that is not a struct.
             (_, [word], _)
                 if used == TypeUse::Literal
                     && (is_primitive(word) || ITEM_TYPES.iter().any(|(item, _)| item == word)) =>
@@ -1941,8 +1942,8 @@ impl<'p> Resolver<'p, '_> {
                             .first()
                             .map_or_else(String::new, |d| format!("{}.Agent and ", d.kind));
                         format!(
-                            "the types are int, float, bool, str, duration, List[T], Map[T], \
-                             Result[T, E], an enum or struct of this package or an imported \
+                            "the types are int, float, bool, str, duration, list[T], map[T], \
+                             result[T, E], an enum or struct of this package or an imported \
                              one, and qualified types: a std package's types such as \
                              {agent}fs.Error, and a plugin's handle types such as kanban.Card"
                         )
@@ -2757,8 +2758,8 @@ impl<'p> Resolver<'p, '_> {
 
     /// Reports each retired type word in `expr`, an expression read as a type, which
     /// [`parser::expr_type`] reads as its new word: a bare [`parser::RETIRED_STR`], read as
-    /// `str` in `json.decode(text, List[string])`, and a retired item type before its
-    /// brackets, read as `List` in `json.decode(text, list[str])`. A type the parser read as
+    /// `str` in `json.decode(text, list[string])`, and a retired item type before its
+    /// brackets, read as `list` in `json.decode(text, List[str])`. A type the parser read as
     /// one reported its own already.
     fn retired_types(&mut self, file: FileId, expr: &Expr) {
         match &expr.kind {
@@ -2779,7 +2780,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Walks `value`, passed for a type parameter and read as a value, but for what the
-    /// checker's one error says already: the `List` or `Map` of a `List[n]`, and a
+    /// checker's one error says already: the `list` or `map` of a `list[n]`, and a
     /// package's, plugin's or namespace's bare name.
     fn walk_value_arg(&mut self, w: &mut Walk<'p>, value: &'p Expr) {
         match &value.kind {

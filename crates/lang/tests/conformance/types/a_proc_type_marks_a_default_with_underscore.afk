@@ -24,7 +24,7 @@ named_valued :: proc(step: proc(cmd: str, ~pause: duration = 5s) -> bool) -> boo
   step("cargo build")
 }
 
-listed :: proc(steps: List[proc(cmd: str, tries: int = 3 + 1) -> bool]) -> int { // error: a proc type marks a default with _, not a value // hint: write tries: int = _
+listed :: proc(steps: list[proc(cmd: str, tries: int = 3 + 1) -> bool]) -> int { // error: a proc type marks a default with _, not a value // hint: write tries: int = _
   len(steps)
 }
 

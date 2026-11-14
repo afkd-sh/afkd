@@ -17,10 +17,10 @@ joins :: proc(first: str, last: str, name: str, ~n: int, ~key: str) {
   label := name + "-日本 🦀"
   label += " (#{n})"
   name += "\n"
-  m: Map[str] = { k: "v" }
+  m: map[str] = { k: "v" }
   m["k"] += "x"
   m[key] += "y"
-  xs: List[str] = [ "a", "b" ]
+  xs: list[str] = [ "a", "b" ]
   xs[0] += "z"
   t := env.get("T")
   if t != nil {

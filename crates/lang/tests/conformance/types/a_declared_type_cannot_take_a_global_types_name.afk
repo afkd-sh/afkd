@@ -1,22 +1,24 @@
 // case: fail
 // spec: 5.1
-// `List`, `Map` and `Result` are global types, and no struct, enum or schema takes one of
-// their names, at the top level or in a block: every type written with the name is the
-// global one.
+// `list`, `map` and `result` are global types, and no struct, enum or schema takes one of
+// their names, at the top level or in a block. Nor does one take `List`, `Map` or
+// `Result`, which every written type reads as the global one.
 import "afkd"; import "service:manual"
 
-List :: struct { items: List[str] } // error: "List" is a global type and cannot be declared // hint: pick another name
+list :: struct { items: list[str] } // error: "list" is a global type and cannot be declared // hint: pick another name
 
-Map :: enum { north, south } // error: "Map" is a global type and cannot be declared // hint: pick another name
+map :: enum { north, south } // error: "map" is a global type and cannot be declared // hint: pick another name
 
-Result :: schema { // error: "Result" is a global type and cannot be declared // hint: pick another name
+result :: schema { // error: "result" is a global type and cannot be declared // hint: pick another name
   passed: bool,
 }
 
+List :: struct { names: list[str] } // error: "List" is read as the global type list and cannot be declared // hint: pick another name
+
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    Result :: struct { ok: bool } // error: "Result" is a global type and cannot be declared // hint: pick another name
-    lanes: List[str] = [ "日本", "Zoë" ]
+    result :: struct { ok: bool } // error: "result" is a global type and cannot be declared // hint: pick another name
+    lanes: list[str] = [ "日本", "Zoë" ]
     $ echo "#{len(lanes)}"
   }
 }

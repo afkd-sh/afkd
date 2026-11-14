@@ -12,7 +12,7 @@ Job :: shared.Check
 
 Plan :: struct {
   step: shared.Step,
-  rest: List[shared.Step],
+  rest: list[shared.Step],
 }
 
 retry :: proc(cmd: str, tries := 3) -> bool {

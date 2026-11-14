@@ -7,7 +7,7 @@ import "agent:claude"
 
 Level :: enum { low, high }
 
-Row :: struct { id: str, title: str, level: Level, seats: int?, labels: Map[str] }
+Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str] }
 
 researcher :: claude.agent()
 
@@ -18,8 +18,8 @@ catalog :: service(manual) {
       .ok(p) => p
       .err(e) => fail("catalog: #{e.message}")
     }
-    rows: List[Row] = [ ]
-    match json.decode(page.stdout, List[Row]) {
+    rows: list[Row] = [ ]
+    match json.decode(page.stdout, list[Row]) {
       .ok(decoded) => rows = decoded
       .err(err) => fail("catalog: #{err.path}: #{err.message}")
     }

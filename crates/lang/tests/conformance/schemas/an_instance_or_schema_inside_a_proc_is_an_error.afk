@@ -8,7 +8,7 @@ Target :: schema {
   retries: int = 3,
   notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: List[str]) -> str,
+  pick:    proc(xs: list[str]) -> str,
 }
 
 ship :: proc() {

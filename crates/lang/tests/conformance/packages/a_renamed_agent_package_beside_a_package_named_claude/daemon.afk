@@ -8,8 +8,8 @@ reviewer :: claude_agent.agent(
   allow=[ "Read" ],
 )
 
-ask :: proc(a: claude_agent.Agent) -> Result[str, claude_agent.Error] {
-  reply: Result[str, claude_agent.Error] = a(claude.PROMPT)
+ask :: proc(a: claude_agent.Agent) -> result[str, claude_agent.Error] {
+  reply: result[str, claude_agent.Error] = a(claude.PROMPT)
   reply
 }
 

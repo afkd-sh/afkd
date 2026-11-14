@@ -14,7 +14,7 @@ THOROUGH :: claude.Effort.high
 
 critic :: claude.agent(model="sonnet", effort=.medium, timeout=20m)
 reviewer :: codex.agent(model="gpt-5.1-codex", effort=.low)
-finder :: claude.agent[List[Bad_File]](model="sonnet")
+finder :: claude.agent[list[Bad_File]](model="sonnet")
 writer :: scribe.agent(model="scribe-2")
 thinker :: scribe.deep_agent(tier=.large)
 

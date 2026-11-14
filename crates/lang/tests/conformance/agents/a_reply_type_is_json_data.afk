@@ -8,18 +8,18 @@ import "afkd"; import "service:manual"; import "agent:claude"; import "agent:cod
 import "@test/scribe"
 
 Bad_File :: struct { path: str, when: duration }
-Tree :: struct { name: str, kids: List[Tree], run: afkd.Run? }
+Tree :: struct { name: str, kids: list[Tree], run: afkd.Run? }
 Lane :: enum { queued, after(duration) }
 Gate :: enum { queued, passed(int), failed(str, duration) }
 
 waits :: claude.agent[duration]() // error: a reply is JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 boxed :: codex.agent[afkd.Sandbox]() // error: a reply is JSON data, not an afkd.Sandbox
-nested :: claude.agent[List[claude.Agent]]() // error: a reply is JSON data, not a List[claude.Agent]
-files :: claude.agent[List[Bad_File]]() // error: a reply is JSON data, and Bad_File.when is a duration
-forest :: codex.agent[Map[Tree?]]() // error: a reply is JSON data, and Tree.run is an afkd.Run?
+nested :: claude.agent[list[claude.Agent]]() // error: a reply is JSON data, not a list[claude.Agent]
+files :: claude.agent[list[Bad_File]]() // error: a reply is JSON data, and Bad_File.when is a duration
+forest :: codex.agent[map[Tree?]]() // error: a reply is JSON data, and Tree.run is an afkd.Run?
 lanes :: claude.agent[Lane]() // error: a reply is JSON data, and Lane.after is a duration
-gates :: codex.agent[List[Gate?]]() // error: a reply is JSON data, and Gate.failed.1 is a duration
-writer :: scribe.agent[List[str]](model="scribe-2") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: scribe.agent(…)
+gates :: codex.agent[list[Gate?]]() // error: a reply is JSON data, and Gate.failed.1 is a duration
+writer :: scribe.agent[list[str]](model="scribe-2") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: scribe.agent(…)
 thinker :: scribe.deep_agent[str](tier=.large)
 
 site :: service(manual) {

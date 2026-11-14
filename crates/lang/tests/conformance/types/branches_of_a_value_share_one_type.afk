@@ -3,7 +3,7 @@
 // The blocks of an `if` or `match` used as a value give one type (§7.4, §7.12): a later
 // block of another type is `expected <first>, found <later>` at its value, with a note
 // naming the first, or the note of the type the context expects.
-label :: proc(n: int, r: Result[int, str]) -> str {
+label :: proc(n: int, r: result[int, str]) -> str {
   word := if n > 1 { "many" } else if n == 1 { "one" } else { 0 } // error: expected str, found int // note: the first branch gives str (daemon.afk:7)
   lane := match r {
     .ok(v) => v

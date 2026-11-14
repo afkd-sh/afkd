@@ -1,0 +1,26 @@
+# `@test/shelf` with its handle's field `titles` typed with the retired `List`.
+name = "@test/shelf"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-shelf"
+
+[[handle]]
+name = "Shelf"
+
+  [[handle.field]]
+  name = "name"
+  type = "str"
+
+  [[handle.field]]
+  name = "titles"
+  type = "List[str]"
+
+[[action]]
+name = "restock"
+returns = "Shelf"
+
+  [[action.param]]
+  name = "name"
+  type = "str"
+  required = true

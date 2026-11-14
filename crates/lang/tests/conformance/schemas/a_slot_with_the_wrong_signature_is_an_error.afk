@@ -9,7 +9,7 @@ Target :: schema {
   retries: int = 3,
   notify:  str?,
   on_done: proc(),
-  pick:    proc(xs: List[str]) -> str,
+  pick:    proc(xs: list[str]) -> str,
 }
 
 staging :: Target {
@@ -17,14 +17,14 @@ staging :: Target {
   on_done proc(code: int) { // error: too many parameters: on_done takes none // hint: write on_done proc()
     $ echo #{code}
   }
-  pick proc(xs: Map[str]) { // error: parameter "xs" of pick is List[str], not Map[str] // hint: write pick proc(xs: List[str])
+  pick proc(xs: map[str]) { // error: parameter "xs" of pick is list[str], not map[str] // hint: write pick proc(xs: list[str])
     return "x"
   }
 }
 
 production :: Target {
   host "example.com"
-  pick proc() { // error: pick is missing parameter "xs" // hint: write pick proc(xs: List[str])
+  pick proc() { // error: pick is missing parameter "xs" // hint: write pick proc(xs: list[str])
     return "y"
   }
 }

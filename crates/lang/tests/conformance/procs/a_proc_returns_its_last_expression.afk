@@ -8,7 +8,7 @@ import "std:fs"; import "std:git"
 
 Lane :: enum { fast, slow }
 
-first_big :: proc(xs: List[int]) -> int {
+first_big :: proc(xs: list[int]) -> int {
   for x in xs {
     if x > 100 {
       return x
@@ -48,7 +48,7 @@ owner :: proc(name: str) -> str? {
   nil
 }
 
-doubled :: proc(n: int) -> Result[int, str] {
+doubled :: proc(n: int) -> result[int, str] {
   if n < 0 {
     return .err("negative: #{n} — 負")
   }

@@ -13,7 +13,7 @@ reviewer :: claude.agent(
   model="opus",
 )
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {

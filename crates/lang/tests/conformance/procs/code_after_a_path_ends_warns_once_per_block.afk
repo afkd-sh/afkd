@@ -53,7 +53,7 @@ after_block :: proc() {
   $ echo never
 }
 
-in_a_loop :: proc(xs: List[str]) {
+in_a_loop :: proc(xs: list[str]) {
   for x in xs {
     break
     // warning-next: code after break never runs // note: break leaves the loop here (daemon.afk:58)
@@ -88,7 +88,7 @@ split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
 }
 
-skip_in_a_loop :: proc(xs: List[str]) {
+skip_in_a_loop :: proc(xs: list[str]) {
   for x in xs {
     continue
     // warning-next: code after continue never runs // note: continue goes on with the next iteration here (daemon.afk:93)

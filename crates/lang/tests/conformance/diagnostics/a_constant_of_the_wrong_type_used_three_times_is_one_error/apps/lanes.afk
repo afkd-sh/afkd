@@ -10,5 +10,5 @@ light :: queue {
 }
 
 widen :: proc() {
-  afkd.set_capacity("apps.heavy", LIMIT) // warning: the Result[nil, afkd.Daemon_Error] that afkd.set_capacity returns is never used // hint: match it, as in match afkd.set_capacity(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = afkd.set_capacity(…)
+  afkd.set_capacity("apps.heavy", LIMIT) // warning: the result[nil, afkd.Daemon_Error] that afkd.set_capacity returns is never used // hint: match it, as in match afkd.set_capacity(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = afkd.set_capacity(…)
 }

@@ -6,7 +6,7 @@
 import "std:env"
 import "std:os"
 
-repo_dirs :: proc() -> List[str] {
+repo_dirs :: proc() -> list[str] {
   root := env.get("REPO_DIR") ?? "/srv/app"
   [ root, ROOTS[0] ]
 }

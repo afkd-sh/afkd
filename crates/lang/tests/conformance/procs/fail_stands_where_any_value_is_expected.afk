@@ -4,12 +4,12 @@
 // meets another type the result is that type, so `?? fail(…)` gives a plain `T`.
 
 greet :: proc(name: str) { }
-names :: proc(xs: List[str]) { }
-count :: proc(m: Map[str]) -> int {
+names :: proc(xs: list[str]) { }
+count :: proc(m: map[str]) -> int {
   fail("no count — 日本 ✓")
 }
 
-go :: proc(state: Map[str], ok: bool, n: int) {
+go :: proc(state: map[str], ok: bool, n: int) {
   branch := state["web-ui"] ?? fail("no branch for 日本 ✓")
   greet(branch)
   greet(fail())

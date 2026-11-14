@@ -1,6 +1,6 @@
 //! End-to-end tests for a typed agent's reply (lang-v2 §9.3), through the real binary.
 //!
-//! One leg per compiled-in kind. A service sends one `[List[Bad_File]]` agent a prompt
+//! One leg per compiled-in kind. A service sends one `[list[Bad_File]]` agent a prompt
 //! per answer a fake CLI on the child's `PATH` gives: one that fits, one in prose instead
 //! of the type, one of the wrong shape, for claude one that ran out of its retries to fit,
 //! and for codex one that opens as JSON and breaks off.
@@ -9,7 +9,7 @@
 //! each `.err`'s message to a file. The test reads all three back. `Bad_File` and its fields
 //! are described by `///` lines, so the schema carries the descriptions. One more claude leg
 //! sends through a proc that takes the agent by its written type,
-//! `claude.Agent[List[Bad_File]]`.
+//! `claude.Agent[list[Bad_File]]`.
 //!
 //! Hermetic like the other vendor e2e suites: no real agent CLI runs, and the config's
 //! sentinel guard makes only the first run do work.
@@ -31,7 +31,7 @@ const MISSHAPEN: &str = r#"[{"path":7,"reason":"stale","lines":{}}]"#;
 const PROSE: &str = "Here are the invalid files: src/日本.rs";
 
 /// What the `.err` of a reply in prose says.
-const PROSE_ERROR: &str = r#"prose the agent answered in text instead of List[Bad_File]: "Here are the invalid files: src/日本.rs""#;
+const PROSE_ERROR: &str = r#"prose the agent answered in text instead of list[Bad_File]: "Here are the invalid files: src/日本.rs""#;
 
 /// A codex reply that opens as JSON and breaks off.
 const BROKEN: &str = r#"{"value": ["#;
@@ -54,7 +54,7 @@ Bad_File :: struct {
   // Why it is wrong.
   reason: str,
   /// Lines found wrong, by author.
-  lines: Map[int],
+  lines: map[int],
 }"#;
 
 /// The description of `BAD_FILE`, as the schema writes it.
@@ -62,7 +62,7 @@ const BAD_FILE_DESCRIPTION: &str =
     "A file the review found wrong — 日本 and \"ünï\" alike.\nEach file is reported once.";
 
 /// A config whose one run sends `finder`, an agent of `kind` declared
-/// `-> List[Bad_File]`, each of `prompts`, and writes what each reply holds.
+/// `-> list[Bad_File]`, each of `prompts`, and writes what each reply holds.
 fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
     let prompts: Vec<String> = prompts.iter().map(|p| format!("\"{p}\"")).collect();
     format!(
@@ -70,7 +70,7 @@ fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
 
 {BAD_FILE}
 
-finder :: {kind}.agent[List[Bad_File]](timeout=5m)
+finder :: {kind}.agent[list[Bad_File]](timeout=5m)
 
 worker :: service(interval) {{
   every     100ms
@@ -154,7 +154,7 @@ fn object(properties: &Value, required: &[&str]) -> Value {
     })
 }
 
-/// The schema of `List[Bad_File]` with `lines` written as `lines`, each description
+/// The schema of `list[Bad_File]` with `lines` written as `lines`, each description
 /// `BAD_FILE` writes in place.
 fn schema(lines: &Value) -> Value {
     let mut root = object(
@@ -240,8 +240,8 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
         errors,
         format!(
             "{PROSE_ERROR}\n\
-             misshapen the reply does not fit List[Bad_File]: value[0].path is a number, not a string\n\
-             give_up the agent gave up fitting its reply to List[Bad_File]\n"
+             misshapen the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n\
+             give_up the agent gave up fitting its reply to list[Bad_File]\n"
         ),
         "each misfit reaches Err and says why"
     );
@@ -266,8 +266,8 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
 
 #[test]
 fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
-    // The send is in a proc that takes the agent as a `claude.Agent[List[Bad_File]]`
-    // and returns its `Result[List[Bad_File], claude.Error]`: the agent's own schema is handed
+    // The send is in a proc that takes the agent as a `claude.Agent[list[Bad_File]]`
+    // and returns its `result[list[Bad_File], claude.Error]`: the agent's own schema is handed
     // to the CLI and its reply decodes, as a send where the agent is declared does.
     let dir = dir_with_config("");
     let stub = claude_stub(dir.path());
@@ -276,9 +276,9 @@ fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
 
 {BAD_FILE}
 
-finder :: claude.agent[List[Bad_File]](timeout=5m)
+finder :: claude.agent[list[Bad_File]](timeout=5m)
 
-relay :: proc(a: claude.Agent[List[Bad_File]], ask: str) -> Result[List[Bad_File], claude.Error] {{
+relay :: proc(a: claude.Agent[list[Bad_File]], ask: str) -> result[list[Bad_File], claude.Error] {{
   return a(ask)
 }}
 
@@ -378,7 +378,7 @@ fn a_typed_codex_agent_is_handed_the_schema_file_and_its_reply_fits_or_says_why_
         format!(
             "{PROSE_ERROR}\n\
              broken the reply is invalid JSON: EOF while parsing a list at line 1 column 11\n\
-             misshapen the reply does not fit List[Bad_File]: value[0].path is a number, not a string\n"
+             misshapen the reply does not fit list[Bad_File]: value[0].path is a number, not a string\n"
         ),
         "each misfit reaches Err and says why"
     );

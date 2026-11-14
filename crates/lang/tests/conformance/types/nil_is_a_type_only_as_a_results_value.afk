@@ -1,37 +1,37 @@
 // case: fail
 // spec: 5.4
 // `nil` is a type only as a result's value type, so a result that gives nothing is written
-// `Result[nil, E]`; anywhere else it is an error whose hint writes one. Such a result carries
+// `result[nil, E]`; anywhere else it is an error whose hint writes one. Such a result carries
 // `nil`, so it is built with `.ok(nil)`, not `.ok` alone.
 import "afkd"; import "service:manual"
 
 Kept :: struct {
-  last: nil, // error: `nil` is a type only as a result's value type // hint: a call that gives nothing returns Result[nil, E], as in Result[nil, fs.Error]
+  last: nil, // error: `nil` is a type only as a result's value type // hint: a call that gives nothing returns result[nil, E], as in result[nil, fs.Error]
 }
 
-none :: proc(x: nil) { } // error: `nil` is a type only as a result's value type // hint: Result[nil, fs.Error]
-many :: proc() -> List[nil] { [ ] } // error: `nil` is a type only as a result's value type
-failed :: proc() -> Result[str, nil] { .ok("日本") } // error: `nil` is a type only as a result's value type
+none :: proc(x: nil) { } // error: `nil` is a type only as a result's value type // hint: result[nil, fs.Error]
+many :: proc() -> list[nil] { [ ] } // error: `nil` is a type only as a result's value type
+failed :: proc() -> result[str, nil] { .ok("日本") } // error: `nil` is a type only as a result's value type
 
-tidy :: proc() -> Result[nil, str] {
-  .ok // error: Result[nil, str].ok takes 1 value // hint: a result that gives nothing carries nil: write .ok(nil)
+tidy :: proc() -> result[nil, str] {
+  .ok // error: result[nil, str].ok takes 1 value // hint: a result that gives nothing carries nil: write .ok(nil)
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ echo #{run.id}
     made := tidy()
-    if made { // error: a condition is a bool, found Result[nil, str] // hint: match it: match made { .ok(_) => …; .err(e) => … }
+    if made { // error: a condition is a bool, found result[nil, str] // hint: match it: match made { .ok(_) => …; .err(e) => … }
       $ echo made
     }
     match made {
       .ok(v) => {
-        if v == nil { // error: v is always nil // hint: it is what a Result[nil, E] carries on .ok: match the result, .ok(_) => …
+        if v == nil { // error: v is always nil // hint: it is what a result[nil, E] carries on .ok: match the result, .ok(_) => …
           $ echo nil
         }
       }
       .err(e) => fail(e)
     }
-    t := .ok(nil) // error: .ok(nil) does not say its error type // hint: type the local: t: Result[nil, E] = .ok(nil), with E its error's type
+    t := .ok(nil) // error: .ok(nil) does not say its error type // hint: type the local: t: result[nil, E] = .ok(nil), with E its error's type
   }
 }

@@ -9,7 +9,7 @@ groomer :: claude.agent(
 )
 
 groom :: proc() {
-  groomer("groom the board — 日本") // warning: the Result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = groomer(…)
+  groomer("groom the board — 日本") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = groomer(…)
 }
 
 HOOKS :: [ groom ]

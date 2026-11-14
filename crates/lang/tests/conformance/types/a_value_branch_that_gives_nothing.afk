@@ -5,7 +5,7 @@
 // value, and is reported, while `for` itself still gives none (§7.5).
 import "std:fs"; import "std:io"
 
-lane_of :: proc(name: str) -> Result[int, str] {
+lane_of :: proc(name: str) -> result[int, str] {
   .err("no lane named #{name} — 日本")
 }
 

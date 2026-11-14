@@ -6,17 +6,17 @@
 // needs no zero, so its sum runs at load.
 import "std:math"
 
-opening :: proc(groups: List[List[int]]) -> int {
+opening :: proc(groups: list[list[int]]) -> int {
   for g in groups {
     return math.sum(g)
   }
   0
 }
-rows :: proc() -> List[List[float]] {
+rows :: proc() -> list[list[float]] {
   [ [ ] ]
 }
 
-GROUPED :: opening([ [ ] ]) // error: opening() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load // hint: write the list's type where it is bound, as in xs: List[float] = [ ], or call it in a slot
-HEAD    :: math.sum(rows()[0]) // error: math.sum() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load // hint: write the list's type where it is bound, as in xs: List[float] = [ ], or call it in a slot
+GROUPED :: opening([ [ ] ]) // error: opening() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load // hint: write the list's type where it is bound, as in xs: list[float] = [ ], or call it in a slot
+HEAD    :: math.sum(rows()[0]) // error: math.sum() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load // hint: write the list's type where it is bound, as in xs: list[float] = [ ], or call it in a slot
 EMPTY   :: math.sum([ ]) // error: cannot infer the item type of an empty list
 SOME    :: opening([ [ 2, 3 ] ])

@@ -5,16 +5,16 @@ import "afkd"; import "std:fs"; import "std:git"; import "service:manual"; impor
 builder :: claude.agent(model="opus")
 
 code :: proc() -> int {
-  return sh("make") // error: expected int, found Result[afkd.Process_Result, afkd.Process_Error] // note: code returns int (daemon.afk:7)
+  return sh("make") // error: expected int, found result[afkd.Process_Result, afkd.Process_Error] // note: code returns int (daemon.afk:7)
 }
 
 made :: proc() -> bool {
-  fs.make_dir("d") // error: expected bool, found Result[nil, fs.Error] // note: made returns bool (daemon.afk:11)
+  fs.make_dir("d") // error: expected bool, found result[nil, fs.Error] // note: made returns bool (daemon.afk:11)
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    afkd.stop(builder, wait=true) // warning: the Result[nil, afkd.Daemon_Error] that afkd.stop returns is never used // hint: match it, as in match afkd.stop(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = afkd.stop(…) // error: expected str, found claude.Agent // note: parameter s of afkd.stop takes a str
+    afkd.stop(builder, wait=true) // warning: the result[nil, afkd.Daemon_Error] that afkd.stop returns is never used // hint: match it, as in match afkd.stop(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = afkd.stop(…) // error: expected str, found claude.Agent // note: parameter s of afkd.stop takes a str
     x := git.worktree("main") // error: an afkd.Scope is valid only directly after with // hint: enter it: with git.worktree("main") { … }
     with 3 { // error: with takes an afkd.Scope, found int // hint: with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
       $ echo never

@@ -643,8 +643,8 @@ impl Ty {
             Self::Text => "str",
             Self::Bool => "bool",
             Self::Duration => "duration",
-            Self::Ints => "List[int]",
-            Self::Texts => "Map[str]",
+            Self::Ints => "list[int]",
+            Self::Texts => "map[str]",
         }
     }
 

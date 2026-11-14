@@ -5,9 +5,9 @@
 import "std:json"
 
 first :: proc(text: str) -> str {
-  x: str? = json.string(text, "items[0].id") // error: expected str?, found Result[str?, json.Error] // note: local x is declared here (daemon.afk:8)
-  ids, err := json.strings(text, "items[].id") // error: json.strings(text, "items[].id") gives one Result[List[str], json.Error], not 2 values // hint: match it: match json.strings(text, "items[].id") { .ok(ids) => …; .err(err) => … }
+  x: str? = json.string(text, "items[0].id") // error: expected str?, found result[str?, json.Error] // note: local x is declared here (daemon.afk:8)
+  ids, err := json.strings(text, "items[].id") // error: json.strings(text, "items[].id") gives one result[list[str], json.Error], not 2 values // hint: match it: match json.strings(text, "items[].id") { .ok(ids) => …; .err(err) => … }
   n := json.int(text, "total") ?? 0
-  if json.bool(text, "done") == nil { return "" } // error: Result[bool?, json.Error] values cannot be compared // hint: read a result with match or ??
+  if json.bool(text, "done") == nil { return "" } // error: result[bool?, json.Error] values cannot be compared // hint: read a result with match or ??
   "#{n ?? 0}"
 }

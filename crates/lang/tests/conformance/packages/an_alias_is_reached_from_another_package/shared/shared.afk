@@ -1,5 +1,5 @@
 Step :: proc(cmd: str, tries: int = _) -> bool
-Steps :: List[Step]
+Steps :: list[Step]
 
 Check :: struct {
   name: str,

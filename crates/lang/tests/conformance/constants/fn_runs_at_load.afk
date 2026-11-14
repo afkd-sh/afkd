@@ -7,7 +7,7 @@
 // a std value, which only a run knows.
 import "afkd"; import "service:manual"; import "std:fn"; import "std:int"; import "std:str"
 
-Card :: struct { title: str, labels: List[str], age: int }
+Card :: struct { title: str, labels: list[str], age: int }
 
 CARDS :: [
   Card{ title: "crash — 起動", labels: [ "bug" ], age: 9 },
@@ -22,7 +22,7 @@ age :: proc(c: Card) -> int { c.age }
 old :: proc(c: Card) -> bool { c.age > 5 }
 shout :: proc(s: str) -> str { str.upper(s) }
 size :: proc(s: str) -> int { len(s) }
-titles :: proc(cards: List[Card]) -> List[str] { fn.map(cards, title) }
+titles :: proc(cards: list[Card]) -> list[str] { fn.map(cards, title) }
 build :: proc(c: Card) -> str {
   $ echo building #{c.title}
   c.title

@@ -9,7 +9,7 @@ import "@acme/shadow"
 scout :: shadow.agent(tools=[ "web", "maps — 日本" ])
 
 /// Asks a scout that holds `names`.
-ask :: proc(names: List[str]) -> str {
+ask :: proc(names: list[str]) -> str {
   picked := shadow.agent(tools=names)
   picked("Chart the bay.") ?? ""
 }

@@ -8,7 +8,7 @@ coder :: claude.agent(
   session=.per_item, // error: session=.per_item needs a trigger that claims work // note: agent "coder" is used by the script's main (daemon.afk:11), and a script claims nothing // hint: write session=.shared, or make a session with claude.session(…)
 )
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   a := coder("remember the word kiwi and answer only ok")
   io.println("1: #{a ?? ""}")
   b := coder("what word did i ask you to remember? answer with the word only, or none")

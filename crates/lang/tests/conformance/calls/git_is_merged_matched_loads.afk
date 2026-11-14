@@ -12,7 +12,7 @@ pushed :: proc(branch: str, e: git.Error?) -> bool {
     .err(err) => fail("cannot tell whether HEAD reached origin/master: #{err.message}")
   }
   answer := git.is_merged(branch, into="feat/ünï — 日本 it's") ?? false
-  kept: Result[bool, git.Error] = git.is_merged(branch, into="master")
+  kept: result[bool, git.Error] = git.is_merged(branch, into="master")
   _ = git.is_merged(branch, into="main")
   m := false
   m = git.is_merged(branch, into="master") ?? false

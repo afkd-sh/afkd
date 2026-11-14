@@ -7,9 +7,9 @@ import "afkd"; import "service:manual"; import "agent:claude"; import "std:json"
 
 Card :: struct {
   title: string, // error: string is str now // hint: write str
-  labels: List[string], // error: string is str now // hint: write str
+  labels: list[string], // error: string is str now // hint: write str
   owner: string?, // error: string is str now // hint: write str
-  names: Map[string], // error: string is str now // hint: write str
+  names: map[string], // error: string is str now // hint: write str
 }
 
 writer :: claude.agent[string](model="sonnet") // error: string is str now // hint: write str
@@ -34,7 +34,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     raw := "[\"夜間\", \"Zoë 🦀\"]"
     one := json.decode(raw, string) ?? "" // error: string is str now // hint: write str
-    all := json.decode(raw, List[string]) ?? [] // error: string is str now // hint: write str
+    all := json.decode(raw, list[string]) ?? [] // error: string is str now // hint: write str
     string := len(all)
     $ echo "#{greet(one)} #{string} #{ask(writer)}"
   }

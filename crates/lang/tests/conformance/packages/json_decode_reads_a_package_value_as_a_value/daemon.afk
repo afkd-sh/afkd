@@ -8,9 +8,9 @@ import "shared"
 stars :: service(manual) {
   on_run proc(run: afkd.Run) {
     t := (sh("printf '[]'") ?? fail("no page")).stdout
-    _ = json.decode(t, shared.LIMIT) // error: json.decode's second argument is a type, as in json.decode(text, List[Row])
-    _ = json.decode(t, shared.load) // error: json.decode's second argument is a type, as in json.decode(text, List[Row])
+    _ = json.decode(t, shared.LIMIT) // error: json.decode's second argument is a type, as in json.decode(text, list[Row])
+    _ = json.decode(t, shared.load) // error: json.decode's second argument is a type, as in json.decode(text, list[Row])
     _ = json.decode(t, shared.Rpeo) // error: unknown type "shared.Rpeo" // hint: did you mean "shared.Repo"?
-    _ = json.decode(t, List[shared]) // error: json.decode's second argument is a type
+    _ = json.decode(t, list[shared]) // error: json.decode's second argument is a type
   }
 }

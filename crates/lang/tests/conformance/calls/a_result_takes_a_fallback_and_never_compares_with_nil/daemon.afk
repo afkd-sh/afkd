@@ -13,8 +13,8 @@ spell :: proc(s: str, p: str) -> int {
   c := (int.from_str(s)) ?? -1
   d := fs.read_file(p) ?? "none"
   e := int.from_str("日本 — 42 ✓") ?? "x" // error: expected int, found str
-  if int.from_str(s) == nil { return 0 } // error: Result[int, int.Error] values cannot be compared // hint: read a result with match or ??
-  if nil != float.from_str(s) { return 1 } // error: Result[float, float.Error] values cannot be compared // hint: read a result with match or ??
-  if fs.read_file(p) == nil { return 2 } // error: Result[str, fs.Error] values cannot be compared // hint: read a result with match or ??
+  if int.from_str(s) == nil { return 0 } // error: result[int, int.Error] values cannot be compared // hint: read a result with match or ??
+  if nil != float.from_str(s) { return 1 } // error: result[float, float.Error] values cannot be compared // hint: read a result with match or ??
+  if fs.read_file(p) == nil { return 2 } // error: result[str, fs.Error] values cannot be compared // hint: read a result with match or ??
   a + c + len(d)
 }

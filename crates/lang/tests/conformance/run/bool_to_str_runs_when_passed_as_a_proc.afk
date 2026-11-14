@@ -9,8 +9,8 @@ Label :: struct {
   show: proc(b: bool) -> str,
 }
 
-apply :: proc(xs: List[bool], f: proc(b: bool) -> str) -> List[str] {
-  out: List[str] = []
+apply :: proc(xs: list[bool], f: proc(b: bool) -> str) -> list[str] {
+  out: list[str] = []
   for x in xs { out = out + [f(x)] }
   out
 }

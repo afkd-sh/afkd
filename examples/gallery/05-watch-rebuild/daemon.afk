@@ -27,7 +27,7 @@ rebuild_docs :: service(fswatch) {
 
   // `changes` lists every path that passed the filters in the window that started
   // this run, relative to work_dir, sorted. A run started by hand gets an empty list.
-  on_run proc(run: afkd.Run, changes: List[str]) {
+  on_run proc(run: afkd.Run, changes: list[str]) {
     for path in changes {
       $ echo changed: #{path}
     }

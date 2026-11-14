@@ -40,8 +40,8 @@ values = ["accept_edits", "auto", "bypass_permissions", "dont_ask", "manual", "p
 
 [[agent.setting]]
 name = "allow"
-type = "List[str]"
+type = "list[str]"
 
 [[agent.setting]]
 name = "deny"
-type = "List[str]"
+type = "list[str]"

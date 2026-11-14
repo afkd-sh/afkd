@@ -8,7 +8,7 @@ import "shared"
 stars :: service(manual) {
   on_run proc(run: afkd.Run) {
     page := sh("printf '[]'") ?? fail("no page")
-    match j.decode(page.stdout, List[shared.Repo]) {
+    match j.decode(page.stdout, list[shared.Repo]) {
       .ok(repos) => {
         for repo in repos {
           $ echo #{repo.url} #{repo.stars}

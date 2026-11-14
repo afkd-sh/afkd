@@ -30,7 +30,7 @@ struct Fitted {
 impl<'a> Checker<'a> {
     /// The type of `f(…)`, an `fn` call written `shown`, bound against `sig` as
     /// `bound` (§14.21): each proc it was passed checked against its shape and, for the six
-    /// that call it, called through as a value; `List[U]`, `List[T]`, `bool`, `T?` or
+    /// that call it, called through as a value; `list[U]`, `list[T]`, `bool`, `T?` or
     /// `proc(x: A) -> C` by the function, `Unknown` where a part is not known.
     pub(super) fn higher_call(
         &mut self,

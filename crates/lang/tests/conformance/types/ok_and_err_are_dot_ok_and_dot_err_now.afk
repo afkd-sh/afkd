@@ -9,7 +9,7 @@ import "std:io"
 
 Ok :: struct { lane: int }
 
-lane_of :: proc(name: str) -> Result[int, str] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return Ok(1) // error: Ok is .ok now // hint: write .ok(1)
   }
@@ -17,9 +17,9 @@ lane_of :: proc(name: str) -> Result[int, str] {
 }
 
 main :: proc() {
-  a: Result[int, str] = Ok(3) // error: Ok is .ok now // hint: write .ok(3)
-  b: Result[int, str] = Err("x") // error: Err is .err now // hint: write .err("x")
-  c: Result[int, str] = Err(1) // error: Err is .err now // hint: write .err(1) // error: expected str, found int
+  a: result[int, str] = Ok(3) // error: Ok is .ok now // hint: write .ok(3)
+  b: result[int, str] = Err("x") // error: Err is .err now // hint: write .err("x")
+  c: result[int, str] = Err(1) // error: Err is .err now // hint: write .err(1) // error: expected str, found int
   match lane_of("web") {
     Ok(lane) => io.println("lane #{lane}") // error: Ok is .ok now // hint: write .ok(lane)
     Err(_) => io.println("✗ 車線なし") // error: Err is .err now // hint: write .err(_)

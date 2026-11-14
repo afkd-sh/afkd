@@ -23,7 +23,7 @@ enum StdTy {
     Duration,
     /// `time.Time`
     Time,
-    /// `Map[str]`
+    /// `map[str]`
     Env,
     Sandbox,
     Queue,
@@ -45,13 +45,13 @@ enum StdTy {
     OptInt,
     /// `float?`
     OptFloat,
-    /// `List[str]`
+    /// `list[str]`
     StrList,
-    /// `List[int]`
+    /// `list[int]`
     IntList,
-    /// `List[List[str]]`
+    /// `list[list[str]]`
     StrListList,
-    /// `List[Map[str]]`
+    /// `list[map[str]]`
     StrMapList,
     /// `http.Response`
     HttpResponse,
@@ -80,7 +80,7 @@ enum StdTy {
     ComparableList,
     /// A list or a string.
     Sliceable,
-    /// The type of the call's list or string: `List[T]` for a list, `str` for a string.
+    /// The type of the call's list or string: `list[T]` for a list, `str` for a string.
     Same,
     /// A list of the value type of the call's map.
     Values,
@@ -88,12 +88,12 @@ enum StdTy {
     Never,
     /// `sh`'s command, a `str`; a list is `exec`'s.
     Command,
-    /// `exec`'s command: a `List[str]`, the program and its arguments.
+    /// `exec`'s command: a `list[str]`, the program and its arguments.
     Argv,
     /// An int or a float. As a return, the int or float the call's `Number` argument is,
     /// or the item type of its `Numbers` argument.
     Number,
-    /// A `List[int]` or a `List[float]`.
+    /// A `list[int]` or a `list[float]`.
     Numbers,
     /// A type written as the argument (§3.7): `json.decode`'s `T`.
     TypeArg,
@@ -105,12 +105,12 @@ enum StdTy {
     Proc,
     /// A proc value of the call's `Proc` argument, less the parameters the call sets.
     Bound,
-    /// `List[T]`: the list an `fn` function takes (§14.21), whose item type is the call's
+    /// `list[T]`: the list an `fn` function takes (§14.21), whose item type is the call's
     /// `T`.
     Items,
     /// A proc an `fn` function takes, of the shape its parameter writes (§14.21).
     Takes(Shape),
-    /// `List[U]`: `fn.map`'s, of what its proc returns.
+    /// `list[U]`: `fn.map`'s, of what its proc returns.
     Mapped,
     /// `T?`: `fn.find`'s, one item of the call's list or `nil`.
     Found,
@@ -209,12 +209,12 @@ impl StdTy {
     }
 
     /// The type a signature writes for an `fn` function's list, return or proc (§14.21),
-    /// in its letters: `List[T]`, `proc(x: T) -> U`; `None` for any other type.
+    /// in its letters: `list[T]`, `proc(x: T) -> U`; `None` for any other type.
     fn higher_written(self) -> Option<&'static str> {
         Some(match self {
-            Self::Items => "List[T]",
+            Self::Items => "list[T]",
             Self::Takes(shape) => shape.written(),
-            Self::Mapped => "List[U]",
+            Self::Mapped => "list[U]",
             Self::Found => "T?",
             Self::Composed => "proc(x: A) -> C",
             _ => return None,
@@ -298,8 +298,8 @@ pub(crate) struct StdFn {
     ret: Option<StdTy>,
     /// What it does, in one line, as the reference's §14 words it.
     description: &'static str,
-    /// The error it returns in a `Result[T, E]` when it fails (§5.4, §7.9): `fs.Error` for
-    /// `fs.read_file`'s `Result[str, fs.Error]`.
+    /// The error it returns in a `result[T, E]` when it fails (§5.4, §7.9): `fs.Error` for
+    /// `fs.read_file`'s `result[str, fs.Error]`.
     pub(crate) error: Option<StdError>,
     /// Whether it is also a value of a proc type (§8.1, §14.9): `int.to_str`.
     pub(crate) value: bool,
@@ -486,7 +486,7 @@ const SERVICE_ACTION: &[StdParam] = &[
 const DAEMON: StdParam = named_default("daemon", StdTy::OptDaemon, "nil");
 
 /// A std function that acts and gives nothing back, which can fail: its call is a
-/// `Result[nil, E]`, `.ok(nil)` when it worked and `.err` of `error` when it did not (§5.4).
+/// `result[nil, E]`, `.ok(nil)` when it worked and `.err` of `error` when it did not (§5.4).
 const fn effect(
     ns: Option<&'static str>,
     name: &'static str,
@@ -1478,21 +1478,21 @@ static FUNCTIONS: &[StdFn] = &[
         "min",
         &[pos("xs", StdTy::Numbers)],
         Some(StdTy::Number),
-        "the least item of a `List[int]` or a `List[float]`, the first of equals",
+        "the least item of a `list[int]` or a `list[float]`, the first of equals",
     )),
     loads(fun(
         Some("math"),
         "max",
         &[pos("xs", StdTy::Numbers)],
         Some(StdTy::Number),
-        "the greatest item of a `List[int]` or a `List[float]`, the first of equals",
+        "the greatest item of a `list[int]` or a `list[float]`, the first of equals",
     )),
     loads(fun(
         Some("math"),
         "sum",
         &[pos("xs", StdTy::Numbers)],
         Some(StdTy::Number),
-        "the items of a `List[int]` or a `List[float]` added from left to right; `0` or `0.0` \
+        "the items of a `list[int]` or a `list[float]` added from left to right; `0` or `0.0` \
          when it is empty",
     )),
     // §14.16
@@ -1912,7 +1912,7 @@ pub fn std_at_load() -> Vec<(Option<&'static str>, &'static str)> {
 mod tests {
     use super::*;
 
-    /// `Result[value, <ns>.Error]`: what a std call of package `ns` that can fail returns.
+    /// `result[value, <ns>.Error]`: what a std call of package `ns` that can fail returns.
     fn result(value: Type, ns: &'static str) -> Type {
         Type::Result(Box::new(value), Box::new(Type::Error(ErrorOf::Std(ns))))
     }
@@ -2390,7 +2390,7 @@ mod tests {
                 Box::new(Type::Error(ErrorOf::Daemon))
             )]
         );
-        assert_eq!(reload.rets[0].to_string(), "Result[nil, afkd.Daemon_Error]");
+        assert_eq!(reload.rets[0].to_string(), "result[nil, afkd.Daemon_Error]");
         // The calls that give a value; those that give nothing are `effect`s.
         let erring: Vec<_> = FUNCTIONS
             .iter()
@@ -2445,8 +2445,8 @@ mod tests {
     #[test]
     fn every_call_that_can_fail_returns_a_result() {
         // No std call returns a bare `E?` or a process result whose failure is a field
-        // (§5.4): one that gives nothing gives `Result[nil, E]`, and one that runs a program
-        // `Result[afkd.Process_Result, afkd.Process_Error]`.
+        // (§5.4): one that gives nothing gives `result[nil, E]`, and one that runs a program
+        // `result[afkd.Process_Result, afkd.Process_Error]`.
         for f in FUNCTIONS {
             let sig = f.signature();
             let call = format!("{}.{}", f.ns.unwrap_or("prelude"), f.name);
@@ -2461,7 +2461,7 @@ mod tests {
             let sig = lookup(ns, name).unwrap().signature();
             assert_eq!(
                 sig.rets[0].to_string(),
-                "Result[afkd.Process_Result, afkd.Process_Error]",
+                "result[afkd.Process_Result, afkd.Process_Error]",
                 "{name}"
             );
         }
@@ -2476,7 +2476,7 @@ mod tests {
                 )
             })
             .collect();
-        let gives = |error: &str| format!("Result[nil, {error}]");
+        let gives = |error: &str| format!("result[nil, {error}]");
         let mut want: Vec<_> = [
             "write_file",
             "make_dir",

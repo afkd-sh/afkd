@@ -884,7 +884,7 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
 #[test]
 fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     // §3.7: the entry file's own top-level declarations decide, read from the file alone.
-    let script = "import \"afkd\"\n\nmain :: proc(args: List[str]) {\n}\n";
+    let script = "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n}\n";
     let service = "import \"afkd\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
     let both = format!("{script}\n{}", service.replace("import \"afkd\"; ", ""));
     let dir = tree(&[
@@ -897,7 +897,7 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     ]);
     fs::write(
         dir.path().join("latin1.afk"),
-        b"main :: proc(a: List[str]) {\n}\n\xff\n",
+        b"main :: proc(a: list[str]) {\n}\n\xff\n",
     )
     .unwrap();
     let at = |name: &str| dir.path().join(name);
@@ -930,7 +930,7 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     // A script's load reads it alone, sibling `.afk` files, the stray `plugins/` file
     // and the package beside it unread; a daemon config's beside the same reads its root.
     let tree = tree(&[
-        ("s.afk", "main :: proc(args: List[str]) {\n}\n"),
+        ("s.afk", "main :: proc(args: list[str]) {\n}\n"),
         ("broken.afk", BROKEN),
         ("plugins/@x/y.afk", "token \"t\"\n"),
         ("shared/shared.afk", BROKEN),
@@ -996,7 +996,7 @@ fn an_afkd_directory_under_the_root_is_reported_at_its_first_package_file() {
     let script = tree(&[
         (
             "s.afk",
-            "import \"afkd\"\n\nmain :: proc(args: List[str]) {\n  _ = afkd.reload()\n}\n",
+            "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n  _ = afkd.reload()\n}\n",
         ),
         ("afkd/jobs.afk", BROKEN),
     ]);

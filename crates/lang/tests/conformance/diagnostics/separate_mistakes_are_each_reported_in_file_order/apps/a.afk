@@ -7,6 +7,6 @@ greet :: proc(name: str) {
 
 go :: proc() {
   greet(xyz="x") // error: missing argument name of greet // note: greet is declared here (apps/a.afk:4) // error: greet has no parameter "xyz" // hint: its parameters are name
-  afkd.set_capacity("apps.heavy", LIMIT) // warning: the Result[nil, afkd.Daemon_Error] that afkd.set_capacity returns is never used // hint: match it, as in match afkd.set_capacity(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = afkd.set_capacity(…) // error: expected int, found str // note: parameter capacity of afkd.set_capacity takes an int // note: "LIMIT" is a str, declared here (apps/a.afk:2)
+  afkd.set_capacity("apps.heavy", LIMIT) // warning: the result[nil, afkd.Daemon_Error] that afkd.set_capacity returns is never used // hint: match it, as in match afkd.set_capacity(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = afkd.set_capacity(…) // error: expected int, found str // note: parameter capacity of afkd.set_capacity takes an int // note: "LIMIT" is a str, declared here (apps/a.afk:2)
   time.sleep(LIMIT) // error: expected duration, found str // note: parameter d of time.sleep takes a duration // note: "LIMIT" is a str, declared here (apps/a.afk:2)
 }

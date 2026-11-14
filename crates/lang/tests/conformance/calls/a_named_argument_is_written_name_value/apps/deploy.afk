@@ -1,5 +1,5 @@
 Target :: schema { host: str }
 
-deploy :: proc(name: str, ~staging: Target, ~pause := 5s, ~notes: List[str] = [ ]) -> str {
+deploy :: proc(name: str, ~staging: Target, ~pause := 5s, ~notes: list[str] = [ ]) -> str {
   "#{name} #{staging.host} #{pause} #{len(notes)}"
 }

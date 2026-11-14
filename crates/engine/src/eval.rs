@@ -1014,7 +1014,7 @@ impl Evaluator<'_, '_> {
                 return Err(frame.fault("exec's command list is empty"))
             }
             Some(Val::List(items)) => ShellCommand::Argv(argv_items(frame, items)?),
-            _ => return Err(frame.fault("exec takes its command as a List[str]")),
+            _ => return Err(frame.fault("exec takes its command as a list[str]")),
         };
         self.command(
             frame,
@@ -1243,7 +1243,7 @@ fn argv_items(frame: &Frame, items: Vec<Val>) -> Result<Vec<String>, Fault> {
         .into_iter()
         .map(|item| match item {
             Val::Str(item) => Ok(item),
-            other => Err(frame.fault(expected("argv", "a List[str]", &other))),
+            other => Err(frame.fault(expected("argv", "a list[str]", &other))),
         })
         .collect()
 }

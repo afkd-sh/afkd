@@ -24,7 +24,7 @@ names the words a term replaced: they do not appear in new text or new code.
 | **proc** | A named, typed piece of code, called like a function: `lint_and_test()`. | workflow |
 | **package** | A directory of `.afk` files, named after the directory and loaded by its path from the config root, `import "shared"`. The entry file's directory is package `main`. | namespace, include, fragment |
 | **step** | One node of the run tree: a call, an agent call, a `$` line, a scope, a branch. | — |
-| **result**, **reply** | The value of a command-like call (`sh`, `fs.*`, `afkd.*`) and of an agent call, a `Result[T, E]`: `.ok` when it worked, `.err` of its error when it did not, read with `match` or `??`. A failed one never fails the run by itself. | — |
+| **result**, **reply** | The value of a command-like call (`sh`, `fs.*`, `afkd.*`) and of an agent call, a `result[T, E]`: `.ok` when it worked, `.err` of its error when it did not, read with `match` or `??`. A failed one never fails the run by itself. | — |
 | **scope**, **withable** | What `with` enters for one block (a worktree, a sandbox, an env overlay), and a call that returns one: `git.worktree(...)`, `sandbox(...)`, `env.vars(...)`. | the `in_*` steps |
 | **lane**, **capacity** | A queue, and how many runs it admits at once. | parallelism, width, "slots" for a lane's size |
 | **claim** | A tracker trigger taking one card, issue or merge request, handed to the kind's slots as a parameter. Also the verb: afkd *claims* an item. | thread |

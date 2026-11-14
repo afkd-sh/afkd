@@ -461,7 +461,7 @@ role = "worker"
 
   [[kind.setting]]
   name = "label"
-  type = "List[str]"
+  type = "list[str]"
 "#;
 
     /// The routing key a lowered agent names [`MANIFEST`]'s kind by.
@@ -1145,11 +1145,11 @@ main = true
 
   [[kind.reply]]
   name = "tags"
-  type = "List[str]"
+  type = "list[str]"
 
   [[kind.reply]]
   name = "lines"
-  type = "Map[int]"
+  type = "map[int]"
 "#;
 
     /// [`MANIFEST_V2`] installed as `@test/echoer` under `root`, `body` its executable, and
@@ -1271,7 +1271,7 @@ main = true
             ("score", r#""4""#.to_owned(), "int"),
             ("score", "4.5".to_owned(), "int"),
             ("score", "18446744073709551615".to_owned(), "int"),
-            ("tags", r#"["ok",3]"#.to_owned(), "List[str]"),
+            ("tags", r#"["ok",3]"#.to_owned(), "list[str]"),
             ("spent", "-1".to_owned(), "duration"),
             ("blocking", r#""true""#.to_owned(), "bool"),
             ("score", format!(r#"{{"pad":"{long}"}}"#), "int"),

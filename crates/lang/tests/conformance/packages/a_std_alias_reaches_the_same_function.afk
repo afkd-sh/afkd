@@ -22,7 +22,7 @@ count :: proc(path: str) -> int {
 }
 
 made :: proc() -> int {
-  std_fs.make_dir("キャッシュ") // error: expected int, found Result[nil, fs.Error] // note: made returns int (daemon.afk:24)
+  std_fs.make_dir("キャッシュ") // error: expected int, found result[nil, fs.Error] // note: made returns int (daemon.afk:24)
 }
 
 notes :: proc() -> str {

@@ -12,8 +12,8 @@ TEXT   :: float.to_str(0.5)
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    a: bool = PARSED // error: expected bool, found Result[int, int.Error]
-    b: bool = HALF // error: expected bool, found Result[float, float.Error]
+    a: bool = PARSED // error: expected bool, found result[int, int.Error]
+    b: bool = HALF // error: expected bool, found result[float, float.Error]
     c: int = TEXT // error: expected int, found str
     $ echo #{a} #{b} #{c} #{SHOWN}
   }

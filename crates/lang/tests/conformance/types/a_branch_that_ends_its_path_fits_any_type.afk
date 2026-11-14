@@ -6,7 +6,7 @@
 // `continue` that goes on with its next iteration.
 import "std:int"; import "std:io"
 
-lane_of :: proc(name: str) -> Result[int, str] {
+lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
     return .ok(1)
   }
@@ -21,7 +21,7 @@ lane :: proc(name: str) -> int {
   n
 }
 
-first :: proc(names: List[str]) -> str {
+first :: proc(names: list[str]) -> str {
   for name in names {
     word := if name == "" { break } else if name == "ops" { return name } else { name }
     io.println("skipping #{word}")
@@ -30,7 +30,7 @@ first :: proc(names: List[str]) -> str {
   label
 }
 
-tally :: proc(counts: List[str]) -> int {
+tally :: proc(counts: list[str]) -> int {
   total := 0
   for text in counts {
     n := match int.from_str(text) {

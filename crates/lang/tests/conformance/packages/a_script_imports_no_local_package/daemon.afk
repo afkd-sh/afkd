@@ -4,6 +4,6 @@
 // and its directory is not listed for a suggestion.
 import "shared" // error: a script is a single file: it cannot import the package "shared" // hint: copy what it needs into this file
 
-main :: proc(args: List[str]) {
+main :: proc(args: list[str]) {
   $ echo #{len(args)}
 }

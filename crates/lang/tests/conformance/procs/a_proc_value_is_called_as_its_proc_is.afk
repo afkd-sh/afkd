@@ -30,8 +30,8 @@ Hooks :: struct {
 
 Target :: schema {
   host:  str,
-  steps: List[proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool],
-  says:  List[proc(text: str, ~via: str, ~loud: bool = _) -> str],
+  steps: list[proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool],
+  says:  list[proc(text: str, ~via: str, ~loud: bool = _) -> str],
 }
 
 staging :: Target {

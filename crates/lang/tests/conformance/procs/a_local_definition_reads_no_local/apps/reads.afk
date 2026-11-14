@@ -1,6 +1,6 @@
 import "afkd"; import "std:env"; import "agent:claude"
 
-ship :: proc(model: str, paths: List[str]) {
+ship :: proc(model: str, paths: list[str]) {
   tag := "v1 — ünï"
   writer :: claude.agent(
     model=model, // error: parameter "model" cannot be read in a local definition // note: "writer" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
@@ -15,5 +15,5 @@ ship :: proc(model: str, paths: List[str]) {
     model // error: local proc "helper" cannot capture parameter "model" // hint: add a parameter to "helper" and pass model in
   }
   REGION_NAME :: env.get("REGION") ?? "eu-north"
-  writer("ship #{LABEL} to #{REGION_NAME}: #{helper()}") // warning: the Result[str, claude.Error] that writer(…) returns is never used // hint: match it, as in match writer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = writer(…)
+  writer("ship #{LABEL} to #{REGION_NAME}: #{helper()}") // warning: the result[str, claude.Error] that writer(…) returns is never used // hint: match it, as in match writer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = writer(…)
 }

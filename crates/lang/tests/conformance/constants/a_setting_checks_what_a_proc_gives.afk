@@ -13,7 +13,7 @@ relative :: proc() -> str {
 }
 
 /// The dirs a jail binds, one of them relative.
-mixed_dirs :: proc() -> List[str] {
+mixed_dirs :: proc() -> list[str] {
   [ "/srv/app", "cache/✓" ]
 }
 
