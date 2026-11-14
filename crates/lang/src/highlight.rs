@@ -270,18 +270,22 @@ fn is_constant_name(word: &str) -> bool {
         && parts.all(|part| !part.is_empty() && upper(part))
 }
 
-/// `[A-Z][a-z0-9]+(_[A-Z][a-z0-9]*)*`: a type's case, the grammar's `type-name`.
+/// `[A-Z][a-z0-9]+(_?[A-Z][a-z0-9]*)*`: a type's case, `Ada_Case` or `PascalCase`, the
+/// grammar's `type-name`. Every part between `_`s starts with a capital and holds only ASCII
+/// letters and digits, and the word's first capital is followed by a small letter or digit.
 fn is_type_name(word: &str) -> bool {
-    let tail = |part: &str| {
-        part.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    let humps = |part: &str| {
+        part.starts_with(|c: char| c.is_ascii_uppercase())
+            && part.bytes().all(|b| b.is_ascii_alphanumeric())
     };
     let mut parts = word.split('_');
     let first = parts.next().unwrap_or_default();
-    first.len() > 1
-        && first.starts_with(|c: char| c.is_ascii_uppercase())
-        && tail(&first[1..])
-        && parts.all(|part| part.starts_with(|c: char| c.is_ascii_uppercase()) && tail(&part[1..]))
+    humps(first)
+        && first
+            .as_bytes()
+            .get(1)
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && parts.all(humps)
 }
 
 /// Whether a byte cannot stand in the grammar's `CMD`, a command word: a blank, a shell

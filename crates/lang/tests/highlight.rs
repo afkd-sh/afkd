@@ -780,6 +780,63 @@ fn primitive_types_are_names_and_int_float_calls_stay_the_prelude() {
 }
 
 #[test]
+fn a_pascal_case_type_paints_as_a_type_where_it_is_declared_and_used() {
+    // A type named in `PascalCase` loads, so it paints as an `Ada_Case` one does, the
+    // grammar's `type-name`, at its declaration and at each use. A constant, a lone capital
+    // and a lower-case name paint by their own case.
+    use Role::*;
+    let src = "DeployTarget :: struct { host: str }\nHttpRequest :: struct { url: str }\nHttp2Request :: HttpRequest\nGIT_WRITES :: 3\nN :: 2\n\nsend :: proc(dest: DeployTarget, req: Http2Request) -> List[HttpRequest] {\n  target := DeployTarget{ host: \"日本 ✓\" }\n  count := GIT_WRITES + N\n  return [ HttpRequest{ url: dest.host } ]\n}\n";
+    assert_roles(
+        src,
+        &[
+            ("DeployTarget", 0, Identity),
+            ("DeployTarget", 1, Identity),
+            ("DeployTarget", 2, Identity),
+            ("HttpRequest", 0, Identity),
+            ("HttpRequest", 1, Identity),
+            ("HttpRequest", 2, Identity),
+            ("HttpRequest", 3, Identity),
+            ("Http2Request", 0, Identity),
+            ("Http2Request", 1, Identity),
+            ("GIT_WRITES", 1, Identity),
+            ("N", 1, Identity),
+            ("dest", 0, Plain),
+            ("target", 0, Plain),
+            ("count", 0, Plain),
+        ],
+    );
+}
+
+#[test]
+fn a_word_paints_as_a_type_by_its_case_alone() {
+    // A word is a type when a capital and a small letter or digit start it, with or without
+    // a `_` before each capital after: `Ada_Case`, `PascalCase`, and words in neither case
+    // such as `HttpAPI`. A word that opens on two capitals is a constant or nothing, and a
+    // word that starts small is a name.
+    use Role::*;
+    let src = "x := DeployTargetV2 + Deploy_TargetV2 + Http2 + Repo + Build_Report + X1 + SHA256SUM + HTTPRequest + mixedCase + lower_snake + Deploy_ + Ab + HttpAPI + Http_API\n";
+    assert_roles(
+        src,
+        &[
+            ("DeployTargetV2", 0, Identity),
+            ("Deploy_TargetV2", 0, Identity),
+            ("Http2", 0, Identity),
+            ("Repo", 0, Identity),
+            ("Build_Report", 0, Identity),
+            ("X1", 0, Identity),
+            ("SHA256SUM", 0, Identity),
+            ("HTTPRequest", 0, Plain),
+            ("mixedCase", 0, Plain),
+            ("lower_snake", 0, Plain),
+            ("Deploy_ ", 0, Plain),
+            ("Ab", 0, Identity),
+            ("HttpAPI", 0, Identity),
+            ("Http_API", 0, Identity),
+        ],
+    );
+}
+
+#[test]
 fn global_types_are_type_names_and_a_local_named_list_is_a_name() {
     // `List`, `Map` and `Result` paint as every type name does; a local named `list`, `map`
     // or `result` is a plain name, before a `[` too.

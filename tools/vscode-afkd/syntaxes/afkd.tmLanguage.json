@@ -284,7 +284,7 @@
     },
 
     "global-type": {
-      "comment": "The global types that take other types in brackets, List, Map and Result, painted as every Ada_Case type name is. A local named list, map or result keeps the ink.",
+      "comment": "The global types that take other types in brackets, List, Map and Result, painted as every type name is. A local named list, map or result keeps the ink.",
       "match": "(?<!\\.)\\b(List|Map|Result)\\b",
       "name": "entity.name.type.afkd"
     },
@@ -373,8 +373,8 @@
     },
 
     "type-name": {
-      "comment": "By case only: any Ada_Case word is a type, wherever it stands.",
-      "match": "\\b[A-Z][a-z0-9]+(?:_[A-Z][a-z0-9]*)*\\b",
+      "comment": "By case only: any Ada_Case or PascalCase word is a type, wherever it stands.",
+      "match": "\\b[A-Z][a-z0-9]+(?:_?[A-Z][a-z0-9]*)*\\b",
       "name": "entity.name.type.afkd"
     }
   }

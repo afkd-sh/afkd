@@ -9,7 +9,7 @@ It paints `//` and nesting `/* */` comments, the §2.5 reserved words (keywords,
 kinds, the prelude, and `match` where it opens a match, before the value it matches), the std package names (`fs`, `git`, `env`, `afkd.`,
 `claude.`), the primitive types (`str`, `int`, …) and `List[…]`, `Map[…]` and `Result[…]`, enum values (`.blocked`),
 the kind in `service(kind)`
-(a plugin's dotted kind included), names by their case (`Ada_Case` types,
+(a plugin's dotted kind included), names by their case (`Ada_Case` and `PascalCase` types,
 `UPPER_SNAKE` constants, the name before `::`), integers, durations, `true`/`false`,
 `"..."` strings and N-backtick multi-line strings with `#{...}` interpolation (`##{` stays
 literal), `$` command lines and their `\` continuations as shell (command words, flags,

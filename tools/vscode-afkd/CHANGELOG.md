@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0
+
+- A `PascalCase` word, `DeployTarget` or `Http2Request`, paints as a type,
+  `entity.name.type.afkd`, as an `Ada_Case` one does: a type's case is a capital and a small
+  letter or digit, then words that each start with a capital, with or without a `_` before it.
+
 ## 0.13.0
 
 - `continue`, which goes on with a `for`'s next iteration, paints as `break` does, a
