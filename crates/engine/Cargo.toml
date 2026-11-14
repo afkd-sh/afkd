@@ -23,7 +23,7 @@ afkd-lang.workspace = true
 # `float_roundtrip` parses a float back to the double `json.encode` wrote.
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
-# `std:hash`'s digest of a file (lang-v2 §14.13).
+# `fs.sha256`'s digest of a file (lang-v2 §14.13).
 sha2.workspace = true
 thiserror.workspace = true
 

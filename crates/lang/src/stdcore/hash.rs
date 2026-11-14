@@ -1,5 +1,5 @@
-//! `std:hash`'s digest of a text (lang-v2 §14.13), shared by a run and a call at load: the
-//! SHA-256 of its UTF-8 bytes, as the 64 lowercase hex digits `sha256sum` prints.
+//! The SHA-256 of a text, `str.sha256`'s (lang-v2 §14.13), shared by a run and a call at load:
+//! the digest of its UTF-8 bytes, as the 64 lowercase hex digits `sha256sum` prints.
 
 use sha2::{Digest, Sha256};
 

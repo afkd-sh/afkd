@@ -556,7 +556,7 @@ daemon.afk:1:8: error: unknown std package "std:filesystem"
 import "std:filesystem"
        ^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn
+  note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn
 == package/unknown_collection_core ==
 daemon.afk:1:8: error: unknown collection "core"
 import "core:daemn"
@@ -1820,7 +1820,7 @@ daemon.afk:3:8: error: std namespace fs is not a value
 daemon.afk:3:13: error: std namespace fs has no member "scrtch_dir"
   dir := fs.scrtch_dir
             ^^^^^^^^^^
-  hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock
+  hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, sha256, symlink, temp_dir and lock
 == check/fs_read_is_renamed ==
 daemon.afk:3:17: error: fs.read is now fs.read_file
   notes, err := fs.read("/srv/メモ — notes ✓.md")

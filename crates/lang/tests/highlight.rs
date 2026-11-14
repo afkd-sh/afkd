@@ -539,18 +539,6 @@ fn string_is_a_plain_name() {
 }
 
 #[test]
-fn hash_is_a_namespace_only_before_a_dot() {
-    // Like `os`, `hash` paints as the std package only when a `.` follows it.
-    let src = "key :: proc(hash: str) -> str {\n  digest := hash.sha256(hash)\n  if digest == hash { return hash }\n  return digest // 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "hash", 0), Role::Plain);
-    assert_eq!(role_of(src, "hash", 1), Role::Identity);
-    assert_eq!(role_of(src, "sha256", 0), Role::Plain);
-    assert_eq!(role_of(src, "hash", 2), Role::Plain);
-    assert_eq!(role_of(src, "hash", 3), Role::Plain);
-    assert_tiles(src);
-}
-
-#[test]
 fn re_is_a_namespace_only_before_a_dot() {
     // Like `os`, `re` paints as the std package only when a `.` follows it.
     let src = "scan :: proc(re: str) -> bool {\n  hit := re.match(re, \"日本 ✓\") ?? false\n  return hit // re\n}\n";

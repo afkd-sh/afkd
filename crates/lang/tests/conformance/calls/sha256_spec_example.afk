@@ -1,7 +1,7 @@
 // case: check
 // spec: 14.13, 3.7
 import "std:fs"
-import "std:hash"
+import "std:str"
 
 main :: proc(args: List[str]) {
   diff := $ git diff origin/master
@@ -9,10 +9,10 @@ main :: proc(args: List[str]) {
     .ok(out) => out.stdout
     .err(e) => fail("git diff: #{e.message}")
   }
-  key := hash.sha256(text)
+  key := str.sha256(text)
   seen := fs.read_file(".reviewed") ?? ""
   if key == seen { return }
-  match hash.sha256_file("dist/site — 日本.tar") {
+  match fs.sha256("dist/site — 日本.tar") {
     .ok(archive) => $ echo reviewing #{key} for #{archive}
     .err(err) => fail("cannot hash #{err.path}: #{err.message}")
   }

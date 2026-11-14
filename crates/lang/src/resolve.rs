@@ -3533,9 +3533,13 @@ pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
 /// `std` reads them, for an unknown name read as `name.member` or a bare unknown `member`:
 /// `svc.stop()` is `afkd.stop()`, and `read_line()` is `io.read_line()`. Where several
 /// namespaces hold one, the one the file imports is meant; where it imports none of them,
-/// each is named: `decode()` is `csv.decode()` or `json.decode()`.
+/// each is named: `decode()` is `csv.decode()` or `json.decode()`. A function one of them is
+/// meant for is named alone, however the file imports: `sha256()` is `str.sha256()`.
 pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String> {
-    let namespaces = stdlib::namespaces_of(member, std.agents());
+    let namespaces = stdlib::meant_namespace(member).map_or_else(
+        || stdlib::namespaces_of(member, std.agents()),
+        |ns| vec![ns],
+    );
     let imported: Vec<&str> = namespaces
         .iter()
         .copied()

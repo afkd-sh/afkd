@@ -54,7 +54,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [`hash`](#1413-hash), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [checksums](#1413-checksums), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages)
 15. [Daemon configuration](#15-daemon-configuration): [the `daemon` block](#151-the-daemon-block)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -294,7 +294,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or plugin leaf name, not as an `import … as` name, and not as a package directory's name.
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
-- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path`, `str`, `rnd`, `fn` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `re`, `math`, `csv`, `http`, `path`, `str`, `rnd`, `fn` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -1019,7 +1019,7 @@ A call that can fail returns its failure as a value, in a `Result[T, E]` (§2.13
 
 | Type | Fields | Returned by |
 | --- | --- | --- |
-| `fs.Error` | `message`, `path` | the `.err` of `fs.read_file`, `fs.list_dir`, `fs.glob` and `fs.stat`, and of the writes, `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` |
+| `fs.Error` | `message`, `path` | the `.err` of `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256`, and of the writes, `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` |
 | `git.Error` | `message` | the `.err` of the `git` reads and writes |
 | `afkd.Daemon_Error` | `message`, `service` | the `.err` of every `afkd.*` call |
 | `time.Error` | `message` | the `.err` of `time.parse` |
@@ -1027,7 +1027,6 @@ A call that can fail returns its failure as a value, in a `Result[T, E]` (§2.13
 | `float.Error` | `message` | the `.err` of `float.from_str` |
 | `bool.Error` | `message` | the `.err` of `bool.from_str` |
 | `json.Error` | `message`, `path` | the `.err` of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode` |
-| `hash.Error` | `message`, `path` | the `.err` of `hash.sha256_file` |
 | `re.Error` | `message` | the `.err` of `re.match`, `re.find_all` and `re.replace` |
 | `csv.Error` | `message`, `line`, `column` | the `.err` of `csv.decode` and `csv.decode_rows` |
 | `http.Error` | `message` | the `.err` of `http.get`, `http.post` and `http.request` |
@@ -1036,7 +1035,7 @@ A call that can fail returns its failure as a value, in a `Result[T, E]` (§2.13
 | `afkd.Error` | `message` | the `error` of an `afkd.Outcome` |
 | `claude.Error`, `codex.Error` | `message` | the `.err` of a call to a claude or a codex agent or session |
 
-- `message` is why the call failed, in words. `path` is the path as the call was given it: a file's for `fs` and `hash`, the JSON path for `json`. `service` names the service an `afkd` call named, and is `""` for a call that names none. `code` is the program's exit status, an int, and `stdout`, `stderr` and `duration` are what it gave before it failed, as an `afkd.Process_Result`'s are (§2.8). `line` and `column` are ints from 1, where the text a `csv` decoder read stops being CSV (§14.16). Every other field is a `str`.
+- `message` is why the call failed, in words. `path` is the path as the call was given it: a file's for `fs`, the JSON path for `json`. `service` names the service an `afkd` call named, and is `""` for a call that names none. `code` is the program's exit status, an int, and `stdout`, `stderr` and `duration` are what it gave before it failed, as an `afkd.Process_Result`'s are (§2.8). `line` and `column` are ints from 1, where the text a `csv` decoder read stops being CSV (§14.16). Every other field is a `str`.
 - An outcome's `error` is an `afkd.Error?`, tested against `nil`, which narrows it read off a local (§2.6), as an `E?` a config holds of its own is.
 - An `.err`'s error is read with `match` (§4.14). An error has no `ok`, only an `afkd.Process_Error` has a `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
 - An error type is an ordinary type, as §2.8's are: a parameter, a return value, a field, a `T?`.
@@ -2173,13 +2172,12 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 
 | Call | Returns |
 | --- | --- |
-| `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat` | `Result[str, fs.Error]`, `Result[List[str], fs.Error]` for the two listings, `Result[fs.Stat, fs.Error]` |
+| `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat`, `fs.sha256` | `Result[str, fs.Error]`, `Result[List[str], fs.Error]` for the two listings, `Result[fs.Stat, fs.Error]`, `Result[str, fs.Error]` |
 | `git.is_merged`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files` | `Result[bool, git.Error]`, `Result[str, git.Error]`, `Result[str?, git.Error]` (`nil` on a detached head), `Result[bool, git.Error]`, `Result[List[str], git.Error]` |
 | `afkd.get_capacity` | `Result[int, afkd.Daemon_Error]` |
 | `time.parse` | `Result[time.Time, time.Error]` |
 | `int.from_str`, `float.from_str`, `bool.from_str` | `Result[int, int.Error]`, `Result[float, float.Error]`, `Result[bool, bool.Error]` |
 | the `json` getters, `json.decode` | `Result[str?, json.Error]` and the like (`nil` where the path reaches nothing), `Result[List[str], json.Error]` for the list getters, `Result[T, json.Error]` for `json.decode(text, T)` |
-| `hash.sha256_file` | `Result[str, hash.Error]` |
 | `re.match`, `re.find_all`, `re.replace` | `Result[bool, re.Error]`, `Result[List[str], re.Error]`, `Result[str, re.Error]` |
 | `csv.decode`, `csv.decode_rows` | `Result[List[Map[str]], csv.Error]`, `Result[List[List[str]], csv.Error]` |
 | `http.get`, `http.post`, `http.request` | `Result[http.Response, http.Error]` |
@@ -4818,7 +4816,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | Import | Binds | Provides | Section |
 | --- | --- | --- | --- |
 | `import "afkd"` | `afkd` | the runtime's types, `afkd.Run`, `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error` and `afkd.Daemon_Error`, and the daemon's calls, `afkd.start`, `afkd.stop`, `afkd.restart`, `afkd.run`, `afkd.reload`, `afkd.quit`, `afkd.get_capacity`, `afkd.set_capacity` and `afkd.reset_capacity` | §2.8, §2.9, §14.6, §14.7 |
-| `import "std:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.list_dir`, `fs.glob`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.stat`, `fs.symlink`, `fs.temp_dir`, `fs.lock`, `fs.Stat`, `fs.Error` | §14.3 |
+| `import "std:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.list_dir`, `fs.glob`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.stat`, `fs.sha256`, `fs.symlink`, `fs.temp_dir`, `fs.lock`, `fs.Stat`, `fs.Error` | §14.3, §14.13 |
 | `import "std:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
 | `import "std:env"` | `env` | `env.get`, `env.vars` | §14.5 |
 | `import "std:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Error` | §14.8 |
@@ -4828,13 +4826,12 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.decode`, `json.encode`, `json.Error` | §14.10 |
 | `import "std:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
 | `import "std:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
-| `import "std:hash"` | `hash` | `hash.sha256`, `hash.sha256_file`, `hash.Error` | §14.13 |
 | `import "std:re"` | `re` | `re.match`, `re.find_all`, `re.replace`, `re.Error` | §14.14 |
 | `import "std:math"` | `math` | `math.round`, `math.floor`, `math.ceil`, `math.abs`, `math.pow`, `math.min`, `math.max`, `math.sum` | §14.15 |
 | `import "std:csv"` | `csv` | `csv.decode`, `csv.decode_rows`, `csv.encode`, `csv.Error` | §14.16 |
 | `import "std:http"` | `http` | `http.get`, `http.post`, `http.request`, `http.Response`, `http.Error` | §14.17 |
 | `import "std:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
-| `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper` | §14.19 |
+| `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.sha256` | §14.19, §14.13 |
 | `import "std:rnd"` | `rnd` | `rnd.int`, `rnd.float`, `rnd.uuid_v4` | §14.20 |
 | `import "std:fn"` | `fn` | `fn.map`, `fn.filter`, `fn.any`, `fn.all`, `fn.find`, `fn.sort_by`, `fn.compose`, `fn.partial` | §14.21 |
 | `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
@@ -4855,7 +4852,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 - **Retired spellings** are errors of the same kind, each naming the spelling to write and the import it needs: the bare `Process_Result` is `afkd.Process_Result`.
 - **`core` is `afkd`.** `import "core"` and `import "core:daemon"`, with or without `as`, are each an error at the whole import whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other old spellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is a retired spelling whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type.
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is an error whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
-- **The library is the `std` collection.** `import "core:fs"`, or any other of the nineteen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- **The library is the `std` collection.** `import "core:fs"`, or any other of the eighteen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - **A service kind is not a `core` package.** `import "core:daily"`, or any other of the seven kinds imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `service` import in its place, `as` and all: `write import "service:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afk
@@ -4891,14 +4888,14 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path but those below. Hint: `the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `core.Run is now afkd.Run`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the error is `core.Run is now rt.Run`, hint `write rt.Run`.
 - `"core" is "afkd" now`, and `"core:daemon" is "afkd" now`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
 - `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
 - `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`.
-- `"core:fs" is "std:fs" now`, and the same for each of the nineteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- `"core:fs" is "std:fs" now`, and the same for each of the eighteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - `"core:daily" is not a core package: service kind daily is in the service collection`, for any of the seven kinds imported from `core`. Hint: `write import "service:daily"`, with the import's `as` when it has one.
 - `"vendor:claude" is "agent:claude" now`, and the same for `codex`, at the whole import, a retired spelling of the `agent` import. Hint: `write import "agent:claude"`, with the import's `as` when it has one, as in `write import "agent:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `"core:schedule" was split so that each schedule kind is its own package` (§11.1).
@@ -4916,7 +4913,7 @@ A name that is not dotted resolves to the first of these that has it:
 - **No shadowing.** A local or a local definition never reuses a name of levels 1 to 4 that is visible where it is declared (§4.3, §5.6).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` or the type `shared.Step` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
-- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `json`, `io`, `os`, `hash`, `re`, `math`, `csv`, `http`, `path` or `str`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
+- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `json`, `io`, `os`, `re`, `math`, `csv`, `http`, `path` or `str`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
 - A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
 
 **Errors**
@@ -5251,7 +5248,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | --- | --- | --- | --- |
 | the prelude | nothing: built in | `sh`, `exec`, `sandbox`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
 | `afkd` | `afkd` | the runtime's types, and the running daemon: its services, itself and its lanes | §2.8, §14.6, §14.7 |
-| `std:fs` | `fs` | files and directories | §14.3 |
+| `std:fs` | `fs` | files and directories, and their checksums | §14.3, §14.13 |
 | `std:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
 | `std:env` | `env` | the daemon's environment, and overlays for child processes | §14.5 |
 | `std:time` | `time` | the clock, waiting, and dates: formatting, parsing and arithmetic | §14.8 |
@@ -5261,13 +5258,12 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:json` | `json` | values out of JSON text, and JSON text of values | §14.10 |
 | `std:io` | `io` | the terminal: reading a line, printing | §14.11 |
 | `std:os` | `os` | the host: its platform, its name and the programs on its `PATH` | §14.12 |
-| `std:hash` | `hash` | checksums of text and files | §14.13 |
 | `std:re` | `re` | text: matching and replacing by regular expression | §14.14 |
 | `std:math` | `math` | numbers: rounding, absolute values, powers, and a list's least, greatest and total | §14.15 |
 | `std:csv` | `csv` | text: comma-separated values, read and written | §14.16 |
 | `std:http` | `http` | the web: requests to HTTP APIs | §14.17 |
 | `std:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
-| `std:str` | `str` | text: splitting, joining, trimming, replacing, searching and changing case | §14.19 |
+| `std:str` | `str` | text: splitting, joining, trimming, replacing, searching, changing case and hashing | §14.19, §14.13 |
 | `std:rnd` | `rnd` | randomness: a whole number in a range, a fraction and a version 4 UUID | §14.20 |
 | `std:fn` | `fn` | procs over lists: mapping, filtering, testing, finding and sorting by a key, and composing two procs | §14.21 |
 | `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.22 |
@@ -5402,6 +5398,7 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 | `fs.move(from: str, to: str) -> Result[nil, fs.Error]` | moves a file or a directory to `to` | no |
 | `fs.append_file(path: str, text: str) -> Result[nil, fs.Error]` | adds `text` at the file's end, creating a missing file | no |
 | `fs.stat(path: str) -> Result[fs.Stat, fs.Error]` | the entry's size, modified time and kind; or the error of why it could not be read | no |
+| `fs.sha256(path: str) -> Result[str, fs.Error]` | the SHA-256 of the file's bytes; or the error of why it could not be read | no |
 | `fs.symlink(target: str, link: str) -> Result[nil, fs.Error]` | makes `link` a symbolic link to `target`, replacing a link already there | no |
 | `fs.temp_dir() -> afkd.Scope` | a withable: runs its block in a new directory, removed after it | no |
 | `fs.lock(path: str) -> afkd.Scope` | a withable: holds an exclusive lock on the file `path` for its block | no |
@@ -5418,11 +5415,12 @@ The loop prints `api`, `docs`, `web` and `édition`, in that order, since `é` s
 - **A copy's or a move's error** names the side that failed in its `path`: `no such file` for a missing `from`; `no such directory` for a missing parent of `to`, `already exists` for a directory onto anything, `is a directory` for a file onto a directory, and `cannot copy a directory into itself` or `cannot move a directory into itself`, all on `to`. `fs.copy` onto `from` itself, through a link or a hard link too, is `from and to are the same file`, and the file is left whole. `permission denied`, or the host's text, is on whichever side refused.
 - **`fs.append_file`** adds `text` as UTF-8 at the file's end, creating a missing file, as a shell's `>>` does. It never creates a missing parent. Its errors are `fs.write_file`'s.
 - **`fs.stat`** reads the entry itself and does not follow a link. An `fs.Stat` has the fields `size`, an `int` of bytes, `modified`, a `time.Time` in whole seconds, and `is_file`, `is_dir` and `is_link`, `bool`s of which at most one is true: none is for a fifo, a socket or a device. It does not compare and does not interpolate. A failed `fs.stat` is an `.err`, since there is no entry to describe, and its error is `fs.read_file`'s, `no such file` among them.
+- **`fs.sha256`** gives the file's checksum, its bytes read in pieces, and its error is `fs.read_file`'s (§14.13).
 - **`fs.symlink`** writes `target` as given, so a relative target is relative to the link's own directory, as with `ln -s`. A link already at `link` is replaced in one rename, as `ln -sfn` replaces it. Any other entry there is `already exists`. The error's `path` is `link`.
 - **`with fs.temp_dir()`** makes `temp-<n>` under the run's scratch dir, the first `n` free from 1, and moves the current directory into it for the block (§17.3). A sandbox always binds the scratch dir read-write (§8.2). `with` binds no name, so the block reaches the directory as its current one: `path.abs(".")` names it, and a path taken before the `with` needs `path.abs` first. The directory and all in it are removed when the block ends, however it ends. One that cannot be removed is reported as an `[ERR]` line, and the block's outcome stands.
 - **`with fs.lock(path)`** opens the file `path`, creating it and never truncating it, and holds an exclusive `flock` on it for the block. Every process that locks the same file waits for it: another run, another service, another daemon. A lock held elsewhere is tried again every 25ms, and the first miss is reported as a `[lock] wait <path>` line. Waiters are not served in order. A block inside another on the same file, its path resolved, goes straight through, as a held lane does, so a proc that locks can call another that locks the same file. The two must name it alike once joined to the current directory: a block that reaches the file another way, through `..` or a linked directory, waits on its own lock until a stop. Parallel branches that each take the lock still wait for each other. The file is left in place after the block, since removing it would race a waiter that has it open.
 - **The withables return an `afkd.Scope`, not an error**, so a withable that cannot be set up fails the run at the `with`, its block not run, as `git.worktree` does.
-- **The writes are nodes of the run tree** (§17.7), labelled with the operation and its paths as given: `copy <from> <to>`, `move <from> <to>`, `append_file <path>`, `symlink <target> <link>`. `with fs.temp_dir()` is a node labelled `temp_dir` and the directory it made, and `with fs.lock(…)` one labelled `lock` and its path. `fs.list_dir`, `fs.glob` and `fs.stat` open none.
+- **The writes are nodes of the run tree** (§17.7), labelled with the operation and its paths as given: `copy <from> <to>`, `move <from> <to>`, `append_file <path>`, `symlink <target> <link>`. `with fs.temp_dir()` is a node labelled `temp_dir` and the directory it made, and `with fs.lock(…)` one labelled `lock` and its path. `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256` open none.
 
 <!-- validate: steps -->
 ```afk
@@ -5488,9 +5486,9 @@ main :: proc(args: List[str]) {
 
 **Errors**
 
-- `expected str, found Result[str, fs.Error]`, for `fs.read_file(p)` where its text is expected, and `fs.read_file(p) gives one Result[str, fs.Error], not 2 values` for `text, err := fs.read_file(p)` (§4.3). Hint: `match it: match fs.read_file(p) { .ok(text) => …; .err(err) => … }`. `fs.list_dir`, `fs.glob` and `fs.stat` read the same.
+- `expected str, found Result[str, fs.Error]`, for `fs.read_file(p)` where its text is expected, and `fs.read_file(p) gives one Result[str, fs.Error], not 2 values` for `text, err := fs.read_file(p)` (§4.3). Hint: `match it: match fs.read_file(p) { .ok(text) => …; .err(err) => … }`. `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256` read the same.
 - `fs.read is now fs.read_file`. Hint: `write fs.read_file`.
-- `std namespace fs has no member "<name>"`. Hint: the member it is close to, `did you mean "glob"?` for `fs.globb`, or else `its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock`.
+- `std namespace fs has no member "<name>"`. Hint: the member it is close to, `did you mean "glob"?` for `fs.globb`, or else `its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, sha256, symlink, temp_dir and lock`.
 - `missing argument to of fs.copy`, for `fs.copy(from)`, and `missing argument link of fs.symlink`, for `fs.symlink(target)`.
 - `expected str, found int`, with the note `parameter pattern of fs.glob takes a str`, for `fs.glob(3)`. Hint: `write "3"`.
 - `fs.Stat has no field "<field>"`. Hint: `its fields are size, modified, is_file, is_dir and is_link`.
@@ -6341,24 +6339,21 @@ main :: proc(args: List[str]) {
 - `unknown name "hostname"`, for a bare `hostname()`. Hint: `did you mean "os.hostname()"?`, with the file's `as` name for `std:os`. A bare `platform` or `which` reads the same, its hint naming it.
 - `os is not imported in this file` (§12.5).
 
-### 14.13 `hash`
+### 14.13 Checksums
 
-| Signature | Does | At load |
-| --- | --- | --- |
-| `hash.sha256(text: str) -> str` | the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits | yes |
-| `hash.sha256_file(path: str) -> Result[str, hash.Error]` | the SHA-256 of the file's bytes; or the error of why it could not be read | no |
+`str.sha256(text)` (§14.19) and `fs.sha256(path)` (§14.3) give SHA-256 checksums, so a job that skips unchanged work needs no `sha256sum`.
 
 - **The digest** is what `sha256sum` prints: 64 lowercase hex digits.
-- **`hash.sha256` hashes the string's bytes exactly**, with nothing added. So `hash.sha256("abc")` is `printf %s abc | sha256sum`, not `echo abc | sha256sum`, whose line ends in a newline.
-- **`hash.sha256_file` reads the file in pieces** and hashes each piece as it comes, so a file of any size is never held in memory whole.
+- **`str.sha256` hashes the string's bytes exactly**, with nothing added. So `str.sha256("abc")` is `printf %s abc | sha256sum`, not `echo abc | sha256sum`, whose line ends in a newline.
+- **`fs.sha256` reads the file in pieces** and hashes each piece as it comes, so a file of any size is never held in memory whole.
 - **It hashes the file's bytes, not its text**, so a binary or non-UTF-8 file is fine: unlike `fs.read_file`, it has no `not UTF-8 text` error.
 - **The path is relative to the current directory**, as `fs`'s paths are (§14.1). The error's `path` is the path as the call was given it.
-- **Its error's `message` is the bare reason**, as `fs.read_file`'s is: `no such file`, `permission denied`, `is a directory`, or the host's own text. A file it cannot read is an `.err`.
-- **`hash.sha256` cannot fail**, so it returns no error. `hash.sha256_file` returns a result, read with `match` or `??` (§4.13). Neither opens a node in the run tree.
+- **Its error is an `fs.Error`**, whose `message` is the bare reason, as `fs.read_file`'s is: `no such file`, `permission denied`, `is a directory`, or the host's own text. A file it cannot read is an `.err`.
+- **`str.sha256` cannot fail**, so it returns no error. `fs.sha256` returns a result, read with `match` or `??` (§4.13). Neither opens a node in the run tree.
 
 ```afk
 import "std:fs"
-import "std:hash"
+import "std:str"
 
 main :: proc(args: List[str]) {
   diff := $ git diff origin/master
@@ -6366,10 +6361,10 @@ main :: proc(args: List[str]) {
     .ok(out) => out.stdout
     .err(e) => fail("git diff: #{e.message}")
   }
-  key := hash.sha256(text)
+  key := str.sha256(text)
   seen := fs.read_file(".reviewed") ?? ""
   if key == seen { return }
-  match hash.sha256_file("dist/site — 日本.tar") {
+  match fs.sha256("dist/site — 日本.tar") {
     .ok(archive) => $ echo reviewing #{key} for #{archive}
     .err(err) => fail("cannot hash #{err.path}: #{err.message}")
   }
@@ -6379,15 +6374,15 @@ main :: proc(args: List[str]) {
 
 **Errors**
 
-- `missing argument text of hash.sha256`, for `hash.sha256()`, and `missing argument path of hash.sha256_file`, for `hash.sha256_file()`.
-- `expected str, found int`, with the note `parameter text of hash.sha256 takes a str`, for a text of another type, such as `hash.sha256(42)`. Hint: `write "42"` for that literal.
-- `expected str, found Result[str, hash.Error]`, for `hash.sha256_file(p)` where a string is expected, and `hash.sha256_file(p) gives one Result[str, hash.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match hash.sha256_file(p) { .ok(digest) => …; .err(err) => … }`.
-- `Result[str, hash.Error] values cannot be compared`, for `hash.sha256_file(p) == nil` (§2.13).
-- `std namespace hash has no member "<name>"`. Hint: the member it is close to, `did you mean "sha256"?` for `hash.sha265` and `did you mean "sha256_file"?` for `hash.sha256file`, or else `its members are sha256 and sha256_file`.
-- `hash.sha256 is a function`, for `hash.sha256` read without a call. Hint: `call it: hash.sha256(…)`.
-- `hash.Error has no field "code"`. Hint: `its fields are message and path`.
-- `unknown name "sha256"`, for a bare `sha256(…)`. Hint: `did you mean "hash.sha256()"?`, with the file's `as` name for `std:hash`. A bare `sha256_file` reads the same, its hint naming it.
-- `hash is not imported in this file` (§12.5).
+- `missing argument text of str.sha256`, for `str.sha256()`, and `missing argument path of fs.sha256`, for `fs.sha256()`.
+- `expected str, found int`, with the note `parameter text of str.sha256 takes a str`, for a text of another type, such as `str.sha256(42)`. Hint: `write "42"` for that literal.
+- `expected str, found Result[str, fs.Error]`, for `fs.sha256(p)` where a string is expected, and `fs.sha256(p) gives one Result[str, fs.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match fs.sha256(p) { .ok(digest) => …; .err(err) => … }`.
+- `Result[str, fs.Error] values cannot be compared`, for `fs.sha256(p) == nil` (§2.13).
+- `std namespace str has no member "sha265"`, for `str.sha265`, and `std namespace fs has no member "sha265"`, for `fs.sha265`. Hint: `did you mean "sha256"?`.
+- `str.sha256 is a function`, for `str.sha256` read without a call. Hint: `call it: str.sha256(…)`.
+- `fs.Error has no field "code"`. Hint: `its fields are message and path`.
+- `unknown name "sha256"`, for a bare `sha256(…)`. Hint: `did you mean "str.sha256()"?`, with the file's `as` name for `std:str`. `fs` holds a `sha256` too, but a bare call reads as a text's digest, so the hint names `str.sha256` alone, whatever the file imports.
+- `str is not imported in this file` and `fs is not imported in this file` (§12.5).
 
 ### 14.14 `re`
 
@@ -6704,6 +6699,7 @@ main :: proc(args: List[str]) {
 | `str.ends_with(s: str, suffix: str) -> bool` | whether `s` ends with `suffix` | yes |
 | `str.lower(s: str) -> str` | `s` in lower case, by Unicode's case mapping | yes |
 | `str.upper(s: str) -> str` | `s` in upper case, by Unicode's case mapping | yes |
+| `str.sha256(text: str) -> str` | the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits | yes |
 
 - **They keep every character.** A string is UTF-8, and a character is a Unicode scalar value, the unit `len` counts (§2.2). Matching is exact, with no case folding and no normalization: `str.contains("ABC", "b")` is `false`, and a precomposed `é` does not match `e` followed by U+0301.
 - **`str.split` cuts at every `sep`**, left to right and without overlap, and gives one more item than `sep` occurs: `str.split("a,b,,c", ",")` is `[ "a", "b", "", "c" ]`, and `str.split("", ",")` is `[ "" ]`. So `str.join(str.split(s, sep), sep)` is `s` again. An empty `sep` gives the characters: `str.split("日本ü", "")` is `[ "日", "本", "ü" ]`, and `str.split("", "")` is `[ ]`. A run of spaces is not one separator, so `str.split("a  b", " ")` is `[ "a", "", "b" ]`.
@@ -6713,7 +6709,8 @@ main :: proc(args: List[str]) {
 - **`str.replace` replaces every `old`**, left to right and without overlap: `str.replace("aaa", "aa", "b")` is `"ba"`. An empty `old` puts `new` before every character and at the end: `str.replace("abc", "", "-")` is `"-a-b-c-"`.
 - **`str.contains`, `str.starts_with` and `str.ends_with` find an empty `sub`, `prefix` or `suffix`** in every string, `""` included.
 - **`str.lower` and `str.upper` use Unicode's default case mapping**, with no locale's: `str.upper("straße")` is `"STRASSE"`, longer than what it was given, `str.lower("ΟΔΟΣ")` is `"οδος"` with a final sigma, and `str.lower("İ")` is `"i̇"`, an `i` and a combining dot.
-- **None of the ten can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
+- **`str.sha256`** gives the checksum of the string's UTF-8 bytes (§14.13).
+- **None of the eleven can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
 - **A file that imports `std:str` cannot also name a local, a parameter or a local definition `str`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "std:str" as text`, and call `text.trim(…)`.
 
 ```afk
@@ -6739,10 +6736,10 @@ main :: proc(args: List[str]) {
 - `expected str, found int`, with the note `parameter s of str.split takes a str`, for text of another type, such as `str.split(42, ",")`. Hint: `write "42"` for that literal.
 - `str.trim takes 1 positional argument`, for a second argument to `str.trim`. Hint: `remove the extra argument`.
 - `expected int, found List[str]`, for `n: int = str.lines(s)`, with the note `local n is declared here (<file>:<line>)`.
-- `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, replace, contains, starts_with, ends_with, lower and upper`.
+- `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, replace, contains, starts_with, ends_with, lower, upper and sha256`.
 - `str.trim is a function`, for `str.trim` read without a call. Hint: `call it: str.trim(…)`.
 - `"str" is already declared`, for a local or a parameter named `str` in a file that imports `std:str`, with the note `the imported std package str is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
-- `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `std:str`. A bare `lines`, `trim`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `std:str` and not `std:path`, `did you mean "path.join()"?` in one that imports only `std:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `std:re`, `did you mean "re.replace()" or "str.replace()"?`.
+- `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `std:str`. A bare `lines`, `trim`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `std:str` and not `std:path`, `did you mean "path.join()"?` in one that imports only `std:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `std:re`, `did you mean "re.replace()" or "str.replace()"?`. A bare `sha256(…)` hints `did you mean "str.sha256()"?` (§14.13).
 - `expected a list, found str`, for a bare `contains(…)` given a string, such as `contains("abc", "b")`: a bare `contains` is the prelude's, which tests a list's items (§14.2). Hint: `did you mean "str.contains()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file`.
 - `unknown name "str"`, for `str.trim(…)` in a file that imports `std:str` under another name. Hint: `this file imports "std:str" as text: write text.trim`.
 - `str is not imported in this file` (§12.5).

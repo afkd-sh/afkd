@@ -1,6 +1,6 @@
 // case: check
 // spec: 3.4, 14
-// Each of the library's nineteen packages loads from its `std:` path under an `as` name,
+// Each of the library's eighteen packages loads from its `std:` path under an `as` name,
 // which reads the package's functions and names its types as its own name would.
 import "std:bool" as flag
 import "std:csv" as sheet
@@ -9,7 +9,6 @@ import "std:float" as real
 import "std:fn" as each
 import "std:fs" as files
 import "std:git" as repo
-import "std:hash" as digest
 import "std:http" as web
 import "std:int" as whole
 import "std:io" as term
@@ -30,7 +29,6 @@ Errors :: struct {
   real:  real.Error?,
   flag:  flag.Error?,
   js:    js.Error?,
-  hash:  digest.Error?,
   regex: regex.Error?,
   sheet: sheet.Error?,
   web:   web.Error?,
@@ -52,7 +50,7 @@ main :: proc() {
   dir := paths.join([environ.get("HOME") ?? "/srv", "キャッシュ ✓"])
   term.println(text.upper("hej — 日本 #{dir}"))
   term.println(host.platform())
-  term.println(digest.sha256("日本 ✓"))
+  term.println(text.sha256("日本 ✓"))
   term.println(regex.replace("[0-9]+", "build 42 — ビルド", "N") ?? "")
   term.println(sheet.encode([["名前", "price"], ["茶", "1.5"]]))
   term.println(js.encode(["日本", "✓"]))
@@ -73,7 +71,6 @@ main :: proc() {
     real:  nil,
     flag:  nil,
     js:    nil,
-    hash:  nil,
     regex: nil,
     sheet: nil,
     web:   nil,

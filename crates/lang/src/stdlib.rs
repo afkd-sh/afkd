@@ -858,6 +858,17 @@ static FUNCTIONS: &[StdFn] = &[
             "the entry's size, modified time and kind; or the error of why it could not be read",
         )
     },
+    // §14.13
+    StdFn {
+        error: Some(StdError::Of("fs")),
+        ..fun(
+            Some("fs"),
+            "sha256",
+            &[pos("path", StdTy::Str)],
+            Some(StdTy::Str),
+            "the SHA-256 of the file's bytes; or the error of why it could not be read",
+        )
+    },
     effect(
         Some("fs"),
         "symlink",
@@ -1385,24 +1396,6 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::OptStr),
         "the path of program `name` on `PATH`; `nil` when it is not there",
     ),
-    // §14.13
-    loads(fun(
-        Some("hash"),
-        "sha256",
-        &[pos("text", StdTy::Str)],
-        Some(StdTy::Str),
-        "the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits",
-    )),
-    StdFn {
-        error: Some(StdError::Of("hash")),
-        ..fun(
-            Some("hash"),
-            "sha256_file",
-            &[pos("path", StdTy::Str)],
-            Some(StdTy::Str),
-            "the SHA-256 of the file's bytes; or the error of why it could not be read",
-        )
-    },
     // §14.14
     StdFn {
         error: Some(StdError::Of("re")),
@@ -1704,6 +1697,14 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Str),
         "`s` in upper case, by Unicode's case mapping",
     )),
+    // §14.13
+    loads(fun(
+        Some("str"),
+        "sha256",
+        &[pos("text", StdTy::Str)],
+        Some(StdTy::Str),
+        "the SHA-256 of `text`'s UTF-8 bytes, as 64 lowercase hex digits",
+    )),
     // §14.20
     fun(
         Some(RND),
@@ -1873,6 +1874,19 @@ pub(crate) fn namespaces_of(name: &str, agents: &'static [AgentDecl]) -> Vec<&'s
         .filter(|f| f.name == name)
         .filter_map(|f| f.ns)
         .collect()
+}
+
+/// The namespace a did-you-mean names alone for a function several namespaces hold, where a
+/// bare call means one: `sha256(…)` hashes a text, as other languages' `sha256` does, so it is
+/// `str.sha256`, not `fs.sha256`, which takes a path (§14.13).
+const MEANT: [(&str, &str); 1] = [("sha256", "str")];
+
+/// The namespace [`MEANT`] gives function `name`, for a did-you-mean.
+pub(crate) fn meant_namespace(name: &str) -> Option<&'static str> {
+    MEANT
+        .iter()
+        .find(|(fun, _)| *fun == name)
+        .map(|(_, ns)| *ns)
 }
 
 /// What `os.platform()` gives (§14.12): the system afkd was built for, `"linux"`, `"macos"`
@@ -2141,11 +2155,6 @@ mod tests {
             assert!(lookup(None, name).is_none(), "{name}");
             assert_eq!(namespaces_of(name, agent::fixture()), ["os"], "{name}");
         }
-        assert_eq!(members("hash", agent::fixture()), ["sha256", "sha256_file"]);
-        for name in ["sha256", "sha256_file"] {
-            assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name, agent::fixture()), ["hash"], "{name}");
-        }
         assert_eq!(
             members("re", agent::fixture()),
             ["match", "find_all", "replace"]
@@ -2207,6 +2216,7 @@ mod tests {
             "ends_with",
             "lower",
             "upper",
+            "sha256",
         ];
         assert_eq!(members("str", agent::fixture()), text);
         for name in text.into_iter().filter(|name| *name != "contains") {
@@ -2215,12 +2225,16 @@ mod tests {
         assert!(lookup(None, "contains").is_some());
         for name in text
             .into_iter()
-            .filter(|name| !["join", "replace"].contains(name))
+            .filter(|name| !["join", "replace", "sha256"].contains(name))
         {
             assert_eq!(namespaces_of(name, agent::fixture()), ["str"], "{name}");
         }
         assert_eq!(namespaces_of("join", agent::fixture()), ["path", "str"]);
         assert_eq!(namespaces_of("replace", agent::fixture()), ["re", "str"]);
+        // Both hash, but a bare `sha256(…)` means the text's.
+        assert_eq!(namespaces_of("sha256", agent::fixture()), ["fs", "str"]);
+        assert_eq!(meant_namespace("sha256"), Some("str"));
+        assert_eq!(meant_namespace("join"), None);
         assert_eq!(
             members("http", agent::fixture()),
             ["get", "post", "request"]
@@ -2293,6 +2307,11 @@ mod tests {
                 vec![result(Type::FsStat, "fs")],
             ),
             (
+                "sha256",
+                vec![string("path")],
+                vec![result(Type::String, "fs")],
+            ),
+            (
                 "symlink",
                 vec![string("target"), string("link")],
                 vec![fs_error.clone()],
@@ -2322,6 +2341,7 @@ mod tests {
                 "move",
                 "append_file",
                 "stat",
+                "sha256",
                 "symlink",
                 "temp_dir",
                 "lock"
@@ -2386,6 +2406,7 @@ mod tests {
                 (Some("fs"), "list_dir", StdError::Of("fs")),
                 (Some("fs"), "glob", StdError::Of("fs")),
                 (Some("fs"), "stat", StdError::Of("fs")),
+                (Some("fs"), "sha256", StdError::Of("fs")),
                 (Some("afkd"), "get_capacity", StdError::Daemon),
                 (Some("git"), "fetch", StdError::Process),
                 (Some("git"), "is_merged", StdError::Of("git")),
@@ -2404,7 +2425,6 @@ mod tests {
                 (Some("json"), "strings", StdError::Of("json")),
                 (Some("json"), "ints", StdError::Of("json")),
                 (Some("json"), "decode", StdError::Of("json")),
-                (Some("hash"), "sha256_file", StdError::Of("hash")),
                 (Some("re"), "match", StdError::Of("re")),
                 (Some("re"), "find_all", StdError::Of("re")),
                 (Some("re"), "replace", StdError::Of("re")),
@@ -2823,27 +2843,27 @@ mod tests {
     }
 
     #[test]
-    fn hash_digests_take_a_text_or_a_path() {
-        // `hash.sha256` cannot fail; `hash.sha256_file` returns a result holding a
-        // `hash.Error`, as `fs.read_file` does (§14.13).
-        for (name, param, error) in [
-            ("sha256", "text", None),
-            ("sha256_file", "path", Some(StdError::Of("hash"))),
+    fn sha256_takes_a_text_or_a_path() {
+        // `str.sha256` cannot fail; `fs.sha256` returns a result holding the `fs.Error`
+        // every `fs` read gives (§14.13).
+        for (ns, param, error) in [
+            ("str", "text", None),
+            ("fs", "path", Some(StdError::Of("fs"))),
         ] {
-            let digest = lookup(Some("hash"), name).unwrap();
-            assert_eq!(digest.error, error, "{name}");
+            let digest = lookup(Some(ns), "sha256").unwrap();
+            assert_eq!(digest.error, error, "{ns}");
             let sig = digest.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(
                 shapes,
                 [(param, Some(&Type::String), false, Presence::Required)],
-                "hash.{name}"
+                "{ns}.sha256"
             );
         }
-        let text = lookup(Some("hash"), "sha256").unwrap().signature();
+        let text = lookup(Some("str"), "sha256").unwrap().signature();
         assert_eq!(text.rets, [Type::String]);
-        let file = lookup(Some("hash"), "sha256_file").unwrap().signature();
-        assert_eq!(file.rets, [result(Type::String, "hash")]);
+        let file = lookup(Some("fs"), "sha256").unwrap().signature();
+        assert_eq!(file.rets, [result(Type::String, "fs")]);
     }
 
     #[test]
@@ -3213,7 +3233,6 @@ mod tests {
                 "bool.parse_str",
                 "os.platform",
                 "os.hostname",
-                "hash.sha256",
                 "re.match",
                 "re.find_all",
                 "re.replace",
@@ -3242,6 +3261,7 @@ mod tests {
                 "str.ends_with",
                 "str.lower",
                 "str.upper",
+                "str.sha256",
                 "fn.map",
                 "fn.filter",
                 "fn.any",

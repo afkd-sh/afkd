@@ -14,8 +14,8 @@ daemon_of :: proc(fs: str, env: Map[str], time: int) -> str {
   "#{len(webhook)}"
 }
 
-every_std_name :: proc(os: str, hash: int) -> str {
-  re := "#{os} #{hash}"
+every_std_name :: proc(os: str, rnd: int) -> str {
+  re := "#{os} #{rnd}"
   math := [ re ]
   csv := len(math)
   http := { path: re }

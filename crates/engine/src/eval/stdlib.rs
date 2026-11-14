@@ -6,8 +6,8 @@
 //! `time` calls but `time.sleep`, the json getters, `json.decode` and `json.encode`,
 //! `afkd.get_capacity` in a daemon's run, `io.read_line`, which asks the run's reporter,
 //! `io.print`, `io.println` and `io.eprintln`, which write through the command seam,
-//! `os.platform`, `os.hostname` and `os.which`, which read the host seam, `hash.sha256` and
-//! `hash.sha256_file`, which reads through the file seam, the `re`, `math`, `csv` and `str`
+//! `os.platform`, `os.hostname` and `os.which`, which read the host seam, `str.sha256` and
+//! `fs.sha256`, which reads through the file seam, the `re`, `math`, `csv` and other `str`
 //! calls, the `path` calls, of which `path.home` reads the host seam, and the `rnd` calls,
 //! which draw from the random seam, open no node. A script's `afkd` call on a service or a
 //! lane opens a `Lifecycle` node around the request its reporter sends to the daemon. The
@@ -73,17 +73,12 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `hash.sha256_file(path)`'s result (§14.13): `.ok` of the SHA-256 of the file's bytes,
-    /// read in pieces, or `.err` of the `hash.Error` of why it could not be read, worded as
+    /// `fs.sha256(path)`'s result (§14.13): `.ok` of the SHA-256 of the file's bytes, read in
+    /// pieces, or `.err` of the `fs.Error` of why it could not be read, worded as
     /// `fs.read_file`'s. A fault is an argument the checker rules out.
-    fn hash_sha256_file(
-        &self,
-        frame: &mut Frame,
-        args: &[Arg],
-        ctx: &RunContext,
-    ) -> Result<Val, Fault> {
+    fn fs_sha256(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [path] = self.bind(frame, args, ["path"], ctx)?;
-        let given = string(frame, path, "hash.sha256_file's path")?;
+        let given = string(frame, path, "fs.sha256's path")?;
         let path = ctx.resolve_path(&given);
         let digest = self.seams.fs.open(&path).and_then(hash::sha256_read);
         Ok(outcome(match digest {
@@ -697,12 +692,11 @@ impl Evaluator<'_, '_> {
                 let name = string(frame, name, "os.which's name")?;
                 Ok(self.os_which(&name, ctx))
             }
-            (Some("hash"), "sha256") => {
+            (Some("str"), "sha256") => {
                 let [text] = self.bind(frame, args, ["text"], ctx)?;
-                let text = string(frame, text, "hash.sha256's text")?;
+                let text = string(frame, text, "str.sha256's text")?;
                 Ok(Val::Str(stdcore::hash::sha256_text(&text)))
             }
-            (Some("hash"), "sha256_file") => self.hash_sha256_file(frame, args, ctx),
             (Some("re"), "match") => {
                 let [pattern, text] = self.bind(frame, args, ["pattern", "s"], ctx)?;
                 let pattern = string(frame, pattern, "re.match's pattern")?;
@@ -798,6 +792,7 @@ impl Evaluator<'_, '_> {
             (Some("fs"), "list_dir") => self.fs_list_dir(frame, args, ctx),
             (Some("fs"), "glob") => self.fs_glob(frame, args, ctx),
             (Some("fs"), "stat") => self.fs_stat(frame, args, ctx),
+            (Some("fs"), "sha256") => self.fs_sha256(frame, args, ctx),
             (Some("fs"), verb @ ("copy" | "move")) => self.fs_transfer(frame, verb, args, ctx),
             (Some("fs"), "append_file") => self.fs_append_file(frame, args, ctx),
             (Some("fs"), "symlink") => self.fs_symlink(frame, args, ctx),
@@ -1535,6 +1530,7 @@ pub(super) fn cannot_run_yet(frame: &Frame, ns: Option<&str>, name: &str) -> Fau
 /// The section of lang-v2 std function `ns.name` is specified in.
 fn std_section(ns: &str, name: &str) -> &'static str {
     match (ns, name) {
+        ("fs" | "str", "sha256") => "14.13",
         ("fs", _) => "14.2",
         ("afkd", "start" | "stop" | "restart" | "run") => "14.3",
         ("afkd", _) => "14.4",
@@ -1545,7 +1541,6 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("json", _) => "14.10",
         ("io", _) => "14.11",
         ("os", _) => "14.12",
-        ("hash", _) => "14.13",
         ("re", _) => "14.14",
         ("math", _) => "14.15",
         ("csv", _) => "14.16",

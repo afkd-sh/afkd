@@ -155,9 +155,6 @@ fn cases() -> Vec<(&'static str, Row)> {
         ("bool.to_str", one(Value::Bool(false))),
         ("bool.parse_str", one(text(" OFF "))),
         ("bool.parse_str", one(text("ｙｅｓ"))),
-        // `hash` (§14.13).
-        ("hash.sha256", one(text(""))),
-        ("hash.sha256", one(text("日本 ✓"))),
         // `re` (§14.14).
         (
             "re.match",
@@ -274,6 +271,8 @@ fn cases() -> Vec<(&'static str, Row)> {
         ("str.ends_with", args([text("rapport.md"), text(".MD")])),
         ("str.lower", one(text("ÅSA İ ΣΑΣ"))),
         ("str.upper", one(text("straße ﬁ"))),
+        ("str.sha256", one(text(""))),
+        ("str.sha256", one(text("日本 ✓"))),
         // `fn` (§14.21), over the harness's procs and std values.
         ("fn.map", args([ints(&[3, -1]), std_value("int", "to_str")])),
         ("fn.map", args([ints(&[]), proc("is_big")])),

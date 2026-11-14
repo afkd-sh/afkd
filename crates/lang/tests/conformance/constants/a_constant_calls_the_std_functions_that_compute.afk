@@ -6,7 +6,7 @@
 // worked out at load and worked_out() and greet() in the run, and each pair of lines agree.
 // A constant holding a number package's result is read in code as the call's result is.
 import "afkd"; import "service:manual"
-import "std:bool"; import "std:csv"; import "std:env"; import "std:float"; import "std:hash"
+import "std:bool"; import "std:csv"; import "std:env"; import "std:float"
 import "std:int"; import "std:math"; import "std:path"; import "std:re"; import "std:str"
 
 USER :: str.lower(env.get("USER") ?? "afkd")
@@ -17,7 +17,7 @@ FIRST  :: slice(SORTED, 0, to=2)
 NAMES  :: keys({ blog: 1, "web-ui": 2 })
 CENTS  :: int(math.round(2.675, places=2) * 100.0)
 RATIO  :: float(3) / 4.0
-DIGEST :: slice(hash.sha256("日本 ✓"), 0, to=12)
+DIGEST :: slice(str.sha256("日本 ✓"), 0, to=12)
 TAGGED :: re.replace("v(\\d+)", "v1 and v22", "version $1") ?? ""
 PORT   :: int.from_str("8_080") ?? 0
 PARSED :: int.from_str("8_080")

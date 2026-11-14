@@ -8,7 +8,6 @@ import "core:csv" as sheet // error: "core:csv" is "std:csv" now // hint: write 
 import "core:env" // error: "core:env" is "std:env" now // hint: write import "std:env"
 import "core:fs" as files // error: "core:fs" is "std:fs" now // hint: write import "std:fs" as files
 import "core:git" // error: "core:git" is "std:git" now // hint: write import "std:git"
-import "core:hash" as digest // error: "core:hash" is "std:hash" now // hint: write import "std:hash" as digest
 import "core:http" // error: "core:http" is "std:http" now // hint: write import "std:http"
 import "core:io" // error: "core:io" is "std:io" now // hint: write import "std:io"
 import "core:json" as js // error: "core:json" is "std:json" now // hint: write import "std:json" as js
@@ -33,7 +32,6 @@ Errors :: struct {
   real:  float.Error?,
   flag:  flag.Error?,
   js:    js.Error?,
-  hash:  digest.Error?,
   regex: regex.Error?,
   sheet: sheet.Error?,
   http:  http.Error?,
@@ -55,7 +53,6 @@ main :: proc() {
   dir := path.join([env.get("HOME") ?? "/srv", "キャッシュ ✓"])
   io.println(str.upper("hej — 日本 #{dir}"))
   io.println(host.platform())
-  io.println(digest.sha256("日本 ✓"))
   io.println(regex.replace("[0-9]+", "build 42 — ビルド", "N") ?? "")
   io.println(sheet.encode([["名前", "price"], ["茶", "1.5"]]))
   io.println(js.encode(["日本", "✓"]))
@@ -74,7 +71,6 @@ main :: proc() {
     real:  nil,
     flag:  nil,
     js:    nil,
-    hash:  nil,
     regex: nil,
     sheet: nil,
     http:  nil,

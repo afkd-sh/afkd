@@ -1,6 +1,6 @@
 // case: check
 // spec: 3.4, 14
-// The library is the `std` collection: each of its nineteen packages loads from its `std:`
+// The library is the `std` collection: each of its eighteen packages loads from its `std:`
 // path and binds its own name, which reads the package's functions and names its types.
 import "std:bool"
 import "std:csv"
@@ -9,7 +9,6 @@ import "std:float"
 import "std:fn"
 import "std:fs"
 import "std:git"
-import "std:hash"
 import "std:http"
 import "std:int"
 import "std:io"
@@ -30,7 +29,6 @@ Errors :: struct {
   real:    float.Error?,
   flag:    bool.Error?,
   json:    json.Error?,
-  hash:    hash.Error?,
   re:      re.Error?,
   csv:     csv.Error?,
   http:    http.Error?,
@@ -52,7 +50,7 @@ main :: proc() {
   dir := path.join([env.get("HOME") ?? "/srv", "キャッシュ ✓"])
   io.println(str.upper("hej — 日本 #{dir}"))
   io.println(os.platform())
-  io.println(hash.sha256("日本 ✓"))
+  io.println(str.sha256("日本 ✓"))
   io.println(re.replace("[0-9]+", "build 42 — ビルド", "N") ?? "")
   io.println(csv.encode([["名前", "price"], ["茶", "1.5"]]))
   io.println(json.encode(["日本", "✓"]))
@@ -73,7 +71,6 @@ main :: proc() {
     real:    nil,
     flag:    nil,
     json:    nil,
-    hash:    nil,
     re:      nil,
     csv:     nil,
     http:    nil,

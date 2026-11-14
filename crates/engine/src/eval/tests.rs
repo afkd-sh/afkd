@@ -334,7 +334,6 @@ fn service(body: &str, rest: &str) -> String {
         ("std:json", &["json."]),
         ("std:io", &["io."]),
         ("std:os", &["os."]),
-        ("std:hash", &["hash."]),
         ("std:re", &["re."]),
         ("std:math", &["math."]),
         ("std:csv", &["csv."]),
@@ -5806,13 +5805,13 @@ fn fs_read_file_gives_ok_or_err() {
 }
 
 #[test]
-fn hash_digests_text_and_files_or_hands_back_why() {
-    // A text's digest, a file's by its relative and its absolute path, and an `.err` of a
-    // `hash.Error` worded as `fs.read_file`'s for a missing file, a directory and a file
+fn sha256_digests_text_and_files_or_hands_back_why() {
+    // A text's digest, a file's by its relative and its absolute path, and an `.err` of an
+    // `fs.Error` worded as `fs.read_file`'s for a missing file, a directory and a file
     // that cannot be read, whose path is the one the call was given. Neither call is a
     // node of its own.
     let h = Harness::new(
-        "$ echo #{hash.sha256(\"日本 ✓\")}\nrel := hash.sha256_file(\"notes ünï.md\") ?? \"unread\"\nabs := hash.sha256_file(\"/srv/ノート/abc.txt\") ?? \"unread\"\n$ echo #{rel} #{abs}\nfor path in [\"gone ✓.md\", \"web\", \"/srv/ノート/locked.bin\"] {\n  match hash.sha256_file(path) {\n    .ok(digest) => $ echo #{digest}\n    .err(err) => $ echo #{err.message} #{err.path}\n  }\n}\n_ = hash.sha256_file(\"gone ✓.md\")",
+        "$ echo #{str.sha256(\"日本 ✓\")}\nrel := fs.sha256(\"notes ünï.md\") ?? \"unread\"\nabs := fs.sha256(\"/srv/ノート/abc.txt\") ?? \"unread\"\n$ echo #{rel} #{abs}\nfor path in [\"gone ✓.md\", \"web\", \"/srv/ノート/locked.bin\"] {\n  match fs.sha256(path) {\n    .ok(digest) => $ echo #{digest}\n    .err(err) => $ echo #{err.message} #{err.path}\n  }\n}\n_ = fs.sha256(\"gone ✓.md\")",
         "",
     );
     h.fs.put("/work/notes ünï.md", "日本 ✓");

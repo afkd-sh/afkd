@@ -87,10 +87,6 @@ pub fn call_with_procs_at_load(
             let [] = bind(args, [])?;
             Some(Ok(Value::Str((host.hostname)())))
         }
-        (Some("hash"), "sha256") => {
-            let [text] = bind(args, ["text"])?;
-            Some(Ok(Value::Str(stdcore::hash::sha256_text(&string(text)?))))
-        }
         (Some(ns @ ("int" | "float" | "bool")), _) => number(ns, name, args),
         (Some("re"), _) => re(name, args),
         (Some("math"), _) => math(name, args),
@@ -555,6 +551,10 @@ fn str(name: &str, args: Args<'_>) -> Given {
                 "lower" => Value::Str(s.to_lowercase()),
                 _ => Value::Str(s.to_uppercase()),
             }
+        }
+        "sha256" => {
+            let [text] = bind(args, ["text"])?;
+            Value::Str(stdcore::hash::sha256_text(&string(text)?))
         }
         _ => return None,
     };

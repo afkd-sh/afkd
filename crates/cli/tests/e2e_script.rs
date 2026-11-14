@@ -2347,7 +2347,7 @@ fn sha256sum(script: &str) -> String {
 }
 
 #[test]
-fn hash_digests_text_and_files_off_the_disk() {
+fn sha256_digests_text_and_files_off_the_disk() {
     // A text, a 3 MiB file of every byte value, which is no UTF-8, and a wide-named note
     // hash as `sha256sum` does; a directory, a file that cannot be read and a missing one
     // are each `""` beside the reason and the path as the script gave it.
@@ -2365,13 +2365,14 @@ fn hash_digests_text_and_files_off_the_disk() {
     }
     let script = place.write(
         "digests.afk",
-        r##"import "std:hash"
+        r##"import "std:fs"
 import "std:io"
+import "std:str"
 
 main :: proc(args: List[str]) {
-  io.println(hash.sha256("日本 ✓"))
+  io.println(str.sha256("日本 ✓"))
   for path in args {
-    match hash.sha256_file(path) {
+    match fs.sha256(path) {
       .ok(digest) => io.println(digest)
       .err(err) => io.println("#{err.message} #{err.path}")
     }

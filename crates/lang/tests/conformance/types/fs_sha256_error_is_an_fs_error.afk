@@ -1,0 +1,19 @@
+// case: fail
+// spec: 5.4, 14.13
+// `fs.sha256`'s error is the `fs.Error` every `fs` read gives: the `message` and the `path`
+// the call was given.
+import "afkd"; import "service:manual"; import "std:fs"
+
+fingerprint :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    match fs.sha256("dist/site — 日本.tar") {
+      .ok(digest) => $ echo #{digest}
+      .err(err) => {
+        e: fs.Error = err
+        $ echo "#{e.message} — #{err.path} ✓"
+        // error-next: fs.Error has no field "code" // hint: its fields are message and path
+        $ echo #{err.code}
+      }
+    }
+  }
+}

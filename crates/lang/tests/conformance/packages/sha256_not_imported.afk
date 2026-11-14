@@ -1,0 +1,16 @@
+// case: fail
+// spec: 3.4, 14.13
+// `str.sha256` is `std:str`'s and `fs.sha256` is `std:fs`'s (§14.13): without the import each
+// is an error like every std namespace's. A bare `sha256`, or one read off a name that is no
+// namespace, is an unknown name whose hint is the text's digest, `str.sha256()`.
+import "afkd"; import "service:manual"
+
+fingerprint :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    k := str.sha256("日本 ✓") // error: str is not imported in this file // hint: add import "std:str" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    _ = fs.sha256("dist/site.tar") // error: fs is not imported in this file // hint: add import "std:fs" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+    t := sha256("diff") // error: unknown name "sha256" // hint: did you mean "str.sha256()"?
+    c := crypto.sha256("diff") // error: unknown name "crypto" // hint: did you mean "str.sha256()"?
+    $ echo #{k} #{t} #{c}
+  }
+}

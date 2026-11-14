@@ -2339,8 +2339,8 @@ const RESULT_CALLS: &[&str] = &[
 /// lower-case leaf that no import of the scope binds but a plugin's is a plugin's action,
 /// which gives a result too (§16.3).
 const STD_LEAVES: &[&str] = &[
-    "afkd", "bool", "claude", "codex", "csv", "env", "float", "fn", "fs", "git", "hash", "http",
-    "int", "io", "json", "math", "os", "path", "re", "rnd", "str", "time",
+    "afkd", "bool", "claude", "codex", "csv", "env", "float", "fn", "fs", "git", "http", "int",
+    "io", "json", "math", "os", "path", "re", "rnd", "str", "time",
 ];
 
 /// The manual's lines that name an old failure read as the error that refuses it, as

@@ -1,9 +1,10 @@
 // case: fail
 // spec: 3.4
-import "std:gti" // error: unknown std package "std:gti" // hint: did you mean import "std:git"? // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn
-import "std:filesystem" // error: unknown std package "std:filesystem" // hint: import one of the packages the note lists // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn
+import "std:gti" // error: unknown std package "std:gti" // hint: did you mean import "std:git"? // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn
+import "std:filesystem" // error: unknown std package "std:filesystem" // hint: import one of the packages the note lists // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn
+import "std:hash" // error: unknown std package "std:hash" // hint: did you mean import "std:math"? // note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn
 import "core:daemn" // error: unknown collection "core" // hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"
 import "std:fs"
-import "std:fs" // error: "std:fs" is imported twice in this file // note: the first is here (daemon.afk:6) // hint: delete this import
+import "std:fs" // error: "std:fs" is imported twice in this file // note: the first is here (daemon.afk:7) // hint: delete this import
 import "service:daily" as clock
 import "std:git" as StdGit // error: std package name "StdGit" is not lower_snake // hint: rename it to "std_git"

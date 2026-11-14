@@ -1,19 +1,19 @@
 // case: run
 // spec: 14.13
-// `hash.sha256` is `printf %s <text> | sha256sum`; `hash.sha256_file` hashes a file's bytes,
-// empty, binary or a million long, by a path relative to the current directory, and a file
-// it cannot read is an `.err` of the reason and the path as given.
-import "afkd"; import "service:manual"; import "std:hash"
+// `str.sha256` is `printf %s <text> | sha256sum`; `fs.sha256` hashes a file's bytes, empty,
+// binary or a million long, by a path relative to the current directory, and a file it
+// cannot read is an `.err` of the reason and the path as given.
+import "afkd"; import "service:manual"; import "std:fs"; import "std:str"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    $ echo #{hash.sha256("")}
-    $ echo #{hash.sha256("abc")}
-    $ echo #{hash.sha256("日本 ✓")}
+    $ echo #{str.sha256("")}
+    $ echo #{str.sha256("abc")}
+    $ echo #{str.sha256("日本 ✓")}
     $ mkdir ノート && : > ノート/empty && printf abc > ノート/abc.txt && printf '\377\376' > ノート/bom.bin
     $ head -c 1000000 /dev/zero | tr '\0' a > "ノート/million a.txt"
     for path in ["ノート/empty", "ノート/abc.txt", "ノート/bom.bin", "ノート/million a.txt", "gone ✓.bin", "ノート"] {
-      match hash.sha256_file(path) {
+      match fs.sha256(path) {
         .ok(digest) => $ echo #{digest}
         .err(err) => $ echo #{err.message} #{err.path}
       }

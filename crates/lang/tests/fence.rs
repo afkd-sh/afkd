@@ -56,7 +56,6 @@ const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:gi
                              import \"std:time\"\nimport \"std:int\"\nimport \"std:float\"\n\
                              import \"std:bool\"\n\
                              import \"std:json\"\nimport \"std:io\"\nimport \"std:os\"\n\
-                             import \"std:hash\"\n\
                              import \"std:re\"\nimport \"std:math\"\nimport \"std:csv\"\n\
                              import \"std:http\"\nimport \"std:path\"\nimport \"std:str\"\n\
                              import \"std:rnd\"\nimport \"std:fn\"\n\

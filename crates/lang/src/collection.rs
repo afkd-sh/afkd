@@ -133,7 +133,7 @@ const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
 
 /// The packages of `afkd`, `std` and `service`, in that order; the `agent` packages, which
 /// come after them, are the load's declared kinds'.
-pub const PACKAGES: [StdPackage; 27] = [
+pub const PACKAGES: [StdPackage; 26] = [
     std_package(RUNTIME, "afkd", &crate::types::AFKD_TYPES, true),
     std_package("std:fs", "fs", &["Error", "Stat"], true),
     std_package("std:git", "git", &["Error"], true),
@@ -145,7 +145,6 @@ pub const PACKAGES: [StdPackage; 27] = [
     std_package("std:json", "json", &["Error"], true),
     std_package("std:io", "io", &[], true),
     std_package("std:os", "os", &[], true),
-    std_package("std:hash", "hash", &["Error"], true),
     std_package("std:re", "re", &["Error"], true),
     std_package("std:math", "math", &[], true),
     std_package("std:csv", "csv", &["Error"], true),
@@ -215,8 +214,8 @@ fn of_kind(kind: &str) -> Option<&'static StdPackage> {
 }
 
 /// The names the std imports bind by default, in the collections' order: `afkd`, `fs`,
-/// `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `hash`, `re`, `math`,
-/// `csv`, `http`, `path`, `str`, `rnd`, `fn`, `interval`, `daily`, `hourly`, `monthly`, `manual`,
+/// `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `re`, `math`, `csv`,
+/// `http`, `path`, `str`, `rnd`, `fn`, `interval`, `daily`, `hourly`, `monthly`, `manual`,
 /// `fswatch`, `webhook`, then the kinds `agents` declares.
 #[must_use]
 pub fn std_names(agents: &'static [AgentDecl]) -> Vec<&'static str> {
@@ -921,7 +920,7 @@ fn type_of(package: PackageRef, ty: &str) -> Option<Type> {
         "std:time" if ty == "Time" => Some(Type::Time),
         "std:http" if ty == "Response" => Some(Type::HttpResponse),
         "std:fs" if ty == "Stat" => Some(Type::FsStat),
-        // git, int, float, json, hash, re and csv, whose one type is their error, and
+        // git, int, float, json, re and csv, whose one type is their error, and
         // fs's, time's and http's error.
         _ => Some(Type::Error(ErrorOf::Std(package.binds))),
     }
@@ -1072,7 +1071,6 @@ mod tests {
                 "std:json",
                 "std:io",
                 "std:os",
-                "std:hash",
                 "std:re",
                 "std:math",
                 "std:csv",
@@ -1096,8 +1094,8 @@ mod tests {
             std_names(agents()),
             [
                 "afkd", "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os",
-                "hash", "re", "math", "csv", "http", "path", "str", "rnd", "fn", "interval",
-                "daily", "hourly", "monthly", "manual", "fswatch", "webhook", "claude", "codex"
+                "re", "math", "csv", "http", "path", "str", "rnd", "fn", "interval", "daily",
+                "hourly", "monthly", "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
         let kinds: Vec<&str> = all(agents())
@@ -1220,8 +1218,17 @@ mod tests {
         assert_eq!(
             near.labels[1].message,
             "the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, \
-             std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, \
-             std:path, std:str, std:rnd, std:fn"
+             std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, \
+             std:str, std:rnd, std:fn"
+        );
+        // Hashing is `str`'s and `fs`'s, so `std:hash` is a path like any other unknown one.
+        let hash = find("std:hash", Span::default(), agents()).unwrap_err();
+        assert_eq!(hash.message, "unknown std package \"std:hash\"");
+        assert_eq!(hash.labels[0].message, "did you mean import \"std:math\"?");
+        assert!(
+            !hash.labels[1].message.contains("std:hash"),
+            "{}",
+            hash.labels[1].message
         );
         assert_eq!(
             find("agent:codex", Span::default(), agents())
@@ -1323,8 +1330,8 @@ mod tests {
     #[test]
     fn a_library_package_imported_from_core_means_its_std_package() {
         for leaf in [
-            "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os", "hash", "re",
-            "math", "csv", "http", "path", "str", "rnd", "fn",
+            "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os", "re", "math",
+            "csv", "http", "path", "str", "rnd", "fn",
         ] {
             let package = moved_std(&format!("core:{leaf}")).unwrap();
             assert_eq!(package.path, format!("std:{leaf}"));
@@ -1361,6 +1368,7 @@ mod tests {
             "std:fs",
             "core:",
             "fs",
+            "core:hash",
         ] {
             assert_eq!(moved_std(path), None, "{path} is no moved library package");
         }

@@ -587,7 +587,7 @@ const SPEC_EXAMPLES: [&str; 19] = [
     include_str!("conformance/calls/io_spec_example.afk"),
     include_str!("conformance/calls/io_print_spec_example.afk"),
     include_str!("conformance/calls/os_spec_example.afk"),
-    include_str!("conformance/calls/hash_spec_example.afk"),
+    include_str!("conformance/calls/sha256_spec_example.afk"),
     include_str!("conformance/calls/re_spec_example.afk"),
     include_str!("conformance/calls/math_spec_example.afk"),
     include_str!("conformance/calls/csv_spec_example.afk"),
@@ -851,9 +851,9 @@ fn os_is_std_os() {
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// A service that fingerprints a diff and an archive with `std:hash`, the file's std imports
-/// `imports` and the package read off `ns`.
-fn fingerprinter(imports: &str, ns: &str) -> String {
+/// A service that fingerprints a diff and an archive with `std:str` and `std:fs`, the file's
+/// std imports `imports` and the packages read off `text_ns` and `fs_ns`.
+fn fingerprinter(imports: &str, text_ns: &str, fs_ns: &str) -> String {
     format!(
         r#"import "afkd"; import "service:manual"{imports}
 
@@ -861,8 +861,8 @@ fingerprint :: service(manual) {{
   on_run proc(run: afkd.Run) {{
     ran := $ git diff origin/master
     diff := ran ?? fail("git diff failed")
-    key := {ns}.sha256(diff.stdout)
-    archive := {ns}.sha256_file("dist/site — 日本.tar")
+    key := {text_ns}.sha256(diff.stdout)
+    archive := {fs_ns}.sha256("dist/site — 日本.tar")
     match archive {{
       .ok(digest) => $ echo #{{key}} #{{digest}}
       .err(err) => fail("cannot hash #{{err.path}}: #{{err.message}}")
@@ -874,21 +874,25 @@ fingerprint :: service(manual) {{
 }
 
 #[test]
-fn hash_is_std_hash() {
-    // `hash.sha256` and `hash.sha256_file` are `std:hash`'s (§14.13), read off the name the
-    // file binds. Without the import it is an error, and so is a bare `sha256` or
-    // `sha256_file`: `packages/hash_not_imported`.
-    let reads = [(Some("hash"), "sha256"), (Some("hash"), "sha256_file")];
+fn sha256_is_str_and_fs() {
+    // `str.sha256` is `std:str`'s and `fs.sha256` is `std:fs`'s (§14.13), each read off the
+    // name the file binds. Without the import it is an error, and so is a bare `sha256`:
+    // `packages/sha256_not_imported`.
+    let reads = [(Some("str"), "sha256"), (Some("fs"), "sha256")];
     let imported = config_dir(&[(
         "daemon.afk",
-        &fingerprinter("; import \"std:hash\"", "hash"),
+        &fingerprinter("; import \"std:fs\"; import \"std:str\"", "str", "fs"),
     )]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afk",
-        &fingerprinter("; import \"std:hash\" as digests", "digests"),
+        &fingerprinter(
+            "; import \"std:fs\" as files; import \"std:str\" as text",
+            "text",
+            "files",
+        ),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
