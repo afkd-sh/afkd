@@ -1647,7 +1647,7 @@ daemon.afk:9:5: warning: unused-value: the Result[str, claude.Error] that review
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match reviewer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 18 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 19 rules over 1 file
 ```
 
 **Errors**

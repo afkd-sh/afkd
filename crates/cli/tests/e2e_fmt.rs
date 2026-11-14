@@ -286,3 +286,103 @@ fn fmt_refuses_an_old_form_slot_and_leaves_the_file() {
     );
     assert_eq!(read(root, "d/old.afk"), old);
 }
+
+/// A package file in `afkd fmt`'s style but for three stretches between `// fmt: off` and
+/// `// fmt: on`: a top-level table aligned by hand in columns of wide glyphs, items of a
+/// list laid out two to a line, and slot statements the printer would otherwise rewrite,
+/// an `sh("…")` call among them.
+const KEPT: &str = r#"// 夜間ビルド — the nightly build for 媒体 ✓
+import "service:interval"
+
+RETRIES :: 3 // tries before giving up
+
+// fmt: off
+TIERS :: [
+  // model     tier    tokens
+  [ "opus",    "高",   200000 ],
+  [ "sonnet",  "中",   200000 ],
+  [ "haiku",   "低",    48000 ],
+]
+// fmt: on
+
+MODELS :: [
+  "opus",
+  // fmt: off
+  "sonnet",  "haiku",  // 速い
+  "fable",   "日本",
+  // fmt: on
+  "mistral",
+]
+
+build :: service(interval) {
+  every 1h
+
+  on_run proc(run: afkd.Run) {
+    // fmt: off
+    tag   :=  sh("git describe --tags")
+    count :=  len(TIERS)
+    // fmt: on
+    $ ./scripts/build.sh #{tag} #{count}
+  }
+}
+"#;
+
+/// The lines of `text` strictly between each `// fmt: off` line and the line that ends it.
+fn kept_lines(text: &str) -> Vec<&str> {
+    let mut kept = Vec::new();
+    let mut off = false;
+    for line in text.lines() {
+        match line.trim() {
+            "// fmt: off" => off = true,
+            "// fmt: on" => off = false,
+            _ if off => kept.push(line),
+            _ => {}
+        }
+    }
+    kept
+}
+
+#[test]
+fn fmt_keeps_the_lines_between_fmt_off_and_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    // Without its markers the file is out of style in the kept lines.
+    let unmarked: String = KEPT
+        .split_inclusive('\n')
+        .filter(|line| !line.trim().starts_with("// fmt: o"))
+        .collect();
+    let reflowed = afkd_lang::format(&unmarked, afkd_app::agents()).expect("formats");
+    for line in [
+        "  [ \"opus\", \"高\", 200000 ],\n",
+        "    tag := $ git describe --tags\n",
+        "  \"sonnet\",\n  \"haiku\", // 速い\n",
+    ] {
+        assert!(reflowed.contains(line), "{line:?} in {reflowed}");
+    }
+
+    // As written, the file is canonical: `--check` reports nothing and writes nothing.
+    write(root, "kept.afk", KEPT);
+    let (code, out, err) = afkd(root, &["fmt", "--check", "kept.afk"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+    assert_eq!(read(root, "kept.afk"), KEPT);
+
+    // Out of style outside the markers, it is formatted there and the kept lines stay.
+    let messy = KEPT
+        .replace("RETRIES :: 3 // tries", "RETRIES   ::   3       // tries")
+        .replace("  \"mistral\",", "  \"mistral\"   ,");
+    assert_ne!(messy, KEPT, "the fixture must need formatting");
+    write(root, "kept.afk", &messy);
+    let (code, out, err) = afkd(root, &["fmt", "kept.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), "kept.afk\n", "")
+    );
+    let formatted = read(root, "kept.afk");
+    assert_eq!(formatted, KEPT);
+    assert_eq!(kept_lines(&formatted), kept_lines(&messy));
+    assert_eq!(kept_lines(&formatted).len(), 10, "{formatted}");
+
+    // A second pass has nothing to do.
+    let (code, out, err) = afkd(root, &["fmt", "--check", "kept.afk"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
+}

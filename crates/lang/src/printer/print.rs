@@ -2,7 +2,8 @@
 //! line-level items of a file or body and owns what sits between them: blank lines,
 //! own-line comments and alignment runs. Each item is rendered before it is padded, so
 //! alignment never changes how a line wraps, and literals are copied from the source so
-//! their spelling and value never change.
+//! their spelling and value never change. The items between a `// fmt: off` and its
+//! `// fmt: on` are not rendered: their lines are copied as written.
 
 use std::fmt::Write as _;
 use std::mem;
@@ -10,6 +11,7 @@ use std::mem;
 use unicode_width::UnicodeWidthStr;
 
 use super::doc::{render, Doc, Fence, Shift, INDENT};
+use super::verbatim::{self, own_line, Markers, Reading};
 use crate::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, EnumMember, Expr, ExprKind, File,
     ForHead, ForIter, ForStmt, Ident, IfStmt, Import, Item, MapEntry, MatchArm, MatchStmt, Member,
@@ -21,20 +23,21 @@ use crate::lexer::lex;
 
 /// A package file's canonical text.
 pub(super) fn file(file: &File, src: &str) -> String {
+    Printer::new(src).file(file)
+}
+
+/// How printing package file `file`, read from `src`, reads its markers.
+pub(super) fn reading(file: &File, src: &str) -> Reading {
     let mut printer = Printer::new(src);
-    let mut sections = Vec::new();
-    let (header, imports) = printer.imports(&file.imports);
-    sections.extend([header, imports]);
-    let items = printer.items(&file.items);
-    sections.push(Printer::lines(items, &file.end, 0));
-    finish(src, sections)
+    printer.file(file);
+    printer.reading
 }
 
 /// A settings file's canonical text.
 pub(super) fn settings(body: &Body, src: &str) -> String {
     let mut printer = Printer::new(src);
-    let settings = printer.settings(&body.settings, 0);
-    let text = Printer::lines(settings, &body.end, 0);
+    let (settings, end) = printer.settings(&body.settings, &body.end, 0, src.len());
+    let text = Printer::lines(settings, end, 0);
     finish(src, vec![text])
 }
 
@@ -101,9 +104,26 @@ struct Entry<'t> {
     joins: bool,
     /// The comments after its code, on its last line.
     trailing: Vec<Comment>,
+    /// Whether `code` is lines kept as written, each ending in its line break but a last
+    /// one that ends at its container's closer.
+    verbatim: bool,
 }
 
-impl Entry<'_> {
+impl<'t> Entry<'t> {
+    /// The lines `text` a `// fmt: off` keeps, after `leading`, the comments up to it.
+    fn verbatim(leading: &'t [Comment], blank: u32, text: String) -> Self {
+        Self {
+            leading,
+            blank,
+            gap: 0,
+            code: text,
+            key: None,
+            joins: false,
+            trailing: Vec::new(),
+            verbatim: true,
+        }
+    }
+
     fn one_line(&self) -> bool {
         self.joins && !self.code.contains('\n')
     }
@@ -141,12 +161,28 @@ impl Code {
 struct ListItem {
     doc: Doc,
     trailing: Vec<Doc>,
+    /// Whether a `,` follows it: not after lines a `// fmt: off` keeps, which carry
+    /// their own.
+    comma: bool,
+}
+
+/// Where the items of a list or the entries of a map end in the source.
+#[derive(Debug, Clone, Copy)]
+enum End {
+    /// At its closer, `]` or `}`, which starts here.
+    Closer(usize),
+    /// Here, at the end of its last item: a setting's bare list, which has no `]`.
+    Bare(usize),
 }
 
 struct Printer<'s> {
     src: &'s str,
     /// Every comment's span, in source order.
     comments: Vec<Span>,
+    /// The `// fmt: off` and `// fmt: on` comments among them.
+    markers: Markers,
+    /// How it read them.
+    reading: Reading,
     /// The indent of the line-level item being built.
     indent: usize,
     /// Where that item ends.
@@ -157,22 +193,35 @@ struct Printer<'s> {
 
 impl<'s> Printer<'s> {
     fn new(src: &'s str) -> Self {
+        let comments = lex(src).comments;
         Self {
             src,
-            comments: lex(src).comments,
+            markers: Markers::from_spans(src, &comments),
+            reading: Reading::default(),
+            comments,
             indent: 0,
             item_end: 0,
             hoisted: Vec::new(),
         }
     }
 
+    /// A package file's canonical text.
+    fn file(&mut self, file: &File) -> String {
+        let mut sections = Vec::new();
+        let (header, imports) = self.imports(&file.imports);
+        sections.extend([header, imports]);
+        let (items, end) = self.items(&file.items, &file.end);
+        sections.push(Self::lines(items, end, 0));
+        finish(self.src, sections)
+    }
+
     fn slice(&self, span: Span) -> &'s str {
         &self.src[span.start..span.end]
     }
 
-    /// Lays out `entries` at `indent`, then the comments of `end`, as lines joined by
-    /// line breaks, each indented, with no break after the last.
-    fn lines(mut entries: Vec<Entry<'_>>, end: &Trivia, indent: usize) -> String {
+    /// Lays out `entries` at `indent`, then the comments `end`, as lines joined by line
+    /// breaks, each indented but kept lines, with no break after the last.
+    fn lines(mut entries: Vec<Entry<'_>>, end: &[Comment], indent: usize) -> String {
         let mut start = 0;
         for i in 1..=entries.len() {
             let breaks = i == entries.len()
@@ -197,13 +246,22 @@ impl<'s> Printer<'s> {
             for (i, c) in entry.leading.iter().enumerate() {
                 comment(&mut lines, if i == 0 { 0 } else { c.blank_lines }, c);
             }
+            if entry.verbatim {
+                if !entry.code.is_empty() {
+                    let kept = &entry.code;
+                    lines.push(kept.strip_suffix('\n').unwrap_or(kept).to_owned());
+                }
+                continue;
+            }
             if !entry.leading.is_empty() {
                 lines.extend((0..entry.gap).map(|_| String::new()));
             }
             lines.push(format!("{pad}{}", entry.code));
         }
-        for (i, c) in end.leading().iter().enumerate() {
-            let blank = if i == 0 && entries.is_empty() {
+        // The `// fmt: on` after kept lines takes no blank line: those before it are kept.
+        let after_kept = entries.last().is_none_or(|entry| entry.verbatim);
+        for (i, c) in end.iter().enumerate() {
+            let blank = if i == 0 && after_kept {
                 0
             } else {
                 c.blank_lines
@@ -213,41 +271,128 @@ impl<'s> Printer<'s> {
         lines.join("\n")
     }
 
-    /// Entries for the items of a file.
-    fn items<'t>(&mut self, items: &'t [Item]) -> Vec<Entry<'t>> {
-        let mut entries = Vec::with_capacity(items.len());
-        let mut prev = None;
-        for item in items {
-            let kind = item_kind(item);
-            let blank = match prev {
+    /// Entries for the items of a file, whose comments at its end are `end`, and the
+    /// comments of those still to print.
+    fn items<'t>(&mut self, items: &'t [Item], end: &'t Trivia) -> (Vec<Entry<'t>>, &'t [Comment]) {
+        let blank = |i: usize| {
+            let kind = item_kind(&items[i]);
+            match i.checked_sub(1).map(|prev| item_kind(&items[prev])) {
                 None => 0,
                 Some(prev) if prev != kind => 1,
-                Some(_) => first_gap(item_trivia(item)),
-            };
-            prev = Some(kind);
-            entries.push(self.item(item, blank));
-        }
-        entries
+                Some(_) => first_gap(item_trivia(&items[i])),
+            }
+        };
+        self.line_level(
+            items,
+            end,
+            self.src.len(),
+            item_trivia,
+            blank,
+            |p, i, blank| p.item(&items[i], blank),
+        )
     }
 
-    /// Entries for settings at `indent`.
-    fn settings<'t>(&mut self, settings: &'t [Setting], indent: usize) -> Vec<Entry<'t>> {
-        settings
-            .iter()
-            .enumerate()
-            .map(|(i, setting)| {
-                let blank = if i == 0 {
-                    0
-                } else if is_slot(setting) || is_slot(&settings[i - 1]) {
-                    1
-                } else {
-                    first_gap(&setting.trivia)
-                };
-                self.entry(indent, setting.span, &setting.trivia, blank, |p| {
+    /// Entries for settings at `indent`, in a body whose comments before its closer, `}`
+    /// at `closer` or the end of the file, are `end`, and the comments of those still to
+    /// print.
+    fn settings<'t>(
+        &mut self,
+        settings: &'t [Setting],
+        end: &'t Trivia,
+        indent: usize,
+        closer: usize,
+    ) -> (Vec<Entry<'t>>, &'t [Comment]) {
+        let blank = |i: usize| {
+            if i == 0 {
+                0
+            } else if is_slot(&settings[i]) || is_slot(&settings[i - 1]) {
+                1
+            } else {
+                first_gap(&settings[i].trivia)
+            }
+        };
+        self.line_level(
+            settings,
+            end,
+            closer,
+            |setting| &setting.trivia,
+            blank,
+            |p, i, blank| {
+                let setting = &settings[i];
+                p.entry(indent, setting.span, &setting.trivia, blank, |p| {
                     p.setting(setting)
                 })
-            })
-            .collect()
+            },
+        )
+    }
+
+    /// Entries for the line-level `nodes` of a container, whose comments before its
+    /// closer, `}` at `closer` or the end of the file, are `end`, and the comments of
+    /// those still to print. `blank` gives the blank lines before node `i`, and `build`
+    /// its entry with that many.
+    ///
+    /// A node between a `// fmt: off` and its `// fmt: on` is not built. Each such
+    /// stretch is one entry of the lines it keeps, led by the comments before it up to
+    /// its `// fmt: off`, with the blank lines its first node would have. The node its
+    /// `// fmt: on` leads keeps the comments from that one on, and no blank line.
+    fn line_level<'t, T>(
+        &mut self,
+        nodes: &'t [T],
+        end: &'t Trivia,
+        closer: usize,
+        trivia: impl Fn(&'t T) -> &'t Trivia,
+        blank: impl Fn(usize) -> u32,
+        mut build: impl FnMut(&mut Self, usize, u32) -> Entry<'t>,
+    ) -> (Vec<Entry<'t>>, &'t [Comment]) {
+        let slots: Vec<&'t [Comment]> = nodes
+            .iter()
+            .map(|node| trivia(node).leading())
+            .chain([end.leading()])
+            .collect();
+        let scan = self.markers.scan(&slots);
+        self.reading.record(self.src, &scan, closer);
+        let mut stretches = scan.stretches.iter().peekable();
+        let mut entries = Vec::with_capacity(nodes.len());
+        // The first comment still to print, as its slot and its index there, none once a
+        // stretch runs to the closer; and whether it is the `// fmt: on` closing one.
+        let mut from = Some((0, 0));
+        let mut after_on = false;
+        for (slot, comments) in slots.iter().enumerate() {
+            let Some((_, mut index)) = from.filter(|&(at, _)| at == slot) else {
+                // A stretch holds this node.
+                continue;
+            };
+            while let Some(stretch) = stretches.next_if(|s| s.off.slot == slot) {
+                let blank = if after_on {
+                    0
+                } else if slot < nodes.len() {
+                    blank(slot)
+                } else if entries.is_empty() {
+                    0
+                } else {
+                    comments[index].blank_lines.min(1)
+                };
+                let text = verbatim::kept_text(self.src, stretch.kept(self.src, closer));
+                let leading = &comments[index..=stretch.off.index];
+                entries.push(Entry::verbatim(leading, blank, text));
+                from = stretch.on.map(|on| (on.slot, on.index));
+                after_on = true;
+                match from {
+                    Some((on, on_index)) if on == slot => index = on_index,
+                    _ => break,
+                }
+            }
+            if slot == nodes.len() || from.is_none_or(|(at, _)| at != slot) {
+                continue;
+            }
+            let mut entry = build(self, slot, if after_on { 0 } else { blank(slot) });
+            entry.leading = &entry.leading[index..];
+            entries.push(entry);
+            from = Some((slot + 1, 0));
+            after_on = false;
+        }
+        let end = from.map_or(&[][..], |(_, index)| &slots[nodes.len()][index..]);
+        (entries, end)
     }
 
     /// One line-level item: its code built at `indent`, ending at `span`'s end.
@@ -278,6 +423,7 @@ impl<'s> Printer<'s> {
             key: code.key,
             joins: code.joins,
             trailing,
+            verbatim: false,
         }
     }
 
@@ -317,7 +463,7 @@ impl<'s> Printer<'s> {
                 .find(|&i| comments[i].blank_lines > 0)
                 .unwrap_or(0)
         };
-        let header = Self::lines(Vec::new(), &header_trivia(&comments[..split]), 0);
+        let header = Self::lines(Vec::new(), &comments[..split], 0);
 
         let entries = imports
             .iter()
@@ -336,7 +482,7 @@ impl<'s> Printer<'s> {
                 entry
             })
             .collect();
-        (header, Self::lines(entries, &Trivia::NONE, 0))
+        (header, Self::lines(entries, &[], 0))
     }
 
     fn item<'t>(&mut self, item: &'t Item, blank: u32) -> Entry<'t> {
@@ -450,7 +596,7 @@ impl<'s> Printer<'s> {
     fn decl_items<'t, T>(
         &mut self,
         span: Span,
-        end: &Trivia,
+        end: &'t Trivia,
         items: &'t [T],
         at: impl Fn(&'t T) -> (Span, &'t Trivia),
         doc: impl Fn(&mut Self, &T) -> Doc,
@@ -461,22 +607,26 @@ impl<'s> Printer<'s> {
                 .map(|item| ListItem {
                     doc: doc(self, item),
                     trailing: Vec::new(),
+                    comma: true,
                 })
                 .collect();
             return comma_group("{", "}", "{ }", items, true);
         }
         let indent = self.indent + INDENT;
-        let entries = items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| {
+        let (entries, end) = self.line_level(
+            items,
+            end,
+            closer(span),
+            |item| at(item).1,
+            |i| later_gap(i, at(&items[i]).1),
+            |p, i, blank| {
+                let item = &items[i];
                 let (span, trivia) = at(item);
-                let blank = if i == 0 { 0 } else { first_gap(trivia) };
-                self.entry(indent, span, trivia, blank, |p| {
+                p.entry(indent, span, trivia, blank, |p| {
                     Code::new(Doc::Concat(vec![doc(p, item), Doc::text(",")]))
                 })
-            })
-            .collect();
+            },
+        );
         self.braces(&Self::lines(entries, end, indent))
     }
 
@@ -499,8 +649,8 @@ impl<'s> Printer<'s> {
             };
         }
         let indent = self.indent + INDENT;
-        let entries = self.settings(&body.settings, indent);
-        self.braces(&Self::lines(entries, &body.end, indent))
+        let (entries, end) = self.settings(&body.settings, &body.end, indent, closer(body.span));
+        self.braces(&Self::lines(entries, end, indent))
     }
 
     fn setting(&mut self, setting: &Setting) -> Code {
@@ -554,8 +704,9 @@ impl<'s> Printer<'s> {
     /// unless the first is a map, which `key {` reads as a body or a block, or has a
     /// comment before it, which cannot sit between the key and its value, or an item
     /// before the last ends in a backtick string, whose closing fence ends its line
-    /// before the `,`. The empty list prints `[ ]` and a list of one is its item
-    /// (`canon`).
+    /// before the `,`, or a `// fmt: off` or `// fmt: on` is read among them: kept lines
+    /// have no line of their own in the bare form, and the list in brackets reads the
+    /// markers. The empty list prints `[ ]` and a list of one is its item (`canon`).
     fn bare(&self, items: &[Expr]) -> bool {
         let [first, rest @ ..] = items else {
             return false;
@@ -566,6 +717,10 @@ impl<'s> Printer<'s> {
             && !items[..items.len() - 1]
                 .iter()
                 .any(|item| self.slice(item.span).ends_with('`'))
+            && self
+                .markers
+                .scan(&verbatim::list_slots(items, |item| &item.trivia))
+                .is_empty()
     }
 
     /// A setting's bare list, starting `column` columns into its line: on that line when
@@ -601,22 +756,25 @@ impl<'s> Printer<'s> {
             };
         }
         let indent = self.indent + INDENT;
-        let entries = block
-            .stmts
-            .iter()
-            .enumerate()
-            .map(|(i, stmt)| {
-                let blank = if i == 0 { 0 } else { first_gap(&stmt.trivia) };
-                self.entry(indent, stmt.span, &stmt.trivia, blank, |p| {
+        let stmts = &block.stmts;
+        let (entries, end) = self.line_level(
+            stmts,
+            &block.end,
+            closer(block.span),
+            |stmt| &stmt.trivia,
+            |i| later_gap(i, &stmts[i].trivia),
+            |p, i, blank| {
+                let stmt = &stmts[i];
+                p.entry(indent, stmt.span, &stmt.trivia, blank, |p| {
                     match &stmt.kind {
                         // A local constant aligns its `::` as a top-level one does.
                         StmtKind::Decl(decl) => p.decl(decl),
                         _ => Code::new(p.stmt(stmt)),
                     }
                 })
-            })
-            .collect();
-        self.braces(&Self::lines(entries, &block.end, indent))
+            },
+        );
+        self.braces(&Self::lines(entries, end, indent))
     }
 
     fn stmt(&mut self, stmt: &Stmt) -> Doc {
@@ -720,22 +878,25 @@ impl<'s> Printer<'s> {
     /// A match, one arm per line however its arms were written.
     fn match_stmt(&mut self, stmt: &MatchStmt) -> Doc {
         let indent = self.indent + INDENT;
-        let entries = stmt
-            .arms
-            .iter()
-            .enumerate()
-            .map(|(i, arm)| {
-                let blank = if i == 0 { 0 } else { first_gap(&arm.trivia) };
-                self.entry(indent, arm.span, &arm.trivia, blank, |p| {
+        let arms = &stmt.arms;
+        let (entries, end) = self.line_level(
+            arms,
+            &stmt.end,
+            closer(stmt.span),
+            |arm| &arm.trivia,
+            |i| later_gap(i, &arms[i].trivia),
+            |p, i, blank| {
+                let arm = &arms[i];
+                p.entry(indent, arm.span, &arm.trivia, blank, |p| {
                     Code::new(p.arm(arm))
                 })
-            })
-            .collect();
+            },
+        );
         Doc::Concat(vec![
             Doc::text("match "),
             self.expr(&stmt.value),
             Doc::text(" "),
-            self.braces(&Self::lines(entries, &stmt.end, indent)),
+            self.braces(&Self::lines(entries, end, indent)),
         ])
     }
 
@@ -994,19 +1155,18 @@ impl<'s> Printer<'s> {
             ExprKind::Name(name) => Doc::text(name),
             ExprKind::EnumValue(member) => Doc::text(format!(".{}", member.name)),
             ExprKind::List(items) => {
-                let items = self.deeper(|p| {
-                    items
-                        .iter()
-                        .map(|item| {
-                            let doc = p.expr_kind(item);
-                            p.list_item(&item.trivia, doc)
-                        })
-                        .collect()
-                });
+                let end = match items.last() {
+                    Some(last) if last.span.end == expr.span.end => End::Bare(expr.span.end),
+                    _ => End::Closer(closer(expr.span)),
+                };
+                let items =
+                    self.deeper(|p| p.listed(items, end, |item| &item.trivia, Self::expr_kind));
                 comma_group("[", "]", "[ ]", items, true)
             }
             ExprKind::Map(entries) => {
-                let entries = self.deeper(|p| entries.iter().map(|e| p.map_entry(e)).collect());
+                let end = End::Closer(closer(expr.span));
+                let entries =
+                    self.deeper(|p| p.listed(entries, end, |entry| &entry.trivia, Self::map_entry));
                 comma_group("{", "}", "{ }", entries, true)
             }
             ExprKind::StructLit { name, fields } => {
@@ -1088,14 +1248,98 @@ impl<'s> Printer<'s> {
         self.list_item(&arg.trivia, doc)
     }
 
-    fn map_entry(&mut self, entry: &MapEntry) -> ListItem {
+    /// A map entry, its comments aside.
+    fn map_entry(&mut self, entry: &MapEntry) -> Doc {
         let key = if entry.key.quoted {
             self.slice(entry.key.span)
         } else {
             entry.key.name.as_str()
         };
-        let doc = Doc::Concat(vec![Doc::text(format!("{key}: ")), self.expr(&entry.value)]);
-        self.list_item(&entry.trivia, doc)
+        Doc::Concat(vec![Doc::text(format!("{key}: ")), self.expr(&entry.value)])
+    }
+
+    /// The items of a list or the entries of a map, which end at `end`: each one's
+    /// document by `build` and its comments by `trivia`.
+    ///
+    /// A node between a `// fmt: off` and its `// fmt: on` is not built. Each such
+    /// stretch is one item of the lines it keeps, with no `,` after it, led by the
+    /// comments before it up to its `// fmt: off`. The node its `// fmt: on` leads keeps
+    /// the comments from that one on. After the last node, the comments before a
+    /// `// fmt: off` trail the item before it, and those from a `// fmt: on` the stretch
+    /// it closes.
+    ///
+    /// A bare list prints in brackets when a stretch keeps some of it. A stretch that
+    /// runs to its end keeps its lines up to the end of its last item, which has no `,`
+    /// to keep, so the `,` a list in brackets over lines ends its last item with follows
+    /// them.
+    fn listed<T>(
+        &mut self,
+        nodes: &[T],
+        end: End,
+        trivia: impl Fn(&T) -> &Trivia,
+        mut build: impl FnMut(&mut Self, &T) -> Doc,
+    ) -> Vec<ListItem> {
+        let slots = verbatim::list_slots(nodes, &trivia);
+        let scan = self.markers.scan(&slots);
+        let (End::Closer(closer) | End::Bare(closer)) = end;
+        self.reading.record(self.src, &scan, closer);
+        let mut stretches = scan.stretches.iter().peekable();
+        let mut items: Vec<ListItem> = Vec::with_capacity(nodes.len());
+        // Comments after the last node trail the item printed before them.
+        let trail = |items: &mut Vec<ListItem>, docs: Vec<Doc>| {
+            if let Some(item) = items.last_mut() {
+                item.trailing.extend(docs);
+            }
+        };
+        // The first comment still to print, as its slot and its index there, none once a
+        // stretch runs to the closer.
+        let mut from = Some((0, 0));
+        for (slot, comments) in slots.iter().enumerate() {
+            let Some((_, mut index)) = from.filter(|&(at, _)| at == slot) else {
+                // A stretch holds this node.
+                continue;
+            };
+            let after_last = slot == nodes.len();
+            while let Some(stretch) = stretches.next_if(|s| s.off.slot == slot) {
+                let off = stretch.off.index;
+                let mut docs = if after_last {
+                    trail(&mut items, self.trailing(&comments[index..off]));
+                    self.leading(&comments[off..=off])
+                } else {
+                    self.leading(&comments[index..=off])
+                };
+                let text = verbatim::kept_text(self.src, stretch.kept(self.src, closer));
+                docs.push(Doc::Verbatim(text));
+                items.push(ListItem {
+                    doc: Doc::Concat(docs),
+                    trailing: Vec::new(),
+                    comma: matches!(end, End::Bare(_)) && stretch.on.is_none(),
+                });
+                from = stretch.on.map(|on| (on.slot, on.index));
+                match from {
+                    Some((on, on_index)) if on == slot => index = on_index,
+                    _ => break,
+                }
+            }
+            if from.is_none_or(|(at, _)| at != slot) {
+                continue;
+            }
+            if after_last {
+                trail(&mut items, self.trailing(&comments[index..]));
+                continue;
+            }
+            let node = &nodes[slot];
+            let doc = build(self, node);
+            // The last node's trailing comments are the slot after it.
+            let trailing = if slot + 1 < nodes.len() {
+                trivia(node).trailing()
+            } else {
+                &[]
+            };
+            items.push(self.list_item_parts(&comments[index..], doc, trailing));
+            from = Some((slot + 1, 0));
+        }
+        items
     }
 
     /// A string-like literal, copied from the source: a `"…"` string as written, a
@@ -1166,24 +1410,31 @@ impl<'s> Printer<'s> {
     /// A comma list's item: its leading comments and `doc`, and its trailing comments
     /// apart.
     fn list_item(&self, trivia: &Trivia, doc: Doc) -> ListItem {
-        if trivia.is_empty() {
+        self.list_item_parts(trivia.leading(), doc, trivia.trailing())
+    }
+
+    /// [`Self::list_item`] with its `leading` and `trailing` comments apart.
+    fn list_item_parts(&self, leading: &[Comment], doc: Doc, trailing: &[Comment]) -> ListItem {
+        if leading.is_empty() && trailing.is_empty() {
             return ListItem {
                 doc,
                 trailing: Vec::new(),
+                comma: true,
             };
         }
-        let mut docs = self.leading(trivia.leading());
+        let mut docs = self.leading(leading);
         docs.push(doc);
         ListItem {
             doc: Doc::Concat(docs),
-            trailing: self.trailing(trivia.trailing()),
+            trailing: self.trailing(trailing),
+            comma: true,
         }
     }
 
     fn leading(&self, comments: &[Comment]) -> Vec<Doc> {
         let mut docs = Vec::new();
         for comment in comments {
-            let own_line = self.own_line(comment.span);
+            let own_line = own_line(self.src, comment.span);
             if own_line {
                 docs.push(Doc::HardLine);
             }
@@ -1200,7 +1451,7 @@ impl<'s> Printer<'s> {
     fn trailing(&self, comments: &[Comment]) -> Vec<Doc> {
         let mut docs = Vec::new();
         for comment in comments {
-            let own_line = self.own_line(comment.span);
+            let own_line = own_line(self.src, comment.span);
             docs.push(if own_line {
                 Doc::HardLine
             } else {
@@ -1212,16 +1463,6 @@ impl<'s> Printer<'s> {
             }
         }
         docs
-    }
-
-    /// Whether the comment at `span` was written alone on its lines.
-    fn own_line(&self, span: Span) -> bool {
-        let blank = |text: &str| text.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r'));
-        let line_start = self.src[..span.start].rfind('\n').map_or(0, |i| i + 1);
-        let line_end = self.src[span.end..]
-            .find('\n')
-            .map_or(self.src.len(), |i| span.end + i);
-        blank(&self.src[line_start..span.start]) && blank(&self.src[span.end..line_end])
     }
 }
 
@@ -1279,11 +1520,13 @@ fn comma_group(open: &str, close: &str, empty: &str, items: Vec<ListItem>, space
     let mut inner = vec![line()];
     for (i, item) in items.into_iter().enumerate() {
         inner.push(item.doc);
-        inner.push(if i == last {
-            Doc::IfBreak(",")
-        } else {
-            Doc::text(",")
-        });
+        if item.comma {
+            inner.push(if i == last {
+                Doc::IfBreak(",")
+            } else {
+                Doc::text(",")
+            });
+        }
         inner.extend(item.trailing);
         if i != last {
             inner.push(Doc::Line);
@@ -1326,6 +1569,16 @@ fn first_gap(trivia: &Trivia) -> u32 {
         .min(1)
 }
 
+/// The blank lines before the line-level node at `i` in a block, a body or a declaration's
+/// braces, whose trivia is `trivia`: none before the first, else [`first_gap`].
+fn later_gap(i: usize, trivia: &Trivia) -> u32 {
+    if i == 0 {
+        0
+    } else {
+        first_gap(trivia)
+    }
+}
+
 /// Whether `stmt` is a `$` command, which runs to the end of its line, so a block
 /// holding one never takes the one-line form. Only a `$` line `canon` wrote can be in
 /// a block written on one line: the lexer reads a lexed one's `}` as shell text.
@@ -1360,11 +1613,9 @@ fn item_trivia(item: &Item) -> &Trivia {
     }
 }
 
-/// An `end` holding just `comments`, for the header the block printer lays out alone.
-fn header_trivia(comments: &[Comment]) -> Trivia {
-    let mut trivia = Trivia::NONE;
-    trivia.extend_leading(comments.iter().cloned());
-    trivia
+/// Where the `}` closing a container spanning `span` starts.
+fn closer(span: Span) -> usize {
+    span.end - 1
 }
 
 fn is_line_comment(comment: &Comment) -> bool {

@@ -3,7 +3,8 @@
 //! every rule in `LINT_RULES`; a line one character past the limit is one `line-length` finding
 //! at column 101, in text and in JSON; a line of exactly 100 characters passes, ASCII or
 //! two-byte `å`; a config `validate` refuses gets `validate`'s output byte for byte and no rule
-//! runs; a package file the entry imports is linted too; the `monthly` day, `instances auto`
+//! runs; a stray `// fmt: on` and a marker inside a call are each a `fmt-marker` finding at
+//! the marker; a package file the entry imports is linted too; the `monthly` day, `instances auto`
 //! and webhook secret findings hold their words and their boundaries; and a claude agent's
 //! model is found unknown at its own file, hinted with no older generation, while the newest
 //! models pass.
@@ -118,6 +119,16 @@ fn cases() -> Vec<Case> {
             tree: entry(format!("{NEUTRAL}// 夜間 — {}\n", "x".repeat(93))),
             headline: "daemon.afk:8:101: warning: line-length: line is 101 characters long, \
                        over the limit of 100",
+        },
+        Case {
+            rule: "fmt-marker",
+            // A stray `// fmt: on`, then a `// fmt: off` among a call's arguments.
+            tree: entry(main(&manual(
+                "    // fmt: on\n    $ echo \"夜間 — 日本\"\n    _ = sh(\n      // fmt: off\n      \
+                 \"echo 日本\",\n    )\n",
+            ))),
+            headline: "daemon.afk:5:5: warning: fmt-marker: `// fmt: on` has no `// fmt: off` \
+                       before it in its block, so it turns nothing back on",
         },
         Case {
             rule: "unused-value",
@@ -509,6 +520,26 @@ fn lone_finding(config: &str) -> String {
         "{stderr}"
     );
     stderr
+}
+
+#[test]
+fn a_stray_fmt_on_and_a_marker_inside_a_call_are_each_a_finding_at_the_marker() {
+    let cases = cases();
+    let case = cases.iter().find(|case| case.rule == "fmt-marker");
+    let dir = seeded(case.expect("the table has a fmt-marker row"));
+    let (stdout, stderr, code) = lint(dir.path(), &[]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert_eq!(
+        stderr,
+        "daemon.afk:5:5: warning: fmt-marker: `// fmt: on` has no `// fmt: off` before it in its \
+         block, so it turns nothing back on\n    // fmt: on\n    ^^^^^^^^^^\n  hint: put \
+         `// fmt: off` on a line of its own before the lines to keep, in the same block, or \
+         delete this line\n\
+         daemon.afk:8:7: warning: fmt-marker: `// fmt: off` is inside an expression, where afkd \
+         fmt does not read it\n      // fmt: off\n      ^^^^^^^^^^^\n  hint: put it on a line \
+         of its own between two statements, settings, declarations, list items or map entries\n"
+    );
+    assert_eq!(stdout, verdict(dir.path(), &found(2), "1 file"));
 }
 
 /// A `service(monthly)` named `name` on the `day` list `days`, at nine.

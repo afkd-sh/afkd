@@ -4,25 +4,28 @@
 //! whole becomes the `$` value that runs the same command, a setting's list of one
 //! becomes its item, a struct field `x: x` becomes `x`, and a `return` that ends a proc's
 //! body becomes the value it returns, each only where the result reads back the same.
+//! Nothing between a `// fmt: off` and its `// fmt: on` is touched: it prints as written.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem;
 
 use super::shape;
+use super::verbatim::{self, Markers};
 use crate::ast::{
-    AssignOp, BinaryOp, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt,
-    Ident, IfStmt, ImportKind, Item, MapKey, MatchStmt, ParallelBody, Param, QName, SettingValue,
-    ShellLine, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type, TypeKind, UnaryOp,
+    AssignOp, BinaryOp, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter,
+    ForStmt, Ident, IfStmt, ImportKind, Item, MapKey, MatchStmt, ParallelBody, Param, QName,
+    SettingValue, ShellLine, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type, TypeKind,
+    UnaryOp,
 };
 use crate::diag::Span;
 use crate::lexer::{is_identifier, Keyword};
 use crate::parser::{type_like, MATCH};
 
 /// Sorts the imports, std packages first, then packages and plugins, each by path, and
-/// settles every spelling in a package file. Returns where each `return` it dropped was
-/// written.
-pub(super) fn apply(file: &mut File) -> Vec<Span> {
+/// settles every spelling in a package file outside the lines `markers` keep. Returns where
+/// each `return` it dropped was written.
+pub(super) fn apply(file: &mut File, markers: &Markers) -> Vec<Span> {
     let rank = |kind: ImportKind| match kind {
         ImportKind::Std => 0,
         ImportKind::Package => 1,
@@ -43,31 +46,60 @@ pub(super) fn apply(file: &mut File) -> Vec<Span> {
         .collect();
     let canon = Canon {
         consts,
+        markers,
         dropped: RefCell::default(),
     };
-    for item in &mut file.items {
+    let kept = canon.kept(&file.items, &file.end, item_trivia);
+    for (item, _) in file.items.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
         canon.item(item);
     }
     canon.dropped.into_inner()
 }
 
-/// Settles the map keys and `sh` calls of a settings file, which has no parameters.
-pub(super) fn apply_settings(body: &mut Body) {
+/// Settles the map keys and `sh` calls of a settings file, which has no parameters,
+/// outside the lines `markers` keep.
+pub(super) fn apply_settings(body: &mut Body, markers: &Markers) {
     let canon = Canon {
         consts: HashMap::new(),
+        markers,
         dropped: RefCell::default(),
     };
     canon.body(body);
 }
 
-struct Canon {
+struct Canon<'m> {
     /// The file's top-level constants, by name.
     consts: HashMap<String, Expr>,
+    /// The file's `// fmt: off` and `// fmt: on` comments.
+    markers: &'m Markers,
     /// Where each `return` dropped so far was written.
     dropped: RefCell<Vec<Span>>,
 }
 
-impl Canon {
+impl Canon<'_> {
+    /// Whether each of a container's `nodes` lies between a `// fmt: off` and its
+    /// `// fmt: on`, which leaves it as it is written; `end` is the container's.
+    fn kept<T>(&self, nodes: &[T], end: &Trivia, trivia: impl Fn(&T) -> &Trivia) -> Vec<bool> {
+        let slots: Vec<&[Comment]> = nodes
+            .iter()
+            .map(|node| trivia(node).leading())
+            .chain([end.leading()])
+            .collect();
+        self.kept_in(&slots, nodes.len())
+    }
+
+    /// [`Self::kept`] for a list's items or a map's entries, whose closer has no `end`:
+    /// the comments after the last one are its own.
+    fn kept_listed<T>(&self, nodes: &[T], trivia: impl Fn(&T) -> &Trivia) -> Vec<bool> {
+        self.kept_in(&verbatim::list_slots(nodes, trivia), nodes.len())
+    }
+
+    /// Whether each of a container's first `nodes` nodes is kept, its `slots` read.
+    fn kept_in(&self, slots: &[&[Comment]], nodes: usize) -> Vec<bool> {
+        let scan = self.markers.scan(slots);
+        (0..nodes).map(|node| scan.kept(node)).collect()
+    }
+
     fn item(&self, item: &mut Item) {
         match item {
             Item::Decl(decl) => self.decl(decl),
@@ -100,8 +132,11 @@ impl Canon {
                 }
             }
             DeclValue::Schema(decl) => {
-                for default in decl.fields.iter_mut().filter_map(|f| f.default.as_mut()) {
-                    self.expr(default);
+                let kept = self.kept(&decl.fields, &decl.end, |field| &field.trivia);
+                for (field, kept) in decl.fields.iter_mut().zip(kept) {
+                    if let (Some(default), false) = (&mut field.default, kept) {
+                        self.expr(default);
+                    }
                 }
             }
             DeclValue::Instance(decl) => self.body(&mut decl.body),
@@ -110,9 +145,10 @@ impl Canon {
     }
 
     /// Drops the `return` that ends `block`, the body of a proc of one return type or a
-    /// block whose value that body returns.
+    /// block whose value that body returns, unless that statement is kept as written.
     fn drop_return(&self, block: &mut Block) {
-        if let Some(stmt) = block.stmts.last_mut() {
+        let kept = self.kept(&block.stmts, &block.end, |stmt| &stmt.trivia);
+        if let (Some(stmt), Some(false)) = (block.stmts.last_mut(), kept.last()) {
             self.drop_tail(stmt);
         }
     }
@@ -153,7 +189,8 @@ impl Canon {
                 }
             }
             StmtKind::Match(stmt) => {
-                for arm in &mut stmt.arms {
+                let kept = self.kept(&stmt.arms, &stmt.end, |arm| &arm.trivia);
+                for (arm, _) in stmt.arms.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
                     match &mut arm.body.kind {
                         StmtKind::Block(block) => self.drop_return(block),
                         _ => self.drop_tail(&mut arm.body),
@@ -179,7 +216,8 @@ impl Canon {
     }
 
     fn body(&self, body: &mut Body) {
-        for setting in &mut body.settings {
+        let kept = self.kept(&body.settings, &body.end, |setting| &setting.trivia);
+        for (setting, _) in body.settings.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
             match &mut setting.value {
                 SettingValue::Expr(value) => {
                     unwrap_one(value);
@@ -197,7 +235,8 @@ impl Canon {
     }
 
     fn block(&self, block: &mut Block) {
-        for stmt in &mut block.stmts {
+        let kept = self.kept(&block.stmts, &block.end, |stmt| &stmt.trivia);
+        for (stmt, _) in block.stmts.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
             self.stmt(stmt);
         }
     }
@@ -260,7 +299,8 @@ impl Canon {
 
     fn match_stmt(&self, stmt: &mut MatchStmt) {
         self.expr(&mut stmt.value);
-        for arm in &mut stmt.arms {
+        let kept = self.kept(&stmt.arms, &stmt.end, |arm| &arm.trivia);
+        for (arm, _) in stmt.arms.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
             self.stmt(&mut arm.body);
         }
     }
@@ -279,12 +319,14 @@ impl Canon {
     fn expr(&self, expr: &mut Expr) {
         match &mut expr.kind {
             ExprKind::List(items) => {
-                for item in items {
+                let kept = self.kept_listed(items, |item| &item.trivia);
+                for (item, _) in items.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
                     self.expr(item);
                 }
             }
             ExprKind::Map(entries) => {
-                for entry in entries {
+                let kept = self.kept_listed(entries, |entry| &entry.trivia);
+                for (entry, _) in entries.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
                     unquote(&mut entry.key);
                     self.expr(&mut entry.value);
                 }
@@ -413,6 +455,13 @@ impl Canon {
             }
         }
         Some(first)
+    }
+}
+
+fn item_trivia(item: &Item) -> &Trivia {
+    match item {
+        Item::Decl(decl) => &decl.trivia,
+        Item::Daemon(daemon) => &daemon.trivia,
     }
 }
 

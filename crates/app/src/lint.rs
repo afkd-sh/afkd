@@ -73,6 +73,12 @@ pub const LINT_RULES: &[LintRule] = &[
         description: "No line is longer than 100 characters.",
         check: Check::Text(line_length),
     },
+    LintRule {
+        lint: Lint::FmtMarker,
+        description: "Every `// fmt: off` and `// fmt: on` sits where `afkd fmt` reads it, and each \
+                      `// fmt: on` ends a `// fmt: off`.",
+        check: Check::Text(fmt_marker),
+    },
     load_rule(
         Lint::UnusedValue,
         "A call's value is used, or dropped on purpose with `_ =`.",
@@ -261,6 +267,12 @@ fn line_length(file: &SourceFile) -> Vec<Diagnostic> {
         start += raw.len() + 1;
     }
     findings
+}
+
+/// The `fmt-marker` rule: one finding per `// fmt: off` or `// fmt: on` that `afkd fmt` reads
+/// as a plain comment, at the marker.
+fn fmt_marker(file: &SourceFile) -> Vec<Diagnostic> {
+    afkd_lang::fmt_markers(file.text())
 }
 
 /// The `unknown-model` rule: one finding per claude agent whose `model` the claude worker does
@@ -759,15 +771,15 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afk", 0, 1),
-            "✓ /h/daemon.afk: no findings — 18 rules over 1 file"
+            "✓ /h/daemon.afk: no findings — 19 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afk", 1, 3),
-            "✗ /h/daemon.afk: 1 finding — 18 rules over 3 files"
+            "✗ /h/daemon.afk: 1 finding — 19 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afk", 2, 2),
-            "✗ daemon.afk: 2 findings — 18 rules over 2 files"
+            "✗ daemon.afk: 2 findings — 19 rules over 2 files"
         );
     }
 }

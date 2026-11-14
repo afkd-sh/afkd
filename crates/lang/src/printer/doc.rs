@@ -16,6 +16,9 @@
 //!   line. Measuring a group, the string adds its opening fence and then starts that
 //!   follower line, so a group holding one fits when each line it makes fits.
 //!
+//! - A [`Doc::Verbatim`] stretch, lines a `// fmt: off` keeps, starts a line of its own
+//!   at column 0 and is copied as written, trailing blanks included.
+//!
 //! Widths are display columns.
 
 use unicode_width::UnicodeWidthStr;
@@ -54,6 +57,10 @@ pub(super) enum Doc {
     /// Text printed as it is, line breaks included: a `$` line, a multi-line block
     /// comment, a block the block printer has laid out.
     Raw(String),
+    /// Lines kept as written, each ending in its line break but a last one that ends
+    /// at its container's closer: printed from column 0 of a line of their own, and
+    /// nothing when there are none.
+    Verbatim(String),
 }
 
 /// A group: its document, and whether something in it forces it to break.
@@ -106,7 +113,7 @@ impl Doc {
     /// [`Doc::Raw`] text, in any group.
     pub(super) fn breaks_line(&self) -> bool {
         match self {
-            Self::HardLine => true,
+            Self::HardLine | Self::Verbatim(_) => true,
             Self::Raw(text) => text.contains('\n'),
             Self::Concat(docs) => docs.iter().any(Self::breaks_line),
             Self::Indent(doc) | Self::Align(_, doc) => doc.breaks_line(),
@@ -123,7 +130,7 @@ impl Doc {
     /// Whether `self`, outside any group of its own, forces a break.
     pub(super) fn is_hard(&self) -> bool {
         match self {
-            Self::HardLine | Self::BreakParent => true,
+            Self::HardLine | Self::BreakParent | Self::Verbatim(_) => true,
             Self::Raw(text) => text.contains('\n'),
             Self::Concat(docs) => docs.iter().any(Self::is_hard),
             Self::Indent(doc) | Self::Align(_, doc) => doc.is_hard(),
@@ -195,6 +202,7 @@ pub(super) fn render(doc: &Doc, indent: usize) -> String {
             }
             Doc::Fenced(fence) => out.fence(fence),
             Doc::Raw(text) => out.raw(text),
+            Doc::Verbatim(text) => out.verbatim(text),
         }
     }
     out.finish()
@@ -322,6 +330,27 @@ impl Out {
         }
     }
 
+    fn verbatim(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if !self.fresh {
+            self.break_line(0);
+        }
+        // Drop the indent the fresh line holds: kept lines carry their own.
+        let trimmed = self.text.trim_end_matches(' ').len().max(self.floor);
+        self.text.truncate(trimmed);
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        self.text.push_str(text);
+        self.floor = self.text.len();
+        self.fresh = false;
+        self.follower = false;
+        self.first = false;
+        let last = text.rsplit('\n').next().unwrap_or(text);
+        self.col = last.width();
+        self.line_indent = last.len() - last.trim_start_matches(' ').len();
+    }
+
     fn finish(mut self) -> String {
         let trimmed = self
             .text
@@ -392,6 +421,8 @@ impl Measure {
                         return self.left >= 0;
                     }
                 }
+                // Kept lines start a line of their own, so the measured one ends here.
+                Doc::Verbatim(_) => return self.left >= 0,
             }
         }
         false
@@ -493,6 +524,42 @@ mod tests {
             render(&list(&["docs", &long, "README.md"]), 2),
             format!("paths \"docs\",\n        \"{long}\",\n        \"README.md\"")
         );
+    }
+
+    #[test]
+    fn verbatim_text_starts_at_column_zero_and_keeps_its_blanks() {
+        let kept = |text: &str| {
+            Doc::Concat(vec![
+                Doc::text("// fmt: off"),
+                Doc::HardLine,
+                Doc::Verbatim(text.into()),
+            ])
+        };
+        let doc = |text: &str| {
+            Doc::Concat(vec![
+                Doc::text("X :: "),
+                Doc::group(Doc::Concat(vec![
+                    Doc::text("["),
+                    Doc::indent(Doc::Concat(vec![Doc::Line, kept(text)])),
+                    Doc::Line,
+                    Doc::text("]"),
+                ])),
+            ])
+        };
+        // A tab, wide glyphs and trailing blanks come back as written, a last line
+        // break dropped before the `]`.
+        assert_eq!(
+            render(&doc("\t[ \"高\",   1 ],   \n  [ \"低\", 2 ],\n"), 0),
+            "X :: [\n  // fmt: off\n\t[ \"高\",   1 ],   \n  [ \"低\", 2 ],\n]"
+        );
+        // Lines that end at the closer keep the blanks inside them.
+        assert_eq!(
+            render(&doc("  1,  2   "), 2),
+            "X :: [\n    // fmt: off\n  1,  2   \n  ]"
+        );
+        // A blank line is kept; no lines at all print nothing.
+        assert_eq!(render(&doc("\n"), 0), "X :: [\n  // fmt: off\n\n]");
+        assert_eq!(render(&doc(""), 0), "X :: [\n  // fmt: off\n]");
     }
 
     #[test]

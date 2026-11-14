@@ -1,21 +1,24 @@
 //! The canonical printer (lang-v2 §23 `afkd fmt`): a file that parses clean, back as the
-//! one style afkd writes. [`fn@format`] settles the spellings the spec leaves to the
-//! formatter (`canon`), prints the tree with its comments and blank lines (`print`, over
-//! the document IR of `doc`), then checks the result: it must reparse to the same tree,
-//! print to itself again and keep every comment, or it is [`FormatError::Unsound`] and
-//! nothing is written.
+//! one style afkd writes, but for the lines between a `// fmt: off` and a `// fmt: on`
+//! (`verbatim`), which it keeps as written. [`fn@format`] settles the spellings the spec
+//! leaves to the formatter (`canon`), prints the tree with its comments and blank lines
+//! (`print`, over the document IR of `doc`), then checks the result: it must reparse to the
+//! same tree, print to itself again and keep every comment, or it is
+//! [`FormatError::Unsound`] and nothing is written.
 
 use std::fmt;
 
 use crate::agent::AgentDecl;
-use crate::diag::{Diagnostic, Span};
+use crate::diag::{Diagnostic, Lint, Span};
 use crate::lexer::lex;
 use crate::parser::{parse, parse_settings};
+use verbatim::{Marker, Markers};
 
 mod canon;
 mod doc;
 mod print;
 mod shape;
+mod verbatim;
 
 /// Why a file was not formatted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +54,7 @@ pub fn format(src: &str, agents: &'static [AgentDecl]) -> Result<String, FormatE
         return Err(FormatError::Syntax(parsed.diagnostics));
     }
     let mut file = parsed.file;
-    canon::apply(&mut file);
+    canon::apply(&mut file, &Markers::new(src));
     let out = print::file(&file, src);
 
     let reparsed = parse(&out, agents);
@@ -62,7 +65,7 @@ pub fn format(src: &str, agents: &'static [AgentDecl]) -> Result<String, FormatE
         return Err(unsound("parses to a different tree"));
     }
     let mut again = reparsed.file;
-    canon::apply(&mut again);
+    canon::apply(&mut again, &Markers::new(&out));
     if print::file(&again, &out) != out {
         return Err(unsound("prints differently a second time"));
     }
@@ -78,7 +81,83 @@ pub fn format(src: &str, agents: &'static [AgentDecl]) -> Result<String, FormatE
 pub fn droppable_returns(src: &str) -> Vec<Span> {
     // Only the tree is read, and the agent kinds feed only a syntax error's hint.
     let mut file = parse(src, &[]).file;
-    canon::apply(&mut file)
+    canon::apply(&mut file, &Markers::new(src))
+}
+
+/// `afkd lint`'s `fmt-marker` findings in package file `src`: each `// fmt: off` and
+/// `// fmt: on` [`fn@format`] reads as a plain comment, in source order. That is a
+/// `// fmt: on` with no stretch open in its container, a marker among the imports, which
+/// `format` sorts, and one inside an expression. A marker between a `// fmt: off` and its
+/// `// fmt: on` is kept text, which `format` does not read, and a file that does not parse,
+/// which `format` refuses, has no finding.
+#[must_use]
+pub fn fmt_markers(src: &str) -> Vec<Diagnostic> {
+    // The agent kinds feed only a syntax error's hint.
+    let parsed = parse(src, &[]);
+    if !parsed.diagnostics.is_empty() {
+        return Vec::new();
+    }
+    let mut file = parsed.file;
+    let markers = Markers::new(src);
+    canon::apply(&mut file, &markers);
+    let reading = print::reading(&file, src);
+    let imports: Vec<usize> = file
+        .imports
+        .iter()
+        .flat_map(|import| {
+            import
+                .trivia
+                .leading()
+                .iter()
+                .chain(import.trivia.trailing())
+        })
+        .map(|comment| comment.span.start)
+        .collect();
+    markers
+        .iter()
+        .filter(|(at, _)| !reading.kept.iter().any(|kept| kept.contains(at)))
+        .filter(|(at, _)| !reading.read.contains(at))
+        .map(|(at, marker)| {
+            let text = match marker {
+                Marker::Off => verbatim::OFF,
+                Marker::On => verbatim::ON,
+            };
+            let span = Span::new(at, at + text.len());
+            if reading.stray.contains(&at) {
+                Diagnostic::warning(
+                    Lint::FmtMarker,
+                    span,
+                    format!(
+                        "`{text}` has no `{}` before it in its block, so it turns nothing \
+                         back on",
+                        verbatim::OFF
+                    ),
+                )
+                .hint(format!(
+                    "put `{}` on a line of its own before the lines to keep, in the same \
+                     block, or delete this line",
+                    verbatim::OFF
+                ))
+            } else if imports.contains(&at) {
+                Diagnostic::warning(
+                    Lint::FmtMarker,
+                    span,
+                    format!("`{text}` is among the imports, which afkd fmt always sorts"),
+                )
+                .hint("put it after the last import")
+            } else {
+                Diagnostic::warning(
+                    Lint::FmtMarker,
+                    span,
+                    format!("`{text}` is inside an expression, where afkd fmt does not read it"),
+                )
+                .hint(
+                    "put it on a line of its own between two statements, settings, \
+                     declarations, list items or map entries",
+                )
+            }
+        })
+        .collect()
 }
 
 /// A settings file's canonical text, a plugin config file, in a load that knows the agent
@@ -94,7 +173,7 @@ pub fn format_settings(src: &str, agents: &'static [AgentDecl]) -> Result<String
         return Err(FormatError::Syntax(parsed.diagnostics));
     }
     let mut body = parsed.body;
-    canon::apply_settings(&mut body);
+    canon::apply_settings(&mut body, &Markers::new(src));
     let out = print::settings(&body, src);
 
     let reparsed = parse_settings(&out, agents);
@@ -105,7 +184,7 @@ pub fn format_settings(src: &str, agents: &'static [AgentDecl]) -> Result<String
         return Err(unsound("parses to different settings"));
     }
     let mut again = reparsed.body;
-    canon::apply_settings(&mut again);
+    canon::apply_settings(&mut again, &Markers::new(&out));
     if print::settings(&again, &out) != out {
         return Err(unsound("prints differently a second time"));
     }

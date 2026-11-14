@@ -345,14 +345,15 @@ Some things a config should keep are not faults: the config loads and runs all t
 same, so `afkd validate` passes it. `afkd lint` checks them. It runs everything
 `validate` does first, in the same process. A config `validate` refuses gets
 `validate`'s card and its verdict, exits `1`, and no rule runs on it. On a config
-that loads, every rule runs: `line-length` over every file `validate` checked, the
-main file and every package file it reaches, and the rest over what the load found
-in them. `skipped-service` reads the entry file as `afkd FILE` would run it by hand,
-and `unknown-model` reads each agent of the loaded config.
+that loads, every rule runs: `line-length` and `fmt-marker` over every file `validate`
+checked, the main file and every package file it reaches, and the rest over what the
+load found in them. `skipped-service` reads the entry file as `afkd FILE` would run it
+by hand, and `unknown-model` reads each agent of the loaded config.
 
 | Rule | What it checks |
 |---|---|
 | `line-length` | No line is longer than 100 characters. |
+| `fmt-marker` | Every `// fmt: off` and `// fmt: on` sits where `afkd fmt` reads it, and each `// fmt: on` ends a `// fmt: off`. |
 | `unused-value` | A call's value is used, or dropped on purpose with `_ =`. |
 | `never-runs` | No statement follows one that ends every path. |
 | `sh-duplicates-std` | No `sh` or `exec` command does what a std call does. |
@@ -385,10 +386,10 @@ checked, such as a plugin config file nothing reads, prints after them. A verdic
 daemon.afk:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 18 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 19 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 18
+A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 19
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not
@@ -1423,6 +1424,32 @@ error.
 It exits `0` when every file is formatted (or already was), `1` when any file did not
 parse or could not be read or written, and `1` under `--check` when anything would
 change. To keep a repository formatted, run `afkd fmt --check .` in CI.
+
+Lines laid out by hand, such as a map aligned as a table, are kept by a `// fmt: off`
+and a `// fmt: on`, each a comment on a line of its own. The lines between them are written
+back exactly as they stand, and the rest of the file is formatted, the two markers
+included, so `--check` reports nothing for a file that differs only between them. Here the
+map stays aligned over four lines, where `afkd fmt` would put it on one:
+
+<!-- validate: decl -->
+```afk
+// fmt: off
+CHANNELS :: {
+  ops:      "#ops",
+  "web-ui": "#web — ウェブ",
+  release:  "#release",
+}
+// fmt: on
+
+RETRIES :: 3
+```
+
+The markers go between whole statements, settings, declarations, list items or map
+entries. A `// fmt: off` with no `// fmt: on` after it keeps the rest of its block, list or
+map, or of the file at the top level. Anywhere else, such as among a call's arguments or
+among the imports, which are always sorted, a marker is a plain comment, and so is a
+`// fmt: on` with no `// fmt: off` before it in its block. `afkd lint` reports each of
+those under `fmt-marker`.
 
 ### `afkd cloud` — join this machine to an organization
 

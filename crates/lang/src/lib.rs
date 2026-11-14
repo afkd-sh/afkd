@@ -89,7 +89,7 @@ pub use parser::{
     parse, parse_settings, type_words, writes_a_slot_without_proc, Parsed, ParsedSettings,
     IMPORT_AS,
 };
-pub use printer::{droppable_returns, format, format_settings, FormatError};
+pub use printer::{droppable_returns, fmt_markers, format, format_settings, FormatError};
 pub use reply::{
     ReplyEnum, ReplyShape, ReplyStruct, SchemaForm, Shape, ShapeField, ShapeMember, REPLY_KEY,
 };

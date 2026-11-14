@@ -5,7 +5,10 @@
 use std::fs;
 use std::path::Path;
 
-use afkd_lang::{format, format_settings, Diagnostic, FormatError, Label, LabelKind, Severity};
+use afkd_lang::{
+    fmt_markers, format, format_settings, Diagnostic, FormatError, Label, LabelKind, Lint,
+    Severity, SourceFile,
+};
 
 use crate::support::{self, config_dir, tree, typecheck, v2_files};
 
@@ -3298,4 +3301,472 @@ implement :: proc(a: claude.Agent, task: str) -> bool {
 }
 "#,
     );
+}
+
+// --- fmt: off ------------------------------------------------------------------------
+
+#[test]
+fn a_hand_aligned_list_between_markers_is_kept_and_its_neighbours_formatted() {
+    // The kept lines hold a tab, wide glyphs and trailing blanks, each written back.
+    let kept = "MATRIX :: [\n  \
+                // model      tier   tokens\n  \
+                [ \"opus\",     \"高\",   200000 ],\n  \
+                [ \"sonnet\",   \"中\",   200000 ],\n\
+                \t[ \"haiku\",    \"低\",    48000 ],   \n\
+                ]\n";
+    let before = format!(
+        "import \"@acme/chat\"\nimport \"std:text\"\n\nA ::   1   // first\n\
+         // fmt: off\n{kept}// fmt: on\nLIMIT ::    3\nNAME::\"日本\"\n"
+    );
+    let after = format!(
+        "import \"std:text\"\nimport \"@acme/chat\"\n\nA :: 1 // first\n\
+         // fmt: off\n{kept}// fmt: on\nLIMIT :: 3\nNAME  :: \"日本\"\n"
+    );
+    assert_format(&before, &after);
+    assert!(after.contains(kept), "the kept lines in {after:?}");
+}
+
+#[test]
+fn kept_statements_keep_their_layout_in_a_slot() {
+    // Outside the markers `sh("…")` assigned whole becomes a `$` line; inside it stays
+    // the call, and two statements on one line stay on it.
+    let before = r##"nightly :: service(daily) {
+  at     "02:30"
+  on_run proc(run: afkd.Run) {
+    head  :=  sh("git rev-parse HEAD")
+    // fmt: off
+    tag  := sh("git describe --tags")
+    a := 1;   b := 2      // 夜間 — 日本
+    // fmt: on
+    when  :=  sh("date -u")
+    io.println("#{head} #{tag} #{a + b} #{when}")
+  }
+}
+"##;
+    let after = r##"nightly :: service(daily) {
+  at "02:30"
+
+  on_run proc(run: afkd.Run) {
+    head := $ git rev-parse HEAD
+    // fmt: off
+    tag  := sh("git describe --tags")
+    a := 1;   b := 2      // 夜間 — 日本
+    // fmt: on
+    when := $ date -u
+    io.println("#{head} #{tag} #{a + b} #{when}")
+  }
+}
+"##;
+    assert_format(before, after);
+}
+
+#[test]
+fn a_proc_whose_last_statement_is_kept_keeps_its_return() {
+    let before = r"pick :: proc(xs: List[str]) -> str {
+  first :=   xs[0]
+  // fmt: off
+  return   first
+}
+
+last :: proc(xs: List[str]) -> str {
+  return xs[len(xs) - 1]
+}
+";
+    let after = r"pick :: proc(xs: List[str]) -> str {
+  first := xs[0]
+  // fmt: off
+  return   first
+}
+
+last :: proc(xs: List[str]) -> str {
+  xs[len(xs) - 1]
+}
+";
+    assert_format(before, after);
+    // Only the `return` outside the markers is one `afkd lint` reports.
+    let dropped = afkd_lang::droppable_returns(before);
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert!(
+        before[dropped[0].start..].starts_with("return xs"),
+        "{dropped:?}"
+    );
+}
+
+#[test]
+fn an_unclosed_off_keeps_the_rest_of_its_block() {
+    // The `}` and the statements before the `// fmt: off` are formatted.
+    assert_format(
+        "go :: proc() {\n  a  :=  1\n  // fmt: off\n  b   :=   2\n\n    c := [1,2]\n}\n\
+         after :: proc() { x  :=  1 }\n",
+        "go :: proc() {\n  a := 1\n  // fmt: off\n  b   :=   2\n\n    c := [1,2]\n}\n\
+         after :: proc() { x := 1 }\n",
+    );
+    // A closer after code on the last kept line goes on a line of its own.
+    assert_format(
+        "go :: proc() {\n  // fmt: off\n  b   :=   2\n  io.println(\"日本\")   }\n",
+        "go :: proc() {\n  // fmt: off\n  b   :=   2\n  io.println(\"日本\")\n}\n",
+    );
+    // At the top level the rest of the file is kept, its blank lines at the end too.
+    assert_format(
+        "A  ::  1\n// fmt: off\nB  ::  2\nfn  ::  proc() {   }\n\n",
+        "A :: 1\n// fmt: off\nB  ::  2\nfn  ::  proc() {   }\n\n",
+    );
+    // A file whose last kept line has no line break gets one.
+    assert_format("// fmt: off\nB  ::  2", "// fmt: off\nB  ::  2\n");
+}
+
+#[test]
+fn settings_struct_fields_and_match_arms_take_markers() {
+    let before = r#"Row :: struct {
+  name:   str,
+  // fmt: off
+  model:  str,
+  tier:   int,
+  // fmt: on
+  note:   str,
+}
+
+Tier :: enum {
+  // fmt: off
+  low,   mid,
+  high,
+  // fmt: on
+}
+
+label :: proc(t: Tier) -> str {
+  match t {
+    // fmt: off
+    .low  => "低"
+    .mid  => "中"
+    // fmt: on
+    .high   =>   "高"
+  }
+}
+
+nightly :: service(daily) {
+  at "02:30"
+  // fmt: off
+  work_dir     "/srv/リポジトリ"
+  description  "夜間ビルド 🌙"
+  // fmt: on
+  max_attempts    2
+}
+"#;
+    let after = r#"Row :: struct {
+  name: str,
+  // fmt: off
+  model:  str,
+  tier:   int,
+  // fmt: on
+  note: str,
+}
+
+Tier :: enum {
+  // fmt: off
+  low,   mid,
+  high,
+  // fmt: on
+}
+
+label :: proc(t: Tier) -> str {
+  match t {
+    // fmt: off
+    .low  => "低"
+    .mid  => "中"
+    // fmt: on
+    .high => "高"
+  }
+}
+
+nightly :: service(daily) {
+  at "02:30"
+  // fmt: off
+  work_dir     "/srv/リポジトリ"
+  description  "夜間ビルド 🌙"
+  // fmt: on
+  max_attempts 2
+}
+"#;
+    assert_format(before, after);
+    // A settings file takes them at its top level and in its bodies.
+    assert_settings_format(
+        "port   8080\n// fmt: off\norigins  \"https://ウェブ.example\",\n         \"https://b.example\"\n// fmt: on\ntheme   dark\npanels {\n  // fmt: off\n  board  { rows 3 }\n}\n",
+        "port 8080\n// fmt: off\norigins  \"https://ウェブ.example\",\n         \"https://b.example\"\n// fmt: on\ntheme dark\npanels {\n  // fmt: off\n  board  { rows 3 }\n}\n",
+    );
+}
+
+#[test]
+fn a_stray_on_and_a_marker_inside_an_expression_are_plain_comments() {
+    assert_format(
+        "go :: proc() {\n  // fmt: on\n  a  :=  1\n  io.println(\n    // fmt: off\n    \"日本\",   a,\n  )\n}\n",
+        "go :: proc() {\n  // fmt: on\n  a := 1\n  io.println(\n    // fmt: off\n    \"日本\",\n    a,\n  )\n}\n",
+    );
+    // Neither a marker after code nor another spelling is one.
+    assert_format(
+        "A  ::  1 // fmt: off\n//fmt: off\n/* fmt: off */\nB  ::  2\n",
+        "A :: 1 // fmt: off\n//fmt: off\n/* fmt: off */\nB :: 2\n",
+    );
+}
+
+#[test]
+fn two_stretches_in_one_block_and_markers_on_adjacent_lines() {
+    // Blank lines inside a stretch and before its `// fmt: on` are kept lines; the
+    // blank line before a `// fmt: off` is formatted, at most one.
+    let before = "go :: proc() {\n  a  :=  1\n\n\n  // fmt: off\n  b   :=   2\n\n  // fmt: on\n  c  :=  3\n  \
+                  // fmt: off\n  // fmt: on\n  // fmt: off\n\n  // fmt: on\n  d  :=  4\n}\n";
+    let after =
+        "go :: proc() {\n  a := 1\n\n  // fmt: off\n  b   :=   2\n\n  // fmt: on\n  c := 3\n  \
+                 // fmt: off\n  // fmt: on\n  // fmt: off\n\n  // fmt: on\n  d := 4\n}\n";
+    assert_format(before, after);
+    // Comments before a `// fmt: off` and after a `// fmt: on` are formatted, and a
+    // stretch may close before the `}`, where the comments after it stay.
+    assert_format(
+        "go :: proc() {\n  a  :=  1\n     // 前\n  // fmt: off\n  b   :=   2 // 中\n  \
+         // fmt: on\n      // 後\n  c  :=  3\n  // fmt: off\n  d   :=   4\n\n  // fmt: on\n\n  \
+         // done ✓\n}\n",
+        "go :: proc() {\n  a := 1\n  // 前\n  // fmt: off\n  b   :=   2 // 中\n  \
+         // fmt: on\n  // 後\n  c := 3\n  // fmt: off\n  d   :=   4\n\n  // fmt: on\n\n  \
+         // done ✓\n}\n",
+    );
+}
+
+#[test]
+fn a_crlf_file_keeps_its_kept_lines_with_lf_line_ends() {
+    assert_format(
+        "A  ::  1\r\n// fmt: off\r\nB  ::  2   \r\n\tC  ::  3\r\n// fmt: on\r\nD  ::  4\r\n",
+        "A :: 1\n// fmt: off\nB  ::  2   \n\tC  ::  3\n// fmt: on\nD :: 4\n",
+    );
+}
+
+#[test]
+fn list_items_and_map_entries_between_markers_are_kept() {
+    // Items before and after the markers go one per line; the rows between stay as
+    // written, a quoted identifier key among them quoted.
+    let before = r#"TIERS :: [
+  "free",   "pro",
+  // fmt: off
+  [ "opus",    "高",   200000 ],
+  [ "haiku",   "低",    48000 ],   // 速い
+  // fmt: on
+  "team"  ,
+]
+
+MODELS :: {
+  "opus":   1,
+  // fmt: off
+  "sonnet": 2,
+  haiku:    "夜間 — 日本",
+  // fmt: on
+  "fable":  4,
+}
+"#;
+    let after = r#"TIERS :: [
+  "free",
+  "pro",
+  // fmt: off
+  [ "opus",    "高",   200000 ],
+  [ "haiku",   "低",    48000 ],   // 速い
+  // fmt: on
+  "team",
+]
+
+MODELS :: {
+  opus: 1,
+  // fmt: off
+  "sonnet": 2,
+  haiku:    "夜間 — 日本",
+  // fmt: on
+  fable: 4,
+}
+"#;
+    assert_format(before, after);
+    // A stretch may close just before the `]`, after the last item.
+    assert_format(
+        "X :: [\n  1  ,\n  // fmt: off\n  2,    3,\n\n  // fmt: on\n]\n",
+        "X :: [\n  1,\n  // fmt: off\n  2,    3,\n\n  // fmt: on\n]\n",
+    );
+    // An unclosed one runs to the `]`, which goes on a line of its own.
+    assert_format(
+        "go :: proc() {\n  xs := [\n    1  ,\n    // fmt: off\n    2,    3,\n    4,  ]\n}\n",
+        "go :: proc() {\n  xs := [\n    1,\n    // fmt: off\n    2,    3,\n    4,\n  ]\n}\n",
+    );
+    // One opening after the last item keeps nothing, and that item takes its `,`.
+    assert_format(
+        "X :: {\n  a:  1 ,  // 一\n  // fmt: off\n}\n",
+        "X :: {\n  a: 1, // 一\n  // fmt: off\n}\n",
+    );
+}
+
+#[test]
+fn a_bare_settings_list_holding_a_marker_prints_in_brackets() {
+    let before = r#"nightly :: service(daily) {
+  at    "02:30"
+  paths "docs",
+        // fmt: off
+        "設計",   "README.md",
+        // fmt: on
+        "src"
+  tags  "a",  "b"
+}
+"#;
+    let after = r#"nightly :: service(daily) {
+  at "02:30"
+  paths [
+    "docs",
+    // fmt: off
+        "設計",   "README.md",
+    // fmt: on
+    "src",
+  ]
+  tags "a", "b"
+}
+"#;
+    assert_format(before, after);
+
+    // An unclosed `// fmt: off` keeps the list to its last item, which takes the `,` a
+    // list in brackets over lines ends with; the comment after it is the setting's.
+    let before = r#"nightly :: service(daily) {
+  at    "02:30"
+  paths "docs",
+        // fmt: off
+        "設計",   "README.md",
+        "src",    "日本"   // the last
+  ports 8080,
+        // fmt: off
+        8081,   8443
+}
+"#;
+    let after = r#"nightly :: service(daily) {
+  at "02:30"
+  paths [
+    "docs",
+    // fmt: off
+        "設計",   "README.md",
+        "src",    "日本",
+  ] // the last
+  ports [
+    8080,
+    // fmt: off
+        8081,   8443,
+  ]
+}
+"#;
+    assert_format(before, after);
+
+    // A stray `// fmt: on` is read in brackets too, as a plain comment.
+    assert_format(
+        "nightly :: service(daily) {
+  tags  \"夜間\",
+        // fmt: on
+        \"b\"
+}
+",
+        "nightly :: service(daily) {
+  tags [
+    \"夜間\",
+    // fmt: on
+    \"b\",
+  ]
+}
+",
+    );
+}
+
+#[test]
+fn fmt_markers_report_a_stray_on_and_a_marker_inside_an_expression() {
+    // A stray `// fmt: on` in a slot, a marker among a call's arguments and one among the
+    // imports are each found. A pair, an unclosed `// fmt: off`, the markers inside a
+    // kept stretch, nested block and all, and a marker read in a list are not.
+    let src = r#"import "std:io"
+// fmt: off
+import "@acme/chat"
+
+go :: proc() {
+  // fmt: on
+  a  :=  1
+  io.println(
+    // fmt: off
+    "日本",   a,
+  )
+  // fmt: off
+  b   :=   2
+  // fmt: off
+  if b > 1 {
+    // fmt: on
+  }
+  // fmt: on
+  c  :=  [
+    1,
+    // fmt: off
+    2,   3,
+  ]
+  // fmt: off
+  d  :=  4
+}
+
+nightly :: service(daily) {
+  tags  "夜間",
+        // fmt: on
+        "b"
+}
+"#;
+    let file = SourceFile::new("daemon.afk", src);
+    let found: Vec<(usize, &str, String, Vec<String>)> = fmt_markers(src)
+        .into_iter()
+        .map(|d| {
+            assert_eq!(d.lint, Some(Lint::FmtMarker), "{d:?}");
+            assert_eq!(d.severity, Severity::Warning, "{d:?}");
+            assert!(
+                d.labels
+                    .iter()
+                    .all(|l| l.kind == LabelKind::Hint && l.at.is_none()),
+                "{d:?}"
+            );
+            let hints = d.labels.into_iter().map(|l| l.message).collect();
+            let line = file.position(d.span.start).line;
+            (line, &src[d.span.start..d.span.end], d.message, hints)
+        })
+        .collect();
+    let stray = |line| {
+        (
+            line,
+            "// fmt: on",
+            "`// fmt: on` has no `// fmt: off` before it in its block, so it turns nothing back \
+             on"
+            .to_owned(),
+            vec![
+                "put `// fmt: off` on a line of its own before the lines to keep, in the same \
+                 block, or delete this line"
+                    .to_owned(),
+            ],
+        )
+    };
+    assert_eq!(
+        found,
+        vec![
+            (
+                2,
+                "// fmt: off",
+                "`// fmt: off` is among the imports, which afkd fmt always sorts".to_owned(),
+                vec!["put it after the last import".to_owned()],
+            ),
+            stray(6),
+            (
+                9,
+                "// fmt: off",
+                "`// fmt: off` is inside an expression, where afkd fmt does not read it".to_owned(),
+                vec![
+                    "put it on a line of its own between two statements, settings, \
+                     declarations, list items or map entries"
+                        .to_owned()
+                ],
+            ),
+            stray(30),
+        ],
+        "{src}"
+    );
+
+    // A file with no marker, or one that does not parse, has no finding.
+    assert_eq!(fmt_markers("A :: 1 // fmt: off\n"), vec![], "no marker");
+    assert_eq!(fmt_markers("// fmt: on\nA :: (\n"), vec![], "no parse");
 }

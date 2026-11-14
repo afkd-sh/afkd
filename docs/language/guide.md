@@ -2135,7 +2135,7 @@ daemon.afk:8:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 18 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 19 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -3194,6 +3194,23 @@ publish :: service(manual) {
 - It drops the `return` of a `return value` that ends a proc's body, since a proc returns its last value. An early `return` stays, and so do `return a, b` and `return $ …`.
 - A list or parameter list that does not fit in 100 columns breaks into one item per line, as `agent_jail`'s `read_only` does in chapter 12.
 - A short block written on one line, such as the `if`, stays on one line.
+
+Lines you lay out by hand go between a `// fmt: off` and a `// fmt: on`, each on a line of its own, and `afkd fmt` writes them back exactly as they stand. Here the map stays aligned over four lines, where it would otherwise be put on one:
+
+<!-- validate: decl -->
+```afk
+// fmt: off
+CHANNELS :: {
+  ops:      "#ops",
+  "web-ui": "#web — ウェブ",
+  release:  "#release",
+}
+// fmt: on
+
+RETRIES :: 3
+```
+
+The markers go between whole statements, settings, declarations, list items or map entries. A `// fmt: off` with no `// fmt: on` keeps the rest of its block, or of the file. A marker anywhere else, such as among a call's arguments, is a plain comment, which `afkd lint` reports under `fmt-marker`.
 
 It never loads the config, so it formats a file with a load error, but not one that does not parse.
 

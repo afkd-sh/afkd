@@ -63,6 +63,8 @@ impl Severity {
 pub enum Lint {
     /// A line longer than the limit.
     LineLength,
+    /// A `// fmt: off` or `// fmt: on` that `afkd fmt` reads as a plain comment.
+    FmtMarker,
     /// A call's value that is neither used nor dropped with `_ =`.
     UnusedValue,
     /// A statement after one that ends every path.
@@ -101,8 +103,9 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::LineLength,
+        Self::FmtMarker,
         Self::UnusedValue,
         Self::NeverRuns,
         Self::ShDuplicatesStd,
@@ -127,6 +130,7 @@ impl Lint {
     pub const fn name(self) -> &'static str {
         match self {
             Self::LineLength => "line-length",
+            Self::FmtMarker => "fmt-marker",
             Self::UnusedValue => "unused-value",
             Self::NeverRuns => "never-runs",
             Self::ShDuplicatesStd => "sh-duplicates-std",
