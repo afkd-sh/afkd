@@ -1,7 +1,0 @@
-// case: fail
-// spec: 2.4
-// Each name that differs only in case from earlier ones is reported once, against the
-// least of them in byte order, wherever in the file they were declared.
-repo :: queue
-REPO :: "/srv/媒体" // error: "REPO" and "repo" differ only in case // note: "repo" is declared here (daemon.afkd:5) // hint: names are case-sensitive but must not differ only in case; rename one
-Repo :: struct { path: str } // error: "Repo" and "REPO" differ only in case // note: "REPO" is declared here (daemon.afkd:6) // hint: names are case-sensitive but must not differ only in case; rename one

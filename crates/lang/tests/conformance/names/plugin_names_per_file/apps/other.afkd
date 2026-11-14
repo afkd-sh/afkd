@@ -1,3 +1,0 @@
-import "@local/echoer" // error: "echoer" is both a top-level name of package apps and a name imported in this file // note: the declaration is here (apps/other.afkd:3) // hint: rename the declaration, or import the plugin under another name: import "@local/echoer" as local_echoer
-
-echoer :: queue

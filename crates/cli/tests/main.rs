@@ -2,6 +2,7 @@
 //! of it, so the crate's dependencies link once.
 
 mod adversarial;
+mod afk_extension;
 mod bcx;
 mod cli;
 mod commit_msg_hook;

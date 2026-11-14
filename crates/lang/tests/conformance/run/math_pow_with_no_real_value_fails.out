@@ -1,2 +1,2 @@
 -512.0 — 日本 ✓
-fail: daemon.afkd:10: math.pow: -8.0 to the power 0.5 is not a real number
+fail: daemon.afk:10: math.pow: -8.0 to the power 0.5 is not a real number

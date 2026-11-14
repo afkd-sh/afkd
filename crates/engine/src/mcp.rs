@@ -476,12 +476,12 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 7, "result": {"content": [], "isError": false}})
         );
         assert_eq!(
-            read(call_result(&id, Err("daemon.afkd:12: no make".into()))),
+            read(call_result(&id, Err("daemon.afk:12: no make".into()))),
             json!({
                 "jsonrpc": "2.0",
                 "id": 7,
                 "result": {
-                    "content": [{"type": "text", "text": "daemon.afkd:12: no make"}],
+                    "content": [{"type": "text", "text": "daemon.afk:12: no make"}],
                     "isError": true,
                 },
             })

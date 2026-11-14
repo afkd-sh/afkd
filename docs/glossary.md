@@ -1,7 +1,7 @@
 # Glossary — one word per concept
 
 afkd uses one canonical word for each concept, in code, comments, docs, CLI help,
-dashboard labels, log lines and the afkd language. This page pins those words so a
+dashboard labels, log lines and the afk language. This page pins those words so a
 reader never has to hold a translation table. When two words look interchangeable, the
 distinction is real and recorded here; use the canonical word. The **Retires** column
 names the words a term replaced: they do not appear in new text or new code.
@@ -22,7 +22,7 @@ names the words a term replaced: they do not appear in new text or new code.
 | **hook** | A trigger kind's own `on_*` slot, such as a tracker's `on_claim` or `on_done`. | — |
 | **copy** | One of a service's instances: `develop.0`, `develop.1`. | `develop+1` |
 | **proc** | A named, typed piece of code, called like a function: `lint_and_test()`. | workflow |
-| **package** | A directory of `.afkd` files, named after the directory and loaded by its path from the config root, `import "shared"`. The entry file's directory is package `main`. | namespace, include, fragment |
+| **package** | A directory of `.afk` files, named after the directory and loaded by its path from the config root, `import "shared"`. The entry file's directory is package `main`. | namespace, include, fragment |
 | **step** | One node of the run tree: a call, an agent call, a `$` line, a scope, a branch. | — |
 | **result**, **reply** | The value of a command-like call (`sh`, `fs.*`, `afkd.*`) and of an agent call, a `Result[T, E]`: `.ok` when it worked, `.err` of its error when it did not, read with `match` or `??`. A failed one never fails the run by itself. | — |
 | **scope**, **withable** | What `with` enters for one block (a worktree, a sandbox, an env overlay), and a call that returns one: `git.worktree(...)`, `sandbox(...)`, `env.vars(...)`. | the `in_*` steps |

@@ -1934,12 +1934,12 @@ mod tests {
     use crate::testconfig::{broken_plugins_root, load_src, load_tree, load_tree_with, write_tree};
 
     /// A config as the files of its package tree, each a `(path under the config dir,
-    /// text)`; its entry is `daemon.afkd`.
+    /// text)`; its entry is `daemon.afk`.
     type Tree = Vec<(&'static str, String)>;
 
-    /// The one-file tree whose `daemon.afkd` is `src`.
+    /// The one-file tree whose `daemon.afk` is `src`.
     fn main_file(src: &str) -> Tree {
-        vec![("daemon.afkd", src.to_owned())]
+        vec![("daemon.afk", src.to_owned())]
     }
 
     /// The config-of-record a daemon holds for `files`: loaded under the registry every
@@ -1953,11 +1953,11 @@ mod tests {
         load_tree_with(files, &providers)
     }
 
-    /// `tree` with its `daemon.afkd` rewritten by `edit`.
+    /// `tree` with its `daemon.afk` rewritten by `edit`.
     fn edit_main(tree: &Tree, edit: impl Fn(&str) -> String) -> Tree {
         tree.iter()
             .map(|(rel, text)| match *rel {
-                "daemon.afkd" => (*rel, edit(text)),
+                "daemon.afk" => (*rel, edit(text)),
                 _ => (*rel, text.clone()),
             })
             .collect()
@@ -2529,7 +2529,7 @@ mod tests {
             .unwrap_or_default();
         vec![
             (
-                "daemon.afkd",
+                "daemon.afk",
                 r#"import "afkd"; import "service:interval"
 
                 import "lun"
@@ -2544,9 +2544,9 @@ mod tests {
                 "#
                 .to_owned(),
             ),
-            ("ops/ops.afkd", "\n\nheavy :: queue\n".to_owned()),
+            ("ops/ops.afk", "\n\nheavy :: queue\n".to_owned()),
             (
-                "lun/lun.afkd",
+                "lun/lun.afk",
                 format!(
                     r#"import "afkd"; import "service:interval"; import "service:daily"
 
@@ -2692,7 +2692,7 @@ mod tests {
         // service naming none seeds `""`, the render's "no `Queue` row" key.
         let config = load_tree(&[
             (
-                "daemon.afkd",
+                "daemon.afk",
                 r#"import "afkd"; import "service:interval"
 
                 import "ops"
@@ -2716,7 +2716,7 @@ mod tests {
                 "#,
             ),
             (
-                "ops/ops.afkd",
+                "ops/ops.afk",
                 r#"import "afkd"; import "service:interval"
 
                 heavy :: queue
@@ -2885,9 +2885,9 @@ mod tests {
     /// fixed-cadence sibling so the countdown is asserted over more than one trigger shape.
     fn namespaced_fixture() -> Tree {
         vec![
-            ("daemon.afkd", "\n\nimport \"lun\"\n".to_owned()),
+            ("daemon.afk", "\n\nimport \"lun\"\n".to_owned()),
             (
-                "lun/lun.afkd",
+                "lun/lun.afk",
                 r#"import "afkd"; import "service:interval"
 
                 refine :: service(interval) {
@@ -3046,9 +3046,9 @@ mod tests {
     /// rather than being the whole config.
     fn drift_fixture(autostart: bool, init: &str) -> Tree {
         vec![
-            ("daemon.afkd", "\n\nimport \"infra\"\n".to_owned()),
+            ("daemon.afk", "\n\nimport \"infra\"\n".to_owned()),
             (
-                "infra/infra.afkd",
+                "infra/infra.afk",
                 format!(
                     r#"import "afkd"; import "service:interval"
 
@@ -3203,7 +3203,7 @@ mod tests {
         );
     }
 
-    /// A configuration's `daemon.afkd`: its `builder` echoes, confined to `strict` when
+    /// A configuration's `daemon.afk`: its `builder` echoes, confined to `strict` when
     /// `sandboxed`.
     fn configuration_src(sandboxed: bool) -> String {
         let (policy, confined) = if sandboxed {
@@ -3223,7 +3223,7 @@ mod tests {
         )
     }
 
-    /// Reloads the configurations `sent`, each `(name, daemon.afkd)`, onto `cor` as a joined
+    /// Reloads the configurations `sent`, each `(name, daemon.afk)`, onto `cor` as a joined
     /// daemon does, its state dir `state`, on a chokepoint built with no confiner.
     fn cloud_reload(
         cor: &mut ConfigOfRecord,
@@ -3256,7 +3256,7 @@ mod tests {
         let configurations: BTreeMap<String, Configuration> = sent
             .iter()
             .map(|(name, src)| {
-                let files = BTreeMap::from([("daemon.afkd".to_owned(), (*src).to_owned())]);
+                let files = BTreeMap::from([("daemon.afk".to_owned(), (*src).to_owned())]);
                 let configuration = Configuration {
                     files,
                     share: Share::WHOLE,
@@ -3387,7 +3387,7 @@ mod tests {
         assert_eq!(applied.services, Vec::<String>::new());
         let fault = &applied.faults["develop"];
         assert!(!fault.kept);
-        assert!(fault.why.contains("daemon.afkd"), "{}", fault.why);
+        assert!(fault.why.contains("daemon.afk"), "{}", fault.why);
 
         // One that loads runs under its name.
         let applied =
@@ -3470,7 +3470,7 @@ mod tests {
         assert_eq!(applied.faults.keys().collect::<Vec<_>>(), ["ops"]);
         let fault = &applied.faults["ops"];
         assert!(fault.kept);
-        assert!(fault.why.contains("daemon.afkd"), "{}", fault.why);
+        assert!(fault.why.contains("daemon.afk"), "{}", fault.why);
         assert_eq!(cor.configurations["ops"], ops_before);
         // The two ran one config; now `develop`'s runs its edit and `ops`'s the one before.
         let settings = |name: &str| {
@@ -4466,9 +4466,9 @@ mod tests {
     /// that parks unconditionally does.
     fn parked_add_fixture() -> Tree {
         vec![
-            ("daemon.afkd", "\n\nimport \"lun\"\n".to_owned()),
+            ("daemon.afk", "\n\nimport \"lun\"\n".to_owned()),
             (
-                "lun/lun.afkd",
+                "lun/lun.afk",
                 r#"import "afkd"; import "service:interval"
 
                 refine :: service(interval) {

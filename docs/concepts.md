@@ -1,6 +1,6 @@
 # Concepts
 
-The seven words the afkd language is built out of — service, trigger, run,
+The seven words the afk language is built out of — service, trigger, run,
 step, agent, sandbox, daemon — and how they fit together.
 
 The [language reference](language/reference.md) is the grammar, and the

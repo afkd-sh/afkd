@@ -96,7 +96,7 @@ worker :: service(interval) {{
 "#,
         root = dir.path().display(),
     );
-    std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
+    std::fs::write(daemon_afk(dir.path()), config).expect("write config");
     dir
 }
 

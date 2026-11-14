@@ -25,7 +25,7 @@ impl Schemas for NoPlugins {
     }
 }
 
-/// `files` written under a fresh directory and loaded from its `daemon.afkd`, which
+/// `files` written under a fresh directory and loaded from its `daemon.afk`, which
 /// must load clean: a fault panics with every finding's text.
 pub(crate) fn v2(files: &[(&str, &str)]) -> Config {
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -36,7 +36,7 @@ pub(crate) fn v2(files: &[(&str, &str)]) -> Config {
     }
     let env = |_: &str| None;
     let outcome = load_v2(
-        &dir.path().join("daemon.afkd"),
+        &dir.path().join("daemon.afk"),
         &V2Options {
             installed: &[],
             schemas: &NoPlugins,

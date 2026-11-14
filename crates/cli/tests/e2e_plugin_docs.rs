@@ -161,11 +161,11 @@ fn masked(mut frame: Value) -> Value {
 }
 
 /// A controlled `$HOME` whose config directory holds `config` as the v2 entry file,
-/// `daemon.afkd` — where a bare `afkd` and its `validate` look first.
+/// `daemon.afk` — where a bare `afkd` and its `validate` look first.
 fn home_with(config: &str) -> TempDir {
     let home = TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    std::fs::write(daemon_afkd(home.path()), config).expect("write the config");
+    std::fs::write(daemon_afk(home.path()), config).expect("write the config");
     home
 }
 
@@ -927,7 +927,7 @@ fn the_documented_action_runs_from_any_slot() {
     }
     let dir = home_with(&example("trigger-config"));
     std::fs::write(
-        config_dir(dir.path()).join("digest.afkd"),
+        config_dir(dir.path()).join("digest.afk"),
         one_run_digest_config(),
     )
     .expect("write the digest beside the entry file");

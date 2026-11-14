@@ -1,0 +1,18 @@
+// case: check
+// spec: 3, 3.1, 3.2, 3.3
+// A package is the `.afk` files directly in one directory, named for it: `acme` is
+// `clients/acme/`, whose two files read each other's names and whose subdirectory is
+// a package of its own that nothing imports. Only the root's files and what imports
+// reach are read, so `unused/`, `clients/acme/sub/`, a dot file and a `.txt` beside
+// the package files, all of them broken, never affect the load. `main.afk` is one
+// more file of package main.
+import "afkd"; import "service:manual"
+
+import "clients/acme"
+import "shared"
+
+report :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ printf '%s %s %s\n' #{acme.GREETING} #{shared.REGION} #{FROM_MAIN}
+  }
+}

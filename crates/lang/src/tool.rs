@@ -62,7 +62,7 @@ mod tests {
 
     /// The tools of agent `name` in the config `src` loads.
     fn tools(src: &str, name: &str) -> Vec<super::Tool> {
-        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let config = crate::testload::v2(&[("daemon.afk", src)]);
         let agent = config.agents.iter().find(|a| a.name == name);
         agent.expect("the agent").tools.clone()
     }

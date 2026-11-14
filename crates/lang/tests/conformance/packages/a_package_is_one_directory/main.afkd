@@ -1,2 +1,0 @@
-// Not the entry: no file name but daemon.afkd is special.
-FROM_MAIN :: "main.afkd ✓"

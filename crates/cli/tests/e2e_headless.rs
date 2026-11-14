@@ -64,7 +64,7 @@ fn counting_service(name: &str, file: &str) -> String {
 /// Rewrites the entry file of the daemon rooted at `dir` with `body`, the edit a reload test
 /// makes before it signals.
 fn rewrite_config(dir: &std::path::Path, body: &str) {
-    std::fs::write(daemon_afkd(dir), body).expect("rewrite daemon.afkd");
+    std::fs::write(daemon_afk(dir), body).expect("rewrite daemon.afk");
 }
 
 /// The number of runs a counting service has recorded in `path` so far.

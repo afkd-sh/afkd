@@ -245,7 +245,7 @@ mod tests {
     use super::*;
 
     fn frame_with(name: &str, value: Val) -> Frame {
-        let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 4);
+        let mut frame = Frame::new(PathBuf::from("daemon.afk"), 4);
         frame.declare(name, value);
         frame
     }
@@ -270,25 +270,25 @@ mod tests {
                 map(),
                 vec![PathStep::Field("a".into()), PathStep::Field("b".into())],
                 AssignOp::Set,
-                Err("daemon.afkd:4: no key \"a\""),
+                Err("daemon.afk:4: no key \"a\""),
             ),
             (
                 map(),
                 vec![PathStep::Field("n".into())],
                 AssignOp::Add,
-                Err("daemon.afkd:4: no key \"n\""),
+                Err("daemon.afk:4: no key \"n\""),
             ),
             (
                 Val::List(vec![Val::Int(1)]),
                 vec![PathStep::Index(-1)],
                 AssignOp::Set,
-                Err("daemon.afkd:4: index -1 is out of range for a list of 1 item"),
+                Err("daemon.afk:4: index -1 is out of range for a list of 1 item"),
             ),
             (
                 Val::List(vec![Val::Int(1)]),
                 vec![PathStep::Index(1)],
                 AssignOp::Set,
-                Err("daemon.afkd:4: index 1 is out of range for a list of 1 item"),
+                Err("daemon.afk:4: index 1 is out of range for a list of 1 item"),
             ),
         ];
         for (value, path, op, expected) in rows {

@@ -1,6 +1,6 @@
-# afkd language — VS Code syntax highlighting
+# afk language — VS Code syntax highlighting
 
-TextMate grammar for the afkd language, afkd's hybrid scripting language
+TextMate grammar for the afk language, afkd's hybrid scripting language
 (`docs/lang-v2.md`). No language server or compiler — pure regex→scope highlighting, by
 syntax and case only: a grammar cannot know whether `foo.bar` is a package proc or a
 local's field.
@@ -22,13 +22,13 @@ key is a bare lower-case word like any call or local, and so is a proc a slot na
 
 | File | Role |
 | --- | --- |
-| `package.json` | Declares the `afkd` language + grammar contribution and file associations. |
+| `package.json` | Declares the `afk` language + grammar contribution and file associations. |
 | `language-configuration.json` | Comments (`//`, `/* */`) and bracket/quote editor behavior. |
-| `afkd.tmLanguage.json` | The grammar. A rule the spec's lexer outruns says so in its `comment`. |
+| `afk.tmLanguage.json` | The grammar. A rule the spec's lexer outruns says so in its `comment`. |
 
 ## File association
 
-Bound to the language's extension, `*.afkd`, and to a first line that is a `#!…afkd`
+Bound to the language's extension, `*.afk`, and to a first line that is a `#!…afkd`
 shebang (`^#!.*\bafkd\b`), which the language allows on line 1 only. For a one-off file
 with neither, set the language manually via the VS Code status-bar language picker
 (bottom right), or add a `"files.associations"` entry in your workspace settings.
@@ -71,7 +71,7 @@ The vocabulary mirrors the language's own tables: §2.5's reserved words
 type is spelled with (`afkd_lang::type_words()`) and an import's `as`
 (`afkd_lang::IMPORT_AS`). `grammar_covers_the_full_dsl_vocabulary` in `crates/app` requires
 each of them among the grammar's literal words, so a reserved word or kind added to the
-language goes red until a rule in `afkd.tmLanguage.json` paints it. It also allows no
+language goes red until a rule in `afk.tmLanguage.json` paints it. It also allows no
 grammar word outside them and the names the std imports bind (`afkd_lang::std_names(…)`), so
 a stale word goes red too. A package's name is painted by its position before a `.`, alike
 for every package, so the grammar lists none but `fs`, `git` and `env`, which it paints

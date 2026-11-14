@@ -1,0 +1,30 @@
+// case: fail
+// spec: 8.1, 18.3
+// A statement that is a call typed `!` ends the path as `fail(…)` does, so the code after
+// it in the block never runs, a warning whose note names the call. Validation still passes.
+
+die :: proc(msg: str) -> ! {
+  fail(msg)
+}
+
+after_die :: proc() {
+  die("stop — 日本 ✓")
+  // warning-next: code after die(…) never runs // note: die(…) ends the run here (daemon.afk:11)
+  $ echo never
+}
+
+after_value :: proc(on_err: proc(why: str) -> !) {
+  (on_err("through a value"))
+  // warning-next: code after on_err(…) never runs // note: on_err(…) ends the run here (daemon.afk:17)
+  $ echo never
+}
+
+after_if :: proc(ok: bool) -> int {
+  if ok {
+    die("ok")
+  } else {
+    fail("not ok")
+  }
+  // warning-next: code after if/else never runs // note: each branch of this if/else returns, breaks, continues or fails (daemon.afk:23)
+  1
+}

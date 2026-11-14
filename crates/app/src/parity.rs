@@ -32,9 +32,9 @@ fn namespaced_service_writes_and_reads_one_segment() {
     const SERVICE: &str = "lunchbox.deploy_2";
 
     let config = crate::testconfig::load_tree(&[
-        ("daemon.afkd", "import \"lunchbox\"\n"),
+        ("daemon.afk", "import \"lunchbox\"\n"),
         (
-            "lunchbox/lunchbox.afkd",
+            "lunchbox/lunchbox.afk",
             "import \"afkd\"; import \"service:interval\"\n\n\
              deploy_2 :: service(interval) {\n  every 1h\n\n  \
              on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",

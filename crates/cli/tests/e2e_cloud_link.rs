@@ -51,7 +51,7 @@ writer :: service(interval) {
 }
 "#;
 
-/// A configuration's `daemon.afkd`, importing the configuration's own `jobs`: `cloud_ticker` writes
+/// A configuration's `daemon.afk`, importing the configuration's own `jobs`: `cloud_ticker` writes
 /// `cloud-ticks`, and keeps every run.
 const CLOUD_DAEMON: &str = r#"import "afkd"; import "service:interval"
 import "jobs"
@@ -183,17 +183,17 @@ fn fill(home: &Path, text: &str) -> String {
 /// The `long` configuration, its build ending with `end`, `extra` after it.
 fn long_configuration(home: &Path, end: &str, extra: &str) -> String {
     let daemon = CLOUD_LONG.replace("@END@", end).replace("@EXTRA@", extra);
-    frame(home, &[("develop", &[("daemon.afkd", &daemon)])])
+    frame(home, &[("develop", &[("daemon.afk", &daemon)])])
 }
 
 /// A home holding the machine's own files.
 fn own_home() -> tempfile::TempDir {
     let home = dir_with_config(NEUTRAL);
     let own = |text: &str| text.replace("@HOME@", &home.path().display().to_string());
-    fs::write(daemon_afkd(home.path()), own(OWN_DAEMON)).expect("write the machine's files");
+    fs::write(daemon_afk(home.path()), own(OWN_DAEMON)).expect("write the machine's files");
     let jobs = config_dir(home.path()).join("jobs");
     fs::create_dir_all(&jobs).expect("mk the machine's jobs");
-    fs::write(jobs.join("jobs.afkd"), own(OWN_JOBS)).expect("write the machine's jobs");
+    fs::write(jobs.join("jobs.afk"), own(OWN_JOBS)).expect("write the machine's jobs");
     home
 }
 
@@ -342,10 +342,7 @@ fn a_machine_put_in_a_configuration_runs_its_config_from_memory_and_writes_none_
         home.path(),
         &[(
             "develop",
-            &[
-                ("daemon.afkd", CLOUD_DAEMON),
-                ("jobs/jobs.afkd", CLOUD_JOBS),
-            ],
+            &[("daemon.afk", CLOUD_DAEMON), ("jobs/jobs.afk", CLOUD_JOBS)],
         )],
     ));
     eventually("the configuration's ticker runs", || {
@@ -590,10 +587,7 @@ fn a_dropped_link_is_opened_again_and_the_config_fetched_anew() {
         home.path(),
         &[(
             "develop",
-            &[
-                ("daemon.afkd", CLOUD_DAEMON),
-                ("jobs/jobs.afkd", CLOUD_JOBS),
-            ],
+            &[("daemon.afk", CLOUD_DAEMON), ("jobs/jobs.afk", CLOUD_JOBS)],
         )],
     ));
     let daemon = start_daemon(home.path());
@@ -609,7 +603,7 @@ fn a_dropped_link_is_opened_again_and_the_config_fetched_anew() {
         home.path(),
         &[(
             "develop",
-            &[("daemon.afkd", &changed), ("jobs/jobs.afkd", CLOUD_JOBS)],
+            &[("daemon.afk", &changed), ("jobs/jobs.afk", CLOUD_JOBS)],
         )],
     ));
     eventually("the changed configuration runs", || {
@@ -632,10 +626,7 @@ fn a_restarted_machine_fetches_its_config_again() {
         home.path(),
         &[(
             "develop",
-            &[
-                ("daemon.afkd", CLOUD_DAEMON),
-                ("jobs/jobs.afkd", CLOUD_JOBS),
-            ],
+            &[("daemon.afk", CLOUD_DAEMON), ("jobs/jobs.afk", CLOUD_JOBS)],
         )],
     ));
     let daemon = start_daemon(home.path());
@@ -660,7 +651,7 @@ fn a_machine_runs_both_services_due_together_on_lanes_that_allow_both() {
     let home = joined_home(server.base_url());
     server.set(&frame(
         home.path(),
-        &[("develop", &[("daemon.afkd", CLOUD_PAIR)])],
+        &[("develop", &[("daemon.afk", CLOUD_PAIR)])],
     ));
     let daemon = start_daemon(home.path());
 
@@ -761,7 +752,7 @@ fn a_runs_queue_wait_start_and_end_each_send_its_line_and_its_trace_follows() {
     fs::create_dir_all(home.path().join("inbox")).expect("mk the inbox");
     server.set(&frame(
         home.path(),
-        &[("develop", &[("daemon.afkd", CLOUD_TRIAGE)])],
+        &[("develop", &[("daemon.afk", CLOUD_TRIAGE)])],
     ));
     let daemon = start_daemon(home.path());
     eventually_sent(
@@ -933,7 +924,7 @@ fn a_link_opened_again_mid_run_is_sent_the_steps_still_open_right_after_the_line
     let home = joined_home(server.base_url());
     server.set(&frame(
         home.path(),
-        &[("develop", &[("daemon.afkd", CLOUD_STEPS)])],
+        &[("develop", &[("daemon.afk", CLOUD_STEPS)])],
     ));
     let daemon = start_daemon(home.path());
     let parsed = || -> Vec<serde_json::Value> {
@@ -1014,7 +1005,7 @@ fn a_link_opened_again_mid_run_is_sent_the_steps_still_open_right_after_the_line
 
 // --- a joined machine runs several configurations side by side ---
 
-/// A configuration's `daemon.afkd` as `@NAME@`: its `builder`, on its own lane `heavy` of one and
+/// A configuration's `daemon.afk` as `@NAME@`: its `builder`, on its own lane `heavy` of one and
 /// in the working dir its configuration gives it, writes `@NAME@/builder` to `started` and its
 /// working dir to `@NAME@-pwd`, then waits for the file `gate`. `@EXTRA@` is more of the file.
 const CLOUD_LANED: &str = r#"import "afkd"; import "service:interval"
@@ -1094,8 +1085,8 @@ fn two_configurations_in_one_frame_run_apart_each_on_its_own_lanes() {
     server.set(&frame(
         home.path(),
         &[
-            ("develop", &[("daemon.afkd", &develop)]),
-            ("ops", &[("daemon.afkd", &ops)]),
+            ("develop", &[("daemon.afk", &develop)]),
+            ("ops", &[("daemon.afk", &ops)]),
         ],
     ));
     let daemon = start_daemon(home.path());
@@ -1124,8 +1115,8 @@ fn two_configurations_in_one_frame_run_apart_each_on_its_own_lanes() {
     server.set(&frame(
         home.path(),
         &[
-            ("develop", &[("daemon.afkd", &tester)]),
-            ("ops", &[("daemon.afkd", &ops)]),
+            ("develop", &[("daemon.afk", &tester)]),
+            ("ops", &[("daemon.afk", &ops)]),
         ],
     ));
     eventually_logged(home.path(), "the tester waits on develop's lane", || {
@@ -1251,7 +1242,7 @@ type = "str"
 required = true
 "#;
 
-/// A configuration's `daemon.afkd`: its `poster` notes the configuration's name on the board.
+/// A configuration's `daemon.afk`: its `poster` notes the configuration's name on the board.
 const CLOUD_POSTER: &str = r#"import "afkd"; import "service:interval"
 import "@acme/kanban"
 
@@ -1265,12 +1256,12 @@ poster :: service(interval) {
 }
 "#;
 
-/// The token a configuration's `plugins/@acme/kanban.afkd` sets: quotes and wide glyphs.
+/// The token a configuration's `plugins/@acme/kanban.afk` sets: quotes and wide glyphs.
 fn token_of(name: &str) -> String {
     format!("{name} — トークン \"q\"")
 }
 
-/// The title a configuration's `plugins/@acme/webui.afkd` sets.
+/// The title a configuration's `plugins/@acme/webui.afk` sets.
 fn title_of(name: &str) -> String {
     format!("{name} — 監視 ✓")
 }
@@ -1305,7 +1296,7 @@ fn kanban_provider(home: &Path) {
         ),
     );
     fs::write(
-        plugins.join("@acme/kanban.afkd"),
+        plugins.join("@acme/kanban.afk"),
         "token \"machine — 機械\"\n",
     )
     .expect("the machine's kanban file");
@@ -1334,20 +1325,20 @@ fn two_configurations_setting_one_plugin_each_send_their_own_call_and_companion_
     );
     // The machine's own settings file, which no configuration it runs is sent.
     fs::write(
-        plugins.join("@acme/webui.afkd"),
+        plugins.join("@acme/webui.afk"),
         "title \"machine — 機械\"\n",
     )
     .expect("the machine's webui file");
 
     let files = |name: &str| {
         [
-            ("daemon.afkd", CLOUD_POSTER.replace("@NAME@", name)),
+            ("daemon.afk", CLOUD_POSTER.replace("@NAME@", name)),
             (
-                "plugins/@acme/kanban.afkd",
+                "plugins/@acme/kanban.afk",
                 settings_file("token", &token_of(name)),
             ),
             (
-                "plugins/@acme/webui.afkd",
+                "plugins/@acme/webui.afk",
                 settings_file("title", &title_of(name)),
             ),
         ]
@@ -1441,9 +1432,9 @@ fn apart(name: &str, every: &str) -> [(&'static str, String); 2] {
         .replace("@EXTRA@", LANED_POSTER)
         .replace("@NAME@", name);
     [
-        ("daemon.afkd", daemon),
+        ("daemon.afk", daemon),
         (
-            "plugins/@acme/kanban.afkd",
+            "plugins/@acme/kanban.afk",
             settings_file("token", &token_of(name)),
         ),
     ]
@@ -1666,8 +1657,8 @@ fn a_share_change_lets_the_leaving_copys_run_finish_and_keeps_the_rest_running()
         shared_frame(
             home.path(),
             &[
-                ("develop", (0, of), &[("daemon.afkd", CLOUD_COPIES)]),
-                ("ops", (0, 1), &[("daemon.afkd", CLOUD_OPS)]),
+                ("develop", (0, of), &[("daemon.afk", CLOUD_COPIES)]),
+                ("ops", (0, 1), &[("daemon.afk", CLOUD_OPS)]),
             ],
         )
     };
@@ -1787,7 +1778,7 @@ fn two_machines_in_one_configuration_each_run_their_own_copies() {
     for (index, (server, home)) in (0..).zip(&machines) {
         server.set(&shared_frame(
             home.path(),
-            &[("develop", (index, 2), &[("daemon.afkd", CLOUD_SPREAD)])],
+            &[("develop", (index, 2), &[("daemon.afk", CLOUD_SPREAD)])],
         ));
     }
     let daemons: Vec<Daemon> = machines
@@ -1852,7 +1843,7 @@ fn two_machines_in_one_configuration_each_run_their_own_copies() {
 
 // --- a joined machine installs the plugins its configuration imports ---
 
-/// A conf pack's `jobs.afkd`: its `packer` writes `@TICKS@`.
+/// A conf pack's `jobs.afk`: its `packer` writes `@TICKS@`.
 const PACK_JOBS: &str = r#"import "afkd"; import "service:interval"
 
 // ジョブ — the pack's own service
@@ -1866,7 +1857,7 @@ packer :: service(interval) {
 }
 "#;
 
-/// A configuration's `daemon.afkd` importing the plugin `@PLUGIN@`, beside a `cloud_ticker`
+/// A configuration's `daemon.afk` importing the plugin `@PLUGIN@`, beside a `cloud_ticker`
 /// writing `@TICKS@`.
 const CLOUD_IMPORTING: &str = r#"import "afkd"; import "service:interval"
 import "@PLUGIN@"
@@ -1895,7 +1886,7 @@ fn pack_source(root: &Path, home: &Path, leaf: &str, version: &str, ticks: &str)
     let jobs = PACK_JOBS
         .replace("@HOME@", &home.display().to_string())
         .replace("@TICKS@", ticks);
-    fs::write(source.join(format!("{leaf}.afkd")), jobs).expect("write the pack's file");
+    fs::write(source.join(format!("{leaf}.afk")), jobs).expect("write the pack's file");
     git_repo(&source);
     source
 }
@@ -1920,13 +1911,13 @@ fn index_listing(plugins: &[(&str, &Path)]) -> String {
     serde_json::json!({ "index": 1, "plugins": plugins }).to_string()
 }
 
-/// The configuration `develop`, whose `daemon.afkd` imports `plugin` and whose ticker writes
+/// The configuration `develop`, whose `daemon.afk` imports `plugin` and whose ticker writes
 /// `ticks`.
 fn importing(home: &Path, plugin: &str, ticks: &str) -> String {
     let daemon = CLOUD_IMPORTING
         .replace("@PLUGIN@", plugin)
         .replace("@TICKS@", ticks);
-    frame(home, &[("develop", &[("daemon.afkd", &daemon)])])
+    frame(home, &[("develop", &[("daemon.afk", &daemon)])])
 }
 
 /// Starts a daemon under `home` reading its plugin index at `index`, and waits for its control
@@ -1985,10 +1976,7 @@ fn a_save_importing_a_plugin_no_machine_has_installs_it_and_runs_it() {
         home.path(),
         &[(
             "develop",
-            &[
-                ("daemon.afkd", CLOUD_DAEMON),
-                ("jobs/jobs.afkd", CLOUD_JOBS),
-            ],
+            &[("daemon.afk", CLOUD_DAEMON), ("jobs/jobs.afk", CLOUD_JOBS)],
         )],
     ));
     let daemon = start_daemon_indexed(home.path(), &index.url);
@@ -2092,10 +2080,7 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
         home.path(),
         &[(
             "develop",
-            &[
-                ("daemon.afkd", CLOUD_DAEMON),
-                ("jobs/jobs.afkd", CLOUD_JOBS),
-            ],
+            &[("daemon.afk", CLOUD_DAEMON), ("jobs/jobs.afk", CLOUD_JOBS)],
         )],
     ));
     let daemon = start_daemon_indexed(home.path(), &first.url);
@@ -2236,7 +2221,7 @@ fn an_unpaid_frame_after_a_restart_removes_the_plugin_installed_for_the_organiza
     let sources = tempfile::tempdir().expect("a sources dir");
     let jobs = pack_source(sources.path(), home.path(), "jobs", "1.2.0", "pack-ticks");
     let notes = pack_source(sources.path(), home.path(), "notes", "0.4.0", "notes-ticks");
-    let pack = notes.join("notes.afkd");
+    let pack = notes.join("notes.afk");
     let text = fs::read_to_string(&pack).expect("read the notes pack");
     fs::write(&pack, text.replace("packer ::", "noter ::")).expect("rename its service");
     let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
@@ -2260,7 +2245,7 @@ fn an_unpaid_frame_after_a_restart_removes_the_plugin_installed_for_the_organiza
         .replace("@TICKS@", "cloud-ticks");
     server.set(&frame(
         home.path(),
-        &[("develop", &[("daemon.afkd", &develop)])],
+        &[("develop", &[("daemon.afk", &develop)])],
     ));
     let daemon = start_daemon_indexed(home.path(), &index.url);
     eventually_logged(home.path(), "both plugins' services run", || {
@@ -2342,7 +2327,7 @@ fn a_daemon_on_its_own_files_never_installs_an_imported_plugin() {
     // The operator's own config imports a plugin that is not installed: the reload is refused,
     // and nothing asks the index.
     let own = NEUTRAL.replacen("\n\n", "\nimport \"@acme/jobs\"\n\n", 1);
-    fs::write(daemon_afkd(home.path()), &own).expect("import the plugin");
+    fs::write(daemon_afk(home.path()), &own).expect("import the plugin");
     let reload = run_subcommand_args(home.path(), &["reload"]);
     let err = String::from_utf8_lossy(&reload.stderr).into_owned();
     assert_eq!(reload.status.code(), Some(1), "{err}");
@@ -2492,8 +2477,8 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
     // ops's builder alone first, so it holds ops's lane of one before its tester asks for it.
     let ops = laned("ops", "");
     let orbit_frame = |develop: &str, ops: Option<&str>| {
-        let develop_files = [("daemon.afkd", develop)];
-        let ops_files = ops.map(|ops| [("daemon.afkd", ops)]);
+        let develop_files = [("daemon.afk", develop)];
+        let ops_files = ops.map(|ops| [("daemon.afk", ops)]);
         let mut configurations: Vec<Shared<'_>> = vec![("develop", (0, 2), &develop_files)];
         if let Some(ops_files) = &ops_files {
             configurations.push(("ops", (0, 1), ops_files));
@@ -2503,7 +2488,7 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
     let nova_frame = |develop: &str| {
         shared_frame(
             nova.path(),
-            &[("develop", (1, 2), &[("daemon.afkd", develop)])],
+            &[("develop", (1, 2), &[("daemon.afk", develop)])],
         )
     };
     orbit_server.set(&orbit_frame(CLOUD_SPREAD, Some(&ops)));

@@ -225,7 +225,7 @@ impl ItemType {
 #[derive(Debug, Clone, Default)]
 #[expect(
     clippy::struct_field_names,
-    reason = "each field is named for the afkd language's slot it holds: `on_claim`, `on_done`…"
+    reason = "each field is named for the afk language's slot it holds: `on_claim`, `on_done`…"
 )]
 struct Hooks {
     on_claim: Body,

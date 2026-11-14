@@ -48,7 +48,7 @@ pub(crate) fn agents() -> &'static [AgentDecl] {
 }
 
 /// The path fixtures render their diagnostics against.
-pub(crate) const PATH: &str = "kanban/kanban.afkd";
+pub(crate) const PATH: &str = "kanban/kanban.afk";
 
 /// A service whose list settings are bracketed: the first of two spellings of one service.
 pub(crate) const BRACKETED_LISTS: &str = r#"import "afkd"; import "service:fswatch"
@@ -710,7 +710,7 @@ fn string(lit: &StrLit) -> String {
     out
 }
 
-/// Every `.afkd` package file under `dir`: not under `plugins/`, where plugin config files
+/// Every `.afk` package file under `dir`: not under `plugins/`, where plugin config files
 /// live, `conformance/`, whose cases are the language's inputs and fail or are laid out as
 /// written on purpose, build output, dependencies or a hidden directory.
 pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -729,7 +729,7 @@ pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
             if !(name.starts_with('.') || SKIPPED.contains(&&*name)) {
                 v2_files(&path, out);
             }
-        } else if name.ends_with(".afkd") {
+        } else if name.ends_with(".afk") {
             out.push(path);
         }
     }
@@ -1151,19 +1151,19 @@ pub(crate) fn companion(dir: &Path, name: &str) -> InstalledPlugin {
     }
 }
 
-/// Loads `dir`'s `daemon.afkd`.
+/// Loads `dir`'s `daemon.afk`.
 pub(crate) fn load_dir(dir: &Path, installed: &[InstalledPlugin]) -> Program {
     load_dir_as(dir, installed, false)
 }
 
-/// Loads `dir`'s `daemon.afkd`, as a file run by hand when `by_hand` (§3.7).
+/// Loads `dir`'s `daemon.afk`, as a file run by hand when `by_hand` (§3.7).
 pub(crate) fn load_dir_as(dir: &Path, installed: &[InstalledPlugin], by_hand: bool) -> Program {
     let opts = LoadOptions {
         installed,
         by_hand,
         agents: agents(),
     };
-    load(&dir.join("daemon.afkd"), &opts)
+    load(&dir.join("daemon.afk"), &opts)
 }
 
 /// Options that read `env` in place of the process environment.
@@ -1192,7 +1192,7 @@ pub(crate) fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     move |name| vars.get(name).cloned()
 }
 
-/// The loader's diagnostics for `dir`'s `daemon.afkd`, then the resolver's, in the
+/// The loader's diagnostics for `dir`'s `daemon.afk`, then the resolver's, in the
 /// §18.1 text form, under the environment `vars`.
 pub(crate) fn check(dir: &Path, installed: &[InstalledPlugin], vars: &[(&str, &str)]) -> String {
     let program = load_dir(dir, installed);
@@ -1472,7 +1472,7 @@ impl Schemas for TestSchemas {
     }
 }
 
-/// The loader's diagnostics for `dir`'s `daemon.afkd`, then the resolver's, then the
+/// The loader's diagnostics for `dir`'s `daemon.afk`, then the resolver's, then the
 /// checker's, in the §18.1 text form, under the environment `vars`, with the plugin
 /// schemas of [`TestSchemas`].
 pub(crate) fn typecheck(
@@ -1504,7 +1504,7 @@ pub(crate) fn rendered(program: &Program, diagnostics: &[FileDiagnostic]) -> Str
         .collect()
 }
 
-/// The checker's diagnostics for `dir`'s `daemon.afkd`, with no plugins installed and
+/// The checker's diagnostics for `dir`'s `daemon.afk`, with no plugins installed and
 /// an empty environment.
 pub(crate) fn check_diagnostics(dir: &Path) -> Vec<afkd_lang::Diagnostic> {
     let program = load_dir(dir, &[]);

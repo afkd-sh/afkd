@@ -1,2 +1,2 @@
 before
-fail: daemon.afkd:10: an empty name — 空
+fail: daemon.afk:10: an empty name — 空

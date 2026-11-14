@@ -1,0 +1,8 @@
+// case: fail
+// spec: 3.4, 16.1, 16.2, 16
+import "apps"
+import "inbox"
+import "@test/kanban" as k2
+import "@local/inbox" // error: plugin name "inbox" is also a package imported in this file // note: the package import is here (daemon.afk:4) // hint: import one of them under another name: import "@local/inbox" as local_inbox or import "inbox" as inbox_pkg
+import "@test/kanban" // error: "@test/kanban" is imported twice in this file // note: the first is here (daemon.afk:5) // hint: delete this import
+import "inbox" // error: package "inbox" is imported twice in this file // note: the first is here (daemon.afk:4) // hint: delete this import

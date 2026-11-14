@@ -39,7 +39,7 @@ const PASSWORD: &str = "s3cret";
 /// every row it produces has a `loc` whose terminal width its `char` count does not predict —
 /// the class the card's column alignment is measured in — and so the closure listing has a
 /// relative path worth printing.
-const FRAGMENT: &str = "lunchbox/サービス-deployed-by-configuration-management.afkd";
+const FRAGMENT: &str = "lunchbox/サービス-deployed-by-configuration-management.afk";
 
 /// The **clean** body of the entry both arms of the parity case check first, below its
 /// `import "lunchbox"` of the fragment's package (so the `Checked N files under …:` closure
@@ -326,7 +326,7 @@ fn a_remote_validate_checks_a_config_nested_to_the_bound() {
 /// The negative half, and the only case that catches the worst possible implementation: a client
 /// that validated a file **it** could see and called it remote.
 ///
-/// The client home holds its own `daemon.afkd` — a *different*, perfectly clean one — while the
+/// The client home holds its own `daemon.afk` — a *different*, perfectly clean one — while the
 /// daemon's config is broken. A local `afkd validate` in that directory is clean/0; an
 /// `afkd @host validate` from that same directory is invalid/1 and names the daemon's paths. The
 /// two answers differ by exactly one thing: whose disk was read.
@@ -414,7 +414,7 @@ fn a_short_webhook_secret_reads_valid_with_no_warning_served_and_local() {
 
     let headless = drain(daemon);
     assert!(
-        !headless.contains(message) && !headless.contains("daemon.afkd:9"),
+        !headless.contains(message) && !headless.contains("daemon.afk:9"),
         "the daemon's load names no finding; stderr=\n{headless}"
     );
 }

@@ -1,8 +1,8 @@
 {
   "name": "afkd",
-  "displayName": "afkd language",
-  "description": "Syntax highlighting for the afkd language, afkd's hybrid scripting language.",
-  "version": "0.14.0",
+  "displayName": "afk language",
+  "description": "Syntax highlighting for the afk language, afkd's hybrid scripting language.",
+  "version": "0.15.0",
   "publisher": "afkd",
   "engines": { "vscode": "^1.75.0" },
   "license": "(MIT OR Apache-2.0)",
@@ -11,18 +11,18 @@
   "contributes": {
     "languages": [
       {
-        "id": "afkd",
-        "aliases": ["afkd", "afkd language"],
-        "extensions": [".afkd"],
+        "id": "afk",
+        "aliases": ["afk", "afk language"],
+        "extensions": [".afk"],
         "firstLine": "^#!.*\\bafkd\\b",
         "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
       {
-        "language": "afkd",
-        "scopeName": "source.afkd",
-        "path": "./syntaxes/afkd.tmLanguage.json"
+        "language": "afk",
+        "scopeName": "source.afk",
+        "path": "./syntaxes/afk.tmLanguage.json"
       }
     ]
   }

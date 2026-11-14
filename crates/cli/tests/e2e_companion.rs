@@ -2,7 +2,7 @@
 //! `$HOME`, a hand-placed (or really installed) companion, a headless daemon, and the one
 //! question the shape exists to answer — does the daemon run it, told what, and for how
 //! long. Installing a companion runs it (lang-v2 §16.1): no config line names it, and its
-//! settings come from its own `plugins/@scope/name.afkd` (§16.4).
+//! settings come from its own `plugins/@scope/name.afk` (§16.4).
 //!
 //! `e2e_plugins.rs` drives the *provider* halves of the same protocol, and `e2e_install.rs`
 //! drives the verbs that place a tree; this suite is the lifecycle in between. Everything is
@@ -23,7 +23,7 @@ use crate::common::*;
 
 // --- fixtures ----------------------------------------------------------------------
 
-/// A `daemon.afkd` with one idle service and nothing about a companion: no config line
+/// A `daemon.afk` with one idle service and nothing about a companion: no config line
 /// names one (lang-v2 §16.1). The idle service makes the config a realistic whole rather than
 /// an empty file, and gives the daemon something to supervise while the child runs.
 const MAIN: &str = "import \"afkd\"; import \"service:interval\"\n\n\

@@ -6,15 +6,15 @@
 
 use crate::support::{config_dir, typecheck};
 
-const MAIN: (&str, &str) = ("daemon.afkd", "import \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afk", "import \"apps\"\n");
 
-/// Everything `text`, as the file `apps/habits.afkd`, reports.
+/// Everything `text`, as the file `apps/habits.afk`, reports.
 fn report(text: &str) -> String {
-    let dir = config_dir(&[MAIN, ("apps/habits.afkd", text)]);
+    let dir = config_dir(&[MAIN, ("apps/habits.afk", text)]);
     typecheck(dir.path(), &[], &[])
 }
 
-/// The one `hint:` line `text`, as the file `apps/habits.afkd`, reports.
+/// The one `hint:` line `text`, as the file `apps/habits.afk`, reports.
 #[track_caller]
 fn hint_of(text: &str) -> String {
     let out = report(text);

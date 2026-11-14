@@ -1,6 +1,6 @@
 # Language guide
 
-This guide teaches the afkd language task by task. Each chapter builds one config a step at a time and ends with the whole of it, which you can save as `~/.config/afkd/daemon.afkd` and run as it stands. Chapters 11 and 12 end in a tree of packages instead, saved under `~/.config/afkd/` file by file.
+This guide teaches the afk language task by task. Each chapter builds one config a step at a time and ends with the whole of it, which you can save as `~/.config/afkd/daemon.afk` and run as it stands. Chapters 11 and 12 end in a tree of packages instead, saved under `~/.config/afkd/` file by file.
 
 The guide shows how to do things and leaves the full rules out. Each section ends with a `Full rules:` line that links the [language reference](reference.md), the normative description of every construct. The [language overview](overview.md) tours the same language one feature at a time, and the [CLI reference](../cli.md) documents the commands. To install afkd first, see [Getting started](../getting-started.md).
 
@@ -35,9 +35,9 @@ A service is the unit afkd supervises: a name, the trigger that starts its runs,
 
 ### 1.1 The config file
 
-afkd reads its config from one entry file, `~/.config/afkd/daemon.afkd`. If afkd has already seeded a `welcome` service there on its first run, replace the file. Save this as the whole file:
+afkd reads its config from one entry file, `~/.config/afkd/daemon.afk`. If afkd has already seeded a `welcome` service there on its first run, replace the file. Save this as the whole file:
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -66,7 +66,7 @@ afkd validate
 ```
 
 ```text
-✓ /home/you/.config/afkd/daemon.afkd: valid
+✓ /home/you/.config/afkd/daemon.afk: valid
 ```
 
 With no path, `afkd validate` checks the entry file. It loads the config the way the daemon would and runs nothing.
@@ -74,11 +74,11 @@ With no path, `afkd validate` checks the entry file. It loads the config the way
 Now make a mistake. Say you add the directory the service should run in (section 1.4), and spell its key `workdir` instead of `work_dir`. The check refuses the file:
 
 ```text
-daemon.afkd:5:3: error: unknown setting "workdir" for service(manual)
+daemon.afk:5:3: error: unknown setting "workdir" for service(manual)
   workdir "/tmp"
   ^^^^^^^
   hint: did you mean "work_dir"?
-✗ /home/you/.config/afkd/daemon.afkd: invalid — 1 error
+✗ /home/you/.config/afkd/daemon.afk: invalid — 1 error
 ```
 
 Each fault names the file, line and column, marks the code at fault, and usually carries a `hint:` that writes the fix. Every fault in the file is reported in one pass, and the command exits `1`, so a script or a commit hook can run it. The daemon refuses a config with an error in the same way, so a mistake never reaches a run.
@@ -99,7 +99,7 @@ afkd
 hello - manual trigger, in .
 261017 08:10:27.429 socket bound: path=/home/you/.local/state/afkd/sock
 afkd: supervising 1 service(s) - Ctrl-C to stop
-261017 08:10:27.429 started: version=0.2.339 pid=242 config=/home/you/.config/afkd/daemon.afkd
+261017 08:10:27.429 started: version=0.2.339 pid=242 config=/home/you/.config/afkd/daemon.afk
 261017 08:10:27.429 loaded: armed=hello parked=(none)
 261017 08:10:27.430 service hello: armed
 ```
@@ -140,7 +140,7 @@ Full rules: [`afkd`](../cli.md#afkd-path--supervise), [`afkd run`](../cli.md#afk
 A service's body holds its settings and its slots, flat in one block. `work_dir` sets the directory each run starts in, an absolute path. `on_start proc()` is a second slot: it runs once when the service starts, before any run, and is passed nothing. `on_stop proc()` is its counterpart.
 
 <!-- validate: decl -->
-```afkd
+```afk
 hello :: service(manual) {
   work_dir "/tmp"
 
@@ -157,7 +157,7 @@ hello :: service(manual) {
 The run parameter carries the run's own data. `run.id` names the run's directory, and `run.scratch_dir` is that directory, a place for the run's files. Commands find it in `$AFKD_SCRATCH_DIR` too.
 
 <!-- validate: steps -->
-```afkd
+```afk
 $ echo hello from run #{run.id}
 $ date > #{run.scratch_dir}/when.txt
 ```
@@ -173,7 +173,7 @@ Full rules: [service settings](reference.md#102-service-settings), [lifecycle](r
 
 ### 1.5 The whole config
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -206,7 +206,7 @@ Full rules: [trigger kinds](reference.md#111-trigger-kinds), [`hourly`](referenc
 To commit the notes every hour or so, use `interval`:
 
 <!-- validate: decl -->
-```afkd
+```afk
 backup :: service(interval) {
   every    50m~70m
   catch_up true
@@ -232,7 +232,7 @@ Full rules: [`interval`](reference.md#112-interval).
 To write a digest of yesterday's changes every weekday morning, use `daily`:
 
 <!-- validate: decl -->
-```afkd
+```afk
 digest :: service(daily) {
   at       "08:30"
   day      mon, tue, wed, thu, fri
@@ -255,7 +255,7 @@ Full rules: [`daily`](reference.md#113-daily).
 To render each note to HTML as soon as you save it, use `fswatch`:
 
 <!-- validate: decl -->
-```afkd
+```afk
 render :: service(fswatch) {
   paths    "."
   events   create, modify
@@ -284,7 +284,7 @@ Full rules: [`fswatch`](reference.md#116-fswatch).
 To publish the rendered site when another machine asks, use `webhook`:
 
 <!-- validate: decl -->
-```afkd
+```afk
 publish :: service(webhook) {
   secret env.get("PUBLISH_SECRET") ?? "c41f0e9b27d85a63f1e0b4c79d2a68e5"
 
@@ -320,7 +320,7 @@ Full rules: [`webhook`](reference.md#117-webhook), [`env`](reference.md#145-env)
 To tidy the repository only when you decide to, use `manual`. It takes no settings:
 
 <!-- validate: decl -->
-```afkd
+```afk
 tidy :: service(manual) {
   work_dir "/home/you/notes"
 
@@ -338,7 +338,7 @@ Full rules: [`manual`](reference.md#118-manual).
 
 The five services in one file. A constant, `NOTES`, holds the path they share. A constant is named in `UPPER_SNAKE` and fixed when the config loads. It may call a proc or a std function that computes, such as `str.lower(…)`, which runs at load.
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 import "service:fswatch"
@@ -423,7 +423,7 @@ Most of a run's work is commands. afkd runs one with a `$` line, which takes opt
 A line that starts with `$` hands the rest of the line to the shell, `/bin/sh`, as written:
 
 <!-- validate: steps -->
-```afkd
+```afk
 $ git pull --ff-only
 $ cargo build --release --locked
 $ git log --oneline -5 | tee #{run.scratch_dir}/recent.txt
@@ -463,7 +463,7 @@ Full rules: [shell lines](reference.md#410-shell-lines), [the current directory]
 `#{x}` on a `$` line puts a value into the command as exactly one argument, quoted for the shell. A value holding spaces, a `;`, quotes or any other text stays data:
 
 <!-- validate: steps -->
-```afkd
+```afk
 note := "nightly; built by afkd — 夜間"
 $ echo #{note} > #{run.scratch_dir}/note.txt
 $ git tag --force --annotate nightly --message #{note}
@@ -479,7 +479,7 @@ Full rules: [shell lines](reference.md#410-shell-lines), [strings](reference.md#
 A `$` command can be the right side of `:=`. Then it no longer fails the run: its value is the command's result, which `match` reads, `.ok` when the command exited 0 and `.err` when it did not, and checking it is up to you:
 
 <!-- validate: steps -->
-```afkd
+```afk
 status := $ git status --porcelain
 match status {
   .ok(s) => {
@@ -500,7 +500,7 @@ Full rules: [shell lines](reference.md#410-shell-lines), [`fail`](reference.md#4
 A `$` line takes options in parentheses right after its `$`: `timeout`, `cwd`, `env`, `capture` and `detached`. A `$` line is stopped after 10 minutes unless it writes another `timeout`, so a long command writes its bound:
 
 <!-- validate: steps -->
-```afkd
+```afk
 $(timeout=30m) cargo test --workspace
 $(cwd="web", env={ NODE_ENV: "production" }, timeout=15m) pnpm build
 archive := "/home/you/builds/app #{run.id}"
@@ -519,7 +519,7 @@ Full rules: [shell lines](reference.md#410-shell-lines), [prelude](reference.md#
 A command's result holds one of two things. `.ok` holds an `afkd.Process_Result` when the program exited 0, and `.err` an `afkd.Process_Error` when it did not, and a `match` runs the arm of the one it holds:
 
 <!-- validate: steps -->
-```afkd
+```afk
 tests := $(timeout=30m) cargo test --workspace
 match tests {
   .ok(done) => $ echo tests took #{done.duration} >> #{run.scratch_dir}/timings.txt
@@ -533,7 +533,7 @@ Full rules: [runtime and agent types](reference.md#28-runtime-and-agent-types), 
 
 ### 3.6 The whole config
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 
@@ -577,7 +577,7 @@ An agent is a coding agent you call with a prompt, such as Claude Code, made onc
 ### 4.1 Making an agent
 
 <!-- validate: decl -->
-```afkd
+```afk
 fixer :: claude.agent(
   timeout=1h,
   model="sonnet",
@@ -591,7 +591,7 @@ fixer :: claude.agent(
 Made with `:=` inside code instead, an agent is a local, made each time that code runs, so its settings can be values the run picked:
 
 <!-- validate: decl -->
-```afkd
+```afk
 pick :: proc(model: str) -> str {
   writer := claude.agent(model=model)
 
@@ -618,7 +618,7 @@ Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings]
 `fixer(prompt)` calls the agent with a prompt, runs it once, and returns a result, `.ok` of its reply or `.err` of why it failed:
 
 <!-- validate: steps -->
-```afkd
+```afk
 match fixer("Make cargo test pass, then stop — テストを直して") {
   .ok(_) => { }
   .err(e) => fail("fixer: #{e.message}")
@@ -632,7 +632,7 @@ match fixer("Make cargo test pass, then stop — テストを直して") {
 A longer prompt is a backtick string inside the parentheses. It spans lines, its indentation up to the closing backtick is stripped, and `#{…}` interpolates. The closing backtick stands alone on its line, so the `)` goes on the next:
 
 <!-- validate: steps -->
-```afkd
+```afk
 tests := $(timeout=30m) cargo test --workspace
 output := match tests {
   .ok(_) => return
@@ -658,7 +658,7 @@ Full rules: [calling an agent](reference.md#73-calling-an-agent), [strings](refe
 `.ok` binds the agent's final message, a `str`. `.err` binds a `claude.Error`, whose `message` says why the agent did not finish. What the agent has spent this run is read off it, `cost`, `turns` and `duration`:
 
 <!-- validate: steps -->
-```afkd
+```afk
 match fixer("Summarise the last commit in one line.") {
   .ok(summary) => $ echo #{summary} >> #{run.scratch_dir}/summary.txt
   .err(e) => fail("fixer: #{e.message} after #{fixer.duration}")
@@ -671,7 +671,7 @@ $ echo #{fixer.turns} turns, #{fixer.cost} USD >> #{run.scratch_dir}/fixer.log
 An agent can say what type its answer has, in brackets after the call's name, as a list says its item's. afkd hands the agent's CLI a JSON schema of the type, and the `.ok` holds that type:
 
 <!-- validate: decl -->
-```afkd
+```afk
 Bad_File :: struct { path: str, reason: str }
 
 finder :: claude.agent[List[Bad_File]](model="sonnet")
@@ -693,7 +693,7 @@ A reply that is not JSON, or does not fit the type, is a failed call: an `.err` 
 A proc that takes such an agent writes its type the way messages print it, the reply's type in brackets: `claude.Agent[List[Bad_File]]`, as a list writes its item's. A plain `claude.Agent` is an agent that replies with text, so it does not take `finder`. Its session is written the same way, `claude.Session[List[Bad_File]]`, and a call's result `Result[List[Bad_File], claude.Error]`:
 
 <!-- validate: decl -->
-```afkd
+```afk
 Bad_File :: struct { path: str, reason: str }
 
 finder :: claude.agent[List[Bad_File]](model="sonnet")
@@ -714,7 +714,7 @@ Full rules: [results and spend](reference.md#74-results-and-spend), [sessions](r
 
 The nightly build from chapter 3, cut down to its tests. When they fail, `fixer` gets their output, and the run matches the result, logs what the agent cost, and runs the tests again, failing the run if they still fail.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:daily"
@@ -763,7 +763,7 @@ Chapter 4's nightly run does one thing twice: it runs the tests, then decides wh
 ### 5.1 Declaring a proc
 
 <!-- validate: decl -->
-```afkd
+```afk
 run_tests :: proc(dir: str) -> bool {
   tests := $(cwd=dir, timeout=30m) cargo test --workspace
   match tests {
@@ -798,7 +798,7 @@ nightly :: service(daily) {
 A proc that declares `-> T` ends every path on its value, a `return` or a `fail(…)`. Say its `match` were `.ok(_) => return true` and `.err(_) => { }`, with nothing after it. The load refuses it:
 
 ```text
-daemon.afkd:9:1: error: proc "run_tests" can reach its end without returning bool
+daemon.afk:9:1: error: proc "run_tests" can reach its end without returning bool
 }
 ^
   hint: end the body on its value, or every path with return or fail(…)
@@ -813,7 +813,7 @@ Full rules: [declaring a proc](reference.md#61-declaring-a-proc), [`return`](ref
 Some tests fail now and then for reasons of their own. A proc that runs a command until it passes takes the command, a number of tries and a pause:
 
 <!-- validate: decl -->
-```afkd
+```afk
 retry :: proc(cmd: str, tries := 3, ~pause := 30s) -> bool {
   for _ in 0..<tries {
     r := sh(cmd, timeout=30m)
@@ -853,7 +853,7 @@ nightly :: service(daily) {
 A loop can also stop on the clock. This one calls the researcher with one row of a catalogue at a time, and stops after half an hour even if rows remain:
 
 <!-- validate: steps -->
-```afkd
+```afk
 start := time.now()
 for _ in 0..<50 {
   if time.since(start) > 30m {
@@ -879,7 +879,7 @@ $ echo stopped after #{time.since(start)}, started #{start}
 `continue` skips the rest of one iteration and goes on with the next. This loop passes over the rows already marked done, without an `if` around the rest of its body:
 
 <!-- validate: steps -->
-```afkd
+```afk
 for row in [ "pricing", "done: support", "日本 — market" ] {
   if str.starts_with(row, "done:") {
     continue
@@ -895,7 +895,7 @@ Full rules: [parameters](reference.md#62-parameters), [`for`](reference.md#46-fo
 ### 5.3 Returning several values
 
 <!-- validate: decl -->
-```afkd
+```afk
 COMMANDS :: [ "cargo clippy --workspace", "cargo test --workspace", "pnpm --dir web test" ]
 
 count_failures :: proc(cmds: List[str]) -> (int, str) {
@@ -936,7 +936,7 @@ nightly :: service(daily) {
 **A value or an error.** A proc whose work can fail returns a result, written `Result[T, E]`: `.ok(value)` when it worked, `.err(error)` when it did not. The caller reads it with `match`, one arm for each case, or with `??`, which gives the value or a fallback:
 
 <!-- validate: decl -->
-```afkd
+```afk
 LANES :: { ops: 1, web: 2 }
 
 lane_of :: proc(name: str) -> Result[int, str] {
@@ -970,7 +970,7 @@ Full rules: [`return`](reference.md#48-return), [calls](reference.md#37-calls), 
 ### 5.4 A proc and its run
 
 <!-- validate: decl -->
-```afkd
+```afk
 REPO :: "/home/you/src/app"
 
 run_tests :: proc(run: afkd.Run) -> bool {
@@ -1014,7 +1014,7 @@ Full rules: [context and tracing](reference.md#65-context-and-tracing), [`fs`](r
 ### 5.5 Setting some parameters: `fn.partial`
 
 <!-- validate: decl -->
-```afkd
+```afk
 REPO :: "/home/you/src/app"
 
 check :: proc(run: afkd.Run, name: str, args: List[str]) -> bool {
@@ -1054,7 +1054,7 @@ Full rules: [`fn.partial`](reference.md#66-fnpartial).
 ### 5.6 Procs as an agent's tools
 
 <!-- validate: decl -->
-```afkd
+```afk
 REPO :: "/home/you/src/app"
 
 Check :: struct { name: str, ok: bool, log: str }
@@ -1096,7 +1096,7 @@ Full rules: [procs as tools](reference.md#76-procs-as-tools), [a proc's descript
 
 Chapter 4's config with its steps in procs. A second service, `verify`, runs the same tests when you ask, and both services call `run_tests`.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:daily"
@@ -1169,7 +1169,7 @@ The nightly build grows from one test command to three checks: a linter, the tes
 ### 6.1 Declaring a struct
 
 <!-- validate: decl -->
-```afkd
+```afk
 Check :: struct {
   name: str,
   cmd: str,
@@ -1184,7 +1184,7 @@ Full rules: [structs](reference.md#25-structs), [naming conventions](reference.m
 ### 6.2 Building and reading one
 
 <!-- validate: decl -->
-```afkd
+```afk
 Check :: struct {
   name: str,
   cmd: str,
@@ -1239,7 +1239,7 @@ Full rules: [structs](reference.md#25-structs), [value semantics](reference.md#2
 Only the tests come with advice for the fixer. A field that may hold nothing has an optional type, such as `str?`, and holds `nil` when it is empty:
 
 <!-- validate: decl -->
-```afkd
+```afk
 Check :: struct {
   name: str,
   cmd: str,
@@ -1273,7 +1273,7 @@ Full rules: [optional types and nil](reference.md#26-optional-types-and-nil), [f
 ### 6.4 A list of structs
 
 <!-- validate: decl -->
-```afkd
+```afk
 Check :: struct {
   name: str,
   cmd: str,
@@ -1314,7 +1314,7 @@ Full rules: [lists and maps](reference.md#23-lists-and-maps), [`for`](reference.
 
 `run_check` runs one check and keeps its output in the run's directory. `fix` hands a failing check to the fixer with its hint, and both services walk `CHECKS`.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:daily"
@@ -1407,7 +1407,7 @@ The checks run code from the repository: its build scripts, its tests and the pa
 ### 7.1 Declaring a sandbox
 
 <!-- validate: decl -->
-```afkd
+```afk
 REPO :: "/home/you/src/app"
 
 build_jail :: sandbox {
@@ -1429,7 +1429,7 @@ Full rules: [declaring a sandbox](reference.md#81-declaring-a-sandbox).
 Inside `build_jail`, a command lists the SSH keys and another fetches a page. After the block, the same `ls` runs unconfined:
 
 <!-- validate: steps -->
-```afkd
+```afk
 with sandbox(build_jail) {
   listed := $ ls /home/you/.ssh
   page := $ curl -sS https://example.com
@@ -1480,7 +1480,7 @@ Full rules: [declaring a sandbox](reference.md#81-declaring-a-sandbox), [applyin
 The `sandbox` setting confines every slot of a service, with all its commands and agent calls. `verify` runs the checks and nothing else, so it takes the setting:
 
 <!-- validate: decl -->
-```afkd
+```afk
 REPO :: "/home/you/src/app"
 
 build_jail :: sandbox {
@@ -1510,7 +1510,7 @@ Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [service s
 `with sandbox(name) { … }` confines one block. `nightly` needs it that way: `git pull` and the fixer need the network, and only the checks run the repository's code.
 
 <!-- validate: steps -->
-```afkd
+```afk
 $ git pull --ff-only
 with sandbox(build_jail) {
   r := $(timeout=30m) cargo test --workspace
@@ -1537,7 +1537,7 @@ Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [`with`](r
 
 `git pull` runs first, unconfined. The checks run inside `build_jail`, and each failure leaves a `.failed` file. Then, outside the sandbox, the fixer gets each check that failed. `verify` takes the setting.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:daily"
@@ -1642,7 +1642,7 @@ verify :: service(manual) {
 ### 8.1 A throwaway worktree: `git.worktree`
 
 <!-- validate: steps -->
-```afkd
+```afk
 with git.worktree("HEAD") {
   match fixer("The workspace tests fail. Fix the code, not the tests, and commit your fix.") {
     .ok(_) => { }
@@ -1665,7 +1665,7 @@ Full rules: [`with`](reference.md#412-with), [`git`](reference.md#144-git).
 ### 8.2 Environment variables: `env.vars`
 
 <!-- validate: steps -->
-```afkd
+```afk
 $ cargo build --workspace
 with env.vars({ CARGO_TERM_COLOR: "never", RUST_BACKTRACE: "1" }) {
   $ cargo test --workspace
@@ -1682,7 +1682,7 @@ Full rules: [`env`](reference.md#145-env), [the child environment](reference.md#
 ### 8.3 Nesting, and when teardown runs
 
 <!-- validate: steps -->
-```afkd
+```afk
 with git.worktree("HEAD") {
   match fixer("The workspace tests fail. Fix the code, not the tests, and commit your fix.") {
     .ok(_) => { }
@@ -1708,7 +1708,7 @@ Full rules: [`with`](reference.md#412-with), [stops, timeouts and teardown](refe
 
 For each check that failed, the fixer now works in a worktree. The check runs again there, inside the sandbox, and the fix leaves as a `fix/<name>-<run id>` branch, one per run, so a branch left unmerged from an earlier night does not reject the push. A check that still fails fails the run.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:daily"
@@ -1827,7 +1827,7 @@ The three checks do not depend on each other. `parallel` runs them at once.
 ### 9.1 Branches: `parallel`
 
 <!-- validate: steps -->
-```afkd
+```afk
 parallel {
   $ cargo clippy --workspace -- -D warnings
   {
@@ -1846,7 +1846,7 @@ Full rules: [`parallel`](reference.md#411-parallel).
 ### 9.2 One branch per item: `parallel for`
 
 <!-- validate: decl -->
-```afkd
+```afk
 Check :: struct {
   name: str,
   cmd: str,
@@ -1880,10 +1880,10 @@ count_failures :: proc(run: afkd.Run) -> int {
 - So a branch hands back what it found as a file in the run's directory, read after the `parallel`. Counting in an outer local instead, with `failed += 1` inside the branch, is refused:
 
 ```text
-daemon.afkd:12:9: error: a parallel branch cannot assign failed, declared outside it
+daemon.afk:12:9: error: a parallel branch cannot assign failed, declared outside it
         failed += 1
         ^^^^^^
-  note: failed is declared here (daemon.afkd:8)
+  note: failed is declared here (daemon.afk:8)
   hint: declare a local in the branch with :=, or assign after the parallel
 ```
 
@@ -1894,7 +1894,7 @@ Full rules: [`parallel`](reference.md#411-parallel).
 ### 9.3 Bounding it: `max`
 
 <!-- validate: steps -->
-```afkd
+```afk
 parts := [ "api", "web", "docs — ドキュメント" ]
 parallel(max=2) for part in parts {
   with git.worktree("HEAD") {
@@ -1914,7 +1914,7 @@ Full rules: [`parallel`](reference.md#411-parallel), [`git`](reference.md#144-gi
 ### 9.4 When a branch fails
 
 <!-- validate: steps -->
-```afkd
+```afk
 parallel {
   $ cargo build --release
   $ ./scripts/check-licenses.sh
@@ -1943,7 +1943,7 @@ Full rules: [`parallel`](reference.md#411-parallel), [failure rules](reference.m
 
 The checks run two at a time inside `build_jail`, each with colour codes off. The fixer's loop after them is unchanged.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:daily"
@@ -2071,7 +2071,7 @@ Four things do:
 - a fault at run time, such as an index out of range or a division by zero.
 
 <!-- validate: decl -->
-```afkd
+```afk
 REPO :: "/home/you/src/app"
 
 build :: proc() {
@@ -2110,7 +2110,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [`fail`](reference.
 Any other call hands its failure back as a value, and the run goes on. `sh`, `git.fetch` and a `$` command after `:=` give a result, `.ok` of an `afkd.Process_Result` or `.err` of an `afkd.Process_Error`, as an agent call does (§10.3):
 
 <!-- validate: steps -->
-```afkd
+```afk
 match git.fetch("origin", "master") {
   .ok(_) => { }
   .err(fetched) => fail("git fetch: #{fetched.message}")
@@ -2131,11 +2131,11 @@ _ = $ cargo clean --doc
 A call left on a line of its own drops its result too, but that is usually a mistake. The config is still valid, so `afkd validate` passes it, and `afkd lint` reports it:
 
 ```text
-daemon.afkd:8:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used
+daemon.afk:8:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 18 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 18 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -2146,7 +2146,7 @@ Every call that can fail returns a `result`, as section 5 showed for a proc. One
 
 
 <!-- validate: steps -->
-```afkd
+```afk
 dir := "#{run.scratch_dir}/レポート"
 match fs.make_dir(dir, parents=true) {
   .ok(_) => { }
@@ -2175,10 +2175,10 @@ match git.is_merged("HEAD", into="origin/master") {
 - `fs.read_file` returns a `Result[str, fs.Error]`, and `git.is_merged` a `Result[bool, git.Error]`. A `match` runs the arm of the case it holds: `.ok(text)` names the text, `.err(err)` the error. `int.from_str` and `bool.from_str` work the same way.
 - To go on after an error, assign a fallback in the `.err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
 
-**Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `std:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afkd:
+**Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `std:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afk:
 
 <!-- validate: steps -->
-```afkd
+```afk
 page_ran := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true&limit=50'
 page := match page_ran {
   .ok(p) => p
@@ -2208,7 +2208,7 @@ Full rules: [error types](reference.md#29-error-types), [failure rules](referenc
 A missing value is not a failure. Reading a key a map does not have, and `env.get` of a variable that is not set, give `nil`:
 
 <!-- validate: steps -->
-```afkd
+```afk
 owners := { api: "backend", web: "frontend — フロント" }
 team := owners["docs"] ?? "everyone"
 token := env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")
@@ -2222,7 +2222,7 @@ with env.vars({ GH_TOKEN: token }) {
 - On a call that returns a result, `??` gives the `.ok` value, or the fallback on an `.err`: `fs.read_file("NOTES.md") ?? ""`. A result is one value, so taking it apart as two is a load error whose hint writes the `match`:
 
 ```text
-daemon.afkd:9:17: error: fs.read_file("NOTES.md") gives one Result[str, fs.Error], not 2 values
+daemon.afk:9:17: error: fs.read_file("NOTES.md") gives one Result[str, fs.Error], not 2 values
     notes, err := fs.read_file("NOTES.md")
                   ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it: match fs.read_file("NOTES.md") { .ok(notes) => …; .err(err) => … }
@@ -2234,7 +2234,7 @@ Full rules: [optional types and nil](reference.md#26-optional-types-and-nil), [f
 
 The finished nightly build. `fix` now quotes the failing check's output to the fixer, read back with `fs.read_file`. It falls back to a note with `??` when no output was kept, and puts the log's path in its place when the output runs past 20 000 characters, since a whole workspace's log is too big for a prompt.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:daily"
@@ -2361,16 +2361,16 @@ Chapter 10's config is one file of about 120 lines, and it will grow. This chapt
 
 ### 11.1 More files, one package
 
-Every `.afkd` file beside `daemon.afkd` belongs to the same package, `main`. So the first split needs no new syntax: move the checks into a second file in the same directory.
+Every `.afk` file beside `daemon.afk` belongs to the same package, `main`. So the first split needs no new syntax: move the checks into a second file in the same directory.
 
 ```text
 ~/.config/afkd/
-  daemon.afkd    the fixer, fix, nightly and verify
-  checks.afkd    REPO, Check, CHECKS, build_jail and run_check
+  daemon.afk    the fixer, fix, nightly and verify
+  checks.afk    REPO, Check, CHECKS, build_jail and run_check
 ```
 
-- A file sees every top-level name of its package, whichever file declares it. `daemon.afkd` calls `run_check` and reads `CHECKS` without naming `checks.afkd`.
-- Imports are per file. `checks.afkd` takes an `afkd.Run` and calls `fs.write_file`, so it imports `afkd` and `fs` itself, though `daemon.afkd` imports both too.
+- A file sees every top-level name of its package, whichever file declares it. `daemon.afk` calls `run_check` and reads `CHECKS` without naming `checks.afk`.
+- Imports are per file. `checks.afk` takes an `afkd.Run` and calls `fs.write_file`, so it imports `afkd` and `fs` itself, though `daemon.afk` imports both too.
 - A name is declared once per package, across all of its files. Declaring `REPO` in both files is an error. A script's `main` is the one exception: it is local to its file (§14.5).
 - Top-level names are visible in every order, so which file a name sits in, and where, never changes what loads.
 
@@ -2378,19 +2378,19 @@ Full rules: [packages](reference.md#121-packages), [the entry file and package m
 
 ### 11.2 A package of your own
 
-A directory under the config's directory is a package of its own. Move the build into `build/`, and leave `daemon.afkd` with one line, `import "build"`:
+A directory under the config's directory is a package of its own. Move the build into `build/`, and leave `daemon.afk` with one line, `import "build"`:
 
 ```text
 ~/.config/afkd/
-  daemon.afkd            package main: import "build"
-  build/checks.afkd      package build
-  build/services.afkd    package build
+  daemon.afk            package main: import "build"
+  build/checks.afk      package build
+  build/services.afk    package build
 ```
 
 - The directory's name is the package's name, so `build/` is package `build`. It is written in `lower_snake`, as a proc's name is.
 - No file says which package it belongs to: the language has no `package` line, and a file's directory decides.
 - An `import` line, `import "build"`, loads the package, and in that file its names are `build.run_check`, `build.CHECKS` and so on. An import path starts at the config's directory, whichever file imports it.
-- Importing a package loads all of it, its services included. `nightly` and `verify` run though `daemon.afkd` names neither.
+- Importing a package loads all of it, its services included. `nightly` and `verify` run though `daemon.afk` names neither.
 
 Full rules: [packages](reference.md#121-packages), [`import`](reference.md#124-import).
 
@@ -2416,26 +2416,26 @@ Full rules: [name resolution](reference.md#126-name-resolution), [qualified iden
 The nightly build is heavy, and so is a release build another package runs. A `queue` is a lane that runs at most `capacity` of its services' runs at once, and a service joins one with its `queue` setting. Put the lane in a package both can import:
 
 <!-- validate: decl -->
-```afkd
+```afk
 heavy :: queue { capacity 2 }
 ```
 
-That is the whole of `shared/queues.afkd`. `nightly`, in `build/services.afkd`, imports `"shared"` and joins the lane as `queue shared.heavy`. A misspelt name off a package is caught at load, with the nearest name the package has:
+That is the whole of `shared/queues.afk`. `nightly`, in `build/services.afk`, imports `"shared"` and joins the lane as `queue shared.heavy`. A misspelt name off a package is caught at load, with the nearest name the package has:
 
 ```text
-build/services.afkd:44:19: error: package shared has no name "hevy"
+build/services.afk:44:19: error: package shared has no name "hevy"
   queue    shared.hevy
                   ^^^^
-  hint: did you mean "heavy" (shared/queues.afkd:2)?
-✗ /home/you/.config/afkd/build/services.afkd: invalid — 1 error
+  hint: did you mean "heavy" (shared/queues.afk:2)?
+✗ /home/you/.config/afkd/build/services.afk: invalid — 1 error
 ```
 
-- Package paths are written from the config's directory: `build/services.afkd` writes `import "shared"`, never a path relative to itself.
+- Package paths are written from the config's directory: `build/services.afk` writes `import "shared"`, never a path relative to itself.
 - A package cannot import `main`, and two packages cannot import each other. What both need goes in a third package, as `heavy` does here.
 
 A run that needs the lane for one step, a build or a GPU job, need not put the whole run on it. `with queue(heavy) { … }` takes one place for one block: the block waits for a place, holds it while it runs, and gives it back when it ends, whatever ended it. The steps around the block stay off the lane:
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 
@@ -2465,27 +2465,27 @@ The nightly build from chapter 10, as three packages:
 
 ```text
 ~/.config/afkd/
-  daemon.afkd            package main: imports build
-  shared/queues.afkd     package shared: the heavy lane
-  build/checks.afkd      package build: the checks and how to run one
-  build/services.afkd    package build: the fixer, nightly and verify
+  daemon.afk            package main: imports build
+  shared/queues.afk     package shared: the heavy lane
+  build/checks.afk      package build: the checks and how to run one
+  build/services.afk    package build: the fixer, nightly and verify
 ```
 
-<!-- validate: file daemon.afkd -->
-```afkd
-// daemon.afkd: package main
+<!-- validate: file daemon.afk -->
+```afk
+// daemon.afk: package main
 import "build"
 ```
 
-<!-- validate: file shared/queues.afkd -->
-```afkd
-// shared/queues.afkd: package shared
+<!-- validate: file shared/queues.afk -->
+```afk
+// shared/queues.afk: package shared
 heavy :: queue { capacity 2 }
 ```
 
-<!-- validate: file build/checks.afkd -->
-```afkd
-// build/checks.afkd: the checks and how to run one
+<!-- validate: file build/checks.afk -->
+```afk
+// build/checks.afk: the checks and how to run one
 import "afkd"
 import "std:fs"
 
@@ -2526,9 +2526,9 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 }
 ```
 
-<!-- validate: file build/services.afkd -->
-```afkd
-// build/services.afkd: the fixer, nightly and verify
+<!-- validate: file build/services.afk -->
+```afk
+// build/services.afk: the fixer, nightly and verify
 import "afkd"
 import "agent:claude"
 import "service:daily"
@@ -2628,14 +2628,14 @@ afkd install @afkd/trello
 afkd plugins
 ```
 
-`@afkd/gitea`, `@afkd/gitlab` and `@afkd/github` are installed the same way. This one is a provider, a plugin a config imports. A plugin can take two other shapes: a companion runs whenever it is installed and is never imported, and a conf pack is a package of `.afkd` files, imported as a plugin and used as a package.
+`@afkd/gitea`, `@afkd/gitlab` and `@afkd/github` are installed the same way. This one is a provider, a plugin a config imports. A plugin can take two other shapes: a companion runs whenever it is installed and is never imported, and a conf pack is a package of `.afk` files, imported as a plugin and used as a package.
 
 Full rules: [plugins](reference.md#13-plugins), [writing a plugin](../plugins.md).
 
 ### 12.2 Importing it
 
 <!-- validate: decl -->
-```afkd
+```afk
 import "@afkd/trello"
 
 triage :: service(trello) {
@@ -2660,7 +2660,7 @@ Full rules: [importing a plugin](reference.md#131-importing-a-plugin), [leaves a
 ### 12.3 A tracker service
 
 <!-- validate: decl -->
-```afkd
+```afk
 import "@afkd/trello"
 
 develop :: service(trello) {
@@ -2691,7 +2691,7 @@ Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds).
 A tracker adds hooks, slots that run around the run, and actions, calls that write back to the tracker:
 
 <!-- validate: decl -->
-```afkd
+```afk
 import "@afkd/trello"
 
 develop :: service(trello) {
@@ -2737,7 +2737,7 @@ Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds), [acti
 Each card gets a builder and a critic. The builder implements the card, the critic reviews the work, and the critic signs off by creating a file in the run's directory. If it does not, the builder tries again with the critic's notes, for up to three rounds:
 
 <!-- validate: decl -->
-```afkd
+```afk
 builder :: claude.agent(
   timeout=45m,
   model="opus",
@@ -2790,21 +2790,21 @@ One package, `pipeline`, holds the agents in one file and the service in another
 
 ```text
 ~/.config/afkd/
-  daemon.afkd              package main: imports pipeline
-  pipeline/agents.afkd     the sandbox and the two agents
-  pipeline/develop.afkd    the gate and the tracker service
+  daemon.afk              package main: imports pipeline
+  pipeline/agents.afk     the sandbox and the two agents
+  pipeline/develop.afk    the gate and the tracker service
   plugins/@afkd/trello/    the installed plugin, which afkd install put there
 ```
 
-<!-- validate: file daemon.afkd -->
-```afkd
-// daemon.afkd: package main
+<!-- validate: file daemon.afk -->
+```afk
+// daemon.afk: package main
 import "pipeline"
 ```
 
-<!-- validate: file pipeline/agents.afkd -->
-```afkd
-// pipeline/agents.afkd: the sandbox and the two agents
+<!-- validate: file pipeline/agents.afk -->
+```afk
+// pipeline/agents.afk: the sandbox and the two agents
 import "agent:claude"
 
 REPO :: "/home/you/src/app"
@@ -2838,9 +2838,9 @@ critic :: claude.agent(
 )
 ```
 
-<!-- validate: file pipeline/develop.afkd -->
-```afkd
-// pipeline/develop.afkd: the gate and the tracker service
+<!-- validate: file pipeline/develop.afk -->
+```afk
+// pipeline/develop.afk: the gate and the tracker service
 import "afkd"
 import "std:env"
 import "std:fs"
@@ -2943,25 +2943,25 @@ Only the primitive types, `int`, `float`, `bool`, `str` and `duration`, are writ
 A name out of case is an error, and its hint writes the name in case:
 
 ```text
-daemon.afkd:4:1: error: constant "sites" is not UPPER_SNAKE
+daemon.afk:4:1: error: constant "sites" is not UPPER_SNAKE
 sites :: [ "blog", "docs — ドキュメント" ]
 ^^^^^
   hint: rename it to "SITES"
-daemon.afkd:6:1: error: struct "deployTarget" is not Ada_Case
+daemon.afk:6:1: error: struct "deployTarget" is not Ada_Case
 deployTarget :: struct {
 ^^^^^^^^^^^^
   hint: rename it to "Deploy_Target"
-daemon.afkd:10:1: error: proc "fetchCard" is not lower_snake
+daemon.afk:10:1: error: proc "fetchCard" is not lower_snake
 fetchCard :: proc(target: deployTarget) -> str {
 ^^^^^^^^^
   hint: rename it to "fetch_card"
-✗ /home/you/.config/afkd/daemon.afkd: invalid — 3 errors
+✗ /home/you/.config/afkd/daemon.afk: invalid — 3 errors
 ```
 
 The same declarations in case:
 
 <!-- validate: decl -->
-```afkd
+```afk
 SITES :: [ "blog", "docs — ドキュメント" ]
 
 Deploy_Target :: struct {
@@ -2995,7 +2995,7 @@ Odin writes `strings.builder_make` and `sync.mutex_lock` the same way: `strings`
 The same goes for your own procs. In a package about checks that also writes reports, a check's procs are `verb_object`, and a report's start with `report`:
 
 <!-- validate: decl -->
-```afkd
+```afk
 Check :: struct {
   name: str,
   cmd: str,
@@ -3035,7 +3035,7 @@ Full rules: [declaring a proc](reference.md#61-declaring-a-proc), [actions](refe
 A slot writes its kind's whole parameter list, but the names are yours. Name each for what it holds:
 
 <!-- validate: decl -->
-```afkd
+```afk
 import "@afkd/trello"
 
 notify :: proc(s: afkd.Service, card: trello.Card, outcome: afkd.Outcome) {
@@ -3077,7 +3077,7 @@ Top-level names can come in any order, but a reader finds them faster in this on
 4. the procs;
 5. the services.
 
-Within a package, give each concern a file of its own, as chapter 12 does with `agents.afkd` and `develop.afkd`, and as chapter 11 does with `checks.afkd` and `services.afkd`. Each file follows the same order.
+Within a package, give each concern a file of its own, as chapter 12 does with `agents.afk` and `develop.afk`, and as chapter 11 does with `checks.afk` and `services.afk`. Each file follows the same order.
 
 Full rules: [declarations](reference.md#51-declarations), [packages](reference.md#121-packages).
 
@@ -3090,7 +3090,7 @@ Three types hold several values under names. Pick by what the names are:
 - **A schema** when the config itself should declare records as settings bodies, each a named instance that afkd checks at load, and each with code of its own in slots:
 
 <!-- validate: decl -->
-```afkd
+```afk
 Target :: schema {
   host: str,
   retries: int = 3,
@@ -3127,7 +3127,7 @@ Full rules: [structs](reference.md#25-structs), [lists and maps](reference.md#23
 
 ### 13.6 `afkd fmt`
 
-`afkd fmt` rewrites `.afkd` files in the language's one layout, so a diff only ever shows a change in meaning. Given this file:
+`afkd fmt` rewrites `.afk` files in the language's one layout, so a diff only ever shows a change in meaning. Given this file:
 
 ```text
 import "afkd"
@@ -3154,7 +3154,7 @@ publish :: service(manual) {
 
 it writes:
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:manual"
@@ -3198,12 +3198,12 @@ publish :: service(manual) {
 It never loads the config, so it formats a file with a load error, but not one that does not parse.
 
 ```sh
-afkd fmt                 # every .afkd file under the current directory
-afkd fmt build           # every .afkd file under build/
+afkd fmt                 # every .afk file under the current directory
+afkd fmt build           # every .afk file under build/
 afkd fmt --check .       # change nothing; list what would change, and exit 1 if anything would
 ```
 
-A walk skips `plugins/`, which holds what `afkd install` put there. `afkd fmt --check` on the file above prints its path, `./daemon.afkd`, and exits `1`, so a CI step that runs `afkd fmt --check .` fails until the config is formatted.
+A walk skips `plugins/`, which holds what `afkd install` put there. `afkd fmt --check` on the file above prints its path, `./daemon.afk`, and exits `1`, so a CI step that runs `afkd fmt --check .` fails until the config is formatted.
 
 Full rules: [`afkd fmt`](../cli.md#afkd-fmt-path--format-config-files).
 
@@ -3211,7 +3211,7 @@ Full rules: [`afkd fmt`](../cli.md#afkd-fmt-path--format-config-files).
 
 An uptime check. Every ten minutes it checks each site that is not muted, checks the ones that failed again 30 seconds later, and pages the team of each critical site still down. It is laid out as section 13.4 says: the imports; the `enum` and the `struct` above the constants that use them; the procs, each named `verb_object`; and the service. It declares no sandbox, queue or agent, so it has no definitions. On the way it uses a `map` and a `list`, and an `if` with `else` inside a `for` … `in` loop.
 
-```afkd
+```afk
 import "afkd"
 import "service:interval"
 import "std:fs"
@@ -3315,13 +3315,13 @@ Then `fail(…)` ends the run as a failure, with the count as its reason.
 
 ## 14. Scripts
 
-Not every job needs a daemon. A script is one `.afkd` file run once in the terminal, with arguments: the same language, agents and std library, in a file you can keep anywhere.
+Not every job needs a daemon. A script is one `.afk` file run once in the terminal, with arguments: the same language, agents and std library, in a file you can keep anywhere.
 
 ### 14.1 Writing a script
 
-A file with a `main` proc is a script when you run it. Save this as `hello.afkd`:
+A file with a `main` proc is a script when you run it. Save this as `hello.afk`:
 
-```afkd
+```afk
 import "std:io"
 
 main :: proc() {
@@ -3329,11 +3329,11 @@ main :: proc() {
 }
 ```
 
-Run it with `afkd hello.afkd`, and it prints its line and exits 0.
+Run it with `afkd hello.afk`, and it prints its line and exits 0.
 
-A script that takes arguments names them as `main`'s one parameter. Save this as `do_something.afkd`:
+A script that takes arguments names them as `main`'s one parameter. Save this as `do_something.afk`:
 
-```afkd
+```afk
 #!/usr/bin/env afkd
 import "agent:claude"
 import "std:git"
@@ -3342,7 +3342,7 @@ import "@afkd/trello"
 reviewer :: claude.agent(model="opus")
 
 main :: proc(args: List[str]) {
-  if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
+  if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
       .ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
@@ -3353,7 +3353,7 @@ main :: proc(args: List[str]) {
 ```
 
 - `main` takes nothing, `main :: proc()`, or its arguments, `main :: proc(args: List[str])`. It never takes the run.
-- `args` is every word after the file's path, as typed, flags included. A script whose `main` takes nothing refuses any: `afkd hello.afkd x` exits 1 before its first line, with `afkd: hello.afkd takes no arguments, given 1`.
+- `args` is every word after the file's path, as typed, flags included. A script whose `main` takes nothing refuses any: `afkd hello.afk x` exits 1 before its first line, with `afkd: hello.afk takes no arguments, given 1`.
 - `$AFKD_SCRATCH_DIR` is a fresh directory for this run, as in a service, which every command and agent sees. It is removed when `main` returns, and kept when the script fails.
 - The file may declare services too. Run by hand, it still runs as a script: each service is skipped, which `afkd lint` reports. Loaded by the daemon, by `afkd validate` or by `afkd reload`, the same file is a daemon config: its services load, and `main` is a proc nobody calls.
 
@@ -3362,10 +3362,10 @@ main :: proc(args: List[str]) {
 Run it from the repository it reviews:
 
 ```sh
-afkd do_something.afkd feature/x
+afkd do_something.afk feature/x
 ```
 
-Or make it executable, `chmod +x do_something.afkd`, and run `./do_something.afkd feature/x`: the `#!` line does the same.
+Or make it executable, `chmod +x do_something.afk`, and run `./do_something.afk feature/x`: the `#!` line does the same.
 
 - The commands' output goes to the terminal as from a shell. afkd's own lines, and the agent's live output, go to stderr.
 - The current directory is where you ran it, so `git.worktree` checks the branch out of that repository.
@@ -3374,15 +3374,15 @@ Or make it executable, `chmod +x do_something.afkd`, and run `./do_something.afk
 Run without a branch, it fails at its first line, exits 1, and says where its scratch directory is:
 
 ```text
-$ afkd do_something.afkd
-261023 11:33:40.555 [do_something] [fail] do_something.afkd:11: usage: do_something.afkd <branch>
-afkd: do_something.afkd:11: usage: do_something.afkd <branch>
+$ afkd do_something.afk
+261023 11:33:40.555 [do_something] [fail] do_something.afk:11: usage: do_something.afk <branch>
+afkd: do_something.afk:11: usage: do_something.afk <branch>
 afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```
 
 ### 14.3 What a script holds
 
-- A script is loaded alone. Other `.afkd` files beside it are never read, so scripts kept in one folder never collide.
+- A script is loaded alone. Other `.afk` files beside it are never read, so scripts kept in one folder never collide.
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
 - It declares constants, structs, enums, schemas, type aliases, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, which `afkd lint` reports, and a service's own errors are still reported.
 - `afkd.reload()` asks your running daemon to reload its config, and gives an `.err` when none is running.
@@ -3392,7 +3392,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 This script stops a service on two machines, logging in with the password in `AFKD_PASSWORD`, then reloads the daemon on this one:
 
-```afkd
+```afk
 import "afkd"
 import "std:env"
 import "std:io"
@@ -3415,14 +3415,14 @@ main :: proc(args: List[str]) {
 ```
 
 ```sh
-afkd stop_everywhere.afkd orion build-box.lan:9000
+afkd stop_everywhere.afk orion build-box.lan:9000
 ```
 
-- It can ask you for input through the `io` package, `import "std:io"`: `io.read_line("branch to review: ")` shows its prompt on stderr and returns the line you type. Ctrl-D, or the end of a piped input, gives `nil`, so `echo feature/x | afkd review.afkd` answers it too. A service has no one to ask, so there it is always `nil`.
+- It can ask you for input through the `io` package, `import "std:io"`: `io.read_line("branch to review: ")` shows its prompt on stderr and returns the line you type. Ctrl-D, or the end of a piped input, gives `nil`, so `echo feature/x | afkd review.afk` answers it too. A service has no one to ask, so there it is always `nil`.
 
 This script asks for the branch instead of taking it as an argument:
 
-```afkd
+```afk
 import "std:io"
 
 main :: proc() {
@@ -3434,7 +3434,7 @@ main :: proc() {
 
 - It prints with the same package: `io.println("text")` writes a line to stdout, `io.print` writes its text with no newline, and `io.eprintln` writes a line to stderr. Unlike `$ echo`, nothing goes through a shell, so `$HOME` or a backtick in the text is printed as written. Piped into `head`, the script stops quietly with exit code 0 once `head` has its lines. In a service the same calls write to the run's log, beside the output of its `$` lines.
 
-```afkd
+```afk
 import "std:io"
 
 main :: proc(args: List[str]) {
@@ -3472,7 +3472,7 @@ A script reaches past `afkd` and `io` through more std packages, each imported b
 
 - It sifts and sorts lists of its own types through the `fn` package, `import "std:fn"`: `fn.filter(cards, is_bug)` keeps the items a proc says yes to, `fn.sort_by(cards, age)` orders them by the key a proc gives each one, which `sort` cannot do for a struct, and `fn.map(cards, title)` turns each into what a proc returns. `fn.any`, `fn.all` and `fn.find` ask whether some or every item passes, or which one passes first, and `fn.compose(title, shout)` makes one proc of two. Each takes a proc by its name, and the types are checked when the file loads, so a `key` that returns a `bool` is an error before anything runs. This script lists the bugs, the youngest first:
 
-```afkd
+```afk
 import "std:fn"
 import "std:io"
 
@@ -3495,9 +3495,9 @@ main :: proc() {
 
 ### 14.5 Handing its services to the daemon
 
-A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:
+A file can hold a job you run by hand and the services that run it for you. Save this as `update.afk`:
 
-```afkd
+```afk
 #!/usr/bin/env afkd
 import "afkd"
 import "service:manual"
@@ -3517,19 +3517,19 @@ main :: proc(args: List[str]) {
 }
 ```
 
-- `afkd update.afkd` runs `main`, which pulls at once. It skips `update`, since a script runs no service itself.
+- `afkd update.afk` runs `main`, which pulls at once. It skips `update`, since a script runs no service itself.
 - `pull` is an ordinary proc that both share. By hand, `main` cannot name `update`, since the script skips it.
 
-`afkd --install update.afkd` hands the file to the daemon:
+`afkd --install update.afk` hands the file to the daemon:
 
 ```text
-$ afkd --install update.afkd
-installed update.afkd as /home/me/.config/afkd/update.afkd
+$ afkd --install update.afk
+installed update.afk as /home/me/.config/afkd/update.afk
 Config reloaded · 1 added
 update: armed
 ```
 
-- It copies the file into the daemon's config folder (`~/.config/afkd`), beside `daemon.afkd`. It validates the config with the file there, as `afkd validate` does.
+- It copies the file into the daemon's config folder (`~/.config/afkd`), beside `daemon.afk`. It validates the config with the file there, as `afkd validate` does.
 - A running daemon then reloads and starts the file's services, so `afkd run update` runs it by its own name. With no daemon running, the services start with it.
 - A service written `autostart false` stays stopped, as it would at boot, until `afkd start` arms it.
 - It refuses, and copies nothing, when the config does not validate with the file or a file of that name is already there.

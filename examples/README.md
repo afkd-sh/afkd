@@ -4,15 +4,15 @@ Three kinds of example live here:
 
 - **Tour** — [`tour/`](tour/) is one config that shows everything at once, the way a
   real setup looks, as a small package tree:
-  - [`tour/daemon.afkd`](tour/daemon.afkd) — the entry file, in package `main`: a sandbox
+  - [`tour/daemon.afk`](tour/daemon.afk) — the entry file, in package `main`: a sandbox
     policy, a proc with a worktree and a retry loop, one service per clock and watch
     trigger, and lifecycle slots. It loads the agents with `import "agents"`.
-  - [`tour/agents/agents.afkd`](tour/agents/agents.afkd) — package `agents`, its directory:
+  - [`tour/agents/agents.afk`](tour/agents/agents.afk) — package `agents`, its directory:
     named, pre-tuned agents of both worker kinds, with model, effort, permission and
     tool-permission settings.
 
 - **Gallery** — [`gallery/`](gallery/) holds small, single-concept lessons. Each one is a
-  directory whose `daemon.afkd` is a whole config that demonstrates exactly one idea end to
+  directory whose `daemon.afk` is a whole config that demonstrates exactly one idea end to
   end, so you can read or copy it in isolation. The two lessons about packages,
   [`12-import`](gallery/12-import/) and [`28-drop-in-directory`](gallery/28-drop-in-directory/),
   carry the package they import in a subdirectory beside it. Every example passes
@@ -23,7 +23,7 @@ Three kinds of example live here:
   [companion plugin](../docs/plugins.md#companion-plugins-the-control-wire) the daemon runs
   beside itself, serving the service board as a page you can run services from.
   `afkd install ./examples/plugins/@examples/web_ui` is the whole opt-in: every installed
-  companion runs, with its settings in `plugins/@examples/web_ui.afkd`. It also ships a
+  companion runs, with its settings in `plugins/@examples/web_ui.afk`. It also ships a
   [skill](../docs/plugins.md#shipping-a-skill), `board-tour`, which an agent reaches as
   `skills "@examples/web_ui/board-tour"` once the plugin is installed.
 
@@ -73,5 +73,5 @@ in any order); it is house style for the material we ship, and a test enforces i
 Validate any lesson by naming its entry file:
 
 ```sh
-afkd validate examples/gallery/02-interval-job/daemon.afkd
+afkd validate examples/gallery/02-interval-job/daemon.afk
 ```

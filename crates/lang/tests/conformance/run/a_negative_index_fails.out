@@ -1,2 +1,2 @@
 日本
-fail: daemon.afkd:11: index -1 is out of range for a list of 2 items
+fail: daemon.afk:11: index -1 is out of range for a list of 2 items

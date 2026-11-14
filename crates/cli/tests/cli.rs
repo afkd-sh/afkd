@@ -8,12 +8,12 @@
 //!
 //! The boundary is mocked at the filesystem. Since ADR-0020 §2 the **default**
 //! config is absolute (not CWD-relative), and since ADR-0075 it lives in afkd's
-//! config directory — `$HOME/.config/afkd/daemon.afkd` (lang-v2 §3.2) — so a no-`[PATH]`
+//! config directory — `$HOME/.config/afkd/daemon.afk` (lang-v2 §3.2) — so a no-`[PATH]`
 //! invocation must NOT depend on the developer's real `$HOME`: every such test runs the
 //! binary with `HOME` pointed at a fresh temp home and every other anchor cleared, seeded
 //! (or not) under `<home>/.config/afkd/`. Tests that operate on a *specific* file instead
 //! pass the explicit positional `[PATH]` (ADR-0018), which overrides the default and needs
-//! no `$HOME` control; it must end in `.afkd` (lang-v2 §2.1). No real worker is ever
+//! no `$HOME` control; it must end in `.afk` (lang-v2 §2.1). No real worker is ever
 //! contacted — the run mode only describes services and the fault paths never reach
 //! the worker seam.
 
@@ -83,16 +83,16 @@ fn dir_with(files: &[(&str, &str)]) -> TempDir {
     dir
 }
 
-/// A directory whose CWD-level `daemon.afkd` holds `content`. Used only where the config
+/// A directory whose CWD-level `daemon.afk` holds `content`. Used only where the config
 /// is **never loaded** — the info paths (help/version, which ignore any config) — to prove
 /// a present-but-ignored config does not perturb them; it is NOT the ADR-0020 §2 default
 /// (that is `$HOME`-derived — see [`home_with_config`]).
 fn cwd_with_config(content: &str) -> TempDir {
-    dir_with(&[("daemon.afkd", content)])
+    dir_with(&[("daemon.afk", content)])
 }
 
 /// A controlled **home** directory for the default-config tests: a fresh temp dir
-/// whose `.config/afkd/daemon.afkd` holds `content` (`common::dir_with_config`). Pointing
+/// whose `.config/afkd/daemon.afk` holds `content` (`common::dir_with_config`). Pointing
 /// the binary's `HOME` at this dir (via [`cmd_with_home`]) makes a no-`[PATH]` command
 /// resolve the ADR-0020 §2 default to this seeded file — deterministic and independent
 /// of the developer's real `$HOME`.
@@ -101,31 +101,31 @@ fn home_with_config(content: &str) -> TempDir {
 }
 
 /// The `$AFKD_HOME` counterpart of [`home_with_config`]: a fresh temp dir whose **flat**
-/// `daemon.afkd` holds `content` (ADR-0075 — the override names afkd's directory itself,
+/// `daemon.afk` holds `content` (ADR-0075 — the override names afkd's directory itself,
 /// so both families collapse into it with no leaf and no dot-directory).
 fn afkd_home_with_config(content: &str) -> TempDir {
     let home = TempDir::new().expect("tempdir");
-    std::fs::write(home.path().join("daemon.afkd"), content).expect("write default config");
+    std::fs::write(home.path().join("daemon.afk"), content).expect("write default config");
     home
 }
 
 /// An empty controlled **home**: `$HOME/.config/afkd/` either absent or without a
-/// `daemon.afkd`, so a no-`[PATH]` command resolves the ADR-0020 §2 default and
+/// `daemon.afk`, so a no-`[PATH]` command resolves the ADR-0020 §2 default and
 /// then read-fails on it (exit 1).
 fn empty_home() -> TempDir {
     TempDir::new().expect("tempdir")
 }
 
-/// The default entry path under an `$AFKD_HOME` directory — `<home>/daemon.afkd`, flat
+/// The default entry path under an `$AFKD_HOME` directory — `<home>/daemon.afk`, flat
 /// (ADR-0075: the override is used verbatim). The `$AFKD_HOME` counterpart of
 /// [`default_entry_in`].
 fn flat_entry_in(home: &TempDir) -> String {
-    home.path().join("daemon.afkd").display().to_string()
+    home.path().join("daemon.afk").display().to_string()
 }
 
 /// A binary command whose `HOME` is `home` (and whose CWD is also `home`, kept
 /// neutral). A no-`[PATH]` invocation resolves its default config to
-/// `<home>/.config/afkd/daemon.afkd` (ADR-0020 §2, ADR-0075, lang-v2 §3.2).
+/// `<home>/.config/afkd/daemon.afk` (ADR-0020 §2, ADR-0075, lang-v2 §3.2).
 fn cmd_with_home(home: &TempDir) -> Command {
     let mut c = Command::cargo_bin("afkd").expect("binary builds");
     c.current_dir(home.path());
@@ -137,11 +137,11 @@ fn cmd_with_home(home: &TempDir) -> Command {
     c
 }
 
-/// The default entry path under a controlled home — `<home>/.config/afkd/daemon.afkd`,
+/// The default entry path under a controlled home — `<home>/.config/afkd/daemon.afk`,
 /// which [`home_with_config`] seeds — as a display string, for asserting it appears in a
 /// renderer's output.
 fn default_entry_in(home: &TempDir) -> String {
-    common::daemon_afkd(home.path()).display().to_string()
+    common::daemon_afk(home.path()).display().to_string()
 }
 
 /// An interval service touching `ran.marker` on every run: the headless run-mode tests
@@ -213,7 +213,7 @@ fn info_flags_ignore_a_broken_config() {
 #[test]
 fn help_names_the_v2_entry_file_never_afkd_conf() {
     // lang-v2 §3.2: afkd refuses the v1 `afkd.conf` entry file, so help that names it sends
-    // the reader to a file afkd does not read. The examples name `daemon.afkd`, the file
+    // the reader to a file afkd does not read. The examples name `daemon.afk`, the file
     // afkd loads when no PATH is given.
     for flag in ["--help", "-h"] {
         let out = cmd_in(&empty_dir()).arg(flag).output().expect("spawn afkd");
@@ -238,8 +238,8 @@ fn help_names_the_v2_entry_file_never_afkd_conf() {
                 "afkd {flag}: one `{invocation}` row: {rows:#?}"
             );
             assert!(
-                rows[0].contains("daemon.afkd"),
-                "afkd {flag}: the `{invocation}` row names daemon.afkd: {:?}",
+                rows[0].contains("daemon.afk"),
+                "afkd {flag}: the `{invocation}` row names daemon.afk: {:?}",
                 rows[0]
             );
         }
@@ -280,7 +280,7 @@ fn a_missing_main_config_is_a_finding_on_every_path() {
         (
             &["./run"],
             Some(("run", "gibberish } {")),
-            "Not a .afkd config file: ./run",
+            "Not a .afk config file: ./run",
         ),
     ] {
         let home = empty_home();
@@ -311,8 +311,8 @@ fn no_anchor_fails_exit_1_naming_the_directory() {
         "$HOME",
         "afkd's config directory (~/.config/afkd)",
     ];
-    let dir = dir_with(&[("other.afkd", INVALID)]);
-    let explicit = dir.path().join("other.afkd").display().to_string();
+    let dir = dir_with(&[("other.afk", INVALID)]);
+    let explicit = dir.path().join("other.afk").display().to_string();
     for (args, needles) in [
         (vec![], &config_dir[..]),
         (vec!["validate"], &config_dir),
@@ -467,7 +467,7 @@ fn bare_run_bootstraps_home_then_supervises() {
     let child = spawn_bare(&home, &[]);
     // Bootstrap seeds the default config before the supervisor arms.
     let seeded = wait_path(
-        &config_dir_in(home.path()).join("daemon.afkd"),
+        &config_dir_in(home.path()).join("daemon.afk"),
         Duration::from_secs(10),
     );
     // Seeding happens during bootstrap, long BEFORE the headless supervisor installs its
@@ -487,7 +487,7 @@ fn bare_run_bootstraps_home_then_supervises() {
     let out = reap(child, Duration::from_secs(10));
     assert!(
         seeded,
-        "a bare run seeds ~/.config/afkd/daemon.afkd; stderr=\n{}",
+        "a bare run seeds ~/.config/afkd/daemon.afk; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
@@ -591,7 +591,7 @@ s :: service(bogus) {
     let stderr = String::from_utf8_lossy(&d.stderr);
     let stdout = String::from_utf8_lossy(&d.stdout);
     assert!(
-        stderr.contains("daemon.afkd:3:14: error: unknown service kind \"bogus\""),
+        stderr.contains("daemon.afk:3:14: error: unknown service kind \"bogus\""),
         "the finding names the fault: {stderr}"
     );
     assert!(
@@ -713,10 +713,10 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
             )
         };
         if package_local {
-            write_sibling(home.path(), "daemon.afkd", "\n\nimport \"ops\"\n");
+            write_sibling(home.path(), "daemon.afk", "\n\nimport \"ops\"\n");
             write_sibling(
                 home.path(),
-                "ops/ops.afkd",
+                "ops/ops.afk",
                 &format!(
                     "import \"afkd\"; import \"service:interval\"\n\n{scratch}\n{}",
                     writer("scratch")
@@ -725,13 +725,13 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
         } else {
             write_sibling(
                 home.path(),
-                "daemon.afkd",
+                "daemon.afk",
                 &format!(
                     "import \"afkd\"; import \"service:interval\"\n\nimport \"ops\"\n\n{}",
                     writer("ops.scratch")
                 ),
             );
-            write_sibling(home.path(), "ops/ops.afkd", &format!("\n\n{scratch}"));
+            write_sibling(home.path(), "ops/ops.afk", &format!("\n\n{scratch}"));
         }
         std::fs::create_dir_all(home.path().join("out")).expect("mk the work dir");
         let output = cmd_with_home(&home).arg("doctor").output().expect("doctor");
@@ -798,7 +798,7 @@ fn doctor_probes_a_with_sandbox_scope_exactly_as_the_sandbox_setting() {
         };
         write_sibling(
             home.path(),
-            "daemon.afkd",
+            "daemon.afk",
             &format!(
                 r#"import "afkd"; import "service:interval"
 
@@ -859,9 +859,9 @@ writer :: service(interval) {{
 /// The three shipped examples that define the `repo_only` sandbox: the tour, and the
 /// sandbox and constants lessons.
 const SANDBOX_EXAMPLES: [&str; 3] = [
-    "tour/daemon.afkd",
-    "gallery/06-sandbox/daemon.afkd",
-    "gallery/24-constants/daemon.afkd",
+    "tour/daemon.afk",
+    "gallery/06-sandbox/daemon.afk",
+    "gallery/24-constants/daemon.afk",
 ];
 
 #[test]
@@ -920,7 +920,7 @@ fn doctor_confines_the_shipped_example_sandboxes() {
     }
 }
 
-/// A `daemon.afkd` declaring a `claude` agent `bot` that names `skills`, and a service
+/// A `daemon.afk` declaring a `claude` agent `bot` that names `skills`, and a service
 /// `discuss` sending to it, rooted at `root` so a skill planted under `<root>/.afkd/skills/`
 /// resolves from the project tier.
 fn skills_config(root: &Path, skills: &[&str]) -> String {
@@ -947,7 +947,7 @@ discuss :: service(interval) {{
     )
 }
 
-/// A controlled home whose `daemon.afkd` is [`skills_config`] over `skills`, rooted at the
+/// A controlled home whose `daemon.afk` is [`skills_config`] over `skills`, rooted at the
 /// home itself, so a skill planted with [`plant_skill`] resolves from
 /// `<home>/.config/afkd/skills/<name>/`. Parameterized on the names so the same fixture
 /// drives a typo and its correct spelling.
@@ -955,7 +955,7 @@ fn home_declaring_skills(skills: &[&str]) -> TempDir {
     let home = TempDir::new().expect("tempdir");
     write_sibling(
         home.path(),
-        "daemon.afkd",
+        "daemon.afk",
         &skills_config(home.path(), skills),
     );
     home
@@ -1021,7 +1021,7 @@ fn lint_finds_only_a_skill_nothing_supplies() {
     let warning = |name: &str| {
         format!("warning: unknown-skill: skill \"{name}\" is not provided by an installed plugin")
     };
-    let bare = format!("daemon.afkd:3:30: {}", warning("telegram"));
+    let bare = format!("daemon.afk:3:30: {}", warning("telegram"));
     for (skills, plugin, expected) in [
         (&["telegram"][..], true, Some(bare)),
         (
@@ -1260,7 +1260,7 @@ fn piped_output_is_byte_identical_with_and_without_term() {
         assert_piped_output_ignores_term(&home_with_config(config), &[verb], code);
     }
     // A script's type error and `afkd fmt`'s syntax errors, each a §18.1 diagnostic on stderr.
-    for (args, code) in [(&["typed.afkd"][..], 1), (&["fmt", "broken.afkd"], 1)] {
+    for (args, code) in [(&["typed.afk"][..], 1), (&["fmt", "broken.afk"], 1)] {
         assert_piped_output_ignores_term(&diagnostic_home(), args, code);
     }
 }
@@ -1389,12 +1389,12 @@ const PAUSED_LANE: &str = "stray_lane :: queue { capacity 0 }\n";
 /// Each command that prints a diagnostic, run in a fresh [`diagnostic_home`]: its arguments,
 /// its exit code, and the styled runs a colour terminal gets on its stderr.
 const DIAGNOSTIC_RUNS: [(&[&str], i32, &[&str]); 5] = [
-    (&["validate", "bad.afkd"], 1, &[BOLD_ERROR, BOLD_LOCATION]),
-    (&["typed.afkd"], 1, &[BOLD_ERROR, BOLD_NOTE, BOLD_HINT]),
-    (&["lint", "skip/clash.afkd"], 1, &[BOLD_WARNING]),
-    (&["fmt", "broken.afkd"], 1, &[BOLD_ERROR, BOLD_HINT]),
+    (&["validate", "bad.afk"], 1, &[BOLD_ERROR, BOLD_LOCATION]),
+    (&["typed.afk"], 1, &[BOLD_ERROR, BOLD_NOTE, BOLD_HINT]),
+    (&["lint", "skip/clash.afk"], 1, &[BOLD_WARNING]),
+    (&["fmt", "broken.afk"], 1, &[BOLD_ERROR, BOLD_HINT]),
     (
-        &["lint", "lane/stray.afkd"],
+        &["lint", "lane/stray.afk"],
         1,
         &[BOLD_WARNING, BOLD_NOTE, BOLD_HINT],
     ),
@@ -1412,8 +1412,8 @@ const BOLD_NOTE: &str = "\x1b[0m\x1b[1m\x1b[34mnote:\x1b[0m";
 /// `hint:` in bold green.
 const BOLD_HINT: &str = "\x1b[0m\x1b[1m\x1b[32mhint:\x1b[0m";
 
-/// `bad.afkd`'s location in bold.
-const BOLD_LOCATION: &str = "\x1b[0m\x1b[1mbad.afkd:3:1\x1b[0m";
+/// `bad.afk`'s location in bold.
+const BOLD_LOCATION: &str = "\x1b[0m\x1b[1mbad.afk:3:1\x1b[0m";
 
 /// A home whose daemon config is [`VALID`], with the files [`DIAGNOSTIC_RUNS`] name beside it.
 /// Each file `afkd lint` reads sits in a directory of its own, since a daemon config's load
@@ -1421,11 +1421,11 @@ const BOLD_LOCATION: &str = "\x1b[0m\x1b[1mbad.afkd:3:1\x1b[0m";
 fn diagnostic_home() -> TempDir {
     let home = home_with_config(VALID);
     for (name, text) in [
-        ("bad.afkd", INVALID),
-        ("typed.afkd", TYPE_ERROR_SCRIPT),
-        ("skip/clash.afkd", SKIPPING_SCRIPT),
-        ("broken.afkd", SYNTAX_ERRORS),
-        ("lane/stray.afkd", PAUSED_LANE),
+        ("bad.afk", INVALID),
+        ("typed.afk", TYPE_ERROR_SCRIPT),
+        ("skip/clash.afk", SKIPPING_SCRIPT),
+        ("broken.afk", SYNTAX_ERRORS),
+        ("lane/stray.afk", PAUSED_LANE),
     ] {
         let path = home.path().join(name);
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("mk the case's dir");
@@ -1692,7 +1692,7 @@ s :: service(webhook) {
     let stderr = String::from_utf8_lossy(&r.stderr);
     assert!(
         stderr.contains(
-            "daemon.afkd:3:1: error: missing required setting \"secret\" for service(webhook)"
+            "daemon.afk:3:1: error: missing required setting \"secret\" for service(webhook)"
         ),
         "the trigger fault is reported: {stderr}"
     );
@@ -1703,7 +1703,7 @@ fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
     // The lowering renames a webhook's `secret` to `id` and an fswatch's `match` to `glob`
     // (lang-v2 §20.2); every finding on those settings, `validate`'s and `afkd lint`'s, still
     // names the key the config wrote.
-    // The message after the `daemon.afkd:<line>` location never holds the lowered key as a
+    // The message after the `daemon.afk:<line>` location never holds the lowered key as a
     // word, so a reader is never sent looking for a setting the config does not have.
     let webhook = |secret: &str| {
         format!(
@@ -1756,8 +1756,8 @@ fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
             .find(|l| l.contains(want))
             .unwrap_or_else(|| panic!("{want:?} in:\n{output}"));
         let (_, message) = finding
-            .split_once(&format!("daemon.afkd:{line}"))
-            .unwrap_or_else(|| panic!("a daemon.afkd:{line} location: {finding}"));
+            .split_once(&format!("daemon.afk:{line}"))
+            .unwrap_or_else(|| panic!("a daemon.afk:{line} location: {finding}"));
         assert!(
             !message
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -1767,15 +1767,15 @@ fn validate_names_a_renamed_trigger_key_as_the_config_wrote_it() {
     }
 }
 
-// --- ADR-0020 §2 / ADR-0075: the default config is ~/.config/afkd/daemon.afkd -----------
+// --- ADR-0020 §2 / ADR-0075: the default config is ~/.config/afkd/daemon.afk -----------
 
 #[test]
 fn no_path_validate_resolves_the_home_default_config() {
     // The load-bearing ADR-0020 §2 behaviour: with no `[PATH]`, `validate` resolves
-    // `$HOME/.config/afkd/daemon.afkd` — NOT a CWD-relative file. We seed the config under
+    // `$HOME/.config/afkd/daemon.afk` — NOT a CWD-relative file. We seed the config under
     // a controlled home and run from an UNRELATED CWD, so a pass proves the default
     // came from `$HOME`, not the working directory. The confirmation echoes the full
-    // resolved home path (and a stray CWD `daemon.afkd` would be ignored), and a clean
+    // resolved home path (and a stray CWD `daemon.afk` would be ignored), and a clean
     // config prints the verdict with nothing on stderr.
     let home = home_with_config(VALID);
     let elsewhere = empty_dir(); // a different CWD with no config of its own
@@ -1795,11 +1795,11 @@ fn no_path_validate_resolves_the_home_default_config() {
 }
 
 #[test]
-fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afkd() {
+fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afk() {
     // lang-v2 §2.1, §3.2: afkd never reads a v1 `afkd.conf`. A home holding only one fails
-    // every load with one error naming `daemon.afkd` — `validate` and the daemon run alike,
+    // every load with one error naming `daemon.afk` — `validate` and the daemon run alike,
     // and the run seeds no starter config in its place — and the file named outright is
-    // refused by its name. Once `daemon.afkd` exists it is the entry, and a leftover
+    // refused by its name. Once `daemon.afk` exists it is the entry, and a leftover
     // `top.conf` or `plugins/@s/n.conf` is neither read nor named.
     let home = empty_dir();
     let conf_dir = config_dir_in(home.path());
@@ -1810,11 +1810,11 @@ fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afkd() {
         "# orion — 監視\nservice s {\n  trigger none\n  run { run_cmd \"true\" }\n}\n",
     )
     .expect("write afkd.conf");
-    let entry = conf_dir.join("daemon.afkd").display().to_string();
+    let entry = conf_dir.join("daemon.afk").display().to_string();
     let rows = |stderr: &str| stderr.lines().filter(|l| l.contains('✗')).count();
 
     // (a) `validate` on the default path, and (c) the daemon run: one row, naming
-    // `daemon.afkd`, and a stopped-early verdict.
+    // `daemon.afk`, and a stopped-early verdict.
     for verb in [Some("validate"), None] {
         let mut cmd = cmd_with_home(&home);
         if let Some(verb) = verb {
@@ -1851,8 +1851,7 @@ fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afkd() {
     assert_eq!(rows(&stderr), 1, "one row in:\n{stderr}");
     assert!(
         stderr.contains(&format!(
-            "Not a .afkd config file: {}  → Rewrite it as daemon.afkd; afkd no longer reads a \
-             v1 config",
+            "Not a .afk config file: {}  → Name it with the .afk extension",
             v1.display()
         )),
         "{stderr}"
@@ -1860,15 +1859,15 @@ fn a_home_with_only_a_v1_afkd_conf_is_refused_naming_daemon_afkd() {
 
     // (d) Nothing was seeded beside the v1 file.
     assert!(
-        !conf_dir.join("daemon.afkd").exists(),
+        !conf_dir.join("daemon.afk").exists(),
         "no starter config was seeded beside afkd.conf"
     );
 
     std::fs::write(
-        conf_dir.join("daemon.afkd"),
+        conf_dir.join("daemon.afk"),
         "#!/usr/bin/env afkd\n// 監視\nimport \"afkd\"\nimport \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
     )
-    .expect("write daemon.afkd");
+    .expect("write daemon.afk");
     std::fs::write(conf_dir.join("top.conf"), "endpoint \"orion:8788\"\n").expect("top.conf");
     std::fs::create_dir_all(conf_dir.join("plugins/@examples")).expect("mk plugins/");
     std::fs::write(
@@ -1893,8 +1892,8 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
     // read + validated verbatim (exit 0). This is `validate`'s read path — distinct
     // from `run`, which ALWAYS bootstraps and so requires a home even with an explicit
     // path (see `no_anchor_fails_exit_1_naming_the_directory`).
-    let dir = dir_with(&[("other.afkd", VALID)]);
-    let explicit = dir.path().join("other.afkd");
+    let dir = dir_with(&[("other.afk", VALID)]);
+    let explicit = dir.path().join("other.afk");
     let explicit_str = explicit.display().to_string();
     assert_eq!(explicit, PathBuf::from(&explicit_str)); // path round-trips as given
     Command::cargo_bin("afkd")
@@ -1908,7 +1907,7 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
         .arg(&explicit_str)
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("other.afkd: valid"))
+        .stdout(predicate::str::contains("other.afk: valid"))
         // Nothing on stderr for a clean config.
         .stderr("");
 }
@@ -1920,8 +1919,8 @@ fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
     // The named file is service-less, so the run short-circuits to the no-service refusal
     // (exit 1) AFTER a successful bootstrap — proving both the seed and the load ran.
     let afkd_home = TempDir::new().expect("tempdir");
-    let cfg = dir_with(&[("other.afkd", NO_SERVICE)]);
-    let explicit = cfg.path().join("other.afkd").display().to_string();
+    let cfg = dir_with(&[("other.afk", NO_SERVICE)]);
+    let explicit = cfg.path().join("other.afk").display().to_string();
     Command::cargo_bin("afkd")
         .expect("binary builds")
         .current_dir(cfg.path())
@@ -1938,7 +1937,7 @@ fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
     // nested inside it, and neither the user `skills/` tier (ADR-0062 §13: it would only
     // ever be empty) nor the retired `skills_system` tier is created.
     assert!(
-        afkd_home.path().join("daemon.afkd").is_file(),
+        afkd_home.path().join("daemon.afk").is_file(),
         "run seeded the $AFKD_HOME directory before loading the explicit path"
     );
     for absent in [".afkd", ".config", "skills", "skills_system"] {
@@ -1953,7 +1952,7 @@ fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
 fn afkd_home_overrides_home_when_both_set() {
     // ADR-0075: when BOTH vars are set, `$AFKD_HOME` wins outright. Seed a VALID default
     // **flat** under the override directory and an INVALID one under `$HOME`'s config dir;
-    // a clean validate of the override's path (exit 0, echoing the override's `daemon.afkd`)
+    // a clean validate of the override's path (exit 0, echoing the override's `daemon.afk`)
     // proves `$HOME` was ignored — had `$HOME` won, the invalid config would have exit-1'd.
     let override_home = afkd_home_with_config(VALID);
     let home = home_with_config(INVALID);

@@ -358,7 +358,7 @@ mod tests {
 
     /// The 1-based `(line, col)` of each `line-length` finding in `text`.
     fn positions(text: &str) -> Vec<(usize, usize)> {
-        let file = SourceFile::new("daemon.afkd", text);
+        let file = SourceFile::new("daemon.afk", text);
         line_length(&file)
             .iter()
             .map(|d| {
@@ -400,7 +400,7 @@ mod tests {
         // A wide glyph is one character, and the caret sits under the 101st as a terminal
         // shows it: two columns for each of the 100 before it.
         let wide = "日".repeat(101);
-        let file = SourceFile::new("daemon.afkd", wide.as_str());
+        let file = SourceFile::new("daemon.afk", wide.as_str());
         let found = line_length(&file);
         assert_eq!(found.len(), 1, "one finding: {found:?}");
         assert_eq!(file.position(found[0].span.start).col, 101, "at col 101");
@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "daemon.afkd:1:101: warning: line is 101 characters long, over the limit of 100",
+                "daemon.afk:1:101: warning: line is 101 characters long, over the limit of 100",
                 wide.as_str(),
                 &format!("{}^", " ".repeat(200)),
             ],
@@ -464,10 +464,10 @@ mod tests {
     fn lint_files_names_the_rule_and_the_file() {
         let long = format!("// {}", "å".repeat(98));
         let (home, root) = write_tree(&[
-            ("daemon.afkd", format!("import \"lun\"\n{long}\n")),
-            ("lun/lun.afkd", format!("{long}\n")),
+            ("daemon.afk", format!("import \"lun\"\n{long}\n")),
+            ("lun/lun.afk", format!("{long}\n")),
         ]);
-        let package = home.path().join("lun/lun.afkd");
+        let package = home.path().join("lun/lun.afk");
 
         let found = lint(&root);
         let files: Vec<&Path> = found.iter().map(|f| f.file.as_path()).collect();
@@ -476,8 +476,8 @@ mod tests {
         assert_eq!(
             headlines(&found),
             vec![
-                ("line-length", &*format!("daemon.afkd:2:101: {message}")),
-                ("line-length", &*format!("lun/lun.afkd:1:101: {message}")),
+                ("line-length", &*format!("daemon.afk:2:101: {message}")),
+                ("line-length", &*format!("lun/lun.afk:1:101: {message}")),
             ],
             "{found:?}"
         );
@@ -492,7 +492,7 @@ mod tests {
         // A file gone between the load and the lint is named.
         let providers = ProviderRegistry::builtin();
         let mut report = crate::validate_report(&root, &providers);
-        let gone = home.path().join("gone.afkd");
+        let gone = home.path().join("gone.afk");
         report.files.push(gone.clone());
         let err = lint_files(&root, &report, &providers).unwrap_err();
         assert!(
@@ -513,23 +513,20 @@ mod tests {
         };
         let (home, root) = write_tree(&[
             (
-                "daemon.afkd",
+                "daemon.afk",
                 format!(
                     "import \"afkd\"; import \"service:manual\"\nimport \"lun\"\n\n{}",
                     service("notes", "true")
                 ),
             ),
             (
-                "lun/lun.afkd",
+                "lun/lun.afk",
                 format!(
                     "import \"afkd\"; import \"service:manual\"\n\n{}",
                     service("media", "echo 日本")
                 ),
             ),
-            (
-                "plugins/@nobody/ghost.afkd",
-                "token \"s3cret\"\n".to_owned(),
-            ),
+            ("plugins/@nobody/ghost.afk", "token \"s3cret\"\n".to_owned()),
         ]);
 
         let found = lint(&root);
@@ -541,18 +538,18 @@ mod tests {
         assert_eq!(
             placed,
             vec![
-                ("line-length", at("daemon.afkd")),
-                ("unused-value", at("daemon.afkd")),
-                ("line-length", at("lun/lun.afkd")),
-                ("unused-value", at("lun/lun.afkd")),
-                ("unread-file", at("plugins/@nobody/ghost.afkd")),
+                ("line-length", at("daemon.afk")),
+                ("unused-value", at("daemon.afk")),
+                ("line-length", at("lun/lun.afk")),
+                ("unused-value", at("lun/lun.afk")),
+                ("unread-file", at("plugins/@nobody/ghost.afk")),
             ],
             "{:#?}",
             headlines(&found)
         );
         assert!(
             headlines(&found)[3].1.starts_with(
-                "lun/lun.afkd:5:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns "
+                "lun/lun.afk:5:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns "
             ),
             "{:?}",
             headlines(&found)
@@ -565,7 +562,7 @@ mod tests {
         // load by hand skips each service once. Its other findings are the daemon load's,
         // so the unused value in `tick` is reported once too.
         let (_home, root) = write_tree(&[(
-            "daemon.afkd",
+            "daemon.afk",
             "import \"afkd\"; import \"service:manual\"\n\nmain :: proc() {\n  $ echo 日本\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    sh(\"true\")\n  }\n}\n\npool :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 工作\n  }\n}\n",
         )]);
         let found = lint(&root);
@@ -574,16 +571,16 @@ mod tests {
             vec![
                 (
                     "unused-value",
-                    "daemon.afkd:9:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used"
+                    "daemon.afk:9:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used"
                 ),
                 (
                     "skipped-service",
-                    "daemon.afkd:7:1: warning: skipped-service: tick is a service and is skipped \
+                    "daemon.afk:7:1: warning: skipped-service: tick is a service and is skipped \
                      when the file runs as a script"
                 ),
                 (
                     "skipped-service",
-                    "daemon.afkd:13:1: warning: skipped-service: pool is a service and is skipped \
+                    "daemon.afk:13:1: warning: skipped-service: pool is a service and is skipped \
                      when the file runs as a script"
                 ),
             ],
@@ -595,7 +592,7 @@ mod tests {
         // Three positionals pass, with any number of `~` ones; a fourth is a finding,
         // defaulted or not, and so is a proc type's; a hook afkd sets is not counted.
         let (_home, root) = write_tree(&[(
-            "daemon.afkd",
+            "daemon.afk",
             r#"import "afkd"; import "service:fswatch"
 
 sync_dir :: proc(from: str, to: str, mode: str) {
@@ -627,7 +624,7 @@ docs :: service(fswatch) {
         let found = lint(&root);
         let message = |at: &str, name: &str| {
             format!(
-                "daemon.afkd:{at}: warning: too-many-positionals: `{name}` takes 4 positional \
+                "daemon.afk:{at}: warning: too-many-positionals: `{name}` takes 4 positional \
                  parameters, and at most 3 read at a call"
             )
         };
@@ -656,7 +653,7 @@ docs :: service(fswatch) {
         // value as written, and no hint, since every sonnet afkd knows is older than 6.
         let (home, root) = write_tree(&[
             (
-                "daemon.afkd",
+                "daemon.afk",
                 r#"import "afkd"; import "service:interval"; import "agents"
 
 // Line 6 of this file is a comment, so a finding placed here would point at it.
@@ -672,7 +669,7 @@ s :: service(interval) {
 "#,
             ),
             (
-                "agents/agents.afkd",
+                "agents/agents.afk",
                 r#"import "agent:claude"; import "agent:codex"
 
 // The critic: a model afkd's list does not carry yet.
@@ -689,23 +686,23 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
         let files: Vec<&Path> = found.iter().map(|f| f.file.as_path()).collect();
         assert_eq!(
             files,
-            vec![home.path().join("agents/agents.afkd")],
+            vec![home.path().join("agents/agents.afk")],
             "{found:?}"
         );
         assert_eq!(
             found[0].rendered,
-            "agents/agents.afkd:6:9: warning: unknown-model: unrecognized model \
+            "agents/agents.afk:6:9: warning: unknown-model: unrecognized model \
              `claude-sonnet-6` in agent `agents.critic` — forwarded to the worker as written\n  \
              model=\"claude-sonnet-6\",\n        ^^^^^^^^^^^^^^^^^\n",
         );
 
         // A near miss is hinted with the model it misses.
         let (_home, root) = write_tree(&[(
-            "daemon.afkd",
+            "daemon.afk",
             "import \"agent:claude\"\n\nbot :: claude.agent(model=\"opus-4-8\")\n",
         )]);
         let found = lint(&root);
-        assert_eq!(headlines(&found), vec![("unknown-model", "daemon.afkd:3:27: warning: unknown-model: unrecognized model `opus-4-8` in agent `bot` — forwarded to the worker as written")]);
+        assert_eq!(headlines(&found), vec![("unknown-model", "daemon.afk:3:27: warning: unknown-model: unrecognized model `opus-4-8` in agent `bot` — forwarded to the worker as written")]);
         assert!(
             found[0]
                 .rendered
@@ -717,12 +714,12 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
 
     #[test]
     fn a_config_finding_off_its_needle_sits_under_the_lines_first_character() {
-        let file = SourceFile::new("daemon.afkd", "a\n\t  model=MODEL\r\n");
+        let file = SourceFile::new("daemon.afk", "a\n\t  model=MODEL\r\n");
         let at = |needle: &str| {
             let span = needle_span(
                 &file,
                 &ConfigFinding {
-                    file: PathBuf::from("daemon.afkd"),
+                    file: PathBuf::from("daemon.afk"),
                     line: 2,
                     needle: needle.to_owned(),
                     message: String::new(),
@@ -761,16 +758,16 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
     #[test]
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
-            lint_verdict("/h/daemon.afkd", 0, 1),
-            "✓ /h/daemon.afkd: no findings — 18 rules over 1 file"
+            lint_verdict("/h/daemon.afk", 0, 1),
+            "✓ /h/daemon.afk: no findings — 18 rules over 1 file"
         );
         assert_eq!(
-            lint_verdict("/h/daemon.afkd", 1, 3),
-            "✗ /h/daemon.afkd: 1 finding — 18 rules over 3 files"
+            lint_verdict("/h/daemon.afk", 1, 3),
+            "✗ /h/daemon.afk: 1 finding — 18 rules over 3 files"
         );
         assert_eq!(
-            lint_verdict("daemon.afkd", 2, 2),
-            "✗ daemon.afkd: 2 findings — 18 rules over 2 files"
+            lint_verdict("daemon.afk", 2, 2),
+            "✗ daemon.afk: 2 findings — 18 rules over 2 files"
         );
     }
 }

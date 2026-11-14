@@ -8,24 +8,23 @@ use afkd_lang::ir::{Callee, Expr, SettingValue, StmtKind};
 use crate::support::{build_ir, config_dir};
 
 /// The case calling every `afkd.*` function from one slot.
-const EVERY_CALL: &str =
-    include_str!("conformance/daemon/every_daemon_call_checks_and_lowers.afkd");
+const EVERY_CALL: &str = include_str!("conformance/daemon/every_daemon_call_checks_and_lowers.afk");
 
 /// The case whose lane is sized with `capacity` and resized from a second file.
 const LANE: [(&str, &str); 2] = [
     (
-        "daemon.afkd",
-        include_str!("conformance/daemon/capacity_and_set_capacity_load/daemon.afkd"),
+        "daemon.afk",
+        include_str!("conformance/daemon/capacity_and_set_capacity_load/daemon.afk"),
     ),
     (
-        "widen.afkd",
-        include_str!("conformance/daemon/capacity_and_set_capacity_load/widen.afkd"),
+        "widen.afk",
+        include_str!("conformance/daemon/capacity_and_set_capacity_load/widen.afk"),
     ),
 ];
 
 #[test]
 fn every_daemon_call_checks_and_lowers() {
-    let dir = config_dir(&[("daemon.afkd", EVERY_CALL)]);
+    let dir = config_dir(&[("daemon.afk", EVERY_CALL)]);
     let program = build_ir(dir.path(), &[], &[])
         .unwrap_or_else(|errors| panic!("every daemon call lowers:\n{errors}"));
     assert!(program.daemon.is_some());

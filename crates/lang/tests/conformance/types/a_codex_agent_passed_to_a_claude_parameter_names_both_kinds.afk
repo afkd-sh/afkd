@@ -1,0 +1,26 @@
+// case: fail
+// spec: 9.2
+import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+
+coder :: claude.agent(model="opus", effort=.high)
+
+implement :: proc(a: claude.Agent, task: str) -> bool {
+  match a(task) {
+    .ok(_) => true
+    .err(_) => false
+  }
+}
+
+reviewer :: codex.agent(model="gpt-5.1-codex")
+
+nightly :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    task := `
+      Implement the next item in TODO.md — 次の項目を実装する.
+      Scratch: #{run.scratch_dir}
+      `
+    done := implement(coder, task)
+    checked := implement(reviewer, "review the diff ✓") // error: expected claude.Agent, found codex.Agent // note: parameter a of implement is declared here (daemon.afk:7)
+    $ echo "#{done} #{checked}"
+  }
+}

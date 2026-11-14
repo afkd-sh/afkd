@@ -1258,7 +1258,7 @@ const DOLLAR: &str = "a $ line";
 /// itself once for each level of a value afkd holds walks the deepest one.
 pub const MAX_CALL_DEPTH: usize = 256;
 
-/// The stack a thread that runs afkd code gets: [`MAX_CALL_DEPTH`] nested calls of a proc
+/// The stack a thread that runs afk code gets: [`MAX_CALL_DEPTH`] nested calls of a proc
 /// that walks a struct in a `for` and an `if` took about 45 KB of it each in a debug build
 /// and 9 KB optimized, so 32 MiB holds them about three times over in a debug build. Only
 /// the pages a run reaches are ever touched.

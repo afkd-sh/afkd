@@ -96,7 +96,7 @@ fn an_agent_launches_with_the_tools_allow_gives_and_deny_takes_away() {
     let stubs = tempfile::TempDir::new().expect("tempdir for the fake CLI");
     let log = dir.path().join("claude.log");
     claude_stub(stubs.path(), &log);
-    std::fs::write(daemon_afkd(dir.path()), config(&work)).expect("write config");
+    std::fs::write(daemon_afk(dir.path()), config(&work)).expect("write config");
 
     let host_path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{host_path}", stubs.path().display());

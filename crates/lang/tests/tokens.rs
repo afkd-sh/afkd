@@ -774,7 +774,7 @@ fn a_split_duration_stands_in_as_one_operand() {
 #[test]
 fn the_lexers_duration_bound_is_the_longest_duration() {
     // A duration is `i64` milliseconds, and the lexer takes no longer literal, so the
-    // load never meets one (`conformance/lexical/durations.afkd`).
+    // load never meets one (`conformance/lexical/durations.afk`).
     assert_eq!(
         lex("106751991167d7h12m55s807ms").diagnostics,
         Vec::<Diagnostic>::new()
@@ -802,7 +802,7 @@ fn the_lexers_duration_bound_is_the_longest_duration() {
 fn an_unterminated_string_before_crlf_neither_underlines_nor_shows_the_cr() {
     assert_eq!(
         support::diagnostics("greeting :: \"hi there\r\n"),
-        r#"kanban/kanban.afkd:1:13: error: unterminated string
+        r#"kanban/kanban.afk:1:13: error: unterminated string
 greeting :: "hi there
             ^^^^^^^^^
   hint: a "..." string ends on its own line; use a backtick string for multi-line text

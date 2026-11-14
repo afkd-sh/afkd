@@ -2693,11 +2693,11 @@ impl Reporter for RecordingReporter {
 }
 
 /// A body of `stmts`, hand-built so no test needs a loaded program: a slot written in
-/// `daemon.afkd` at line 1, taking no parameters and passed no run.
+/// `daemon.afk` at line 1, taking no parameters and passed no run.
 #[must_use]
 pub fn code_body(stmts: Vec<ir::Stmt>) -> Body {
     Body::new(Some(Arc::new(ir::Code {
-        file: PathBuf::from("daemon.afkd"),
+        file: PathBuf::from("daemon.afk"),
         line: 1,
         params: Vec::new(),
         slot_params: Vec::new(),

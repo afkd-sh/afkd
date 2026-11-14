@@ -2,7 +2,7 @@
 //!
 //! Unlike `cli.rs` (which asserts routing/usage/config-fault behaviour without
 //! ever letting a service do work), these suites spawn the real `afkd`
-//! binary against a seeded `daemon.afkd` and prove the supervisor actually
+//! binary against a seeded `daemon.afk` and prove the supervisor actually
 //! **runs a trigger, executes steps, and produces observable side effects** —
 //! the layer no other suite tests end-to-end.
 //!
@@ -118,9 +118,9 @@ pub(crate) fn home_env(home: &Path) -> [(&'static str, PathBuf); 2] {
     [("HOME", home.to_owned()), ("TMPDIR", tmp)]
 }
 
-/// The default entry file under a temp `$HOME` — `<config dir>/daemon.afkd` (lang-v2 §3.2).
-pub(crate) fn daemon_afkd(home: &Path) -> PathBuf {
-    config_dir(home).join("daemon.afkd")
+/// The default entry file under a temp `$HOME` — `<config dir>/daemon.afk` (lang-v2 §3.2).
+pub(crate) fn daemon_afk(home: &Path) -> PathBuf {
+    config_dir(home).join("daemon.afk")
 }
 
 /// The control socket under a temp `$HOME` — `<state dir>/sock` (ADR-0060 §4 as
@@ -307,20 +307,20 @@ pub(crate) fn proc_live(pid: i32) -> bool {
 }
 
 /// A directory that doubles as the controlled `$HOME`, seeded with the **default**
-/// entry at `<dir>/.config/afkd/daemon.afkd` (lang-v2 §3.2, ADR-0075). The no-`[PATH]`
+/// entry at `<dir>/.config/afkd/daemon.afk` (lang-v2 §3.2, ADR-0075). The no-`[PATH]`
 /// spawn helpers point `HOME` at this dir, so headless `afkd`/`validate` resolve the default
 /// to this seeded file while the run's CWD stays `dir` (where sentinels/artifacts
 /// land), keeping these suites independent of the developer's real `$HOME`.
 pub(crate) fn dir_with_config(config: &str) -> TempDir {
     let dir = TempDir::new().expect("tempdir");
-    let entry = daemon_afkd(dir.path());
+    let entry = daemon_afk(dir.path());
     std::fs::create_dir_all(entry.parent().expect("has parent")).expect("mk the config dir");
     std::fs::write(&entry, config).expect("write default config");
     dir
 }
 
 /// Writes `body` to `<config dir>/<rel>` — a file sitting **beside** the entry seeded by
-/// [`dir_with_config`]: a package file such as `lun/lun.afkd`, which an `import "lun"`
+/// [`dir_with_config`]: a package file such as `lun/lun.afk`, which an `import "lun"`
 /// loads, or a plugin's settings file under `plugins/`.
 pub(crate) fn write_sibling(dir: &Path, rel: &str, body: &str) {
     let path = config_dir(dir).join(rel);
@@ -328,9 +328,9 @@ pub(crate) fn write_sibling(dir: &Path, rel: &str, body: &str) {
     std::fs::write(&path, body).expect("write sibling file");
 }
 
-/// A home whose `daemon.afkd` imports each package in `packages` and then holds `main`
+/// A home whose `daemon.afk` imports each package in `packages` and then holds `main`
 /// verbatim (which may open with its own plugin imports), with each package written to
-/// `<pkg>/<pkg>.afkd`, its directory naming it — the shape every dashboard group takes, since a
+/// `<pkg>/<pkg>.afk`, its directory naming it — the shape every dashboard group takes, since a
 /// v2 group is its package (lang-v2 §3.6).
 pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
     let dir = dir_with_config("");
@@ -392,20 +392,20 @@ pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
     });
     let gap = if imports.is_empty() { "" } else { "\n" };
     let std = std_imports(main);
-    std::fs::write(daemon_afkd(dir), format!("{std}\n\n{imports}{gap}{main}"))
-        .expect("write daemon.afkd");
+    std::fs::write(daemon_afk(dir), format!("{std}\n\n{imports}{gap}{main}"))
+        .expect("write daemon.afk");
     for (pkg, body) in packages {
-        write_sibling(dir, &format!("{pkg}/{pkg}.afkd"), &package_file(body));
+        write_sibling(dir, &format!("{pkg}/{pkg}.afk"), &package_file(body));
     }
 }
 
-/// A `daemon.afkd` with one `manual` service and no import: a config that names no plugin,
+/// A `daemon.afk` with one `manual` service and no import: a config that names no plugin,
 /// for the tests whose subject is the plugins tree rather than a config's use of it, and the
 /// placeholder entry a client or probe home needs only so it loads.
 pub(crate) const NEUTRAL: &str =
     "import \"afkd\"; import \"service:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
-/// A **client** home: [`NEUTRAL`] as its `daemon.afkd`, which names nothing a remote reply
+/// A **client** home: [`NEUTRAL`] as its `daemon.afk`, which names nothing a remote reply
 /// could be confused with. A client reads no file of its own, so a gated daemon's password is
 /// typed at its prompt, or piped on stdin with [`run_with_stdin`].
 pub(crate) fn client_home() -> TempDir {
@@ -1054,7 +1054,7 @@ pub(crate) fn run_with_stderr_on_pty_with_env(
 
 /// Runs a one-shot subcommand (e.g. `validate`) in `dir` and collect its output.
 /// `HOME` is pinned to `dir` so a no-`[PATH]` subcommand resolves the ADR-0020 §2
-/// default to `<dir>/.config/afkd/daemon.afkd`.
+/// default to `<dir>/.config/afkd/daemon.afk`.
 pub(crate) fn run_subcommand(dir: &Path, sub: &str) -> Output {
     run_subcommand_with_env(dir, sub, &[])
 }
@@ -1598,7 +1598,7 @@ name = "is_stale"
 }
 
 /// A realistic **conf-pack** manifest (ADR-0082 §8): no `exec`, no `build`, no kinds —
-/// the whole payload is the `.afkd` files beside it. Shared for the same reason
+/// the whole payload is the `.afk` files beside it. Shared for the same reason
 /// [`manifest`] is: `e2e_plugins.rs` hand-places it to check the listing tells the three
 /// shapes apart, and `e2e_install.rs` drives `afkd install` over it.
 pub(crate) fn conf_pack_manifest() -> String {
@@ -1620,11 +1620,11 @@ source = "https://github.com/example/afkd-notes"
 /// vacuously. v2 identifiers are ASCII, so the multi-byte text rides in the strings.
 pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     (
-        "agents.afkd",
+        "agents.afk",
         "import \"agent:claude\"\n\nscribe :: claude.agent(\n  timeout=5m,\n  model=\"haiku\",\n)\n",
     ),
     (
-        "services.afkd",
+        "services.afk",
         "import \"afkd\"; import \"service:manual\"\n\nmeeting_notes :: service(manual) {\n  \
          description \"会議ノート — minutes\"\n\n  on_run proc(run: afkd.Run) {\n    scribe(\"記録: note it\")\n  }\n}\n",
     ),
@@ -1914,11 +1914,8 @@ pub(crate) fn bwrap_available() -> bool {
 /// `run_observing`'s asserts, so a denied-userns host degrades to a loud skip, not a failure.
 pub(crate) fn sandbox_confinement_usable() -> bool {
     let dir = dir_with_config("");
-    std::fs::write(
-        daemon_afkd(dir.path()),
-        confinement_probe_config(dir.path()),
-    )
-    .expect("write the probe config");
+    std::fs::write(daemon_afk(dir.path()), confinement_probe_config(dir.path()))
+        .expect("write the probe config");
     let child = spawn_headless(dir.path(), &[]);
     let appeared = wait_for(&dir.path().join(DONE), Duration::from_secs(5));
     signal_child(&child, libc::SIGINT);

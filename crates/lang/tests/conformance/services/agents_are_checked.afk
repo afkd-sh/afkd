@@ -1,0 +1,83 @@
+// case: fail
+// spec: 9.1, 9.2, 9
+import "afkd"; import "service:interval"; import "agent:claude"; import "agent:codex"
+
+import "@test/kanban"
+
+CARD :: "card"
+
+coder :: codex.agent(
+  allow=[ "Bash" ], // error: codex.agent has no parameter "allow" // note: allow is a parameter of claude.agent // hint: remove it, or call claude.agent(…)
+  modle="gpt-5.1-codex", // error: codex.agent has no parameter "modle" // hint: did you mean "model"?
+  effort=.max, // error: codex.Effort has no member "max" // hint: its members are .minimal, .low, .medium, .high and .xhigh
+  timeout="4h", // error: expected duration, found str // note: parameter timeout of codex.agent takes a duration // hint: write 4h without quotes
+)
+
+zero :: claude.agent(
+  timeout=0s, // error: timeout must be longer than 0s // hint: write a duration above 0s, such as 30m
+)
+
+sessioned :: claude.agent(
+  session=.per_item, // error: session=.per_item needs a trigger that claims work // note: agent "sessioned" is used by service "ticker" (daemon.afk:58), and service(interval) claims nothing // hint: drop session=.per_item, or use the agent only under a claiming trigger
+)
+
+fast :: kanban.fast_agent(
+  tier=.large,
+  timeout=10m,
+  model="fast-1", // error: kanban.fast_agent has no parameter "model" // hint: its parameters are timeout, skills, session and tier
+)
+
+main_worker :: kanban.agent( // error: plugin kanban marks no main agent kind // hint: name one of its kinds: kanban.fast_agent(…)
+  timeout=10m,
+)
+
+use_fast :: proc(a: kanban.Fast_Agent) -> str {
+  r := a("go")
+  r ?? ""
+}
+
+use_slow :: proc(a: kanban.Fast_Agent) {
+  a("go") // warning: the Result[str, kanban.Error] that a(…) returns is never used // hint: match it, as in match a(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = a(…)
+}
+
+ask :: proc() {
+  sessioned("summarise the card") // warning: the Result[str, claude.Error] that sessioned(…) returns is never used // hint: match it, as in match sessioned(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sessioned(…)
+}
+
+note :: proc(run: afkd.Run) {
+  $ echo "took #{run.id}"
+}
+
+report :: proc(outcome: afkd.Outcome) {
+  $ echo "ok #{outcome.error == nil} after #{outcome.duration}"
+  if outcome.error != nil {
+    $ echo "failed: #{outcome.error.message}"
+  }
+}
+
+ticker :: service(interval) {
+  every 1s
+  on_run proc(run: afkd.Run) {
+    ask()
+    $ echo #{run.id} #{CARD}
+    $ echo #{run.scratch_dir}
+  }
+}
+
+cards :: service(kanban) {
+  board     "b"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs"
+  on_claim proc(card: kanban.Card) {
+    $ echo claimed #{card.key}
+  }
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    note(run)
+    ask()
+  }
+  on_done proc(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    report(outcome)
+    $ echo "done in #{outcome.duration}"
+  }
+}

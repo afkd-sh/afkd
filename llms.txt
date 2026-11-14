@@ -1,7 +1,7 @@
 # afkd — writing a config
 
 This file is the manual for running afkd and using its features — agents, sandboxes,
-queues, services, triggers, plugins and the daemon — in the afkd language, afkd's hybrid
+queues, services, triggers, plugins and the daemon — in the afk language, afkd's hybrid
 scripting language: one language for scripts you run now, services the daemon runs on a
 schedule, agents you call with a prompt, and the shell lines between them. The language
 itself is taught by the language guide, `docs/language/guide.md`
@@ -19,7 +19,7 @@ each one either carries a public `https://afkd.sh` address or says that it needs
 checkout.
 
 Every fenced `conf` block in this file is config that passes `afkd validate`. A block
-with nothing above it is a whole entry file, `daemon.afkd`: copy it and edit it. A
+with nothing above it is a whole entry file, `daemon.afk`: copy it and edit it. A
 `<!-- validate: … -->` line right above a block says what else it is — `file PATH`,
 one file of a package tree whose files follow it; or `companion`, a companion plugin's
 settings file. Blocks fenced as `text` are grammar
@@ -38,7 +38,7 @@ agent, bounds it with a deadline, and can confine everything it does inside an O
 **procs** (named, typed pieces of code) they share; afkd does the scheduling,
 serialization, logging and teardown.
 
-The afkd language has two halves. **Definitions** say what exists, as blocks of
+The afk language has two halves. **Definitions** say what exists, as blocks of
 `key value` settings evaluated once at load. **Code** says what happens: the statements
 of a `proc` and of a service's **slots** (`on_start`, `on_run`, `on_stop`, and a
 tracker's hooks), run when they are called or their event happens. Every name is
@@ -54,10 +54,10 @@ afkd [PATH]                               supervise the config headlessly (the s
 afkd [PATH] --log-format json             the same run, one JSON object per log line
 afkd [PATH] --managed                     the same run, declared to be under a process manager
 afkd FILE [ARGS...]                       run a script once in the foreground, no daemon: a
-                                          .afkd file with a main proc, any service in it
+                                          .afk file with a main proc, any service in it
                                           skipped (afkd lint names it); every later word
                                           reaches main's args verbatim
-afkd --install FILE                       copy a .afkd file into the daemon's config folder,
+afkd --install FILE                       copy a .afk file into the daemon's config folder,
                                           validate the config with it there, reload a running
                                           daemon and start the file's services; refuses, and
                                           copies nothing, when it does not validate or a file
@@ -106,7 +106,7 @@ afkd self-update [--nightly | --stable]   replace a release binary with the newe
 afkd cloud [join [--key KEY]|leave]       join this host to an organization on app.afkd.sh,
                                           by a link a person opens or with a join key, leave
                                           it, or show which it is in; the credential is kept
-                                          in the state dir, never in a .afkd file
+                                          in the state dir, never in a .afk file
 afkd [@host[:port]] runs [SERVICE]        list a daemon's run corpus, newest first; the
                                           <svc>/<run> pair feeds afkd trace
 afkd trace <svc>/<run>                    render a run's tree offline from its
@@ -127,7 +127,7 @@ afkd [@host] reload                       ask a daemon to re-read its own config
 afkd [@host[:port]] queue [NAME] [CAPACITY]
                                           list a daemon's queue lanes, read one lane's capacity,
                                           or set it for as long as the daemon lives
-afkd fmt [--check] [PATH...|-]            format .afkd files in place (a directory
+afkd fmt [--check] [PATH...|-]            format .afk files in place (a directory
                                           recursively, none = the current one, - = stdin to
                                           stdout); --check lists what would change, exit 1
 afkd --version                            (or -V)
@@ -136,11 +136,11 @@ afkd --help                               (or -h)
 
 **A bare `afkd` is the headless daemon** — it supervises the config with no terminal
 (the server path), and `afkd top` attaches the dashboard to it (ADR-0060). There is no
-interactive-run flag. When `PATH` is omitted, afkd reads `~/.config/afkd/daemon.afkd`;
+interactive-run flag. When `PATH` is omitted, afkd reads `~/.config/afkd/daemon.afk`;
 the run path seeds a starter config there on first use, and `validate` and `doctor` do
 not. An entry file may start with a `#!/usr/bin/env afkd` line, which the language
 ignores on a file's first line, so with the executable bit set the config runs directly
-(`./daemon.afkd`).
+(`./daemon.afk`).
 
 The daemon tees its own transcript to `~/.local/state/afkd/daemon.log`, rotated on each
 start (ADR-0065). `--log-format json` (ADR-0059) switches both that console stream and the
@@ -222,7 +222,7 @@ the sweep from running for a transient `afkd`. Never write it into a hand-run co
 independently:
 
 ```text
-config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        daemon.afkd and the packages it
+config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        daemon.afk and the packages it
                                                           imports, skills/, plugins/
 state   $XDG_STATE_HOME/afkd   else ~/.local/state/afkd   lock, sock, status.json, claims.json,
                                                           due.json, codex-sessions.json,
@@ -295,7 +295,7 @@ glance, distinct from `o` (the run view: one full-screen pane, the log or the ru
 
 ## 3. The language
 
-This file does not teach the afkd language itself. Three pages do, each named here by its repo
+This file does not teach the afk language itself. Three pages do, each named here by its repo
 path, for an agent in a checkout, and by its web address, for one with network:
 
 - **The language guide**, `docs/language/guide.md`, web `https://afkd.sh/docs/guide`, teaches
@@ -311,7 +311,7 @@ path, for an agent in a checkout, and by its web address, for one with network:
 - **The language overview**, `docs/language/overview.md`, web `https://afkd.sh/docs/overview`,
   tours the language one feature at a time.
 
-**Scripts.** A `.afkd` file with a `main` proc is a script when run by hand: `afkd FILE
+**Scripts.** A `.afk` file with a `main` proc is a script when run by hand: `afkd FILE
 [ARGS...]`, or executing the file through its `#!/usr/bin/env afkd` line, runs `main` once in
 the foreground, in the current directory, with no daemon. It is loaded alone, so it imports
 std packages and installed plugins but no package, and declares no queue or `daemon` block. A
@@ -333,7 +333,7 @@ import "@afkd/trello"
 reviewer :: claude.agent(model="opus")
 
 main :: proc(args: List[str]) {
-  if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
+  if len(args) == 0 { fail("usage: do_something.afk <branch>") }
   with git.worktree(args[0]) {
     match reviewer("Review this branch and summarise the risks.") {
       .ok(review) => $ echo #{review} > "$AFKD_SCRATCH_DIR/review.md"
@@ -344,7 +344,7 @@ main :: proc(args: List[str]) {
 ```
 
 ```text
-$ afkd do_something.afkd feature/x      # or ./do_something.afkd feature/x
+$ afkd do_something.afk feature/x      # or ./do_something.afk feature/x
 ```
 
 The rest of this file is afkd's own features, written in that language: agents, sandboxes,
@@ -1272,7 +1272,7 @@ protocols, the control wire — is `docs/plugins.md`, published at
 **Companions** are plugins afkd runs alongside itself — a web UI, a notifier — which code
 never calls and no file imports. Installing one is its opt-in: every installed companion
 runs at startup and on reload, and uninstalling it stops it. Its settings live in
-`plugins/@scope/name.afkd`, beside its directory: settings only, no imports, no
+`plugins/@scope/name.afk`, beside its directory: settings only, no imports, no
 code, `env.get(…)` allowed. afkd checks the file against the manifest's config schema and
 hands the plugin the result at start and on every reload; no file means the manifest's
 defaults, a missing required key is an error, and a file for a plugin that is not
@@ -1281,13 +1281,13 @@ is checked the same way, and its settings reach each child afkd starts for one o
 
 <!-- validate: companion -->
 ```conf
-// ~/.config/afkd/plugins/@examples/web_ui.afkd
+// ~/.config/afkd/plugins/@examples/web_ui.afk
 port      8770
 log_lines 500
 ```
 
 **Conf packs** are plugins with no executable, only config (and optionally skills):
-`.afkd` files directly in the install directory, a package named by the pack's leaf.
+`.afk` files directly in the install directory, a package named by the pack's leaf.
 `import "@local/notes"` loads the pack's package, services included, and its definitions
 are `notes.triage` and so on. Only that import reads a pack's directory, its name joins
 the one-name rule with the tree's packages, a pack has no
@@ -1297,8 +1297,8 @@ stops there.
 ```text
 ~/.config/afkd/plugins/@local/notes/
   afkd-plugin.toml    shape = "conf-pack"
-  agents.afkd         a file of the pack's package, named notes
-  services.afkd       another
+  agents.afk          a file of the pack's package, named notes
+  services.afk        another
 ```
 
 ---
@@ -1354,10 +1354,10 @@ They print sorted by file, then position; past 200 errors in one file the rest c
 into one `... and N more in <file>` line:
 
 ```text
-selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
+selfdev/selfdev.afk:112:5: error: unknown name "buidler"
     buidler(prompt(build))
     ^^^^^^^
-  hint: did you mean "builder" (selfdev/selfdev.afkd:41)?
+  hint: did you mean "builder" (selfdev/selfdev.afk:41)?
 ```
 
 **Errors**, by area:
@@ -1366,7 +1366,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   line indented less than its closing fence, invalid numbers and durations, a missing
   `;` between same-line statements, missing commas, a wrong trailing comma.
 - **packages**: a malformed import path, an import of a directory that does not exist or
-  holds no `.afkd` file, a directory name that is not a package name, two loaded packages
+  holds no `.afk` file, a directory name that is not a package name, two loaded packages
   with one name, an import of `main`, a cycle.
 - **names**: undefined, duplicated, case-only duplicates, not in their case, reserved,
   shadowing, assigning a constant, a definition, a loop variable or an instance's field, a
@@ -1503,12 +1503,12 @@ The entry file imports one package, `selfdev/`, which lives in its own directory
 
 ```text
 ~/.config/afkd/
-  daemon.afkd              package main
-  selfdev/agents.afkd      package selfdev
-  selfdev/pipeline.afkd    package selfdev
+  daemon.afk              package main
+  selfdev/agents.afk      package selfdev
+  selfdev/pipeline.afk    package selfdev
 ```
 
-<!-- validate: file daemon.afkd -->
+<!-- validate: file daemon.afk -->
 ```conf
 import "selfdev"
 
@@ -1517,7 +1517,7 @@ daemon {
 }
 ```
 
-<!-- validate: file selfdev/agents.afkd -->
+<!-- validate: file selfdev/agents.afk -->
 ```conf
 import "agent:claude"
 
@@ -1550,7 +1550,7 @@ critic :: claude.agent(
 )
 ```
 
-<!-- validate: file selfdev/pipeline.afkd -->
+<!-- validate: file selfdev/pipeline.afk -->
 ```conf
 import "afkd"
 import "service:interval"
@@ -1640,13 +1640,13 @@ needs the checkout — there is no public copy of it to fetch.
 
 - `docs/getting-started.md` — from a bare Linux box to a supervised service: install
   afkd, watch the service it seeds, and find its files. Web: `https://afkd.sh/docs`.
-- `docs/concepts.md` — the words the afkd language is built out of and how they fit
+- `docs/concepts.md` — the words the afk language is built out of and how they fit
   together. Web: `https://afkd.sh/docs/concepts`.
-- `docs/language/guide.md` — the afkd language taught task by task, each chapter ending in
+- `docs/language/guide.md` — the afk language taught task by task, each chapter ending in
   a complete config. Web: `https://afkd.sh/docs/guide`.
-- `docs/language/reference.md` — the afkd language's every construct and error message.
+- `docs/language/reference.md` — the afk language's every construct and error message.
   Web: `https://afkd.sh/docs/reference`.
-- `docs/language/overview.md` — a tour of the afkd language, one feature at a time.
+- `docs/language/overview.md` — a tour of the afk language, one feature at a time.
   Web: `https://afkd.sh/docs/overview`.
 - `docs/configuration.md` — the same features with more rationale and prose.
   Web: `https://afkd.sh/docs/configuration`.

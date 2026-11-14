@@ -1,0 +1,16 @@
+// case: check
+// spec: 16.6, 3.6
+// A conf pack's import makes a package of the `.afk` files directly in its install
+// directory, named for its leaf, its subdirectories unread. Imported `as other`, its
+// definitions are reached as `other.…`, and its services load with it, each named by its
+// package's identity, `notes.triage`.
+import "afkd"; import "service:manual"
+
+import "@local/notes" as other
+
+digest :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    _ = afkd.run("notes.triage", wait=true)
+    $ echo #{other.GREETING}
+  }
+}

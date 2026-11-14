@@ -177,7 +177,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "fmt [PATH...]",
-            "Format .afkd files in place (a directory recursively; - for stdin).",
+            "Format .afk files in place (a directory recursively; - for stdin).",
         ),
         // `SERVICE` is bare: brackets mean optional in this file, and it is required.
         (
@@ -225,7 +225,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "--install FILE",
-            "Copy a .afkd file into the daemon's config, validate, reload and start its services.",
+            "Copy a .afk file into the daemon's config, validate, reload and start its services.",
         ),
         // An OPTIONS row rather than a `stop --abandon SERVICE` command row, whose label
         // would overrun ITEM_WIDTH.
@@ -267,8 +267,8 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "afkd",
             "Supervise the services headlessly (a server / systemd unit).",
         ),
-        ("afkd validate", "Check daemon.afkd is well-formed."),
-        ("afkd doctor", "Check this host can run daemon.afkd."),
+        ("afkd validate", "Check daemon.afk is well-formed."),
+        ("afkd doctor", "Check this host can run daemon.afk."),
         ("afkd top", "Attach the dashboard to a running daemon."),
         (
             "afkd @10.0.0.4 top",
@@ -296,7 +296,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         ),
         (
             "afkd fmt --check .",
-            "Fail CI if any .afkd file is not formatted.",
+            "Fail CI if any .afk file is not formatted.",
         ),
         ("afkd --help", "Show this help."),
         ("afkd --version", "Print the version."),
@@ -432,10 +432,10 @@ pub(crate) fn install_report_lines(report: &InstallReport) -> Vec<String> {
         report.name, report.version, report.shape, report.source
     )];
     // Installing a companion is the opt-in to running it, its settings read from
-    // `plugins/<name>.afkd`, so that is the file this line points at.
+    // `plugins/<name>.afk`, so that is the file this line points at.
     if report.shape == COMPANION_SHAPE {
         lines.push(format!(
-            "  → the daemon runs it from its next start or reload, configured by plugins/{}.afkd",
+            "  → the daemon runs it from its next start or reload, configured by plugins/{}.afk",
             report.name
         ));
     }
@@ -1241,13 +1241,13 @@ mod tests {
             args: vec![
                 "--log-format".into(),
                 "json".into(),
-                "./ops/夜間 job.afkd".into(),
+                "./ops/夜間 job.afk".into(),
             ],
             kind: CopyKind::Other,
         };
         assert_eq!(
             self_update_left_running_line(&script),
-            "pid 7 (afkd --log-format json ./ops/夜間 job.afkd) runs the old afkd until it is \
+            "pid 7 (afkd --log-format json ./ops/夜間 job.afk) runs the old afkd until it is \
              restarted."
         );
     }
@@ -1304,7 +1304,7 @@ mod tests {
                 "Installed web 0.3.1 (companion) from https://github.com/example/afkd-linear"
                     .to_owned(),
                 "  → the daemon runs it from its next start or reload, configured by \
-                 plugins/web.afkd"
+                 plugins/web.afk"
                     .to_owned(),
             ]
         );
@@ -1326,9 +1326,9 @@ mod tests {
                             "worker linear-bot is held by service cards (agent coder)".into(),
                         ],
                         problems: vec![
-                            "daemon.afkd:7:3: error: unknown setting \"team\" for service(linear)"
+                            "daemon.afk:7:3: error: unknown setting \"team\" for service(linear)"
                                 .into(),
-                            "ops/看板.afkd:3:15: error: unknown agent kind \"linear.linear-bot\""
+                            "ops/看板.afk:3:15: error: unknown agent kind \"linear.linear-bot\""
                                 .into(),
                         ],
                     },
@@ -1363,8 +1363,8 @@ mod tests {
                 // the first is still refused by the second.
                 "afkd update: linear: refused — trigger linear is held by service cards; \
                  worker linear-bot is held by service cards (agent coder), and 0.4.0 breaks \
-                 the config: daemon.afkd:7:3: error: unknown setting \"team\" for \
-                 service(linear); ops/看板.afkd:3:15: error: unknown agent kind \
+                 the config: daemon.afk:7:3: error: unknown setting \"team\" for \
+                 service(linear); ops/看板.afk:3:15: error: unknown agent kind \
                  \"linear.linear-bot\""
                     .to_owned(),
                 "notify: 1.2.0 → 1.3.0".to_owned(),
@@ -1448,19 +1448,19 @@ mod tests {
         // A syntax error prints the §18.1 diagnostics untouched — the renderer's shape is the
         // whole message — while an I/O fault or a printer bug names the verb and the path.
         let diagnostics = vec![
-            "媒体/a.afkd:2:1: error: x\nA :: \n^\n".to_owned(),
-            "媒体/a.afkd:3:1: error: y\nB\n^\n".to_owned(),
+            "媒体/a.afk:2:1: error: x\nA :: \n^\n".to_owned(),
+            "媒体/a.afk:3:1: error: y\nB\n^\n".to_owned(),
         ];
         assert_eq!(
-            fmt_fault_lines("媒体/a.afkd", &FmtFault::Syntax(diagnostics.clone())),
+            fmt_fault_lines("媒体/a.afk", &FmtFault::Syntax(diagnostics.clone())),
             diagnostics
         );
         assert_eq!(
             fmt_fault_lines(
-                "missing.afkd",
+                "missing.afk",
                 &FmtFault::Io("No such file or directory (os error 2)".into())
             ),
-            ["afkd fmt: missing.afkd: No such file or directory (os error 2)\n"]
+            ["afkd fmt: missing.afk: No such file or directory (os error 2)\n"]
         );
         assert_eq!(
             fmt_fault_lines("<stdin>", &FmtFault::Unsound("does not parse".into())),
@@ -1477,7 +1477,7 @@ mod tests {
         (1..=n)
             .map(|line| {
                 format!(
-                    "媒体/a.afkd:{line}:9: error: unexpected character `'`\nNAME :: 'カンバン'\n        \
+                    "媒体/a.afk:{line}:9: error: unexpected character `'`\nNAME :: 'カンバン'\n        \
                      ^^^^^^^^^^\n  hint: strings are written in double quotes: \"カンバン\"\n"
                 )
             })
@@ -1512,16 +1512,16 @@ mod tests {
         let many = many_syntax_errors(max + 3);
         let few: Vec<String> = many_syntax_errors(2)
             .iter()
-            .map(|d| d.replace("媒体/a.afkd", "b.afkd"))
+            .map(|d| d.replace("媒体/a.afk", "b.afk"))
             .collect();
-        let mut errors = lang_findings("媒体/a.afkd", &many);
-        errors.extend(lang_findings("b.afkd", &few));
-        let rows = card_rows(&errors, "b.afkd");
+        let mut errors = lang_findings("媒体/a.afk", &many);
+        errors.extend(lang_findings("b.afk", &few));
+        let rows = card_rows(&errors, "b.afk");
 
         let mut buf = NoColor::new(Vec::new());
         write_findings(&mut buf, &rows, false).expect("write");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
-        let expected = few.concat() + &many[..max].concat() + "... and 3 more in 媒体/a.afkd\n";
+        let expected = few.concat() + &many[..max].concat() + "... and 3 more in 媒体/a.afk\n";
         assert_eq!(text, expected);
 
         let mut buf = NoColor::new(Vec::new());
@@ -1536,13 +1536,13 @@ mod tests {
         // `validate` card and from `afkd fmt`, overflow line included, so the two surfaces
         // cannot drift on how they cap.
         let diagnostics = many_syntax_errors(afkd_wire::card::MAX_ERRORS_PER_FILE + 7);
-        let rows = card_rows(&lang_findings("媒体/a.afkd", &diagnostics), "媒体/a.afkd");
+        let rows = card_rows(&lang_findings("媒体/a.afk", &diagnostics), "媒体/a.afk");
         let mut buf = NoColor::new(Vec::new());
         write_findings_card(&mut buf, &rows).expect("write");
         let card = String::from_utf8(buf.into_inner()).expect("utf-8");
-        let fmt = fmt_fault_lines("媒体/a.afkd", &FmtFault::Syntax(diagnostics)).concat();
+        let fmt = fmt_fault_lines("媒体/a.afk", &FmtFault::Syntax(diagnostics)).concat();
         assert_eq!(card, fmt);
-        assert!(card.ends_with("... and 7 more in 媒体/a.afkd\n"), "{card}");
+        assert!(card.ends_with("... and 7 more in 媒体/a.afk\n"), "{card}");
     }
 
     #[test]
@@ -1882,7 +1882,7 @@ mod tests {
         // another file carries (which sits past the arrow and must not move it).
         let errors = vec![
             err_finding(
-                &format!("{WIDE}.afkd"),
+                &format!("{WIDE}.afk"),
                 ConfigError::UnknownKind {
                     role: "worker".into(),
                     kind: format!("{WIDE}-bot"),
@@ -1960,12 +1960,12 @@ mod tests {
     /// wraps or measures it shows up.
     fn lang_finding() -> Finding {
         err_finding(
-            "/home/ops/.config/afkd/tools/媒体.afkd",
+            "/home/ops/.config/afkd/tools/媒体.afk",
             ConfigError::Lang {
                 line: 4,
                 message: "unknown name \"sya\"".into(),
-                rendered: "tools/媒体.afkd:4:5: error: unknown name \"sya\"\n    sya(\"héllo wörld ✓ 日本\")\n    ^^^\n  hint: did you mean \"say\"? (tools/媒体.afkd:2)\n".into(),
-                json: r#"{"file":"tools/媒体.afkd","line":4,"col":5,"end_line":4,"end_col":8,"severity":"error","message":"unknown name \"sya\"","source":"    sya(\"héllo wörld ✓ 日本\")","hints":["did you mean \"say\"? (tools/媒体.afkd:2)"],"notes":[]}"#.into(),
+                rendered: "tools/媒体.afk:4:5: error: unknown name \"sya\"\n    sya(\"héllo wörld ✓ 日本\")\n    ^^^\n  hint: did you mean \"say\"? (tools/媒体.afk:2)\n".into(),
+                json: r#"{"file":"tools/媒体.afk","line":4,"col":5,"end_line":4,"end_col":8,"severity":"error","message":"unknown name \"sya\"","source":"    sya(\"héllo wörld ✓ 日本\")","hints":["did you mean \"say\"? (tools/媒体.afk:2)"],"notes":[]}"#.into(),
             },
         )
     }
@@ -2164,10 +2164,10 @@ mod tests {
 
     /// An error with a note and a hint, as `Diagnostic::render` writes a type error a script
     /// makes.
-    const ERROR_BLOCK: &str = "t.afkd:16:16: error: expected string, found int\n    io.println(f)\n               ^\n  note: parameter text of io.println takes a string\n  hint: interpolate it: \"#{f}\"\n";
+    const ERROR_BLOCK: &str = "t.afk:16:16: error: expected string, found int\n    io.println(f)\n               ^\n  note: parameter text of io.println takes a string\n  hint: interpolate it: \"#{f}\"\n";
 
     /// A warning over a CJK path and a tab-indented source line.
-    const WARNING_BLOCK: &str = "services/媒体.afkd:3:2: warning: queue \"媒体\" is paused\n\t媒体 :: queue { capacity 0 }\n\t^^^^\n  hint: give it a capacity above 0\n";
+    const WARNING_BLOCK: &str = "services/媒体.afk:3:2: warning: queue \"媒体\" is paused\n\t媒体 :: queue { capacity 0 }\n\t^^^^\n  hint: give it a capacity above 0\n";
 
     /// Every SGR sequence's parameters in `text`.
     fn sgr_params(text: &str) -> Vec<&str> {
@@ -2187,7 +2187,7 @@ mod tests {
         let (coloured, _) = on_sinks(|out| write_diagnostic(out, ERROR_BLOCK));
         assert_eq!(
             coloured,
-            "\u{1b}[0m\u{1b}[1mt.afkd:16:16\u{1b}[0m: \u{1b}[0m\u{1b}[1m\u{1b}[31merror:\u{1b}[0m \
+            "\u{1b}[0m\u{1b}[1mt.afk:16:16\u{1b}[0m: \u{1b}[0m\u{1b}[1m\u{1b}[31merror:\u{1b}[0m \
              \u{1b}[0m\u{1b}[1mexpected string, found int\u{1b}[0m\n    io.println(f)\n          \
              \x20    \u{1b}[0m\u{1b}[1m\u{1b}[31m^\u{1b}[0m\n  \u{1b}[0m\u{1b}[1m\u{1b}[34mnote:\
              \u{1b}[0m parameter text of io.println takes a string\n  \u{1b}[0m\u{1b}[1m\
@@ -2200,7 +2200,7 @@ mod tests {
         let (coloured, _) = on_sinks(|out| write_diagnostic(out, WARNING_BLOCK));
         assert_eq!(
             coloured,
-            "\u{1b}[0m\u{1b}[1mservices/媒体.afkd:3:2\u{1b}[0m: \u{1b}[0m\u{1b}[1m\u{1b}[33mwarning:\
+            "\u{1b}[0m\u{1b}[1mservices/媒体.afk:3:2\u{1b}[0m: \u{1b}[0m\u{1b}[1m\u{1b}[33mwarning:\
              \u{1b}[0m \u{1b}[0m\u{1b}[1mqueue \"媒体\" is paused\u{1b}[0m\n\t媒体 :: queue \
              { capacity 0 }\n\t\u{1b}[0m\u{1b}[1m\u{1b}[33m^^^^\u{1b}[0m\n  \u{1b}[0m\u{1b}[1m\
              \u{1b}[32mhint:\u{1b}[0m give it a capacity above 0\n"
@@ -2211,27 +2211,27 @@ mod tests {
     fn verdicts() -> Vec<(String, usize, &'static str)> {
         vec![
             (
-                invalid_verdict("t.afkd", 4, false, 1),
+                invalid_verdict("t.afk", 4, false, 1),
                 4,
-                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m4 errors\
+                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afk: invalid — \u{1b}[0m\u{1b}[31m4 errors\
                  \u{1b}[0m\n",
             ),
             (
-                invalid_verdict("t.afkd", 1, false, 1),
+                invalid_verdict("t.afk", 1, false, 1),
                 1,
-                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m1 error\
+                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afk: invalid — \u{1b}[0m\u{1b}[31m1 error\
                  \u{1b}[0m\n",
             ),
             (
-                invalid_verdict("t.afkd", 2, false, 3),
+                invalid_verdict("t.afk", 2, false, 3),
                 2,
-                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m2 errors\
+                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afk: invalid — \u{1b}[0m\u{1b}[31m2 errors\
                  \u{1b}[0m across 3 files\n",
             ),
             (
-                invalid_verdict("t.afkd", 2, true, 1),
+                invalid_verdict("t.afk", 2, true, 1),
                 2,
-                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afkd: invalid — \u{1b}[0m\u{1b}[31m2 errors\
+                "\u{1b}[0m\u{1b}[31m✗\u{1b}[0m t.afk: invalid — \u{1b}[0m\u{1b}[31m2 errors\
                  \u{1b}[0m (stopped early; fix and re-run)\n",
             ),
             // A subject holding the verdict's own words: only the tail's count is coloured.
@@ -2251,13 +2251,13 @@ mod tests {
             assert_eq!(coloured, want, "{line}");
         }
         // A count the line does not hold is left to the glyph alone.
-        let line = invalid_verdict("t.afkd", 3, false, 1);
+        let line = invalid_verdict("t.afk", 3, false, 1);
         let (coloured, _) = on_sinks(|out| write_invalid_verdict(out, &line, 4));
         let (glyph_only, _) = on_sinks(|out| write_severity_line(out, &line));
         assert_eq!(coloured, glyph_only);
         // The valid verdict has no counts, and keeps its green glyph alone.
-        let (coloured, _) = on_sinks(|out| write_severity_line(out, "✓ t.afkd: valid"));
-        assert_eq!(coloured, "\u{1b}[0m\u{1b}[32m✓\u{1b}[0m t.afkd: valid\n");
+        let (coloured, _) = on_sinks(|out| write_severity_line(out, "✓ t.afk: valid"));
+        assert_eq!(coloured, "\u{1b}[0m\u{1b}[32m✓\u{1b}[0m t.afk: valid\n");
     }
 
     /// Every block the colour tests write: the two above, the card's v2 fixture, a headline
@@ -2270,11 +2270,11 @@ mod tests {
             ERROR_BLOCK.to_owned(),
             WARNING_BLOCK.to_owned(),
             rendered,
-            "x.afkd:7:1: warning: hello is a service and is skipped when the file runs as a \
+            "x.afk:7:1: warning: hello is a service and is skipped when the file runs as a \
              script"
                 .to_owned(),
-            afkd_wire::card::more_errors_line("t.afkd", 3) + "\n",
-            "afkd fmt: t.afkd: permission denied\n".to_owned(),
+            afkd_wire::card::more_errors_line("t.afk", 3) + "\n",
+            "afkd fmt: t.afk: permission denied\n".to_owned(),
             "  ✗ afkd.conf:7  Unknown trigger kind `媒体`".to_owned(),
         ]
     }
@@ -2356,13 +2356,13 @@ mod tests {
         };
 
         // `validate`, a script that does not load, and the run's card.
-        let rows = card_rows(&[err_finding("t.afkd", lang(ERROR_BLOCK))], "t.afkd");
+        let rows = card_rows(&[err_finding("t.afk", lang(ERROR_BLOCK))], "t.afk");
         let (card, _) = on_sinks(|out| write_findings_card(out, &rows));
         assert_eq!(card, want, "the card");
 
         // `afkd fmt` on a file that does not parse.
         let fault = FmtFault::Syntax(vec![ERROR_BLOCK.to_owned()]);
-        let (fmt, _) = on_sinks(|out| write_fmt_fault(out, "t.afkd", &fault));
+        let (fmt, _) = on_sinks(|out| write_fmt_fault(out, "t.afk", &fault));
         assert_eq!(fmt, want, "afkd fmt");
 
         // `afkd lint`'s findings, each block trimmed of its last newline.

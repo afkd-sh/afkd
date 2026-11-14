@@ -23,20 +23,20 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
     ("GH_TOKEN", "ghp_x"),
 ];
 
-/// The IR of a tree whose `daemon.afkd` is `src`, under the environment `vars`.
+/// The IR of a tree whose `daemon.afk` is `src`, under the environment `vars`.
 #[track_caller]
 fn ir_of(src: &str, vars: &[(&str, &str)]) -> Program {
-    let dir = config_dir(&[("daemon.afkd", src)]);
+    let dir = config_dir(&[("daemon.afk", src)]);
     match build_ir(dir.path(), &[], vars) {
         Ok(program) => program,
         Err(errors) => panic!("expected a clean build, got:\n{errors}"),
     }
 }
 
-/// The errors of a tree whose `daemon.afkd` is `src`.
+/// The errors of a tree whose `daemon.afk` is `src`.
 #[track_caller]
 fn errors_of(src: &str) -> String {
-    let dir = config_dir(&[("daemon.afkd", src)]);
+    let dir = config_dir(&[("daemon.afk", src)]);
     match build_ir(dir.path(), &[], &[]) {
         Ok(program) => panic!("expected errors, built {program:#?}"),
         Err(errors) => errors,
@@ -99,7 +99,7 @@ fn made_args(stmt: &Stmt) -> Vec<(&str, &Expr)> {
 
 #[test]
 fn the_before_after_task_is_a_resolved_statement_tree() {
-    let program = ir_of(include_str!("fixtures/before_after.afkd"), &[]);
+    let program = ir_of(include_str!("fixtures/before_after.afk"), &[]);
     let [task] = program.procs.as_slice() else {
         panic!("one proc: {:?}", program.procs);
     };
@@ -340,7 +340,7 @@ fn code_resolves_words_absence_and_instance_copies() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"import "afkd"; import "std:env"; import "service:manual"
 
 import "@test/kanban"
@@ -568,7 +568,7 @@ fn a_package_imported_under_as_keeps_its_identity() {
     // `acme`, whose identities are `acme.<name>` whatever the file imports it as.
     let dir = config_dir(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             r#"import "afkd"; import "service:manual"
 import "clients/acme" as acme_client
 
@@ -581,7 +581,7 @@ hello :: service(manual) {
 "#,
         ),
         (
-            "clients/acme/acme.afkd",
+            "clients/acme/acme.afk",
             r#"import "afkd"; import "service:manual"
 
 REGION :: "東京"
@@ -623,14 +623,14 @@ fn every_installed_companion_and_configured_provider_is_an_item() {
     // neither, a provider with no schema and one with a schema and a file, installed out
     // of name order.
     let dir = config_dir(&[
-        ("daemon.afkd", "\n"),
+        ("daemon.afk", "\n"),
         (
-            "plugins/@examples/web_ui.afkd",
-            "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\n\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
+            "plugins/@examples/web_ui.afk",
+            "// ~/.config/afkd/plugins/@examples/web_ui.afk\nport  8080\n\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
         ),
-        ("plugins/@local/quiet.afkd", "volume 3\n"),
+        ("plugins/@local/quiet.afk", "volume 3\n"),
         (
-            "plugins/@local/tracker.afkd",
+            "plugins/@local/tracker.afk",
             "// 看板 tracker\ntoken  env.get(\"TRACKER_TOKEN\") ?? \"REPLACE_ME\"\nboards [\"看板 one\", \"two words\"]\nrefresh 1m\n",
         ),
     ]);
@@ -713,9 +713,9 @@ fn a_settings_file_reads_set_empty_and_unset_variables() {
     // and only an unset one falls back.
     let token = |vars: &[(&str, &str)]| {
         let dir = config_dir(&[
-            ("daemon.afkd", "\n"),
+            ("daemon.afk", "\n"),
             (
-                "plugins/@examples/web_ui.afkd",
+                "plugins/@examples/web_ui.afk",
                 "// 監視 — the token may be emptied\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
             ),
         ]);
@@ -1364,7 +1364,7 @@ t :: proc() {
     );
     assert_eq!(
         errors.lines().next(),
-        Some("daemon.afkd:4:8: error: cannot apply + to int and str"),
+        Some("daemon.afk:4:8: error: cannot apply + to int and str"),
         "{errors}"
     );
 }
@@ -1392,9 +1392,9 @@ site :: service(manual) {
             .filter(|l| l.contains(": error: "))
             .collect::<Vec<_>>(),
         [
-            "daemon.afkd:3:25: error: integer overflow",
-            "daemon.afkd:6:11: error: duration overflow",
-            "daemon.afkd:10:35: error: fail(\"SITE_DIR is unset — 日本\") cannot be evaluated at load",
+            "daemon.afk:3:25: error: integer overflow",
+            "daemon.afk:6:11: error: duration overflow",
+            "daemon.afk:10:35: error: fail(\"SITE_DIR is unset — 日本\") cannot be evaluated at load",
         ],
         "{errors}"
     );
@@ -1574,31 +1574,31 @@ go :: proc() {
     );
     assert_eq!(
         errors,
-        r#"daemon.afkd:10:14: error: constant map SITES has no key "shop"
+        r#"daemon.afk:10:14: error: constant map SITES has no key "shop"
   need(SITES["shop"]["dir"])
              ^^^^^^
   hint: its keys are blog, web-ui
-daemon.afkd:11:14: error: constant map SITES has no key "shop 日本"
+daemon.afk:11:14: error: constant map SITES has no key "shop 日本"
   need(SITES["shop 日本"]["dir"])
              ^^^^^^^^^^^
   hint: its keys are blog, web-ui
-daemon.afkd:12:14: error: constant map SITES has no key "web-uj"
+daemon.afk:12:14: error: constant map SITES has no key "web-uj"
   need(SITES["web-uj"]["dir"])
              ^^^^^^^^
   hint: did you mean "web-ui"?
-daemon.afkd:13:16: error: constant map SITES has no key "shop"
+daemon.afk:13:16: error: constant map SITES has no key "shop"
   need((SITES)["shop"]["dir"])
                ^^^^^^
   hint: its keys are blog, web-ui
-daemon.afkd:14:24: error: constant map SITES["blog"] has no key "nope"
+daemon.afk:14:24: error: constant map SITES["blog"] has no key "nope"
   need((SITES["blog"])["nope"])
                        ^^^^^^
   hint: its keys are dir
-daemon.afkd:15:15: error: constant map SITES has no key "web-uj"
+daemon.afk:15:15: error: constant map SITES has no key "web-uj"
   need(SITES[("web-uj")]["dir"])
               ^^^^^^^^
   hint: did you mean "web-ui"?
-daemon.afkd:16:18: error: constant map SITES has no key "shop 日本"
+daemon.afk:16:18: error: constant map SITES has no key "shop 日本"
   need(((SITES))["shop 日本"]["dir"])
                  ^^^^^^^^^^^
   hint: its keys are blog, web-ui
@@ -1609,7 +1609,7 @@ daemon.afkd:16:18: error: constant map SITES has no key "shop 日本"
 #[test]
 fn constant_reads_fold_and_optional_reads_do_not() {
     // The builder folds by the checker's rule (the case
-    // `conformance/types/constant_reads_are_plain_whatever_their_parentheses.afkd`), which
+    // `conformance/types/constant_reads_are_plain_whatever_their_parentheses.afk`), which
     // judges the base and the keys, so parentheses do not matter: a literal key path off a
     // constant is its value, and every read the checker types `V?` stays a read for the
     // run, `nil` when missing.
@@ -1673,12 +1673,12 @@ fn a_parenthesized_package_constant_read_folds() {
     // A constant qualified through its package is a constant base too, parenthesized or
     // not: the read folds, and a missing key is the same load error either way.
     const SITES: (&str, &str) = (
-        "apps/sites.afkd",
+        "apps/sites.afk",
         "\nSITES :: { blog: { dir: \"/srv/日本 blog\" }, \"web-ui\": { dir: \"/srv/ui\" } }\n",
     );
     let dir = config_dir(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             r#"import "afkd"; import "service:manual"; import "apps"
 
 site :: service(manual) {
@@ -1706,7 +1706,7 @@ site :: service(manual) {
 
     let dir = config_dir(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             r#"
 import "apps"
 
@@ -1724,11 +1724,11 @@ go :: proc() {
     ]);
     assert_eq!(
         build_ir(dir.path(), &[], &[]).unwrap_err(),
-        r#"daemon.afkd:9:19: error: constant map apps.SITES has no key "shop"
+        r#"daemon.afk:9:19: error: constant map apps.SITES has no key "shop"
   need(apps.SITES["shop"]["dir"])
                   ^^^^^^
   hint: its keys are blog, web-ui
-daemon.afkd:10:21: error: constant map apps.SITES has no key "shop"
+daemon.afk:10:21: error: constant map apps.SITES has no key "shop"
   need((apps.SITES)["shop"]["dir"])
                     ^^^^^^
   hint: its keys are blog, web-ui
@@ -2007,10 +2007,7 @@ fn a_settings_file_reads_bare_and_lone_lists_as_its_bracketed_ones() {
     // lone string, a bare list of words and a wrapped list come back as their bracketed
     // spellings do.
     let read = |file: &str| {
-        let dir = config_dir(&[
-            ("daemon.afkd", "\n"),
-            ("plugins/@examples/web_ui.afkd", file),
-        ]);
+        let dir = config_dir(&[("daemon.afk", "\n"), ("plugins/@examples/web_ui.afk", file)]);
         let installed = [companion(dir.path(), "@examples/web_ui")];
         let program = build_ir(dir.path(), &installed, &[("WEB_UI_TOKEN", "監視")])
             .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
@@ -2057,7 +2054,7 @@ fn a_plugin_kinds_own_tools_key_lowers_as_a_setting() {
     };
     let plugins = Plugins::new(&[shadow], support::agents()).unwrap_or_else(|err| panic!("{err}"));
     let (found, program) = build_tree(
-        &[(ENTRY_FILE.into(), read("daemon.afkd"))],
+        &[(ENTRY_FILE.into(), read("daemon.afk"))],
         &plugins,
         &|_| None,
     );

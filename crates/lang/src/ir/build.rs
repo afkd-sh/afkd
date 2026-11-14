@@ -2218,13 +2218,13 @@ mod tests {
         // has no types, lowers exactly those to `Callee::Value`, and never one to a
         // schema slot's call, which these programs have none of.
         for src in [
-            include_str!("../../tests/fixtures/proc_values/checks.afkd"),
-            include_str!("../../tests/fixtures/proc_values/positions.afkd"),
+            include_str!("../../tests/fixtures/proc_values/checks.afk"),
+            include_str!("../../tests/fixtures/proc_values/positions.afk"),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("daemon.afkd"), src).unwrap();
+            std::fs::write(dir.path().join("daemon.afk"), src).unwrap();
             let program = load(
-                &dir.path().join("daemon.afkd"),
+                &dir.path().join("daemon.afk"),
                 &LoadOptions {
                     installed: &[],
                     by_hand: false,
@@ -2304,9 +2304,9 @@ site :: service(manual) {
 }
 "##;
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("daemon.afkd"), src).unwrap();
+        std::fs::write(dir.path().join("daemon.afk"), src).unwrap();
         let program = load(
-            &dir.path().join("daemon.afkd"),
+            &dir.path().join("daemon.afk"),
             &LoadOptions {
                 installed: &[],
                 by_hand: false,

@@ -175,7 +175,7 @@ mod tests {
 
     /// A one-file config.
     fn load_src(src: &str) -> Config {
-        testload::v2(&[("daemon.afkd", src)])
+        testload::v2(&[("daemon.afk", src)])
     }
 
     /// Every span-bearing construct v2 lowers to, across two packages: the daemon's
@@ -263,8 +263,8 @@ watch :: service(fswatch) {
 
     fn kitchen_sink() -> Config {
         testload::v2(&[
-            ("daemon.afkd", KITCHEN_SINK),
-            ("workers/workers.afkd", WORKERS),
+            ("daemon.afk", KITCHEN_SINK),
+            ("workers/workers.afk", WORKERS),
         ])
     }
 
@@ -298,7 +298,7 @@ watch :: service(fswatch) {
         let raw = format!("{:?}", kitchen_sink());
         assert!(nonzero_lines(&raw) > 0, "the sink must carry real lines");
         assert!(
-            raw.contains("daemon.afkd") && raw.contains("workers.afkd"),
+            raw.contains("daemon.afk") && raw.contains("workers.afk"),
             "the sink must carry its source paths"
         );
 
@@ -313,7 +313,7 @@ watch :: service(fswatch) {
         );
         // No source path survives (the `Sandbox.file` / `Code.file` spans).
         assert!(
-            !debug.contains("daemon.afkd") && !debug.contains("workers.afkd"),
+            !debug.contains("daemon.afk") && !debug.contains("workers.afk"),
             "a source path survived stripping: {debug}"
         );
         // Semantic content is untouched: the sink still holds everything it loaded, the

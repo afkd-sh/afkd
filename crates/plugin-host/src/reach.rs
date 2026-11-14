@@ -622,7 +622,7 @@ builder :: service(interval) {
     /// configuration's name. With no configuration the names are as written.
     #[test]
     fn a_walk_within_a_configuration_names_what_it_reaches_under_it() {
-        let files = BTreeMap::from([("daemon.afkd".to_owned(), HELPER.to_owned())]);
+        let files = BTreeMap::from([("daemon.afk".to_owned(), HELPER.to_owned())]);
         let agents = crate::testutil::agents();
         let config = crate::configload::strict_memory(&files, &Plugins::default(), agents)
             .expect("the config loads");

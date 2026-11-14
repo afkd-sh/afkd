@@ -2,7 +2,7 @@
 # first-try — how often an agent writes a job that passes `afkd validate` on the first try.
 #
 # For each job description under evals/first-try/tasks/, an agent is given afkd's docs, and
-# nothing else, and writes the job as job/daemon.afkd. `afkd validate` then runs on it once.
+# nothing else, and writes the job as job/daemon.afk. `afkd validate` then runs on it once.
 # The report is `P/N passed`, with the errors of every job that failed.
 # evals/first-try/README.md says what the score means and how to compare two of them.
 #
@@ -243,11 +243,11 @@ def run_task(slug, task, out, inputs, afkd, env, argv, timeout):
     result = agent_result(log)
     if code != 0 or (result is not None and result.get("is_error") is True):
         return slug, NOT_MEASURED, f"the agent exited {code}", agent_said(log)
-    if not (work / "job" / "daemon.afkd").is_file():
-        return slug, FAILED, "the agent wrote no job/daemon.afkd", agent_said(log)
+    if not (work / "job" / "daemon.afk").is_file():
+        return slug, FAILED, "the agent wrote no job/daemon.afk", agent_said(log)
 
     validate = subprocess.run(
-        [str(afkd), "validate", "job/daemon.afkd"],
+        [str(afkd), "validate", "job/daemon.afk"],
         cwd=work,
         env=env,
         stdout=subprocess.PIPE,

@@ -2087,7 +2087,7 @@ fn passed(args: &[Arg], values: Vec<Value>) -> Vec<(Option<&str>, Value)> {
 }
 
 /// "`call`() cannot run at load: it reaches …" at `span`, a call of a proc that reaches
-/// `found`, which is at `at`, `daemon.afkd:12`, through the procs `chain`.
+/// `found`, which is at `at`, `daemon.afk:12`, through the procs `chain`.
 fn reaches_at_load(span: Span, call: &str, found: &Found, at: &str, chain: &[&str]) -> Diagnostic {
     let what = &found.what;
     let through = match chain {

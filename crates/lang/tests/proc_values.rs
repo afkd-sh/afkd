@@ -9,26 +9,26 @@ use afkd_lang::Value;
 
 use crate::support::{assert_text, build_ir, config_dir, provider, typecheck};
 
-/// lang-v2 §8.1's example (the case `procs/the_spec_proc_values_example.afkd`) as
+/// lang-v2 §8.1's example (the case `procs/the_spec_proc_values_example.afk`) as
 /// `afkd fmt` keeps it, with a failure report, which the engine runs too.
-const CHECKS: &str = include_str!("fixtures/proc_values/checks.afkd");
+const CHECKS: &str = include_str!("fixtures/proc_values/checks.afk");
 
 /// A proc type in every position a type goes, each called from `go`, and a local proc
 /// passed and held in a local constant, from `locals`.
-const POSITIONS: &str = include_str!("fixtures/proc_values/positions.afkd");
+const POSITIONS: &str = include_str!("fixtures/proc_values/positions.afk");
 
-/// The diagnostics of a tree whose `daemon.afkd` is `src`, with `@test/kanban`
+/// The diagnostics of a tree whose `daemon.afk` is `src`, with `@test/kanban`
 /// installed.
 fn diagnostics(src: &str) -> String {
-    let dir = config_dir(&[("daemon.afkd", src)]);
+    let dir = config_dir(&[("daemon.afk", src)]);
     let installed = [provider(dir.path(), "@test/kanban")];
     typecheck(dir.path(), &installed, &[])
 }
 
-/// The IR of a tree whose `daemon.afkd` is `src`.
+/// The IR of a tree whose `daemon.afk` is `src`.
 #[track_caller]
 fn ir_of(src: &str) -> Program {
-    let dir = config_dir(&[("daemon.afkd", src)]);
+    let dir = config_dir(&[("daemon.afk", src)]);
     build_ir(dir.path(), &[], &[]).unwrap_or_else(|errors| panic!("did not build:\n{errors}"))
 }
 

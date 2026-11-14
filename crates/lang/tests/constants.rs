@@ -30,7 +30,7 @@ fn evaluated(
 fn constants_evaluate() {
     let dir = config_dir(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             r##"import "std:env"
 import "shared"
 import "@test/notes"
@@ -62,10 +62,10 @@ KEY    :: SITES["shop"] ?? { dir: "/srv/shop", port: 1 }
 "##,
         ),
         (
-            "shared/consts.afkd",
+            "shared/consts.afk",
             "\nGREETING :: \"#{WHO}, \\\"hi\\\"\\n\"\nWHO :: \"world\"\n",
         ),
-        ("plugins/@test/notes/notes.afkd", "\nTRIAGE :: 42\n"),
+        ("plugins/@test/notes/notes.afk", "\nTRIAGE :: 42\n"),
     ]);
     let installed = [InstalledPlugin {
         name: "@test/notes".into(),
@@ -109,7 +109,7 @@ fn float_constants_evaluate() {
     // A fault leaves its constant without a value; its error is
     // `constants/float_constants_evaluate_and_fault`'s.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r##"
 
 PARK_AT :: 0.92
@@ -146,7 +146,7 @@ TEXT [TEXT] = "2.0 0.92 1250.5 0.30000000000000004"
 fn strings_join_in_a_constant() {
     // `+` on two strings folds at load like any other constant operator (§6.2).
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"import "std:env"
 
 BASE  :: "/srv/日本"
@@ -176,7 +176,7 @@ fn a_constant_that_reads_run_data_has_no_value() {
     // Run data is a slot's parameter; a constant is read at load, before any run. Its
     // errors are `constants/a_constant_holds_no_run_data`'s.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r##"
 
 REPO    :: "/srv/afkd"
@@ -201,7 +201,7 @@ fn env_get_reads_set_empty_and_unset_in_a_constant() {
     // variable is its value, an empty one `""`, an unset one `nil`, and the name may be
     // computed.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r##"import "std:env"
 
 PREFIX :: "AFKD_"
@@ -241,7 +241,7 @@ UNSET [UNSET] = nil
 fn a_failed_constant_has_no_value() {
     // The errors are `constants/value_errors`'s.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"
 
 SITES :: { blog: "/srv/blog" }
@@ -267,7 +267,7 @@ fn a_proc_at_load_reads_a_std_errors_field() {
     // lang-v2 §5.2, §5.4: a std function a proc calls at load returns its error as a run's
     // call does, and the proc reads the error's message.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r##"import "std:int"
 
 /// Why the text is no int.
@@ -292,7 +292,7 @@ fn a_parenthesized_constant_read_is_plain_in_a_constant() {
     // `DIR` and `WEB` are plain strings, as `SITES["blog"]["dir"]` is, so they pass where a
     // `str` is expected.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 DIR :: (SITES)["blog"]["dir"]
@@ -324,7 +324,7 @@ need [need] = -
 fn env_empty_is_the_empty_string() {
     // Only an unset variable is absent: an empty one is a value, so `??` keeps it.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"import "std:env"
 
 EMPTY   :: env.get("EMPTY_VAR")
@@ -352,7 +352,7 @@ fn a_computed_key_may_be_nil_in_a_constant() {
     // A computed key reads `nil` when it is missing. A literal one is checked at load:
     // `constants/a_literal_key_is_never_nil_and_a_computed_one_may_be`.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"
 
 SITES :: { blog: "/srv/日本 blog" }
@@ -379,7 +379,7 @@ fn compound_durations_are_the_sum_of_their_parts() {
     // A compound is its parts added up, so it compares, sums and interpolates as the
     // one-unit literal of the same length does; `#{}` still writes two units, rounded.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r##"
 
 EQ   :: [ 1h30m == 90m, 7d == 168h, 1s500ms == 1500ms, 2d12h == 60h, 1h90m == 150m ]
@@ -438,7 +438,7 @@ W :: big.wrapped
 O :: big.one
 N :: big.names
 "#;
-    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main.into())]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main.into())]);
     assert_text(&diagnostics, "");
     assert_eq!(value_of(&values, "A2"), "[ [ 1, 2 ], [ ] ]");
     assert_eq!(value_of(&values, "P"), value_of(&values, "A2"));
@@ -458,7 +458,7 @@ fn an_optional_list_or_map_field_written_nil_is_nil_and_a_lone_value_is_still_a_
     // the `nil`. Any other lone value is still the list of it (§4.3), and an item of
     // a `List[List[int]?]` may be `nil` alike.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"import "std:env"
 
 TAGS  :: [ "日本 ✓", "b" ]
@@ -525,7 +525,7 @@ fn an_optional_enum_field_written_nil_is_nil_and_a_word_is_still_a_member() {
     // a `List[E?]` still the list of it (§4.3), and an unknown word one error with its
     // did-you-mean, as for an `E` field.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r"
 Color :: enum { red, green }
 
@@ -568,7 +568,7 @@ B   :: big.by
     assert_eq!(value_of(&values, "B"), "{ a: nil }");
 
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r"
 Color :: enum { red, green }
 
@@ -587,12 +587,12 @@ big :: Batch {
         dir.path(),
         &[],
         &[],
-        r#"daemon.afkd:10:10: error: hue has no value "redd"
+        r#"daemon.afk:10:10: error: hue has no value "redd"
   hue    redd
          ^^^^
   hint: did you mean "red"?
   note: hue takes red or green
-daemon.afkd:11:10: error: pinned has no value "redd"
+daemon.afk:11:10: error: pinned has no value "redd"
   pinned redd
          ^^^^
   hint: did you mean "red"?
@@ -609,7 +609,7 @@ fn a_map_field_of_a_user_enum_takes_its_members_bare_and_an_unknown_word_once() 
     // again by the evaluator. An unknown word is one error with its did-you-mean, as for
     // an `E` field.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r"
 Color :: enum { red, green }
 
@@ -637,7 +637,7 @@ M :: big.may
     assert_eq!(value_of(&values, "M"), r#"{ a: "red" }"#);
 
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r"
 Color :: enum { red, green }
 
@@ -658,17 +658,17 @@ big :: Batch {
         dir.path(),
         &[],
         &[],
-        r#"daemon.afkd:11:12: error: by has no value "redd"
+        r#"daemon.afk:11:12: error: by has no value "redd"
   by  { a: redd }
            ^^^^
   hint: did you mean "red"?
   note: by takes red or green
-daemon.afkd:12:12: error: opt has no value "gren"
+daemon.afk:12:12: error: opt has no value "gren"
   opt { a: gren }
            ^^^^
   hint: did you mean "green"?
   note: opt takes red or green
-daemon.afkd:13:12: error: may has no value "redd"
+daemon.afk:13:12: error: may has no value "redd"
   may { a: redd }
            ^^^^
   hint: did you mean "red"?
@@ -685,7 +685,7 @@ fn a_dotted_member_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_ke
     // `write b: red`, with its key as written. A whole value and a list item keep `write
     // one red`.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"
 Color :: enum { red, green }
 
@@ -712,27 +712,27 @@ big :: Batch {
         dir.path(),
         &[],
         &[],
-        r#"daemon.afkd:14:8: error: .red is written bare in a setting
+        r#"daemon.afk:14:8: error: .red is written bare in a setting
   one  .red
        ^^^^
   hint: write one red
-daemon.afkd:15:8: error: .red is written bare in a setting
+daemon.afk:15:8: error: .red is written bare in a setting
   days .red, green
        ^^^^
   hint: write days red
-daemon.afkd:16:23: error: .red is written bare in a setting
+daemon.afk:16:23: error: .red is written bare in a setting
   dot  { a: green, b: .red }
                       ^^^^
   hint: write b: red
-daemon.afkd:17:13: error: .green is written bare in a setting
+daemon.afk:17:13: error: .green is written bare in a setting
   opt  { a: .green }
             ^^^^^^
   hint: write a: green
-daemon.afkd:18:13: error: .red is written bare in a setting
+daemon.afk:18:13: error: .red is written bare in a setting
   may  { a: .red }
             ^^^^
   hint: write a: red
-daemon.afkd:19:17: error: .red is written bare in a setting
+daemon.afk:19:17: error: .red is written bare in a setting
   q    { "x-y": .red }
                 ^^^^
   hint: write "x-y": red
@@ -748,7 +748,7 @@ fn an_unknown_word_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_ke
     // expected; it now writes the entry, `such as a: red`, with its key as written. A
     // whole value and a list item keep `such as one red`.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"
 Color :: enum { red, green }
 
@@ -777,39 +777,39 @@ big :: Batch {
         dir.path(),
         &[],
         &[],
-        r#"daemon.afkd:15:8: error: one has no value "blue"
+        r#"daemon.afk:15:8: error: one has no value "blue"
   one  blue
        ^^^^
   hint: write one of its words, such as one red
   note: one takes red or green
-daemon.afkd:16:8: error: days has no value "blue"
+daemon.afk:16:8: error: days has no value "blue"
   days blue, green
        ^^^^
   hint: write one of its words, such as days red
   note: days takes red or green
-daemon.afkd:17:13: error: bad has no value "blue"
+daemon.afk:17:13: error: bad has no value "blue"
   bad  { a: blue }
             ^^^^
   hint: write one of its words, such as a: red
   note: bad takes red or green
-daemon.afkd:18:23: error: dot has no value "blue"
+daemon.afk:18:23: error: dot has no value "blue"
   dot  { a: green, b: .blue }
                       ^^^^^
   hint: write one of its words, such as b: red
   note: dot takes red or green
   note: a setting's word is written bare, without the leading dot
-daemon.afkd:19:13: error: opt has no value "blue"
+daemon.afk:19:13: error: opt has no value "blue"
   opt  { a: blue }
             ^^^^
   hint: write one of its words, such as a: red
   note: opt takes red or green
-daemon.afkd:20:13: error: may has no value "blue"
+daemon.afk:20:13: error: may has no value "blue"
   may  { a: .blue }
             ^^^^^
   hint: write one of its words, such as a: red
   note: may takes red or green
   note: a setting's word is written bare, without the leading dot
-daemon.afkd:21:17: error: q has no value "blue"
+daemon.afk:21:17: error: q has no value "blue"
   q    { "x-y": blue }
                 ^^^^
   hint: write one of its words, such as "x-y": red
@@ -869,15 +869,15 @@ fn a_constant_chain_of_10000_links_evaluates_and_types_on_a_2_mib_thread() {
     );
     let other = format!("\n{}", chain("D", n, ""));
     let (diagnostics, values) = on_a_2_mib_thread(vec![
-        ("daemon.afkd".into(), main),
-        ("other/chain.afkd".into(), other),
+        ("daemon.afk".into(), main),
+        ("other/chain.afk".into(), other),
     ]);
     // The local chain's value shows in the one error, a probe's.
     let probe = n + 16 + locals;
     assert_text(
         &diagnostics,
         &format!(
-            "daemon.afkd:{probe}:12: error: index 1000 is out of range for a list of 1 item\n  \
+            "daemon.afk:{probe}:12: error: index 1000 is out of range for a list of 1 item\n  \
              PROBE :: [ 0 ][ L0 ]\n           ^^^^^^^^^^^\n  hint: its indexes are 0 to 0\n"
         ),
     );
@@ -908,14 +908,14 @@ fn a_constant_cycle_of_1000_is_one_error_naming_every_link() {
         let _ = writeln!(out, "C{i} :: C{} + 1", (i + 1) % n);
         out
     });
-    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main)]);
     let path: Vec<String> = (0..n).chain([0]).map(|i| format!("C{i}")).collect();
     assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
     let first = diagnostics.lines().next().unwrap();
     assert_eq!(
         first,
         format!(
-            "daemon.afkd:1:1: error: constant cycle: {}",
+            "daemon.afk:1:1: error: constant cycle: {}",
             path.join(" -> ")
         )
     );
@@ -939,12 +939,11 @@ fn a_chain_of_procs_called_at_load_nests_at_most_256_deep() {
     // A call at load nests its calls, statements and expressions at most 256 deep
     // (§5.2): 300 procs, each calling the next, are one error at the call, and the load
     // stays inside a spawned thread's stack.
-    let (diagnostics, values) =
-        on_a_2_mib_thread(vec![("daemon.afkd".into(), proc_chain(300, ""))]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), proc_chain(300, ""))]);
     assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
     assert_eq!(
         diagnostics.lines().next(),
-        Some("daemon.afkd:1:6: error: p0() nests deeper than 256 at load"),
+        Some("daemon.afk:1:6: error: p0() nests deeper than 256 at load"),
         "{diagnostics}"
     );
     assert!(values.lines().any(|line| line == "X [X] = -"), "{values}");
@@ -953,13 +952,13 @@ fn a_chain_of_procs_called_at_load_nests_at_most_256_deep() {
     // scanned to the `sh` at its end in constant stack, and the error names every link.
     let n = 10_000;
     let leaf = "  r := sh(\"uname -n\") ?? fail(\"uname failed\")\n  $ echo #{r.stdout}\n";
-    let (diagnostics, _) = on_a_2_mib_thread(vec![("daemon.afkd".into(), proc_chain(n, leaf))]);
+    let (diagnostics, _) = on_a_2_mib_thread(vec![("daemon.afk".into(), proc_chain(n, leaf))]);
     let through: Vec<String> = (0..=n).map(|i| format!("p{i}")).collect();
     assert_eq!(
         diagnostics.lines().next(),
         Some(
             format!(
-                "daemon.afkd:1:6: error: p0() cannot run at load: it reaches sh at daemon.afkd:{}, \
+                "daemon.afk:1:6: error: p0() cannot run at load: it reaches sh at daemon.afk:{}, \
                  through {}",
                 4 * n + 4,
                 through.join(" -> ")
@@ -991,10 +990,8 @@ fn a_chain_of_constants_through_procs_loads_in_constant_stack() {
     // work stack, so 10,000 constants that each call a proc reading the next load inside
     // a spawned thread's stack.
     let n = 10_000;
-    let (diagnostics, values) = on_a_2_mib_thread(vec![(
-        "daemon.afkd".into(),
-        constants_through_procs(n, "0"),
-    )]);
+    let (diagnostics, values) =
+        on_a_2_mib_thread(vec![("daemon.afk".into(), constants_through_procs(n, "0"))]);
     assert_eq!(diagnostics, "", "{diagnostics}");
     assert!(
         values.lines().any(|line| line == format!("C0 [C0] = {n}")),
@@ -1003,7 +1000,7 @@ fn a_chain_of_constants_through_procs_loads_in_constant_stack() {
 
     // Closed into a cycle, it is one error naming every constant and every proc.
     let (diagnostics, values) = on_a_2_mib_thread(vec![(
-        "daemon.afkd".into(),
+        "daemon.afk".into(),
         constants_through_procs(n, "C0"),
     )]);
     assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
@@ -1015,7 +1012,7 @@ fn a_chain_of_constants_through_procs_loads_in_constant_stack() {
         diagnostics.lines().next(),
         Some(
             format!(
-                "daemon.afkd:1:1: error: constant cycle: {}",
+                "daemon.afk:1:1: error: constant cycle: {}",
                 path.join(" -> ")
             )
             .as_str()
@@ -1052,7 +1049,7 @@ fn wrapping(form: &str, n: usize, leaf: &str) -> String {
 fn too_deep(line: usize, text: &str) -> String {
     let marks = "^".repeat(text.find(' ').expect("a space in the line"));
     format!(
-        "daemon.afkd:{line}:1: error: nesting deeper than 256\n{text}\n{marks}\n  \
+        "daemon.afk:{line}:1: error: nesting deeper than 256\n{text}\n{marks}\n  \
          hint: lists, maps, structs and instances nest at most 256 deep in a constant's value \
          and in its type\n"
     )
@@ -1077,15 +1074,13 @@ fn a_chain_that_wraps_255_deep_loads_and_one_more_is_the_bound() {
         };
         let links = 256 - leaf_depth;
         let (diagnostics, values) =
-            on_a_2_mib_thread(vec![("daemon.afkd".into(), wrapping(form, links, leaf))]);
+            on_a_2_mib_thread(vec![("daemon.afk".into(), wrapping(form, links, leaf))]);
         assert_text(&diagnostics, "");
         let c0 = values.lines().find(|l| l.starts_with("C0 ")).unwrap();
         assert_eq!(c0, format!("C0 [C0] = {}", shown(256)), "{form}");
 
-        let (diagnostics, values) = on_a_2_mib_thread(vec![(
-            "daemon.afkd".into(),
-            wrapping(form, links + 1, leaf),
-        )]);
+        let (diagnostics, values) =
+            on_a_2_mib_thread(vec![("daemon.afk".into(), wrapping(form, links + 1, leaf))]);
         let first = match form {
             "list" => "C0 :: [ C1 ]",
             "map" => "C0 :: { k: C1 }",
@@ -1112,18 +1107,18 @@ fn the_checker_bounds_a_constant_type_whose_value_stays_shallow() {
     // the value's bound, so the chain is one error where its type crosses it, and every
     // cut above that one, over the `Unknown` it left, is silent.
     let (diagnostics, values) =
-        on_a_2_mib_thread(vec![("daemon.afkd".into(), wrapping("nil", 255, "1"))]);
+        on_a_2_mib_thread(vec![("daemon.afk".into(), wrapping("nil", 255, "1"))]);
     assert_text(&diagnostics, "");
     assert!(values.contains("C0 [C0] = nil\n"), "{values}");
 
     let first = "C0 :: { a: [ C1 ] }[K]";
     let (diagnostics, values) =
-        on_a_2_mib_thread(vec![("daemon.afkd".into(), wrapping("nil", 256, "1"))]);
+        on_a_2_mib_thread(vec![("daemon.afk".into(), wrapping("nil", 256, "1"))]);
     assert_text(&diagnostics, &too_deep(1, first));
     assert!(values.contains("C0 [C0] = nil\n"), "{values}");
 
     let (diagnostics, _) =
-        on_a_2_mib_thread(vec![("daemon.afkd".into(), wrapping("nil", 9_999, "1"))]);
+        on_a_2_mib_thread(vec![("daemon.afk".into(), wrapping("nil", 9_999, "1"))]);
     let crossing = 9_999 - 256;
     assert_text(
         &diagnostics,
@@ -1145,7 +1140,7 @@ fn a_wrapping_chain_of_10000_is_one_error_on_a_2_mib_thread() {
         ("struct", "Repo{ next: nil }", "Repo{ next: C{} }"),
     ] {
         let (diagnostics, values) =
-            on_a_2_mib_thread(vec![("daemon.afkd".into(), wrapping(form, 9_999, leaf))]);
+            on_a_2_mib_thread(vec![("daemon.afk".into(), wrapping(form, 9_999, leaf))]);
         let leaf_depth = if form == "struct" { 2 } else { 1 };
         // The link 257 deep, counted down from the leaf on line 10,000.
         let crossing = 9_999 + leaf_depth - 257;
@@ -1178,7 +1173,7 @@ fn tens() -> String {
 fn too_large(line: usize, text: &str, bound: &str) -> String {
     let marks = "^".repeat(text.find(' ').expect("a space in the line"));
     format!(
-        "daemon.afkd:{line}:1: error: value larger than {bound}\n{text}\n{marks}\n  \
+        "daemon.afk:{line}:1: error: value larger than {bound}\n{text}\n{marks}\n  \
          hint: a constant's value holds at most 100000 values and 4 MiB of text, and each \
          constant it reads counts whole\n"
     )
@@ -1204,7 +1199,7 @@ fn a_value_at_the_size_bound_loads_and_one_more_is_the_bound() {
         list_of("A4", 9),
         ["A4"; 9].join(", "),
     );
-    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main)]);
     let over = format!("OVER :: [ {}, [] ]", ["A4"; 9].join(", "));
     assert_text(&diagnostics, &too_large(6, &over, "100000 values"));
 
@@ -1230,7 +1225,7 @@ fn a_constant_forced_inside_another_counts_only_its_own_reads() {
         ["A4"; 7].join(", "),
         tens(),
     );
-    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main)]);
     assert_text(&diagnostics, "");
     let a1 = list_of("1", 10);
     let a4 = list_of(&list_of(&list_of(&a1, 10), 10), 10);
@@ -1249,7 +1244,7 @@ fn text_at_the_size_bound_loads_and_one_byte_more_is_the_bound() {
         out
     });
     main += "S18 :: \"0123456789abcdef\"\nOVER :: S0 + \"✓\"\n";
-    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main)]);
     assert_text(
         &diagnostics,
         &too_large(20, "OVER :: S0 + \"✓\"", "4 MiB of text"),
@@ -1273,7 +1268,7 @@ fn a_reader_past_the_bound_copies_nothing() {
         list_of("A4", 10_000),
         list_of("A4[0][0][0][0]", 10),
     );
-    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main)]);
     let wide = format!("WIDE :: {}", list_of("A4", 10_000));
     let first = format!("FIRST :: {}", list_of("A4[0][0][0][0]", 10));
     assert_text(
@@ -1289,7 +1284,7 @@ fn too_much_read(line: usize, text: &str, name: &str, bound: &str) -> String {
     let column = text.find(name).expect("the name in the line");
     let marks = " ".repeat(column) + &"^".repeat(name.len());
     format!(
-        "daemon.afkd:{line}:{}: error: constants read more than {bound} in all\n{text}\n\
+        "daemon.afk:{line}:{}: error: constants read more than {bound} in all\n{text}\n\
          {marks}\n  hint: the constants of a load read at most 400000 values and 16 MiB of \
          text in all, and each read counts the constant it reads whole\n",
         column + 1
@@ -1322,13 +1317,13 @@ fn a_load_at_the_read_bound_loads_and_one_value_more_is_the_bound() {
         list_of("A2", 9),
         list_of("ONE", 7),
     );
-    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main.clone())]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main.clone())]);
     assert_text(&diagnostics, "");
     assert_eq!(value_of(&values, "R1"), value_of(&values, "AT"));
     assert_eq!(value_of(&values, "R6"), list_of("1", 7));
 
     let main = main + "OVER :: ONE\nLATE :: ONE\n";
-    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main)]);
     assert_text(
         &diagnostics,
         &too_much_read(13, "OVER :: ONE", "OVER", "400000 values"),
@@ -1348,13 +1343,13 @@ fn a_load_at_the_text_read_bound_loads_and_one_byte_more_is_the_bound() {
         out
     });
     main += "S18 :: \"0123456789abcdef\"\nR1 :: S0\nR2 :: S0\nR3 :: S17\n";
-    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main.clone())]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main.clone())]);
     assert_text(&diagnostics, "");
     let s17 = format!("\"{}\"", "0123456789abcdef".repeat(2));
     assert_eq!(value_of(&values, "R3"), s17);
 
     let main = main + "OVER :: S18\n";
-    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+    let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main)]);
     assert_text(
         &diagnostics,
         &too_much_read(23, "OVER :: S18", "OVER", "16 MiB of text"),
@@ -1384,7 +1379,7 @@ fn aliases_of_a_large_value_are_one_error_where_the_reads_cross() {
     // reader after it fails without a message. The readers under it keep their values.
     for form in ["{}", "[ {} ]", "{}[0]"] {
         let main = readers(form, 1_000);
-        let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
+        let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afk".into(), main)]);
         let a4 = format!("A4 :: {}", form.replace("{}", "C0"));
         assert_text(&diagnostics, &too_much_read(21, &a4, "A4", "400000 values"));
         let expected = match form {
@@ -1416,7 +1411,7 @@ fn a_crossing_is_reported_by_the_constant_whose_own_read_crossed() {
     // `big` reads nine `A3`, 9,999 values, and crosses; the default then reads past the
     // bound and fails without a message. One error, at `big`.
     let (diagnostics, values) = on_a_2_mib_thread(vec![(
-        "daemon.afkd".into(),
+        "daemon.afk".into(),
         main(&list_of("A3", 9), "[ A3 ]"),
     )]);
     assert_text(
@@ -1429,7 +1424,7 @@ fn a_crossing_is_reported_by_the_constant_whose_own_read_crossed() {
     // `big` reads one `A3`, and the default nine, which cross: one error, at the default,
     // and `big`, which reads it, fails without a message.
     let (diagnostics, values) = on_a_2_mib_thread(vec![(
-        "daemon.afkd".into(),
+        "daemon.afk".into(),
         main("[ A3 ]", &list_of("A3", 9)),
     )]);
     let batch = format!(
@@ -1477,7 +1472,7 @@ fn code_reads_at_the_read_bound_build_and_one_more_is_the_bound() {
     // exactly 400,000 values, which build, each read holding `P`'s value. A fifth is one
     // error, at that read.
     let main = hundred_thousand("P", "p") + &reading("go", "P", 4, "[ ]");
-    let dir = config_dir(&[("daemon.afkd", &main)]);
+    let dir = config_dir(&[("daemon.afk", &main)]);
     let program = build_ir(dir.path(), &[], &[]).expect("a load at the bound builds");
     let p = Value::List(vec![Value::Str("p".into()); 99_999]);
     let [go] = program.procs.as_slice() else {
@@ -1503,7 +1498,7 @@ fn code_reads_at_the_read_bound_build_and_one_more_is_the_bound() {
 
     // `P` is line 1 and `go` line 2, so the fifth read is line 7.
     let main = hundred_thousand("P", "p") + &reading("go", "P", 5, "[ ]");
-    let dir = config_dir(&[("daemon.afkd", &main)]);
+    let dir = config_dir(&[("daemon.afk", &main)]);
     assert_typecheck(
         dir.path(),
         &[],
@@ -1583,7 +1578,7 @@ fn every_code_and_setting_read_of_a_constant_counts() {
             reading("before", "P", prior, "[ ]"),
         );
         let other = hundred_thousand("Q", "q");
-        let dir = config_dir(&[("daemon.afkd", &main), ("other/q.afkd", &other)]);
+        let dir = config_dir(&[("daemon.afk", &main), ("other/q.afk", &other)]);
         assert_typecheck(
             dir.path(),
             &[],
@@ -1609,7 +1604,7 @@ fn an_instance_field_and_a_constant_value_are_counted_once() {
             hundred_thousand("P", "p"),
             reading("go", "P", 3, "[ ]")
         );
-        let dir = config_dir(&[("daemon.afkd", &main)]);
+        let dir = config_dir(&[("daemon.afk", &main)]);
         if let Err(errors) = build_ir(dir.path(), &[], &[]) {
             panic!("{decls:?} builds, got:\n{errors}");
         }
@@ -1627,14 +1622,14 @@ fn a_code_read_past_the_text_read_bound_is_the_bound() {
     });
     chain += "S18 :: \"0123456789abcdef\"\n";
     let main = chain.clone() + &reading("go", "S0", 2, "\"\"");
-    let dir = config_dir(&[("daemon.afkd", &main)]);
+    let dir = config_dir(&[("daemon.afk", &main)]);
     if let Err(errors) = build_ir(dir.path(), &[], &[]) {
         panic!("two reads build, got:\n{errors}");
     }
 
     // The chain is lines 1 to 19 and `go` line 20, so the third read is line 23.
     let main = chain + &reading("go", "S0", 3, "\"\"");
-    let dir = config_dir(&[("daemon.afkd", &main)]);
+    let dir = config_dir(&[("daemon.afk", &main)]);
     assert_typecheck(
         dir.path(),
         &[],
@@ -1668,7 +1663,7 @@ SA    :: S.a
 "#,
         r#"["a"]"#.repeat(100)
     );
-    let dir = config_dir(&[("daemon.afkd", &main)]);
+    let dir = config_dir(&[("daemon.afk", &main)]);
     assert_check(dir.path(), &[], &[], "");
     let program = load_dir(dir.path(), &[]);
     let env = env_of(&[]);

@@ -358,7 +358,7 @@ worker :: service(interval) {{
         work = work.display(),
         leak = leak.display(),
     );
-    std::fs::write(daemon_afkd(home.path()), &config).expect("write config");
+    std::fs::write(daemon_afk(home.path()), &config).expect("write config");
 
     // `done.marker` lands in the absolute `work` dir (i.e. `work/done.marker`
     // relative to the home cwd); its appearance means the whole `with sandbox` nest
@@ -471,7 +471,7 @@ worker :: service(interval) {{
         work = work.display(),
         leak = leak.display(),
     );
-    std::fs::write(daemon_afkd(home.path()), &config).expect("write config");
+    std::fs::write(daemon_afk(home.path()), &config).expect("write config");
 
     // `done.marker` lands in the absolute `work` dir (i.e. `work/done.marker`
     // relative to the home cwd); its appearance means the whole loop unwound cleanly.
@@ -596,7 +596,7 @@ worker :: service(interval) {{
         zone_a = zone_a.display(),
         zone_b = zone_b.display(),
     );
-    std::fs::write(daemon_afkd(home.path()), &config).expect("write config");
+    std::fs::write(daemon_afk(home.path()), &config).expect("write config");
 
     // `done.marker` lands in the absolute `work` dir (i.e. `work/done.marker` relative
     // to the home cwd); its appearance means both confined branches joined and unwound.

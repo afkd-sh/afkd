@@ -1,1 +1,0 @@
-import "p65" // error: import chain deeper than 64: main -> p1 -> p2 // hint: import the package from one nearer daemon.afkd

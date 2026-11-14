@@ -21,7 +21,7 @@ const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 /// The smallest shipped config, measured valid.
 const VALID_JOB: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/gallery/02-interval-job/daemon.afkd"
+    "/../../examples/gallery/02-interval-job/daemon.afk"
 );
 
 /// Runs `tools/first-try` with `args` from the repository root.
@@ -66,7 +66,7 @@ check() {{ echo "check failed: $1"; exit 0; }}
 case "$prompt" in *"Write an afkd configuration"*) ;; *) check "prompt.md not on stdin" ;; esac
 case "$prompt" in *"job-"*) ;; *) check "task not on stdin" ;; esac
 for f in afkd/llms.txt afkd/docs/language/guide.md \
-    afkd/examples/gallery/02-interval-job/daemon.afkd; do
+    afkd/examples/gallery/02-interval-job/daemon.afk; do
   [ -f "$f" ] || check "no $f"
 done
 for f in afkd/docs/adr afkd/spec skills; do
@@ -81,8 +81,8 @@ while :; do
 done
 [ "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" = 1 ] || check "auto-memory is on"
 case "$prompt" in
-  *job-a*) cp '{VALID_JOB}' job/daemon.afkd ;;
-  *job-b*) sed 's/every 1h/everyy 1h/' '{VALID_JOB}' > job/daemon.afkd ;;
+  *job-a*) cp '{VALID_JOB}' job/daemon.afk ;;
+  *job-b*) sed 's/every 1h/everyy 1h/' '{VALID_JOB}' > job/daemon.afk ;;
   *job-c*) echo "gave up" ;;
   *job-d*) echo "Not logged in"; exit 1 ;;
 esac
@@ -184,7 +184,7 @@ fn reports_passes_and_the_errors_of_the_rest() {
         "{report}"
     );
     assert!(
-        report.contains("## c — the agent wrote no job/daemon.afkd"),
+        report.contains("## c — the agent wrote no job/daemon.afk"),
         "{report}"
     );
     assert!(report.contains("    gave up"), "{report}");
@@ -203,12 +203,12 @@ fn reports_passes_and_the_errors_of_the_rest() {
     let calls = fs::read_to_string(calls).expect("read calls");
     let validated: Vec<&str> = calls
         .lines()
-        .filter(|line| line.ends_with(" validate job/daemon.afkd"))
+        .filter(|line| line.ends_with(" validate job/daemon.afk"))
         .collect();
     assert_eq!(validated.len(), 2, "{calls}");
     for slug in ["a", "b"] {
         let dir = out_dir.join("tasks").join(slug);
-        let line = format!("{} validate job/daemon.afkd", dir.display());
+        let line = format!("{} validate job/daemon.afk", dir.display());
         assert!(validated.contains(&line.as_str()), "no {line:?} in {calls}");
     }
 }

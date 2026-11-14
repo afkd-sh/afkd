@@ -678,8 +678,8 @@ pub fn validation_fixture() -> crate::card::ValidateCard {
     // A long, wide package directory: the row it produces is the one whose `loc` measures
     // differently in cells than in chars.
     const PACKAGE_DIR: &str = "フラグメント-deployed-by-configuration-management";
-    let root = std::path::PathBuf::from("/home/ops/.config/afkd/daemon.afkd");
-    let package = root.with_file_name(PACKAGE_DIR).join("inner.afkd");
+    let root = std::path::PathBuf::from("/home/ops/.config/afkd/daemon.afk");
+    let package = root.with_file_name(PACKAGE_DIR).join("inner.afk");
     let finding = |file: &std::path::Path, error| Finding {
         file: file.to_path_buf(),
         error,
@@ -723,11 +723,11 @@ pub fn validation_fixture() -> crate::card::ValidateCard {
                     line: 9,
                     message: "unknown name \"sya\"".into(),
                     rendered: format!(
-                        "{PACKAGE_DIR}/inner.afkd:9:5: error: unknown name \"sya\"\n    \
+                        "{PACKAGE_DIR}/inner.afk:9:5: error: unknown name \"sya\"\n    \
                          sya(\"München · 東京\")\n    ^^^\n  hint: did you mean \"say\"?\n"
                     ),
                     json: format!(
-                        r#"{{"file":"{PACKAGE_DIR}/inner.afkd","line":9,"col":5,"severity":"error","message":"unknown name \"sya\""}}"#
+                        r#"{{"file":"{PACKAGE_DIR}/inner.afk","line":9,"col":5,"severity":"error","message":"unknown name \"sya\""}}"#
                     ),
                 },
             ),

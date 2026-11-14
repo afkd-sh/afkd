@@ -620,7 +620,7 @@ finder :: claude.agent[List[Bad_File]](
   timeout=5m,
 )
 ";
-        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let config = crate::testload::v2(&[("daemon.afk", src)]);
         let finder = config.agents.iter().find(|a| a.name == "finder");
         let reply = finder
             .and_then(|a| a.reply.as_ref())
@@ -739,7 +739,7 @@ finder :: claude.agent[Findings](
   timeout=5m,
 )
 ";
-        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let config = crate::testload::v2(&[("daemon.afk", src)]);
         let finder = config.agents.iter().find(|a| a.name == "finder");
         let reply = finder
             .and_then(|a| a.reply.as_ref())
@@ -865,7 +865,7 @@ review :: proc(diff: str) -> int {
   }
 }
 ";
-        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let config = crate::testload::v2(&[("daemon.afk", src)]);
         let reply = |name: &str| {
             let agent = config.agents.iter().find(|a| a.name == name);
             agent
@@ -966,7 +966,7 @@ Mood :: enum {
 leveler :: claude.agent[Level]()
 mooder :: claude.agent[Mood]()
 ";
-        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let config = crate::testload::v2(&[("daemon.afk", src)]);
         let value = |name: &str| {
             let agent = config.agents.iter().find(|a| a.name == name);
             let reply = agent.and_then(|a| a.reply.as_ref()).expect("a reply shape");
@@ -1000,7 +1000,7 @@ Expr :: enum { lit(int), add(List[Expr]), neg(Expr?, str) }
 
 parser :: codex.agent[Map[Expr]]()
 ";
-        let config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let config = crate::testload::v2(&[("daemon.afk", src)]);
         let parser = config.agents.iter().find(|a| a.name == "parser");
         let reply = parser
             .and_then(|a| a.reply.as_ref())

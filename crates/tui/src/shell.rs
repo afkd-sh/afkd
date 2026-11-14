@@ -13211,7 +13211,7 @@ mod tests {
                     c
                 })
                 .collect();
-            DashboardModel::seed("daemon.afkd", started, cards)
+            DashboardModel::seed("daemon.afk", started, cards)
         };
         for badge in [
             Badge::Queued,

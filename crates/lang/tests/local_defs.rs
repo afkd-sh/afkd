@@ -10,12 +10,12 @@ use afkd_lang::Value;
 use crate::support::{build_ir, case_source, config_dir};
 
 /// The lang-v2 §4.4 example, with a service that calls it: the case that checks it clean.
-const EXAMPLE: &str = include_str!("conformance/procs/local_definitions_card_example.afkd");
+const EXAMPLE: &str = include_str!("conformance/procs/local_definitions_card_example.afk");
 
-/// The IR of a tree whose `daemon.afkd` is `src`.
+/// The IR of a tree whose `daemon.afk` is `src`.
 #[track_caller]
 fn ir_of(src: &str) -> Program {
-    let dir = config_dir(&[("daemon.afkd", src)]);
+    let dir = config_dir(&[("daemon.afk", src)]);
     match build_ir(dir.path(), &[], &[]) {
         Ok(program) => program,
         Err(errors) => panic!("expected a clean build, got:\n{errors}"),

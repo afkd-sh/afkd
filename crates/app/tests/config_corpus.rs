@@ -1,12 +1,12 @@
 //! The real-world config **contract corpus**, in config language v2.
 //!
 //! A directory of hand-written cases under `tests/fixtures/`, each a self-contained,
-//! realistic package tree whose entry is `<case>/daemon.afkd`, walked by two
+//! realistic package tree whose entry is `<case>/daemon.afk`, walked by two
 //! table-driven tests: `valid/` cases must load **and** validate and match an in-band
 //! expectation, and `invalid/` cases must be rejected with exactly one §18.1
 //! diagnostic, whose message and span the case pins.
 //!
-//! The expectation for each case is baked into its `daemon.afkd` as a small block of
+//! The expectation for each case is baked into its `daemon.afk` as a small block of
 //! `//@ key: value` comment lines at the top — v2 `//` comments the lexer ignores, so
 //! every case is a real config reusable verbatim. **Adding a case is just adding a
 //! directory**: the header is the case, no new Rust is needed.
@@ -37,7 +37,7 @@ const REGISTERED_TRIGGER_KINDS: [&str; 6] = [
 const SCRATCH_BIND: &str = "@{run:scratch_dir}";
 
 /// The file a case's header lives in, and the entry its load starts from.
-const ENTRY: &str = "daemon.afkd";
+const ENTRY: &str = "daemon.afk";
 
 // --- The in-band header ------------------------------------------------------
 
@@ -451,7 +451,7 @@ fn case_name(path: &Path) -> String {
         .to_owned()
 }
 
-/// A case's name and its parsed header, read from its `daemon.afkd`.
+/// A case's name and its parsed header, read from its `daemon.afk`.
 fn read_case(case_dir: &Path) -> (String, Header) {
     let name = case_name(case_dir);
     let source = std::fs::read_to_string(case_dir.join(ENTRY))

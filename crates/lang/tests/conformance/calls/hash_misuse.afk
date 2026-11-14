@@ -1,0 +1,23 @@
+// case: fail
+// spec: 14.13, 5.4
+// `hash.sha256` takes one string text and `hash.sha256_file` one string path; the file's
+// digest is a result, which a string cannot stand for and `== nil` cannot compare, and `??`
+// reads the digest. A misspelt member is the std namespace's no-member error, near a
+// member or not, and a function is called, not read.
+import "afkd"; import "service:manual"; import "std:hash"
+
+fingerprint :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    a := hash.sha256() // error: missing argument text of hash.sha256
+    _ = hash.sha256_file() // error: missing argument path of hash.sha256_file
+    b := hash.sha256(42) // error: expected str, found int // note: parameter text of hash.sha256 takes a str // hint: write "42"
+    c: str = hash.sha256_file("dist/site — 日本.tar") // error: expected str, found Result[str, hash.Error] // note: local c is declared here (daemon.afk:14)
+    d := hash.sha256_file("a") ?? ""
+    if hash.sha256_file("a") == nil { return } // error: Result[str, hash.Error] values cannot be compared // hint: read a result with match or ??
+    e := hash.sha265("a") // error: std namespace hash has no member "sha265" // hint: did you mean "sha256"?
+    g := hash.sha256file("a") // error: std namespace hash has no member "sha256file" // hint: did you mean "sha256_file"?
+    h := hash.md5("a") // error: std namespace hash has no member "md5" // hint: its members are sha256 and sha256_file
+    f := hash.sha256 // error: hash.sha256 is a function // hint: call it: hash.sha256(…)
+    $ echo #{a} #{b} #{c} #{d} #{e} #{g} #{h} 日本
+  }
+}

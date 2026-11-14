@@ -1,0 +1,32 @@
+// case: fail
+// spec: 5.7
+// A `T` fits a `T?` (`branch: s`); a `T?` fits no `T`, as a field, a list item, an
+// argument and a return. A `Map[str?]`'s read is a `str?`, never `str??`.
+import "std:fs"
+Repo :: struct { path: str, branch: str? }
+
+names :: proc(xs: List[str]) {
+  $ echo #{len(xs)}
+}
+
+takes :: proc(s: str) {
+  $ echo #{s}
+}
+
+fit :: proc(s: str, m: Map[str?]) -> str {
+  maybe := m["k"]
+  r := Repo{ path: maybe, branch: s } // error: expected str, found str? // note: field path of Repo is declared here (daemon.afk:6) // note: "maybe" is a str?, declared here (daemon.afk:17) // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
+  names([ s, m["a"] ]) // error: expected str, found str? // hint: m["a"] may be nil: give a fallback with m["a"] ?? …, or copy it into a local and check that: x := m["a"], then if x != nil { … }
+  takes(m["k"]) // error: expected str, found str? // note: parameter s of takes is declared here (daemon.afk:12) // hint: m["k"] may be nil: give a fallback with m["k"] ?? …, or copy it into a local and check that: x := m["k"], then if x != nil { … }
+  $ echo #{r.path}
+  m["web-ui"] // error: expected str, found str? // note: fit returns str (daemon.afk:16) // hint: m["web-ui"] may be nil: give a fallback with m["web-ui"] ?? …, or copy it into a local and check that: x := m["web-ui"], then if x != nil { … }
+}
+
+Problem :: struct { reason: str, hint: str? }
+
+check :: proc(path: str) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing", hint: nil }
+  }
+  return 1, nil
+}

@@ -41,7 +41,7 @@ pub fn agents() -> &'static [AgentDecl] {
 }
 
 /// `files`, each a `(path relative to the dir, text)`, written verbatim under a fresh
-/// temp dir; the dir and the path of its `daemon.afkd`. Keep the dir for as long as a
+/// temp dir; the dir and the path of its `daemon.afk`. Keep the dir for as long as a
 /// test reads the files again (validate, doctor, reload, a daemon start).
 #[must_use]
 pub fn write_tree<S: AsRef<str>>(files: &[(&str, S)]) -> (tempfile::TempDir, PathBuf) {
@@ -51,11 +51,11 @@ pub fn write_tree<S: AsRef<str>>(files: &[(&str, S)]) -> (tempfile::TempDir, Pat
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("mk a dir");
         std::fs::write(path, text.as_ref()).expect("write a file");
     }
-    let entry = dir.path().join("daemon.afkd");
+    let entry = dir.path().join("daemon.afk");
     (dir, entry)
 }
 
-/// A `daemon.afkd` with one manual service and no `daemon` block, for a test that writes
+/// A `daemon.afk` with one manual service and no `daemon` block, for a test that writes
 /// it as is or appends the block it reads.
 pub const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"afkd\"\nimport \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
 

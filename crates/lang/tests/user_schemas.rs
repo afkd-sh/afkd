@@ -19,7 +19,7 @@ use crate::support::{
 
 /// The lang-v2 §5.11 example with a proc that ships every instance: the case that checks it
 /// clean.
-const EXAMPLE: &str = include_str!("conformance/schemas/the_card_example_validates.afkd");
+const EXAMPLE: &str = include_str!("conformance/schemas/the_card_example_validates.afk");
 
 /// The IR of a tree of `files`, which must build clean.
 #[track_caller]
@@ -105,7 +105,7 @@ ship_all :: proc()
     // `production.retries` is 5 and `staging.retries` 3, its default; `notify`, left
     // out of both, is nil; a written slot is the proc `<instance>::<slot>`.
     assert_text(
-        &instances(&[("daemon.afkd", src)], &[], "main"),
+        &instances(&[("daemon.afk", src)], &[], "main"),
         r#"TARGETS = [ staging, production ]
 production :: Target { host = "example.com", notify = nil, retries = 5 } slots { }
 staging :: Target { host = "staging.example.com", notify = nil, retries = 3 } slots { on_done -> staging::on_done }
@@ -170,7 +170,7 @@ fn instances_build_slot_procs() {
         "{}\nreviewed :: Target {{\n  host \"review ✓.example.com\"\n  on_done proc() {{\n    log :: proc(line: str) {{\n      $ echo #{{line}}\n    }}\n    log(\"done — 完了\")\n  }}\n}}\n",
         case_source(EXAMPLE)
     );
-    let ir = ir_of(&[("daemon.afkd", &src)]);
+    let ir = ir_of(&[("daemon.afk", &src)]);
     let procs: Vec<(&str, usize, Vec<&str>)> = ir
         .procs
         .iter()
@@ -196,14 +196,14 @@ fn instances_across_packages() {
     // `deploy.staging`'s slot's proc is `deploy.staging::on_done`.
     let files = [
         (
-            "daemon.afkd",
+            "daemon.afk",
             case_source(include_str!(
-                "conformance/schemas/instances_across_packages/daemon.afkd"
+                "conformance/schemas/instances_across_packages/daemon.afk"
             )),
         ),
         (
-            "deploy/targets.afkd",
-            include_str!("conformance/schemas/instances_across_packages/deploy/targets.afkd"),
+            "deploy/targets.afk",
+            include_str!("conformance/schemas/instances_across_packages/deploy/targets.afk"),
         ),
     ];
     let ir = ir_of(&files);
@@ -231,9 +231,9 @@ fn instances_across_packages() {
 #[test]
 fn an_instance_setting_reads_a_constant_key_with_brackets() {
     let files = [(
-        "daemon.afkd",
+        "daemon.afk",
         case_source(include_str!(
-            "conformance/schemas/an_instance_setting_reads_a_constant_key_with_brackets.afkd"
+            "conformance/schemas/an_instance_setting_reads_a_constant_key_with_brackets.afk"
         )),
     )];
     let out = instances(&files, &[], "main");
@@ -254,9 +254,9 @@ fn settings_values_take_every_settings_form() {
     // Each settings form folds to its value: the enum's word, the lone item as a list,
     // the instance by name and `env.get(…)` under the case's `HOME`.
     let files = [(
-        "daemon.afkd",
+        "daemon.afk",
         case_source(include_str!(
-            "conformance/schemas/settings_values_take_every_settings_form.afkd"
+            "conformance/schemas/settings_values_take_every_settings_form.afk"
         )),
     )];
     let home = [("HOME", "/home/ünï")];
@@ -357,7 +357,7 @@ Target :: schema {
 "#;
     let folded = |schemas: &str| {
         let src = format!("{schemas}\n{SHADOWED}");
-        let files = [("daemon.afkd", src.as_str())];
+        let files = [("daemon.afk", src.as_str())];
         let dir = config_dir(&files);
         assert_eq!(check_diagnostics(dir.path()), [], "{schemas}");
         ir_of(&files);
@@ -383,7 +383,7 @@ fn a_field_and_a_parameter_default_report_alike() {
     // parameter, with the same message and hint.
     for default in ["nil", "( nil )", "[ ]", "{ }", ".canary"] {
         let reported = |src: String| {
-            let dir = config_dir(&[("daemon.afkd", &src)]);
+            let dir = config_dir(&[("daemon.afk", &src)]);
             let diagnostics = check_diagnostics(dir.path());
             let [one] = diagnostics.as_slice() else {
                 panic!("expected one diagnostic for {src}, got {diagnostics:?}");

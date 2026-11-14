@@ -1152,7 +1152,7 @@ mod tests {
         let services = names(&["develop/builder.0", "develop/triage"]);
         let status = Arc::new(crate::status::StatusHandle::new(
             home.path().join("status.json"),
-            std::path::Path::new("/h/.config/afkd/daemon.afkd"),
+            std::path::Path::new("/h/.config/afkd/daemon.afk"),
             &services,
         ));
         let headless = Arc::new(crate::headless::HeadlessReporter::new(

@@ -76,7 +76,7 @@ pub struct LoadOutcome {
     /// The checker's warnings, each a finding of the `afkd lint` rule it names, ordered by
     /// file and position. Only `afkd lint` prints them.
     pub lints: Vec<LintFinding>,
-    /// Whether a fatal fault — a missing entry file, or one not named `.afkd` — cut the
+    /// Whether a fatal fault — a missing entry file, or one not named `.afk` — cut the
     /// load short before anything was read (the count is not exhaustive).
     pub stopped_early: bool,
     /// The config files the load read, the entry file first. Empty when `stopped_early`, so a
@@ -107,9 +107,9 @@ mod tests {
 
     /// A realistic package file path — nested, with a unicode segment and an
     /// extension — so a location that stringified the path wrong (or appended a
-    /// separator) is visible, unlike a bare `foo.afkd`.
+    /// separator) is visible, unlike a bare `foo.afk`.
     fn fixture_file() -> PathBuf {
-        PathBuf::from("/home/ops/.config/afkd/services/媒体-ingest.afkd")
+        PathBuf::from("/home/ops/.config/afkd/services/媒体-ingest.afk")
     }
 
     /// The locating contract: a line-located fault renders `<file>:<line>`, while a

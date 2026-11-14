@@ -1,9 +1,9 @@
-//! The language's conformance suite: one folder of small `.afkd` cases, each checked by
+//! The language's conformance suite: one folder of small `.afk` cases, each checked by
 //! the whole `afkd validate` pipeline ([`fence::check`] over an in-memory tree), and
 //! this runner of the cases that check, beside the system crate's of the cases that run.
 //!
-//! A case lives in `tests/conformance/<topic>/`. It is one `.afkd` file, the tree's
-//! `daemon.afkd`, or a directory holding a package tree whose entry is `daemon.afkd`.
+//! A case lives in `tests/conformance/<topic>/`. It is one `.afk` file, the tree's
+//! `daemon.afk`, or a directory holding a package tree whose entry is `daemon.afk`.
 //! Every case sits in a topic folder: `lexical/`, `syntax/`, `shell/`, `names/`,
 //! `packages/`, `constants/`, `types/`, `schemas/` (a user schema and its instances,
 //! §5.11), `calls/`, `procs/`, `agents/` (a session, §9.5), `scopes/`, `slots/`,
@@ -34,7 +34,7 @@
 //! beside the case file or directory `<name>`: the stdout of its commands in the order
 //! they wrote it (`$` lines, `$` values and `sh` calls, captured or not; stderr is
 //! dropped), then `fail: <reason>` on a line of its own when the run failed, the reason as
-//! the run's fault reads, `daemon.afkd:<line>: …`. This is Go's `test/` `// run` and its
+//! the run's fault reads, `daemon.afk:<line>: …`. This is Go's `test/` `// run` and its
 //! `.out`, and Rust's UI tests' `run-pass` with a `.run.stdout`. `AFKD_BLESS=1` rewrites
 //! the goldens instead of comparing them. Those cases run in
 //! `crates/system/tests/conformance_run.rs`, where the evaluator and the real shell are
@@ -397,15 +397,15 @@ fn fail_cases() {
     run(Kind::Fail);
 }
 
-/// The failures of the in-memory case `text`, shown as `tests/conformance/t/x.afkd`.
+/// The failures of the in-memory case `text`, shown as `tests/conformance/t/x.afk`.
 fn failures_of(text: &str) -> Vec<String> {
-    let shown = "tests/conformance/t/x.afkd";
+    let shown = "tests/conformance/t/x.afk";
     let header = match header(shown, text) {
         Ok(header) => header,
         Err(problem) => return vec![problem],
     };
     let case = Case::new(
-        Path::new(ROOT).join("t/x.afkd"),
+        Path::new(ROOT).join("t/x.afk"),
         shown.to_owned(),
         vec![(ENTRY_FILE.to_owned(), text.to_owned())],
         header,
@@ -425,16 +425,16 @@ fn a_wrong_marker_and_an_unclaimed_diagnostic_are_both_reported() {
     assert_eq!(
         failures,
         [
-            "tests/conformance/t/x.afkd:3: marker not hit: error: invalid duration",
-            "tests/conformance/t/x.afkd:3: unclaimed: error: invalid number `1_` \
+            "tests/conformance/t/x.afk:3: marker not hit: error: invalid duration",
+            "tests/conformance/t/x.afk:3: unclaimed: error: invalid number `1_` \
              // hint: `_` goes between two digits, as in `1_000`",
         ]
     );
     // Right text, wrong line: a line is compared, not just the message.
     let failures = failures_of("// case: fail\n// error-next: invalid number\n\nX :: 1_\n");
     assert_eq!(failures.len(), 2, "{failures:#?}");
-    assert!(failures[0].starts_with("tests/conformance/t/x.afkd:3: marker not hit"));
-    assert!(failures[1].starts_with("tests/conformance/t/x.afkd:4: unclaimed"));
+    assert!(failures[0].starts_with("tests/conformance/t/x.afk:3: marker not hit"));
+    assert!(failures[1].starts_with("tests/conformance/t/x.afk:4: unclaimed"));
 }
 
 #[test]
@@ -481,12 +481,12 @@ fn a_refused_line_holds_a_cases_own_plugin_to_its_refusal() {
 
     // Only a fail case, whose tree is never checked once refused, carries the line.
     assert_eq!(
-        header("t/x.afkd", "// case: check\n// refused: twice\n"),
-        Err("t/x.afkd:2: only a fail case expects its own plugin refused".to_owned())
+        header("t/x.afk", "// case: check\n// refused: twice\n"),
+        Err("t/x.afk:2: only a fail case expects its own plugin refused".to_owned())
     );
     assert_eq!(
-        header("t/x.afkd", "// case: fail\n// refused:\n"),
-        Err("t/x.afkd:2: a refused line is // refused: <refusal text>".to_owned())
+        header("t/x.afk", "// case: fail\n// refused:\n"),
+        Err("t/x.afk:2: a refused line is // refused: <refusal text>".to_owned())
     );
 }
 
@@ -525,10 +525,10 @@ X :: (1 +
     let failures = failures_of(&clean.replace("// hint: `&&`", "// hint: `||`"));
     assert_eq!(failures.len(), 2, "{failures:#?}");
     assert!(failures[0].starts_with(
-        "tests/conformance/t/x.afkd:8: marker not hit: error: unexpected `&` // hint: `||`"
+        "tests/conformance/t/x.afk:8: marker not hit: error: unexpected `&` // hint: `||`"
     ));
     assert!(
-        failures[1].starts_with("tests/conformance/t/x.afkd:8: unclaimed: error: unexpected `&`")
+        failures[1].starts_with("tests/conformance/t/x.afk:8: unclaimed: error: unexpected `&`")
     );
     // A file ending in no line break: the `-next` marker's line is the last one.
     let failures = failures_of("// case: fail\n// error-next: unterminated string\nX :: \"open");
@@ -544,36 +544,36 @@ fn a_check_case_with_a_diagnostic_or_a_marker_and_a_bad_header_fail() {
     assert_eq!(
         failures_of("// case: check\nX :: 1_\n"),
         [
-            "tests/conformance/t/x.afkd:2: unclaimed: error: invalid number `1_` \
+            "tests/conformance/t/x.afk:2: unclaimed: error: invalid number `1_` \
           // hint: `_` goes between two digits, as in `1_000`"
         ]
     );
     assert_eq!(
         failures_of("// case: check\nX :: 1 // error: nothing\n"),
-        ["tests/conformance/t/x.afkd:2: a check case carries a marker: error: nothing"]
+        ["tests/conformance/t/x.afk:2: a check case carries a marker: error: nothing"]
     );
     assert_eq!(
         failures_of("// case: fail\nX :: 1\n"),
-        ["tests/conformance/t/x.afkd:1: a fail case carries no marker"]
+        ["tests/conformance/t/x.afk:1: a fail case carries no marker"]
     );
     assert_eq!(
         failures_of("// case: walk\nX :: 1\n"),
-        ["tests/conformance/t/x.afkd:1: unknown case kind `walk`"]
+        ["tests/conformance/t/x.afk:1: unknown case kind `walk`"]
     );
     assert_eq!(
         failures_of("X :: 1\n"),
-        ["tests/conformance/t/x.afkd:1: no `// case: check|fail|run` line"]
+        ["tests/conformance/t/x.afk:1: no `// case: check|fail|run` line"]
     );
     assert_eq!(
         failures_of("// case: check\n// spec: 7.11, 99.9\nX :: 1\n"),
-        ["tests/conformance/t/x.afkd:2: docs/lang-v2.md has no section `99.9`"]
+        ["tests/conformance/t/x.afk:2: docs/lang-v2.md has no section `99.9`"]
     );
     assert_eq!(
         failures_of("// case: fail\nX :: 1_ // hint: digits // error:\n"),
         [
-            "tests/conformance/t/x.afkd:2: `hint:` follows no `error:` or `warning:`",
-            "tests/conformance/t/x.afkd:2: `error:` has no text",
-            "tests/conformance/t/x.afkd:2: unclaimed: error: invalid number `1_` \
+            "tests/conformance/t/x.afk:2: `hint:` follows no `error:` or `warning:`",
+            "tests/conformance/t/x.afk:2: `error:` has no text",
+            "tests/conformance/t/x.afk:2: unclaimed: error: invalid number `1_` \
              // hint: `_` goes between two digits, as in `1_000`",
         ]
     );
@@ -599,7 +599,7 @@ fn an_env_line_sets_a_variable_for_its_case() {
     assert_eq!(
         failures_of(&set.replace("// env: P=s3cret ✓ 日本\n", "")),
         [
-            "tests/conformance/t/x.afkd:6: unclaimed: error: password is nil: P is unset \
+            "tests/conformance/t/x.afk:6: unclaimed: error: password is nil: P is unset \
           // note: only password nil, written as the value, binds unauthenticated, so no \
           environment variable can open the endpoint \
           // hint: set P, or write password nil to bind unauthenticated"
@@ -620,7 +620,7 @@ fn a_marker_on_the_case_line_claims_line_one() {
     // A one-file case's line 1 is its header, so no check can report there; a directory
     // case's `config_files/a_required_key_with_no_config_file/` claims a real one.
     let text = "// case: fail // error: x // hint: y\nX :: 1\n";
-    let header = header("t.afkd", text).expect("the header reads");
+    let header = header("t.afk", text).expect("the header reads");
     assert_eq!((header.kind, header.env), (Kind::Fail, Vec::new()));
     let markers = markers(text).expect("the markers read");
     assert_eq!(markers.len(), 1, "{markers:#?}");
@@ -628,7 +628,7 @@ fn a_marker_on_the_case_line_claims_line_one() {
     assert_eq!(markers[0].written(), "error: x // hint: y");
     assert_eq!(
         failures_of("// case: check // error: x\nX :: 1\n"),
-        ["tests/conformance/t/x.afkd:1: a check case carries a marker: error: x"]
+        ["tests/conformance/t/x.afk:1: a check case carries a marker: error: x"]
     );
 }
 
@@ -637,7 +637,7 @@ fn a_malformed_env_line_is_reported() {
     for line in ["// env: =x", "// env: NOEQUALS"] {
         assert_eq!(
             failures_of(&format!("// case: check\n// spec: 17.1\n{line}\nX :: 1\n")),
-            ["tests/conformance/t/x.afkd:3: an env line is NAME=value"],
+            ["tests/conformance/t/x.afk:3: an env line is NAME=value"],
             "{line}"
         );
     }
@@ -655,7 +655,7 @@ fn a_cases_own_plugin_is_named_by_its_path_and_shaped_by_its_manifest() {
         ("@local/日本", PluginShape::Companion)
     );
     // Any other file is the tree's.
-    assert!(own_plugin(shown, "plugins/@local/quiet.afkd", "port 1\n").is_none());
+    assert!(own_plugin(shown, "plugins/@local/quiet.afk", "port 1\n").is_none());
     assert!(own_plugin(shown, "afkd-plugin.toml", companion).is_none());
     for path in [
         "plugins/local/quiet/afkd-plugin.toml",
@@ -686,11 +686,11 @@ fn a_golden_sits_beside_its_run_case_and_nowhere_else() {
     std::fs::create_dir_all(topic.join("in_a_tree")).unwrap();
     let write = |name: &str, text: &str| std::fs::write(topic.join(name), text).unwrap();
     let run = "// case: run\nX :: 1\n";
-    write("prints.afkd", run);
+    write("prints.afk", run);
     write("prints.out", "日本 ✓\n");
-    write("in_a_tree/daemon.afkd", run);
+    write("in_a_tree/daemon.afk", run);
     write("in_a_tree.out", "");
-    write("checks.afkd", "// case: check\nX :: 1\n");
+    write("checks.afk", "// case: check\nX :: 1\n");
     write("checks.out", "");
     write("gone.out", "");
     let read = cases(root.path());
@@ -740,7 +740,7 @@ fn a_run_case_takes_warnings_but_no_error_and_no_env_line() {
     let failures = failures_of(&format!("// case: run\n{}", site("sh(\"exit 3\")")));
     assert_eq!(failures.len(), 1, "{failures:#?}");
     assert!(
-        failures[0].starts_with("tests/conformance/t/x.afkd:6: unclaimed: warning: "),
+        failures[0].starts_with("tests/conformance/t/x.afk:6: unclaimed: warning: "),
         "{failures:#?}"
     );
     // An error marker is no run case's, even where it is hit.
@@ -750,13 +750,13 @@ fn a_run_case_takes_warnings_but_no_error_and_no_env_line() {
     ));
     assert_eq!(
         failures[0],
-        "tests/conformance/t/x.afkd:6: a run case expects no error, so make it a fail case: \
+        "tests/conformance/t/x.afk:6: a run case expects no error, so make it a fail case: \
          error: cannot apply +"
     );
     assert_eq!(
         failures_of("// case: run\n// spec: 7.9\n// env: P=1\nX :: 1\n"),
         [
-            "tests/conformance/t/x.afkd:3: a run case takes no env line: its run reads the \
+            "tests/conformance/t/x.afk:3: a run case takes no env line: its run reads the \
              real environment"
         ]
     );
@@ -997,12 +997,12 @@ fn a_skip_line_names_its_issue_and_a_reason() {
     ] {
         assert_eq!(
             failures_of(&format!("// case: check\n// spec: 2.2\n{line}\nX :: 1\n")),
-            ["tests/conformance/t/x.afkd:3: a skip line is // skip: <issue id>: <reason>"],
+            ["tests/conformance/t/x.afk:3: a skip line is // skip: <issue id>: <reason>"],
             "{line}"
         );
     }
     let skip = "// skip: ABC-1234: the code gives no error where §2.2 says it does ✗";
-    let read = header("t.afkd", &format!("// case: fail\n{skip}\nX :: 1\n")).expect("it reads");
+    let read = header("t.afk", &format!("// case: fail\n{skip}\nX :: 1\n")).expect("it reads");
     assert_eq!(
         read.skip,
         Some((
@@ -1013,7 +1013,7 @@ fn a_skip_line_names_its_issue_and_a_reason() {
     // A skipped case that passes is stale; one that misses is quiet.
     assert_eq!(
         failures_of(&format!("// case: check\n// spec: 2.2\n{skip}\nX :: 1\n")),
-        ["tests/conformance/t/x.afkd:3: a skipped case passes: drop its skip line"]
+        ["tests/conformance/t/x.afk:3: a skipped case passes: drop its skip line"]
     );
     assert_eq!(
         failures_of(&format!("// case: fail\n// spec: 2.2\n{skip}\nX :: 1\n")),

@@ -1,9 +1,0 @@
-// case: fail
-// spec: 3.2
-// The directory names the package, so a `package` line is an error in every file of
-// every package, a conf pack's included, and the file still joins its directory's.
-// 監視
-package main // the entry // error: a file's package is its directory; delete this line // hint: without it, the file goes on with `import "shared"` (daemon.afkd:8)
-
-import "shared"
-import "@local/notes"

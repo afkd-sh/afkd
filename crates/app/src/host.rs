@@ -5453,7 +5453,7 @@ mod tests {
     /// really probes.
     fn probeless_config() -> (tempfile::TempDir, PathBuf) {
         crate::testconfig::write_tree(&[(
-            "daemon.afkd",
+            "daemon.afk",
             "import \"afkd\"; import \"service:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         )])
     }
@@ -5714,7 +5714,7 @@ mod tests {
         // longer builds (the daemon re-reads the file, so this is what a config deleted or
         // broken since boot produces) crosses its own sentence, and the deadline its own.
         let (config_dir, _config_path) = probeless_config();
-        let gone = config_dir.path().join("gone.afkd");
+        let gone = config_dir.path().join("gone.afk");
         let fault = || {
             crate::doctor(
                 &gone,

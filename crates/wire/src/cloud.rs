@@ -1,7 +1,7 @@
 //! The machine's membership of an organization on afkd's server: the credential file,
 //! `<state dir>/cloud.json`, that `afkd cloud join` writes, `afkd cloud leave` removes, and the
 //! daemon reads to know whether it runs its own files. It lives in the state directory and
-//! never in a `.afkd` file, readable by its owner alone. A joined daemon's link to the server,
+//! never in a `.afk` file, readable by its owner alone. A joined daemon's link to the server,
 //! [`LINK_PATH`], carries the [`Assignment`] it runs, and back the machine's [`Report`], the
 //! [`Instances`] frame that holds each instance's [`Line`], and each run's [`TraceFrame`]s.
 
@@ -77,7 +77,7 @@ pub struct Assignment {
 #[serde(deny_unknown_fields)]
 pub struct Configuration {
     /// The configuration's files, keyed by their `/`-separated path from its root, whose entry
-    /// is `daemon.afkd`.
+    /// is `daemon.afk`.
     pub files: BTreeMap<String, String>,
     /// The machine's place among the configuration's machines.
     pub share: Share,
@@ -557,7 +557,7 @@ mod tests {
 
     /// The link frame as the server knows it, of two configurations, one of them
     /// named in non-ASCII: a nested non-ASCII path, non-ASCII text, and a share of each.
-    const FRAME: &str = r#"{"configurations":{"develop":{"files":{"daemon.afkd":"import \"jobs\"\n// 監視 — the configuration\n","ジョブ/jobs.afkd":"// ジョブ\n"},"share":{"index":1,"of":2}},"媒体 builds":{"files":{"daemon.afkd":"// 運用\n"},"share":{"index":0,"of":1}}}}"#;
+    const FRAME: &str = r#"{"configurations":{"develop":{"files":{"daemon.afk":"import \"jobs\"\n// 監視 — the configuration\n","ジョブ/jobs.afk":"// ジョブ\n"},"share":{"index":1,"of":2}},"媒体 builds":{"files":{"daemon.afk":"// 運用\n"},"share":{"index":0,"of":1}}}}"#;
 
     #[test]
     fn the_link_frame_parses_whole_and_debug_prints_no_file_text() {
@@ -568,17 +568,17 @@ mod tests {
         );
         let develop = &frame.configurations["develop"];
         assert_eq!(
-            develop.files.get("daemon.afkd").map(String::as_str),
+            develop.files.get("daemon.afk").map(String::as_str),
             Some("import \"jobs\"\n// 監視 — the configuration\n")
         );
         assert_eq!(
-            develop.files.get("ジョブ/jobs.afkd").map(String::as_str),
+            develop.files.get("ジョブ/jobs.afk").map(String::as_str),
             Some("// ジョブ\n")
         );
         assert_eq!(develop.share, Share::new(1, 2).unwrap());
         let builds = &frame.configurations["媒体 builds"];
         assert_eq!(
-            builds.files.get("daemon.afkd").map(String::as_str),
+            builds.files.get("daemon.afk").map(String::as_str),
             Some("// 運用\n")
         );
         assert_eq!(builds.share, Share::WHOLE);
@@ -594,13 +594,13 @@ mod tests {
         );
         assert!(
             shown.contains(
-                "\"develop\": Configuration { files: {\"daemon.afkd\": 46, \"ジョブ/jobs.afkd\": 13}, share: Share { index: 1, of: 2 } }"
+                "\"develop\": Configuration { files: {\"daemon.afk\": 46, \"ジョブ/jobs.afk\": 13}, share: Share { index: 1, of: 2 } }"
             ),
             "{shown}"
         );
         assert!(
             shown.contains(
-                "\"媒体 builds\": Configuration { files: {\"daemon.afkd\": 10}, share: Share { index: 0, of: 1 } }"
+                "\"媒体 builds\": Configuration { files: {\"daemon.afk\": 10}, share: Share { index: 0, of: 1 } }"
             ),
             "{shown}"
         );
@@ -623,7 +623,7 @@ mod tests {
         );
         assert!(
             serde_json::from_str::<Assignment>(
-                r#"{"configuration":"develop","files":{"daemon.afkd":"// 監視\n"}}"#
+                r#"{"configuration":"develop","files":{"daemon.afk":"// 監視\n"}}"#
             )
             .is_err(),
             "a frame of one configuration's files alone is not one this machine reads"
@@ -634,11 +634,11 @@ mod tests {
     fn a_configuration_without_its_files_or_a_place_among_its_machines_is_refused() {
         let refused = [
             (
-                r#"{"configurations":{"develop":{"daemon.afkd":"// 監視\n"}}}"#,
+                r#"{"configurations":{"develop":{"daemon.afk":"// 監視\n"}}}"#,
                 "files alone, with no share, are not a configuration",
             ),
             (
-                r#"{"configurations":{"develop":{"files":{"daemon.afkd":"// 監視\n"}}}}"#,
+                r#"{"configurations":{"develop":{"files":{"daemon.afk":"// 監視\n"}}}}"#,
                 "a configuration without its share",
             ),
             (

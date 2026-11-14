@@ -1,2 +1,2 @@
 0ms
-fail: daemon.afkd:10: duration overflow
+fail: daemon.afk:10: duration overflow

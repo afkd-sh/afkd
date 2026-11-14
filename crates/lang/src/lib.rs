@@ -1,6 +1,6 @@
-//! The afkd language (`docs/lang-v2.md`, ADR-0083): lexer, parser, resolver, checker and
+//! The afk language (`docs/lang-v2.md`, ADR-0083): lexer, parser, resolver, checker and
 //! printer, the runtime config model a checked program lowers onto, and the load that
-//! drives the whole pipeline from an entry `.afkd` file.
+//! drives the whole pipeline from an entry `.afk` file.
 //!
 //! The crate must stay buildable for `wasm32-unknown-unknown`, since the site
 //! builds it into its checker module and `tools/bcx` never builds that
@@ -19,11 +19,11 @@
 //! assert!(lexed.diagnostics.is_empty());
 //! assert!(matches!(lexed.tokens[1].kind, TokenKind::ColonColon));
 //!
-//! let file = SourceFile::new("kanban/kanban.afkd", "limit :: 1_\n");
+//! let file = SourceFile::new("kanban/kanban.afk", "limit :: 1_\n");
 //! let lexed = lex(file.text());
 //! assert_eq!(
 //!     lexed.diagnostics[0].render(&file).lines().next(),
-//!     Some("kanban/kanban.afkd:1:10: error: invalid number `1_`"),
+//!     Some("kanban/kanban.afk:1:10: error: invalid number `1_`"),
 //! );
 //!
 //! let parsed = parse("heavy :: queue { capacity 2 }\n", &[]);
@@ -31,11 +31,11 @@
 //! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.name == "heavy"));
 //!
 //! let src = "jail :: sandbox { network [] read_only [ \"/srv\" ] }\n";
-//! let file = SourceFile::new("kanban/kanban.afkd", src);
+//! let file = SourceFile::new("kanban/kanban.afk", src);
 //! let parsed = parse(file.text(), &[]);
 //! assert_eq!(
 //!     parsed.diagnostics[0].render(&file).lines().next(),
-//!     Some("kanban/kanban.afkd:1:30: error: missing `;` between two settings on one line"),
+//!     Some("kanban/kanban.afk:1:30: error: missing `;` between two settings on one line"),
 //! );
 //! ```
 

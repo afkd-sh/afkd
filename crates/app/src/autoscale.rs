@@ -2497,9 +2497,9 @@ mod tests {
     /// `selfdev.discuss.0`, `selfdev.implement`, `ship.nightly_release` however the loader
     /// walks them.
     const BOARD: [(&str, &str); 3] = [
-        ("daemon.afkd", "\n\nimport \"selfdev\"\nimport \"ship\"\n"),
+        ("daemon.afk", "\n\nimport \"selfdev\"\nimport \"ship\"\n"),
         (
-            "selfdev/board.afkd",
+            "selfdev/board.afk",
             r#"import "afkd"; import "service:interval"; import "service:manual"
 
             discuss :: service(manual) {
@@ -2518,7 +2518,7 @@ mod tests {
             "#,
         ),
         (
-            "ship/board.afkd",
+            "ship/board.afk",
             r#"import "afkd"; import "service:interval"
 
             nightly_release :: service(interval) {
@@ -3271,7 +3271,7 @@ mod tests {
         let providers = linear_registry(&work.join("plugins"));
         let config = crate::testconfig::load_tree_with(
             &[(
-                "daemon.afkd",
+                "daemon.afk",
                 format!(
                     r#"import "afkd"
 

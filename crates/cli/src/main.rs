@@ -31,7 +31,7 @@ mod progress;
 mod render;
 
 /// The config path a command operates on: an explicit `[PATH]` unchanged, else the default
-/// `daemon.afkd` under the home. A HOME-unset `DefaultConfigPathError` propagates to
+/// `daemon.afk` under the home. A HOME-unset `DefaultConfigPathError` propagates to
 /// `main`'s banner, so this `?` is the only place the default can fail.
 fn resolve_config_path(path: Option<String>) -> Result<PathBuf> {
     match path {
@@ -341,7 +341,7 @@ fn choose(
     answers
 }
 
-/// The `afkd fmt` mode: rewrite `.afkd` files in place, or under `--check` only list what
+/// The `afkd fmt` mode: rewrite `.afk` files in place, or under `--check` only list what
 /// would change. A lone `-` is stdin: its formatted text always goes to stdout, so an editor
 /// can replace its buffer with it.
 fn fmt_mode(paths: &[String], check: bool) -> Outcome {
@@ -816,7 +816,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
             return Ok(Outcome::Failure);
         }
     };
-    // The default `daemon.afkd` can be a script too.
+    // The default `daemon.afk` can be a script too.
     if config.main.is_some() {
         render::script_needs_bare(&path.display().to_string());
         return Ok(Outcome::Usage);

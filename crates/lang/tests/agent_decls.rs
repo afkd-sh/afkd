@@ -118,15 +118,15 @@ impl Schemas for NoKinds {
     }
 }
 
-/// `src` as a fresh directory's `daemon.afkd`, loaded against [`FixtureSchemas`].
+/// `src` as a fresh directory's `daemon.afk`, loaded against [`FixtureSchemas`].
 fn load(src: &str) -> LoadOutcome {
     load_in(&FixtureSchemas, src)
 }
 
-/// `src` as a fresh directory's `daemon.afkd`, loaded against `schemas`.
+/// `src` as a fresh directory's `daemon.afk`, loaded against `schemas`.
 fn load_in(schemas: &dyn Schemas, src: &str) -> LoadOutcome {
     let dir = tempfile::tempdir().expect("a temp dir");
-    let entry = dir.path().join("daemon.afkd");
+    let entry = dir.path().join("daemon.afk");
     fs::write(&entry, src).expect("write the config");
     let env = |_: &str| None;
     load_v2(
@@ -213,7 +213,7 @@ fn a_declared_kind_loads_from_the_seam() {
 fn a_kind_the_seam_does_not_declare_is_unknown() {
     assert_eq!(
         error("import \"agent:claude\"\n"),
-        "daemon.afkd:1:8: error: unknown agent package \"agent:claude\"\n\
+        "daemon.afk:1:8: error: unknown agent package \"agent:claude\"\n\
          import \"agent:claude\"\n       \
          ^^^^^^^^^^^^^^\n  \
          hint: import one of the packages the note lists\n  \
@@ -229,7 +229,7 @@ fn a_kind_without_a_session_has_no_session_proc() {
     );
     assert_eq!(
         error(&src),
-        "daemon.afkd:10:15: error: std package stub has no value \"session\"\n    \
+        "daemon.afk:10:15: error: std package stub has no value \"session\"\n    \
          s := stub.session(b)\n              \
          ^^^^^^^\n  \
          hint: stub declares only agent kind stub and types, such as stub.Agent\n"
@@ -244,7 +244,7 @@ fn spend_fields_come_from_the_declaration() {
     );
     assert_eq!(
         error(&src),
-        "daemon.afkd:10:12: error: stub.Agent has no field \"turns\"\n    \
+        "daemon.afk:10:12: error: stub.Agent has no field \"turns\"\n    \
          n := b.turns\n           \
          ^^^^^\n  \
          hint: its only field is duration\n"
@@ -261,7 +261,7 @@ fn the_effort_enum_is_the_declarations() {
     let src = config("a :: mock.agent(effort=.medium)\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afkd:6:25: error: mock.Effort has no member \"medium\"\n\
+        "daemon.afk:6:25: error: mock.Effort has no member \"medium\"\n\
          a :: mock.agent(effort=.medium)\n                        \
          ^^^^^^\n  \
          hint: its members are .low and .high\n"
@@ -295,7 +295,7 @@ fn a_kind_without_rules_refuses_a_rule() {
     let src = config("b :: stub.agent(allow=[\"Bash(make *)\"])\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afkd:6:24: error: stub.agent takes no rules in allow\n\
+        "daemon.afk:6:24: error: stub.agent takes no rules in allow\n\
          b :: stub.agent(allow=[\"Bash(make *)\"])\n                       \
          ^^^^^^^^^^^^^^\n  \
          hint: write the tool's name alone: \"Bash\"\n"
@@ -310,7 +310,7 @@ fn the_bypass_word_is_the_declarations() {
     let src = config("a :: mock.agent(mode=.slow, allow=[\"Bash(x)\"])\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afkd:6:36: error: under .slow the rule \"Bash(x)\" refuses nothing\n\
+        "daemon.afk:6:36: error: under .slow the rule \"Bash(x)\" refuses nothing\n\
          a :: mock.agent(mode=.slow, allow=[\"Bash(x)\"])\n                                   \
          ^^^^^^^^^\n  \
          hint: drop mode=.slow, write \"Bash\" alone, or put what is refused in deny\n"
@@ -325,7 +325,7 @@ fn the_other_kinds_parameter_is_noted() {
     let src = config("a :: mock.agent(region=\"x\")\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afkd:6:17: error: mock.agent has no parameter \"region\"\n\
+        "daemon.afk:6:17: error: mock.agent has no parameter \"region\"\n\
          a :: mock.agent(region=\"x\")\n                \
          ^^^^^^\n  \
          note: region is a parameter of stub.agent\n  \
@@ -365,11 +365,11 @@ fn a_kind_without_a_reply_refuses_brackets() {
         "{errors:#?}"
     );
     assert!(
-        errors[0].starts_with("daemon.afkd:7:17: error: "),
+        errors[0].starts_with("daemon.afk:7:17: error: "),
         "{errors:#?}"
     );
     assert!(
-        errors[1].starts_with("daemon.afkd:8:14: error: "),
+        errors[1].starts_with("daemon.afk:8:14: error: "),
         "{errors:#?}"
     );
     // A kind declared with a reply replies with its `[T]`.
@@ -386,7 +386,7 @@ fn the_tools_note_names_the_declared_kinds() {
     );
     assert_eq!(
         error(&src),
-        "daemon.afkd:8:17: error: stub.agent takes no tools\n\
+        "daemon.afk:8:17: error: stub.agent takes no tools\n\
          b :: stub.agent(tools=[p])\n                \
          ^^^^^\n  \
          note: only a mock agent calls procs as tools\n  \
@@ -408,8 +408,8 @@ fn the_reply_message_names_the_declared_kinds() {
     assert_eq!(
         heads,
         [
-            "daemon.afkd:7:17: error: only a mock agent declares its reply type",
-            "daemon.afkd:8:14: error: only a mock agent or session type has a reply type",
+            "daemon.afk:7:17: error: only a mock agent declares its reply type",
+            "daemon.afk:8:14: error: only a mock agent or session type has a reply type",
         ]
     );
 }
@@ -418,7 +418,7 @@ fn the_reply_message_names_the_declared_kinds() {
 fn the_parser_hint_names_the_declared_kinds() {
     assert_eq!(
         error("f :: proc(x: agent) { }\n"),
-        "daemon.afkd:1:14: error: unknown type `agent`\n\
+        "daemon.afk:1:14: error: unknown type `agent`\n\
          f :: proc(x: agent) { }\n             \
          ^^^^^\n  \
          hint: an agent's type names its kind: write `mock.Agent`, `stub.Agent` or a plugin's \
@@ -452,7 +452,7 @@ fn an_empty_set_drops_the_kinds_clause() {
     let errors = errors_in(&NoKinds, "f :: proc(x: agent) { }\n");
     assert_eq!(
         errors,
-        ["daemon.afkd:1:14: error: unknown type `agent`\n\
+        ["daemon.afk:1:14: error: unknown type `agent`\n\
              f :: proc(x: agent) { }\n             \
              ^^^^^\n  \
              hint: an agent's type names its kind: write a plugin's `<leaf>.Agent`\n"]

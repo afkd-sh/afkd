@@ -11,21 +11,21 @@ standard library only, one file, no build step and no toolchain on the host.
 
 ## Install it
 
-One step: installing a companion is its opt-in. Under a config in the afkd language
-(`daemon.afkd`), every installed companion runs at startup and on every reload, and
+One step: installing a companion is its opt-in. Under a config in the afk language
+(`daemon.afk`), every installed companion runs at startup and on every reload, and
 uninstalling it is how to stop it.
 
 ```console
 $ afkd install ./examples/plugins/@examples/web_ui
 Installed @examples/web_ui 0.2.0 (companion) from /home/you/src/afkd/examples/plugins/@examples/web_ui
-  → the daemon runs it from its next start or reload, configured by plugins/@examples/web_ui.afkd
+  → the daemon runs it from its next start or reload, configured by plugins/@examples/web_ui.afk
 ```
 
 Its settings live in their own file, named by its install name and sitting beside its
 install directory, so `afkd update` never replaces it:
 
 ```conf
-// ~/.config/afkd/plugins/@examples/web_ui.afkd
+// ~/.config/afkd/plugins/@examples/web_ui.afk
 port 8770
 ```
 

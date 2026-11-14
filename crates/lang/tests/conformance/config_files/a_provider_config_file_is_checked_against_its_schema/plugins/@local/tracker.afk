@@ -1,0 +1,4 @@
+// ~/.config/afkd/plugins/@local/tracker.afk // error: missing required setting "token" for plugin @local/tracker // hint: add token "…"
+bords   ["看板 one", "two words"] // error: unknown setting "bords" for plugin @local/tracker // hint: did you mean "boards"?
+retries "3" // error: expected int, found str // note: setting "retries" takes an int // hint: write 3 without quotes
+refresh 1m

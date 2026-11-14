@@ -5,7 +5,7 @@ agent like you. The pages its *Further reading* section lists that have a web ad
 here too, at the same paths under `afkd/` (`afkd/docs/…`, `afkd/examples/…`). Nothing else
 is given to you.
 
-Write the configuration to `job/daemon.afkd`. Any other `.afkd` file in `job/` is part of
+Write the configuration to `job/daemon.afk`. Any other `.afk` file in `job/` is part of
 the same package. The paths, commands and names in the description are the user's own:
 use them as they are given.
 

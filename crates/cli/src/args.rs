@@ -32,7 +32,7 @@ pub(crate) enum Route {
     /// Offline validation of a local file, or, with a target, of that daemon's own config. A
     /// positional beside a target is refused rather than a file that crosses.
     Validate {
-        /// The config path, local arm only; `None` is the default `daemon.afkd`.
+        /// The config path, local arm only; `None` is the default `daemon.afk`.
         path: Option<String>,
         /// The target with its sigil stripped, given only on the command line: reporting on
         /// another machine's config when a local file was named would lie.
@@ -42,7 +42,7 @@ pub(crate) enum Route {
     },
     /// `validate` plus a readiness pass, on this host or, with a target, on that daemon's.
     Doctor {
-        /// The config path, local arm only; `None` is the default `daemon.afkd`.
+        /// The config path, local arm only; `None` is the default `daemon.afk`.
         path: Option<String>,
         /// The target with its sigil stripped, given only on the command line, as for
         /// [`Validate`](Route::Validate).
@@ -53,7 +53,7 @@ pub(crate) enum Route {
     /// `validate` plus the style rules, over a local file only: lint reads this host's files,
     /// so a target is refused.
     Lint {
-        /// The config path; `None` is the default `daemon.afkd`.
+        /// The config path; `None` is the default `daemon.afk`.
         path: Option<String>,
         /// Whether `--log-format=json` was given: one JSON object per diagnostic.
         json: bool,
@@ -77,7 +77,7 @@ pub(crate) enum Route {
     Update(Option<String>),
     /// Removes an installed plugin's directory; `None` is a usage refusal.
     Uninstall(Option<String>),
-    /// `afkd --install FILE`: copy a `.afkd` file into the daemon's config folder, validate
+    /// `afkd --install FILE`: copy a `.afk` file into the daemon's config folder, validate
     /// the config with it there, and reload a running daemon. `None` is a usage refusal.
     InstallFile(Option<String>),
     /// Removes everything afkd left on this machine, asking per item on a terminal.
@@ -136,7 +136,7 @@ pub(crate) enum Route {
     /// Joins this machine to an organization on afkd's server, leaves it, or says which it is
     /// in. Host-local, so a target is refused.
     Cloud(CloudAction),
-    /// Formats `.afkd` files in place: files, directories to walk, or a lone `-` for stdin.
+    /// Formats `.afk` files in place: files, directories to walk, or a lone `-` for stdin.
     Fmt {
         /// The paths as typed; empty is the current directory, and a `-` only arrives alone.
         paths: Vec<String>,
@@ -719,11 +719,11 @@ mod tests {
         // The first word names the file, the shape a `#!` line gives; every later word is
         // the script's own, verbatim, flags, targets and an empty word included.
         let tail = ["a", "--b", "-c", "@x", "", "日本 語"];
-        let mut typed = vec!["s.afkd"];
+        let mut typed = vec!["s.afk"];
         typed.extend(tail);
         assert_eq!(
             script_candidate(&words(&typed)),
-            Some(("s.afkd".into(), tail.map(String::from).to_vec()))
+            Some(("s.afk".into(), tail.map(String::from).to_vec()))
         );
         assert_eq!(
             script_candidate(&words(&["./validate", "x"])),
@@ -732,16 +732,16 @@ mod tests {
         // Anything before the path, or no path, is the routes these words take as typed.
         for typed in [
             &[][..],
-            &["--managed", "s.afkd", "x"],
-            &["--log-format=json", "s.afkd"],
-            &["@orion", "s.afkd"],
-            &["-", "s.afkd"],
-            &["--", "s.afkd"],
+            &["--managed", "s.afk", "x"],
+            &["--log-format=json", "s.afk"],
+            &["@orion", "s.afk"],
+            &["-", "s.afk"],
+            &["--", "s.afk"],
             &["-h"],
         ] {
             assert_eq!(script_candidate(&words(typed)), None, "{typed:?}");
         }
-        // A command word is never a file, so `afkd validate s.afkd` validates it.
+        // A command word is never a file, so `afkd validate s.afk` validates it.
         for word in [
             "validate",
             "doctor",
@@ -767,7 +767,7 @@ mod tests {
             "cloud",
         ] {
             assert!(command_word(word).is_some(), "{word}");
-            assert_eq!(script_candidate(&words(&[word, "s.afkd"])), None, "{word}");
+            assert_eq!(script_candidate(&words(&[word, "s.afk"])), None, "{word}");
         }
     }
 
@@ -865,16 +865,16 @@ mod tests {
         // The file is the flag's value in both spellings, whatever it is named, and a
         // missing one is the usage refusal.
         for (argv, file) in [
-            (&["--install", "a.afkd"][..], Some("a.afkd")),
-            (&["--install=a.afkd"], Some("a.afkd")),
-            (&["--install", "./更新 tool.afkd"], Some("./更新 tool.afkd")),
+            (&["--install", "a.afk"][..], Some("a.afk")),
+            (&["--install=a.afk"], Some("a.afk")),
+            (&["--install", "./更新 tool.afk"], Some("./更新 tool.afk")),
             (&["--install", "validate"], Some("validate")),
             (&["--install"], None),
         ] {
             assert_eq!(route(argv), Route::InstallFile(owned(file)), "{argv:?}");
         }
         // Help still wins over a well-formed `--install`.
-        assert_eq!(route(&["--install", "a.afkd", "--help"]), Route::Help);
+        assert_eq!(route(&["--install", "a.afk", "--help"]), Route::Help);
     }
 
     #[test]
@@ -1011,11 +1011,11 @@ mod tests {
             // `lint`: an optional local PATH and `--log-format` for its diagnostics, and no
             // target.
             (&["lint"], lint(None, false)),
-            (&["lint", "x.afkd"], lint(Some("x.afkd"), false)),
+            (&["lint", "x.afk"], lint(Some("x.afk"), false)),
             (&["lint", "--log-format=json"], lint(None, true)),
             (
-                &["--log-format", "json", "lint", "x.afkd"],
-                lint(Some("x.afkd"), true),
+                &["--log-format", "json", "lint", "x.afk"],
+                lint(Some("x.afk"), true),
             ),
             // The target is position-free (ADR-0079) and its sigil is stripped before the app
             // sees it, over the spellings that break an address parser: a bracketed IPv6 with
@@ -1167,18 +1167,18 @@ mod tests {
             // them — `-` for stdin, and a position-free `--check`.
             (&["fmt"], fmt(&[], false)),
             (
-                &["fmt", "bosse.afkd", "my dir", "媒体/夜間.afkd"],
-                fmt(&["bosse.afkd", "my dir", "媒体/夜間.afkd"], false),
+                &["fmt", "bosse.afk", "my dir", "媒体/夜間.afk"],
+                fmt(&["bosse.afk", "my dir", "媒体/夜間.afk"], false),
             ),
             (&["fmt", "validate"], fmt(&["validate"], false)),
             (&["fmt", "-"], fmt(&["-"], false)),
             (
-                &["--check", "fmt", "a.afkd", "b"],
-                fmt(&["a.afkd", "b"], true),
+                &["--check", "fmt", "a.afk", "b"],
+                fmt(&["a.afk", "b"], true),
             ),
             (
-                &["fmt", "a.afkd", "--check", "b"],
-                fmt(&["a.afkd", "b"], true),
+                &["fmt", "a.afk", "--check", "b"],
+                fmt(&["a.afk", "b"], true),
             ),
             (&["fmt", "--check", "-"], fmt(&["-"], true)),
             (&["self-uninstall"], self_uninstall(false, false, false)),
@@ -1245,7 +1245,7 @@ mod tests {
             (&["-z"], refused(&["-z"])),
             (&["my.conf", "--bogus"], refused(&["--bogus"])),
             (&["a.conf", "b.conf"], refused(&["b.conf"])),
-            (&["x.afkd", "fmt"], refused(&["fmt"])),
+            (&["x.afk", "fmt"], refused(&["fmt"])),
             (&["validate", "a.conf", "doctor"], refused(&["doctor"])),
             (&["fire", "lunchbox.develop"], refused(&["lunchbox.develop"])),
             // `--log-format`: an unknown value by its token, a missing one by the flag name and
@@ -1256,7 +1256,7 @@ mod tests {
             (&["validate", "--log-format"], refused(&["--log-format"])),
             (&["status", "--log-format=json"], refused(&["--log-format"])),
             (&["status", "--log-format=xml"], refused(&["--log-format=xml"])),
-            (&["--log-format=xml", "--install", "a.afkd"], refused(&["--log-format=xml"])),
+            (&["--log-format=xml", "--install", "a.afk"], refused(&["--log-format=xml"])),
             // An option given a value it does not take is refused by the word as typed, named
             // once, and counts as not given: no help, no version, no bare-name repeat from the
             // command-word checks.
@@ -1303,7 +1303,7 @@ mod tests {
             // to state a rule for — the bare run above, `trace` (its remote form is a live
             // card), `fmt` — and composes with the run-only-flag block, which decides first.
             (&["@orion", "trace", "x"], refused(&["@orion"])),
-            (&["fmt", "@orion", "a.afkd"], refused(&["@orion"])),
+            (&["fmt", "@orion", "a.afk"], refused(&["@orion"])),
             (&["@orion", "trace", "--log-format=json"], refused(&["--log-format", "@orion"])),
             // The host-local verbs state their rule (ADR-0079 §2j), the verb's sentence and
             // not the target's spelling, under whatever the offender list grows to.
@@ -1329,7 +1329,7 @@ mod tests {
                 hinted(&["@orion"], "self-update replaces this host's own afkd: run it on that host instead"),
             ),
             (&["lint", "@orion"], hinted(&["@orion"], LINT)),
-            (&["@orion", "lint", "x.afkd"], hinted(&["@orion"], LINT)),
+            (&["@orion", "lint", "x.afk"], hinted(&["@orion"], LINT)),
             (&["@münchen.example:9000", "install", "linear"], hinted(&["@münchen.example:9000"], INSTALL)),
             (&["@[::1]:8788", "install", "linear"], hinted(&["@[::1]:8788"], INSTALL)),
             (&["@テスト", "install", "linear"], hinted(&["@テスト"], INSTALL)),
@@ -1364,7 +1364,7 @@ mod tests {
             (&["@orion", "status", "x.conf"], refused(&["x.conf"])),
             (&["plugins", "x.conf"], refused(&["x.conf"])),
             (&["@orion", "reload", "other.conf"], refused(&["other.conf"])),
-            (&["self-uninstall", "daemon.afkd"], refused(&["daemon.afkd"])),
+            (&["self-uninstall", "daemon.afk"], refused(&["daemon.afk"])),
             (&["self-update", "extra"], refused(&["extra"])),
             (&["self-update", "--nightly", "afkd-x86_64-linux"], refused(&["afkd-x86_64-linux"])),
             (&["stop", "a", "b"], refused(&["b"])),
@@ -1389,18 +1389,18 @@ mod tests {
             (&["self-update", "--nightly", "--stable"], hinted(&["--nightly", "--stable"], ONE_CHANNEL)),
             (&["--stable", "self-update", "--nightly"], hinted(&["--nightly", "--stable"], ONE_CHANNEL)),
             // `fmt -` formats stdin alone: every other value is refused, with the spelling.
-            (&["fmt", "-", "a.afkd"], hinted(&["a.afkd"], STDIN)),
-            (&["fmt", "a.afkd", "-", "b"], hinted(&["a.afkd", "b"], STDIN)),
+            (&["fmt", "-", "a.afk"], hinted(&["a.afk"], STDIN)),
+            (&["fmt", "a.afk", "-", "b"], hinted(&["a.afk", "b"], STDIN)),
             (&["fmt", "-", "-"], hinted(&["-"], STDIN)),
             // `--install FILE` stands alone: beside a command word it is the offender, and
             // beside it the run's flags, a PATH, a surplus or a target are.
-            (&["--install", "a.afkd", "extra"], refused(&["extra"])),
-            (&["validate", "--install", "a.afkd"], refused(&["--install"])),
-            (&["--install", "a.afkd", "status"], refused(&["--install"])),
-            (&["--install", "a.afkd", "--managed"], refused(&["--managed"])),
-            (&["--log-format", "json", "--install", "a.afkd"], refused(&["--log-format"])),
-            (&["@h", "--install", "a.afkd"], refused(&["@h"])),
-            (&["--install", "a.afkd", "--install", "b.afkd"], refused(&["--install"])),
+            (&["--install", "a.afk", "extra"], refused(&["extra"])),
+            (&["validate", "--install", "a.afk"], refused(&["--install"])),
+            (&["--install", "a.afk", "status"], refused(&["--install"])),
+            (&["--install", "a.afk", "--managed"], refused(&["--managed"])),
+            (&["--log-format", "json", "--install", "a.afk"], refused(&["--log-format"])),
+            (&["@h", "--install", "a.afk"], refused(&["@h"])),
+            (&["--install", "a.afk", "--install", "b.afk"], refused(&["--install"])),
         ];
         for (argv, want) in rows {
             assert_eq!(route(argv), want, "{argv:?}");

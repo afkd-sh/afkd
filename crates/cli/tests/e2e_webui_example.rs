@@ -123,7 +123,7 @@ monitor :: service(manual) {
 const BUSY: &str = "ops.monitor";
 
 /// A home holding [`SERVICES`] and [`OPS`], plus the shipped example's settings file
-/// (`plugins/@examples/web_ui.afkd`, lang-v2 §16.4) holding `settings` — the file that
+/// (`plugins/@examples/web_ui.afk`, lang-v2 §16.4) holding `settings` — the file that
 /// configures an installed companion, which under a v2 config runs whether or not it has
 /// one.
 fn config_with_settings(settings: &str) -> TempDir {
@@ -134,7 +134,7 @@ fn config_with_settings(settings: &str) -> TempDir {
 
 /// (Re)write the shipped example's settings file in `home`.
 fn write_settings(home: &Path, settings: &str) {
-    write_sibling(home, &format!("plugins/{NAME}.afkd"), settings);
+    write_sibling(home, &format!("plugins/{NAME}.afk"), settings);
 }
 
 /// Installs the shipped example into `home` through the real verb.

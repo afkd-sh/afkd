@@ -1,0 +1,13 @@
+// case: fail
+// spec: 8.1
+// The `??` gives the left side's `T`, never a `T?`: a `str` is no `bool`, and
+// `len` takes it without a nil check.
+
+go :: proc(state: Map[str]) {
+  flag: bool = state["web-ui"] ?? fail("missing") // error: expected bool, found str // note: local flag is declared here (daemon.afk:7)
+  n := len(state["web-ui"] ?? fail())
+}
+
+split :: proc(s: str) -> (str, str) {
+  return s, "日本 x"
+}

@@ -1,0 +1,11 @@
+develop :: queue { capacity 2 } // error: "develop" is declared twice in package apps // note: first declared here (apps/a.afk:2) // hint: rename one of them, or delete one
+repo    :: queue // error: "repo" and "REPO" differ only in case // note: "REPO" is declared here (apps/a.afk:1) // hint: names are case-sensitive but must not differ only in case; rename one
+hooks   :: queue // error: "hooks" is declared twice in package apps // note: first declared here (apps/a.afk:3) // hint: rename one of them, or delete one
+Hooks   :: struct { n: int } // error: "Hooks" and "hooks" differ only in case // note: "hooks" is declared here (apps/a.afk:3) // hint: names are case-sensitive but must not differ only in case; rename one
+gate :: proc(phase: str, phase: str, Phase: str) { // error: parameter "phase" is declared twice // note: the first is here (apps/b.afk:5) // hint: rename one // error: parameter "Phase" is not lower_snake // hint: rename it to "phase" // error: "Phase" and "phase" differ only in case // note: "phase" is declared here (apps/b.afk:5) // hint: names are case-sensitive but must not differ only in case; rename one
+  x := 1
+  x := 2 // error: "x" is already declared in this block // note: the first is here (apps/b.afk:6) // hint: use `=` to reassign
+  X := 3 // error: local "X" is not lower_snake // hint: rename it to "x" // error: "X" and "x" differ only in case // note: "x" is declared here (apps/b.afk:6) // hint: names are case-sensitive but must not differ only in case; rename one
+  { x2 := 1 }
+  { x2 := 2 }
+}

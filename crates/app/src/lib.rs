@@ -205,7 +205,7 @@ pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Conf
 }
 
 /// [`load`] for a config held in memory, `files` keyed by their path from the config root and
-/// entered at `daemon.afkd`: a configuration's files, whose imports resolve among themselves.
+/// entered at `daemon.afk`: a configuration's files, whose imports resolve among themselves.
 ///
 /// # Errors
 ///
@@ -1699,12 +1699,12 @@ mod tests {
 
     /// One shipped example: the entry file of a config tree under `examples/`, and the
     /// trigger kind of each service it loads. Keep in lockstep with the tree —
-    /// `every_shipped_example_config_is_a_tested_contract` asserts the `daemon.afkd`
+    /// `every_shipped_example_config_is_a_tested_contract` asserts the `daemon.afk`
     /// files on disk and this table name the same set, so a newly shipped example that
     /// is not listed here fails the build. The kinds are the lowered model's.
     struct ExpectedConfig {
         /// The entry file, relative to the `examples/` root (e.g.
-        /// `"gallery/02-interval-job/daemon.afkd"`).
+        /// `"gallery/02-interval-job/daemon.afk"`).
         entry: &'static str,
         /// The trigger kind of each service the tree loads, in load order.
         kinds: &'static [&'static str],
@@ -1714,124 +1714,124 @@ mod tests {
     /// This is the single source of truth for *what we ship and expect*; the
     /// directory walk in the test is checked against it, so an added or removed
     /// example is caught. Which *files* each tree reads is the binary's to prove:
-    /// `crates/cli/tests/e2e_validate.rs` holds every `.afkd` under `examples/` to a
+    /// `crates/cli/tests/e2e_validate.rs` holds every `.afk` under `examples/` to a
     /// clean `afkd validate` that reached it.
     const SHIPPED_EXAMPLES: &[ExpectedConfig] = &[
         ExpectedConfig {
             // The tour: one service per clock and watch kind, plus the `agents`
             // package it imports. `monthly` is exercised by lesson 19 instead.
-            entry: "tour/daemon.afkd",
+            entry: "tour/daemon.afk",
             kinds: &["interval", "interval", "daily", "hourly", "fswatch"],
         },
         ExpectedConfig {
-            entry: "gallery/02-interval-job/daemon.afkd",
+            entry: "gallery/02-interval-job/daemon.afk",
             kinds: &["interval"],
         },
         ExpectedConfig {
-            entry: "gallery/03-daily-schedule/daemon.afkd",
+            entry: "gallery/03-daily-schedule/daemon.afk",
             kinds: &["daily"],
         },
         ExpectedConfig {
-            entry: "gallery/04-hourly-window/daemon.afkd",
+            entry: "gallery/04-hourly-window/daemon.afk",
             kinds: &["hourly"],
         },
         ExpectedConfig {
-            entry: "gallery/05-watch-rebuild/daemon.afkd",
+            entry: "gallery/05-watch-rebuild/daemon.afk",
             kinds: &["fswatch"],
         },
         ExpectedConfig {
-            entry: "gallery/06-sandbox/daemon.afkd",
+            entry: "gallery/06-sandbox/daemon.afk",
             kinds: &["interval", "interval"],
         },
         ExpectedConfig {
-            entry: "gallery/07-worktree/daemon.afkd",
+            entry: "gallery/07-worktree/daemon.afk",
             kinds: &["interval"],
         },
         ExpectedConfig {
-            entry: "gallery/08-service-lifecycle/daemon.afkd",
+            entry: "gallery/08-service-lifecycle/daemon.afk",
             kinds: &["interval"],
         },
         ExpectedConfig {
-            entry: "gallery/09-agent-permissions/daemon.afkd",
+            entry: "gallery/09-agent-permissions/daemon.afk",
             kinds: &["interval"],
         },
         ExpectedConfig {
-            entry: "gallery/10-shared-proc/daemon.afkd",
+            entry: "gallery/10-shared-proc/daemon.afk",
             kinds: &["daily", "fswatch"],
         },
         ExpectedConfig {
-            entry: "gallery/12-import/daemon.afkd",
+            entry: "gallery/12-import/daemon.afk",
             kinds: &["daily"],
         },
         ExpectedConfig {
-            entry: "gallery/13-environment/daemon.afkd",
+            entry: "gallery/13-environment/daemon.afk",
             kinds: &["interval"],
         },
         ExpectedConfig {
-            entry: "gallery/14-parallel/daemon.afkd",
+            entry: "gallery/14-parallel/daemon.afk",
             kinds: &["interval"],
         },
         ExpectedConfig {
-            entry: "gallery/15-background-service/daemon.afkd",
+            entry: "gallery/15-background-service/daemon.afk",
             kinds: &["interval"],
         },
         ExpectedConfig {
-            entry: "gallery/16-control-flow/daemon.afkd",
+            entry: "gallery/16-control-flow/daemon.afk",
             kinds: &["interval"],
         },
         ExpectedConfig {
-            entry: "gallery/19-monthly-report/daemon.afkd",
+            entry: "gallery/19-monthly-report/daemon.afk",
             kinds: &["monthly", "monthly", "monthly"],
         },
         ExpectedConfig {
-            entry: "gallery/20-self-update/daemon.afkd",
+            entry: "gallery/20-self-update/daemon.afk",
             kinds: &["interval", "fswatch"],
         },
         ExpectedConfig {
-            entry: "gallery/21-webhook-doorbell/daemon.afkd",
+            entry: "gallery/21-webhook-doorbell/daemon.afk",
             kinds: &["webhook"],
         },
         ExpectedConfig {
-            entry: "gallery/22-on-demand/daemon.afkd",
+            entry: "gallery/22-on-demand/daemon.afk",
             kinds: &["manual"],
         },
         ExpectedConfig {
             // The two managed services come before the `manual` controller that
             // drives them by name, so the lesson defines every name above its use.
-            entry: "gallery/23-service-control/daemon.afkd",
+            entry: "gallery/23-service-control/daemon.afk",
             kinds: &["interval", "interval", "manual"],
         },
         ExpectedConfig {
-            entry: "gallery/24-constants/daemon.afkd",
+            entry: "gallery/24-constants/daemon.afk",
             kinds: &["interval"],
         },
         ExpectedConfig {
             // Three `interval` copies from the fixed `instances 3` block: the count is
             // pinned here, and the `.<i>` names and instance variables by the lowering
             // (`the_run_corpus_lands_under_each_anchor_per_service` holds them).
-            entry: "gallery/25-service-instances/daemon.afkd",
+            entry: "gallery/25-service-instances/daemon.afk",
             kinds: &["interval", "interval", "interval"],
         },
         ExpectedConfig {
-            entry: "gallery/26-file-guards/daemon.afkd",
+            entry: "gallery/26-file-guards/daemon.afk",
             kinds: &["interval"],
         },
         ExpectedConfig {
-            entry: "gallery/27-config-reload/daemon.afkd",
+            entry: "gallery/27-config-reload/daemon.afk",
             kinds: &["fswatch"],
         },
         ExpectedConfig {
             // The entry declares no service of its own: both come from the `jobs`
             // package its one import loads, so this load covers the package's files.
-            entry: "gallery/28-drop-in-directory/daemon.afkd",
+            entry: "gallery/28-drop-in-directory/daemon.afk",
             kinds: &["daily", "interval"],
         },
         ExpectedConfig {
-            entry: "gallery/29-queue-priority/daemon.afkd",
+            entry: "gallery/29-queue-priority/daemon.afk",
             kinds: &["interval", "fswatch", "manual"],
         },
         ExpectedConfig {
-            entry: "gallery/30-procs-as-tools/daemon.afkd",
+            entry: "gallery/30-procs-as-tools/daemon.afk",
             kinds: &["manual"],
         },
     ];
@@ -1840,8 +1840,8 @@ mod tests {
     /// same anchor the example tests have always used.
     const EXAMPLES_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 
-    /// Every entry file (`daemon.afkd`) under `examples/`, as a path relative to the
-    /// examples root (e.g. `"gallery/02-interval-job/daemon.afkd"`). The walk is
+    /// Every entry file (`daemon.afk`) under `examples/`, as a path relative to the
+    /// examples root (e.g. `"gallery/02-interval-job/daemon.afk"`). The walk is
     /// recursive, so a lesson in a new directory is found without a test edit, and it
     /// skips `plugins/`, which holds an installable plugin rather than a config.
     fn discover_shipped_configs() -> std::collections::BTreeSet<String> {
@@ -1852,7 +1852,7 @@ mod tests {
                     if path != root.join("plugins") {
                         walk(&path, root, out);
                     }
-                } else if path.file_name().and_then(|n| n.to_str()) == Some("daemon.afkd") {
+                } else if path.file_name().and_then(|n| n.to_str()) == Some("daemon.afk") {
                     let relative = path.strip_prefix(root).expect("under the examples root");
                     out.insert(relative.to_str().expect("utf-8 path").to_owned());
                 }
@@ -1906,14 +1906,14 @@ mod tests {
 
     #[test]
     fn the_default_config_template_runs_only_welcome_and_reads_clean() {
-        // The embedded `assets/default-config.afkd` is the commented template afkd seeds into
+        // The embedded `assets/default-config.afk` is the commented template afkd seeds into
         // the config directory on first run (ADR-0020 §5), in v2 syntax (lang-v2 §3.2). A
         // fresh `afkd` must do ONLY its harmless `welcome` echo — every realistic example is
         // commented out, so nothing can fail on a placeholder by default — through the same
         // load + build path `run` takes. It reads clean with zero edits: no error, no warning,
         // no `REPLACE_ME` outside a comment. And it is text afkd writes to the user's disk, so
         // it holds to the UI-string sweep: no em dash.
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afkd");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afk");
         let config = load(path, &ProviderRegistry::builtin()).expect("the template parses");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
@@ -2066,9 +2066,9 @@ mod tests {
         // index and the copy count — the `hash % COUNT == INSTANCE` sharding those exist for.
         let tree = |daemon: &str| {
             load_tree(&[
-                ("daemon.afkd", format!("\n\nimport \"selfdev\"\n{daemon}")),
+                ("daemon.afk", format!("\n\nimport \"selfdev\"\n{daemon}")),
                 (
-                    "selfdev/selfdev.afkd",
+                    "selfdev/selfdev.afk",
                     "import \"afkd\"; import \"service:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
                      on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n".to_owned(),
                 ),
@@ -2133,9 +2133,9 @@ mod tests {
             manual(settings, ctx, groups)
         }
         let config = load_tree(&[
-            ("daemon.afkd", "\n\nimport \"selfdev\"\n"),
+            ("daemon.afk", "\n\nimport \"selfdev\"\n"),
             (
-                "selfdev/selfdev.afkd",
+                "selfdev/selfdev.afk",
                 r#"import "afkd"; import "service:manual"
 
                 develop :: service(manual) {
@@ -2193,11 +2193,11 @@ mod tests {
     fn deploy_tree(settings: &str) -> Config {
         load_tree(&[
             (
-                "daemon.afkd",
+                "daemon.afk",
                 "\n\nimport \"deploy\"\n\ndaemon {\n  runs_dir \"/central\"\n}\n".to_owned(),
             ),
             (
-                "deploy/deploy.afkd",
+                "deploy/deploy.afk",
                 format!(
                     "import \"afkd\"; import \"service:interval\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
                      on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
@@ -2459,7 +2459,7 @@ mod tests {
 
         let grammar_src = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tools/vscode-afkd/syntaxes/afkd.tmLanguage.json"
+            "/../../tools/vscode-afkd/syntaxes/afk.tmLanguage.json"
         ))
         .expect("the VS Code grammar");
         let grammar: serde_json::Value =
@@ -2512,14 +2512,14 @@ mod tests {
         assert!(
             missing.is_empty(),
             "reserved words or kinds are not highlighted by the VS Code grammar (add them \
-             to tools/vscode-afkd/syntaxes/afkd.tmLanguage.json): {missing:?}"
+             to tools/vscode-afkd/syntaxes/afk.tmLanguage.json): {missing:?}"
         );
         // The staleness direction: a grammar word the language no longer has.
         let stale: Vec<&String> = grammar_words.difference(&allowed).collect();
         assert!(
             stale.is_empty(),
             "the VS Code grammar highlights words the language does not reserve \
-             (remove them from tools/vscode-afkd/syntaxes/afkd.tmLanguage.json, or \
+             (remove them from tools/vscode-afkd/syntaxes/afk.tmLanguage.json, or \
              allowlist them in this test if deliberate): {stale:?}"
         );
     }
@@ -3200,7 +3200,7 @@ mod tests {
         // requires an absolute one, and a blank override must not shadow); with no anchor at
         // all there is no directory — never a relative tree dropped into the CWD.
         //
-        // Per row: the default config is `<config dir>/daemon.afkd`, or the structured
+        // Per row: the default config is `<config dir>/daemon.afk`, or the structured
         // `HomeUnset` fault the CLI renders through the config banner; and all seven
         // per-daemon state files resolve under the state directory and nowhere else, the run
         // corpus moving **with** them. Three of the leaves (`claims.json`,
@@ -3297,7 +3297,7 @@ mod tests {
                 "{anchors:?}"
             );
             match (&config_dir, default_config) {
-                (Some(dir), Ok(path)) => assert_eq!(path, dir.join("daemon.afkd"), "{anchors:?}"),
+                (Some(dir), Ok(path)) => assert_eq!(path, dir.join("daemon.afk"), "{anchors:?}"),
                 (None, Err(err)) => assert!(
                     matches!(
                         err,
@@ -3445,7 +3445,7 @@ mod tests {
         // structured error naming the offending path, in its Display too.
         let home = tempfile::TempDir::new().expect("tempdir");
         let config_dir = config_dir_in(home.path());
-        let config = config_dir.join("daemon.afkd");
+        let config = config_dir.join("daemon.afk");
         let skills = config_dir.join(SKILLS_SUBDIR_LEAF);
         bootstrap_into(&config_dir).expect("fresh bootstrap succeeds");
         assert_eq!(
@@ -3492,10 +3492,10 @@ mod tests {
         let edited = tempfile::TempDir::new().expect("tempdir");
         let edited_dir = config_dir_in(edited.path());
         std::fs::create_dir_all(&edited_dir).expect("mk the config dir");
-        std::fs::write(edited_dir.join("daemon.afkd"), "# my own edited config\n").expect("write");
+        std::fs::write(edited_dir.join("daemon.afk"), "# my own edited config\n").expect("write");
         bootstrap_into(&edited_dir).expect("bootstrap over an existing config");
         assert_eq!(
-            std::fs::read_to_string(edited_dir.join("daemon.afkd")).unwrap(),
+            std::fs::read_to_string(edited_dir.join("daemon.afk")).unwrap(),
             "# my own edited config\n",
             "the user's config is untouched"
         );
@@ -3531,7 +3531,7 @@ mod tests {
         };
         [
             (
-                "daemon.afkd",
+                "daemon.afk",
                 format!(
                     r#"import "afkd"; import "service:interval"
 
@@ -3559,7 +3559,7 @@ mod tests {
                 ),
             ),
             (
-                "ops/ops.afkd",
+                "ops/ops.afk",
                 format!(
                     r#"import "afkd"; import "service:interval"
 
@@ -3752,8 +3752,8 @@ mod tests {
         // A lint finding never keeps a config from running: a queue paused at capacity 0, in
         // a file of main beside the entry file, builds Ready.
         let (_dir, path) = write_tree(&[
-            ("daemon.afkd", service_src("interval", "every 1s")),
-            ("queues.afkd", "hold :: queue { capacity 0 }\n".to_owned()),
+            ("daemon.afk", service_src("interval", "every 1s")),
+            ("queues.afk", "hold :: queue { capacity 0 }\n".to_owned()),
         ]);
         match build_reload(
             &ProviderRegistry::builtin(),
@@ -3812,7 +3812,7 @@ mod tests {
                 bwrap_available(),
             ),
         ] {
-            let (_dir, path) = write_tree(&[("daemon.afkd", src.clone())]);
+            let (_dir, path) = write_tree(&[("daemon.afk", src.clone())]);
             let build = build_reload(
                 &ProviderRegistry::builtin(),
                 &path,
@@ -4043,7 +4043,7 @@ role = "worker"
              _ = keyed(\"again\\nover two lines\")\n  }}\n}}\n",
             testconfig::kind_imports("daily")
         );
-        let (_dir, entry) = write_tree(&[("daemon.afkd", src)]);
+        let (_dir, entry) = write_tree(&[("daemon.afk", src)]);
         let report = validate_report(&entry, &ProviderRegistry::builtin());
         assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
@@ -4055,18 +4055,18 @@ role = "worker"
         // the entry file, then zeta.
         let (dir, entry) = write_tree(&[
             (
-                "daemon.afkd",
+                "daemon.afk",
                 "import \"zeta\"\nimport \"alpha\"\n\nENTRY :: nope_main\n",
             ),
-            ("zeta/z.afkd", "ZETA :: nope_z\n"),
-            ("alpha/a.afkd", "# 媒体\n\nALPHA :: nope_a\n"),
+            ("zeta/z.afk", "ZETA :: nope_z\n"),
+            ("alpha/a.afk", "# 媒体\n\nALPHA :: nope_a\n"),
         ]);
         let report = validate_report(&entry, &ProviderRegistry::builtin());
         let at = |rel: &str, line: usize| format!("{}:{line}", dir.path().join(rel).display());
         let found: Vec<String> = report.errors.iter().map(Finding::location).collect();
         let index = |loc: String| found.iter().position(|f| *f == loc).expect("found");
         assert!(
-            index(at("zeta/z.afkd", 1)) < index(at("alpha/a.afkd", 1)),
+            index(at("zeta/z.afk", 1)) < index(at("alpha/a.afk", 1)),
             "the load finds zeta first, so the card's order is its own: {found:#?}"
         );
         let root = entry.display().to_string();
@@ -4075,10 +4075,10 @@ role = "worker"
         assert_eq!(
             locs,
             [
-                at("alpha/a.afkd", 1),
-                at("alpha/a.afkd", 3),
-                at("daemon.afkd", 4),
-                at("zeta/z.afkd", 1),
+                at("alpha/a.afk", 1),
+                at("alpha/a.afk", 3),
+                at("daemon.afk", 4),
+                at("zeta/z.afk", 1),
             ],
             "{:#?}",
             card.rows
@@ -4089,7 +4089,7 @@ role = "worker"
     fn v2_groups_are_packages_and_main_is_top_level() {
         // The e2e's v2 tree: `main` importing `tools`.
         let entry =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afkd");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afk");
         let config = load(entry, &ProviderRegistry::builtin()).expect("loads");
         let groups: Vec<(&str, &str)> = config
             .services
@@ -4107,7 +4107,7 @@ role = "worker"
 
         let daemon = |block: &str| {
             let (dir, entry) =
-                write_tree(&[("daemon.afkd", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
+                write_tree(&[("daemon.afk", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
             let config = load(&entry, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("`{block}` loads: {e}"));
             (dir, entry, config)
@@ -4143,7 +4143,7 @@ role = "worker"
         // scratch dir and still binds it read-write.
         let (_dir, entry, plugins) = afkd_plugin_host::testutil::installed_tree(&[
             (
-                "daemon.afkd",
+                "daemon.afk",
                 r#"import "afkd"
 
 import "@acme/kanban"
@@ -4175,7 +4175,7 @@ develop :: service(kanban) {
 }
 "#,
             ),
-            ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
+            ("plugins/@examples/web_ui.afk", "token \"s3cret — 日本\"\n"),
         ]);
         let outcome = configload::collecting(&entry, &plugins, agents());
         assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);

@@ -1,0 +1,89 @@
+// case: fail
+// spec: 5.2, 6.3
+// A proc a constant calls runs at load only when it, and every proc it calls, only
+// computes: the std functions that run at load are its only calls of std, and the clock,
+// files, the shell, `path.home` and the rest are not among them. Anything else is one error
+// at the call, naming what it reaches, where, and through which procs; a branch the load
+// would not take counts too.
+import "afkd"; import "std:env"; import "std:fs"; import "std:path"; import "std:time"
+import "agent:claude"
+
+builder :: claude.agent()
+
+Hooks :: schema { on_done: proc() }
+quiet :: Hooks { }
+gate :: proc() { }
+
+probe :: proc() -> str {
+  r := sh("uname -n") ?? fail("uname failed")
+  r.stdout
+}
+via_probe :: proc() -> str {
+  probe()
+}
+reads_file :: proc() -> str {
+  fs.read_file("/etc/hostname") ?? ""
+}
+asks :: proc() -> str {
+  reply := builder("name this host") ?? "日本 ✓"
+  reply
+}
+dollar :: proc() -> str {
+  $ uname -n
+  "done"
+}
+scoped :: proc() -> str {
+  with fs.lock("/tmp/deploy.lock") {
+    $ echo held
+  }
+  "done"
+}
+split :: proc() -> str {
+  parallel {
+    $ echo a
+    $ echo b
+  }
+  "done"
+}
+stamp :: proc() -> str {
+  "#{time.now()}"
+}
+local_def :: proc() -> int {
+  WIDTH :: 3
+  WIDTH
+}
+calls_a_value :: proc(hook: proc()) -> int {
+  hook()
+  1
+}
+calls_a_slot :: proc() -> int {
+  quiet.on_done()
+  1
+}
+untaken :: proc() -> str {
+  if env.get("NEVER_SET_日本") != nil {
+    $ echo never
+  }
+  "computed"
+}
+via_stamp :: proc() -> str {
+  stamp()
+}
+home :: proc() -> str {
+  path.home() ?? "/root"
+}
+
+A :: via_probe() // error: via_probe() cannot run at load: it reaches sh at daemon.afk:18, through via_probe -> probe // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
+B :: probe() // error: probe() cannot run at load: it reaches sh at daemon.afk:18 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
+C :: reads_file() // error: reads_file() cannot run at load: it reaches fs.read_file at daemon.afk:25 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run fs.read_file in a slot
+D :: asks() // error: asks() cannot run at load: it reaches agent "builder" at daemon.afk:28 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run agent "builder" in a slot
+E :: dollar() // error: dollar() cannot run at load: it reaches a `$` command at daemon.afk:32 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run a `$` command in a slot
+F :: scoped() // error: scoped() cannot run at load: it reaches a `with` at daemon.afk:36 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run a `with` in a slot
+G :: split() // error: split() cannot run at load: it reaches a `parallel` at daemon.afk:42 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run a `parallel` in a slot
+H :: stamp() // error: stamp() cannot run at load: it reaches time.now at daemon.afk:49 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run time.now in a slot
+I :: local_def() // error: local_def() cannot run at load: it reaches the local definition WIDTH at daemon.afk:52 // hint: a proc called at load declares no local definitions: move WIDTH to the top level
+J :: calls_a_value(gate) // error: calls_a_value() cannot run at load: it reaches the proc value hook at daemon.afk:56 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run the proc value hook in a slot
+K :: calls_a_slot() // error: calls_a_slot() cannot run at load: it reaches the proc value quiet.on_done at daemon.afk:60 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run the proc value quiet.on_done in a slot
+L :: untaken() // error: untaken() cannot run at load: it reaches a `$` command at daemon.afk:65 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run a `$` command in a slot
+M :: via_stamp() // error: via_stamp() cannot run at load: it reaches time.now at daemon.afk:49, through via_stamp -> stamp // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run time.now in a slot
+N :: home() // error: home() cannot run at load: it reaches path.home at daemon.afk:73 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run path.home in a slot

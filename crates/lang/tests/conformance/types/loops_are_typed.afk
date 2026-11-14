@@ -1,0 +1,21 @@
+// case: fail
+// spec: 5.1
+import "afkd"
+
+ROOTS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
+
+deploy :: proc(n: int, site: afkd.Service) {
+  for i in 0..<"3" { // error: expected int, found str // hint: write 3 without quotes
+    $ echo #{i}
+  }
+  for name, root in ROOTS {
+    $ echo #{name} #{root}
+    afkd.set_capacity(name, root) // error: expected int, found str // note: parameter capacity of afkd.set_capacity takes an int // note: "root" is a str, declared here (daemon.afk:11) // warning: the Result[nil, afkd.Daemon_Error] that afkd.set_capacity returns is never used // hint: match it, as in match afkd.set_capacity(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = afkd.set_capacity(…)
+  }
+  for x in n { // error: cannot iterate an int // hint: a for iterates a list, a map or a range such as 0..<n
+    $ echo #{x}
+  }
+  for i, j in 0..<n { // error: a range binds one name // hint: bind one name: for i in …
+    $ echo #{i}
+  }
+}

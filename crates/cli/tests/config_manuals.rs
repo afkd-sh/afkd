@@ -5,18 +5,18 @@
 //!
 //! Both are prose, so nothing but a test keeps them honest. Four properties are
 //! machine-checked here, each over the page set its claim is about: the snippet gate (1)
-//! over [`SNIPPET_PAGES`] — every published page whose `conf` or `afkd` fences are real
+//! over [`SNIPPET_PAGES`] — every published page whose `conf` or `afk` fences are real
 //! config, so `README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/getting-started.md`,
 //! `docs/glossary.md`, `docs/plugins.md`, `docs/language/overview.md`,
 //! `docs/language/guide.md` and `docs/language/reference.md` join the two manuals — the
 //! key-inventory pair (2, 3) over [`MANUALS`], with 2's language half over
 //! [`LANGUAGE_PAGES`], and property 4 `llms.txt`-only for the reason given:
 //!
-//! 1. **Every ```` ```conf ```` and ```` ```afkd ```` block in [`SNIPPET_PAGES`] is config
+//! 1. **Every ```` ```conf ```` and ```` ```afk ```` block in [`SNIPPET_PAGES`] is config
 //!    language v2 that `afkd validate` accepts**, and each block declares its own shape
-//!    in-band. The two tags are read alike; the language pages write `afkd`. A fence
+//!    in-band. The two tags are read alike; the language pages write `afk`. A fence
 //!    with no comment above it is a **complete** file, validated byte-for-byte as the
-//!    entry file `daemon.afkd`, so it carries its own imports, and no `package` line:
+//!    entry file `daemon.afk`, so it carries its own imports, and no `package` line:
 //!    no file has one, since its directory names its package. A
 //!    partial one carries `<!-- validate: <shape> -->` on the line immediately above the
 //!    fence — invisible in the rendered page, never part of the fence info string — and
@@ -30,17 +30,17 @@
 //!    file first, each fence's package the directory of its PATH ([`validation_units`]); and a
 //!    `companion` fence is a plugin's config file. An unknown directive, an orphaned one, a
 //!    `file` fence outside a tree, a path a tree cannot hold, and an unbalanced `each`
-//!    alternative are all hard failures rather than silent skips, and so is an `afkd` fence
-//!    whose info string is neither `afkd` nor `afkd fragment`. Blocks fenced as
+//!    alternative are all hard failures rather than silent skips, and so is an `afk` fence
+//!    whose info string is neither `afk` nor `afk fragment`. Blocks fenced as
 //!    ```` ```text ```` are grammar sketches, shell transcripts and wire samples, and
-//!    ```` ```afkd fragment ```` ones are code that cannot stand alone; neither is
+//!    ```` ```afk fragment ```` ones are code that cannot stand alone; neither is
 //!    validated. The *real binary* is the oracle rather than an in-process load, because
 //!    it is what an operator runs. The shapes, the frames, the stand-in plugins and the fence
 //!    scanner live in `afkd_lang::fence`, which the site's in-browser checker runs too, so
 //!    the in-process check of the same fences ([`fence::check`]) is held to the same
 //!    corpus here: what the browser shows a reader is what this test accepts.
 //!    **Every such fence is also in `afkd fmt`'s style**, and so is every
-//!    ```` ```afkd fragment ```` one: its text is exactly what [`fence::format_block`] prints
+//!    ```` ```afk fragment ```` one: its text is exactly what [`fence::format_block`] prints
 //!    for it, formatted inside the frame its shape is checked in with only its own lines
 //!    compared, a fragment in the first frame it parses in. A fragment that parses in none
 //!    is named in [`UNFORMATTED_FRAGMENTS`]. `AFKD_BLESS=1` writes `afkd fmt`'s text back
@@ -90,7 +90,7 @@ use afkd_lang::schema::{self, ValueType};
 use afkd_lang::FormatError;
 
 use crate::common::{
-    config_dir, daemon_afkd, dir_with_config, run_subcommand, run_subcommand_args,
+    config_dir, daemon_afk, dir_with_config, run_subcommand, run_subcommand_args,
     run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE, NEUTRAL,
 };
 
@@ -153,7 +153,7 @@ const PLUGINS_MD: &str = include_str!(concat!(
     "/../../docs/plugins.md"
 ));
 
-/// The language overview, which tours the language one complete ```` ```afkd ```` example
+/// The language overview, which tours the language one complete ```` ```afk ```` example
 /// per section.
 const OVERVIEW_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -201,7 +201,7 @@ const ALLOWED_HOME_PATHS: &[&str] = &[
     // tier.
     "~/.config/afkd",
     "~/.config/afkd/",
-    "~/.config/afkd/daemon.afkd",
+    "~/.config/afkd/daemon.afk",
     "~/.config/afkd/plugins/",
     "~/.config/afkd/skills",
     // State family: the directory — the run corpus's parent too, since the data family is
@@ -253,9 +253,8 @@ const SWEEP_EXEMPT: &[&str] = &[
 /// fixture spellings (`/home/u/.afkd/runs/…`) the placeholder prefixes miss.
 ///
 /// The bare `.afkd/` of ADR-0019's per-project namespace (`<service root>/.afkd/skills`,
-/// `work_dir/.afkd/runs`, `.afkd/worktrees/`, the `.afkd` file extension in the editor
-/// grammar) hangs off no such prefix, so it is deliberately **not** matched — it is a
-/// different directory that did not move, and needs no allowlist.
+/// `work_dir/.afkd/runs`, `.afkd/worktrees/`) hangs off no such prefix, so it is deliberately
+/// **not** matched — it is a different directory that did not move, and needs no allowlist.
 const HOME_ANCHORS: &[&str] = &["~/", "$HOME/", "<home>/", "<afkd-home>/", "/home/"];
 
 /// The socket's retired leaf (ADR-0060 §4 as amended by ADR-0075: the containing directory
@@ -287,7 +286,7 @@ const RETIRED_LEAF_DENIERS: &[&str] = &[
 /// examples — so the snippet test cannot pass vacuously against a file that lost some.
 const MIN_CONF_SNIPPETS: usize = 15;
 
-/// Every published page whose ```` ```conf ```` or ```` ```afkd ```` fences are real
+/// Every published page whose ```` ```conf ```` or ```` ```afk ```` fences are real
 /// config, with the floor each must keep so a page that loses its examples reds instead of
 /// passing on an empty set. All are shipped to a reader: `llms.txt` wholesale, `README.md` as
 /// the repository's front door, and the rest onto afkd.sh, which publishes the manual pages, so
@@ -315,7 +314,7 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // the companion's settings file; `e2e_plugin_docs.rs` runs the guide's own plugins'
     // fences live.
     ("docs/plugins.md", PLUGINS_MD, 7),
-    // One `afkd` fence per section of the tour, the package tree's two files among them;
+    // One `afk` fence per section of the tour, the package tree's two files among them;
     // the handle-types, sessions and tracker-plugin fences import the made-up `@acme/kanban`.
     ("docs/language/overview.md", OVERVIEW_MD, 67),
     // The reference's examples, every one a fence that loads: a construct that does not
@@ -693,14 +692,14 @@ fn denial_unit(shape: Shape) -> Unit {
             fence("import \"tools\"\n", Some(ENTRY_FILE)),
             fence(
                 "nightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
-                Some("tools/tools.afkd"),
+                Some("tools/tools.afk"),
             ),
         ]),
         Shape::Companion => Unit::Fence(fence("port 8080\nfrobnicate 3\n", None)),
     }
 }
 
-/// One extracted ```` ```conf ```` or ```` ```afkd ```` block: where it sits, what it
+/// One extracted ```` ```conf ```` or ```` ```afk ```` block: where it sits, what it
 /// holds, and whether its lines are mutually-exclusive alternatives.
 #[derive(Clone, Debug)]
 struct Snippet {
@@ -732,16 +731,16 @@ struct Directive {
 const DIRECTIVE_OPEN: &str = "<!-- validate:";
 
 /// The opening fence lines of a validated block. The two tags are read alike: `conf` is
-/// what the manuals write, `afkd` what the language pages write.
-const VALIDATED_OPENERS: &[&str] = &["```conf", "```afkd"];
+/// what the manuals write, `afk` what the language pages write.
+const VALIDATED_OPENERS: &[&str] = &["```conf", "```afk"];
 
 /// The opening fence line of code that cannot stand alone, which a language page marks as
 /// such rather than framing it in a directive. Known, and never validated, like `text`.
-const AFKD_FRAGMENT: &str = "```afkd fragment";
+const AFK_FRAGMENT: &str = "```afk fragment";
 
-/// Extracts every ```` ```conf ```` and ```` ```afkd ```` block from `page`, with the shape
-/// declared above it. The info string must be exactly `conf` or `afkd`, so ```` ```text ````
-/// sketches and [`AFKD_FRAGMENT`] fences are skipped; any other `afkd…` info string is a
+/// Extracts every ```` ```conf ```` and ```` ```afk ```` block from `page`, with the shape
+/// declared above it. The info string must be exactly `conf` or `afk`, so ```` ```text ````
+/// sketches and [`AFK_FRAGMENT`] fences are skipped; any other `afk…` info string is a
 /// failure, so a mistyped tag cannot drop a fence from the gate unseen.
 ///
 /// Fallible rather than panicking: the structural rejections (an unknown directive, an
@@ -768,10 +767,10 @@ fn conf_snippets(page: &str, doc: &str) -> Result<Vec<Snippet>, String> {
                     open = Some((idx + 1, directive, Vec::new()));
                 } else if let Some((at, _)) = pending {
                     return Err(orphan_directive(page, at));
-                } else if trimmed.starts_with("```afkd") && trimmed != AFKD_FRAGMENT {
+                } else if trimmed.starts_with("```afk") && trimmed != AFK_FRAGMENT {
                     return Err(format!(
-                        "{page}:{}: unknown fence info string `{}` — an `afkd` fence is \
-                         ```afkd, validated, or ```afkd fragment, which is not",
+                        "{page}:{}: unknown fence info string `{}` — an `afk` fence is \
+                         ```afk, validated, or ```afk fragment, which is not",
                         idx + 1,
                         &trimmed[3..]
                     ));
@@ -800,7 +799,7 @@ fn conf_snippets(page: &str, doc: &str) -> Result<Vec<Snippet>, String> {
     }
     if let Some((start, ..)) = open {
         return Err(format!(
-            "{page} has an unclosed ```conf or ```afkd fence opened at :{start}"
+            "{page} has an unclosed ```conf or ```afk fence opened at :{start}"
         ));
     }
     if let Some((at, _)) = pending {
@@ -810,13 +809,13 @@ fn conf_snippets(page: &str, doc: &str) -> Result<Vec<Snippet>, String> {
 }
 
 /// The failure for a `<!-- validate: … -->` line that is not immediately above a
-/// ```` ```conf ```` or ```` ```afkd ```` fence — a mistyped fence, or an
-/// [`AFKD_FRAGMENT`] that is never validated, must not leave a directive silently doing
+/// ```` ```conf ```` or ```` ```afk ```` fence — a mistyped fence, or an
+/// [`AFK_FRAGMENT`] that is never validated, must not leave a directive silently doing
 /// nothing.
 fn orphan_directive(page: &str, at: usize) -> String {
     format!(
         "{page}:{at}: a `{DIRECTIVE_OPEN} … -->` line must sit immediately above a \
-         ```conf or ```afkd fence — this one does not, so it silently governs nothing"
+         ```conf or ```afk fence — this one does not, so it silently governs nothing"
     )
 }
 
@@ -843,7 +842,7 @@ fn parse_directive(page: &str, at: usize, line: &str) -> Result<Directive, Strin
             [path] => match tree_path_fault(path) {
                 Some(why) => Err(format!(
                     "{page}:{at}: `file {path}` is not a path in the config tree ({why}) — \
-                     write a relative path ending in `.afkd`"
+                     write a relative path ending in `.afk`"
                 )),
                 None => Ok(Directive {
                     shape: Shape::File,
@@ -909,8 +908,8 @@ enum Unit {
 }
 
 /// Groups a page's fences into what is validated together: each fence on its own, except
-/// that a `file daemon.afkd` fence opens a package tree the `file` fences after it join —
-/// until the next `conf` fence that is not a `file` one, or the next `file daemon.afkd`.
+/// that a `file daemon.afk` fence opens a package tree the `file` fences after it join —
+/// until the next `conf` fence that is not a `file` one, or the next `file daemon.afk`.
 /// Prose and `text` fences may sit between a tree's files, which is how a manual shows
 /// the layout of the tree it is building.
 ///
@@ -1023,7 +1022,7 @@ fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
         std::fs::write(&path, text).expect("write the file");
     }
     assert!(
-        daemon_afkd(home.path()).is_file(),
+        daemon_afk(home.path()).is_file(),
         "every check writes the entry file, or `validate` would load nothing"
     );
     let out = run_subcommand(home.path(), "validate");
@@ -1116,7 +1115,7 @@ fn check_unit(page: &str, unit: &Unit) -> Result<(), String> {
     Ok(())
 }
 
-/// The `afkd fragment` fences `afkd fmt` cannot format, as `(page, the fence's first
+/// The `afk fragment` fences `afkd fmt` cannot format, as `(page, the fence's first
 /// non-blank line)`. A fragment is formatted in the first frame it parses in, a whole file
 /// and then a slot's statements; one that parses in neither is left as written, and must be
 /// named here, so none is skipped unseen. Empty: every fragment the pages hold formats.
@@ -1254,7 +1253,7 @@ fn format_leg(page: &str, snippet: &Snippet) -> Vec<Drift> {
     drifts
 }
 
-/// Every [`AFKD_FRAGMENT`] fence of `page`, as `(1-based line of its opening fence, body)`,
+/// Every [`AFK_FRAGMENT`] fence of `page`, as `(1-based line of its opening fence, body)`,
 /// the body newline-terminated.
 fn fragment_fences(page: &str, doc: &str) -> Result<Vec<(usize, String)>, String> {
     let mut out = Vec::new();
@@ -1262,7 +1261,7 @@ fn fragment_fences(page: &str, doc: &str) -> Result<Vec<(usize, String)>, String
     for (idx, line) in doc.lines().enumerate() {
         let trimmed = line.trim_end();
         match &mut open {
-            None if trimmed == AFKD_FRAGMENT => open = Some((idx + 1, Vec::new())),
+            None if trimmed == AFK_FRAGMENT => open = Some((idx + 1, Vec::new())),
             None => {}
             Some((start, body)) if trimmed == "```" => {
                 out.push((*start, format!("{}\n", body.join("\n"))));
@@ -1273,13 +1272,13 @@ fn fragment_fences(page: &str, doc: &str) -> Result<Vec<(usize, String)>, String
     }
     match open {
         Some((start, _)) => Err(format!(
-            "{page} has an unclosed ```afkd fragment fence opened at :{start}"
+            "{page} has an unclosed ```afk fragment fence opened at :{start}"
         )),
         None => Ok(out),
     }
 }
 
-/// The formatting leg of `page`'s [`AFKD_FRAGMENT`] fences: each one formatted in the first
+/// The formatting leg of `page`'s [`AFK_FRAGMENT`] fences: each one formatted in the first
 /// frame it parses in — a whole file, then a slot's statements — must already be in
 /// `afkd fmt`'s style. One that parses in neither must be in `exempt`, and one in `exempt`
 /// that parses is a stale entry.
@@ -1303,7 +1302,7 @@ fn fragment_leg(page: &str, doc: &str, exempt: &[(&str, &str)]) -> Result<Vec<Dr
         match (frame, listed) {
             (None, true) => {}
             (None, false) => drifts.push(message(format!(
-                "{at}: `afkd fmt` cannot parse this `afkd fragment` fence as a whole file or as \
+                "{at}: `afkd fmt` cannot parse this `afk fragment` fence as a whole file or as \
                  a slot's statements, and it is not in `UNFORMATTED_FRAGMENTS` — make it \
                  parse, or add `({page:?}, {first:?})` there to leave it as written; it opens \
                  with\n  {first}"
@@ -1583,7 +1582,7 @@ fn check_unit_in_process(page: &str, unit: &Unit, plugins: &fence::Plugins) -> R
     Ok(())
 }
 
-/// Every `.afkd` file of gallery lesson `slug`, as a package tree's `(path, text)` from
+/// Every `.afk` file of gallery lesson `slug`, as a package tree's `(path, text)` from
 /// the lesson's directory, the entry file first.
 fn lesson_tree(slug: &str) -> Vec<(String, String)> {
     fn walk(root: &Path, dir: &Path, into: &mut Vec<(String, String)>) {
@@ -1593,7 +1592,7 @@ fn lesson_tree(slug: &str) -> Vec<(String, String)> {
             let path = entry.expect("a readable dir entry").path();
             if path.is_dir() {
                 walk(root, &path, into);
-            } else if path.extension().is_some_and(|ext| ext == "afkd") {
+            } else if path.extension().is_some_and(|ext| ext == "afk") {
                 let rel = path.strip_prefix(root).expect("under the lesson");
                 let rel = rel
                     .components()
@@ -1654,7 +1653,7 @@ fn every_conf_snippet_and_lesson_checks_clean_in_process() {
     );
 }
 
-/// Every `.afkd` package file the repo ships or tests with: under `examples/`, each
+/// Every `.afk` package file the repo ships or tests with: under `examples/`, each
 /// crate's `tests/fixtures/` and the app's `assets/`, sorted. A settings-only file, anything
 /// under a `plugins/` directory, takes no imports and is left out.
 fn repo_package_files() -> Vec<PathBuf> {
@@ -1668,7 +1667,7 @@ fn repo_package_files() -> Vec<PathBuf> {
                 if path.file_name().is_some_and(|name| name != "plugins") {
                     walk(&path, into);
                 }
-            } else if path.extension().is_some_and(|ext| ext == "afkd") {
+            } else if path.extension().is_some_and(|ext| ext == "afk") {
                 into.push(path);
             }
         }
@@ -1754,7 +1753,7 @@ fn reads_text(line: &str) -> bool {
 
 #[test]
 fn no_manual_reads_a_reply_s_text() {
-    // A reply's answer is its `value` (lang-v2 §9.3), read one way: no afkd fence of a
+    // A reply's answer is its `value` (lang-v2 §9.3), read one way: no afk fence of a
     // published page or the spec reads `.text` off a value, the spec's unvalidated
     // untagged fences included, and no field table gives a reply a `text` row.
     let pages: &[(&str, &str)] = &[
@@ -1779,7 +1778,7 @@ fn no_manual_reads_a_reply_s_text() {
                 continue;
             }
             let read = match fence {
-                Some("" | "afkd" | "conf") => reads_text(line),
+                Some("" | "afk" | "conf") => reads_text(line),
                 Some(_) => false,
                 None => line.trim_start().starts_with("| `text` "),
             };
@@ -1807,7 +1806,7 @@ fn no_manual_reads_a_reply_s_text() {
 }
 
 #[test]
-fn no_repo_afkd_file_or_fence_lacks_a_std_import() {
+fn no_repo_afk_file_or_fence_lacks_a_std_import() {
     // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
     // and no package file it ships or tests with lacks one or writes a retired spelling,
     // so nothing a reader copies fails to load for it. Other errors are other tests'
@@ -1823,7 +1822,7 @@ fn no_repo_afkd_file_or_fence_lacks_a_std_import() {
 }
 
 #[test]
-fn no_repo_afkd_file_or_fence_imports_a_service_kind_from_core() {
+fn no_repo_afk_file_or_fence_imports_a_service_kind_from_core() {
     // The service kinds are the `service` collection (lang-v2 §3.4): no fence of a snippet
     // page and no package file the repo ships or tests with imports one from `core`.
     let moved = found_in_repo(afkd_lang::imports_a_service_kind_from_core);
@@ -1836,7 +1835,7 @@ fn no_repo_afkd_file_or_fence_imports_a_service_kind_from_core() {
 }
 
 #[test]
-fn no_repo_afkd_file_or_fence_imports_the_library_from_core() {
+fn no_repo_afk_file_or_fence_imports_the_library_from_core() {
     // The library is the `std` collection (lang-v2 §3.4, §14): no fence of a snippet page and
     // no package file the repo ships or tests with imports one of its packages from `core`.
     let moved = found_in_repo(afkd_lang::imports_the_library_from_core);
@@ -1849,7 +1848,7 @@ fn no_repo_afkd_file_or_fence_imports_the_library_from_core() {
 }
 
 #[test]
-fn no_repo_afkd_file_or_fence_writes_core() {
+fn no_repo_afk_file_or_fence_writes_core() {
     // The runtime's own package is `afkd` (lang-v2 §3.4, §14): no fence of a snippet page and
     // no package file the repo ships or tests with imports `core` or `core:daemon`, writes a
     // `core.<Type>` or reads a daemon call off `daemon`.
@@ -1864,7 +1863,7 @@ fn no_repo_afkd_file_or_fence_writes_core() {
 }
 
 #[test]
-fn no_repo_afkd_file_or_fence_writes_a_retired_agent_spelling() {
+fn no_repo_afk_file_or_fence_writes_a_retired_agent_spelling() {
     // The agent kinds are the `agent` collection, a reply type is written in brackets and a
     // conversation is made by `claude.session` (lang-v2 §3.4, §9.3, §9.5): no fence of a
     // snippet page and no package file the repo ships or tests with writes the old way.
@@ -1881,7 +1880,7 @@ fn no_repo_afkd_file_or_fence_writes_a_retired_agent_spelling() {
 }
 
 #[test]
-fn no_repo_afkd_file_or_fence_has_code_that_never_runs() {
+fn no_repo_afk_file_or_fence_has_code_that_never_runs() {
     // No fence, example, gallery lesson or fixture holds a statement after a `return`,
     // `break` or `fail(…)` that ends its block (lang-v2 §18.3): what a reader copies runs
     // every line it shows.
@@ -1895,7 +1894,7 @@ fn no_repo_afkd_file_or_fence_has_code_that_never_runs() {
 }
 
 #[test]
-fn no_repo_afkd_file_or_fence_writes_a_slot_without_proc() {
+fn no_repo_afk_file_or_fence_writes_a_slot_without_proc() {
     // No fence, example, gallery lesson or fixture writes a slot as `key(params) { … }`:
     // a slot is a setting whose value is a proc (lang-v2 §12.6), so what a reader copies
     // loads.
@@ -1909,7 +1908,7 @@ fn no_repo_afkd_file_or_fence_writes_a_slot_without_proc() {
 }
 
 #[test]
-fn no_repo_afkd_file_or_fence_takes_more_than_three_positionals() {
+fn no_repo_afk_file_or_fence_takes_more_than_three_positionals() {
     // No fence, example, gallery lesson or fixture declares a proc or a proc type with more
     // than three positional parameters (lang-v2 §18.3): what a reader copies passes `afkd
     // lint`. A proc of four, checked the same way, is found, so the scan is not vacuous.
@@ -1922,7 +1921,7 @@ fn no_repo_afkd_file_or_fence_takes_more_than_three_positionals() {
                  $ echo \"#{owner} ships #{tag} to #{site} — 日本\" #{dir}\n}\n"
             .to_owned(),
     };
-    let found = found_in_process("four.afkd", &four, &in_process_plugins(), too_many);
+    let found = found_in_process("four.afk", &four, &in_process_plugins(), too_many);
     assert_eq!(found.len(), 1, "a proc of four is found: {found:?}");
 
     let wide = found_in_repo(too_many);
@@ -1939,7 +1938,7 @@ fn no_repo_afkd_file_or_fence_takes_more_than_three_positionals() {
 fn every_conf_fence_is_in_afkd_fmt_style() {
     // The formatting leg of the snippet gate: every validated fence of every snippet page
     // is exactly what `afkd fmt` prints for it, formatted in the frame its shape is checked
-    // in with only its own lines compared, and so is every `afkd fragment` fence. With
+    // in with only its own lines compared, and so is every `afk fragment` fence. With
     // AFKD_BLESS=1 each fence a rewrite fixes is written back to its page instead; what no
     // rewrite fixes still fails.
     let bless_pages = std::env::var_os("AFKD_BLESS").is_some_and(|v| v == "1");
@@ -1975,7 +1974,7 @@ fn every_conf_fence_is_in_afkd_fmt_style() {
             .any(|(_, body)| first_line(&body) == *first);
         if !held {
             failures.push(format!(
-                "`({page:?}, {first:?})` is in `UNFORMATTED_FRAGMENTS`, but no `afkd fragment` \
+                "`({page:?}, {first:?})` is in `UNFORMATTED_FRAGMENTS`, but no `afk fragment` \
                  fence of {page} opens with that line — drop it from the list"
             ));
         }
@@ -2042,12 +2041,12 @@ fn one_extra_space_in_any_fence_fails_the_format_leg() {
 
 #[test]
 fn every_example_passes_afkd_fmt_check() {
-    // The gallery and the tour are `.afkd` files a reader copies whole, so the real
+    // The gallery and the tour are `.afk` files a reader copies whole, so the real
     // command holds them: `afkd fmt --check` over `examples/` changes nothing and says
     // nothing — and does say so of a lesson one space out of style.
     assert!(
         !example_config_files().is_empty(),
-        "no `.afkd` file was found under examples/"
+        "no `.afk` file was found under examples/"
     );
     let home = tempfile::TempDir::new().expect("tempdir");
     let examples = format!("{REPO_ROOT}/examples");
@@ -2067,7 +2066,7 @@ fn every_example_passes_afkd_fmt_check() {
     let lesson = home.path().join("06-sandbox");
     std::fs::create_dir_all(&lesson).expect("mk the lesson dir");
     let written = std::fs::read_to_string(
-        PathBuf::from(REPO_ROOT).join("examples/gallery/06-sandbox/daemon.afkd"),
+        PathBuf::from(REPO_ROOT).join("examples/gallery/06-sandbox/daemon.afk"),
     )
     .expect("read the sandbox lesson");
     std::fs::write(lesson.join(ENTRY_FILE), with_an_extra_space(&written))
@@ -2320,7 +2319,7 @@ fn example_config_files() -> Vec<PathBuf> {
                 if path != root.join("plugins") {
                     walk(root, &path, into);
                 }
-            } else if path.extension().is_some_and(|ext| ext == "afkd") {
+            } else if path.extension().is_some_and(|ext| ext == "afk") {
                 into.push(path);
             }
         }
@@ -2710,12 +2709,12 @@ fn the_fence_scanner_refuses_every_malformed_page() {
     // hard failure that names the page and the line — never prose, never a fence silently
     // dropped from the gate or validated as something the page does not show. Covered:
     // the directive vocabulary cannot be extended by typo; a directive must govern the
-    // fence right below it; an `afkd` info string is `afkd` or `afkd fragment`; a `file`
+    // fence right below it; an `afk` info string is `afk` or `afk fragment`; a `file`
     // fence joins a tree, once per path, at a path a tree can hold; an `each` fence splits
     // only where every alternative is one line; and every fence closes.
     let fence = "```conf\nheavy :: queue { capacity 2 }\n```\n";
-    let entry = "<!-- validate: file daemon.afkd -->\n```conf\nimport \"tools\"\n```\n";
-    let tools = "<!-- validate: file tools/tools.afkd -->\n```conf\nnightly :: 1\n```\n";
+    let entry = "<!-- validate: file daemon.afk -->\n```conf\nimport \"tools\"\n```\n";
+    let tools = "<!-- validate: file tools/tools.afk -->\n```conf\nnightly :: 1\n```\n";
     let mut rows: Vec<(String, &str, &str)> = Vec::new();
     for (directive, needle) in [
         (
@@ -2731,19 +2730,19 @@ fn the_fence_scanner_refuses_every_malformed_page() {
         ("<!-- validate: decl steps each -->", "more words than"),
         ("<!-- validate: file -->", "`file` names no path"),
         (
-            "<!-- validate: file a.afkd b.afkd -->",
+            "<!-- validate: file a.afk b.afk -->",
             "more words than `file PATH`",
         ),
         ("<!-- validate: companion each -->", "one whole file"),
-        ("<!-- validate: file ../x.afkd -->", "climbs out"),
-        ("<!-- validate: file /etc/afkd/x.afkd -->", "absolute"),
+        ("<!-- validate: file ../x.afk -->", "climbs out"),
+        ("<!-- validate: file /etc/afkd/x.afk -->", "absolute"),
         (
             "<!-- validate: file tools/notes.conf -->",
-            "does not end in `.afkd`",
+            "does not end in `.afk`",
         ),
-        ("<!-- validate: file tools//x.afkd -->", "empty segment"),
+        ("<!-- validate: file tools//x.afk -->", "empty segment"),
         (
-            "<!-- validate: file x.afkd each -->",
+            "<!-- validate: file x.afk each -->",
             "`each` does not combine with `file`",
         ),
     ] {
@@ -2757,7 +2756,7 @@ fn the_fence_scanner_refuses_every_malformed_page() {
         "\n<FENCE>",
         "```text\nname :: queue { capacity <n> }\n```\n<FENCE>",
         "<!-- validate: steps -->\n<FENCE>",
-        "```afkd fragment\ncoder(TASK)\n```\n<FENCE>",
+        "```afk fragment\ncoder(TASK)\n```\n<FENCE>",
         "",
     ] {
         let page = format!(
@@ -2767,11 +2766,11 @@ fn the_fence_scanner_refuses_every_malformed_page() {
         rows.push((page, "page.md:3:", "must sit immediately above"));
     }
     for info in [
-        "```afkd fragments",
-        "```afkd  fragment",
-        "```afkd title=\"daemon.afkd\"",
-        "```afkd conf",
-        "```afkdx",
+        "```afk fragments",
+        "```afk  fragment",
+        "```afk title=\"daemon.afk\"",
+        "```afk conf",
+        "```afkx",
     ] {
         let page = format!("Prose.\n\n{info}\nheavy :: queue {{ capacity 2 }}\n```\n");
         rows.push((page, "page.md:3:", "unknown fence info string"));
@@ -2799,11 +2798,11 @@ fn the_fence_scanner_refuses_every_malformed_page() {
         "page.md:4:",
         "line 1 of an `each` fence is not brace-balanced",
     ));
-    // An unclosed `afkd` fence is the same failure as an unclosed `conf` one.
+    // An unclosed `afk` fence is the same failure as an unclosed `conf` one.
     rows.push((
-        "Prose.\n\n```afkd\nheavy :: queue\n".to_owned(),
+        "Prose.\n\n```afk\nheavy :: queue\n".to_owned(),
         "opened at :3",
-        "page.md has an unclosed ```conf or ```afkd fence",
+        "page.md has an unclosed ```conf or ```afk fence",
     ));
     for (page, at, needle) in &rows {
         let Err(err) = scan("page.md", page) else {
@@ -2826,8 +2825,8 @@ fn the_fence_scanner_refuses_every_malformed_page() {
             (Shape::Companion, false, None),
         ),
         (
-            "<!-- validate: file selfdev/pipeline.afkd -->",
-            (Shape::File, false, Some("selfdev/pipeline.afkd")),
+            "<!-- validate: file selfdev/pipeline.afk -->",
+            (Shape::File, false, Some("selfdev/pipeline.afk")),
         ),
     ] {
         let snippets =
@@ -2855,34 +2854,34 @@ fn extracted(page: &str, doc: &str) -> Vec<(usize, String, Shape, bool, Option<S
 }
 
 #[test]
-fn an_afkd_fence_is_extracted_like_a_conf_fence() {
-    // The language pages fence their examples as `afkd`, the manuals as `conf`; the gate
+fn an_afk_fence_is_extracted_like_a_conf_fence() {
+    // The language pages fence their examples as `afk`, the manuals as `conf`; the gate
     // reads both alike. Every fixture page — complete, `decl each`, empty, a package tree,
     // each directive — scans to the same snippets under either tag, so no shape, directive
-    // or line number behaves differently for an `afkd` page.
+    // or line number behaves differently for an `afk` page.
     let mut pages = vec![SYNTHETIC_PAGE.to_owned(), TREE_PAGE.to_owned()];
     for directive in [
         "<!-- validate: decl -->",
         "<!-- validate: steps -->",
         "<!-- validate: each -->",
         "<!-- validate: companion -->",
-        "<!-- validate: file selfdev/pipeline.afkd -->",
+        "<!-- validate: file selfdev/pipeline.afk -->",
     ] {
         pages.push(page_with_directive(directive));
     }
     for conf in &pages {
-        let afkd = conf.replace("```conf", "```afkd");
-        assert_ne!(&afkd, conf, "the fixture has no `conf` fence to retag");
+        let afk = conf.replace("```conf", "```afk");
+        assert_ne!(&afk, conf, "the fixture has no `conf` fence to retag");
         let want = extracted("synthetic.md", conf);
         assert_ne!(
             want,
             [] as [(usize, String, Shape, bool, Option<String>); 0]
         );
-        assert_eq!(extracted("synthetic.md", &afkd), want, "retagged:\n{afkd}");
+        assert_eq!(extracted("synthetic.md", &afk), want, "retagged:\n{afk}");
     }
 
     // One page may mix the two, and a tree may span them.
-    let mixed = TREE_PAGE.replacen("```conf", "```afkd", 1);
+    let mixed = TREE_PAGE.replacen("```conf", "```afk", 1);
     let units = validation_units("tree.md", conf_snippets("tree.md", &mixed).expect("scans"))
         .expect("the page groups");
     check_unit("tree.md", &units[0]).unwrap_or_else(|failure| panic!("{failure}"));
@@ -2894,11 +2893,11 @@ fn an_afkd_fence_is_extracted_like_a_conf_fence() {
     );
 }
 
-/// A page with an `afkd fragment` between two validated fences: the fragment is a call
+/// A page with an `afk fragment` between two validated fences: the fragment is a call
 /// with no agent or service around it, which `afkd validate` would reject on its own.
 const FRAGMENT_PAGE: &str = r#"# Agents
 
-```afkd
+```afk
 coder :: claude.agent(
   timeout=1h,
 )
@@ -2906,20 +2905,20 @@ coder :: claude.agent(
 
 A call is a statement in a slot:
 
-```afkd fragment
+```afk fragment
 coder(`
   Implement task.md — keep it small, ünïcode and all.
   `
 )
 ```
 
-```afkd
+```afk
 TASK :: "Implement task.md"
 ```
 "#;
 
 #[test]
-fn an_afkd_fragment_fence_is_not_validated() {
+fn an_afk_fragment_fence_is_not_validated() {
     // A fragment is known rather than mistyped, so it is skipped like a `text` fence: the
     // fences on either side are still read, at their own lines, and nothing of the
     // fragment's body leaks into either.
@@ -2946,7 +2945,7 @@ fn an_afkd_fragment_fence_is_not_validated() {
 /// sketch of the layout and a line of prose between its files, then a second tree.
 const TREE_PAGE: &str = r#"Prose.
 
-<!-- validate: file daemon.afkd -->
+<!-- validate: file daemon.afk -->
 ```conf
 import "tools"
 ```
@@ -2954,10 +2953,10 @@ import "tools"
 The `tools` package is a directory of its own:
 
 ```text
-~/.config/afkd/tools/tools.afkd   the tools package's one file
+~/.config/afkd/tools/tools.afk   the tools package's one file
 ```
 
-<!-- validate: file tools/tools.afkd -->
+<!-- validate: file tools/tools.afk -->
 ```conf
 // ツール: a nightly job in its own package.
 import "afkd"
@@ -2971,7 +2970,7 @@ nightly :: service(interval) {
 }
 ```
 
-<!-- validate: file daemon.afkd -->
+<!-- validate: file daemon.afk -->
 ```conf
 limit :: 2
 ```
@@ -2998,8 +2997,8 @@ fn file_fences_form_one_tree() {
     assert_eq!(
         shape,
         [
-            vec![(4, "daemon.afkd"), (15, "tools/tools.afkd")],
-            vec![(29, "daemon.afkd")],
+            vec![(4, "daemon.afk"), (15, "tools/tools.afk")],
+            vec![(29, "daemon.afk")],
         ]
     );
     // The first tree is a real config: the entry file imports the package its sibling
@@ -3078,11 +3077,11 @@ fn an_each_fence_is_checked_one_alternative_at_a_time() {
     assert!(drifts[0].message.contains("drop `each`"));
 }
 
-/// A page of `afkd fragment` fences: statements out of style, statements in style, a
+/// A page of `afk fragment` fences: statements out of style, statements in style, a
 /// declaration in style, and code that parses in no frame.
 const FRAGMENTS_PAGE: &str = r#"# Fragments
 
-```afkd fragment
+```afk fragment
 reply := reviewer(`
   差分を確認して ✓
   `
@@ -3090,18 +3089,18 @@ reply := reviewer(`
 if reply.error != nil{ fail("échec") }
 ```
 
-```afkd fragment
+```afk fragment
 coder(`
   Implement task.md — keep it small, ünïcode and all.
   `
 )
 ```
 
-```afkd fragment
+```afk fragment
 TASK :: "Implement task.md"
 ```
 
-```afkd fragment
+```afk fragment
 nightly :: service(interval) {
   every 1h
 ```
@@ -3512,6 +3511,10 @@ const SHRINKING_PHRASES: &[&str] = &[
     "language v2",
 ];
 
+/// The name the pages called the language by before it took its own, `afk`: afkd is the
+/// daemon that runs it.
+const OLD_LANGUAGE_NAME: &str = "afkd language";
+
 /// Every [`SHRINKING_PHRASES`] hit in `doc`, as `(1-based line, phrase)`. A markdown link
 /// target is a path, not prose: `adr/0083-config-language-v2.md` keeps the name the record
 /// was filed under.
@@ -3552,6 +3555,22 @@ fn no_page_calls_the_language_a_config_language() {
         offenders.join("\n  ")
     );
 
+    // The language is afk, by its own name; afkd is the daemon that runs it.
+    let old_name: Vec<String> = SNIPPET_PAGES
+        .iter()
+        .flat_map(|(name, doc, _)| {
+            doc.lines()
+                .enumerate()
+                .filter(|(_, line)| line.to_lowercase().contains(OLD_LANGUAGE_NAME))
+                .map(move |(idx, _)| format!("{name}:{}", idx + 1))
+        })
+        .collect();
+    assert!(
+        old_name.is_empty(),
+        "a page still calls the language {OLD_LANGUAGE_NAME:?} rather than the afk language:\n  {}",
+        old_name.join("\n  ")
+    );
+
     // The openings lead with the framing: the text above each page's first section, read as
     // prose so a phrase the wrap splits across two lines still counts.
     for (name, doc) in [
@@ -3563,7 +3582,27 @@ fn no_page_calls_the_language_a_config_language() {
         let opening = opening.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             opening.contains("hybrid scripting language"),
-            "{name}'s opening must present the afkd language as a hybrid scripting language"
+            "{name}'s opening must present the afk language as a hybrid scripting language"
+        );
+        assert!(
+            opening.contains("the afk language"),
+            "{name}'s opening must name the language: the afk language"
+        );
+    }
+    for (name, doc) in [
+        ("docs/language/overview.md", OVERVIEW_MD),
+        ("docs/language/guide.md", GUIDE_MD),
+        ("docs/language/reference.md", REFERENCE_MD),
+    ] {
+        let opening = doc.split("\n## ").next().unwrap_or(doc);
+        let opening = opening.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            opening.contains("afk is ") || opening.contains("the afk language"),
+            "{name}'s opening must name the language afk"
+        );
+        assert!(
+            !opening.contains("afkd is ") && !opening.contains("written in afkd"),
+            "{name}'s opening calls the language afkd, the daemon's name"
         );
     }
 
@@ -3572,7 +3611,7 @@ fn no_page_calls_the_language_a_config_language() {
     let sample = "afkd is configured in its own Small Config language.\n\
                   See [Config language v2](lang-v2.md).\n\
                   One row per config-language surface, not a Config DSL.\n\
-                  Written in [the afkd language](adr/0083-config-language-v2.md).\n\
+                  Written in [the afk language](adr/0083-config-language-v2.md).\n\
                   Your config is a tree of packages; `afkd validate` checks a config.\n\
                   The Configuration Language is gone.\n";
     assert_eq!(
@@ -4136,6 +4175,48 @@ fn afkd_is_dual_licensed_mit_or_apache() {
     }
 }
 
+#[test]
+fn the_editor_extension_is_for_the_afk_language() {
+    // The VS Code extension highlights the afk language: one language, `afk`, claiming the
+    // `.afk` files, painted by one grammar under `source.afk`, whose file is where the
+    // manifest says.
+    let read = |path: &str| {
+        std::fs::read_to_string(PathBuf::from(REPO_ROOT).join(path))
+            .unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
+    };
+    let manifest: serde_json::Value = serde_json::from_str(&read("tools/vscode-afkd/package.json"))
+        .expect("tools/vscode-afkd/package.json is JSON");
+    let languages = manifest["contributes"]["languages"]
+        .as_array()
+        .expect("package.json contributes a list of languages");
+    assert_eq!(languages.len(), 1, "one language: {languages:?}");
+    assert_eq!(languages[0]["id"], "afk", "the language's id");
+    assert_eq!(
+        languages[0]["extensions"],
+        serde_json::json!([".afk"]),
+        "the files it claims"
+    );
+    let grammars = manifest["contributes"]["grammars"]
+        .as_array()
+        .expect("package.json contributes a list of grammars");
+    assert_eq!(grammars.len(), 1, "one grammar: {grammars:?}");
+    assert_eq!(grammars[0]["language"], "afk", "the grammar's language");
+    assert_eq!(
+        grammars[0]["scopeName"], "source.afk",
+        "the grammar's scope"
+    );
+    let path = grammars[0]["path"]
+        .as_str()
+        .expect("the grammar names its file");
+    let grammar: serde_json::Value = serde_json::from_str(&read(&format!(
+        "tools/vscode-afkd/{}",
+        path.trim_start_matches("./")
+    )))
+    .expect("the grammar is JSON");
+    assert_eq!(grammar["scopeName"], "source.afk", "{path}'s own scope");
+    assert_eq!(grammar["name"], "afk", "{path}'s own name");
+}
+
 // --- the counted claims, re-derived from the checkout -----------------------------
 
 /// The number words the README and the manual spell their counts with. Deliberately a
@@ -4190,7 +4271,9 @@ fn capitalized(word: &str) -> String {
     }
 }
 
-/// A package directory inside a lesson (`12-import/shared/`) is below the walk.
+/// The gallery lessons: the `NN-slug` directories **directly** under `examples/gallery/`
+/// that hold a `daemon.afk` — the same set the site publishes. A package directory inside a
+/// lesson (`12-import/shared/`) is below the walk.
 fn gallery_lessons() -> usize {
     gallery_lesson_slugs().len()
 }
@@ -4208,7 +4291,7 @@ fn is_lesson_name(name: &str) -> bool {
 }
 
 /// Every entry directly under `examples/gallery/`, split into the lesson slugs (a lesson
-/// name that is a directory holding a `daemon.afkd`) and everything else, both sorted.
+/// name that is a directory holding a `daemon.afk`) and everything else, both sorted.
 fn gallery_entries() -> (Vec<String>, Vec<String>) {
     let dir = PathBuf::from(REPO_ROOT).join("examples/gallery");
     let (mut lessons, mut others) = (Vec::new(), Vec::new());
@@ -4217,7 +4300,7 @@ fn gallery_entries() -> (Vec<String>, Vec<String>) {
     {
         let entry = entry.expect("dir entry");
         let name = entry.file_name().to_string_lossy().into_owned();
-        if is_lesson_name(&name) && entry.path().join("daemon.afkd").is_file() {
+        if is_lesson_name(&name) && entry.path().join("daemon.afk").is_file() {
             lessons.push(name);
         } else {
             others.push(name);
@@ -5421,8 +5504,6 @@ fn sweepable_files(root: &Path, dir: &Path, into: &mut Vec<PathBuf>) {
 /// widened to the whole path token around it (delimiters are the characters a path cannot
 /// contain in prose or code) and kept only if that token hangs off one of [`HOME_ANCHORS`]
 /// — which is what separates the moved files from ADR-0019's project-relative namespace.
-/// A `.afkd` that ends a file name (`~/.config/afkd/daemon.afkd`) is the v2 extension, not
-/// the retired directory, so it is not a hit.
 fn home_anchored_afkd_paths(line: &str) -> Vec<String> {
     const OPENERS: &str = " \t`\"'(,=[{|";
     const CLOSERS: &str = " \t`\"')],}|;:";
@@ -5506,7 +5587,7 @@ fn no_home_anchored_dot_afkd_literal_survives_outside_the_record() {
 
 #[test]
 fn no_v2_file_is_spelled_conf() {
-    // lang-v2 §2.1: every file in the v2 language ends in `.afkd`, and the loader reads no
+    // lang-v2 §2.1: every file in the v2 language ends in `.afk`, and the loader reads no
     // other. A v2 fixture, example or asset left spelled `.conf` would be scanned by
     // nothing, so each `.conf` in the tree is v1: no line opens a v2 declaration.
     let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
@@ -5527,7 +5608,7 @@ fn no_v2_file_is_spelled_conf() {
     }
     assert!(
         hits.is_empty(),
-        "a v2 file is spelled `.conf`; rename it to `.afkd`:\n{}",
+        "a v2 file is spelled `.conf`; rename it to `.afk`:\n{}",
         hits.join("\n")
     );
     assert!(is_package_line("  package main"));
@@ -5657,18 +5738,9 @@ fn the_sweep_guards_are_not_vacuous() {
         home_anchored_afkd_paths("`work_dir/.afkd/runs` and `.afkd/worktrees/`"),
         [] as [String; 0]
     );
-    // The v2 extension is not the retired directory.
     assert_eq!(
-        home_anchored_afkd_paths("seeds `~/.config/afkd/daemon.afkd`"),
-        [] as [String; 0]
-    );
-    assert_eq!(
-        home_anchored_afkd_paths("/home/u/.config/afkd/plugins/@a/b.afkd"),
-        [] as [String; 0]
-    );
-    assert_eq!(
-        home_anchored_afkd_paths("~/.config/afkd/daemon.afkd, not ~/.afkd/daemon.afkd"),
-        vec!["~/.afkd/daemon.afkd"]
+        home_anchored_afkd_paths("~/.config/afkd/daemon.afk, not ~/.afkd/daemon.afk"),
+        vec!["~/.afkd/daemon.afk"]
     );
     // …and the walk itself reaches the live tree, not just `crates/`.
     let rel: BTreeSet<String> = sweepable_tree(&root)
@@ -5680,8 +5752,8 @@ fn the_sweep_guards_are_not_vacuous() {
         "llms.txt",
         "docs/configuration.md",
         "packaging/afkd.service",
-        "crates/app/assets/default-config.afkd",
-        "examples/tour/daemon.afkd",
+        "crates/app/assets/default-config.afk",
+        "examples/tour/daemon.afk",
         "tools/vscode-afkd/README.md",
     ] {
         assert!(rel.contains(reached), "the sweep never reached {reached}");

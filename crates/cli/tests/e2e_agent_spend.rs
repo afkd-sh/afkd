@@ -88,7 +88,7 @@ fn an_agents_cost_and_turns_are_the_sums_of_its_sends_this_run() {
     let work = dir.path().join("作業 ✓");
     std::fs::create_dir_all(&work).expect("mk the work dir");
     let stub = claude_stub();
-    std::fs::write(daemon_afkd(dir.path()), config(&work)).expect("write config");
+    std::fs::write(daemon_afk(dir.path()), config(&work)).expect("write config");
 
     let host_path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{host_path}", stub.path().display());

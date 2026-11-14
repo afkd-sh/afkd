@@ -213,10 +213,10 @@ fn top_attaches_in_all_three_layout_shapes() {
     let xdg_state = tempfile::TempDir::new().expect("xdg state home");
     // The XDG leg's config must sit where `$XDG_CONFIG_HOME` points, not under `$HOME`.
     std::fs::create_dir_all(xdg_config.path().join("afkd")).expect("mk the xdg config dir");
-    std::fs::write(xdg_config.path().join("afkd").join("daemon.afkd"), &config)
+    std::fs::write(xdg_config.path().join("afkd").join("daemon.afk"), &config)
         .expect("seed the xdg config");
     let flat = tempfile::TempDir::new().expect("afkd home");
-    std::fs::write(flat.path().join("daemon.afkd"), &config).expect("seed the flat config");
+    std::fs::write(flat.path().join("daemon.afk"), &config).expect("seed the flat config");
 
     let shapes = vec![
         Shape {
@@ -1362,7 +1362,7 @@ fn top_shows_a_poller_beats_lane_wait_as_queued_then_checking_then_a_live_countd
     let inbox = dir.path().join("inbox");
     std::fs::create_dir_all(&inbox).expect("mk the empty inbox");
     std::fs::write(
-        daemon_afkd(dir.path()),
+        daemon_afk(dir.path()),
         format!(
             r#"import "afkd"; import "service:interval"
 

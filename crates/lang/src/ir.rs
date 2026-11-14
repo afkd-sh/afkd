@@ -41,7 +41,7 @@ pub struct Program {
     pub script: bool,
 }
 
-/// An installed companion or provider plugin and what its `plugins/@scope/name.afkd` sets
+/// An installed companion or provider plugin and what its `plugins/@scope/name.afk` sets
 /// (§16.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginConfig {

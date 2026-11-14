@@ -24,8 +24,8 @@ use afkd_lang::{
 use crate::support;
 
 /// §20.5's v2 half, the fixture `tests/fixtures.rs` type-checks: one copy of it.
-const BEFORE_AFTER_V2: &str = include_str!("fixtures/before_after.afkd");
-const WIDE_V2: &str = include_str!("fixtures/wide_v2.afkd");
+const BEFORE_AFTER_V2: &str = include_str!("fixtures/before_after.afk");
+const WIDE_V2: &str = include_str!("fixtures/wide_v2.afk");
 
 /// The plugins these tests install: `@test/kanban`, a tracker whose main trigger kind
 /// `card` claims a `kanban.Card`, with a worker kind `fast` and the actions
@@ -165,14 +165,14 @@ fn installed(dir: &Path) -> Vec<InstalledPlugin> {
     }]
 }
 
-/// `src` as a `daemon.afkd`, lowered by [`lower_dir`].
+/// `src` as a `daemon.afk`, lowered by [`lower_dir`].
 fn try_v2(src: &str, vars: &[(&str, &str)]) -> Result<Config, String> {
     let dir = tempfile::tempdir().expect("a temp dir");
-    fs::write(dir.path().join("daemon.afkd"), src).expect("write daemon.afkd");
+    fs::write(dir.path().join("daemon.afk"), src).expect("write daemon.afk");
     lower_dir(dir.path(), vars)
 }
 
-/// `dir`'s `daemon.afkd`, loaded, resolved, checked and built by `afkd_lang` under the
+/// `dir`'s `daemon.afk`, loaded, resolved, checked and built by `afkd_lang` under the
 /// environment `vars`, then lowered: the lowering's errors, or the build's rendered.
 fn lower_dir(dir: &Path, vars: &[(&str, &str)]) -> Result<Config, String> {
     lower_installed(dir, &installed(dir), vars)
@@ -199,7 +199,7 @@ fn lower_on(
         by_hand: false,
         agents: support::agents(),
     };
-    let program = afkd_lang::load(&dir.join("daemon.afkd"), &load);
+    let program = afkd_lang::load(&dir.join("daemon.afk"), &load);
     let vars: BTreeMap<String, String> = vars
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -291,7 +291,7 @@ repo_jail :: sandbox {
 }
 "##;
     let dir = tempfile::tempdir().expect("a temp dir");
-    fs::write(dir.path().join("daemon.afkd"), src).expect("write daemon.afkd");
+    fs::write(dir.path().join("daemon.afk"), src).expect("write daemon.afk");
     let read_write = |hostname: &str, vars: &[(&str, &str)]| {
         let config = lower_on(dir.path(), &[], vars, hostname).unwrap_or_else(|e| panic!("{e}"));
         let [jail] = config.sandboxes.as_slice() else {
@@ -374,7 +374,7 @@ site :: service(manual) {
 }
 "##;
     let dir = tempfile::tempdir().expect("a temp dir");
-    fs::write(dir.path().join("daemon.afkd"), src).expect("write daemon.afkd");
+    fs::write(dir.path().join("daemon.afk"), src).expect("write daemon.afk");
     let bound = |hostname: &str, vars: &[(&str, &str)]| {
         let config = lower_on(dir.path(), &[], vars, hostname).unwrap_or_else(|e| panic!("{e}"));
         let ([jail], [site], [stages]) = (
@@ -455,7 +455,7 @@ site :: service(manual) {
 }
 "#;
     let dir = tempfile::tempdir().expect("a temp dir");
-    fs::write(dir.path().join("daemon.afkd"), src).expect("write daemon.afkd");
+    fs::write(dir.path().join("daemon.afk"), src).expect("write daemon.afk");
     let bound = |vars: &[(&str, &str)]| {
         let config = lower_installed(dir.path(), &[], vars).unwrap_or_else(|e| panic!("{e}"));
         let ([jail], [site], [stages], [greet]) = (
@@ -721,13 +721,10 @@ fn package_identities_name_the_model() {
         fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
         fs::write(path, text).expect("write");
     };
-    write("daemon.afkd", "\n\nimport \"apps\"\n");
+    write("daemon.afk", "\n\nimport \"apps\"\n");
+    write("shared/queues.afk", "\n\ndevelop :: queue { capacity 3 }\n");
     write(
-        "shared/queues.afkd",
-        "\n\ndevelop :: queue { capacity 3 }\n",
-    );
-    write(
-        "apps/develop.afkd",
+        "apps/develop.afk",
         "import \"afkd\"; import \"service:manual\"\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
     let config =
@@ -757,9 +754,9 @@ fn local_definitions_lower_under_their_hidden_identities() {
         fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
         fs::write(path, text).expect("write");
     };
-    write("daemon.afkd", "\n\nimport \"apps\"\n");
+    write("daemon.afk", "\n\nimport \"apps\"\n");
     write(
-        "apps/review.afkd",
+        "apps/review.afk",
         r#"import "afkd"; import "service:interval"; import "agent:claude"
 
 review :: proc(run: afkd.Run, diff: str) -> bool {
@@ -1190,14 +1187,14 @@ fn a_comment_or_reflow_inside_a_value_branch_does_not_restart_a_service() {
     assert!(!semantically_eq(&base, &edited));
 }
 
-/// A config tree whose `plugins/@acme/webui.afkd` is `webui`, lowered with `@acme/webui`
+/// A config tree whose `plugins/@acme/webui.afk` is `webui`, lowered with `@acme/webui`
 /// and a schema-less, fileless `@local/bare` installed as companions.
 #[track_caller]
 fn with_companions(webui: &str) -> Config {
     let dir = tempfile::tempdir().expect("a temp dir");
-    fs::write(dir.path().join("daemon.afkd"), "\n").expect("write daemon.afkd");
+    fs::write(dir.path().join("daemon.afk"), "\n").expect("write daemon.afk");
     fs::create_dir_all(dir.path().join("plugins/@acme")).expect("mkdir plugins/@acme");
-    fs::write(dir.path().join("plugins/@acme/webui.afkd"), webui).expect("write webui.afkd");
+    fs::write(dir.path().join("plugins/@acme/webui.afk"), webui).expect("write webui.afk");
     let companion = |name: &str| InstalledPlugin {
         name: name.into(),
         dir: dir.path().join("plugins").join(name),
@@ -1213,14 +1210,14 @@ fn with_companions(webui: &str) -> Config {
     .unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"))
 }
 
-/// A config tree whose `plugins/@acme/tracker.afkd` is `tracker`, lowered with the
+/// A config tree whose `plugins/@acme/tracker.afk` is `tracker`, lowered with the
 /// provider `@acme/tracker` installed beside [`installed`]'s schema-less `@test/kanban`.
 #[track_caller]
 fn with_provider(tracker: &str) -> Config {
     let dir = tempfile::tempdir().expect("a temp dir");
-    fs::write(dir.path().join("daemon.afkd"), "\n").expect("write daemon.afkd");
+    fs::write(dir.path().join("daemon.afk"), "\n").expect("write daemon.afk");
     fs::create_dir_all(dir.path().join("plugins/@acme")).expect("mkdir plugins/@acme");
-    fs::write(dir.path().join("plugins/@acme/tracker.afkd"), tracker).expect("write tracker");
+    fs::write(dir.path().join("plugins/@acme/tracker.afk"), tracker).expect("write tracker");
     let mut installed = installed(dir.path());
     installed.push(InstalledPlugin {
         name: "@acme/tracker".into(),
@@ -1269,7 +1266,7 @@ fn a_providers_file_lowers_by_value_and_is_part_of_the_config() {
     // A comment and a respelled duration move nothing; a changed value does, so a reload
     // that only edits the file is applied rather than taken for a no-op.
     let commented = with_provider(
-        &format!("// plugins/@acme/tracker.afkd\n\n{file}").replace("refresh 1m", "refresh 60s"),
+        &format!("// plugins/@acme/tracker.afk\n\n{file}").replace("refresh 1m", "refresh 60s"),
     );
     assert_eq!(config, commented);
     assert!(semantically_eq(&config, &commented));
@@ -1319,7 +1316,7 @@ fn every_installed_companion_lowers_with_its_file_by_value() {
 
     // A comment and a respelled duration move nothing; a changed value does.
     let commented = with_companions(
-        &format!("// plugins/@acme/webui.afkd\n\n{file}").replace("refresh 1m", "refresh 60s"),
+        &format!("// plugins/@acme/webui.afk\n\n{file}").replace("refresh 1m", "refresh 60s"),
     );
     assert_eq!(config, commented);
     assert!(semantically_eq(&config, &commented));

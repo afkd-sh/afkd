@@ -1,0 +1,2 @@
+// Not the entry: no file name but daemon.afk is special.
+FROM_MAIN :: "main.afk ✓"

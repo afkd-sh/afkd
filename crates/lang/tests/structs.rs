@@ -12,12 +12,12 @@ use crate::support::{
 /// The case `a_struct_literal_builds_a_value`, whose constants the values below are.
 const LITERALS: [(&str, &str); 2] = [
     (
-        "daemon.afkd",
-        include_str!("conformance/types/a_struct_literal_builds_a_value/daemon.afkd"),
+        "daemon.afk",
+        include_str!("conformance/types/a_struct_literal_builds_a_value/daemon.afk"),
     ),
     (
-        "shared/remote.afkd",
-        include_str!("conformance/types/a_struct_literal_builds_a_value/shared/remote.afkd"),
+        "shared/remote.afk",
+        include_str!("conformance/types/a_struct_literal_builds_a_value/shared/remote.afk"),
     ),
 ];
 

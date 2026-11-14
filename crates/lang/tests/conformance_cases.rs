@@ -152,7 +152,7 @@ pub(crate) enum Kind {
 /// One case: where it is and is shown, its tree as `(path, text)`, what its header says,
 /// and the plugins it installs for itself.
 pub(crate) struct Case {
-    /// The `.afkd` file, or the directory.
+    /// The `.afk` file, or the directory.
     pub(crate) path: PathBuf,
     /// [`Case::path`] relative to the lang crate.
     pub(crate) shown: String,
@@ -194,10 +194,10 @@ impl Case {
     /// directory.
     #[expect(
         clippy::case_sensitive_file_extension_comparisons,
-        reason = "a case file ends in `.afkd` exactly; `.AFKD` is not one"
+        reason = "a case file ends in `.afk` exactly; `.AFK` is not one"
     )]
     pub(crate) fn shown_path(&self, path: &str) -> String {
-        if self.shown.ends_with(".afkd") {
+        if self.shown.ends_with(".afk") {
             self.shown.clone()
         } else {
             format!("{}/{path}", self.shown)
@@ -211,7 +211,7 @@ impl Case {
     }
 }
 
-/// The golden beside the case at `path`: `x.afkd` and `x/` both have `x.out`.
+/// The golden beside the case at `path`: `x.afk` and `x/` both have `x.out`.
 fn golden_of(path: &Path) -> PathBuf {
     path.with_extension("out")
 }
@@ -693,7 +693,7 @@ pub(crate) fn own_plugin(shown: &str, path: &str, text: &str) -> Option<Result<S
     }))
 }
 
-/// The `.afkd` files under `dir`, as `(path, text)` with `/`-relative paths, sorted.
+/// The `.afk` files under `dir`, as `(path, text)` with `/`-relative paths, sorted.
 pub(crate) fn tree(
     dir: &Path,
     prefix: &str,
@@ -747,12 +747,12 @@ pub(crate) fn case(root: &Path, path: &Path) -> Result<Case, String> {
             }
             files
         }
-        false if relative.ends_with(".afkd") => {
+        false if relative.ends_with(".afk") => {
             let text =
                 fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
             vec![(ENTRY_FILE.to_owned(), text)]
         }
-        false => return Err(format!("{shown}: a case is a `.afkd` file or a directory")),
+        false => return Err(format!("{shown}: a case is a `.afk` file or a directory")),
     };
     let entry = &files
         .iter()

@@ -539,7 +539,7 @@ mod tests {
             .name(WORKER.to_owned())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    worker_log.started("0.0.0", 4242, Path::new("/srv/部署 🚀/daemon.afkd"));
+                    worker_log.started("0.0.0", 4242, Path::new("/srv/部署 🚀/daemon.afk"));
                 }));
                 let _ = tx.send(result.is_err());
             })
@@ -562,7 +562,7 @@ mod tests {
         // The journal carries the interrupted record and the hook's own.
         let text = journal.text();
         assert!(
-            text.contains("started: version=0.0.0 pid=4242 config=/srv/部署 🚀/daemon.afkd"),
+            text.contains("started: version=0.0.0 pid=4242 config=/srv/部署 🚀/daemon.afk"),
             "the interrupted record reaches the journal: {text}"
         );
         assert!(

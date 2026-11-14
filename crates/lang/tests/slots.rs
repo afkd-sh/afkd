@@ -8,15 +8,14 @@ use afkd_lang::Value;
 use crate::support::{build_ir, config_dir};
 
 /// The case whose sandbox lists the run's scratch dir in both of its binds.
-const SCRATCH_DIR: &str = include_str!(
-    "conformance/slots/a_listed_scratch_dir_warns_that_it_is_bound_automatically.afkd"
-);
+const SCRATCH_DIR: &str =
+    include_str!("conformance/slots/a_listed_scratch_dir_warns_that_it_is_bound_automatically.afk");
 
 #[test]
 fn a_listed_scratch_dir_is_dropped_from_the_ir() {
     // Every sandbox binds the run's scratch dir (§10.1): listing it only warns, and the IR
     // drops it from both binds.
-    let dir = config_dir(&[("daemon.afkd", SCRATCH_DIR)]);
+    let dir = config_dir(&[("daemon.afk", SCRATCH_DIR)]);
     let program = build_ir(dir.path(), &[], &[])
         .unwrap_or_else(|errors| panic!("a warning builds:\n{errors}"));
     let jail = &program.sandboxes[0].settings;

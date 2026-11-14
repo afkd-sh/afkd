@@ -133,7 +133,7 @@ worker :: service(interval) {{
         work = work.display(),
         leak = leak.display(),
     );
-    std::fs::write(afkd.join("daemon.afkd"), &config).expect("write config");
+    std::fs::write(afkd.join("daemon.afk"), &config).expect("write config");
 
     // Wait until the on_run run produced `on_run.ok` (relative to the home cwd, it
     // lands in the absolute working dir), then quit — the graceful drain runs on_stop.

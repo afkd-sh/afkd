@@ -26,12 +26,12 @@ pub(crate) fn kind_imports(kind: &str) -> String {
     }
 }
 
-/// The config of the one-file program `src`, written as `daemon.afkd`.
+/// The config of the one-file program `src`, written as `daemon.afk`.
 pub(crate) fn load_src(src: &str) -> Config {
-    load_tree(&[("daemon.afkd", src)])
+    load_tree(&[("daemon.afk", src)])
 }
 
-/// The config of the package tree `files`, whose entry is `daemon.afkd`, under the
+/// The config of the package tree `files`, whose entry is `daemon.afk`, under the
 /// built-in providers. Panics with every error's headline when it does not load, so a
 /// broken fixture shows all of its faults, not only the first; warnings are ignored.
 pub(crate) fn load_tree<S: AsRef<str>>(files: &[(&str, S)]) -> Config {
@@ -48,14 +48,14 @@ pub(crate) fn load_tree_with<S: AsRef<str>>(
     load_entry(&entry, providers)
 }
 
-/// The configs of the one-file programs `old` and `new`, each written as `daemon.afkd`
+/// The configs of the one-file programs `old` and `new`, each written as `daemon.afk`
 /// in turn in the **same** temp dir and loaded, as a reload reads an edited file: the
 /// pair differs in the text alone, never in a path a load records.
 pub(crate) fn reload_src(old: &str, new: &str) -> (Config, Config) {
     let providers = ProviderRegistry::builtin();
-    let (_dir, entry) = write_tree(&[("daemon.afkd", old)]);
+    let (_dir, entry) = write_tree(&[("daemon.afk", old)]);
     let before = load_entry(&entry, &providers);
-    std::fs::write(&entry, new).expect("rewrite daemon.afkd");
+    std::fs::write(&entry, new).expect("rewrite daemon.afk");
     (before, load_entry(&entry, &providers))
 }
 

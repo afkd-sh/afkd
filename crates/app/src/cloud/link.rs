@@ -441,12 +441,12 @@ mod tests {
 
     fn frame(configuration: &str) -> String {
         format!(
-            r#"{{"configurations":{{"{configuration}":{{"files":{{"daemon.afkd":"// 監視\n"}},"share":{{"index":0,"of":1}}}}}}}}"#
+            r#"{{"configurations":{{"{configuration}":{{"files":{{"daemon.afk":"// 監視\n"}},"share":{{"index":0,"of":1}}}}}}}}"#
         )
     }
 
     fn assignment(configuration: &str) -> Assignment {
-        let files = BTreeMap::from([("daemon.afkd".to_owned(), "// 監視\n".to_owned())]);
+        let files = BTreeMap::from([("daemon.afk".to_owned(), "// 監視\n".to_owned())]);
         let sent = Configuration {
             files,
             share: Share::WHOLE,

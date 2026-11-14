@@ -1,0 +1,12 @@
+// A call of an agent that nothing declares. The call sits in package `ops`, which
+// declares *another* agent, and `main` declares one of the very name it calls, so it
+// is the name that is unknown in `ops`: a package never sees `main`'s definitions.
+//@ expect: err
+//@ message: unknown name "coder"
+//@ span: 13:5-13:10
+//@ file: ops/ops.afk
+
+import "agent:claude"
+import "ops"
+
+coder :: claude.agent(model="sonnet")

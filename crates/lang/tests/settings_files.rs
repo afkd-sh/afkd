@@ -9,10 +9,10 @@ use afkd_lang::{load_settings, parse_settings, Diagnostic, SourceFile};
 use crate::support;
 
 /// The path the fixtures are displayed as.
-const PATH: &str = "plugins/@examples/web_ui.afkd";
+const PATH: &str = "plugins/@examples/web_ui.afk";
 
 /// A companion's config file, with a nested body, lists and `env.get`.
-const WEB_UI: &str = r#"// ~/.config/afkd/plugins/@examples/web_ui.afkd
+const WEB_UI: &str = r#"// ~/.config/afkd/plugins/@examples/web_ui.afk
 port  8080
 token env.get("WEB_UI_TOKEN") ?? "REPLACE_ME"
 theme dark
@@ -72,7 +72,7 @@ fn a_plugin_config_file_parses_clean() {
 #[test]
 fn load_settings_reads_a_file_or_finds_none() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("web_ui.afkd");
+    let path = dir.path().join("web_ui.afk");
     assert!(load_settings(&path, PATH, support::agents()).is_none());
 
     std::fs::write(&path, WEB_UI).unwrap();

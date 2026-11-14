@@ -41,7 +41,7 @@ pub fn strict_script(
 }
 
 /// The strict load of a config held in memory, `files` keyed by their `/`-separated path from
-/// the config root, whose entry is `daemon.afkd`: a configuration's files as the server sends
+/// the config root, whose entry is `daemon.afk`: a configuration's files as the server sends
 /// them. Its imports resolve among `files` alone, and nothing is read from disk but the
 /// installed plugins.
 ///
@@ -206,23 +206,23 @@ mod tests {
 
     /// The e2e's v2 tree: `main` importing `tools`.
     fn fixture_entry() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afkd")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afk")
     }
 
-    /// An entry that is not a `.afkd` file — a v1 `afkd.conf`, or a `.conf` holding v2
+    /// An entry that is not a `.afk` file — a v1 `afkd.conf`, or a `.conf` holding v2
     /// text, since the rule is the name — is refused by both loads with one
-    /// [`ConfigError::NotAfkdFile`], before anything is read. A missing entry is one
+    /// [`ConfigError::NotAfkFile`], before anything is read. A missing entry is one
     /// [`ConfigError::ReadMainConfig`] naming it, whatever its name, and an `afkd.conf`
-    /// beside a missing `daemon.afkd` is not read in its place.
+    /// beside a missing `daemon.afk` is not read in its place.
     #[test]
-    fn an_entry_that_is_missing_or_not_a_afkd_file_is_one_error() {
+    fn an_entry_that_is_missing_or_not_an_afk_file_is_one_error() {
         const V1: &str = "# 監視 — the old language\nservice hello {\n  trigger interval { every 1m }\n  run { run_cmd \"echo 日本\" }\n}\n";
         let plugins = Plugins::default();
         let (dir, _) = write_tree(&[("afkd.conf", V1), ("v2.conf", V2_MAIN)]);
-        for (name, not_afkd) in [
+        for (name, not_afk) in [
             ("afkd.conf", true),
             ("v2.conf", true),
-            ("daemon.afkd", false),
+            ("daemon.afk", false),
             ("absent.conf", false),
         ] {
             let entry = dir.path().join(name);
@@ -236,18 +236,18 @@ mod tests {
                 panic!("{name}: one error, not {:?}", outcome.errors);
             };
             let strict = strict(&entry, &plugins, agents());
-            if not_afkd {
+            if not_afk {
                 assert!(
-                    matches!(&finding.error, ConfigError::NotAfkdFile { path } if *path == entry),
+                    matches!(&finding.error, ConfigError::NotAfkFile { path } if *path == entry),
                     "{name}: {:?}",
                     finding.error
                 );
                 assert_eq!(
                     finding.error.card_message(),
-                    format!("Not a .afkd config file: {}", entry.display())
+                    format!("Not a .afk config file: {}", entry.display())
                 );
                 assert!(
-                    matches!(strict, Err(ConfigError::NotAfkdFile { .. })),
+                    matches!(strict, Err(ConfigError::NotAfkFile { .. })),
                     "{name}"
                 );
             } else {
@@ -272,9 +272,9 @@ mod tests {
         assert_eq!(Some(&config), outcome.config.as_ref());
 
         let (_dir, broken) = write_tree(&[
-            ("daemon.afkd", "\n\nimport \"tools\"\n"),
+            ("daemon.afk", "\n\nimport \"tools\"\n"),
             (
-                "tools/tools.afkd",
+                "tools/tools.afk",
                 "import \"afkd\"; import \"service:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    sya()\n  }\n}\n",
             ),
         ]);
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(first.to_string(), outcome.errors[0].error.to_string());
         assert_eq!(
             first.to_string(),
-            "tools/tools.afkd:4:3: error: unknown setting \"evrey\" for service(interval)"
+            "tools/tools.afk:4:3: error: unknown setting \"evrey\" for service(interval)"
         );
     }
 
@@ -293,11 +293,8 @@ mod tests {
         let plugins = Plugins::default();
         let tree = |tools: &str| -> BTreeMap<String, String> {
             BTreeMap::from([
-                (
-                    "daemon.afkd".to_owned(),
-                    "\n\nimport \"tools\"\n".to_owned(),
-                ),
-                ("tools/tools.afkd".to_owned(), tools.to_owned()),
+                ("daemon.afk".to_owned(), "\n\nimport \"tools\"\n".to_owned()),
+                ("tools/tools.afk".to_owned(), tools.to_owned()),
             ])
         };
         let good = tree("import \"afkd\"; import \"service:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n");
@@ -315,12 +312,12 @@ mod tests {
         let first = strict_memory(&broken, &plugins, agents()).expect_err("the tree is broken");
         assert_eq!(
             first.to_string(),
-            "tools/tools.afkd:4:3: error: unknown setting \"evrey\" for service(interval)"
+            "tools/tools.afk:4:3: error: unknown setting \"evrey\" for service(interval)"
         );
     }
 
     /// A configuration held in memory reads a plugin installed on the disk from its own
-    /// `plugins/@scope/name.afkd`, and never the machine's file beside the install.
+    /// `plugins/@scope/name.afk`, and never the machine's file beside the install.
     #[test]
     fn a_configuration_in_memory_sets_a_plugin_in_its_own_files() {
         use afkd_lang::ir::SettingValue;
@@ -332,15 +329,15 @@ mod tests {
         );
         let (machine, _) = write_tree(&[
             ("@acme/kanban/afkd-plugin.toml", kanban.as_str()),
-            ("@acme/kanban.afkd", "token \"machine — 機械\"\n"),
+            ("@acme/kanban.afk", "token \"machine — 機械\"\n"),
         ]);
         let (plugins, faults) = Plugins::load_from(machine.path());
         assert!(faults.is_empty(), "{faults:?}");
         let daemon = "import \"afkd\"; import \"service:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n";
         let mut files = BTreeMap::from([
-            ("daemon.afkd".to_owned(), daemon.to_owned()),
+            ("daemon.afk".to_owned(), daemon.to_owned()),
             (
-                "plugins/@acme/kanban.afkd".to_owned(),
+                "plugins/@acme/kanban.afk".to_owned(),
                 "token \"develop — 開発 \\\"q\\\"\"\n".to_owned(),
             ),
         ]);
@@ -357,14 +354,14 @@ mod tests {
             )]
         );
 
-        files.remove("plugins/@acme/kanban.afkd");
+        files.remove("plugins/@acme/kanban.afk");
         let refused = strict_memory(&files, &plugins, agents()).expect_err("no token is set");
         let ConfigError::Lang { rendered, .. } = refused else {
             panic!("a language error, not {refused:?}");
         };
         assert_eq!(
             rendered,
-            "daemon.afkd:1:1: error: missing required setting \"token\" for plugin @acme/kanban, which has no config file\nimport \"afkd\"; import \"service:interval\"\n^\n  hint: create plugins/@acme/kanban.afkd and set token there\n"
+            "daemon.afk:1:1: error: missing required setting \"token\" for plugin @acme/kanban, which has no config file\nimport \"afkd\"; import \"service:interval\"\n^\n  hint: create plugins/@acme/kanban.afk and set token there\n"
         );
     }
 
@@ -380,11 +377,11 @@ mod tests {
         // The entry and a package both import `@acme/jobs`; `@acme/kanban` is installed.
         let files = tree(&[
             (
-                "daemon.afkd",
+                "daemon.afk",
                 "import \"afkd\"; import \"service:manual\"\nimport \"@acme/jobs\"\nimport \"@acme/kanban\"\nimport \"jobs\"\n\n// 監視 — the configuration\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
             ),
             (
-                "jobs/jobs.afkd",
+                "jobs/jobs.afk",
                 "import \"afkd\"; import \"service:manual\"\nimport \"@acme/jobs\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
             ),
         ]);
@@ -396,7 +393,7 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(
-            missing_plugins(&tree(&[("daemon.afkd", V2_MAIN)]), &plugins, agents()),
+            missing_plugins(&tree(&[("daemon.afk", V2_MAIN)]), &plugins, agents()),
             Vec::<String>::new()
         );
     }
@@ -423,9 +420,9 @@ mod tests {
         // rules: a file that does not import the plugin, and a plugin that is not
         // installed, reported once at its import.
         let (_dir, entry, plugins) = installed_tree(&[
-            ("daemon.afkd", "\n\nimport \"board\"\n"),
+            ("daemon.afk", "\n\nimport \"board\"\n"),
             (
-                "board/cards.afkd",
+                "board/cards.afk",
                 r#"import "afkd"
 
 import "@acme/kanban"
@@ -444,7 +441,7 @@ develop :: service(kanban) {
 "#,
             ),
             (
-                "board/elsewhere.afkd",
+                "board/elsewhere.afk",
                 r#"import "afkd"
 
 import "@acme/absent"
@@ -458,51 +455,51 @@ stray :: service(kanban.pr) {
 "#,
             ),
             (
-                "plugins/@examples/web_ui.afkd",
+                "plugins/@examples/web_ui.afk",
                 "port \"8080\"\ntokn \"s3cret\"\n",
             ),
         ]);
         assert_eq!(
             rendered(&entry, &plugins),
-            r#"board/cards.afkd:5:1: error: missing required setting "board" for service(kanban)
+            r#"board/cards.afk:5:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"
-board/cards.afkd:6:3: error: unknown setting "review_lst" for service(kanban)
+board/cards.afk:6:3: error: unknown setting "review_lst" for service(kanban)
   review_lst   "Ready — 準備"
   ^^^^^^^^^^
   hint: did you mean "review_list"?
-board/cards.afkd:7:16: error: discuss_with has no value "nobody"
+board/cards.afk:7:16: error: discuss_with has no value "nobody"
   discuss_with nobody
                ^^^^^^
   hint: write one of its words, such as discuss_with owner
   note: discuss_with takes owner or anyone
-board/cards.afkd:8:16: error: settle takes no jitter range
+board/cards.afk:8:16: error: settle takes no jitter range
   settle       10s~20s
                ^^^^^^^
   hint: write one duration
-board/cards.afkd:9:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
+board/cards.afk:9:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
   on_claim proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
                 ^^^^^^^^^^^^^
   hint: write on_claim proc(card: kanban.Card)
-board/elsewhere.afkd:3:8: error: plugin "@acme/absent" is not installed
+board/elsewhere.afk:3:8: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
        ^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
-board/elsewhere.afkd:5:18: error: unknown service kind "kanban.pr"
+board/elsewhere.afk:5:18: error: unknown service kind "kanban.pr"
 stray :: service(kanban.pr) {
                  ^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
-board/elsewhere.afkd:7:34: error: unknown type "kanban.Pull_Request"
+board/elsewhere.afk:7:34: error: unknown type "kanban.Pull_Request"
   on_run proc(run: afkd.Run, pr: kanban.Pull_Request) {
                                  ^^^^^^^^^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
-plugins/@examples/web_ui.afkd:1:6: error: expected int, found str
+plugins/@examples/web_ui.afk:1:6: error: expected int, found str
 port "8080"
      ^^^^^^
   note: setting "port" takes an int
   hint: write 8080 without quotes
-plugins/@examples/web_ui.afkd:2:1: error: unknown setting "tokn" for plugin @examples/web_ui
+plugins/@examples/web_ui.afk:2:1: error: unknown setting "tokn" for plugin @examples/web_ui
 tokn "s3cret"
 ^^^^
   hint: did you mean "token"?
@@ -516,7 +513,7 @@ tokn "s3cret"
         // is every other — the hook slots lower too.
         let (_dir, entry, plugins) = installed_tree(&[
             (
-                "daemon.afkd",
+                "daemon.afk",
                 r#"import "afkd"
 
 import "@acme/kanban"
@@ -544,7 +541,7 @@ reviews :: service(kanban.pr) {
 }
 "#,
             ),
-            ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
+            ("plugins/@examples/web_ui.afk", "token \"s3cret — 日本\"\n"),
         ]);
         let rendered = rendered(&entry, &plugins);
         for absent in [

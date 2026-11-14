@@ -342,7 +342,7 @@ const CARDS_HOLDS_LINEAR: &str = "trigger linear is held by service cards";
 /// setting [`holding_config`] sets: the line `docs/cli.md` quotes, byte for byte.
 const LINEAR_BREAKS_REFUSAL: &str = "afkd update: @local/linear: refused — trigger linear is \
                                      held by service cards, and 0.4.0 breaks the config: \
-                                     daemon.afkd:15:3: error: unknown setting \"team\" for \
+                                     daemon.afk:15:3: error: unknown setting \"team\" for \
                                      service(linear)";
 
 /// `manifest` without its `team` setting: a new version that breaks [`holding_config`],
@@ -389,7 +389,7 @@ fn update_advances_a_plugin_a_service_holds_while_the_config_still_loads() {
     let source = plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    std::fs::write(daemon_afkd(dir.path()), holding_config()).expect("write the config");
+    std::fs::write(daemon_afk(dir.path()), holding_config()).expect("write the config");
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(
         code,
@@ -483,7 +483,7 @@ fn the_refusal_lifts_once_the_config_stops_naming_the_kind() {
         "held by `cards`: {err}"
     );
 
-    std::fs::write(daemon_afkd(dir.path()), NEUTRAL_CONFIG).expect("rewrite the config");
+    std::fs::write(daemon_afk(dir.path()), NEUTRAL_CONFIG).expect("rewrite the config");
     let (out, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
     assert_eq!(code, Some(0), "released: {out}{err}");
     assert!(out.contains("Uninstalled @local/linear"), "{out}");
@@ -515,7 +515,7 @@ fn a_bare_update_skips_a_held_plugin_and_advances_the_rest() {
     }
     // Only `linear` is imported and used by the config — `notify` and `pager` declare a
     // kind of the very same name, which under their own leaves is a different kind.
-    std::fs::write(daemon_afkd(dir.path()), holding_config()).expect("write the config");
+    std::fs::write(daemon_afk(dir.path()), holding_config()).expect("write the config");
 
     let (out, err, code) = run(dir.path(), &["update"]);
     assert_eq!(
@@ -596,7 +596,7 @@ fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
     assert!(
         out.contains(
             "\n  → the daemon runs it from its next start or reload, configured by \
-             plugins/@local/web.afkd\n"
+             plugins/@local/web.afk\n"
         ),
         "{out}"
     );
@@ -691,7 +691,7 @@ fn a_failed_update_leaves_the_previous_plugin_in_place() {
 }
 
 /// Plants a **conf-pack** source tree at `<root>/sources/notes`: a manifest and the two
-/// `.afkd` files that are its whole payload. No executable — that is the shape.
+/// `.afk` files that are its whole payload. No executable — that is the shape.
 fn plant_conf_pack(root: &Path) -> PathBuf {
     let home = root.join("sources").join("notes");
     std::fs::create_dir_all(&home).expect("mk source dir");
@@ -715,7 +715,7 @@ fn installing_a_conf_pack_places_files_an_import_loads() {
     // it is this test.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     plant_conf_pack(dir.path());
-    let conf = daemon_afkd(dir.path());
+    let conf = daemon_afk(dir.path());
     let before = std::fs::read(&conf).expect("read the config");
 
     let (out, err, code) = run(dir.path(), &["install", "sources/notes"]);
@@ -757,20 +757,20 @@ fn installing_a_conf_pack_places_files_an_import_loads() {
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains("valid"), "{out}{err}");
     assert!(
-        out.contains("plugins/@local/notes/services.afkd"),
+        out.contains("plugins/@local/notes/services.afk"),
         "the pack's files are among those checked: {out}{err}"
     );
 
     // …and the files are genuinely READ, not merely present: a fault planted in one of them
     // surfaces at THAT file's own path.
-    let broken = placed.join("services.afkd");
+    let broken = placed.join("services.afk");
     std::fs::write(&broken, format!("{}frobnicate yes\n", CONF_PACK_FILES[1].1))
         .expect("break the file");
     let (out, err, code) = run(dir.path(), &["validate"]);
     let card = format!("{out}{err}");
     assert_eq!(code, Some(1), "{card}");
     assert!(
-        card.contains("plugins/@local/notes/services.afkd:"),
+        card.contains("plugins/@local/notes/services.afk:"),
         "the fault locates at the pack's file itself: {card}"
     );
 }
@@ -786,8 +786,8 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
     let (out, err, code) = run(dir.path(), &["install", "sources/notes"]);
     assert_eq!(code, Some(0), "{out}{err}");
 
-    let conf = daemon_afkd(dir.path());
-    let package = config_dir(dir.path()).join("ops").join("ops.afkd");
+    let conf = daemon_afk(dir.path());
+    let package = config_dir(dir.path()).join("ops").join("ops.afk");
 
     // Each round: (what it is, the entry, the `ops` package file if it has one, the file
     // the refusal must name, the line of the import in it).
@@ -819,7 +819,7 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
     for (label, entry, ops, importer, line) in rounds {
         std::fs::write(&conf, &entry).expect("write the config");
         match ops {
-            Some(text) => write_sibling(dir.path(), "ops/ops.afkd", text),
+            Some(text) => write_sibling(dir.path(), "ops/ops.afk", text),
             None => {
                 let _ = std::fs::remove_file(&package);
             }

@@ -1,0 +1,14 @@
+import "afkd"
+LIMIT :: "3"
+
+heavy :: queue {
+  capacity LIMIT // error: expected int, found str // note: setting "capacity" takes an int // note: "LIMIT" is a str, declared here (apps/lanes.afk:2)
+}
+
+light :: queue {
+  capacity LIMIT
+}
+
+widen :: proc() {
+  afkd.set_capacity("apps.heavy", LIMIT) // warning: the Result[nil, afkd.Daemon_Error] that afkd.set_capacity returns is never used // hint: match it, as in match afkd.set_capacity(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = afkd.set_capacity(…)
+}

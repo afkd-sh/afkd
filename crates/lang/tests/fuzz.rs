@@ -291,12 +291,12 @@ fn fuzz(
 }
 
 /// Saves `tree` under `dir` as a `fail` case with no marker, named for `property` and the
-/// tree's hash: `<name>.afkd` for an entry file alone, or a directory `<name>/` of its files.
+/// tree's hash: `<name>.afk` for an entry file alone, or a directory `<name>/` of its files.
 fn save(property: &str, tree: &Tree, dir: &Path) -> PathBuf {
     let name = format!("{property}_{:016x}", fnv1a(tree));
     let alone = matches!(tree.as_slice(), [(path, _)] if path == ENTRY_FILE);
     let path = if alone {
-        dir.join(format!("{name}.afkd"))
+        dir.join(format!("{name}.afk"))
     } else {
         dir.join(&name)
     };
@@ -368,7 +368,7 @@ fn adversarial_cases() -> Vec<conformance_cases::Case> {
 /// The repository's root, where `docs/`, `llms.txt` and `README.md` are.
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
-/// The text of every ```` ```afkd ````, ```` ```afkd fragment ```` and ```` ```conf ````
+/// The text of every ```` ```afk ````, ```` ```afk fragment ```` and ```` ```conf ````
 /// fence of the docs: every page under `docs/`, `llms.txt` and `README.md`. A fence under a
 /// `<!-- validate: decl -->` or `steps` directive is the whole file its [`Frame`] checks.
 fn doc_fences() -> Vec<String> {
@@ -384,7 +384,7 @@ fn doc_fences() -> Vec<String> {
         let lines: Vec<&str> = text.lines().collect();
         let mut at = 0;
         while at < lines.len() {
-            let opens = matches!(lines[at].trim(), "```afkd" | "```afkd fragment" | "```conf");
+            let opens = matches!(lines[at].trim(), "```afk" | "```afk fragment" | "```conf");
             if !opens {
                 at += 1;
                 continue;
@@ -751,7 +751,7 @@ enum Slip {
     DuplicateName,
 }
 
-/// A generated program, which [`Writer::program`] writes as one `daemon.afkd`.
+/// A generated program, which [`Writer::program`] writes as one `daemon.afk`.
 #[derive(Debug, Clone)]
 struct Program {
     consts: Vec<(Index, Form)>,
@@ -1358,7 +1358,7 @@ fn a_multi_file_input_is_saved_as_a_directory_case() {
     let tree: Tree = vec![
         (ENTRY_FILE.to_owned(), "import \"shared\"\n".to_owned()),
         (
-            "shared/queues.afkd".to_owned(),
+            "shared/queues.afk".to_owned(),
             "light :: queue // 日本\n".to_owned(),
         ),
     ];
@@ -1368,7 +1368,7 @@ fn a_multi_file_input_is_saved_as_a_directory_case() {
     assert_eq!(read.kind, Kind::Fail);
     let files: BTreeMap<String, String> = read.files.into_iter().collect();
     assert_eq!(files[ENTRY_FILE], "// case: fail\nimport \"shared\"\n");
-    assert_eq!(files["shared/queues.afkd"], tree[1].1);
+    assert_eq!(files["shared/queues.afk"], tree[1].1);
 }
 
 #[test]

@@ -480,7 +480,7 @@ fn remote_script(body: &str) -> String {
 /// Runs the script `src` by hand from `home`, as `afkd FILE`, with stdin on /dev/null and
 /// bounded by [`BUDGET`]: a call that prompted or hung is killed and fails the case.
 fn run_script(home: &std::path::Path, src: &str) -> std::process::Output {
-    let script = home.join("work").join("remote.afkd");
+    let script = home.join("work").join("remote.afk");
     std::fs::create_dir_all(script.parent().expect("has a parent")).expect("mk the work dir");
     std::fs::write(&script, src).expect("write the script");
     let mut cmd = std::process::Command::new(bin_path());
@@ -568,7 +568,7 @@ fn a_service_stops_a_service_on_another_daemon_with_the_password_it_writes() {
         result.display()
     );
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    std::fs::write(daemon_afkd(home.path()), caller).expect("write the config");
+    std::fs::write(daemon_afk(home.path()), caller).expect("write the config");
     let local_daemon = spawn_headless(home.path(), &[]);
     assert!(
         wait_for(&socket_path(home.path()), BUDGET),
@@ -734,10 +734,10 @@ fn reload_reads_the_same_either_side_of_the_wire() {
     drain(daemon);
 }
 
-/// A file of `main` that breaks a lint rule and changes nothing for it: `stray.afkd`, written
+/// A file of `main` that breaks a lint rule and changes nothing for it: `stray.afk`, written
 /// beside the stock tree, declares the lane `stray_lane` at capacity 0, the `paused-queue`
 /// finding of `afkd lint` (lang-v2 §18.3).
-const STRAY: &str = "stray.afkd";
+const STRAY: &str = "stray.afk";
 
 /// Plants [`STRAY`] in the config dir of `dir`.
 fn plant_stray(dir: &std::path::Path) {
@@ -861,7 +861,7 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
     );
 
     std::fs::write(
-        daemon_afkd(dir.path()),
+        daemon_afk(dir.path()),
         "import \"service:interval\"\n\nimport \"lunchbox\"\n\ndevelop :: service(interval) {\n  every 1h\n",
     )
     .expect("rewrite the config to a malformed tree");
@@ -877,7 +877,7 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
         "a failed reload says nothing on stdout — a `$(afkd reload)` must capture nothing"
     );
     assert!(
-        err.starts_with("Reload failed · daemon.afkd:") && err.contains(": error: "),
+        err.starts_with("Reload failed · daemon.afk:") && err.contains(": error: "),
         "the loader's own diagnostic reaches the operator; stderr=\n{err}"
     );
     assert!(

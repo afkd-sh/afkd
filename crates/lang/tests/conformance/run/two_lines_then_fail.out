@@ -1,3 +1,3 @@
 Zoë: 日本 🦀
 line two|from exec ✓
-fail: daemon.afkd:11: stopped after 21 bytes of exec's stdout ✗
+fail: daemon.afk:11: stopped after 21 bytes of exec's stdout ✗

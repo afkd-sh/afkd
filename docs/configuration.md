@@ -1,19 +1,19 @@
 # Configuration / DSL reference
 
-afkd is programmed in the afkd language, a hybrid scripting language: one language for
+afkd is programmed in the afk language, a hybrid scripting language: one language for
 scripts you run now, services the daemon runs on a schedule, agents you call with a prompt,
 and the shell lines between them. This page is the reference for afkd's own features —
 every key, kind, trigger, sandbox axis and skill, and the daemon — and the language itself
 is taught by the [language guide](language/guide.md) and specified by the
 [language reference](language/reference.md).
 
-Your config is rooted at one entry file, `~/.config/afkd/daemon.afkd` by default, and
+Your config is rooted at one entry file, `~/.config/afkd/daemon.afk` by default, and
 holds the packages it imports; any entry file can be passed positionally to the bare
-invocation, `validate`, or `doctor`. Every file ends in `.afkd`. How packages and imports
+invocation, `validate`, or `doctor`. Every file ends in `.afk`. How packages and imports
 work is the reference's [chapter 12](language/reference.md#12-packages-and-imports).
 
 afkd keeps its files in two XDG base directories (ADR-0075): the **config** directory
-(`$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`) holds `daemon.afkd`, the packages it
+(`$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`) holds `daemon.afk`, the packages it
 imports, your `skills/` and the installed `plugins/`; the **state** directory
 (`$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd`) holds the run lock, the control socket,
 `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, the daemon log and the run
@@ -25,7 +25,7 @@ or blank value of any of them counts as unset.
 
 An entry file may begin with a `#!/usr/bin/env afkd` line, which the language ignores on
 a file's very first line. A bare path is a run, so with the executable bit set
-(`chmod +x daemon.afkd`) the file runs directly (`./daemon.afkd`), and editors can detect
+(`chmod +x daemon.afk`) the file runs directly (`./daemon.afk`), and editors can detect
 the filetype by content rather than name.
 
 > **Verify before you depend on it.** `afkd validate` loads and checks the whole tree
@@ -1471,12 +1471,12 @@ A **companion** is a plugin afkd runs alongside itself for as long as it runs �
 a port, a notifier — which code never calls and a file never imports. Installing one is its
 opt-in: every installed companion runs at startup and on reload, and uninstalling it is how to
 stop it. Its settings, if it takes any, live in one file named by its install name, beside its
-directory — `plugins/@examples/web_ui.afkd` next to `plugins/@examples/web_ui/`, never inside
+directory — `plugins/@examples/web_ui.afk` next to `plugins/@examples/web_ui/`, never inside
 it, since `afkd update` replaces the directory:
 
 <!-- validate: companion -->
 ```conf
-// ~/.config/afkd/plugins/@examples/web_ui.afkd
+// ~/.config/afkd/plugins/@examples/web_ui.afk
 port      8770
 log_lines 500
 ```
@@ -1508,15 +1508,15 @@ it makes available a **package**: the pack's definitions.
 ```text
 ~/.config/afkd/plugins/@local/notes/
   afkd-plugin.toml    shape = "conf-pack"   the manifest — read, never run
-  agents.afkd         a file of the pack's package, named notes
-  services.afkd       another
+  agents.afk          a file of the pack's package, named notes
+  services.afk        another
 ```
 
 ```text
 import "@local/notes"
 ```
 
-- A pack's package is the `.afkd` files directly in its install directory, and its name is
+- A pack's package is the `.afk` files directly in its install directory, and its name is
   the pack's leaf, as a tree package's is its directory's; a pack's subdirectories are not
   read.
 - Only the plugin import reads a pack's directory; a package path never names `plugins/`.
@@ -1647,16 +1647,16 @@ one file, the rest collapse into one `... and N more in <file>` line, which the 
 never does.
 
 ```text
-selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
+selfdev/selfdev.afk:112:5: error: unknown name "buidler"
     buidler(prompt(build))
     ^^^^^^^
-  hint: did you mean "builder" (selfdev/selfdev.afkd:41)?
+  hint: did you mean "builder" (selfdev/selfdev.afk:41)?
 ```
 
 | Area | Errors |
 |------|--------|
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
-| packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afkd` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
+| packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afk` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable, a struct, enum or schema named `List`, `Map` or `Result` |
 | types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; `List`, `Map` or `Result` written in small letters, which only the primitives are; an `if` used as a value without `else`, branches of a value of two types, or one that gives nothing; interpolating what cannot be; a map key read or written with a dot; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |

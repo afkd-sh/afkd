@@ -20,7 +20,7 @@ Each task runs in a directory of its own, holding:
   `docs/cli.md`, `docs/plugins.md`, `docs/glossary.md`), with `examples/README.md`,
   `examples/gallery/` and `examples/tour/`. They keep their repo paths, so their links resolve.
   `docs/adr/` is left out: it needs the checkout, so a user's agent has neither.
-- `job/`, empty. The agent writes the job as `job/daemon.afkd`.
+- `job/`, empty. The agent writes the job as `job/daemon.afk`.
 
 The agent reads the description on stdin after `prompt.md`. It cannot run commands, so it
 cannot run `afkd validate` itself, and the verdict is its first try.
@@ -81,9 +81,9 @@ The report goes to stdout and to `report.md`. Its first line is the score, as in
 first-try: 17/21 passed, 1 not measured — afkd 406dc0de, agent claude (model claude-opus-5-5), 2026-11-01 18:00 UTC
 ```
 
-- A job **passes** when `afkd validate job/daemon.afkd` exits 0. Warnings do not count against
+- A job **passes** when `afkd validate job/daemon.afk` exits 0. Warnings do not count against
   it. Validate runs once for each job.
-- A job **fails** when validate exits non-zero, when the agent wrote no `job/daemon.afkd`, or
+- A job **fails** when validate exits non-zero, when the agent wrote no `job/daemon.afk`, or
   when the agent ran out of time. The report shows each failed job under `## <slug> — <reason>`,
   with validate's errors or the agent's last words.
 - A job is **not measured** when its agent errored: it exited non-zero, or its JSON result says
@@ -94,7 +94,7 @@ first-try: 17/21 passed, 1 not measured — afkd 406dc0de, agent claude (model c
 
 The model in the first line is the one claude reports using, or the one `--model` named.
 
-Read a passed job and a failed one before trusting a score: open `tasks/<slug>/job/daemon.afkd`,
+Read a passed job and a failed one before trusting a score: open `tasks/<slug>/job/daemon.afk`,
 run `afkd validate` on it by hand, and check it does what its task asks. Validate checks that a
 job is well formed, not that it is the job asked for.
 

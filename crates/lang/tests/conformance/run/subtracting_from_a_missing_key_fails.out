@@ -1,2 +1,2 @@
 2
-fail: daemon.afkd:13: no key "gone"
+fail: daemon.afk:13: no key "gone"

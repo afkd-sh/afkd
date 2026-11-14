@@ -46,7 +46,7 @@ again :: proc(task: str) -> Result[str, claude.Error] {
   return builder("again: #{task}")
 }
 "#;
-    let dir = config_dir(&[("daemon.afkd", body)]);
+    let dir = config_dir(&[("daemon.afk", body)]);
     let all = diagnostics(dir.path(), &[]);
     assert_eq!(all.len(), 2);
     assert!(all.iter().all(needs_std_import), "{all:?}");

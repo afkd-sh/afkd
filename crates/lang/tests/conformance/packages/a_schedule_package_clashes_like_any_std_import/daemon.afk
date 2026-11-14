@@ -1,0 +1,16 @@
+// case: fail
+// spec: 3.4, 3.5, 13
+// No schedule kind wins over a plugin bound under its name: beside one, the
+// import is the ordinary clash, at the std import. A top-level name is the §3.5 clash.
+import "afkd"
+import "service:daily" // error: "daily" is also a plugin imported in this file // note: the plugin import is here (daemon.afk:7) // hint: import one of them under another name: import "service:daily" as std_daily or import "@local/inbox" as local_inbox
+import "@local/inbox" as daily
+import "jobs"
+
+// The plugin keeps the name `daily`, so the service is the plugin's kind.
+nightly :: service(daily) {
+  dir "/srv/受信箱"
+  on_run proc(run: afkd.Run, item: daily.Item) {
+    $ make nightly
+  }
+}

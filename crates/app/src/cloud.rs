@@ -987,13 +987,13 @@ mod tests {
     use super::transport::{OpenFault, Session};
     use super::*;
 
-    /// The frame of `configurations`, each a `(name, daemon.afkd)` this machine holds whole.
+    /// The frame of `configurations`, each a `(name, daemon.afk)` this machine holds whole.
     fn frame(configurations: &[(&str, &str)]) -> Assignment {
         Assignment {
             configurations: configurations
                 .iter()
                 .map(|(name, daemon)| {
-                    let files = BTreeMap::from([("daemon.afkd".to_owned(), (*daemon).to_owned())]);
+                    let files = BTreeMap::from([("daemon.afk".to_owned(), (*daemon).to_owned())]);
                     let configuration = Configuration {
                         files,
                         share: Share::WHOLE,
@@ -1164,7 +1164,7 @@ mod tests {
         /// `refusal`.
         applies: Option<Applied>,
         refusal: String,
-        /// The plugins each `daemon.afkd` text imports.
+        /// The plugins each `daemon.afk` text imports.
         imports: BTreeMap<String, Vec<String>>,
         /// The plugins installed.
         installed: HashSet<String>,
@@ -1230,7 +1230,7 @@ mod tests {
                             (Some(configuration), None) => {
                                 let mut line = format!(
                                     "reload configuration {name} {:?}",
-                                    configuration.files.get("daemon.afkd")
+                                    configuration.files.get("daemon.afk")
                                 );
                                 // A share of several machines is named; a whole one is not.
                                 if configuration.share != Share::WHOLE {
@@ -1259,7 +1259,7 @@ mod tests {
 
         fn missing_plugins(&self, files: &BTreeMap<String, String>) -> Vec<String> {
             files
-                .get("daemon.afkd")
+                .get("daemon.afk")
                 .and_then(|text| self.imports.get(text))
                 .into_iter()
                 .flatten()
@@ -2002,7 +2002,7 @@ mod tests {
         assert_eq!(daemon.calls(), ["stop develop/ticker"]);
     }
 
-    /// [`ticking`], whose `daemon.afkd` texts `jobs` and `jobs-2` import `@acme/jobs` and `notes`
+    /// [`ticking`], whose `daemon.afk` texts `jobs` and `jobs-2` import `@acme/jobs` and `notes`
     /// imports `@acme/notes`, neither installed.
     fn importing() -> Recorder {
         let imports = [
@@ -2359,7 +2359,7 @@ mod tests {
 
     #[test]
     fn a_refused_reload_is_the_fault_and_a_good_one_clears_it() {
-        let refusal = "tools/tools.afkd:4:3: error: unknown setting \"evrey\" for \
+        let refusal = "tools/tools.afk:4:3: error: unknown setting \"evrey\" for \
                        service(interval)";
         let mut daemon = Recorder {
             refusal: refusal.to_owned(),
@@ -2400,7 +2400,7 @@ mod tests {
 
     #[test]
     fn a_configuration_the_reload_faults_is_the_fault_and_kept_says_what_runs() {
-        let why = "daemon.afkd:5:9: error: invalid duration `soon` — 監視";
+        let why = "daemon.afk:5:9: error: invalid duration `soon` — 監視";
         let faulted = |kept: bool, services: &[&str]| Applied {
             services: names(services),
             faults: BTreeMap::from([(
@@ -2474,7 +2474,7 @@ mod tests {
 
     #[test]
     fn a_frame_of_two_faults_only_the_one_that_does_not_run_and_arms_the_other() {
-        let why = "daemon.afkd:5:9: error: invalid duration `soon` — 運用";
+        let why = "daemon.afk:5:9: error: invalid duration `soon` — 運用";
         let fault = |why: &str, kept: bool| ConfigurationFault {
             why: why.to_owned(),
             kept,
@@ -2529,7 +2529,7 @@ mod tests {
         assert_eq!(machine.status().configurations, ["develop", "ops"]);
 
         // A save that breaks both keeps each running on the one before, each line said.
-        let other = "daemon.afkd:2:1: error: unknown setting `evrey` — 監視";
+        let other = "daemon.afk:2:1: error: unknown setting `evrey` — 監視";
         daemon.applies = Some(Applied {
             services: names(&["develop/builder", "ops/builder"]),
             faults: BTreeMap::from([
@@ -2792,7 +2792,7 @@ mod tests {
     #[test]
     fn a_plugin_whose_removal_is_refused_stays_and_is_not_tried_again() {
         let why = "plugin `@acme/jobs` is a conf pack the config still imports — \
-                   `/home/orbit/.config/afkd/daemon.afkd:2` imports `@acme/jobs`; take the \
+                   `/home/orbit/.config/afkd/daemon.afk:2` imports `@acme/jobs`; take the \
                    `import` out first, then try again";
         let mut daemon = importing();
         daemon
@@ -2827,7 +2827,7 @@ mod tests {
     #[test]
     fn a_plugin_an_earlier_daemon_installed_for_the_organization_goes_when_it_is_not_paid_for() {
         let why = "plugin `@acme/pinned` is a conf pack the config still imports — \
-                   `/home/orbit/.config/afkd/daemon.afkd:3` imports `@acme/pinned`; take the \
+                   `/home/orbit/.config/afkd/daemon.afk:3` imports `@acme/pinned`; take the \
                    `import` out first, then try again";
         let mut daemon = ticking();
         daemon

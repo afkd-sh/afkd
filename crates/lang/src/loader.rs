@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The extension every config file ends in (lang-v2 §2.1).
-const AFKD_EXT: &str = "afkd";
+const AFK_EXT: &str = "afk";
 
 /// What [`load_v2`] needs besides the entry file.
 pub struct V2Options<'a> {
@@ -52,8 +52,8 @@ impl std::fmt::Debug for V2Options<'_> {
 /// every plugin import those files write, errors or not.
 ///
 /// Two pre-checks run before anything is read: an `entry` that is not a file is
-/// [`ConfigError::ReadMainConfig`], and one not named `.afkd` is
-/// [`ConfigError::NotAfkdFile`]. Either is the load's one finding, with `stopped_early`
+/// [`ConfigError::ReadMainConfig`], and one not named `.afk` is
+/// [`ConfigError::NotAfkFile`]. Either is the load's one finding, with `stopped_early`
 /// set.
 ///
 /// It reads the disk; [`load_v2_from`] reads another [`Tree`].
@@ -76,7 +76,7 @@ impl std::fmt::Debug for V2Options<'_> {
 /// }
 ///
 /// let dir = tempfile::tempdir()?;
-/// let entry = dir.path().join("daemon.afkd");
+/// let entry = dir.path().join("daemon.afk");
 /// std::fs::write(&entry, r#"import "afkd"; import "service:manual"
 ///
 /// hello :: service(manual) {
@@ -107,7 +107,7 @@ pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
 
 /// Loads the v2 tree whose entry file is `entry` as [`load_v2`] does, reading every file
 /// and directory from `files`. A [`Tree::Memory`] load reads nothing of the config from the
-/// disk: its entry is a key of the map, such as `daemon.afkd`, and its packages are the map's
+/// disk: its entry is a key of the map, such as `daemon.afk`, and its packages are the map's
 /// directories. An installed conf pack whose directory is absolute is read from the disk.
 #[must_use]
 pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
@@ -115,8 +115,8 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
         Some(ConfigError::ReadMainConfig {
             path: entry.to_path_buf(),
         })
-    } else if entry.extension() != Some(OsStr::new(AFKD_EXT)) {
-        Some(ConfigError::NotAfkdFile {
+    } else if entry.extension() != Some(OsStr::new(AFK_EXT)) {
+        Some(ConfigError::NotAfkFile {
             path: entry.to_path_buf(),
         })
     } else {
@@ -327,15 +327,15 @@ mod tests {
 
     #[test]
     fn a_lowering_error_points_at_its_lines_first_character() {
-        let source = SourceFile::new("tools/tools.afkd", "\n\n  beat :: service(interval) {\r\n");
+        let source = SourceFile::new("tools/tools.afk", "\n\n  beat :: service(interval) {\r\n");
         let error = LowerError {
-            file: PathBuf::from("/cfg/tools/tools.afkd"),
+            file: PathBuf::from("/cfg/tools/tools.afk"),
             line: 3,
             message: "trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)".into(),
         };
         assert_eq!(
             line_diagnostic(&error, &source).render(&source),
-            "tools/tools.afkd:3:3: error: trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)\n  beat :: service(interval) {\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+            "tools/tools.afk:3:3: error: trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)\n  beat :: service(interval) {\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
         );
     }
 }

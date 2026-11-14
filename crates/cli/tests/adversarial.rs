@@ -4,7 +4,7 @@
 //!
 //! A case is committed or generated. A committed case sits in
 //! `crates/lang/tests/conformance/adversarial/<topic>/` in the conformance suite's format
-//! (`crates/lang/tests/conformance.rs`): a `.afkd` file or a package directory, its first
+//! (`crates/lang/tests/conformance.rs`): a `.afk` file or a package directory, its first
 //! line `// case: check` or `// case: fail`, its markers naming the diagnostics it
 //! expects, and a `// skip:` line where an issue owns the fix. The lang crate's runners
 //! leave that folder out; its `fuzz/` topic holds the inputs the lang crate's fuzzer
@@ -103,7 +103,7 @@ const VALUES: usize = 100_000;
 const READS: usize = 400_000;
 
 /// The entry file of every case's tree.
-const ENTRY: &str = "daemon.afkd";
+const ENTRY: &str = "daemon.afk";
 
 /// One case: its name, its tree, what it expects, and its skip.
 struct Adversary {
@@ -356,9 +356,9 @@ fn lexical() -> Vec<Adversary> {
             "lexical/a_package_file_that_is_not_utf8",
             tree([
                 (ENTRY.to_owned(), b"import \"a\"\n".to_vec()),
-                ("a/bad.afkd".to_owned(), not_utf8),
+                ("a/bad.afk".to_owned(), not_utf8),
             ]),
-            errors(&[("a/bad.afkd", 1, "the file is not UTF-8 text")]),
+            errors(&[("a/bad.afk", 1, "the file is not UTF-8 text")]),
         ),
         Adversary::new(
             "lexical/a_nul_byte_in_code",
@@ -750,7 +750,7 @@ fn import_chain(depth: usize) -> Vec<(String, Vec<u8>)> {
         } else {
             "X :: 1\n".to_owned()
         };
-        (format!("p{i}/p{i}.afkd"), text)
+        (format!("p{i}/p{i}.afk"), text)
     }));
     tree(files)
 }
@@ -761,7 +761,7 @@ fn chain_too_deep() -> (String, usize, String) {
         .chain((1..=IMPORT_DEPTH + 1).map(|i| format!("p{i}")))
         .collect();
     (
-        format!("p{IMPORT_DEPTH}/p{IMPORT_DEPTH}.afkd"),
+        format!("p{IMPORT_DEPTH}/p{IMPORT_DEPTH}.afk"),
         1,
         format!(
             "import chain deeper than {IMPORT_DEPTH}: {}",
@@ -777,18 +777,18 @@ fn packages() -> Vec<Adversary> {
     let mut cycle = vec![(ENTRY.to_owned(), "import \"p0\"\n".to_owned())];
     cycle.extend((0..ring).map(|i| {
         (
-            format!("p{i}/p{i}.afkd"),
+            format!("p{i}/p{i}.afk"),
             format!("import \"p{}\"\n", (i + 1) % ring),
         )
     }));
     let (deep_file, deep_line, deep) = chain_too_deep();
     let mut many = vec![(ENTRY.to_owned(), "import \"big\"\nY :: big.X0\n".to_owned())];
-    many.extend((0..10_000).map(|i| (format!("big/f{i:05}.afkd"), format!("X{i} :: {i}\n"))));
+    many.extend((0..10_000).map(|i| (format!("big/f{i:05}.afk"), format!("X{i} :: {i}\n"))));
     vec![
         Adversary::new(
             "packages/an_import_cycle_of_50",
             tree(cycle),
-            errors(&[("p49/p49.afkd", 1, "import cycle: p0 -> p1 -> p2")]),
+            errors(&[("p49/p49.afk", 1, "import cycle: p0 -> p1 -> p2")]),
         ),
         Adversary::new(
             &format!("packages/an_import_chain_of_{IMPORT_DEPTH}"),
@@ -809,7 +809,7 @@ fn packages() -> Vec<Adversary> {
             "packages/a_symlink_loop_under_a_package",
             tree([
                 (ENTRY.to_owned(), "import \"a/loop/loop/loop/a\"\n"),
-                ("a/a.afkd".to_owned(), "X :: 1\n"),
+                ("a/a.afk".to_owned(), "X :: 1\n"),
             ]),
             errors(&[(ENTRY, 1, "no package directory \"a/loop/loop/loop/a\"")]),
         )
@@ -827,7 +827,7 @@ fn packages() -> Vec<Adversary> {
                 (ENTRY.to_owned(), "import \"out\"\n"),
                 ("../outside/README.md".to_owned(), "# 外\n"),
             ]),
-            errors(&[(ENTRY, 1, "\"out/\" holds no .afkd file")]),
+            errors(&[(ENTRY, 1, "\"out/\" holds no .afk file")]),
         )
         .link("out", "../outside"),
         Adversary::new(
@@ -891,9 +891,9 @@ fn size() -> Vec<Adversary> {
             "size/a_package_file_of_5_mb",
             tree([
                 (ENTRY.to_owned(), "import \"a\"\n".to_owned()),
-                ("a/big.afkd".to_owned(), five_mb),
+                ("a/big.afk".to_owned(), five_mb),
             ]),
-            errors(&[("a/big.afkd", 1, too_large)]),
+            errors(&[("a/big.afk", 1, too_large)]),
         ),
         Adversary::new(
             "size/a_line_of_1000000_characters",
@@ -1686,7 +1686,7 @@ fn a_run_killed_by_a_signal_or_panicking_fails() {
 fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
     let reported = |severity: &str, line: usize, message: &str| {
         format!(
-            r#"{{"col":1,"end_col":2,"end_line":{line},"file":"daemon.afkd","hints":["hint 媒体"],"line":{line},"message":"{message}","notes":[],"severity":"{severity}","source":"X"}}"#
+            r#"{{"col":1,"end_col":2,"end_line":{line},"file":"daemon.afk","hints":["hint 媒体"],"line":{line},"message":"{message}","notes":[],"severity":"{severity}","source":"X"}}"#
         )
     };
     let object = |line: usize, message: &str| reported("error", line, message);
@@ -1705,8 +1705,8 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
     assert_eq!(
         failures,
         [
-            "daemon.afkd:3: marker not hit: error: unknown name",
-            "unclaimed: daemon.afkd:2: error: unterminated string",
+            "daemon.afk:3: marker not hit: error: unknown name",
+            "unclaimed: daemon.afk:2: error: unterminated string",
         ]
     );
     assert_eq!(errors, BTreeMap::from([(ENTRY.to_owned(), 2)]));
@@ -1722,8 +1722,8 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
     assert_eq!(
         failures,
         [
-            "daemon.afkd: 1 errors with `invalid`, not 3",
-            "unclaimed: daemon.afkd:2: error: unterminated string",
+            "daemon.afk: 1 errors with `invalid`, not 3",
+            "unclaimed: daemon.afk:2: error: unterminated string",
         ]
     );
 
@@ -1742,7 +1742,7 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
     );
     assert_eq!(
         json_verdict(&warned, Severity::Error, 0, &paused).0,
-        ["unclaimed: daemon.afkd:4: warning: paused-queue: queue \"idle\" is paused at capacity 0"]
+        ["unclaimed: daemon.afk:4: warning: paused-queue: queue \"idle\" is paused at capacity 0"]
     );
     assert_eq!(
         json_verdict(&warned, Severity::Warning, 1, &paused).0,
@@ -1752,17 +1752,17 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
     assert_eq!(
         json_verdict(&warned, Severity::Warning, 0, "").0,
         [
-            "daemon.afkd:4: marker not hit: warning: is paused",
+            "daemon.afk:4: marker not hit: warning: is paused",
             "exited 0, not 1",
         ]
     );
 
     // The text form: past the cap, the headlines stop and one line counts the rest.
     let headlines = |count: usize| {
-        "daemon.afkd:1:6: error: invalid number `1_`\nX :: 1_\n     ^^\n".repeat(count)
+        "daemon.afk:1:6: error: invalid number `1_`\nX :: 1_\n     ^^\n".repeat(count)
     };
     let errors = BTreeMap::from([(ENTRY.to_owned(), CAP + 1)]);
-    let text = headlines(CAP) + "... and 1 more in daemon.afkd\n";
+    let text = headlines(CAP) + "... and 1 more in daemon.afk\n";
     assert_eq!(text_verdict(&errors, 1, 1, &text), [] as [String; 0]);
     assert_eq!(text_verdict(&errors, 1, 1, &headlines(CAP)).len(), 1);
     assert_eq!(text_verdict(&errors, 1, 1, &headlines(CAP + 1)).len(), 2);

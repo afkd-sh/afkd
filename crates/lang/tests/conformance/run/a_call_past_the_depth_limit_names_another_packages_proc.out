@@ -1,2 +1,2 @@
 start
-fail: ./shared/spin.afkd:2: shared.spin() nests 257 calls deep, past the limit of 256
+fail: ./shared/spin.afk:2: shared.spin() nests 257 calls deep, past the limit of 256

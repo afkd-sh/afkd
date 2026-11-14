@@ -944,8 +944,8 @@ mod tests {
             &[][..],
             &["top"],
             &["--managed=1"],
-            &["./daemon.afkd"],
-            &["./tool-proxy.afkd"],
+            &["./daemon.afk"],
+            &["./tool-proxy.afk"],
             &["--log-format", "json", "tool-proxy", "/tmp/s"],
         ] {
             assert_eq!(

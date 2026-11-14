@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 
 use afkd_wire::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, RETIRED_ENTRY_FILENAME};
 
-/// The commented config template, compiled in and written verbatim to `daemon.afkd` when
+/// The commented config template, compiled in and written verbatim to `daemon.afk` when
 /// neither it nor a retired v1 `afkd.conf` is there.
 pub(crate) const CONFIG_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/assets/default-config.afkd"
+    "/assets/default-config.afk"
 ));
 
 /// A first-run bootstrap failure. Bootstrap runs before any config load, so a failed seed
@@ -46,7 +46,7 @@ pub fn bootstrap_home() -> Result<(), BootstrapError> {
 /// The testable core of [`bootstrap_home`], against an explicit config directory: create
 /// that directory only, never the state or data ones, and seed the template iff neither it
 /// nor a v1 config exists, so a home still holding a v1 config fails its load naming
-/// `daemon.afkd` rather than running a starter in its place.
+/// `daemon.afk` rather than running a starter in its place.
 pub(crate) fn bootstrap_into(config_dir: &Path) -> Result<(), BootstrapError> {
     create_dir_all(config_dir)?;
 

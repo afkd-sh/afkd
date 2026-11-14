@@ -40,7 +40,7 @@ Which one do you want?
   is a **companion**, and it extends nothing: the daemon runs it alongside itself, and it
   attaches to the daemon's control socket and speaks the same protocol the dashboard and
   the scripted verbs already speak. Every installed companion runs, configured by its
-  `plugins/@scope/name.afkd`.
+  `plugins/@scope/name.afk`.
 - You want to ship a working recipe — a service, a sandbox policy, a set of agents — for
   someone to import into their config. That is a **conf pack**, and it runs nothing.
 
@@ -226,7 +226,7 @@ types: a second, non-main kind `deep` would be made by `echoer.deep_agent(…)`,
 an `echoer.Agent` takes no claude or other kind's agent, and reads its `duration`, the time
 its calls took this run (lang-v2 §9.3).
 
-A conf pack — no `exec`, no kinds; its `.afkd` files are the
+A conf pack — no `exec`, no kinds; its `.afk` files are the
 [package an import loads](lang-v2.md):
 
 ```toml
@@ -272,7 +272,7 @@ declares no `[config]` takes no settings of its own, so it gets `{}`.
 
 ## Manifest v2
 
-A config written in [the afkd language](lang-v2.md) — an entry file whose first line is
+A config written in [the afk language](lang-v2.md) — an entry file whose first line is
 `package main` — reads a plugin from its **`proto = 2`** manifest. It keeps the header above
 (`name`, `version`, `shape`, `source`, `exec`) and declares what the plugin
 provides as **typed** tables: which kind is the main one, every setting's type, its handle
@@ -1020,7 +1020,7 @@ of its slot, so answering an outage with `{"ok":false}` can cost every later act
 `on_fail` too. `@afkd/trello` works this way: it retries a write Trello could not take every
 5 seconds, doubling to 5 minutes, for up to an hour, and logs each write it gives up on.
 
-The afkd language's shape does not depend on what is installed. An action call is an
+The afk language's shape does not depend on what is installed. An action call is an
 ordinary call, so a file naming a plugin this host has not installed **parses** here
 exactly as it does where it is installed, and is refused at *load*, as is an action of a
 plugin the file does not import. A declared action's arguments are checked against its
@@ -1106,7 +1106,7 @@ per call, nothing pooled:
   around the call.
 - **The 60-second call deadline applies**, and your stderr reaches the service log under
   the same `[<install name>:err]` tag a trigger child's does.
-- **Your settings file reaches it.** `settings` is your `plugins/@scope/name.afkd`, typed by
+- **Your settings file reaches it.** `settings` is your `plugins/@scope/name.afk`, typed by
   your manifest's `[config]` as a companion's `hello` settings are: defaults filled, a
   duration in milliseconds. It is `{}` when you declare no `[config]`, as here. A tracker
   token goes there, checked at load, with a missing required setting refusing the config.
@@ -1444,13 +1444,13 @@ and the scripted verbs speak.
 **Installing is the opt-in** ([lang-v2 §16.1](lang-v2.md)): every installed companion
 runs, and there is no block to write. The boundary is the config directory the operator
 installed you into, and your settings sit beside your install directory in
-`plugins/@scope/name.afkd`, checked against your typed `[config]` at load (§16.4). With no
+`plugins/@scope/name.afk`, checked against your typed `[config]` at load (§16.4). With no
 file you run on your defaults; a missing required setting refuses the config, naming it.
-An unscoped install is `@local/<name>`, so its file is `plugins/@local/<name>.afkd`:
+An unscoped install is `@local/<name>`, so its file is `plugins/@local/<name>.afk`:
 
 <!-- validate: companion -->
 ```conf
-// ~/.config/afkd/plugins/@examples/web_ui.afkd
+// ~/.config/afkd/plugins/@examples/web_ui.afk
 port      8771
 log_lines 500
 ```
@@ -1495,7 +1495,7 @@ stdout or stderr is pumped into the daemon log under `companion <name>: out` / `
 |---|---|
 | your child exits, for any reason | restarts it after 1 s, doubling to a 60 s ceiling; the backoff resets once you have stayed up 60 s |
 | it keeps failing | **parks** you after five consecutive failures with no 60 s of uptime between them, with one daemon-log line naming you and the count. A reload re-arms you |
-| the operator changes your `plugins/@scope/name.afkd` | restarts you, and only you. Settings are compared **by value**, as typed values, so a duration rewritten `1m` to `60s`, or a comment added, does **not** bounce you |
+| the operator changes your `plugins/@scope/name.afk` | restarts you, and only you. Settings are compared **by value**, as typed values, so a duration rewritten `1m` to `60s`, or a comment added, does **not** bounce you |
 | you are uninstalled, or installed | stops you, or starts one |
 | the daemon shuts down | **closes your stdin.** EOF is your signal: close your listener and your streams. Five seconds later your process group is ended |
 | the daemon's socket never bound | you are not started at all, and the daemon log says so by name — there would be nothing for you to attach to |
@@ -1757,7 +1757,7 @@ uninstall and install by name again.
 
 - [Configuration](configuration.md#a-kind-can-come-from-a-plugin) — the operator's side:
   importing your plugin and writing the service that names your kind.
-- [The afkd language](lang-v2.md) — the spec: imports and leaf names (§16), slots (§12.6),
+- [The afk language](lang-v2.md) — the spec: imports and leaf names (§16), slots (§12.6),
   hooks (§13.8) and failure (§7.9).
 - [CLI](cli.md#afkd-plugins--what-is-installed) — the four verbs as an operator runs them.
 - [Concepts](concepts.md) — service, trigger, run, step, agent, sandbox, daemon.

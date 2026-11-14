@@ -275,7 +275,7 @@ mod tests {
     /// How long a run that should start may take to.
     const BUDGET: Duration = Duration::from_secs(15);
 
-    /// A configuration's `daemon.afkd`: `builder` and `tester` take turns on its lane `heavy`,
+    /// A configuration's `daemon.afk`: `builder` and `tester` take turns on its lane `heavy`,
     /// each writing `<configuration>/<service>` to `@WORK@/started` and holding its run until
     /// `@WORK@/release` exists; `kick`, run by hand, starts `builder` and widens `heavy`.
     /// `@AUTO@` says whether the two arm at start.
@@ -326,10 +326,10 @@ kick :: service(manual) {
             .replace("@WORK@", &work.display().to_string())
             .replace("@AUTO@", if builds { "true" } else { "false" })
             .replace("@TESTS@", if tests { "true" } else { "false" });
-        BTreeMap::from([("daemon.afkd".to_owned(), text)])
+        BTreeMap::from([("daemon.afk".to_owned(), text)])
     }
 
-    /// A configuration's `daemon.afkd` whose `deploy` runs on a delivery to the webhook route
+    /// A configuration's `daemon.afk` whose `deploy` runs on a delivery to the webhook route
     /// `secret` on `listen`.
     fn webhook(secret: &str, listen: &str) -> BTreeMap<String, String> {
         let text = format!(
@@ -339,7 +339,7 @@ kick :: service(manual) {
              on_run proc(run: afkd.Run, request: webhook.Request) {{\n    $ echo \"配備\"\n  \
              }}\n}}\n"
         );
-        BTreeMap::from([("daemon.afkd".to_owned(), text)])
+        BTreeMap::from([("daemon.afk".to_owned(), text)])
     }
 
     /// `sent`'s configurations, each prepared under `state` on a chokepoint with no confiner,
@@ -506,12 +506,12 @@ kick :: service(manual) {
         }
         // The settings that are the machine's own.
         let with = |block: &str| {
-            let text = develop["daemon.afkd"].replacen(
+            let text = develop["daemon.afk"].replacen(
                 "\n\n",
                 &format!("\n\ndaemon {{\n  {block}\n}}\n\n"),
                 1,
             );
-            BTreeMap::from([("daemon.afkd".to_owned(), text)])
+            BTreeMap::from([("daemon.afk".to_owned(), text)])
         };
         assert_eq!(
             refusal("develop", &with("runs_dir \"/srv/runs\"")),
@@ -528,10 +528,10 @@ kick :: service(manual) {
         );
         // A config that does not load says why, as a reload of the machine's files does.
         let broken = BTreeMap::from([(
-            "daemon.afkd".to_owned(),
-            develop["daemon.afkd"].replace("every     100ms", "every     soon"),
+            "daemon.afk".to_owned(),
+            develop["daemon.afk"].replace("every     100ms", "every     soon"),
         )]);
-        assert!(refusal("nightly-2", &broken).contains("daemon.afkd"));
+        assert!(refusal("nightly-2", &broken).contains("daemon.afk"));
 
         // One that runs is named under its name, its working dir made in its own root.
         let config = prepare(
@@ -591,8 +591,8 @@ writer :: service(interval) {
 }
 "#;
         BTreeMap::from([
-            ("daemon.afkd".to_owned(), daemon.to_owned()),
-            ("jobs/jobs.afkd".to_owned(), jobs.to_owned()),
+            ("daemon.afk".to_owned(), daemon.to_owned()),
+            ("jobs/jobs.afk".to_owned(), jobs.to_owned()),
         ])
     }
 
@@ -679,12 +679,12 @@ writer :: service(interval) {
         let providers = ProviderRegistry::builtin();
         let mut ops = configuration("ops", work.path(), true, false);
         // `ops`'s builder names no `work_dir`, so it works in its configuration's root.
-        let text = ops["daemon.afkd"].replacen(
+        let text = ops["daemon.afk"].replacen(
             &format!("  work_dir  \"{}\"\n", work.path().display()),
             "",
             1,
         );
-        ops.insert("daemon.afkd".to_owned(), text);
+        ops.insert("daemon.afk".to_owned(), text);
         let sent = [
             ("ops", ops),
             (

@@ -19,7 +19,7 @@ use tempfile::TempDir;
 
 use crate::support::{self, env_of, rendered, values, with_env};
 
-/// A `.afkd` file that is an error wherever it is read.
+/// A `.afk` file that is an error wherever it is read.
 const BROKEN: &str = "this is not a package\nx :: (\n";
 
 /// A config directory holding `files`, each a `/`-separated path and its text.
@@ -45,14 +45,14 @@ fn plugin(dir: &TempDir, name: &str, shape: PluginShape) -> InstalledPlugin {
     }
 }
 
-/// Loads `dir`'s `daemon.afkd`.
+/// Loads `dir`'s `daemon.afk`.
 fn load_tree(dir: &TempDir, installed: &[InstalledPlugin]) -> Program {
     let opts = LoadOptions {
         installed,
         by_hand: false,
         agents: support::agents(),
     };
-    load(&dir.path().join("daemon.afkd"), &opts)
+    load(&dir.path().join("daemon.afk"), &opts)
 }
 
 #[track_caller]
@@ -91,7 +91,7 @@ fn package_imports(package: &LoadedPackage, index: usize) -> Vec<(&str, &str, bo
 #[test]
 fn the_selfdev_fixture_loads_clean() {
     // §24's three-package tree, read in place.
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev/daemon.afkd");
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev/daemon.afk");
     let kanban = InstalledPlugin {
         name: "@test/kanban".into(),
         dir: "/nonexistent/plugins/@test/kanban".into(),
@@ -110,7 +110,7 @@ fn the_selfdev_fixture_loads_clean() {
     let selfdev = &program.packages["selfdev"];
     assert_eq!(selfdev.origin, PackageOrigin::Tree);
     assert_eq!(selfdev.path.as_deref(), Some("selfdev"));
-    assert_eq!(files(&program, selfdev), ["selfdev/selfdev.afkd"]);
+    assert_eq!(files(&program, selfdev), ["selfdev/selfdev.afk"]);
     assert_eq!(package_imports(selfdev, 0), [("shared", "shared", true)]);
     let names: Vec<&str> = selfdev.files[0]
         .imports
@@ -119,11 +119,11 @@ fn the_selfdev_fixture_loads_clean() {
         .map(|i| i.name.as_str())
         .collect();
     assert_eq!(names, ["@test/kanban"]);
-    assert_eq!(files(&program, &program.packages["main"]), ["daemon.afkd"]);
+    assert_eq!(files(&program, &program.packages["main"]), ["daemon.afk"]);
     assert_eq!(program.packages["main"].path, None);
     assert_eq!(
         files(&program, &program.packages["shared"]),
-        ["shared/queues.afkd"]
+        ["shared/queues.afk"]
     );
 
     // Without the plugin installed, its import is the one error.
@@ -137,7 +137,7 @@ fn the_selfdev_fixture_loads_clean() {
     );
     assert_eq!(
         program.render_diagnostics(),
-        r#"selfdev/selfdev.afkd:11:8: error: plugin "@test/kanban" is not installed
+        r#"selfdev/selfdev.afk:11:8: error: plugin "@test/kanban" is not installed
 import "@test/kanban"
        ^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
@@ -151,18 +151,18 @@ fn a_tree_without_package_lines_loads() {
     // a directory, imported by its path from the root and named by its last segment.
     let dir = tree(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"afkd\"; import \"service:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
         ),
-        ("extra.afkd", "REPO :: \"/srv/afkd\"\n"),
+        ("extra.afk", "REPO :: \"/srv/afkd\"\n"),
         (
-            "shared/queues.afkd",
+            "shared/queues.afk",
             "develop :: queue { capacity 1 }\n\ngreet :: proc(who: str) {\n  $ echo hello #{who}\n}\n",
         ),
         // A subdirectory is a package of its own, and nothing imports this one.
-        ("shared/drafts/wip.afkd", BROKEN),
+        ("shared/drafts/wip.afk", BROKEN),
         (
-            "clients/acme/請求.afkd",
+            "clients/acme/請求.afk",
             "import \"shared\"; import \"afkd\"; import \"service:manual\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run proc(run: afkd.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
         ),
     ]);
@@ -171,7 +171,7 @@ fn a_tree_without_package_lines_loads() {
     assert_eq!(packages(&program), ["acme", "main", "shared"]);
 
     let main = &program.packages["main"];
-    assert_eq!(files(&program, main), ["daemon.afkd", "extra.afkd"]);
+    assert_eq!(files(&program, main), ["daemon.afk", "extra.afk"]);
     assert_eq!(
         package_imports(main, 0),
         [("shared", "shared", true), ("acme", "clients/acme", true)]
@@ -179,10 +179,10 @@ fn a_tree_without_package_lines_loads() {
     let acme = &program.packages["acme"];
     assert_eq!(acme.path.as_deref(), Some("clients/acme"));
     assert_eq!(acme.dir, dir.path().join("clients/acme"));
-    assert_eq!(files(&program, acme), ["clients/acme/請求.afkd"]);
+    assert_eq!(files(&program, acme), ["clients/acme/請求.afk"]);
     let shared = &program.packages["shared"];
     assert_eq!(shared.path.as_deref(), Some("shared"));
-    assert_eq!(files(&program, shared), ["shared/queues.afkd"]);
+    assert_eq!(files(&program, shared), ["shared/queues.afk"]);
     // An import's path span is the string, quotes included.
     let import = &main.files[0].imports.packages[1];
     let text = program.source(main.files[0].id).text();
@@ -221,17 +221,17 @@ fn a_file_with_a_package_line_still_joins_its_directory_s_package() {
     // `packages/a_package_line_is_an_error`'s.
     let dir = tree(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             "package main\n\nimport \"shared\"\nimport \"@local/notes\"\n",
         ),
         (
-            "extra.afkd",
+            "extra.afk",
             "package selfdev\n\nPROMPTS :: \"docs/agents\"\n",
         ),
-        ("shared/queues.afkd", "package shared\n\ndevelop :: queue\n"),
-        ("shared/procs.afkd", "greet :: proc() { }\npackage shared\n"),
+        ("shared/queues.afk", "package shared\n\ndevelop :: queue\n"),
+        ("shared/procs.afk", "greet :: proc() { }\npackage shared\n"),
         (
-            "plugins/@local/notes/agents.afkd",
+            "plugins/@local/notes/agents.afk",
             "package notes\nLIMIT :: 3\n",
         ),
     ]);
@@ -241,15 +241,15 @@ fn a_file_with_a_package_line_still_joins_its_directory_s_package() {
     assert_eq!(packages(&program), ["main", "notes", "shared"]);
     assert_eq!(
         files(&program, &program.packages["main"]),
-        ["daemon.afkd", "extra.afkd"]
+        ["daemon.afk", "extra.afk"]
     );
     assert_eq!(
         files(&program, &program.packages["shared"]),
-        ["shared/procs.afkd", "shared/queues.afkd"]
+        ["shared/procs.afk", "shared/queues.afk"]
     );
     assert_eq!(
         files(&program, &program.packages["notes"]),
-        ["plugins/@local/notes/agents.afkd"]
+        ["plugins/@local/notes/agents.afk"]
     );
 }
 
@@ -259,11 +259,11 @@ fn a_missing_import_directory_loads_nothing() {
     // errors are `packages/a_missing_import_directory`'s.
     let dir = tree(&[
         (
-            "daemon.afkd",
-            "import \"shard\"\nimport \"clients/acme\"\nimport \"notes\"\nimport \"extra.afkd\"\n",
+            "daemon.afk",
+            "import \"shard\"\nimport \"clients/acme\"\nimport \"notes\"\nimport \"extra.afk\"\n",
         ),
-        ("extra.afkd", ""),
-        ("shared/queues.afkd", ""),
+        ("extra.afk", ""),
+        ("shared/queues.afk", ""),
         ("notes/README.md", "# notes\n"),
     ]);
     let program = load_tree(&dir, &[]);
@@ -280,11 +280,11 @@ fn the_first_of_two_packages_named_alike_loads() {
     // first import keeps the name, and a later one loads nothing, in every file. The
     // errors are `packages/two_packages_named_alike`'s and its siblings'.
     let dir = tree(&[
-        ("daemon.afkd", "import \"a/util\"\n"),
-        ("extra.afkd", "import \"b/util\"\n"),
-        ("more.afkd", "import \"b/util\"\n"),
-        ("a/util/x.afkd", "LIMIT :: 3\n"),
-        ("b/util/y.afkd", BROKEN),
+        ("daemon.afk", "import \"a/util\"\n"),
+        ("extra.afk", "import \"b/util\"\n"),
+        ("more.afk", "import \"b/util\"\n"),
+        ("a/util/x.afk", "LIMIT :: 3\n"),
+        ("b/util/y.afk", BROKEN),
     ]);
     let program = load_tree(&dir, &[]);
     assert_eq!(packages(&program), ["main", "util"]);
@@ -298,27 +298,27 @@ fn the_first_of_two_packages_named_alike_loads() {
 #[test]
 fn an_unimported_directory_is_never_read() {
     let dir = tree(&[
-        ("daemon.afkd", "import \"shared\"\n"),
-        ("shared/queues.afkd", "develop :: queue\n"),
+        ("daemon.afk", "import \"shared\"\n"),
+        ("shared/queues.afk", "develop :: queue\n"),
         // None of these is imported, or a file of a package that is.
-        ("old/daemon.afkd", BROKEN),
-        ("old/selfdev.afkd", "import \"older\"\n"),
-        ("shared/drafts/wip.afkd", BROKEN),
-        ("runs/afkd.develop/260928-145612/copy.afkd", BROKEN),
-        ("plugins/@local/notes/agents.afkd", BROKEN),
-        ("旧 copy é/x.afkd", BROKEN),
-        // Nor is a hidden or non-`.afkd` file in the root.
-        (".scratch.afkd", BROKEN),
-        (".git/config.afkd", BROKEN),
+        ("old/daemon.afk", BROKEN),
+        ("old/selfdev.afk", "import \"older\"\n"),
+        ("shared/drafts/wip.afk", BROKEN),
+        ("runs/afkd.develop/260928-145612/copy.afk", BROKEN),
+        ("plugins/@local/notes/agents.afk", BROKEN),
+        ("旧 copy é/x.afk", BROKEN),
+        // Nor is a hidden or non-`.afk` file in the root.
+        (".scratch.afk", BROKEN),
+        (".git/config.afk", BROKEN),
         ("notes.txt", BROKEN),
         ("stale.conf", BROKEN),
-        ("shared/review.afkd", "discuss :: queue\n"),
+        ("shared/review.afk", "discuss :: queue\n"),
     ]);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let locked = dir.path().join("locked");
-        write(&locked.join("x.afkd"), BROKEN);
+        write(&locked.join("x.afk"), BROKEN);
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     }
     let program = load_tree(&dir, &[]);
@@ -330,10 +330,10 @@ fn an_unimported_directory_is_never_read() {
     }
     assert_eq!(program.render_diagnostics(), "");
     assert_eq!(packages(&program), ["main", "shared"]);
-    assert_eq!(files(&program, &program.packages["main"]), ["daemon.afkd"]);
+    assert_eq!(files(&program, &program.packages["main"]), ["daemon.afk"]);
     assert_eq!(
         files(&program, &program.packages["shared"]),
-        ["shared/queues.afkd", "shared/review.afkd"]
+        ["shared/queues.afk", "shared/review.afk"]
     );
     // Only the files of loaded packages were read.
     let read: Vec<&str> = program
@@ -343,7 +343,7 @@ fn an_unimported_directory_is_never_read() {
         .collect();
     assert_eq!(
         read,
-        ["daemon.afkd", "shared/queues.afkd", "shared/review.afkd"]
+        ["daemon.afk", "shared/queues.afk", "shared/review.afk"]
     );
 }
 
@@ -351,14 +351,14 @@ fn an_unimported_directory_is_never_read() {
 #[test]
 fn symlinks_are_followed() {
     use std::os::unix::fs::symlink;
-    let dir = tree(&[("daemon.afkd", "import \"lib\"\n")]);
+    let dir = tree(&[("daemon.afk", "import \"lib\"\n")]);
     let outside = tempfile::tempdir().unwrap();
-    write(&outside.path().join("extra.afkd"), "X :: 1\n");
-    write(&outside.path().join("lib/lib.afkd"), "Y :: 2\n");
-    write(&outside.path().join("lib/linked.afkd"), "Z :: 3\n");
+    write(&outside.path().join("extra.afk"), "X :: 1\n");
+    write(&outside.path().join("lib/lib.afk"), "Y :: 2\n");
+    write(&outside.path().join("lib/linked.afk"), "Z :: 3\n");
     symlink(
-        outside.path().join("extra.afkd"),
-        dir.path().join("extra.afkd"),
+        outside.path().join("extra.afk"),
+        dir.path().join("extra.afk"),
     )
     .unwrap();
     symlink(outside.path().join("lib"), dir.path().join("lib")).unwrap();
@@ -366,24 +366,24 @@ fn symlinks_are_followed() {
     assert_eq!(program.render_diagnostics(), "");
     assert_eq!(
         files(&program, &program.packages["main"]),
-        ["daemon.afkd", "extra.afkd"]
+        ["daemon.afk", "extra.afk"]
     );
     assert_eq!(
         files(&program, &program.packages["lib"]),
-        ["lib/lib.afkd", "lib/linked.afkd"]
+        ["lib/lib.afk", "lib/linked.afk"]
     );
 }
 
 #[test]
 fn imports_are_per_file() {
     let dir = tree(&[
-        ("daemon.afkd", "import \"apps\"\n"),
+        ("daemon.afk", "import \"apps\"\n"),
         (
-            "apps/agents.afkd",
+            "apps/agents.afk",
             "// the agents\n\nimport \"shared\"\nimport \"@test/kanban\" as board\n",
         ),
-        ("apps/services.afkd", "import \"@acme/kanban\"\n"),
-        ("shared/queues.afkd", ""),
+        ("apps/services.afk", "import \"@acme/kanban\"\n"),
+        ("shared/queues.afk", ""),
     ]);
     let installed = [
         plugin(&dir, "@test/kanban", PluginShape::Provider),
@@ -417,19 +417,19 @@ fn imports_are_per_file() {
 #[test]
 fn a_conf_pack_loads_through_its_import() {
     let dir = tree(&[
-        ("daemon.afkd", "// 監視\n\nimport \"@local/notes\"\n"),
+        ("daemon.afk", "// 監視\n\nimport \"@local/notes\"\n"),
         (
-            "plugins/@local/notes/agents.afkd",
+            "plugins/@local/notes/agents.afk",
             "// the pack's agents\n\ntriage :: claude.agent(model=\"opus\")\n",
         ),
-        ("plugins/@local/notes/services.afkd", ""),
+        ("plugins/@local/notes/services.afk", ""),
         (
             "plugins/@local/notes/afkd-plugin.toml",
             "shape = \"conf-pack\"\n",
         ),
-        ("plugins/@local/notes/.draft.afkd", BROKEN),
-        ("plugins/@local/notes/old/services.afkd", BROKEN),
-        ("plugins/@local/notes/drafts.afkd/services.afkd", BROKEN),
+        ("plugins/@local/notes/.draft.afk", BROKEN),
+        ("plugins/@local/notes/old/services.afk", BROKEN),
+        ("plugins/@local/notes/drafts.afk/services.afk", BROKEN),
     ]);
     let installed = [plugin(&dir, "@local/notes", PluginShape::ConfPack)];
     let program = load_tree(&dir, &installed);
@@ -446,16 +446,16 @@ fn a_conf_pack_loads_through_its_import() {
     assert_eq!(
         files(&program, notes),
         [
-            "plugins/@local/notes/agents.afkd",
-            "plugins/@local/notes/services.afkd"
+            "plugins/@local/notes/agents.afk",
+            "plugins/@local/notes/services.afk"
         ]
     );
 
     // Not imported, the pack is never read, broken files and all.
     let dir = tree(&[
-        ("daemon.afkd", ""),
-        ("plugins/@local/notes/agents.afkd", BROKEN),
-        ("plugins/@local/notes/services.afkd", BROKEN),
+        ("daemon.afk", ""),
+        ("plugins/@local/notes/agents.afk", BROKEN),
+        ("plugins/@local/notes/services.afk", BROKEN),
     ]);
     let installed = [plugin(&dir, "@local/notes", PluginShape::ConfPack)];
     let program = load_tree(&dir, &installed);
@@ -469,11 +469,11 @@ fn a_conf_pack_imported_under_as_keeps_its_identity() {
     // leaf, so its identities are `notes.<name>` (§16.6).
     let dir = tree(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             "import \"@local/notes\" as other\n\nX     :: other.LIMIT\nLABEL :: \"#{other.TITLE} — 監視\"\n",
         ),
         (
-            "plugins/@local/notes/limits.afkd",
+            "plugins/@local/notes/limits.afk",
             "LIMIT :: 3\nTITLE :: \"ノート\"\n",
         ),
     ]);
@@ -499,17 +499,17 @@ fn a_conf_pack_imported_under_as_keeps_its_identity() {
 #[test]
 fn companion_config_files_load() {
     let dir = tree(&[
-        ("daemon.afkd", ""),
+        ("daemon.afk", ""),
         // §16.4's example.
         (
-            "plugins/@examples/web_ui.afkd",
-            "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
+            "plugins/@examples/web_ui.afk",
+            "// ~/.config/afkd/plugins/@examples/web_ui.afk\nport  8080\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
         ),
         ("plugins/@examples/web_ui/afkd-plugin.toml", "shape = \"companion\"\n"),
-        ("plugins/@local/notifier.afkd", "package notifier\nchannel \"#ops\"\n"),
+        ("plugins/@local/notifier.afk", "package notifier\nchannel \"#ops\"\n"),
         // A provider's own settings file is read as a companion's is.
         (
-            "plugins/@test/kanban.afkd",
+            "plugins/@test/kanban.afk",
             "token  env.get(\"KANBAN_TOKEN\") ?? \"トークン\"\nboards [\"看板 one\", \"two words\"]\n",
         ),
     ]);
@@ -551,15 +551,15 @@ fn companion_config_files_load() {
 #[test]
 fn leftover_conf_settings_files_are_not_read() {
     let dir = tree(&[
-        ("daemon.afkd", ""),
+        ("daemon.afk", ""),
         (
             "top.conf",
-            "// 監視 dashboard, left from before v2 took .afkd\nendpoint \"orion:8788\"\ncolor    truecolor\n",
+            "// 監視 dashboard, left from before v2 took .afk\nendpoint \"orion:8788\"\ncolor    truecolor\n",
         ),
         // A directory nothing imports.
         ("sub/top.conf", BROKEN),
         (
-            "plugins/@examples/web_ui.afkd",
+            "plugins/@examples/web_ui.afk",
             "port  8080\ntheme \"ダーク\"\n",
         ),
         ("plugins/@examples/web_ui/afkd-plugin.toml", "shape = \"companion\"\n"),
@@ -568,12 +568,12 @@ fn leftover_conf_settings_files_are_not_read() {
     ]);
     let installed = [plugin(&dir, "@examples/web_ui", PluginShape::Companion)];
     let program = load_tree(&dir, &installed);
-    // The companion's settings come from its `.afkd` file alone.
+    // The companion's settings come from its `.afk` file alone.
     let web_ui = &program.plugin_configs["@examples/web_ui"];
     let port = &web_ui.body.settings[0];
     assert_eq!(port.key.name, "port");
     let source = program.source(web_ui.file.expect("read into the program"));
-    assert_eq!(source.path(), "plugins/@examples/web_ui.afkd");
+    assert_eq!(source.path(), "plugins/@examples/web_ui.afk");
     // No `.conf` is read, nor named: the load says nothing at all.
     let rendered = program.render_diagnostics();
     assert!(rendered.is_empty(), "{rendered}");
@@ -582,14 +582,14 @@ fn leftover_conf_settings_files_are_not_read() {
 #[test]
 fn unreadable_files_are_errors() {
     let dir = tree(&[
-        ("daemon.afkd", "import \"apps\"\n"),
-        ("apps/selfdev.afkd", ""),
+        ("daemon.afk", "import \"apps\"\n"),
+        ("apps/selfdev.afk", ""),
     ]);
-    fs::write(dir.path().join("apps/latin1.afkd"), b"// caf\xe9\n").unwrap();
+    fs::write(dir.path().join("apps/latin1.afk"), b"// caf\xe9\n").unwrap();
     assert_rendered(
         &dir,
         &[],
-        r"apps/latin1.afkd:1:1: error: the file is not UTF-8 text
+        r"apps/latin1.afk:1:1: error: the file is not UTF-8 text
 
 ^
   hint: save it as UTF-8
@@ -601,16 +601,16 @@ fn unreadable_files_are_errors() {
     let program = load_tree(&empty, &[]);
     assert!(program
         .render_diagnostics()
-        .starts_with("daemon.afkd:1:1: error: cannot read the file: No such file or directory"));
+        .starts_with("daemon.afk:1:1: error: cannot read the file: No such file or directory"));
     assert_eq!(packages(&program), ["main"]);
     assert_eq!(program.packages["main"].files, Vec::<LoadedFile>::new());
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tree(&[("daemon.afkd", "import \"locked\"\n")]);
+        let dir = tree(&[("daemon.afk", "import \"locked\"\n")]);
         let locked = dir.path().join("locked");
-        write(&locked.join("x.afkd"), BROKEN);
+        write(&locked.join("x.afk"), BROKEN);
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
         // Root reads it anyway; the check only means something without that.
         if fs::read_dir(&locked).is_err() {
@@ -635,29 +635,29 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
     // and the same packages and files. One tree exercises each, with unicode in its text.
     let written: &[(&str, &str)] = &[
         (
-            "daemon.afkd",
+            "daemon.afk",
             "// 監視 the tree\nimport \"tools\"\nimport \"shared/agents\"\nimport \"missing\"\n\
              import \"notes\"\nimport \"@acme/pack\"\nimport \"Bad-Name\"\n",
         ),
-        ("helpers.afkd", "LIMIT :: 3\n"),
-        (".draft.afkd", BROKEN),
+        ("helpers.afk", "LIMIT :: 3\n"),
+        (".draft.afk", BROKEN),
         ("top.conf", "color truecolor\n"),
         (
-            "tools/tools.afkd",
+            "tools/tools.afk",
             "import \"shared/agents\"\nRETRIES :: 2 // ✓\n",
         ),
-        ("tools/z_more.afkd", "x :: (\n"),
-        ("shared/agents/agents.afkd", "MODEL :: \"opus — 最上\"\n"),
+        ("tools/z_more.afk", "x :: (\n"),
+        ("shared/agents/agents.afk", "MODEL :: \"opus — 最上\"\n"),
         ("notes/readme.md", "not a package\n"),
-        ("Bad-Name/x.afkd", ""),
-        ("plugins/@acme/pack/pack.afkd", "PACK :: 1\n"),
+        ("Bad-Name/x.afk", ""),
+        ("plugins/@acme/pack/pack.afk", "PACK :: 1\n"),
         (
-            "plugins/@examples/web_ui.afkd",
+            "plugins/@examples/web_ui.afk",
             "port 8080\ntheme \"ダーク\"\n",
         ),
         ("plugins/@examples/web_ui.conf", "port 9090\n"),
-        ("plugins/@test/kanban.afkd", BROKEN),
-        ("plugins/@nobody/gone.afkd", BROKEN),
+        ("plugins/@test/kanban.afk", BROKEN),
+        ("plugins/@nobody/gone.afk", BROKEN),
     ];
     let on_disk = tree(written);
     let installed = |root: &Path| {
@@ -682,7 +682,7 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
     let memory_installed = installed(Path::new(""));
     let memory = load_from(
         Tree::Memory(&held),
-        Path::new("daemon.afkd"),
+        Path::new("daemon.afk"),
         &LoadOptions {
             installed: &memory_installed,
             by_hand: false,
@@ -694,13 +694,13 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
     assert_eq!(memory.render_diagnostics(), rendered);
     for needle in [
         "no package directory \"missing\"",
-        "\"notes/\" holds no .afkd file",
+        "\"notes/\" holds no .afk file",
         "importable directories: tools",
         "Bad-Name",
-        "tools/z_more.afkd:2:1: error",
+        "tools/z_more.afk:2:1: error",
         // A provider's settings file is read, so its text is judged.
-        "plugins/@test/kanban.afkd:1:9: error",
-        "plugins/@nobody/gone.afkd:1:1: warning",
+        "plugins/@test/kanban.afk:1:9: error",
+        "plugins/@nobody/gone.afk:1:1: warning",
     ] {
         assert!(
             rendered.contains(needle),
@@ -721,7 +721,7 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
     }
     assert_eq!(
         files(&disk, &disk.packages["main"]),
-        ["daemon.afkd", "helpers.afkd"]
+        ["daemon.afk", "helpers.afk"]
     );
     let configs = |program: &Program| -> Vec<(String, Vec<String>)> {
         program
@@ -758,14 +758,14 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
     // cannot reach past the files it was handed.
     let held = std::collections::BTreeMap::from([
         (
-            "daemon.afkd".to_owned(),
+            "daemon.afk".to_owned(),
             "import \"../outside\"\n".to_owned(),
         ),
-        ("lib/lib.afkd".to_owned(), String::new()),
+        ("lib/lib.afk".to_owned(), String::new()),
     ]);
     let program = load_from(
         Tree::Memory(&held),
-        Path::new("daemon.afkd"),
+        Path::new("daemon.afk"),
         &LoadOptions {
             installed: &[],
             by_hand: false,
@@ -777,7 +777,7 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
 
     let program = load_from(
         Tree::Memory(&held),
-        Path::new("/daemon.afkd"),
+        Path::new("/daemon.afk"),
         &LoadOptions {
             installed: &[],
             by_hand: false,
@@ -794,11 +794,11 @@ fn a_memory_tree_reads_a_conf_pack_installed_on_disk() {
     // A joined machine's config is held in memory, and the conf pack it imports is installed
     // under the machine's plugins directory: the pack's files are read from there.
     let installed_on = tree(&[(
-        "plugins/@acme/jobs/jobs.afkd",
+        "plugins/@acme/jobs/jobs.afk",
         "// ジョブ — the pack\nnightly :: 1\n",
     )]);
     let held = std::collections::BTreeMap::from([(
-        "daemon.afkd".to_owned(),
+        "daemon.afk".to_owned(),
         "import \"@acme/jobs\"\n// 監視\n".to_owned(),
     )]);
     let installed = [InstalledPlugin {
@@ -808,7 +808,7 @@ fn a_memory_tree_reads_a_conf_pack_installed_on_disk() {
     }];
     let program = load_from(
         Tree::Memory(&held),
-        Path::new("daemon.afkd"),
+        Path::new("daemon.afk"),
         &LoadOptions {
             installed: &installed,
             by_hand: false,
@@ -821,7 +821,7 @@ fn a_memory_tree_reads_a_conf_pack_installed_on_disk() {
     assert_eq!(pack.files.len(), 1);
     assert_eq!(
         pack.files[0].path,
-        installed_on.path().join("plugins/@acme/jobs/jobs.afkd")
+        installed_on.path().join("plugins/@acme/jobs/jobs.afk")
     );
 }
 
@@ -850,18 +850,18 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
         (limit, String::new()),
         (
             limit + 1,
-            "apps/big.afkd:1:1: error: file larger than 4 MiB\n\n^\n  hint: split it into several files in the same directory\n".to_owned(),
+            "apps/big.afk:1:1: error: file larger than 4 MiB\n\n^\n  hint: split it into several files in the same directory\n".to_owned(),
         ),
     ] {
         let big = file_of(bytes);
-        let written = [("daemon.afkd", "import \"apps\"\n"), ("apps/big.afkd", big.as_str())];
+        let written = [("daemon.afk", "import \"apps\"\n"), ("apps/big.afk", big.as_str())];
         let held: std::collections::BTreeMap<String, String> = written
             .iter()
             .map(|(path, text)| (path.to_string(), text.to_string()))
             .collect();
         let memory = load_from(
             Tree::Memory(&held),
-            Path::new("daemon.afkd"),
+            Path::new("daemon.afk"),
             &LoadOptions {
             installed: &[],
             by_hand: false,
@@ -888,29 +888,29 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     let service = "import \"afkd\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
     let both = format!("{script}\n{}", service.replace("import \"afkd\"; ", ""));
     let dir = tree(&[
-        ("s.afkd", script),
-        ("daemon.afkd", service),
-        ("both.afkd", &both),
-        ("const.afkd", "main :: \"not a proc\"\n"),
+        ("s.afk", script),
+        ("daemon.afk", service),
+        ("both.afk", &both),
+        ("const.afk", "main :: \"not a proc\"\n"),
         ("s.txt", script),
-        ("dir.afkd/x.afkd", script),
+        ("dir.afk/x.afk", script),
     ]);
     fs::write(
-        dir.path().join("latin1.afkd"),
+        dir.path().join("latin1.afk"),
         b"main :: proc(a: List[str]) {\n}\n\xff\n",
     )
     .unwrap();
     let at = |name: &str| dir.path().join(name);
     // (file, is a script however it loads, declares main, its services)
     let rows: [(&str, bool, bool, &[&str]); 8] = [
-        ("s.afkd", true, true, &[]),
-        ("daemon.afkd", false, false, &["hello"]),
-        ("both.afkd", false, true, &["hello"]),
-        ("const.afkd", false, false, &[]),
+        ("s.afk", true, true, &[]),
+        ("daemon.afk", false, false, &["hello"]),
+        ("both.afk", false, true, &["hello"]),
+        ("const.afk", false, false, &[]),
         ("s.txt", false, false, &[]),
-        ("dir.afkd", false, false, &[]),
-        ("missing.afkd", false, false, &[]),
-        ("latin1.afkd", false, false, &[]),
+        ("dir.afk", false, false, &[]),
+        ("missing.afk", false, false, &[]),
+        ("latin1.afk", false, false, &[]),
     ];
     for (name, script, main, services) in rows {
         assert_eq!(afkd_lang::is_script(&at(name)), script, "{name}");
@@ -924,24 +924,24 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
             by_hand,
             agents: support::agents(),
         };
-        assert_eq!(load(&at("both.afkd"), &opts).script, by_hand);
+        assert_eq!(load(&at("both.afk"), &opts).script, by_hand);
     }
 
-    // A script's load reads it alone, sibling `.afkd` files, the stray `plugins/` file
+    // A script's load reads it alone, sibling `.afk` files, the stray `plugins/` file
     // and the package beside it unread; a daemon config's beside the same reads its root.
     let tree = tree(&[
-        ("s.afkd", "main :: proc(args: List[str]) {\n}\n"),
-        ("broken.afkd", BROKEN),
-        ("plugins/@x/y.afkd", "token \"t\"\n"),
-        ("shared/shared.afkd", BROKEN),
-        ("daemon.afkd", "X :: 1\n"),
+        ("s.afk", "main :: proc(args: List[str]) {\n}\n"),
+        ("broken.afk", BROKEN),
+        ("plugins/@x/y.afk", "token \"t\"\n"),
+        ("shared/shared.afk", BROKEN),
+        ("daemon.afk", "X :: 1\n"),
     ]);
     let opts = LoadOptions {
         installed: &[],
         by_hand: false,
         agents: support::agents(),
     };
-    let program = load(&tree.path().join("s.afkd"), &opts);
+    let program = load(&tree.path().join("s.afk"), &opts);
     assert!(program.script);
     assert_eq!(rendered(&program, &program.diagnostics), "");
     let read: Vec<&str> = program
@@ -949,18 +949,18 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
         .iter()
         .map(afkd_lang::SourceFile::path)
         .collect();
-    assert_eq!(read, ["s.afkd"]);
-    let config = load(&tree.path().join("daemon.afkd"), &opts);
+    assert_eq!(read, ["s.afk"]);
+    let config = load(&tree.path().join("daemon.afk"), &opts);
     assert!(!config.script);
     let report = rendered(&config, &config.diagnostics);
-    assert!(report.contains("broken.afkd"), "{report}");
+    assert!(report.contains("broken.afk"), "{report}");
 }
 
 #[test]
 fn an_afkd_directory_under_the_root_is_reported_at_its_first_package_file() {
     // `import "afkd"` is always the runtime's package, so an `afkd/` package directory under
     // a daemon config's root is an error at its first file in name order, read for its text
-    // alone. One with no `.afkd` file is no package, and a script never lists its directory.
+    // alone. One with no `.afk` file is no package, and a script never lists its directory.
     // The error and its hint are the case `packages/an_afkd_directory_under_the_root_is_not_read`.
     const BROKEN: &str = "this is not afkd {\n";
     let service = "import \"afkd\"; import \"service:manual\"\n\nhello :: service(manual) {\n  \
@@ -971,36 +971,36 @@ fn an_afkd_directory_under_the_root_is_reported_at_its_first_package_file() {
         agents: support::agents(),
     };
     let packaged = tree(&[
-        ("daemon.afkd", service),
-        ("afkd/jobs.afkd", BROKEN),
-        ("afkd/backup.afkd", BROKEN),
-        ("afkd/.hidden.afkd", BROKEN),
+        ("daemon.afk", service),
+        ("afkd/jobs.afk", BROKEN),
+        ("afkd/backup.afk", BROKEN),
+        ("afkd/.hidden.afk", BROKEN),
     ]);
-    let program = load(&packaged.path().join("daemon.afkd"), &opts);
+    let program = load(&packaged.path().join("daemon.afk"), &opts);
     assert_eq!(
         rendered(&program, &program.diagnostics),
-        "afkd/backup.afkd:1:1: error: afkd/ is not read, since \"afkd\" is the runtime's package\n\
+        "afkd/backup.afk:1:1: error: afkd/ is not read, since \"afkd\" is the runtime's package\n\
          this is not afkd {\n\
          ^\n  \
          hint: rename the directory, and import it by its new name\n"
     );
 
     let notes = tree(&[
-        ("daemon.afkd", service),
+        ("daemon.afk", service),
         ("afkd/README.md", "# 夜間ジョブ\n"),
-        ("afkd/old/jobs.afkd", BROKEN),
+        ("afkd/old/jobs.afk", BROKEN),
     ]);
-    let program = load(&notes.path().join("daemon.afkd"), &opts);
+    let program = load(&notes.path().join("daemon.afk"), &opts);
     assert_eq!(rendered(&program, &program.diagnostics), "");
 
     let script = tree(&[
         (
-            "s.afkd",
+            "s.afk",
             "import \"afkd\"\n\nmain :: proc(args: List[str]) {\n  _ = afkd.reload()\n}\n",
         ),
-        ("afkd/jobs.afkd", BROKEN),
+        ("afkd/jobs.afk", BROKEN),
     ]);
-    let program = load(&script.path().join("s.afkd"), &opts);
+    let program = load(&script.path().join("s.afk"), &opts);
     assert!(program.script);
     assert_eq!(rendered(&program, &program.diagnostics), "");
 }

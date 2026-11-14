@@ -1,0 +1,34 @@
+// case: fail
+// spec: 3.4, 14
+// `std_fs.read_file` and `std_fs.Error` type as `fs.read_file` and `fs.Error` do; a typo
+// is the std package's own no-member error, under the name the file wrote. `fs` itself is
+// unknown, and its hint names the import's `as` name, never `fs` again.
+import "afkd" as std_daemon
+import "std:fs" as std_fs
+
+load :: proc(path: str) -> (str, std_fs.Error?) {
+  match std_fs.read_file(path) {
+    .ok(text) => return text, nil
+    .err(err) => return "", err
+  }
+}
+
+count :: proc(path: str) -> int {
+  text, err := load(path)
+  if err != nil {
+    return 0
+  }
+  len(text) + std_fs.reed_file(path) // error: std namespace std_fs has no member "reed_file" // hint: did you mean "read_file"?
+}
+
+made :: proc() -> int {
+  std_fs.make_dir("キャッシュ") // error: expected int, found Result[nil, fs.Error] // note: made returns int (daemon.afk:24)
+}
+
+notes :: proc() -> str {
+  fs.read_file("ノート.md") ?? "" // error: unknown name "fs" // hint: this file imports "std:fs" as std_fs: write std_fs.read_file
+}
+
+stopped :: proc() {
+  svc.stop() // error: unknown name "svc" // hint: did you mean "std_daemon.stop()"?
+}

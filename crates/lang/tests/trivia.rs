@@ -69,9 +69,9 @@ fn every_comment_in_every_v2_file_is_in_the_tree_once() {
         })
         .collect();
     for expected in [
-        "crates/app/assets/default-config.afkd",
-        "crates/lang/tests/fixtures/selfdev/selfdev/selfdev.afkd",
-        "crates/cli/tests/fixtures/v2/tools/tools.afkd",
+        "crates/app/assets/default-config.afk",
+        "crates/lang/tests/fixtures/selfdev/selfdev/selfdev.afk",
+        "crates/cli/tests/fixtures/v2/tools/tools.afk",
     ] {
         assert!(
             found.iter().any(|f| f == expected),
@@ -108,7 +108,7 @@ fn every_comment_in_every_v2_file_is_in_the_tree_once() {
     }
 
     // Not vacuous: the seeded config's walkthrough is 244 comment lines, all in the tree.
-    let seeded = fs::read_to_string(root.join("crates/app/assets/default-config.afkd")).unwrap();
+    let seeded = fs::read_to_string(root.join("crates/app/assets/default-config.afk")).unwrap();
     assert_eq!(lex(&seeded).comments.len(), 244);
     assert_eq!(
         comments(&holders(&parse(&seeded, support::agents()).file)).len(),
@@ -556,7 +556,7 @@ fn shell_lines_and_backtick_strings_keep_their_raw_text() {
     assert!(seen > 10, "{seen} raw literals");
 
     // selfdev's continued `$` line: both lines, the `\` and the line break kept.
-    let selfdev = include_str!("fixtures/selfdev/selfdev/selfdev.afkd");
+    let selfdev = include_str!("fixtures/selfdev/selfdev/selfdev.afk");
     let lines: Vec<&str> = selfdev.lines().collect();
     let first = lines
         .iter()
@@ -737,11 +737,10 @@ fn lits_in_decl(decl: &Decl, out: &mut Vec<StrLit>) {
 #[test]
 fn comments_change_nothing_after_parsing() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
-    let written: Vec<(&str, String)> =
-        ["daemon.afkd", "shared/queues.afkd", "selfdev/selfdev.afkd"]
-            .into_iter()
-            .map(|name| (name, fs::read_to_string(root.join(name)).unwrap()))
-            .collect();
+    let written: Vec<(&str, String)> = ["daemon.afk", "shared/queues.afk", "selfdev/selfdev.afk"]
+        .into_iter()
+        .map(|name| (name, fs::read_to_string(root.join(name)).unwrap()))
+        .collect();
     // Every comment byte but a line break blanked, so offsets and lines stay put.
     let blank = |src: &str| {
         let mut bytes = src.as_bytes().to_vec();

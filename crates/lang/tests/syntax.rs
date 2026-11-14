@@ -461,7 +461,7 @@ return (reply.value == "yes")"#,
 #[test]
 fn fail_written_as_a_keyword_reads_as_the_call() {
     // The keyword form fail was (lang-v2 §7.10) is an error each time, whose hint writes
-    // the call (`conformance/syntax/fail_is_a_call.afkd`), and it still reads as that
+    // the call (`conformance/syntax/fail_is_a_call.afk`), and it still reads as that
     // call, so the checker reports nothing more; `fmt` refuses it.
     let keyword = r#"import "afkd"
 
@@ -1086,7 +1086,7 @@ fn brackets_that_hold_no_type_after_an_agent_call_are_one_error() {
 #[test]
 fn a_mark_after_a_parenthesized_optional_is_eaten() {
     // `(T?)?` is `T??` (§5.1, §5.7): the extra mark is reported once
-    // (`conformance/syntax/optional_marks.afkd`), every mark eaten, and the type read as
+    // (`conformance/syntax/optional_marks.afk`), every mark eaten, and the type read as
     // `T?`, so the printer never meets a double optional.
     let src =
         "go :: proc(a: (proc()?)?, b: ((proc() -> bool)?)??) -> (int?)? {\n  w: (int?)? = 1\n}\n";
@@ -1099,7 +1099,7 @@ fn a_mark_after_a_parenthesized_optional_is_eaten() {
 #[test]
 fn a_mark_after_several_return_types_is_eaten() {
     // Several values are not one optional type: the `?` is reported
-    // (`conformance/syntax/several_return_values_optional.afkd`), every mark eaten, and
+    // (`conformance/syntax/several_return_values_optional.afk`), every mark eaten, and
     // the list read unwrapped, so nothing after it cascades.
     let src = "ship :: proc(pick: proc(repo: str) -> (int, str?)??) {\n}\n\nf :: proc() -> (int, List[str])? {\n  return 1, [ \"日本\" ]\n}\n\nTarget :: schema {\n  on_done: proc() -> (int, str)?,\n}\n";
     assert_eq!(
@@ -1126,12 +1126,12 @@ fn struct_literals_and_the_blocks_beside_them_parse_as_before() {
     assert_broken(
         "p :: proc(ok: bool) {\n  if ok\n  {\n    $ echo hi\n  }\n}\n",
         "p :: proc(ok: bool)\n  {block}\n    $ echo hi\n",
-        "kanban/kanban.afkd:2:8: error: expected `{`, found a line break\n  if ok\n       ^\n",
+        "kanban/kanban.afk:2:8: error: expected `{`, found a line break\n  if ok\n       ^\n",
     );
     assert_broken(
         "p :: proc(ok: bool) {\n  x := ok\n  { a: 1 }\n}\n",
         "p :: proc(ok: bool)\n  x := ok\n  {block}\n",
-        "kanban/kanban.afkd:3:8: error: expected a type, found `1`\n  { a: 1 }\n       ^\n",
+        "kanban/kanban.afk:3:8: error: expected a type, found `1`\n  { a: 1 }\n       ^\n",
     );
     // A typed local reaches its `=` past whole bracketed groups on its line, and no
     // further: not past a line break, an unmatched closer or an unclosed opener.
@@ -1139,34 +1139,34 @@ fn struct_literals_and_the_blocks_beside_them_parse_as_before() {
     assert_broken(
         "p :: proc(ok: bool) {\n  if ok { a: W{b: 1} = 2 }\n}\n",
         "p :: proc(ok: bool)\n  if ok\n",
-        "kanban/kanban.afkd:2:15: error: expected `=` and the local's value, found `{`\n  if ok { a: W{b: 1} = 2 }\n              ^\n  hint: a local needs a value: write `name: T = value`\n",
+        "kanban/kanban.afk:2:15: error: expected `=` and the local's value, found `{`\n  if ok { a: W{b: 1} = 2 }\n              ^\n  hint: a local needs a value: write `name: T = value`\n",
     );
     assert_broken(
         "p :: proc(ok: bool) {\n  if ok { a: f(x = 1) }\n}\n",
         "p :: proc(ok: bool)\n",
-        "kanban/kanban.afkd:2:24: error: expected `{`, found a line break\n  if ok { a: f(x = 1) }\n                       ^\n",
+        "kanban/kanban.afk:2:24: error: expected `{`, found a line break\n  if ok { a: f(x = 1) }\n                       ^\n",
     );
     assert_broken(
         "p :: proc(ok: bool) {\n  if ok { a: (b = 1\n) }\n}\n",
         "p :: proc(ok: bool)\n",
-        "kanban/kanban.afkd:2:17: error: expected `)`, found `=`\n  if ok { a: (b = 1\n                ^\nkanban/kanban.afkd:3:4: error: expected `{`, found a line break\n) }\n   ^\n",
+        "kanban/kanban.afk:2:17: error: expected `)`, found `=`\n  if ok { a: (b = 1\n                ^\nkanban/kanban.afk:3:4: error: expected `{`, found a line break\n) }\n   ^\n",
     );
     assert_broken(
         "p :: proc(ok: bool) {\n  if ok { a: [ ) = 1 }\n}\n",
         "p :: proc(ok: bool)\n  if ok\n",
-        "kanban/kanban.afkd:2:14: error: expected a type, found `[`\n  if ok { a: [ ) = 1 }\n             ^\n",
+        "kanban/kanban.afk:2:14: error: expected a type, found `[`\n  if ok { a: [ ) = 1 }\n             ^\n",
     );
     assert_broken(
         "p :: proc(ok: bool) {\n  if ok { a: { = 1 }\n}\n",
         "p :: proc(ok: bool)\n",
-        "kanban/kanban.afkd:1:21: error: unclosed `{`\np :: proc(ok: bool) {\n                    ^\n  hint: close it with `}`\nkanban/kanban.afkd:2:16: error: expected a map key, found `=`\n  if ok { a: { = 1 }\n               ^\nkanban/kanban.afkd:2:21: error: missing trailing `,` in a multi-line field list\n  if ok { a: { = 1 }\n                    ^\n  hint: a field list spanning lines ends every item with `,`, the last one included\nkanban/kanban.afkd:3:2: error: expected `{`, found a line break\n}\n ^\n",
+        "kanban/kanban.afk:1:21: error: unclosed `{`\np :: proc(ok: bool) {\n                    ^\n  hint: close it with `}`\nkanban/kanban.afk:2:16: error: expected a map key, found `=`\n  if ok { a: { = 1 }\n               ^\nkanban/kanban.afk:2:21: error: missing trailing `,` in a multi-line field list\n  if ok { a: { = 1 }\n                    ^\n  hint: a field list spanning lines ends every item with `,`, the last one included\nkanban/kanban.afk:3:2: error: expected `{`, found a line break\n}\n ^\n",
     );
     // §2.6 reads a list's line breaks as the list goes, a closing fence's own excepted.
     assert_tree("Z :: f(`\n  a\n  `\n)\n", "Z :: f(`a`)\n");
     assert_broken(
         "X :: [\n  1,\n  2 ]\nY :: [ 1, ]\nZ :: f(`\n  a\n  `)\n",
         "X :: [1, 2]\nY :: [1]\nZ :: f(<error>)\n",
-        "kanban/kanban.afkd:3:4: error: missing trailing `,` in a multi-line list\n  2 ]\n   ^\n  hint: a list spanning lines ends every item with `,`, the last one included\nkanban/kanban.afkd:4:9: error: trailing `,` in a one-line list\nY :: [ 1, ]\n        ^\n  hint: drop it; only a list spanning lines ends in `,`\nkanban/kanban.afkd:5:7: error: unclosed `(`\nZ :: f(`\n      ^\n  hint: close it with `)`\nkanban/kanban.afkd:5:8: error: unterminated backtick string\nZ :: f(`\n       ^\n  hint: close it with a line holding exactly 1 backtick\n",
+        "kanban/kanban.afk:3:4: error: missing trailing `,` in a multi-line list\n  2 ]\n   ^\n  hint: a list spanning lines ends every item with `,`, the last one included\nkanban/kanban.afk:4:9: error: trailing `,` in a one-line list\nY :: [ 1, ]\n        ^\n  hint: drop it; only a list spanning lines ends in `,`\nkanban/kanban.afk:5:7: error: unclosed `(`\nZ :: f(`\n      ^\n  hint: close it with `)`\nkanban/kanban.afk:5:8: error: unterminated backtick string\nZ :: f(`\n       ^\n  hint: close it with a line holding exactly 1 backtick\n",
     );
 }
 
@@ -1182,6 +1182,6 @@ fn a_list_item_that_does_not_read_breaks_a_literal_but_not_a_call_or_a_proc() {
     // Each line is its syntax error alone.
     assert_eq!(
         support::parse_diagnostics(src),
-        "kanban/kanban.afkd:1:17: error: expected an expression, found `]`\nX :: [\"日本\", 1 + ]\n                  ^\nkanban/kanban.afkd:2:17: error: expected an expression, found `]`\nY :: {\"k\": [2 + ]}\n                ^\nkanban/kanban.afkd:3:12: error: expected an expression, found `,`\nZ :: f(1 + , 2)\n           ^\nkanban/kanban.afkd:4:14: error: expected a type, found `,`\np :: proc(a: , b: int) -> int { return b }\n             ^\n"
+        "kanban/kanban.afk:1:17: error: expected an expression, found `]`\nX :: [\"日本\", 1 + ]\n                  ^\nkanban/kanban.afk:2:17: error: expected an expression, found `]`\nY :: {\"k\": [2 + ]}\n                ^\nkanban/kanban.afk:3:12: error: expected an expression, found `,`\nZ :: f(1 + , 2)\n           ^\nkanban/kanban.afk:4:14: error: expected a type, found `,`\np :: proc(a: , b: int) -> int { return b }\n             ^\n"
     );
 }

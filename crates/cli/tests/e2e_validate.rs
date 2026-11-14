@@ -26,7 +26,7 @@ use crate::common::*;
 /// The shipped example corpus, reached from this crate the way the doc manuals are.
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 
-/// The number of entry files (`daemon.afkd`) `examples/` holds today — the tour and 25
+/// The number of entry files (`daemon.afk`) `examples/` holds today — the tour and 25
 /// gallery lessons. A floor, not an equality: a new example must be *covered*, not
 /// counted, and the walk finds it the day it lands.
 const MIN_SHIPPED_EXAMPLES: usize = 26;
@@ -90,8 +90,8 @@ fn every_shipped_example_passes_the_real_validate_binary() {
     // `examples/README.md` promises the reader "Every example passes `afkd validate`" —
     // the *binary*. The app-side `every_shipped_example_config_is_a_tested_contract`
     // asserts the trigger kinds through the in-process `load`; this is the binary-oracle
-    // layer, and it owns the files: every `daemon.afkd` validates clean by its own
-    // absolute path, with no warning (so no stray file), and every other `.afkd` is one of
+    // layer, and it owns the files: every `daemon.afk` validates clean by its own
+    // absolute path, with no warning (so no stray file), and every other `.afk` is one of
     // those loads' files.
     let root = std::fs::canonicalize(EXAMPLES).expect("examples/ resolves");
     let mut files = Vec::new();
@@ -103,7 +103,7 @@ fn every_shipped_example_passes_the_real_validate_binary() {
     // something the walk skips.
     let strays: Vec<String> = files
         .iter()
-        .filter(|p| p.extension().is_none_or(|ext| ext != "afkd"))
+        .filter(|p| p.extension().is_none_or(|ext| ext != "afk"))
         .map(|p| relative(p))
         .filter(|p| !p.ends_with("README.md"))
         .collect();
@@ -113,21 +113,18 @@ fn every_shipped_example_passes_the_real_validate_binary() {
     );
 
     let is_named = |p: &PathBuf, name: &str| p.file_name().is_some_and(|n| n == name);
-    let entries: Vec<&PathBuf> = files
-        .iter()
-        .filter(|p| is_named(p, "daemon.afkd"))
-        .collect();
+    let entries: Vec<&PathBuf> = files.iter().filter(|p| is_named(p, "daemon.afk")).collect();
     // Non-vacuity, in the idiom of `the_sweep_guards_are_not_vacuous`: the walk found a
     // corpus, and it reached the package files that are the reason it recurses.
     assert!(
         entries.len() >= MIN_SHIPPED_EXAMPLES,
-        "the walk found only {} `daemon.afkd` under examples/ — at least \
+        "the walk found only {} `daemon.afk` under examples/ — at least \
          {MIN_SHIPPED_EXAMPLES} ship today, so the walk is broken",
         entries.len()
     );
     for nested in [
-        "tour/agents/agents.afkd",
-        "gallery/28-drop-in-directory/jobs/backup.afkd",
+        "tour/agents/agents.afk",
+        "gallery/28-drop-in-directory/jobs/backup.afk",
     ] {
         assert!(
             files.iter().any(|p| relative(p) == nested),
@@ -156,9 +153,19 @@ fn every_shipped_example_passes_the_real_validate_binary() {
         read.extend(checked_files(entry, &stdout));
     }
 
+    // Non-vacuity: the walk found the examples' config files, so an empty `unread` says each
+    // was read rather than that none was found.
+    assert!(
+        files
+            .iter()
+            .filter(|p| p.extension().is_some_and(|ext| ext == "afk"))
+            .count()
+            > 10,
+        "examples/ holds almost no .afk file: {files:?}"
+    );
     let unread: Vec<String> = files
         .iter()
-        .filter(|p| p.extension().is_some_and(|ext| ext == "afkd") && !read.contains(*p))
+        .filter(|p| p.extension().is_some_and(|ext| ext == "afk") && !read.contains(*p))
         .map(|p| relative(p))
         .collect();
     assert!(
@@ -180,7 +187,7 @@ fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     format!("{name} :: service({kind}) {{\n{settings}\n  {on_run} {{\n{body}  }}\n}}\n")
 }
 
-/// A `daemon.afkd` holding `rest`, with the std imports `rest` uses on its first line.
+/// A `daemon.afk` holding `rest`, with the std imports `rest` uses on its first line.
 fn main(rest: &str) -> String {
     format!("{}\n\n{rest}", std_imports(rest))
 }
@@ -434,7 +441,7 @@ fn an_empty_webhook_secret_is_one_error_in_text_and_json() {
     assert_eq!(code, Some(1), "{both}");
     assert_eq!(both.matches("must not be empty").count(), 1, "{both}");
     assert!(
-        stderr.contains(&format!("daemon.afkd:4:10: error: {MESSAGE}")),
+        stderr.contains(&format!("daemon.afk:4:10: error: {MESSAGE}")),
         "{both}"
     );
     assert!(!both.contains("shorter than 32"), "{both}");
@@ -553,7 +560,7 @@ fn a_triggers_format_errors_name_the_kind_the_key_and_the_line() {
         let reported: Vec<&str> = stderr.lines().filter(|l| l.contains(message)).collect();
         assert_eq!(reported.len(), 1, "{message} once:\n{stderr}");
         assert!(
-            reported[0].contains(&format!("daemon.afkd:{line}:")),
+            reported[0].contains(&format!("daemon.afk:{line}:")),
             "{message} at line {line}:\n{stderr}"
         );
     }
@@ -579,30 +586,30 @@ fn a_package_tree_names_every_file_it_checked() {
     //
     // Written against a real `read_dir` (which on ext4 hands entries back in hash order):
     // the packages are created in an order that disagrees with the listing's, so the
-    // loader's own sort is the only thing that can produce it, and a hidden `.afkd` file and
-    // a non-`.afkd` file sit beside them, neither of which may ever be read. The nested
+    // loader's own sort is the only thing that can produce it, and a hidden `.afk` file and
+    // a non-`.afk` file sit beside them, neither of which may ever be read. The nested
     // package is imported by its path from the root. Exit 0.
     let dir = dir_with_config(&main(&format!(
         "import \"extra\"\nimport \"services/nested\"\n\n{}",
         noop("w")
     )));
-    write_sibling(dir.path(), "services/nested/nested.afkd", &main(&noop("y")));
-    write_sibling(dir.path(), "extra/extra.afkd", &main(&noop("x")));
-    write_sibling(dir.path(), ".draft.afkd", &main(&noop("d")));
+    write_sibling(dir.path(), "services/nested/nested.afk", &main(&noop("y")));
+    write_sibling(dir.path(), "extra/extra.afk", &main(&noop("x")));
+    write_sibling(dir.path(), ".draft.afk", &main(&noop("d")));
     write_sibling(dir.path(), "notes.md", "not a config at all\n");
 
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "the listing is purely additive: {stdout}");
     let afkd_dir = config_dir(dir.path());
-    let root = afkd_dir.join("daemon.afkd");
+    let root = afkd_dir.join("daemon.afk");
     assert!(
         stdout.starts_with(&format!("✓ {}: valid\n", root.display())),
         "the verdict line is unchanged: {stdout}"
     );
     // The whole listing, in order: the entry, then each package relative to that dir.
     let listing = format!(
-        "  Checked 3 files under {}:\n    daemon.afkd\n    extra/extra.afkd\n    \
-         services/nested/nested.afkd\n",
+        "  Checked 3 files under {}:\n    daemon.afk\n    extra/extra.afk\n    \
+         services/nested/nested.afk\n",
         afkd_dir.display()
     );
     assert!(
@@ -671,14 +678,14 @@ fn a_bad_effort_or_permission_mode_still_fails() {
         let (stdout, stderr, code) = validate(dir.path());
         assert_eq!(code, Some(1), "{setting}:\n{stdout}{stderr}");
         assert!(
-            stderr.contains("daemon.afkd:3:") && stderr.contains(refusal),
+            stderr.contains("daemon.afk:3:") && stderr.contains(refusal),
             "{setting}:\n{stderr}"
         );
         assert_eq!(
             stdout,
             format!(
                 "✗ {}: invalid — 1 error\n",
-                daemon_afkd(dir.path()).display()
+                daemon_afk(dir.path()).display()
             ),
             "{setting}"
         );
@@ -807,7 +814,7 @@ fn a_constant_runs_a_proc_on_the_loading_host() {
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert!(
         stderr.contains(
-            "error: host_name() cannot run at load: it reaches sh at daemon.afkd:2, through \
+            "error: host_name() cannot run at load: it reaches sh at daemon.afk:2, through \
              host_name -> probe"
         ),
         "{stderr}"
@@ -830,7 +837,7 @@ fn a_constant_runs_a_proc_on_the_loading_host() {
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert!(
         stderr.contains(
-            "daemon.afkd:9:1: error: constant cycle: CACHE -> cache_dir -> base_dir -> \
+            "daemon.afk:9:1: error: constant cycle: CACHE -> cache_dir -> base_dir -> \
              CACHE_ROOT -> CACHE"
         ),
         "{stderr}"

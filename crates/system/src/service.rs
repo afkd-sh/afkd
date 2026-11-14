@@ -1645,22 +1645,22 @@ mod tests {
         }
     }
 
-    /// A runner over service `site` of the v2 `daemon.afkd` `src`, run in `work`.
+    /// A runner over service `site` of the v2 `daemon.afk` `src`, run in `work`.
     fn v2_runner(work: &TempDir, src: &str) -> ServiceRunner {
         site_runner(work, &v2_config(src))
     }
 
-    /// The v2 `daemon.afkd` `src`: loaded, checked, built and lowered for real.
+    /// The v2 `daemon.afk` `src`: loaded, checked, built and lowered for real.
     fn v2_config(src: &str) -> afkd_lang::Config {
         let conf = TempDir::new().unwrap();
-        std::fs::write(conf.path().join("daemon.afkd"), src).unwrap();
+        std::fs::write(conf.path().join("daemon.afk"), src).unwrap();
         let env = |_: &str| None;
         let load = afkd_lang::LoadOptions {
             installed: &[],
             by_hand: false,
             agents: afkd_engine::testutil::agents(),
         };
-        let program = afkd_lang::load(&conf.path().join("daemon.afkd"), &load);
+        let program = afkd_lang::load(&conf.path().join("daemon.afk"), &load);
         let resolve = afkd_lang::ResolveOptions {
             installed: &[],
             env: &env,
@@ -1701,7 +1701,7 @@ mod tests {
         )
     }
 
-    /// `daemon.afkd` whose service `site` runs `body` on each run, with the std imports
+    /// `daemon.afk` whose service `site` runs `body` on each run, with the std imports
     /// `body` uses on its first line.
     fn v2_site(body: &str) -> String {
         let mut imports = vec!["afkd", "service:manual"];
@@ -1799,7 +1799,7 @@ mod tests {
             // well, and says why on the console and in `run.log`.
             (
                 "$ echo before\nfail(\"boom — 失敗 ✗\")",
-                Some("daemon.afkd:6: boom — 失敗 ✗"),
+                Some("daemon.afk:6: boom — 失敗 ✗"),
                 Some(("failed", "\"label\":\"echo before\"", None)),
                 &[],
             ),
@@ -2014,7 +2014,7 @@ mod tests {
         );
     }
 
-    /// `daemon.afkd` declaring the lane `heavy` at `capacity`, whose service `site` widens
+    /// `daemon.afk` declaring the lane `heavy` at `capacity`, whose service `site` widens
     /// it to 5 and resets it, failing on a reset error.
     fn resetting_site(capacity: usize) -> String {
         format!(
@@ -2182,7 +2182,7 @@ $ touch never"#;
         );
         assert!(!work.path().join("never").exists());
     }
-    /// `daemon.afkd` declaring the lane `heavy`, one place wide, and service `site`, on that
+    /// `daemon.afk` declaring the lane `heavy`, one place wide, and service `site`, on that
     /// lane when `on_lane`, whose run takes it for one block between two marker files.
     fn lane_site(on_lane: bool) -> String {
         let queue = if on_lane { "  queue heavy\n\n" } else { "" };

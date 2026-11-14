@@ -1,0 +1,20 @@
+import "shared"
+import "@test/kanban"
+
+check_all :: proc() {
+  verdict := "pending"
+  // error-next: unknown name "Verdict" // hint: did you mean "verdict" (apps/procs.afk:5)? // error-next: unknown name "vredict" // hint: did you mean "verdict" (apps/procs.afk:5)?
+  $ echo #{Verdict} #{vredict}
+  // error-next: unknown name "Builder" // hint: did you mean "builder" (apps/agents.afk:3)? // error-next: unknown name "buidler" // hint: did you mean "builder" (apps/agents.afk:3)?
+  $ echo #{Builder} #{buidler}
+  // error-next: unknown name "SHARED" // hint: did you mean "shared"? // error-next: unknown name "sahred" // hint: did you mean "shared"?
+  $ echo #{SHARED} #{sahred}
+  // error-next: unknown name "Kanban" // hint: did you mean "kanban"? // error-next: unknown name "kanbna" // hint: did you mean "kanban"?
+  $ echo #{Kanban} #{kanbna}
+  // error-next: unknown name "Git" // hint: did you mean "git"? add import "std:git" // error-next: unknown name "gti" // hint: did you mean "git"? add import "std:git"
+  $ echo #{Git} #{gti}
+  // error-next: unknown name "LEN" // hint: did you mean "len"? // error-next: unknown name "lenn" // hint: did you mean "len"?
+  $ echo #{LEN} #{lenn}
+  // error-next: unknown name "Inbox" // hint: did you mean "inbox"? add import "@local/inbox" // error-next: unknown name "inbx" // hint: did you mean "inbox"? add import "@local/inbox"
+  $ echo #{Inbox} #{inbx}
+}

@@ -74,7 +74,7 @@ ticker :: service(interval) {
     );
     write_sibling(
         dir.path(),
-        "foo/foo.afkd",
+        "foo/foo.afk",
         r#"import "afkd"; import "service:interval"
 
 jail :: sandbox {

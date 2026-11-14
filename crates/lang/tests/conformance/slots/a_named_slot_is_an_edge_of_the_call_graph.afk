@@ -1,0 +1,32 @@
+// case: fail
+// spec: 8.2, 9.4, 5.11
+// A slot that names a proc calls it, so the agents the proc reaches are the slot's, and a
+// cycle through it loads.
+import "afkd"; import "service:daily"; import "agent:claude"
+
+ship_it :: proc() {
+  staging.on_done()
+}
+
+Target :: schema {
+  host:    str,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host    "staging.example.com"
+  on_done ship_it
+}
+
+groomer :: claude.agent(
+  session=.per_item, // error: session=.per_item needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afk:29), and service(daily) claims nothing // hint: drop session=.per_item, or use the agent only under a claiming trigger
+)
+
+ask :: proc(run: afkd.Run) {
+  _ = groomer("groom the card — 整理して ✓")
+}
+
+nightly :: service(daily) {
+  at [ "09:00" ]
+  on_run ask
+}

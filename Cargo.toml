@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     # core: pure logic, vendor-blind
-    "crates/lang",     # the afkd language (docs/lang-v2.md): lexer to checked IR, the runtime config model it lowers onto, and the load
+    "crates/lang",     # the afk language (docs/lang-v2.md): lexer to checked IR, the runtime config model it lowers onto, and the load
     "crates/lang-derive", # proc-macro: derive StripSpans over the runtime config model
     "crates/engine",   # step interpreter, triggers, supervisor
     "crates/sandbox",  # ResolvedPolicy algebra + Confiner port (ADR-0011)
@@ -34,7 +34,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.643"
+version = "0.2.644"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 homepage = "https://afkd.sh"

@@ -1,0 +1,4 @@
+// shared/queues.afk
+
+develop :: queue { capacity 1 }
+discuss :: queue { capacity 2 }

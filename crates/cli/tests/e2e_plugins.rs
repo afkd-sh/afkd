@@ -1,6 +1,6 @@
 //! End-to-end `afkd plugins` and plugin-kind resolution against the **real binary**
 //! (ADR-0082): a hand-placed `<config dir>/plugins/@scope/<name>/` with a valid proto 2
-//! manifest, a `daemon.afkd` that imports it (lang-v2 §16), and the four surfaces that have
+//! manifest, a `daemon.afk` that imports it (lang-v2 §16), and the four surfaces that have
 //! to agree about it — `validate`, `doctor`, a run, and the listing verb itself.
 //!
 //! The discovery cases are straight spawn-and-capture runs under a controlled `$HOME`,
@@ -31,7 +31,7 @@ fn install(home: &Path, name: &str, body: &str) {
     std::fs::write(dir.join("afkd-plugin.toml"), body).expect("write the manifest");
 }
 
-/// A `daemon.afkd` whose `cards` service runs on the imported `@local/linear`'s main
+/// A `daemon.afk` whose `cards` service runs on the imported `@local/linear`'s main
 /// trigger kind, with `body` as its settings. The service opens on line 5 and `body` on
 /// line 6, so a test can state the line a fault is stamped with.
 fn trigger_config(body: &str) -> String {
@@ -156,7 +156,7 @@ fn poll_interval_is_unknown_on_a_claiming_kind_and_every_validates() {
     assert_eq!(report.matches("error: ").count(), 1, "one fault: {report}");
 
     std::fs::write(
-        daemon_afkd(dir.path()),
+        daemon_afk(dir.path()),
         trigger_config(&body("every   1m~3m")),
     )
     .expect("rewrite the config");
@@ -165,7 +165,7 @@ fn poll_interval_is_unknown_on_a_claiming_kind_and_every_validates() {
     assert!(out.contains("valid"), "{out}{err}");
 }
 
-/// A `daemon.afkd` whose `cards` service sends each unit to a `claude` agent, and whose
+/// A `daemon.afk` whose `cards` service sends each unit to a `claude` agent, and whose
 /// `on_done` hook runs `hook` — the config the never-spawn test judges, and the frame the
 /// action-call cases place one call into. `hook` is the hook's whole body.
 fn hook_config(hook: &str) -> String {
@@ -193,7 +193,7 @@ fn validate_and_doctor_never_spawn_the_plugin() {
     install(dir.path(), "@local/webui", &companion_manifest("webui"));
     write_sibling(
         dir.path(),
-        "plugins/@local/webui.afkd",
+        "plugins/@local/webui.afk",
         "port    8770\nrefresh 30s\n",
     );
 
@@ -233,11 +233,8 @@ fn validate_and_doctor_never_spawn_the_plugin() {
 
     // …and a refused config, which `doctor` reaches through `load_and_build` rather than
     // through `validate`'s collecting path — the two seams the check is wired at.
-    std::fs::write(
-        daemon_afkd(dir.path()),
-        hook_config("linear.comment(issue)"),
-    )
-    .expect("rewrite the config");
+    std::fs::write(daemon_afk(dir.path()), hook_config("linear.comment(issue)"))
+        .expect("rewrite the config");
     for verb in ["validate", "doctor"] {
         let (out, err, code) = run(dir.path(), &[verb]);
         assert_ne!(code, Some(0), "{verb} over a refused config: {out}{err}");
@@ -391,7 +388,7 @@ cards :: service(interval) {{
 "#,
         root = dir.path().display(),
     );
-    std::fs::write(daemon_afkd(dir.path()), &config).expect("write config");
+    std::fs::write(daemon_afk(dir.path()), &config).expect("write config");
 
     // The validate leg, with its negative controls first: without the plugin the import
     // fails, a read of a field the manifest does not declare is refused at load, and with
@@ -400,17 +397,17 @@ cards :: service(interval) {{
     assert_eq!(code, Some(1), "without the plugin: {out}{err}");
     install(dir.path(), "@test/echoer", ECHOER);
     let typo = config.replacen("#{r.verdict}", "#{r.verdikt}", 1);
-    std::fs::write(daemon_afkd(dir.path()), typo).expect("write the typo'd config");
+    std::fs::write(daemon_afk(dir.path()), typo).expect("write the typo'd config");
     let (out, err, code) = run(dir.path(), &["validate"]);
     let shown = format!("{out}{err}");
     assert_eq!(code, Some(1), "an undeclared reply field: {shown}");
     assert!(
-        shown.contains("daemon.afkd:25:")
+        shown.contains("daemon.afk:25:")
             && shown.contains("echoer.Reply has no field \"verdikt\"")
             && shown.contains("did you mean \"verdict\"?"),
         "the read is refused where it is written, with the declared field as its hint:\n{shown}"
     );
-    std::fs::write(daemon_afkd(dir.path()), &config).expect("write config");
+    std::fs::write(daemon_afk(dir.path()), &config).expect("write config");
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "with the plugin installed: {out}{err}");
 

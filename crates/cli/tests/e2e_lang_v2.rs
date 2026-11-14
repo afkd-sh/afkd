@@ -2,11 +2,11 @@
 //! on a v2 package tree, `tests/fixtures/v2/`, seeded as a temp home's config directory.
 //!
 //! The tree is two packages, and no file has a `package` line: each directory names its
-//! package. `main`'s entry file, `daemon.afkd` (a `#!` line and `//` comments above its import:
+//! package. `main`'s entry file, `daemon.afk` (a `#!` line and `//` comments above its import:
 //! a `#!` line still opens a v2 file), imports `tools`, whose interval service `tools.beat`
-//! calls a proc with a unicode, spaced and quoted argument, reads the `run` its slot is passed,
-//! branches on an `sh` result both ways across two runs, and runs a command under a `with
-//! env.vars` overlay.
+//! calls a proc with a unicode, spaced and quoted argument, reads the `run` its slot is
+//! passed, branches on an `sh` result both ways across two runs, and runs a command under a
+//! `with env.vars` overlay.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -144,12 +144,12 @@ fn a_v2_package_tree_runs_procs_dollar_lines_sh_branches_and_env_vars() {
 
 #[test]
 fn a_package_imported_under_as_runs_under_its_identity() {
-    // `import "tools" as kit` renames the package in `daemon.afkd` only: main's service
+    // `import "tools" as kit` renames the package in `daemon.afk` only: main's service
     // calls `kit.say`, and every run directory and trace still names `tools.<name>`
     // (§3.6). The relay marks the run once `tools.beat` has left its marker, so both
     // services have run when the daemon drains.
     let home = home_with_tree();
-    edit(home.path(), "daemon.afkd", |s| {
+    edit(home.path(), "daemon.afk", |s| {
         let s = s
             .replacen("import \"tools\"\n", "import \"tools\" as kit\n", 1)
             .replacen(
@@ -208,7 +208,7 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
         "the v2 service never finished a run"
     );
     let links = 10_000;
-    edit(home.path(), "daemon.afkd", |s| {
+    edit(home.path(), "daemon.afk", |s| {
         let mut s = s.to_owned();
         for i in 0..links {
             let _ = writeln!(s, "C{i} :: C{} + 1", i + 1);
@@ -247,7 +247,7 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
     // that crosses it: `DEEP :: ` and 256 parentheses before it.
     let depth = 257;
     let mut line = 0;
-    edit(home.path(), "daemon.afkd", |s| {
+    edit(home.path(), "daemon.afk", |s| {
         line = s.lines().count() + 1;
         format!("{s}DEEP :: {}1{}\n", "(".repeat(depth), ")".repeat(depth))
     });
@@ -260,7 +260,7 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(
         said.contains(&format!(
-            "daemon.afkd:{line}:265: error: nesting deeper than 256"
+            "daemon.afk:{line}:265: error: nesting deeper than 256"
         )) && said.contains("previous config still active"),
         "the reload names the nesting error and keeps the old config:\n{said}"
     );
@@ -325,7 +325,7 @@ fn a_service_walks_a_chain_by_calling_itself_up_to_the_depth_limit() {
         wait_for(&home.path().join(DONE), BUDGET),
         "the v2 service never finished a run"
     );
-    edit(home.path(), "daemon.afkd", |s| format!("{s}{WALKER}"));
+    edit(home.path(), "daemon.afk", |s| format!("{s}{WALKER}"));
     let out = run_subcommand(home.path(), "reload");
     let said = format!(
         "{}{}",
@@ -378,7 +378,7 @@ fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_se
         wait_for(&home.path().join(DONE), BUDGET),
         "the v2 service never finished a run"
     );
-    edit(home.path(), "daemon.afkd", |s| {
+    edit(home.path(), "daemon.afk", |s| {
         let line = format!("{}1{}\n", "{ a: ".repeat(100), " }".repeat(100));
         let mut s = s.to_owned();
         for i in 0..5_000 {

@@ -148,7 +148,7 @@ pub(crate) struct CompanionSpec {
     pub(crate) dir: PathBuf,
     /// The plugin protocol `hello` speaks.
     pub(crate) proto: u32,
-    /// Its `plugins/@scope/name.afkd`, typed by its manifest, defaults filled.
+    /// Its `plugins/@scope/name.afk`, typed by its manifest, defaults filled.
     pub(crate) settings: serde_json::Value,
 }
 

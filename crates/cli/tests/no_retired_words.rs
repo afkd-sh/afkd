@@ -12,7 +12,7 @@
 //!   `README.md`, the examples' own Markdown, and the spec outside the sections that
 //!   name the retired words on purpose ([`SPEC_EXEMPT_SECTIONS`]). Prose and code
 //!   examples alike: a fenced example is copied into configs;
-//! - every **`.afkd` file**, its comments included;
+//! - every **`.afk` file**, its comments included;
 //! - the **CLI's help and error text**: the string literals under `crates/*/src`, less
 //!   the test code ([`rust_text`]).
 //!
@@ -39,38 +39,38 @@
 //! (`misfire`, `workflow_id`). This file is test code, outside every surface it reads,
 //! so it spells the words it forbids.
 //!
-//! One retired mark is gated apart: no `.afkd` file writes the send arrow `<-`, which an
+//! One retired mark is gated apart: no `.afk` file writes the send arrow `<-`, which an
 //! agent's call replaced (§3.7), in its code, strings or comments, but for the lines of
 //! the one case that pins the arrow's error ([`ARROW_CASE`]).
 //!
-//! So are the retired result words: no manual page and no `.afkd` file writes `Ok(` or
+//! So are the retired result words: no manual page and no `.afk` file writes `Ok(` or
 //! `Err(`, which a result's members `.ok(…)` and `.err(…)` replaced (§5.4), but for the
 //! lines of the one case that pins their errors ([`RESULT_WORD_CASE`]).
 //!
-//! So is the retired std package: no manual page and no `.afkd` file writes `strconv`,
+//! So is the retired std package: no manual page and no `.afk` file writes `strconv`,
 //! whose parses are `int.from_str` and `float.from_str` (§14.9), but for the cases that pin
 //! its errors ([`GONE_PACKAGE_CASES`]) and the manual's lines that quote them
 //! ([`GONE_PACKAGE_LINES`]).
 //!
-//! So are the retired tool settings: no manual page and no `.afkd` file writes
+//! So are the retired tool settings: no manual page and no `.afk` file writes
 //! `allowed_tools`, `disallowed_tools` or a `tools=` list of strings, whose lists an agent's
 //! `allow` and `deny` took over (§9.1), since `tools` takes procs (§9.8), but for the case
 //! that pins their errors ([`GONE_TOOL_CASE`]), the manual's lines that quote them and the
 //! case of a plugin kind's own setting `tools` ([`GONE_TOOL_LINES`]).
 //!
-//! So is the `~` at a call: no manual page and no `.afkd` file passes an argument as
+//! So is the `~` at a call: no manual page and no `.afk` file passes an argument as
 //! `~name=value` or `~name`, which `name=value` replaced, the `~` staying the signature's
 //! (§3.7), in its code or, in a config, its comments, but for the lines that quote the error
 //! it is: the lines of the cases that pin it ([`TILDE_ARGUMENT_CASES`]) where their marker
 //! expects it, their comment lines, and a page's lines that name it.
 //!
-//! So are the small-letter container types: no manual page, no `.afkd` file and no plugin
+//! So are the small-letter container types: no manual page, no `.afk` file and no plugin
 //! manifest writes `list[`, `map[` or `result[`, which `List[T]`, `Map[T]` and
 //! `Result[T, E]` replaced (§2.1), but for the lines of the one case that pins their errors
 //! ([`CONTAINER_WORD_CASE`]) and the lines that write one but no type
 //! ([`CONTAINER_WORD_ALLOWED`]).
 //!
-//! So are the old reads of a failure: no manual page and no `.afkd` file reads a call's
+//! So are the old reads of a failure: no manual page and no `.afk` file reads a call's
 //! failure off `nil` or `.error`, which its result's `.err`, read with `match` or `??`,
 //! replaced (§5.4). That is an `.error` read off anything but a base named for an outcome,
 //! which keeps its `error`, and a nil comparison of a call that gives a result now
@@ -154,7 +154,7 @@ const SPEC_EXEMPT_SECTIONS: &[&str] = &[
 const ALLOWED_LINES: &[(&str, &str)] = &[
     // The English idiom, not a run.
     (
-        "examples/gallery/29-queue-priority/daemon.afkd",
+        "examples/gallery/29-queue-priority/daemon.afk",
         "// The one you run by hand when production is on fire. `manual` gives it no schedule",
     ),
     // The grammar production for a struct field initializer, not a slot.
@@ -164,32 +164,32 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The one `.afkd` file that writes `<-`: the case that pins its error. In it a line may
+/// The one `.afk` file that writes `<-`: the case that pins its error. In it a line may
 /// write the arrow only where its marker, or an `error-next:` marker on the line above,
 /// expects that error.
 const ARROW_CASE: &str =
-    "crates/lang/tests/conformance/agents/an_agent_is_not_sent_to_with_an_arrow.afkd";
+    "crates/lang/tests/conformance/agents/an_agent_is_not_sent_to_with_an_arrow.afk";
 
 /// The retired result words, each matched case and all where a word starts: a result is
 /// built and matched with its members, `.ok(…)` and `.err(…)` (§5.4).
 const RESULT_WORDS: &[&str] = &["Ok(", "Err("];
 
-/// The one `.afkd` file that writes a [`RESULT_WORDS`] word: the case that pins their errors.
+/// The one `.afk` file that writes a [`RESULT_WORDS`] word: the case that pins their errors.
 /// In it a line may write one only where its marker expects that word's error.
 const RESULT_WORD_CASE: &str =
-    "crates/lang/tests/conformance/types/ok_and_err_are_dot_ok_and_dot_err_now.afkd";
+    "crates/lang/tests/conformance/types/ok_and_err_are_dot_ok_and_dot_err_now.afk";
 
 /// The retired std package, matched whole: its parses are `int.from_str` and
 /// `float.from_str` (§14.9).
 const GONE_PACKAGE: &str = "strconv";
 
-/// The `.afkd` files that write [`GONE_PACKAGE`]: the cases that pin its errors, each of
+/// The `.afk` files that write [`GONE_PACKAGE`]: the cases that pin its errors, each of
 /// which must still quote one.
 const GONE_PACKAGE_CASES: &[&str] = &[
-    "crates/lang/tests/conformance/packages/a_library_package_imported_from_core_is_one_error.afkd",
-    "crates/lang/tests/conformance/packages/strconv_calls_without_the_import.afkd",
-    "crates/lang/tests/conformance/packages/strconv_is_gone.afkd",
-    "crates/lang/tests/conformance/packages/strconv_is_gone_under_as.afkd",
+    "crates/lang/tests/conformance/packages/a_library_package_imported_from_core_is_one_error.afk",
+    "crates/lang/tests/conformance/packages/strconv_calls_without_the_import.afk",
+    "crates/lang/tests/conformance/packages/strconv_is_gone.afk",
+    "crates/lang/tests/conformance/packages/strconv_is_gone_under_as.afk",
 ];
 
 /// The manual's lines that write [`GONE_PACKAGE`], the errors that refuse it, as
@@ -215,10 +215,10 @@ const GONE_TOOL_SETTINGS: &[&str] = &["allowed_tools", "disallowed_tools"];
 /// `[`: an agent's own tools go in `allow` (§9.1), and `tools` takes procs (§9.8).
 const GONE_TOOLS_ARGUMENT: &str = "tools=[ \"";
 
-/// The one `.afkd` file that writes a retired tool setting: the case that pins their errors,
+/// The one `.afk` file that writes a retired tool setting: the case that pins their errors,
 /// which must still pin one of each.
 const GONE_TOOL_CASE: &str =
-    "crates/lang/tests/conformance/agents/an_agents_tools_are_refused_with_the_allow_to_write.afkd";
+    "crates/lang/tests/conformance/agents/an_agents_tools_are_refused_with_the_allow_to_write.afk";
 
 /// The lines that write a retired tool setting on purpose, as `(path, fragment)`: the
 /// manual's errors that refuse it, and the case whose plugin kind declares a setting `tools`
@@ -241,7 +241,7 @@ const GONE_TOOL_LINES: &[(&str, &str)] = &[
     ),
     (
         "crates/lang/tests/conformance/agents/a_plugin_kinds_own_tools_key_is_a_setting/\
-         daemon.afkd",
+         daemon.afk",
         "shadow.agent(tools=[ \"web\"",
     ),
 ];
@@ -251,14 +251,14 @@ const GONE_TOOL_LINES: &[(&str, &str)] = &[
 /// `Result[T, E]` (§2.1).
 const CONTAINER_WORDS: &[&str] = &["list[", "map[", "result["];
 
-/// The one `.afkd` file that writes a [`CONTAINER_WORDS`] word as a type: the case that pins
+/// The one `.afk` file that writes a [`CONTAINER_WORDS`] word as a type: the case that pins
 /// their errors. In it a line may write one only where its marker expects that word's error.
 const CONTAINER_WORD_CASE: &str =
-    "crates/lang/tests/conformance/types/list_map_and_result_are_capitalised_now.afkd";
+    "crates/lang/tests/conformance/types/list_map_and_result_are_capitalised_now.afk";
 
 /// The case that indexes locals named `list` and `map`, which stay free names.
 const LOCAL_NAME_CASE: &str =
-    "crates/lang/tests/conformance/types/a_local_may_be_named_list_map_or_result.afkd";
+    "crates/lang/tests/conformance/types/a_local_may_be_named_list_map_or_result.afk";
 
 /// The lines that write a [`CONTAINER_WORDS`] word but no type, as `(path, fragment)`: a
 /// local indexed, and the manual's quotes of the manifest refusal. Each is allowed in its
@@ -279,9 +279,9 @@ const CONTAINER_WORD_ALLOWED: &[(&str, &str)] = &[
 /// The cases that pin the error of a `~` at a call. In them a line may write one only where
 /// its marker expects that error, or in a comment line, which says what the case pins.
 const TILDE_ARGUMENT_CASES: &[&str] = &[
-    "crates/lang/tests/conformance/calls/a_named_argument_takes_no_tilde.afkd",
-    "crates/lang/tests/conformance/calls/a_tilde_alone_is_no_argument.afkd",
-    "crates/lang/tests/conformance/calls/fn_partial_refuses_what_it_cannot_set.afkd",
+    "crates/lang/tests/conformance/calls/a_named_argument_takes_no_tilde.afk",
+    "crates/lang/tests/conformance/calls/a_tilde_alone_is_no_argument.afk",
+    "crates/lang/tests/conformance/calls/fn_partial_refuses_what_it_cannot_set.afk",
 ];
 
 /// The error a `~` at a call is (§3.7), which a page's line names and a case's marker expects.
@@ -297,7 +297,7 @@ enum Surface {
     /// A page of the manual, read as Markdown.
     Page,
     /// A config file, read whole.
-    Afkd,
+    Afk,
     /// A crate's source, read for its string literals.
     Rust,
 }
@@ -306,14 +306,14 @@ enum Surface {
 /// not read it.
 #[expect(
     clippy::case_sensitive_file_extension_comparisons,
-    reason = "the repo's own paths, spelled `.md`, `.afkd` and `.rs` exactly"
+    reason = "the repo's own paths, spelled `.md`, `.afk` and `.rs` exactly"
 )]
 fn surface(path: &str) -> Option<Surface> {
     let segments: Vec<&str> = path.split('/').collect();
     if PAGES.contains(&path) || (segments[0] == "examples" && path.ends_with(".md")) {
         Some(Surface::Page)
-    } else if path.ends_with(".afkd") {
-        Some(Surface::Afkd)
+    } else if path.ends_with(".afk") {
+        Some(Surface::Afk)
     } else if segments.len() > 3
         && segments[0] == "crates"
         && segments[2] == "src"
@@ -722,7 +722,7 @@ fn found(path: &str, text: &str) -> Vec<(usize, &'static str, String)> {
     let slots = bare_slots(path);
     let lines = match surface(path) {
         Some(Surface::Page) => page_lines(path, text),
-        Some(Surface::Afkd) => text
+        Some(Surface::Afk) => text
             .lines()
             .enumerate()
             .map(|(i, line)| (i + 1, line.to_owned()))
@@ -811,7 +811,7 @@ fn no_retired_word_in_user_facing_text() {
     {
         match surface(path) {
             Some(Surface::Page) => pages.push(path),
-            Some(Surface::Afkd) => configs += 1,
+            Some(Surface::Afk) => configs += 1,
             Some(Surface::Rust) => {
                 rust_files += 1;
                 literals += sources[path].literals.len();
@@ -831,7 +831,7 @@ fn no_retired_word_in_user_facing_text() {
     }
     assert!(
         configs > 500,
-        "only {configs} .afkd files read — the walk is not reaching the tree"
+        "only {configs} .afk files read — the walk is not reaching the tree"
     );
     assert!(
         rust_files > 150 && literals > 3000,
@@ -870,7 +870,7 @@ fn no_retired_word_in_user_facing_text() {
     );
 }
 
-/// The lines of the `.afkd` file at `path` that write the send arrow `<-`, as `(line,
+/// The lines of the `.afk` file at `path` that write the send arrow `<-`, as `(line,
 /// text)`, and how many arrows [`ARROW_CASE`]'s marked lines write. The text is read
 /// whole, so an arrow in a comment or a string counts, as one a reader copies would.
 fn arrows(path: &str, text: &str) -> (Vec<(usize, String)>, usize) {
@@ -897,12 +897,12 @@ fn arrows(path: &str, text: &str) -> (Vec<(usize, String)>, usize) {
 }
 
 #[test]
-fn no_afkd_file_writes_a_send_arrow() {
+fn no_afk_file_writes_a_send_arrow() {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["ls-files", "-z", "*.afkd"])
+        .args(["ls-files", "-z", "*.afk"])
         .output()
         .unwrap_or_else(|e| panic!("cannot run `git ls-files` in {}: {e}", root.display()));
     assert!(
@@ -932,7 +932,7 @@ fn no_afkd_file_writes_a_send_arrow() {
     }
     assert!(
         read > 1000,
-        "only {read} .afkd files read — the walk is not reaching the tree"
+        "only {read} .afk files read — the walk is not reaching the tree"
     );
     // The definition's, the session's and the backtick prompt's legs.
     assert!(
@@ -950,7 +950,7 @@ fn no_afkd_file_writes_a_send_arrow() {
 #[test]
 fn an_arrow_is_found_in_code_and_comments_and_allowed_only_where_the_case_expects_it() {
     let text = "r := critic <- \"go — 行け\"\n// code sends with `<-`\n_ = critic(\"ok\")\n";
-    let (found, pinned) = arrows("examples/x/daemon.afkd", text);
+    let (found, pinned) = arrows("examples/x/daemon.afk", text);
     assert_eq!(
         found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
         [1, 2]
@@ -969,7 +969,7 @@ fn an_arrow_is_found_in_code_and_comments_and_allowed_only_where_the_case_expect
         [(7, "chat <- \"x\" // error: expected string".to_owned())]
     );
     // The same lines in any other file are found, markers and all.
-    assert_eq!(arrows("x/y.afkd", case).0.len(), 5);
+    assert_eq!(arrows("x/y.afk", case).0.len(), 5);
 }
 
 /// The [`RESULT_WORDS`] `line` writes, each once, in their order.
@@ -984,14 +984,14 @@ fn result_words(line: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The lines of the file at `path`, a manual page or an `.afkd` file as `surface` says, that
+/// The lines of the file at `path`, a manual page or an `.afk` file as `surface` says, that
 /// write a retired result word, as `(line, text)`, and how many of [`RESULT_WORD_CASE`]'s
 /// lines write them where their markers expect it. A page is read as [`page_lines`] reads it;
-/// an `.afkd` file whole, its comments and strings included.
+/// an `.afk` file whole, its comments and strings included.
 fn result_word_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, String)>, usize) {
     let lines = match surface {
         Surface::Page => page_lines(path, text),
-        Surface::Afkd | Surface::Rust => text
+        Surface::Afk | Surface::Rust => text
             .lines()
             .enumerate()
             .map(|(index, line)| (index + 1, line.to_owned()))
@@ -1022,7 +1022,7 @@ fn result_word_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, S
 }
 
 #[test]
-fn no_manual_page_or_afkd_file_writes_ok_or_err() {
+fn no_manual_page_or_afk_file_writes_ok_or_err() {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
@@ -1039,7 +1039,7 @@ fn no_manual_page_or_afkd_file_writes_ok_or_err() {
     let (mut pages, mut configs, mut pinned, mut found) = (Vec::new(), 0, None, Vec::new());
     for path in listing.split('\0').filter(|p| !p.is_empty()) {
         let surface = match surface(path) {
-            Some(surface @ (Surface::Page | Surface::Afkd)) => surface,
+            Some(surface @ (Surface::Page | Surface::Afk)) => surface,
             Some(Surface::Rust) | None => continue,
         };
         let text = match std::fs::read_to_string(root.join(path)) {
@@ -1050,7 +1050,7 @@ fn no_manual_page_or_afkd_file_writes_ok_or_err() {
         };
         match surface {
             Surface::Page => pages.push(path),
-            Surface::Afkd | Surface::Rust => configs += 1,
+            Surface::Afk | Surface::Rust => configs += 1,
         }
         let (lines, words) = result_word_lines(path, surface, &text);
         if path == RESULT_WORD_CASE {
@@ -1070,7 +1070,7 @@ fn no_manual_page_or_afkd_file_writes_ok_or_err() {
     }
     assert!(
         configs > 1000,
-        "only {configs} .afkd files read — the walk is not reaching the tree"
+        "only {configs} .afk files read — the walk is not reaching the tree"
     );
     // Two returns, three typed locals and five arms.
     assert!(
@@ -1100,7 +1100,7 @@ fn ok_and_err_are_found_whole_before_a_paren() {
     ] {
         assert!(result_words(miss).is_empty(), "{miss:?} is found");
     }
-    let page = "# Results\n\nBuild one with `Ok(3)`.\n\n```afkd\nr := .err(\"x\")\n```\n";
+    let page = "# Results\n\nBuild one with `Ok(3)`.\n\n```afk\nr := .err(\"x\")\n```\n";
     assert_eq!(
         result_word_lines("docs/concepts.md", Surface::Page, page).0,
         [(3, "Build one with `Ok(3)`.".to_owned())]
@@ -1109,26 +1109,23 @@ fn ok_and_err_are_found_whole_before_a_paren() {
                 a: Result[int, str] = Ok(3) // error: Ok is .ok now // hint: write .ok(3)\n\
                 b: Result[int, str] = Err(1) // error: Ok is .ok now\n\
                 c := Ok(2)\n";
-    let (found, pinned) = result_word_lines(RESULT_WORD_CASE, Surface::Afkd, case);
+    let (found, pinned) = result_word_lines(RESULT_WORD_CASE, Surface::Afk, case);
     assert_eq!(pinned, 1);
     assert_eq!(
         found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
         [3, 4]
     );
     // The same lines in any other file are found, markers and all.
-    assert_eq!(
-        result_word_lines("x/y.afkd", Surface::Afkd, case).0.len(),
-        3
-    );
+    assert_eq!(result_word_lines("x/y.afk", Surface::Afk, case).0.len(), 3);
 }
 
-/// The lines of the file at `path`, a manual page or an `.afkd` file as `surface` says, that
+/// The lines of the file at `path`, a manual page or an `.afk` file as `surface` says, that
 /// write [`GONE_PACKAGE`] whole, as `(line, trimmed text)`. A page is read as [`page_lines`]
-/// reads it; an `.afkd` file whole, its comments and strings included.
+/// reads it; an `.afk` file whole, its comments and strings included.
 fn gone_package_lines(path: &str, surface: Surface, text: &str) -> Vec<(usize, String)> {
     let lines = match surface {
         Surface::Page => page_lines(path, text),
-        Surface::Afkd | Surface::Rust => text
+        Surface::Afk | Surface::Rust => text
             .lines()
             .enumerate()
             .map(|(index, line)| (index + 1, line.to_owned()))
@@ -1142,7 +1139,7 @@ fn gone_package_lines(path: &str, surface: Surface, text: &str) -> Vec<(usize, S
 }
 
 #[test]
-fn no_manual_page_or_afkd_file_writes_strconv() {
+fn no_manual_page_or_afk_file_writes_strconv() {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
@@ -1160,7 +1157,7 @@ fn no_manual_page_or_afkd_file_writes_strconv() {
     let (mut used, mut found) = (BTreeSet::new(), Vec::new());
     for path in listing.split('\0').filter(|p| !p.is_empty()) {
         let surface = match surface(path) {
-            Some(surface @ (Surface::Page | Surface::Afkd)) => surface,
+            Some(surface @ (Surface::Page | Surface::Afk)) => surface,
             Some(Surface::Rust) | None => continue,
         };
         let text = match std::fs::read_to_string(root.join(path)) {
@@ -1171,7 +1168,7 @@ fn no_manual_page_or_afkd_file_writes_strconv() {
         };
         match surface {
             Surface::Page => pages.push(path),
-            Surface::Afkd | Surface::Rust => configs += 1,
+            Surface::Afk | Surface::Rust => configs += 1,
         }
         let lines = gone_package_lines(path, surface, &text);
         if GONE_PACKAGE_CASES.contains(&path) {
@@ -1202,7 +1199,7 @@ fn no_manual_page_or_afkd_file_writes_strconv() {
     }
     assert!(
         configs > 1000,
-        "only {configs} .afkd files read — the walk is not reaching the tree"
+        "only {configs} .afk files read — the walk is not reaching the tree"
     );
     assert_eq!(
         cases.len(),
@@ -1224,8 +1221,7 @@ fn no_manual_page_or_afkd_file_writes_strconv() {
 
 #[test]
 fn strconv_is_found_whole_on_a_page_and_in_a_config() {
-    let page =
-        "# Numbers\n\nRead one with `strconv.parse_int(s)`.\n\n```afkd\nimport \"std:int\"\n\
+    let page = "# Numbers\n\nRead one with `strconv.parse_int(s)`.\n\n```afk\nimport \"std:int\"\n\
                 n := int.from_str(s) ?? 0 // not my_strconv or strconvert\n```\n\nStrconv went.\n";
     assert_eq!(
         gone_package_lines("docs/concepts.md", Surface::Page, page),
@@ -1236,7 +1232,7 @@ fn strconv_is_found_whole_on_a_page_and_in_a_config() {
     );
     let config = "import \"std:strconv\" as conv\nn := conv.parse_int(s)\n// strconv.parse_float\n";
     assert_eq!(
-        gone_package_lines("x/y.afkd", Surface::Afkd, config)
+        gone_package_lines("x/y.afk", Surface::Afk, config)
             .iter()
             .map(|(line, _)| *line)
             .collect::<Vec<_>>(),
@@ -1264,13 +1260,13 @@ fn gone_tool_settings(line: &str) -> Vec<&'static str> {
     found
 }
 
-/// The lines of the file at `path`, a manual page or an `.afkd` file as `surface` says, that
+/// The lines of the file at `path`, a manual page or an `.afk` file as `surface` says, that
 /// write a retired tool setting, as `(line, trimmed text)`. A page is read as [`page_lines`]
-/// reads it; an `.afkd` file whole, its comments and strings included.
+/// reads it; an `.afk` file whole, its comments and strings included.
 fn gone_tool_lines(path: &str, surface: Surface, text: &str) -> Vec<(usize, String)> {
     let lines = match surface {
         Surface::Page => page_lines(path, text),
-        Surface::Afkd | Surface::Rust => text
+        Surface::Afk | Surface::Rust => text
             .lines()
             .enumerate()
             .map(|(index, line)| (index + 1, line.to_owned()))
@@ -1284,7 +1280,7 @@ fn gone_tool_lines(path: &str, surface: Surface, text: &str) -> Vec<(usize, Stri
 }
 
 #[test]
-fn no_manual_page_or_afkd_file_writes_the_old_tool_settings() {
+fn no_manual_page_or_afk_file_writes_the_old_tool_settings() {
     let root = Path::new(REPO_ROOT);
     // Untracked files too, so a case or a page written beside the change is read before it
     // is committed.
@@ -1310,7 +1306,7 @@ fn no_manual_page_or_afkd_file_writes_the_old_tool_settings() {
     let (mut used, mut found) = (BTreeSet::new(), Vec::new());
     for path in listing.split('\0').filter(|p| !p.is_empty()) {
         let surface = match surface(path) {
-            Some(surface @ (Surface::Page | Surface::Afkd)) => surface,
+            Some(surface @ (Surface::Page | Surface::Afk)) => surface,
             Some(Surface::Rust) | None => continue,
         };
         let text = match std::fs::read_to_string(root.join(path)) {
@@ -1321,7 +1317,7 @@ fn no_manual_page_or_afkd_file_writes_the_old_tool_settings() {
         };
         match surface {
             Surface::Page => pages.push(path),
-            Surface::Afkd | Surface::Rust => configs += 1,
+            Surface::Afk | Surface::Rust => configs += 1,
         }
         let lines = gone_tool_lines(path, surface, &text);
         if path == GONE_TOOL_CASE {
@@ -1354,7 +1350,7 @@ fn no_manual_page_or_afkd_file_writes_the_old_tool_settings() {
     }
     assert!(
         configs > 1000,
-        "only {configs} .afkd files read — the walk is not reaching the tree"
+        "only {configs} .afk files read — the walk is not reaching the tree"
     );
     assert!(case_read, "{GONE_TOOL_CASE} is not read — was it moved?");
     for (entry, (path, fragment)) in GONE_TOOL_LINES.iter().enumerate() {
@@ -1372,7 +1368,7 @@ fn no_manual_page_or_afkd_file_writes_the_old_tool_settings() {
 
 #[test]
 fn the_old_tool_settings_are_found_on_a_page_and_in_a_config() {
-    let page = "# Agents\n\nScope one with `allowed_tools`.\n\n```afkd\n\
+    let page = "# Agents\n\nScope one with `allowed_tools`.\n\n```afk\n\
                 critic :: claude.agent(tools=[ \"Read\" ], allow=[ \"Bash(git *)\" ])\n\
                 ```\n\nDisallowed_Tools went, my_allowed_tools and allowed_toolset stay.\n";
     assert_eq!(
@@ -1395,7 +1391,7 @@ fn the_old_tool_settings_are_found_on_a_page_and_in_a_config() {
                   d :: claude.agent(tools=[ run_check ], allow=[ \"Read\" ])\n\
                   e :: claude.agent(tools=[ ])\n";
     assert_eq!(
-        gone_tool_lines("x/y.afkd", Surface::Afkd, config)
+        gone_tool_lines("x/y.afk", Surface::Afk, config)
             .iter()
             .map(|(line, _)| *line)
             .collect::<Vec<_>>(),
@@ -1450,7 +1446,7 @@ struct ContainerWords {
 }
 
 /// The [`CONTAINER_WORDS`] the file at `path` writes on `lines`, its numbered lines: a page's
-/// as [`page_lines`] reads them, an `.afkd` file's or a manifest's whole.
+/// as [`page_lines`] reads them, an `.afk` file's or a manifest's whole.
 fn container_word_lines(path: &str, lines: Vec<(usize, String)>) -> ContainerWords {
     let mut read = ContainerWords::default();
     for (number, line) in lines {
@@ -1484,7 +1480,7 @@ fn container_word_lines(path: &str, lines: Vec<(usize, String)>) -> ContainerWor
 }
 
 #[test]
-fn no_manual_page_afkd_file_or_manifest_writes_a_lowercase_container_type() {
+fn no_manual_page_afk_file_or_manifest_writes_a_lowercase_container_type() {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
@@ -1503,7 +1499,7 @@ fn no_manual_page_afkd_file_or_manifest_writes_a_lowercase_container_type() {
     for path in listing.split('\0').filter(|p| !p.is_empty()) {
         let surface = surface(path);
         let manifest = path.rsplit('/').next() == Some("afkd-plugin.toml");
-        if !matches!(surface, Some(Surface::Page | Surface::Afkd)) && !manifest {
+        if !matches!(surface, Some(Surface::Page | Surface::Afk)) && !manifest {
             continue;
         }
         let text = match std::fs::read_to_string(root.join(path)) {
@@ -1545,7 +1541,7 @@ fn no_manual_page_afkd_file_or_manifest_writes_a_lowercase_container_type() {
     }
     assert!(
         configs > 1000,
-        "only {configs} .afkd files read — the walk is not reaching the tree"
+        "only {configs} .afk files read — the walk is not reaching the tree"
     );
     assert!(
         manifests >= 9,
@@ -1610,7 +1606,7 @@ fn container_words_are_types_and_only_the_listed_quotes_pass() {
     );
     // The same lines in any other file are found, markers and all.
     assert_eq!(
-        container_word_lines("x/y.afkd", numbered(case)).found.len(),
+        container_word_lines("x/y.afk", numbered(case)).found.len(),
         3
     );
     let quote = "``declares setting `labels` on kind `issue` with type `list[str]`; `list` is \
@@ -1651,7 +1647,7 @@ fn afkd_fire_added_to_a_doc_is_found() {
     }
     let config = format!("// {added}\nservice(manual) x {{}}\n");
     assert_eq!(
-        hits("examples/gallery/01-x/daemon.afkd", &config),
+        hits("examples/gallery/01-x/daemon.afk", &config),
         vec![(1, "fire", format!("// {added}"))]
     );
     let source = format!("fn help() -> &'static str {{\n    \"{added}\"\n}}\n");
@@ -1716,7 +1712,7 @@ fn every_retired_spelling_is_found_whole_in_any_case() {
 #[test]
 fn v1_forms_are_code_shaped() {
     for (line, spelling) in [
-        ("include \"shared.afkd\"", "include \""),
+        ("include \"shared.afk\"", "include \""),
         ("  init { $ make setup }", "init {"),
         ("cleanup {", "cleanup {"),
         ("    INIT {", "init {"),
@@ -1775,7 +1771,7 @@ fn a_bare_slot_word_is_found_in_a_crate_literal_and_the_cli_page() {
     }
     // On the page that quotes the runtime's messages, but not elsewhere, where the
     // words keep another sense.
-    let quoted = "lunchbox.develop: init faulted - lunchbox.afkd:8: command failed";
+    let quoted = "lunchbox.develop: init faulted - lunchbox.afk:8: command failed";
     assert_eq!(
         hits("docs/cli.md", quoted),
         vec![(1, "init", quoted.to_owned())]
@@ -1783,7 +1779,7 @@ fn a_bare_slot_word_is_found_in_a_crate_literal_and_the_cli_page() {
     for path in [
         "docs/concepts.md",
         "docs/language/reference.md",
-        "examples/gallery/01-x/daemon.afkd",
+        "examples/gallery/01-x/daemon.afk",
     ] {
         assert!(hits(path, quoted).is_empty(), "{path}");
     }
@@ -1808,7 +1804,7 @@ fn a_fixed_form_is_not_a_mention_but_a_bare_word_beside_it_is() {
 
 #[test]
 fn the_spec_names_retired_words_only_in_its_exempt_sections() {
-    let spec = "# afkd language v2\n\
+    let spec = "# afk language v2\n\
                 \n\
                 ## 1. Overview\n\
                 ### 1.3 Conventions\n\
@@ -2017,7 +2013,7 @@ fn test_modules_resolve_like_rustc() {
 }
 
 #[test]
-fn only_the_manual_afkd_files_and_crate_sources_are_scanned() {
+fn only_the_manual_afk_files_and_crate_sources_are_scanned() {
     for (path, expected) in [
         ("docs/cli.md", Some(Surface::Page)),
         ("docs/glossary.md", Some(Surface::Page)),
@@ -2029,8 +2025,8 @@ fn only_the_manual_afkd_files_and_crate_sources_are_scanned() {
             "examples/plugins/@examples/web_ui/README.md",
             Some(Surface::Page),
         ),
-        ("x/y.afkd", Some(Surface::Afkd)),
-        ("examples/gallery/01-x/daemon.afkd", Some(Surface::Afkd)),
+        ("x/y.afk", Some(Surface::Afk)),
+        ("examples/gallery/01-x/daemon.afk", Some(Surface::Afk)),
         ("crates/app/src/a/b.rs", Some(Surface::Rust)),
         ("crates/app/src/lib.rs", Some(Surface::Rust)),
         ("docs/adr/0001.md", None),
@@ -2048,7 +2044,7 @@ fn only_the_manual_afkd_files_and_crate_sources_are_scanned() {
         ("docs/cli.md", true),
         ("docs/concepts.md", false),
         ("docs/language/reference.md", false),
-        ("x/y.afkd", false),
+        ("x/y.afk", false),
         ("crates/cli/tests/cli.rs", false),
     ] {
         assert_eq!(bare_slots(path), gated, "{path}");
@@ -2062,7 +2058,7 @@ fn an_allowed_line_is_allowed_only_in_its_file() {
     assert_eq!(hits(path, &text), [] as [(usize, &str, String); 0]);
     assert_eq!(found(path, &text), vec![(2, "fire", line.to_owned())]);
     assert_eq!(
-        hits("examples/gallery/30-other/daemon.afkd", &text),
+        hits("examples/gallery/30-other/daemon.afk", &text),
         vec![(2, "fire", line.to_owned())]
     );
     assert_eq!(hits("README.md", &text), vec![(2, "fire", line.to_owned())]);
@@ -2118,7 +2114,7 @@ fn tilde_arguments(code: &str, comment: bool) -> Vec<String> {
         .collect()
 }
 
-/// The lines of the file at `path`, a manual page or an `.afkd` file as `surface` says, that
+/// The lines of the file at `path`, a manual page or an `.afk` file as `surface` says, that
 /// write a `~` argument at a call, as `(line, trimmed text)`, and how many lines of a
 /// [`TILDE_ARGUMENT_CASES`] case write one where their marker expects its error; a comment
 /// line of such a case says what it pins and is neither. A page is read as [`page_lines`]
@@ -2126,7 +2122,7 @@ fn tilde_arguments(code: &str, comment: bool) -> Vec<String> {
 fn tilde_argument_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, String)>, usize) {
     let lines = match surface {
         Surface::Page => page_lines(path, text),
-        Surface::Afkd | Surface::Rust => text
+        Surface::Afk | Surface::Rust => text
             .lines()
             .enumerate()
             .map(|(index, line)| (index + 1, line.to_owned()))
@@ -2138,7 +2134,7 @@ fn tilde_argument_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize
         let written = match surface {
             Surface::Page if line.contains(TILDE_ARGUMENT_ERROR) => continue,
             Surface::Page | Surface::Rust => tilde_arguments(&line, false),
-            Surface::Afkd => {
+            Surface::Afk => {
                 let (code, comment) = line.split_at(comment_start(&line).unwrap_or(line.len()));
                 let mut written = tilde_arguments(code, false);
                 written.extend(tilde_arguments(comment, true));
@@ -2164,7 +2160,7 @@ fn tilde_argument_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize
 }
 
 #[test]
-fn no_manual_page_or_afkd_file_writes_a_tilde_at_a_call() {
+fn no_manual_page_or_afk_file_writes_a_tilde_at_a_call() {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
@@ -2188,7 +2184,7 @@ fn no_manual_page_or_afkd_file_writes_a_tilde_at_a_call() {
         (Vec::new(), 0, BTreeMap::new(), Vec::new());
     for path in listing.split('\0').filter(|p| !p.is_empty()) {
         let surface = match surface(path) {
-            Some(surface @ (Surface::Page | Surface::Afkd)) => surface,
+            Some(surface @ (Surface::Page | Surface::Afk)) => surface,
             Some(Surface::Rust) | None => continue,
         };
         let text = match std::fs::read_to_string(root.join(path)) {
@@ -2199,7 +2195,7 @@ fn no_manual_page_or_afkd_file_writes_a_tilde_at_a_call() {
         };
         match surface {
             Surface::Page => pages.push(path),
-            Surface::Afkd | Surface::Rust => configs += 1,
+            Surface::Afk | Surface::Rust => configs += 1,
         }
         let (lines, marked) = tilde_argument_lines(path, surface, &text);
         if TILDE_ARGUMENT_CASES.contains(&path) {
@@ -2219,7 +2215,7 @@ fn no_manual_page_or_afkd_file_writes_a_tilde_at_a_call() {
     }
     assert!(
         configs > 1000,
-        "only {configs} .afkd files read — the walk is not reaching the tree"
+        "only {configs} .afk files read — the walk is not reaching the tree"
     );
     for case in TILDE_ARGUMENT_CASES {
         assert!(
@@ -2275,7 +2271,7 @@ fn a_tilde_at_a_call_is_found_and_a_signature_is_not() {
                   f := fn.partial(comment, card=card) // was ~card\n\
                   g := link(\"https://example.com/~card\")\n\
                   h := sh(\"x\", ~timeout=5m) // error: a named argument takes no ~ // hint: write timeout=5m\n";
-    let (found, pinned) = tilde_argument_lines("x/y.afkd", Surface::Afkd, config);
+    let (found, pinned) = tilde_argument_lines("x/y.afk", Surface::Afk, config);
     assert_eq!(
         found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
         [1, 2, 4]
@@ -2283,13 +2279,13 @@ fn a_tilde_at_a_call_is_found_and_a_signature_is_not() {
     assert_eq!(pinned, 0);
     // In a case that pins the error, its marked line is the error's and its comment line says
     // so; any other is found.
-    let (found, pinned) = tilde_argument_lines(TILDE_ARGUMENT_CASES[0], Surface::Afkd, config);
+    let (found, pinned) = tilde_argument_lines(TILDE_ARGUMENT_CASES[0], Surface::Afk, config);
     assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), [2]);
     assert_eq!(pinned, 1);
     // A page reads its prose and its fences, but for a line that names the error; the spec's
     // decisions record the spelling they decided, and are not read.
     let page =
-        "# Calls\n\nPass it as `~timeout=5m`.\n\n```afkd\nwriter := claude.agent(~model)\n```\n\n\
+        "# Calls\n\nPass it as `~timeout=5m`.\n\n```afk\nwriter := claude.agent(~model)\n```\n\n\
                 `~timeout=5m` is `a named argument takes no ~`.\n\nIts `~tools` takes procs.\n";
     assert_eq!(
         tilde_argument_lines("docs/concepts.md", Surface::Page, page)
@@ -2560,11 +2556,11 @@ fn failure_reads(
 
 /// The scopes a file's lines are read in, each a run of `(line, text)`: a page's fences one
 /// each and its prose lines one each, as a fence binds what a later line of it compares; an
-/// `.afkd` file whole.
+/// `.afk` file whole.
 fn failure_read_scopes(path: &str, surface: Surface, text: &str) -> Vec<Vec<(usize, String)>> {
     let lines: Vec<(usize, String)> = match surface {
         Surface::Page => page_lines(path, text),
-        Surface::Afkd | Surface::Rust => {
+        Surface::Afk | Surface::Rust => {
             return vec![text
                 .lines()
                 .enumerate()
@@ -2590,7 +2586,7 @@ fn failure_read_scopes(path: &str, surface: Surface, text: &str) -> Vec<Vec<(usi
     scopes
 }
 
-/// The lines of the file at `path`, a manual page or an `.afkd` file as `surface` says, that
+/// The lines of the file at `path`, a manual page or an `.afk` file as `surface` says, that
 /// read a failure the old way, as `(line, trimmed text)`, but for a line whose marker, on it or
 /// in the `// error-next` lines right above it, expects each read's error, and how many such
 /// marked lines there are. A page is read as [`page_lines`] reads it, but for its
@@ -2636,7 +2632,7 @@ fn failure_read_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, 
 }
 
 #[test]
-fn no_manual_page_or_afkd_file_reads_a_failure_off_nil_or_error() {
+fn no_manual_page_or_afk_file_reads_a_failure_off_nil_or_error() {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
@@ -2654,7 +2650,7 @@ fn no_manual_page_or_afkd_file_reads_a_failure_off_nil_or_error() {
     let mut used = BTreeSet::new();
     for path in listing.split('\0').filter(|p| !p.is_empty()) {
         let surface = match surface(path) {
-            Some(surface @ (Surface::Page | Surface::Afkd)) => surface,
+            Some(surface @ (Surface::Page | Surface::Afk)) => surface,
             Some(Surface::Rust) | None => continue,
         };
         let text = match std::fs::read_to_string(root.join(path)) {
@@ -2665,7 +2661,7 @@ fn no_manual_page_or_afkd_file_reads_a_failure_off_nil_or_error() {
         };
         match surface {
             Surface::Page => pages.push(path),
-            Surface::Afkd | Surface::Rust => configs += 1,
+            Surface::Afk | Surface::Rust => configs += 1,
         }
         for (entry, (at, fragment)) in FAILURE_READ_LINES.iter().enumerate() {
             if *at == path && text.contains(fragment) {
@@ -2688,7 +2684,7 @@ fn no_manual_page_or_afkd_file_reads_a_failure_off_nil_or_error() {
     }
     assert!(
         configs > 1000,
-        "only {configs} .afkd files read — the walk is not reaching the tree"
+        "only {configs} .afk files read — the walk is not reaching the tree"
     );
     assert!(
         found.is_empty(),
@@ -2728,7 +2724,7 @@ fn an_old_failure_read_is_found_on_a_page_and_in_a_config() {
                   if found == nil { }\n\
                   if a.err == nil { }\n";
     assert_eq!(
-        failure_read_lines("x/y.afkd", Surface::Afkd, config)
+        failure_read_lines("x/y.afk", Surface::Afk, config)
             .0
             .iter()
             .map(|(line, _)| *line)
@@ -2742,7 +2738,7 @@ fn an_old_failure_read_is_found_on_a_page_and_in_a_config() {
                     import \"afkd\"; import \"std:fs\" as files\n\
                     err := files.read(p)\nif err == nil { }\n";
     assert_eq!(
-        failure_read_lines("x/y.afkd", Surface::Afkd, packages).0,
+        failure_read_lines("x/y.afk", Surface::Afk, packages).0,
         [] as [(usize, String); 0]
     );
     // A std package under another name is read as its own.
@@ -2750,7 +2746,7 @@ fn an_old_failure_read_is_found_on_a_page_and_in_a_config() {
                    d := files.make_dir(p)\nif d != nil { }\n\
                    stopped := rt.stop(\"web\")\nif stopped == nil { }\n";
     assert_eq!(
-        failure_read_lines("x/y.afkd", Surface::Afkd, aliased)
+        failure_read_lines("x/y.afk", Surface::Afk, aliased)
             .0
             .iter()
             .map(|(line, _)| *line)
@@ -2763,7 +2759,7 @@ fn an_old_failure_read_is_found_on_a_page_and_in_a_config() {
                 // error-next: Result[str, claude.Error] has no field \"error\"\n\
                 $ echo #{reply.error}\n\
                 $ echo #{reply.error} // error: unknown name \"reply\"\n";
-    let (found, pinned) = failure_read_lines("x/y.afkd", Surface::Afkd, case);
+    let (found, pinned) = failure_read_lines("x/y.afk", Surface::Afk, case);
     assert_eq!(
         found,
         [(
@@ -2774,7 +2770,7 @@ fn an_old_failure_read_is_found_on_a_page_and_in_a_config() {
     assert_eq!(pinned, 2);
     // A page binds in a fence, and a prose line on its own; its allowed lines and the spec's
     // decisions are not read.
-    let page = "# Failures\n\nTest it with `r.error != nil`.\n\n```afkd\nmade := fs.make_dir(p)\n\
+    let page = "# Failures\n\nTest it with `r.error != nil`.\n\n```afk\nmade := fs.make_dir(p)\n\
                 \n\nif made == nil { }\n```\n\nThen `made == nil` is fine here.\n";
     assert_eq!(
         failure_read_lines("docs/concepts.md", Surface::Page, page)

@@ -1,0 +1,42 @@
+import "afkd"
+
+release :: proc(model: str, paths: List[str]) {
+  label :: proc() -> str {
+    "v1 — ünï ✓"
+  }
+  LABEL :: "媒体" // error: "LABEL" and "label" differ only in case // note: "label" is declared here (apps/defs.afk:4) // hint: names are case-sensitive but must not differ only in case; rename one
+  Label :: struct { name: str } // error: "Label" and "label" differ only in case // note: "label" is declared here (apps/defs.afk:4) // hint: names are case-sensitive but must not differ only in case; rename one
+  LIMIT :: 3
+  {
+    limit :: proc() -> int {
+      LIMIT
+    }
+    _ = limit()
+  }
+  {
+    SIBLING :: 1
+    _ = SIBLING
+  }
+  {
+    NESTED :: 2
+    for p in paths {
+      _ = LIMIT + NESTED + len(p)
+      _ = label()
+    }
+  }
+  tag := "tag"
+  wrap :: proc(depth: int) -> str {
+    note := "note"
+    inner :: proc() -> str {
+      note + tag + model // error: local proc "inner" cannot capture local "note" // hint: add a parameter to "inner" and pass note in // error: local proc "inner" cannot capture local "tag" // hint: add a parameter to "inner" and pass tag in // error: local proc "inner" cannot capture parameter "model" // hint: add a parameter to "inner" and pass model in
+    }
+    again :: proc() -> str {
+      tag := "again"
+      tag
+    }
+    MODEL :: model // error: parameter "model" cannot be read in a local definition // note: "MODEL" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
+    LEVEL :: depth // error: parameter "depth" cannot be read in a local definition // note: "LEVEL" is evaluated at load, before any run, as a top-level definition is // hint: use a literal, a constant or env.get(…)
+    inner() + again() + MODEL + "#{LEVEL}"
+  }
+  _ = wrap(1) + tag
+}

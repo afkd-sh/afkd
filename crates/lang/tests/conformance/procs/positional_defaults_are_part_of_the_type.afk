@@ -1,0 +1,20 @@
+// case: fail
+// spec: 8.1
+// A proc with positional defaults is a value of its whole type, each default marked `= _`
+// (§8.1): it fits a type with as many parameters, marked or not, and no type with fewer.
+retry :: proc(cmd: str, tries := 3) -> bool {
+  tries > 0 && cmd != ""
+}
+
+with_tries :: proc(step: proc(c: str, t: int) -> bool) -> bool {
+  step("make — テスト", 2)
+}
+
+without :: proc(step: proc(c: str) -> bool) -> bool {
+  step("make")
+}
+
+go :: proc() {
+  _ = with_tries(retry)
+  _ = without(retry) // error: expected proc(c: str) -> bool, found proc(cmd: str, tries: int = _) -> bool // note: parameter step of without is declared here (daemon.afk:13)
+}

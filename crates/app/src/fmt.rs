@@ -1,4 +1,4 @@
-//! `afkd fmt`: rewrite `.afkd` files in the canonical style, or under `--check` only say
+//! `afkd fmt`: rewrite `.afk` files in the canonical style, or under `--check` only say
 //! which would change. The printer is chosen by path alone: a plugin's config file is a
 //! settings file, everything else a package file. No fallback tries the other
 //! parser, since a package file whose typo parses as settings would hide its error.
@@ -179,11 +179,11 @@ fn is_settings_file(path: &Path) -> bool {
         && name(scope.and_then(Path::parent)) == Some("plugins")
 }
 
-/// Collects the `.afkd` files under `dir` into `targets`, each with its shown name. A directory
+/// Collects the `.afk` files under `dir` into `targets`, each with its shown name. A directory
 /// that cannot be listed is a fault, and the walk goes on.
 #[expect(
     clippy::case_sensitive_file_extension_comparisons,
-    reason = "a config file ends in `.afkd` exactly; `.AFKD` is not one"
+    reason = "a config file ends in `.afk` exactly; `.AFK` is not one"
 )]
 fn walk(dir: &Path, shown: &Path, targets: &mut Vec<(PathBuf, String)>, report: &mut FmtReport) {
     let listed = fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>);
@@ -218,7 +218,7 @@ fn walk(dir: &Path, shown: &Path, targets: &mut Vec<(PathBuf, String)>, report: 
             if name != "plugins" {
                 walk(&path, &below, targets, report);
             }
-        } else if name.ends_with(".afkd") {
+        } else if name.ends_with(".afk") {
             targets.push((path, below.display().to_string()));
         }
     }
@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn a_fmt_fault_is_an_error_that_reads_as_it_displays() {
-        let fault = format_text("夜間.afkd", false, "A :: (\n").expect_err("does not parse");
+        let fault = format_text("夜間.afk", false, "A :: (\n").expect_err("does not parse");
         assert!(matches!(fault, FmtFault::Syntax(_)), "{fault:?}");
         let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(fault.clone());
         assert_eq!(boxed.to_string(), fault.to_string());
@@ -262,20 +262,20 @@ mod tests {
     #[test]
     fn a_settings_file_is_told_by_its_path_alone() {
         assert!(is_settings_file(Path::new(
-            "/h/plugins/@examples/web_ui.afkd"
+            "/h/plugins/@examples/web_ui.afk"
         )));
         // A file beside the entry file is a file of package main, whatever its name.
-        assert!(!is_settings_file(Path::new("/h/.config/afkd/client.afkd")));
+        assert!(!is_settings_file(Path::new("/h/.config/afkd/client.afk")));
         // A conf pack's files sit one level deeper, and are packages.
         assert!(!is_settings_file(Path::new(
-            "/h/plugins/@local/notes/z.afkd"
+            "/h/plugins/@local/notes/z.afk"
         )));
-        assert!(!is_settings_file(Path::new("/h/@scope/name.afkd")));
-        assert!(!is_settings_file(Path::new("/h/plugins/scope/name.afkd")));
-        assert!(!is_settings_file(Path::new("/h/daemon.afkd")));
+        assert!(!is_settings_file(Path::new("/h/@scope/name.afk")));
+        assert!(!is_settings_file(Path::new("/h/plugins/scope/name.afk")));
+        assert!(!is_settings_file(Path::new("/h/daemon.afk")));
         // A relative path is resolved against the cwd before its parents are read.
-        assert!(is_settings_file(Path::new("plugins/@x/y.afkd")));
-        assert!(!is_settings_file(Path::new("plugins/@x/pack/z.afkd")));
+        assert!(is_settings_file(Path::new("plugins/@x/y.afk")));
+        assert!(!is_settings_file(Path::new("plugins/@x/pack/z.afk")));
     }
 
     #[test]
@@ -283,24 +283,24 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         for rel in [
-            "z.afkd",
-            "a.afkd",
-            "sub/b.afkd",
-            "plugins/@s/n.afkd",
-            ".hidden/c.afkd",
-            ".d.afkd",
+            "z.afk",
+            "a.afk",
+            "sub/b.afk",
+            "plugins/@s/n.afk",
+            ".hidden/c.afk",
+            ".d.afk",
             "notes.txt",
         ] {
             write(root, rel, MESSY);
         }
         std::os::unix::fs::symlink(root.join("sub"), root.join("link")).expect("dir symlink");
-        std::os::unix::fs::symlink(root.join("a.afkd"), root.join("m.afkd")).expect("file link");
+        std::os::unix::fs::symlink(root.join("a.afk"), root.join("m.afk")).expect("file link");
 
         let mut targets = Vec::new();
         let mut report = FmtReport::default();
         walk(root, Path::new("d"), &mut targets, &mut report);
         let found: Vec<&str> = targets.iter().map(|(_, shown)| shown.as_str()).collect();
-        assert_eq!(found, ["d/a.afkd", "d/m.afkd", "d/sub/b.afkd", "d/z.afkd"]);
+        assert_eq!(found, ["d/a.afk", "d/m.afk", "d/sub/b.afk", "d/z.afk"]);
         assert!(report.files.is_empty(), "{report:?}");
     }
 
@@ -311,13 +311,13 @@ mod tests {
         // Canonical but for the call: `afkd fmt` writes it as the `$` value.
         let src = "import \"afkd\"\nimport \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
                    _ = sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
-        write(root, "nightly.afkd", src);
+        write(root, "nightly.afk", src);
         let args = [root.display().to_string()];
 
         let report = format_paths(&args, true);
         let outcomes: Vec<_> = report.files.iter().map(|f| &f.outcome).collect();
         assert_eq!(outcomes, [&FmtOutcome::Changed], "{report:?}");
-        let read = || fs::read_to_string(root.join("nightly.afkd")).expect("read");
+        let read = || fs::read_to_string(root.join("nightly.afk")).expect("read");
         assert_eq!(read(), src, "--check wrote");
 
         assert!(format_paths(&args, false).changed());
@@ -332,7 +332,7 @@ mod tests {
         // where the call does not (§7.9).
         let bare = "import \"afkd\"\nimport \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
                     sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
-        write(root, "nightly.afkd", bare);
+        write(root, "nightly.afk", bare);
         let report = format_paths(&args, true);
         let outcomes: Vec<_> = report.files.iter().map(|f| &f.outcome).collect();
         assert_eq!(outcomes, [&FmtOutcome::Unchanged], "{report:?}");
@@ -347,9 +347,9 @@ mod tests {
         // unreadable one. A syntax error renders the parser's own diagnostics against the
         // shown name. And each fault's one line says why.
         let dir = tempfile::tempdir().expect("tempdir");
-        let latin1 = dir.path().join("latin1.afkd");
+        let latin1 = dir.path().join("latin1.afk");
         fs::write(&latin1, b"A :: \"caf\xe9\"\n").expect("write");
-        let missing = dir.path().join("missing.afkd");
+        let missing = dir.path().join("missing.afk");
         let args = [latin1.display().to_string(), missing.display().to_string()];
         let report = format_paths(&args, false);
         assert_eq!(shown(&report), [args[1].as_str(), args[0].as_str()]);
@@ -362,13 +362,13 @@ mod tests {
         assert_eq!(fs::read(&latin1).expect("read"), b"A :: \"caf\xe9\"\n");
 
         let src = "// 夜間ビルド\nTOOLS :: [ \"Bash\",\nA :: 1\n";
-        let Err(FmtFault::Syntax(lines)) = format_text("d/broken.afkd", false, src) else {
+        let Err(FmtFault::Syntax(lines)) = format_text("d/broken.afk", false, src) else {
             panic!("a syntax error");
         };
         let first = afkd_lang::parse(src, crate::agents()).diagnostics[0]
-            .render(&SourceFile::new("d/broken.afkd", src));
+            .render(&SourceFile::new("d/broken.afk", src));
         assert_eq!(lines[0], first);
-        assert!(lines[0].starts_with("d/broken.afkd:"), "{}", lines[0]);
+        assert!(lines[0].starts_with("d/broken.afk:"), "{}", lines[0]);
 
         for (fault, line) in [
             (

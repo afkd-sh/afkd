@@ -1,6 +1,6 @@
-//! `afkd --install FILE`: a `.afkd` file copied into the daemon's config folder, so its
+//! `afkd --install FILE`: a `.afk` file copied into the daemon's config folder, so its
 //! services run there by their own names (lang-v2 §3.7). The file joins package `main` beside
-//! `daemon.afkd`, and the config is validated with it in place; a config that does not
+//! `daemon.afk`, and the config is validated with it in place; a config that does not
 //! validate gets the file removed again, so a refusal leaves the folder as it was. The client
 //! then hands it to a running daemon (`afkd_client::install_file_live`).
 
@@ -12,16 +12,13 @@ use std::path::{Path, PathBuf};
 use afkd_lang::{instance_family, ConfigError, Finding};
 use afkd_plugin_host::configload;
 use afkd_wire::card::ValidationReport;
-use afkd_wire::paths::{default_config_path, DefaultConfigPathError};
+use afkd_wire::paths::{default_config_path, DefaultConfigPathError, ENTRY_FILENAME};
 
 use crate::factories::ProviderRegistry;
 use crate::{service_names, splice_manifest_faults, validate_report};
 
 /// The extension every config file ends in (lang-v2 §2.1).
-const AFKD_EXT: &str = "afkd";
-
-/// The config folder's own file, which an installed file may not replace.
-const RESERVED: &str = "daemon.afkd";
+const AFK_EXT: &str = "afk";
 
 /// A file `afkd --install` put in place, as data: the CLI owns the wording.
 #[derive(Debug)]
@@ -37,9 +34,9 @@ pub struct InstalledFile {
 /// Why `afkd --install` copied nothing, or took the file back out.
 #[derive(Debug, thiserror::Error)]
 pub enum InstallFileError {
-    /// The file is not a regular `.afkd` file.
-    #[error("{} is not a .afkd file", path.display())]
-    NotAfkdFile {
+    /// The file is not a regular `.afk` file.
+    #[error("{} is not a .afk file", path.display())]
+    NotAfkFile {
         /// The file as given.
         path: PathBuf,
     },
@@ -49,7 +46,7 @@ pub enum InstallFileError {
         /// Its file name.
         name: String,
     },
-    /// The config folder holds no `daemon.afkd` to install beside.
+    /// The config folder holds no `daemon.afk` to install beside.
     #[error("no daemon config at {}: run afkd once to seed it", entry.display())]
     NoConfig {
         /// The entry file that is missing.
@@ -102,7 +99,7 @@ pub enum InstallFileError {
 /// # Errors
 ///
 /// Returns an [`InstallFileError`] when no config folder resolves, when `file` is not a regular
-/// `.afkd` file that can go beside `daemon.afkd`, when it cannot be read or copied, or when the
+/// `.afk` file that can go beside `daemon.afk`, when it cannot be read or copied, or when the
 /// config does not validate or load with it in place.
 pub fn install_file(file: &Path) -> Result<InstalledFile, InstallFileError> {
     let entry = default_config_path()?;
@@ -119,18 +116,18 @@ fn install_file_into(
     providers: &ProviderRegistry,
     faults: Vec<Finding>,
 ) -> Result<InstalledFile, InstallFileError> {
-    let not_afkd = || InstallFileError::NotAfkdFile {
+    let not_afk = || InstallFileError::NotAfkFile {
         path: file.to_path_buf(),
     };
-    let name = file.file_name().ok_or_else(not_afkd)?;
-    if file.extension().is_none_or(|ext| ext != AFKD_EXT)
+    let name = file.file_name().ok_or_else(not_afk)?;
+    if file.extension().is_none_or(|ext| ext != AFK_EXT)
         || !fs::metadata(file).is_ok_and(|meta| meta.is_file())
     {
-        return Err(not_afkd());
+        return Err(not_afk());
     }
-    if name == OsStr::new(RESERVED) {
+    if name == OsStr::new(ENTRY_FILENAME) {
         return Err(InstallFileError::Reserved {
-            name: RESERVED.to_owned(),
+            name: ENTRY_FILENAME.to_owned(),
         });
     }
     if !entry.is_file() {
@@ -241,9 +238,9 @@ mod tests {
     #[test]
     fn a_file_is_copied_beside_the_entry_and_its_services_sorted_by_autostart() {
         let (_config, entry, _outside, file) =
-            setup(&[("daemon.afkd", DAEMON)], "update.afkd", UPDATE);
+            setup(&[("daemon.afk", DAEMON)], "update.afk", UPDATE);
         let installed = install(&file, &entry).expect("it installs");
-        assert_eq!(installed.dest, entry.with_file_name("update.afkd"));
+        assert_eq!(installed.dest, entry.with_file_name("update.afk"));
         assert_eq!(fs::read(&installed.dest).unwrap(), UPDATE.as_bytes());
         // A pool is armed by its base name, once.
         assert_eq!(installed.arm, ["update", "pool"]);
@@ -253,8 +250,8 @@ mod tests {
     #[test]
     fn a_file_already_there_is_left_as_it_was() {
         let (config, entry, _outside, file) = setup(
-            &[("daemon.afkd", DAEMON), ("update.afkd", "// 既存\n")],
-            "update.afkd",
+            &[("daemon.afk", DAEMON), ("update.afk", "// 既存\n")],
+            "update.afk",
             UPDATE,
         );
         let err = install(&file, &entry).expect_err("refused");
@@ -265,7 +262,7 @@ mod tests {
         assert!(err
             .to_string()
             .ends_with("is already there: remove or rename it first"));
-        let kept = fs::read_to_string(config.path().join("update.afkd")).unwrap();
+        let kept = fs::read_to_string(config.path().join("update.afk")).unwrap();
         assert_eq!(kept, "// 既存\n");
     }
 
@@ -279,8 +276,8 @@ mod tests {
             .replace("pool", "first_pool")
             .replace("later", "first_later");
         let (config, entry, _outside, file) = setup(
-            &[("daemon.afkd", DAEMON), ("first.afkd", &first)],
-            "update.afkd",
+            &[("daemon.afk", DAEMON), ("first.afk", &first)],
+            "update.afk",
             UPDATE,
         );
         let installed = install(&file, &entry).expect("it installs");
@@ -288,7 +285,7 @@ mod tests {
         assert_eq!(installed.arm, ["update", "pool"]);
         assert_eq!(
             listing(config.path()),
-            ["daemon.afkd", "first.afkd", "update.afkd"]
+            ["daemon.afk", "first.afk", "update.afk"]
         );
     }
 
@@ -304,14 +301,14 @@ mod tests {
         for (others, text, needle) in [
             (&[][..], duplicate.as_str(), "\"hello\" is declared twice"),
             (
-                &[("first.afkd", first_main)][..],
+                &[("first.afk", first_main)][..],
                 calls_main.as_str(),
                 "cannot name \"main\"",
             ),
         ] {
-            let mut files = vec![("daemon.afkd", DAEMON)];
+            let mut files = vec![("daemon.afk", DAEMON)];
             files.extend_from_slice(others);
-            let (config, entry, _outside, file) = setup(&files, "noop.afkd", text);
+            let (config, entry, _outside, file) = setup(&files, "noop.afk", text);
             let before = listing(config.path());
             let err = install(&file, &entry).expect_err("refused");
             let InstallFileError::Invalid { report, .. } = &err else {
@@ -333,28 +330,24 @@ mod tests {
 
     #[test]
     fn a_file_that_cannot_join_the_config_is_refused_before_anything_is_written() {
-        let (config, entry, outside, _file) = setup(&[("daemon.afkd", DAEMON)], "x.afkd", UPDATE);
+        let (config, entry, outside, _file) = setup(&[("daemon.afk", DAEMON)], "x.afk", UPDATE);
         let at = |name: &str| outside.path().join(name);
-        fs::write(at("daemon.afkd"), DAEMON).unwrap();
+        fs::write(at("daemon.afk"), DAEMON).unwrap();
         fs::write(at("notes.txt"), UPDATE).unwrap();
-        fs::create_dir(at("dir.afkd")).unwrap();
+        fs::create_dir(at("dir.afk")).unwrap();
         let before = listing(config.path());
         let cases: [(PathBuf, &Path, &str); 5] = [
             (
-                at("daemon.afkd"),
+                at("daemon.afk"),
                 &entry,
-                "daemon.afkd is the daemon config's own file",
+                "daemon.afk is the daemon config's own file",
             ),
-            (at("notes.txt"), &entry, "notes.txt is not a .afkd file"),
-            (at("dir.afkd"), &entry, "dir.afkd is not a .afkd file"),
+            (at("notes.txt"), &entry, "notes.txt is not a .afk file"),
+            (at("dir.afk"), &entry, "dir.afk is not a .afk file"),
+            (at("missing.afk"), &entry, "missing.afk is not a .afk file"),
             (
-                at("missing.afkd"),
-                &entry,
-                "missing.afkd is not a .afkd file",
-            ),
-            (
-                at("x.afkd"),
-                &config.path().join("nowhere/daemon.afkd"),
+                at("x.afk"),
+                &config.path().join("nowhere/daemon.afk"),
                 "run afkd once to seed it",
             ),
         ];

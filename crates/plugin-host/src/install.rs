@@ -1696,7 +1696,7 @@ role = "worker"
         let plugins_root = root.path().join(PLUGINS_SUBDIR_LEAF);
         let (plugins, faults) = Plugins::load_from(&plugins_root);
         assert!(faults.is_empty(), "{faults:?}");
-        let entry = root.path().join("daemon.afkd");
+        let entry = root.path().join("daemon.afk");
         (root, entry, plugins)
     }
 
@@ -1761,7 +1761,7 @@ quiet :: service(manual) {
         let (root, entry, plugins) = v2_tree(&[
             ("plugins/@acme/kanban/afkd-plugin.toml", &acme),
             ("plugins/@other/kanban/afkd-plugin.toml", &other),
-            ("daemon.afkd", KANBAN_HOLDING_CONFIG),
+            ("daemon.afk", KANBAN_HOLDING_CONFIG),
         ]);
         let (config, warnings) = config_at(&entry, &plugins, crate::testutil::agents());
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1801,7 +1801,7 @@ quiet :: service(manual) {
              source = \"https://github.com/example/afkd-notes\"\n",
         ),
         (
-            "plugins/@local/notes/agents.afkd",
+            "plugins/@local/notes/agents.afk",
             "import \"agent:claude\"\n\nscribe :: claude.agent(timeout=5m, model=\"haiku\")\n",
         ),
     ];
@@ -1814,7 +1814,7 @@ quiet :: service(manual) {
                      standup :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
                      undefined_proc(run)\n  }\n}\n";
         let mut all = V2_CONF_PACK.to_vec();
-        all.push(("daemon.afkd", entry));
+        all.push(("daemon.afk", entry));
         let (root, path, plugins) = v2_tree(&all);
         let outcome = crate::configload::collecting(&path, &plugins, crate::testutil::agents());
         assert!(!outcome.errors.is_empty(), "the config does not load");
@@ -1822,13 +1822,13 @@ quiet :: service(manual) {
             config_imports("@local/notes", &path, &plugins, crate::testutil::agents()),
             [format!(
                 "`{}:3` imports `@local/notes`",
-                root.path().join("daemon.afkd").display()
+                root.path().join("daemon.afk").display()
             )]
         );
         assert_eq!(
             config_imports(
                 "@local/notes",
-                &root.path().join("absent.afkd"),
+                &root.path().join("absent.afk"),
                 &plugins,
                 crate::testutil::agents(),
             ),
@@ -1846,7 +1846,7 @@ quiet :: service(manual) {
                         version: "0.4.0".into(),
                         holders: vec!["trigger linear is held by service cards".into()],
                         problems: vec![
-                            "daemon.afkd:15:3: error: unknown setting \"team\" for service(linear)"
+                            "daemon.afk:15:3: error: unknown setting \"team\" for service(linear)"
                                 .into(),
                         ],
                     },
@@ -2174,12 +2174,12 @@ quiet :: service(manual) {
             (
                 "kind gone",
                 &|m| without_table(&m, "[[kind]]\nname = \"fast\"\n"),
-                ["daemon.afkd:5:9: error: ", "\"kanban.fast_agent\""],
+                ["daemon.afk:5:9: error: ", "\"kanban.fast_agent\""],
             ),
             (
                 "setting gone",
                 &|m| without_table(&m, "  [[kind.setting]]\n  name = \"board\"\n"),
-                ["daemon.afkd:20:3: error: ", "\"board\""],
+                ["daemon.afk:20:3: error: ", "\"board\""],
             ),
             (
                 "type changed",
@@ -2188,7 +2188,7 @@ quiet :: service(manual) {
                     assert!(m.contains(board), "the fixture declares `board` a string");
                     m.replacen(board, "  name = \"board\"\n  type = \"int\"\n", 1)
                 },
-                ["daemon.afkd:20:9: error: ", "int"],
+                ["daemon.afk:20:9: error: ", "int"],
             ),
         ];
         for (label, edit, [located, fragment]) in legs {
@@ -2213,7 +2213,7 @@ quiet :: service(manual) {
             );
             assert!(!problems.is_empty(), "{label}");
             for problem in &problems {
-                assert!(problem.starts_with("daemon.afkd:"), "{label}: {problem}");
+                assert!(problem.starts_with("daemon.afk:"), "{label}: {problem}");
             }
             assert!(
                 problems

@@ -329,11 +329,11 @@ mod tests {
 
     #[test]
     fn the_config_path_is_read_off_the_document_or_is_none() {
-        let snapshot = r#"{"pid":4123,"config_path":"/home/ゆき/.config/afkd/daemon.afkd",
+        let snapshot = r#"{"pid":4123,"config_path":"/home/ゆき/.config/afkd/daemon.afk",
             "started_ms":0,"updated_ms":1000,"services":[]}"#;
         assert_eq!(
             config_path(snapshot),
-            Some(PathBuf::from("/home/ゆき/.config/afkd/daemon.afkd"))
+            Some(PathBuf::from("/home/ゆき/.config/afkd/daemon.afk"))
         );
         for garbled in ["", "{", r#"{"pid":9}"#, r#"{"config_path":7}"#] {
             assert_eq!(config_path(garbled), None, "{garbled}");

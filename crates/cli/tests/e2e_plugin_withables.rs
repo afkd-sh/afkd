@@ -184,7 +184,7 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
 fn home() -> tempfile::TempDir {
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    std::fs::write(daemon_afkd(home.path()), config(home.path())).expect("write config");
+    std::fs::write(daemon_afk(home.path()), config(home.path())).expect("write config");
     let plugin = plugins_root(home.path()).join("@test").join("kanban");
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
     std::fs::write(plugin.join("afkd-plugin.toml"), MANIFEST).expect("write the manifest");

@@ -1,0 +1,5 @@
+// case: fail
+// spec: 3.3, 16.6
+// A tree package and a conf pack with one name: the tree package is imported first.
+import "notes"
+import "@local/notes" // error: two packages named "notes": notes/ and plugins/@local/notes/ // note: notes/ is loaded first (daemon.afk:4) // note: "@local/notes" is a conf pack, and its package is its leaf // hint: identities are package.name, so no two loaded packages may share a name: rename the directory

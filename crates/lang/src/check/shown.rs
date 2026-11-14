@@ -25,7 +25,7 @@ pub(super) struct Shown {
     /// The type as written, under `?`: `Step?`, `(proc(dirs: Paths) -> bool)?`.
     pub(super) optional: String,
     /// One note per alias it names, in the order they are written:
-    /// `Step is proc(cmd: str) -> bool (daemon.afkd:2)`.
+    /// `Step is proc(cmd: str) -> bool (daemon.afk:2)`.
     pub(super) notes: Vec<String>,
 }
 
@@ -103,7 +103,7 @@ impl<'a> Checker<'a> {
     /// Type `ty`, named at `shown` of `file` by the head of a struct literal or the root of
     /// an enum member, as a message names it. `written` is the declaration the code wrote
     /// there: when it is an alias, the message names the alias, `Pal`, with the note `Pal is
-    /// Pt (daemon.afkd:6)`.
+    /// Pt (daemon.afk:6)`.
     pub(super) fn shown_name(
         &self,
         file: FileId,
@@ -234,7 +234,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The note under a mismatch for alias `decl`, written as `written`: `Step is
-    /// proc(cmd: str) -> bool (daemon.afkd:2)`.
+    /// proc(cmd: str) -> bool (daemon.afk:2)`.
     fn alias_note(&self, written: &str, decl: &'a ast::Decl) -> Option<String> {
         let DeclValue::Alias(alias) = &decl.value else {
             return None;

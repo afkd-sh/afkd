@@ -1,6 +1,0 @@
-// case: fail
-// spec: 3.3, 16.6
-// A tree package and a conf pack with one name: the conf pack is imported first. The
-// file binds both, so the resolver reports the clash too.
-import "@local/notes" // error: plugin name "notes" is also a package imported in this file // note: the package import is here (daemon.afkd:6) // hint: import one of them under another name: import "@local/notes" as local_notes or import "jobs/notes" as notes_pkg
-import "jobs/notes" // error: two packages named "notes": plugins/@local/notes/ and jobs/notes/ // note: plugins/@local/notes/ is loaded first (daemon.afkd:5) // note: "@local/notes" is a conf pack, and its package is its leaf // hint: identities are package.name, so no two loaded packages may share a name: rename the directory

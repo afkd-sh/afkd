@@ -99,7 +99,7 @@ fn the_specs_on_start_example() {
 #[test]
 fn interpolation_and_its_escape_on_a_dollar_line() {
     let src = "x :: 1\n$ grep -q '##{' #{file} && echo \"$HOME 🦀 #{名前}\"\n";
-    // The inner name is not an identifier (`conformance/lexical/dollar_lines.afkd`);
+    // The inner name is not an identifier (`conformance/lexical/dollar_lines.afk`);
     // everything else is the shell's text.
     let lexed = lex(src);
     let TokenKind::Shell(segments) = &lexed.tokens[4].kind else {

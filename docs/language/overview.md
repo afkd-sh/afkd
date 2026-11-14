@@ -1,8 +1,8 @@
 # Language overview
 
-afkd is one language for work you run now, services the daemon runs on a schedule, agents you call with a prompt, and the shell lines in between.
+afk is one language for work you run now, services the daemon runs on a schedule, agents you call with a prompt, and the shell lines in between.
 
-This page tours the language by example, a feature per section. Every example is a complete config file that `afkd validate` accepts as it stands, so any of them can be copied into `~/.config/afkd/daemon.afkd` and run. Each section ends by naming the sections of the [language spec](../lang-v2.md) that hold its full rules.
+This page tours the language by example, a feature per section. Every example is a complete config file that `afkd validate` accepts as it stands, so any of them can be copied into `~/.config/afkd/daemon.afk` and run. Each section ends by naming the sections of the [language spec](../lang-v2.md) that hold its full rules.
 
 ## Contents
 
@@ -34,7 +34,7 @@ This page tours the language by example, a feature per section. Every example is
 
 A program is a service: a name, the kind of trigger that runs it, and an `on_run` slot holding what to do. A `$` line hands the rest of the line to the shell. This one runs only when you ask for it:
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -45,7 +45,7 @@ hello :: service(manual) {
 }
 ```
 
-Save it as `~/.config/afkd/daemon.afkd`, start the daemon with a bare `afkd`, and run it from another terminal:
+Save it as `~/.config/afkd/daemon.afk`, start the daemon with a bare `afkd`, and run it from another terminal:
 
 ```sh
 afkd run hello
@@ -53,7 +53,7 @@ afkd run hello
 
 The smallest scheduled service is the same shape with a different trigger. The daemon runs it every 30 minutes, with nobody asking:
 
-```afkd
+```afk
 import "afkd"
 import "service:interval"
 
@@ -68,7 +68,7 @@ heartbeat :: service(interval) {
 
 Most services mix shell lines, agents and code. This one runs the tests at 02:30 every night, hands a failure to an agent, and commits and pushes the agent's fix:
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:daily"
@@ -98,21 +98,21 @@ Full rules: [services](../lang-v2.md#12-services), [the `manual` trigger](../lan
 
 ## Files, packages and imports
 
-A config is a tree of `.afkd` files. The entry file is `daemon.afkd`; its directory is the config root, and every `.afkd` file directly in it belongs to package `main`. Any other directory is a package of its own, named after the directory, and no file names its package.
+A config is a tree of `.afk` files. The entry file is `daemon.afk`; its directory is the config root, and every `.afk` file directly in it belongs to package `main`. Any other directory is a package of its own, named after the directory, and no file names its package.
 
 ```text
 ~/.config/afkd/
-  daemon.afkd           package main
-  shared/lanes.afkd     package shared
+  daemon.afk           package main
+  shared/lanes.afk     package shared
 ```
 
 `import "shared"` loads the package in `shared/`, by its path from the config root, and its names are then read as `shared.name`. Every top-level name in a package is visible to all of its files and to every file that imports it. `import "@scope/name"` imports an installed plugin instead.
 
 `import "std:fs"` imports a package of the library, afkd's `std` collection, and `import "afkd"` the runtime's own package. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without an import: `afkd` holds the runtime's types, such as `afkd.Run`, and the calls that steer the daemon, such as `afkd.start`; `std:fs`, `std:git`, `std:env`, `std:time`, `std:int`, `std:float`, `std:bool`, `std:json`, `std:io`, `std:os`, `std:hash`, `std:re`, `std:math`, `std:csv`, `std:http`, `std:path`, `std:str`, `std:rnd` and `std:fn` hold `fs.read_file`, `git.fetch`, `env.get`, `time.sleep`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.string`, `io.read_line`, `os.which`, `hash.sha256`, `re.match`, `math.round`, `csv.decode`, `http.get`, `path.join`, `str.split`, `rnd.uuid_v4` and `fn.map`; and each service kind comes from its own package of the `service` collection: `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch` and `service:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "std:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
 
-<!-- validate: file daemon.afkd -->
-```afkd
-// daemon.afkd
+<!-- validate: file daemon.afk -->
+```afk
+// daemon.afk
 import "afkd"
 import "service:daily"
 import "shared"
@@ -129,9 +129,9 @@ nightly :: service(daily) {
 }
 ```
 
-<!-- validate: file shared/lanes.afkd -->
-```afkd
-// shared/lanes.afkd
+<!-- validate: file shared/lanes.afk -->
+```afk
+// shared/lanes.afk
 REPO :: "/srv/app"
 
 heavy :: queue { capacity 1 }
@@ -143,7 +143,7 @@ Full rules: [packages](../lang-v2.md#31-packages), [`import`](../lang-v2.md#34-i
 
 `//` runs to the end of the line. `/* ... */` spans lines and nests, so commenting out a block that already holds one still works. `#` is not a comment: it only opens `#{...}` interpolation. On a `$` line everything after the `$` belongs to the shell, the shell's own `#` comments included.
 
-```afkd
+```afk
 // The nightly build. A line comment runs to the end of the line.
 
 import "afkd"
@@ -175,7 +175,7 @@ A string is `"..."` on one line, with the escapes `\"`, `\\`, `\n` and `\t`. `#{
 
 `+` joins two strings, as in `BASE + "/api"`; any other value goes in through `#{…}`.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -204,7 +204,7 @@ Full rules: [literals](../lang-v2.md#26-literals).
 
 A run of backticks on its own line opens a multi-line string, and the same run on its own line closes it. The closer's indentation is stripped from every line, so the text can sit indented in the code. Interpolation works as in `"..."`. Text that holds single backticks uses a double fence.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:manual"
@@ -243,7 +243,7 @@ Full rules: [literals](../lang-v2.md#26-literals).
 
 Integers are decimal, with `_` allowed between digits; negative ones use `-`. A duration is one or more parts, each an integer and a unit, with nothing between them: the units are `d` (24 hours), `h`, `m`, `s` and `ms`, largest first and each once, as in `500ms`, `7d` or `1h30m`. A part may exceed the next unit up, so `90m` and `1h30m` are the same length. Out of order (`30m1h`), repeated (`1h2h`) or with a blank inside (`1h 30m`) is an error whose hint writes the right spelling. Where a schedule allows it, `lo~hi` is a jitter range, and each wait is picked at random inside it.
 
-```afkd
+```afk
 import "afkd"
 import "service:interval"
 
@@ -267,7 +267,7 @@ Full rules: [literals](../lang-v2.md#26-literals).
 
 `true` and `false`, and nothing else is a bool: conditions take only bools, so an empty string or a zero is never false. `&&`, `||` and `!` combine them.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -291,7 +291,7 @@ Full rules: [literals](../lang-v2.md#26-literals).
 
 A list is `[ a, b, c ]` and a map is `{ key: value }`, with commas between items. On one line there is no trailing comma; spread over lines, every item ends with one, the last included. Items share one type, and map keys are strings: a bare key is its own spelling, and a key that is not an identifier is quoted.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -318,7 +318,7 @@ Full rules: [literals](../lang-v2.md#26-literals).
 
 A top-level `NAME :: value` is a constant: worked out once, at load, and never changed. Constants may use each other in any order. A constant may call a top-level proc or a std function that computes, which runs at load: `USER :: str.lower(env.get("USER") ?? "afkd")` ([calls at load](reference.md#52-constants)). Inside a slot or a proc, `name := value` declares a local, `=` assigns it again, and `+=` and `-=` update it in place. A local may not reuse a name already in scope, so nothing is ever shadowed.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -351,7 +351,7 @@ Full rules: [constants](../lang-v2.md#41-constants), [locals](../lang-v2.md#72-d
 
 Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: Result[str, claude.Error] = coder(task)`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: str`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: List[str] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:time"
@@ -385,7 +385,7 @@ Full rules: [inference and annotation](../lang-v2.md#53-inference-and-annotation
 
 Every value is copied when it is assigned and when it is passed, so nothing is shared between two names and a proc can never change its caller's variables. A collection is changed through the name that holds it: `m["key"] =` for any key, `m[name] =` for a computed one, `delete_key` to remove one, `xs += [ ... ]` to append and `xs[i] =` to replace.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -432,7 +432,7 @@ Every expression has a type, known at load. Six are built in:
 | `List[T]` | ordered items of one type | `[ "a", "b" ]` |
 | `Map[T]` | string keys to values of one type | `{ blog: "/srv/blog" }` |
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -464,7 +464,7 @@ Full rules: [types](../lang-v2.md#51-types).
 
 An enum is a closed set of names, declared with `Name :: enum { ... }`. A value is `.member` wherever its type is known, as an argument, a return or one side of a comparison, and `Name.member` anywhere else. An enum value is not a string: passing a string, or a member the enum does not have, is a load error, so a typo such as `ship(.prodution)` never reaches a run. A value interpolates as its member's name.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -506,7 +506,7 @@ Full rules: [enums](../lang-v2.md#52-enums).
 
 A struct is a named record, declared with `Name :: struct { ... }`. A literal names every field, since fields have no defaults, and `.` reads one. A struct is a value like any other: assigning it copies it.
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 
@@ -552,7 +552,7 @@ Full rules: [structs](../lang-v2.md#58-structs).
 
 A schema is a settings type you declare yourself, with `Name :: schema { ... }`, and fill in at the top level with a settings body, as you fill in an agent or a service. A field may have a default, may be optional, `str?`, or may be a code slot, typed `proc()`. Each filled-in schema is an instance, a value of the schema's type: a proc takes it as a parameter, `.` reads its fields, and its slots are called like procs.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -600,7 +600,7 @@ Full rules: [schemas](../lang-v2.md#511-schemas).
 
 Reading a map key gives a `T?`, since the key may be missing, and so does `env.get("NAME")`, since the variable may be unset. A constant read with written keys, `PORTS["web"]`, is checked at load instead and is a plain value. A map is read with brackets, whatever the key. An empty variable is a value: `""`.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:env"
@@ -637,7 +637,7 @@ Full rules: [nil](../lang-v2.md#57-nil).
 
 A handle is an item a plugin hands you, such as a card from a tracker. Its type is declared by the plugin and named under the plugin's leaf, here `kanban.Card`. A handle has read-only fields, it can be passed and returned like any value, and it never comes from a literal: it arrives as a slot parameter or from an action.
 
-```afkd
+```afk
 import "afkd"
 import "@acme/kanban"
 
@@ -702,7 +702,7 @@ What a call returns is a type of its own: every call that can fail returns a `Re
 
 `afkd.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results and errors included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `ask` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:manual"
@@ -735,7 +735,7 @@ Statements run in order, top to bottom, and every condition is a `bool`. `if …
 
 Braces are required and parentheses are not. `else` and `else if` go on the same line as the closing `}`. An `if` with an `else` is also a value, the last line of the branch that runs, as `where` below, and every branch gives one type. Without `else` it gives nothing, so used as a value it is a load error. A branch that ends in `return`, `break`, `continue` or `fail` gives no value and fits beside any other.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:fs"
@@ -763,7 +763,7 @@ Full rules: [`if`](../lang-v2.md#74-if), [conditions](../lang-v2.md#55-condition
 
 `for` walks a list, a map or a range. One name binds the item, or a map's value; a second name in front binds the index or the key, and `_` stands in for a name you do not need. Maps run in key order. `a..<b` counts from `a` up to `b - 1`, and it is the only range. There is no `while`, so every loop is bounded.
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 import "std:time"
@@ -808,7 +808,7 @@ Full rules: [`for`](../lang-v2.md#75-for).
 
 `break` leaves the innermost `for` at once.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -840,7 +840,7 @@ Full rules: [`for`](../lang-v2.md#75-for).
 
 `continue` ends the innermost `for`'s iteration at once and goes on with the next, so a check that rules an item out needs no `if` around the rest of the body. After `if x == nil { continue }`, the rest of the body sees `x` as a value, as after `return`.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:str"
@@ -865,7 +865,7 @@ Like `break`, it never leaves a `parallel` branch. Full rules: [`for`](../lang-v
 
 A bare `return` ends a slot early, and the run succeeds. In a proc that returns nothing, it ends the proc and the caller carries on. In a proc that returns a value, `return value` leaves early with it, and the value the body ends on needs no `return` ([return values](#return-values)).
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 import "std:fs"
@@ -899,7 +899,7 @@ Full rules: [`return`](../lang-v2.md#76-return).
 
 `match` runs the one arm whose pattern takes its value: an enum's member, or a result's `.ok` or `.err` ([results](#results)). A member that carries values names a place for each, `.failed(why, _)`, binding what it carries; `_` binds nothing. Every case needs an arm, or a last `_` arm takes the rest, and a case left out is a load error. A `match` each of whose arms returns or fails ends the path, as `return` does. A `match` is also a value, the value of the arm that runs, as in `owner` below: every arm gives one type, and an arm that returns or fails fits beside any.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -941,7 +941,7 @@ A proc is a named, typed sequence of statements, declared as `name :: proc(param
 
 Every parameter has a type, a default, or both, and the ones with defaults come after the ones without. A parameter is the proc's own copy: changing it never changes the caller's value.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -969,7 +969,7 @@ Full rules: [signature](../lang-v2.md#81-signature).
 
 A `~` before a parameter makes it named-only, so the caller names it, `via="slack"`. A named-only parameter may be required, like `~via: str`, or have a default, like `~retries := 2`. The standard library works the same way: `sh("./smoke-test", timeout=10m)`.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -997,7 +997,7 @@ Full rules: [signature](../lang-v2.md#81-signature), [calls](../lang-v2.md#66-ca
 
 `-> T` names the type a proc returns, and the body's last line is the value it returns, as `failed` below. `return value` leaves early with one, and every path ends on its value, a `return` or a `fail`. A last line that gives nothing, such as a `$` line, is a load error, and `afkd fmt` drops a `return` that ends the body. An enum works as a return type too. A proc without `-> T` returns nothing, so it can only be called as a statement.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -1040,7 +1040,7 @@ Full rules: [`return`](../lang-v2.md#76-return), [calling](../lang-v2.md#82-call
 
 A proc that may find nothing returns a `T?` and lets its caller check it. One that always has an answer gives a fallback with `??` instead, as in [nil and optional types](#nil-and-optional-types). `has_key(map, key)` asks whether a key is there before you read it, and `contains(list, item)` whether a list holds an item.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -1068,7 +1068,7 @@ Full rules: [`??`](../lang-v2.md#64-), [nil](../lang-v2.md#57-nil).
 
 A proc whose work can fail returns a `Result[T, E]`: `.ok(value)` when it worked and `.err(error)` when it did not, where `E` is any type, a `str` here. The caller reads it with `match`, one arm for each case, or with `??`, which gives the `.ok` value or a fallback. A result has no fields and never compares, so those two are how it is read.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -1100,7 +1100,7 @@ Full rules: [results](../lang-v2.md#54-results-and-errors), [`match`](../lang-v2
 
 A proc's name is also a value, of a type written like its signature: `proc(dir: str) -> bool`. Pass one to another proc, keep it in a struct field or a list, and call it exactly as you call the proc it holds, `~` arguments and defaults included. A positional parameter's name does not count, so `lint` fits wherever a `proc(dir: str) -> bool` goes, whatever the names. A default is written `= _` in the type, `proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool`, and a call through the value may leave that argument out: the proc it holds fills in its own default. An optional `proc(name: str)?` is `nil` until you pass one, and is checked before it is called.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -1163,7 +1163,7 @@ Full rules: [signature](../lang-v2.md#81-signature), [calling](../lang-v2.md#82-
 
 A type written out in full, such as a proc type, gets a second name with `Name :: type`: an `Ada_Case` name and a type after `::`, at the top level or in a block. The alias is the type it names, not a new one, so `retry` fits `Step` as it fits the type written out, and a `List[str]` fits `Paths`. An alias of a struct or an enum builds and names it as the type does, and another package reaches one as `shared.Step`. A mismatch, a struct literal or an enum member names the alias as the code wrote it, with a note that writes out what it stands for.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:time"
@@ -1206,7 +1206,7 @@ A run that fails stops where it failed, and the run tree marks it failed.
 
 `fail(reason)` ends the run with that reason, any `str` expression, and `fail()` uses the reason `failed`. It is a prelude call that never returns: like `return`, it ends a path through a proc that returns a value, and the rest of a block after `if x == nil { fail(…) }` sees `x` as set. Its type is `!`: it never gives a value, so it also stands where one is expected, and `m[k] ?? fail("…")` is a plain value, with the `fail` run only when the key is missing. A proc of your own that never returns declares `-> !`, as `die :: proc(msg: str) -> ! { fail("died: #{msg}") }`, and a call of it stands and ends a path as `fail(…)` does. A failure inside a proc fails the caller's run too, and the caller cannot catch it.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:fs"
@@ -1239,7 +1239,7 @@ No call fails the run by itself. A call that can fail returns a `Result[T, E]`: 
 
 A call whose value is never used, standing alone as a statement, is a warning, which `afkd lint` reports with a hint that writes the `match` and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:fs"
@@ -1293,7 +1293,7 @@ Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results an
 
 `fs.read_file` returns a result: `.ok` of the file's text, or `.err` of why it could not be read, a reason such as `no such file`. A missing file never fails the run by itself: `match` the result to run one arm or the other, as below, or give a fallback with `??`, as in `fs.read_file(NOTES) ?? ""`, which is the text or an empty one.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:fs"
@@ -1325,7 +1325,7 @@ There are two ways to run a command: a `$` line for the everyday case, with opti
 
 A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run: the one statement that does, where an `sh(…)` call on its own does not. As the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `Result[afkd.Process_Result, afkd.Process_Error]`, read with `match` or `??` as [command results](#command-results) show, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line. Options go in parentheses right after the `$`, `$(timeout=30m, cwd="web") cargo test`: `sh`'s own, checked as its named arguments are, and the line is still a `$` line, its `#{…}` quoted and its failure failing the run. `$ (cd web && make)`, with a blank, is a command that starts with a subshell.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -1353,7 +1353,7 @@ Full rules: [`$` commands](../lang-v2.md#711--commands).
 
 On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value may hold spaces, quotes, `;` or any other text. Shell syntax you want, such as globs, pipes and `$VAR`, goes in the literal text of the line. Everywhere else, `#{x}` works as in [strings and interpolation](#strings-and-interpolation).
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -1378,7 +1378,7 @@ Full rules: [`$` commands](../lang-v2.md#711--commands).
 
 `sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. Its `cmd` is a string, which goes to `/bin/sh -c` as written, pipes, globs and `$VARS` included, and `#{x}` in it is inserted as is, without quoting: it is for shell syntax, like the whole commands in `CHECKS` below. `exec(argv)` takes the same named arguments and a list instead, a program and its arguments, `exec([ "docker", "stop", name ])`: no shell reads any item, and each one reaches the program as exactly one argument, so a value holding a space, a `;` or a `$` stays data. The run tree and run log show it as its command line, `docker stop 'my box'`. Every call is stopped after 10m unless it writes another `timeout`, and so is a `$` line unless its options write one; there is no "no limit", so a long command writes its bound. `detached=true` returns as soon as the command has started, has no timeout, and cannot take one.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -1409,7 +1409,7 @@ Full rules: [prelude](../lang-v2.md#141-prelude).
 
 `sh` returns a result: `.ok` of an `afkd.Process_Result`, its `stdout`, `stderr` and `duration`, when the program exited 0, and `.err` of an `afkd.Process_Error`, which has those three and a `message` and a `code` too, when it did not. It never fails the run by itself: match the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout (`message` is `timed out after 10m`), `127` when the program does not exist, and `capture=false` leaves `stdout` and `stderr` empty.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -1442,7 +1442,7 @@ An agent is a named, pre-tuned worker with a deadline: a coding agent you call w
 
 `name :: claude.agent(...)` makes one. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "agent:claude"` gives `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a named argument: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `allow` and `deny` for claude. A word is an enum's member, `effort=.high`, and a list is a list, `allow=[ "Bash", "Read" ]`. An agent's own tools are what `allow` gives and `deny` takes away, each item a tool's name, `"Edit"`, or a rule, `"Bash(git push *)"`, that gives or takes the part of a tool it matches. With no `allow` the agent has every tool. `allow` bounds the built-in tools alone: an MCP tool stays loaded whatever it names, and `deny=[ "mcp__*" ]` takes them away. An argument the kind does not take is a load error.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "agent:codex"
@@ -1477,7 +1477,7 @@ develop :: service(manual) {
 
 Declared with `:=` instead, an agent is a local, made each time its code runs with the values it is given, so its model can be one the code picked. A local keeps no conversation of its own: its `session` stays `.fresh`, and a session made on it takes no key.
 
-```afkd
+```afk
 import "agent:claude"
 
 pick :: proc(model: str) -> str {
@@ -1493,7 +1493,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 
 `coder(prompt)` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. The prompt is the one argument, and a backtick prompt sits inside the parentheses, with the `)` on the line after its closing backtick. A call returns a `Result[str, claude.Error]` and never fails the run by itself: a failed or timed-out call is an `.err`, so read it with `match coder(prompt) { .ok(said) => …; .err(e) => fail(e.message) }`, take the answer with a fallback, `coder(prompt) ?? ""`, or drop it with `_ =`. A call may pass `timeout`, `model` and `effort` for itself, `coder(prompt, model="opus", effort=.high)`, and the next call uses the agent's own again. A different permission set or skills means a second agent, which a local can make with a value the code picked.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:manual"
@@ -1541,7 +1541,7 @@ Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 
 A call's `.ok` holds the agent's final message, and its `.err` why it did not finish: `timed out after 15m`, or `no reply` when it ended with neither. What the agent has spent is read off the agent: `critic.cost`, `critic.turns` and `critic.duration` sum every call to it in the run, and start at `0.0`, `0` and `0s`. A codex agent has `turns` and `duration`, and a plugin's agent `duration`. Reading a field the kind lacks is a load error. A call through a parameter returns its kind's result too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the runtime types](#the-runtime-types).
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:manual"
@@ -1571,7 +1571,7 @@ review :: service(manual) {
 
 An agent may declare the type of its answer in brackets after the call's name, `claude.agent[T](...)`, where `T` is JSON data: a struct, an enum, a list, a map, an optional or a primitive. An enum whose members carry values is an `anyOf` of its members, and a reply decodes into the member it names, `{"failed": {"0": "red", "1": 101}}` into `.failed("red", 101)`. afkd hands the agent's CLI a JSON schema of `T`, with the text of the `///` lines above a struct, an enum, a field or a member as its description, and a call's `.ok` holds a `T`: `auditor(prompt) ?? [ ]` gives a fallback. A reply that is not JSON or does not fit `T` is an `.err` whose `message` says where, as in `the reply does not fit List[Finding]: value[0].line is "12", not an int`. The same JSON data is what `json.decode(text, T)` reads out of a text and `json.encode(value)` writes as one, so a job posts a struct to an API as `json.encode(row)`.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:manual"
@@ -1616,7 +1616,7 @@ Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 
 `session=.fresh`, the default, starts every call cold. `session=.shared` keeps one conversation for the agent in each service that uses it. `session=.per_item` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:manual"
@@ -1650,7 +1650,7 @@ chat :: service(manual) {
 
 The setting governs every call to the agent. Code that picks which calls share a conversation makes one as a value: `claude.session(agent)`, with no key or a `nil` one, starts a conversation that lasts the run, and `claude.session(agent, key=key)` resumes the one kept under `key` for this service and agent, across runs. Calling it, `chat(prompt)`, continues the conversation, with the same result as a call to the agent, and `chat.cost`, `chat.turns` and `chat.duration` sum the calls on it. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Calls on one conversation take turns, even from two `parallel` branches.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:manual"
@@ -1690,7 +1690,7 @@ Full rules: [sessions](../lang-v2.md#94-sessions) and [session values](../lang-v
 
 `tools` hands a claude or codex agent procs it may call. The agent picks when, and with what arguments, and reads what the proc returns, while the proc runs as the config's own code, in the work dir, environment and sandbox of the code that called the agent. A proc's `///` lines are the tool's description, `@param <name> <text>` describes a parameter and `@return <text>` the value, and its parameters and return are JSON data. `fn.partial` sets a parameter the agent should not see.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:manual"
@@ -1739,7 +1739,7 @@ A sandbox confines what commands and agents can reach. `with` runs a block insid
 
 `name :: sandbox { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. The service setting `sandbox name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or `afkd lint` reports it.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:daily"
@@ -1779,7 +1779,7 @@ Full rules: [sandboxes](../lang-v2.md#10-sandboxes), [settings](../lang-v2.md#10
 
 `with` takes exactly one `afkd.Scope`, `sandbox(s)`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. A `with` is also a value, its block's last line, given once the scope's teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }`. `with sandbox(s)` confines just its block, and `with queue(q)` runs just its block on one place of lane `q`. When the same scope would wrap every slot of a service, use the service's `sandbox` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -1810,7 +1810,7 @@ Full rules: [`with`](../lang-v2.md#78-with), [`with` and withables](../lang-v2.m
 
 `with git.worktree(rev)` cuts a throwaway git worktree from `rev` and moves the current directory into it for the block, for `$` lines, `sh`, `fs`, `git` and agents alike. When the block ends, the worktree and its branch are removed.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "service:manual"
@@ -1848,7 +1848,7 @@ Full rules: [`git`](../lang-v2.md#145-git), [withables](../lang-v2.md#152-withab
 
 `with env.vars({ NAME: value })` sets variables for every command and agent in the block, and when overlays nest the inner value wins. The service's `env` setting does the same for every slot. Commands read the variables as `$NAME`, while `env.get(…)` in the language still reads only the daemon's own environment.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:env"
@@ -1877,7 +1877,7 @@ Full rules: [`env`](../lang-v2.md#146-env), [child environment](../lang-v2.md#19
 
 A scope's teardown runs whenever its block ends: on success, `return`, `break`, `continue`, `fail`, a failed command, a timeout or a stop. Nested scopes unwind innermost first. An inner scope sees the outer ones: a nested sandbox can only tighten, and env overlays stack.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:env"
@@ -1930,7 +1930,7 @@ Full rules: [rules](../lang-v2.md#151-rules), [stops, timeouts and teardown](../
 
 In `parallel { ... }` each statement is a branch, and a bare `{ ... }` groups several statements into one. The statement finishes when every branch has. A branch reads outer locals as they were when it started, and its `:=` locals are its own. Assigning an outer local, or `break`, `continue` or `return` in a branch, is a load error.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -1964,7 +1964,7 @@ Full rules: [`parallel`](../lang-v2.md#77-parallel).
 
 `parallel for` makes each iteration a branch. `parallel(max=N)` runs at most `N` branches at once, starting them in written or iteration order, and works on a block as well as a `for`. Without `max` every branch starts at once. `N` is at least 1.
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 
@@ -1994,7 +1994,7 @@ Full rules: [`parallel`](../lang-v2.md#77-parallel).
 
 A branch fails only when something in it fails the run: a `$` line, `fail`, a proc that failed, or a run-time fault. A call's failed result does not, unless the branch checks it and calls `fail`. The first branch that fails cancels the rest: no more branches start, running commands get SIGTERM and then SIGKILL after 10 seconds, agents are stopped, and the `parallel` fails the run with that branch's failure.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -2030,7 +2030,7 @@ A service is a supervised unit: one trigger, named in its header, and up to thre
 
 `on_start proc()` runs once when the service starts, `on_run` once per run, and `on_stop proc()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would hold the stop until its timeout, so a long-running helper starts in `on_start` with `$(detached=true) …` and is killed in `on_stop`. Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parentheses written even when it takes nothing. A slot may name a proc of its type instead, `on_run build` with `build :: proc(run: afkd.Run) { … }`, so two services that run the same steps share one proc, each running it in its own `work_dir` and sandbox.
 
-```afkd
+```afk
 import "afkd"
 import "service:interval"
 import "std:fs"
@@ -2071,7 +2071,7 @@ Full rules: [lifecycle](../lang-v2.md#123-lifecycle), [slots and payloads](../la
 
 `on_run` and the hooks run after it receive the run first, as an `afkd.Run`: `run.id`, the run's directory name, and `run.scratch_dir`, a directory of its own. There is no ambient run, so a proc that needs run data takes it as an argument. `on_start`, `on_stop` and `on_claim`, which runs before the run exists, belong to no run, so they cannot call such a proc. Commands still find the scratch directory in `$AFKD_SCRATCH_DIR`.
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 
@@ -2098,7 +2098,7 @@ Full rules: [slots and payloads](../lang-v2.md#126-slots-and-payloads), [run dat
 
 The trigger kind supplies the parameters after `run`: an `fswatch` run gets `changes`, a `webhook` run gets `request`, and a tracker run gets its item. Every parameter is written, in the kind's order, with the kind's type, like a proc's: `on_run proc(run: afkd.Run, changes: List[str])`. Names are free, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is a load error whose hint writes the signature to copy.
 
-```afkd
+```afk
 import "afkd"
 import "service:fswatch"
 import "service:webhook"
@@ -2139,7 +2139,7 @@ The trigger kind is the argument of `service(...)`, and its settings sit flat in
 
 `every` is the gap between runs: a duration, or a jitter range `a~b` that picks a fresh gap each time. The first run comes one period after the service starts. `catch_up true`, which every clock kind takes, remembers when the next run is due across restarts and sleep, and makes up at most one missed run.
 
-```afkd
+```afk
 import "afkd"
 import "service:interval"
 import "std:git"
@@ -2166,7 +2166,7 @@ Full rules: [`interval`](../lang-v2.md#131-interval).
 
 `at` lists wall-clock times, `day` limits them to weekdays, and `timezone` takes an IANA zone name, the system's own by default. A time that passed while nothing ran is skipped, not replayed, unless `catch_up` is set.
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 
@@ -2190,7 +2190,7 @@ Full rules: [`daily`](../lang-v2.md#132-daily).
 
 `at` lists minutes past the hour as `":MM"`. `between` takes two times and is half-open, so `[ "08:00", "18:00" ]` runs from 08:00 up to 17:59. `day` and `timezone` work as in `daily`.
 
-```afkd
+```afk
 import "afkd"
 import "service:hourly"
 
@@ -2215,7 +2215,7 @@ Full rules: [`hourly`](../lang-v2.md#133-hourly).
 
 `day` lists day tokens: an int from 1 to 31, `last` for the month's last day, or an ordinal and a weekday such as `first_mon`, `last_fri` or `last_weekday`, the last business day. `at` and `timezone` work as in `daily`. A numeric day above 28 runs only in the months that have it, and `afkd lint` reports it.
 
-```afkd
+```afk
 import "afkd"
 import "service:monthly"
 
@@ -2239,7 +2239,7 @@ Full rules: [`monthly`](../lang-v2.md#134-monthly).
 
 `paths` are watched, relative to `work_dir`, and `events`, `match` and `ignore` filter what counts. A burst of changes becomes one run once the tree has been quiet for `debounce`. `changes` holds every path that passed in that window, each once and sorted, and is empty on a run started by hand.
 
-```afkd
+```afk
 import "afkd"
 import "service:fswatch"
 
@@ -2270,7 +2270,7 @@ Full rules: [`fswatch`](../lang-v2.md#135-fswatch).
 
 A request to `/hook/<secret>` on the `listen` address, `127.0.0.1:8787` by default, runs the service. The secret is the authentication, so make it long and random; `afkd lint` reports a short one. Services sharing a `listen` share one server, routed by secret. `request.path` shows the secret as `***`, and `request.body` is untrusted text of at most 64 KiB.
 
-```afkd
+```afk
 import "afkd"
 import "service:webhook"
 import "std:env"
@@ -2310,7 +2310,7 @@ Full rules: [`webhook`](../lang-v2.md#136-webhook).
 
 `manual` has no keys. The service runs only when asked: the dashboard's run-now key, `afkd run NAME`, or `afkd.run(...)` from another service.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 
@@ -2337,7 +2337,7 @@ A tracker's trigger kinds come from a plugin, not from the binary: the plugin po
 
 `import "@scope/name"` makes a plugin's kinds and actions available in that file, under its leaf, here `kanban`. Imports are per file, and using a plugin the file does not import is a load error with an import hint. `service(kanban)` is the plugin's main kind, and its settings sit flat beside the service's.
 
-```afkd
+```afk
 import "afkd"
 import "std:env"
 import "@acme/kanban"
@@ -2362,7 +2362,7 @@ Full rules: [importing](../lang-v2.md#161-importing), [what a plugin provides](.
 
 The plugin checks the tracker when the service starts and then once per `every`, which takes a jitter range. It claims one item, writes its text to `task.md` in the run's scratch directory and starts the run. The claim belongs to the plugin and is not configurable. `max_attempts` is how many attempts one item gets. The item's new comments are always read back into its run, every 25-35 s while it lasts, with no setting for it. The item's handle reads `card.id`, the plugin's own id for it, and `card.key`, the key afkd holds the claim under.
 
-```afkd
+```afk
 import "afkd"
 import "agent:claude"
 import "std:fs"
@@ -2408,7 +2408,7 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins).
 
 A tracker kind adds code slots around the run. `on_claim proc(card: kanban.Card)` runs before it and is passed the card alone; if it fails, the claim is released and the run fails without starting. `on_done`, `on_park` and `on_fail` run after it and get its `outcome` last: `duration`, and `error`, an `afkd.Error` in `on_fail` and `nil` in the other two. `on_park` is a run that ended waiting on a human's reply. A failing `on_done`, `on_park` or `on_fail` is logged and never changes the outcome.
 
-```afkd
+```afk
 import "afkd"
 import "@acme/kanban"
 
@@ -2462,7 +2462,7 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins), [slots and pay
 
 `kanban.action(card, ...)` sends one request to the plugin and returns a `Result[nil, kanban.Error]`: `.ok(nil)` when the plugin did it, else `.err` of the error, whose `message` is the plugin's reason. An action on an item takes its handle first. It never fails the slot by itself: match it, `.err(e) => fail(e.message)`, to stop on it, or drop it with `_ =`. Actions can be called from any slot or proc of a file that imports the plugin. A plugin exposes no values: "myself" is a parameter's default, as `kanban.add_member(card)` adds the token's own member, or an action that takes no argument, and anything else the config writes as a constant of its own or reads with `env.get`.
 
-```afkd
+```afk
 import "afkd"
 import "@acme/kanban"
 
@@ -2511,7 +2511,7 @@ A queue is a named lane that services take turns on, so heavy work never runs mo
 
 `name :: queue` declares a lane of capacity 1, and `name :: queue { capacity N }` one of capacity `N`, from 0 to 32. A service joins one lane with the setting `queue name`. Every run counts against the lane's capacity while it runs; `on_start` and `on_stop` never do. A service has at most one pending run, however many beats it misses while it waits.
 
-```afkd
+```afk
 import "afkd"
 import "service:fswatch"
 import "service:interval"
@@ -2559,7 +2559,7 @@ Full rules: [queues](../lang-v2.md#11-queues), [declaration](../lang-v2.md#111-d
 
 `priority` is `low`, `normal` or `high`, `normal` by default, and needs `queue`. When a run leaves the lane, the waiting run with the highest priority goes next, ties by arrival. Nothing is preempted, so a `low` service can wait as long as higher ones keep coming.
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 import "service:manual"
@@ -2599,7 +2599,7 @@ Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority)
 
 `afkd.start`, `afkd.stop`, `afkd.restart` and `afkd.run` take a service's name as a string, `"web"`, or `self`, and the named arguments `wait` and `timeout`. A name written in a daemon config's code is checked when the config loads, so a misspelt one fails the load with the name it meant. `wait` is `false` unless written: the call sends the action and returns. `wait=true` waits for it, bounded by `timeout`, 10m unless written; on expiry the call returns `.err` of an `afkd.Daemon_Error` and the action still goes ahead. `afkd.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
 
-```afkd
+```afk
 import "afkd"
 import "service:interval"
 import "service:manual"
@@ -2670,7 +2670,7 @@ Full rules: [`afkd`: services](../lang-v2.md#143-afkd-services), [deferred actio
 
 `afkd.set_capacity(lane, n)` changes a lane's capacity, the lane named as a string, `"heavy"`. The change is in memory only, so a reload or a restart restores the declared capacity. Raising the capacity admits a waiter at once, and lowering it never interrupts a run in progress.
 
-```afkd
+```afk
 import "afkd"
 import "service:daily"
 import "service:interval"
@@ -2713,7 +2713,7 @@ Full rules: [runtime capacity](../lang-v2.md#113-runtime-capacity), [`afkd`: rel
 
 `afkd.reload()` re-reads the config and reconciles it in place, applied between runs. `afkd.quit()` drains the daemon and exits 0, for a process manager to start it again.
 
-```afkd
+```afk
 import "afkd"
 import "service:fswatch"
 import "service:manual"
@@ -2723,7 +2723,7 @@ HOME :: env.get("HOME") ?? "/root"
 
 config_watch :: service(fswatch) {
   paths    "#{HOME}/.config/afkd"
-  match    "**/*.afkd"
+  match    "**/*.afk"
   debounce 2s
 
   on_run proc(run: afkd.Run, changes: List[str]) {
@@ -2760,7 +2760,7 @@ Every daemon call takes it last, as `daemon`, and sends what the CLI sends over 
 the one the call writes, and a call that writes none dials with none. A daemon that is down or
 refuses the password is the call's error, naming the endpoint, and a call never prompts.
 
-```afkd
+```afk
 import "afkd"
 import "service:manual"
 import "std:env"

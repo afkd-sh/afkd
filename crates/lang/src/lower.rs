@@ -1010,7 +1010,7 @@ mod tests {
 
     fn at() -> At<'static> {
         At {
-            file: Path::new("daemon.afkd"),
+            file: Path::new("daemon.afk"),
             line: 7,
         }
     }
@@ -1057,7 +1057,7 @@ mod tests {
             origin: ir::Origin {
                 identity: "pick::writer".into(),
                 package: "main".into(),
-                file: "daemon.afkd".into(),
+                file: "daemon.afk".into(),
                 line: 4,
             },
             kind: kind.clone(),
@@ -1432,7 +1432,7 @@ mod tests {
         assert_eq!(entry_of, None);
         assert_eq!(
             errors[0].to_string(),
-            "daemon.afkd:7: key: the text \"keep @{run:name} literal\" holds @{run:, which the runtime would read as a run reference"
+            "daemon.afk:7: key: the text \"keep @{run:name} literal\" holds @{run:, which the runtime would read as a run reference"
         );
     }
 
@@ -1472,8 +1472,8 @@ mod tests {
             service_src("batch")
         );
         let config = crate::testload::v2(&[
-            ("daemon.afkd", root.as_str()),
-            ("workers/workers.afkd", package.as_str()),
+            ("daemon.afk", root.as_str()),
+            ("workers/workers.afk", package.as_str()),
         ]);
         let agent_file = |name: &str| {
             let agent = config.agents.iter().find(|a| a.name == name);
@@ -1486,9 +1486,9 @@ mod tests {
                 .file
                 .clone()
         };
-        assert!(agent_file("lead").ends_with("daemon.afkd"));
-        assert!(service_file("watch").ends_with("daemon.afkd"));
-        assert!(agent_file("workers.helper").ends_with("workers/workers.afkd"));
-        assert!(service_file("workers.batch").ends_with("workers/workers.afkd"));
+        assert!(agent_file("lead").ends_with("daemon.afk"));
+        assert!(service_file("watch").ends_with("daemon.afk"));
+        assert!(agent_file("workers.helper").ends_with("workers/workers.afk"));
+        assert!(service_file("workers.batch").ends_with("workers/workers.afk"));
     }
 }

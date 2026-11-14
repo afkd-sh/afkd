@@ -3428,7 +3428,7 @@ pub(crate) mod testkit {
             c
         };
         let mut m = DashboardModel::seed(
-            "daemon.afkd",
+            "daemon.afk",
             started,
             vec![
                 card("selfdev.discuss", "selfdev", Badge::Idle, None),
@@ -3465,7 +3465,7 @@ pub(crate) mod testkit {
             c
         };
         DashboardModel::seed(
-            "daemon.afkd",
+            "daemon.afk",
             Instant::now(),
             vec![
                 card("alpha.svc", "alpha", false),
@@ -8231,7 +8231,7 @@ mod tests {
         );
 
         let mut m = DashboardModel::seed(
-            "daemon.afkd",
+            "daemon.afk",
             Instant::now(),
             vec![
                 fam_card("a.0", "", Badge::Busy),
@@ -10052,7 +10052,7 @@ mod tests {
         assert_eq!(members, Some(3));
         // A service with `instances 1` is no family: its own card is its row.
         let single = DashboardModel::seed(
-            "daemon.afkd",
+            "daemon.afk",
             Instant::now(),
             vec![fam_card("selfdev.develop", "selfdev", Badge::Idle)],
         );
@@ -10083,7 +10083,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, b)| fam_card(&format!("w.{i}"), "", *b))
                 .collect();
-            let m = DashboardModel::seed("daemon.afkd", Instant::now(), cards);
+            let m = DashboardModel::seed("daemon.afk", Instant::now(), cards);
             let row = m.row_card("w").expect("the family row").clone();
             row
         };
@@ -10114,7 +10114,7 @@ mod tests {
         // where it was — on a neighbour or on the family itself — and the family's peek stays
         // open, keyed by the base.
         let mut m = DashboardModel::seed(
-            "daemon.afkd",
+            "daemon.afk",
             Instant::now(),
             vec![
                 fam_card("develop.0", "", Badge::Busy),
@@ -10472,7 +10472,7 @@ mod tests {
         // and for a moment the bare one drains beside them. One row throughout, under the
         // cursor, showing the history it showed before.
         let mut m = DashboardModel::seed(
-            "daemon.afkd",
+            "daemon.afk",
             Instant::now(),
             vec![
                 fam_card("selfdev.discuss", "selfdev", Badge::Idle),

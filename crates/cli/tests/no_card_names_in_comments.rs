@@ -20,7 +20,7 @@
 //! follow a `:`, which covers `//`, `///` and `//!` alike while a URL in a string literal
 //! (`"https://…"`) opens no comment. It is a line-level reading, not a lexer: a `//` inside
 //! some other string (an afkd fixture embedded in a test) is read as a comment, which is what
-//! it is in the afkd source it holds. So every input below that must be a hit is built at
+//! it is in the afk source it holds. So every input below that must be a hit is built at
 //! runtime, and no line of this file spells one whole.
 //!
 //! One id is read past: a conformance case's skip header, `// skip: <issue id>: <reason>`
@@ -76,10 +76,10 @@ fn in_scope(path: &str) -> bool {
 /// Whether `path` is a conformance case file, whose skip header [`skip_reason`] reads.
 #[expect(
     clippy::case_sensitive_file_extension_comparisons,
-    reason = "a case file ends in `.afkd` exactly; `.AFKD` is not one"
+    reason = "a case file ends in `.afk` exactly; `.AFK` is not one"
 )]
 fn is_case_file(path: &str) -> bool {
-    path.starts_with("crates/lang/tests/conformance/") && path.ends_with(".afkd")
+    path.starts_with("crates/lang/tests/conformance/") && path.ends_with(".afk")
 }
 
 /// Whether `byte` would continue a word as `\b` reads one.
@@ -391,7 +391,7 @@ fn adr_utf_and_sha_numbers_and_near_misses_are_not_issue_hits() {
 fn a_case_files_skip_header_is_read_from_its_reason() {
     let key = TEAM_KEYS[0];
     let issue = issue();
-    let case = "crates/lang/tests/conformance/t/x.afkd";
+    let case = "crates/lang/tests/conformance/t/x.afk";
     let header = format!("// skip: {key}-1600: the shell's line is the spec's");
     assert_eq!(tracker_names(case, &header), vec![]);
     for path in ["crates/x.rs", "crates/lang/tests/conformance_cases.rs"] {

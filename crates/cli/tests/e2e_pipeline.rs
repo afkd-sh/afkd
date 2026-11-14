@@ -79,7 +79,7 @@ worker :: service(interval) {{
 /// `@afkd/telegram` installed.
 fn dir_for_pipeline(body: &str) -> tempfile::TempDir {
     let dir = dir_with_config("");
-    std::fs::write(daemon_afkd(dir.path()), pipeline_config(dir.path(), body))
+    std::fs::write(daemon_afk(dir.path()), pipeline_config(dir.path(), body))
         .expect("write pipeline config");
     plant_telegram_plugin(dir.path());
     dir

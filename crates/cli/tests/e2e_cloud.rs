@@ -434,7 +434,7 @@ fn a_machine_in_no_organization_runs_its_own_files() {
         stdout(&out),
         format!(
             "This machine is in no organization: afkd runs its own files, {}\n",
-            daemon_afkd(home.path()).display()
+            daemon_afk(home.path()).display()
         )
     );
 
@@ -465,7 +465,7 @@ fn a_machine_in_no_organization_runs_its_own_files() {
 fn home_with_files() -> tempfile::TempDir {
     let home = dir_with_config(NEUTRAL);
     let files = FILES.replace("@HOME@", &home.path().display().to_string());
-    fs::write(daemon_afkd(home.path()), files).expect("write the machine's files");
+    fs::write(daemon_afk(home.path()), files).expect("write the machine's files");
     fs::write(home.path().join("tick.sh"), TICK).expect("write the tick script");
     home
 }
@@ -706,7 +706,7 @@ fn a_joined_daemon_beside_its_files_warns_once_naming_the_organization_and_the_d
 fn commands_that_do_not_start_the_daemon_say_nothing_of_the_files() {
     let home = home_with_files();
     plant_membership(home.path(), &closed_server());
-    let script = home.path().join("hello.afkd");
+    let script = home.path().join("hello.afk");
     fs::write(
         &script,
         "import \"std:io\"\n\nmain :: proc() {\n  io.println(\"hi ✓\")\n}\n",
@@ -718,7 +718,7 @@ fn commands_that_do_not_start_the_daemon_say_nothing_of_the_files() {
     assert_eq!(stdout(&out), "hi ✓\n");
     assert!(!stderr(&out).contains(NOT_RUN), "{}", stderr(&out));
 
-    let config = daemon_afkd(home.path());
+    let config = daemon_afk(home.path());
     let dir = config_dir(home.path());
     for args in [
         vec!["validate", config.to_str().unwrap()],
@@ -771,7 +771,7 @@ fn a_joined_daemon_starts_running_nothing() {
 
     // A daemon joined is refused the files a path names.
     plant_membership(home.path(), server.base_url());
-    let out = run_subcommand_args(home.path(), &[daemon_afkd(home.path()).to_str().unwrap()]);
+    let out = run_subcommand_args(home.path(), &[daemon_afk(home.path()).to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         stderr(&out),

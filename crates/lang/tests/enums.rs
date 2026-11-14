@@ -11,17 +11,17 @@ use crate::support::{self, build_ir, config_dir, env_of, load_dir, provider, val
 /// in package `apps`, and package `shared`, whose enum it names as `shared.Stage`.
 const CASE: [(&str, &str); 3] = [
     (
-        "daemon.afkd",
-        include_str!("conformance/types/enums_card/daemon.afkd"),
+        "daemon.afk",
+        include_str!("conformance/types/enums_card/daemon.afk"),
     ),
-    ("apps/ship.afkd", CARD),
-    ("shared/stage.afkd", SHARED),
+    ("apps/ship.afk", CARD),
+    ("shared/stage.afk", SHARED),
 ];
 
 /// The program, the case's package `apps`.
-const CARD: &str = include_str!("conformance/types/enums_card/apps/ship.afkd");
+const CARD: &str = include_str!("conformance/types/enums_card/apps/ship.afk");
 /// The case's package `shared`.
-const SHARED: &str = include_str!("conformance/types/enums_card/shared/stage.afkd");
+const SHARED: &str = include_str!("conformance/types/enums_card/shared/stage.afk");
 
 #[test]
 fn the_enum_program_formats_as_written_and_folds_to_names() {

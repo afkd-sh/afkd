@@ -1,0 +1,381 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "afk",
+  "scopeName": "source.afk",
+  "patterns": [
+    { "include": "#shebang" },
+    { "include": "#block-comment" },
+    { "include": "#line-comment" },
+    { "include": "#shell-line-options" },
+    { "include": "#shell-line" },
+    { "include": "#backtick-string" },
+    { "include": "#string" },
+    { "include": "#import" },
+    { "include": "#instance-header" },
+    { "include": "#declaration" },
+    { "include": "#kind-argument" },
+    { "include": "#namespace" },
+    { "include": "#primitive-type" },
+    { "include": "#global-type" },
+    { "include": "#prelude" },
+    { "include": "#definition-kind" },
+    { "include": "#keyword-control" },
+    { "include": "#keyword-other" },
+    { "include": "#self" },
+    { "include": "#boolean" },
+    { "include": "#package" },
+    { "include": "#operator" },
+    { "include": "#enum-value" },
+    { "include": "#duration" },
+    { "include": "#number" },
+    { "include": "#constant-name" },
+    { "include": "#type-name" }
+  ],
+  "repository": {
+    "shebang": {
+      "match": "\\A#!.*$",
+      "name": "comment.line.shebang.afk"
+    },
+
+    "block-comment": {
+      "name": "comment.block.afk",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [{ "include": "#block-comment" }]
+    },
+
+    "line-comment": {
+      "match": "//.*$",
+      "name": "comment.line.double-slash.afk"
+    },
+
+    "shell-line": {
+      "comment": "A $ opens a command at the start of a line, or after :=, =, return or a match arm's =>, and the command runs to the line's end and over every line a trailing \\ continues. Its shell rules are the grammar's own rather than an embedded source.shell: a shell grammar's comments and quotes would swallow #{...}, which afkd interpolates anywhere in the line, inside shell quotes and comments too, and the line would paint differently wherever sh happens not to be loaded. Approximations: a command word is the word right after the $ or after | || && ; on the same line, so the first word of a continuation line reads as an argument; FOO=1 make paints FOO=1 as the command; a quote that runs past a continuation ends at its line's end and repaints on the next; 2>&1 paints its digits as arguments.",
+      "begin": "(?:^\\s*|(?<=:=|[^!<>=+\\-]=|=>|\\breturn)\\s*)(\\$)(?=\\s|$)(?:[ \\t]+([^ \\t\\r\\n|&;<>(){}\"'`#$\\\\-][^ \\t\\r\\n|&;<>(){}\"'`#$\\\\]*))?",
+      "end": "(?<!\\\\)(?=\\n)",
+      "beginCaptures": {
+        "1": { "name": "keyword.operator.shell.afk" },
+        "2": { "name": "entity.name.function.shell.afk" }
+      },
+      "contentName": "meta.embedded.line.shell.afk",
+      "patterns": [{ "include": "#shell-text" }]
+    },
+
+    "shell-line-options": {
+      "comment": "A $ line that takes options: the $ at once followed by (…), which closes at the ) that balances its (, a \"…\" string's ) not counting, and paints as an interpolation does, a string in it a string; then the command word after its blanks and the shell text as shell-line paints them. Approximation: a \" inside a #{...} inside an option's string ends that string for the balance, which the lexer reads whole.",
+      "begin": "(?:^\\s*|(?<=:=|[^!<>=+\\-]=|=>|\\breturn)\\s*)(\\$)(\\((?:[^()\"]|\"(?:[^\"\\\\]|\\\\.)*\"|\\g<2>)*\\))(?:[ \\t]+([^ \\t\\r\\n|&;<>(){}\"'`#$\\\\-][^ \\t\\r\\n|&;<>(){}\"'`#$\\\\]*))?",
+      "end": "(?<!\\\\)(?=\\n)",
+      "beginCaptures": {
+        "1": { "name": "keyword.operator.shell.afk" },
+        "2": { "name": "meta.interpolation.afk", "patterns": [{ "include": "#string" }] },
+        "3": { "name": "entity.name.function.shell.afk" }
+      },
+      "contentName": "meta.embedded.line.shell.afk",
+      "patterns": [{ "include": "#shell-text" }]
+    },
+
+    "shell-text": {
+      "comment": "What a $ line's command holds after its $, or after its options, as the grammar's own shell rules read it, with every #{...} afk's.",
+      "patterns": [
+        { "include": "#escape-interp" },
+        { "include": "#interpolation" },
+        { "include": "#shell-escape" },
+        { "include": "#shell-comment" },
+        { "include": "#shell-string-double" },
+        { "include": "#shell-string-single" },
+        { "include": "#shell-variable" },
+        { "include": "#shell-operator" },
+        { "include": "#shell-option" }
+      ]
+    },
+
+    "shell-escape": {
+      "comment": "A \\ before any character but # or a blank is the shell's escape and takes no colour, so \\\" opens no string; \\#{x} still interpolates, as afkd reads it.",
+      "match": "\\\\[^# \\t\\r\\n]"
+    },
+
+    "shell-comment": {
+      "comment": "A # that starts a shell word, up to the line's end; #{ is interpolation, never a comment, and interpolates inside one.",
+      "name": "comment.line.number-sign.shell.afk",
+      "begin": "(?<![^ \\t])#(?!\\{)",
+      "end": "(?=\\n)",
+      "patterns": [{ "include": "#escape-interp" }, { "include": "#interpolation" }]
+    },
+
+    "shell-string-double": {
+      "name": "string.quoted.double.shell.afk",
+      "begin": "\"",
+      "end": "\"|(?=\\n)",
+      "patterns": [
+        { "include": "#escape-interp" },
+        { "include": "#interpolation" },
+        { "match": "\\\\[\"$`\\\\]", "name": "constant.character.escape.afk" },
+        { "include": "#shell-variable" }
+      ]
+    },
+
+    "shell-string-single": {
+      "name": "string.quoted.single.shell.afk",
+      "begin": "'",
+      "end": "'|(?=\\n)",
+      "patterns": [{ "include": "#escape-interp" }, { "include": "#interpolation" }]
+    },
+
+    "shell-variable": {
+      "comment": "$NAME, a special parameter such as $? or $1, and ${...}; $#{ is afk interpolation after a literal $.",
+      "patterns": [
+        {
+          "name": "variable.other.shell.afk",
+          "begin": "\\$\\{",
+          "end": "\\}|(?=\\n)",
+          "patterns": [{ "include": "#escape-interp" }, { "include": "#interpolation" }]
+        },
+        {
+          "match": "\\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@?$!*-]|#(?!\\{))",
+          "name": "variable.other.shell.afk"
+        }
+      ]
+    },
+
+    "shell-operator": {
+      "comment": "The command word after a list operator is a capture here, because a lookbehind cannot reach back over the blanks between them.",
+      "patterns": [
+        {
+          "match": "(&&|\\|\\||\\||;)(?:[ \\t]*([^ \\t\\r\\n|&;<>(){}\"'`#$\\\\-][^ \\t\\r\\n|&;<>(){}\"'`#$\\\\]*))?",
+          "captures": {
+            "1": { "name": "keyword.operator.control.shell.afk" },
+            "2": { "name": "entity.name.function.shell.afk" }
+          }
+        },
+        { "match": ">>|>|<|&", "name": "keyword.operator.control.shell.afk" }
+      ]
+    },
+
+    "shell-option": {
+      "comment": "A - or -- that starts a shell word, through an = that ends the flag's name.",
+      "match": "(?<![^ \\t])--?[A-Za-z0-9][A-Za-z0-9_-]*=?",
+      "name": "constant.other.option.shell.afk"
+    },
+
+    "backtick-string": {
+      "comment": "An opener must end its line, so a one-line backtick string (an error in the language) is not detected and paints as ink.",
+      "name": "string.quoted.other.backtick.afk",
+      "begin": "(?<!`)(`+)[ \\t]*$",
+      "end": "^[ \\t]*\\1[ \\t]*$",
+      "patterns": [{ "include": "#escape-interp" }, { "include": "#interpolation" }]
+    },
+
+    "string": {
+      "name": "string.quoted.double.afk",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        { "include": "#escape" },
+        { "include": "#escape-interp" },
+        { "include": "#interpolation" }
+      ]
+    },
+
+    "escape": {
+      "match": "\\\\[\"\\\\nt]",
+      "name": "constant.character.escape.afk"
+    },
+
+    "escape-interp": {
+      "match": "##\\{",
+      "name": "constant.character.escape.afk"
+    },
+
+    "interpolation": {
+      "name": "meta.interpolation.afk",
+      "begin": "#\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.begin.afk" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.end.afk" }
+      },
+      "patterns": [{ "include": "#string" }, { "include": "#interpolation-braces" }]
+    },
+
+    "interpolation-braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [{ "include": "#string" }, { "include": "#interpolation-braces" }]
+    },
+
+    "import": {
+      "comment": "A plugin path (@scope/name) is named as a namespace, any other path stays a string; as after the path is a keyword, and the name it binds stays ink, as the name an import binds without as does. Each as is a group of its own so the app crate's vocabulary test reads it.",
+      "patterns": [
+        {
+          "match": "\\b(import)\\s+(\"@[^\"]*\")\\s+(as)\\b",
+          "captures": {
+            "1": { "name": "keyword.other.afk" },
+            "2": { "name": "entity.name.namespace.plugin.afk" },
+            "3": { "name": "keyword.other.afk" }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+(\"@[^\"]*\")",
+          "captures": {
+            "1": { "name": "keyword.other.afk" },
+            "2": { "name": "entity.name.namespace.plugin.afk" }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+(\"[^\"\\\\]*\")\\s+(as)\\b",
+          "captures": {
+            "1": { "name": "keyword.other.afk" },
+            "2": { "name": "string.quoted.double.afk" },
+            "3": { "name": "keyword.other.afk" }
+          }
+        }
+      ]
+    },
+
+    "instance-header": {
+      "comment": "An instance of a schema, name :: Schema { or name :: pkg.Schema {: the schema is named as a definition's kind is.",
+      "match": "^\\s*([a-z_]\\w*)\\s*(::)\\s*((?:[a-z_]\\w*\\.)?[A-Z]\\w*)(?=\\s*\\{)",
+      "captures": {
+        "1": { "name": "entity.name.declaration.afk" },
+        "2": { "name": "keyword.operator.afk" },
+        "3": { "name": "support.class.kind.afk" }
+      }
+    },
+
+    "declaration": {
+      "match": "^\\s*([A-Za-z_]\\w*)\\s*(::)",
+      "captures": {
+        "1": { "name": "entity.name.declaration.afk" },
+        "2": { "name": "keyword.operator.afk" }
+      }
+    },
+
+    "kind-argument": {
+      "comment": "The compiled-in kinds are listed so the app crate's vocabulary test holds them to the schema; any other dotted word in the parentheses is a plugin kind.",
+      "begin": "\\b(service)\\s*(\\()",
+      "end": "\\)",
+      "beginCaptures": { "1": { "name": "storage.type.afk" } },
+      "patterns": [
+        {
+          "match": "\\b(interval|daily|hourly|monthly|fswatch|webhook|manual)\\b",
+          "name": "support.class.kind.afk"
+        },
+        {
+          "match": "[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*",
+          "name": "support.class.kind.afk"
+        }
+      ]
+    },
+
+    "namespace": {
+      "comment": "Painted by the word only, wherever it stands, so a struct field or a package proc that reuses one of these words is not told apart. Any other package is painted by its position before a ., by the package rule.",
+      "match": "\\b(fs|git|env)\\b",
+      "name": "support.type.namespace.afk"
+    },
+
+    "primitive-type": {
+      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (json.string) keeps the ink. So a map key spelled str paints as a type, and str and bool before a . are the std:str and std:bool packages. int and float before ( are the prelude's conversions, and before a . the std:int and std:float packages.",
+      "patterns": [
+        { "match": "(?<!\\.)\\b(int|float)\\b(?!\\s*[(.])", "name": "support.type.primitive.afk" },
+        { "match": "(?<!\\.)\\b(bool|str|duration)\\b(?!\\s*\\.)", "name": "support.type.primitive.afk" }
+      ]
+    },
+
+    "global-type": {
+      "comment": "The global types that take other types in brackets, List, Map and Result, painted as every type name is. A local named list, map or result keeps the ink.",
+      "match": "(?<!\\.)\\b(List|Map|Result)\\b",
+      "name": "entity.name.type.afk"
+    },
+
+    "prelude": {
+      "comment": "Painted by the word and the next character only, so a dotted pkg.len call is painted as the prelude function.",
+      "patterns": [
+        { "match": "\\b(sh|exec|len|delete_key|has_key|contains|sort|reverse|slice|unique|keys|values|fail)\\b", "name": "support.function.afk" },
+        { "match": "\\b(int|float)(?=\\s*\\()", "name": "support.function.afk" },
+        { "match": "\\b(sandbox|queue)(?=\\s*\\()", "name": "support.function.afk" }
+      ]
+    },
+
+    "definition-kind": {
+      "comment": "Painted by the word only, so a settings key or struct field spelled like a definition kind paints as one.",
+      "match": "\\b(sandbox|queue|service|daemon)\\b",
+      "name": "storage.type.afk"
+    },
+
+    "keyword-control": {
+      "comment": "match opens a match, as a statement or a value, only before the value it matches, so blanks and a character that can start one follow it: fswatch's match setting before its string, a match := local and re.match after a dot keep the ink.",
+      "patterns": [
+        {
+          "match": "\\b(if|else|for|in|return|break|continue|with|parallel)\\b",
+          "name": "keyword.control.afk"
+        },
+        {
+          "match": "(?<!\\.)\\b(match)\\b(?=[ \\t]+[^ \\t\\r\\n\"`=:,.;+\\-/])",
+          "name": "keyword.control.afk"
+        }
+      ]
+    },
+
+    "keyword-other": {
+      "match": "\\b(package|import|proc|struct|enum|schema)\\b",
+      "name": "keyword.other.afk"
+    },
+
+    "self": {
+      "match": "\\b(self)\\b",
+      "name": "variable.language.self.afk"
+    },
+
+    "boolean": {
+      "match": "\\b(true|false|nil)\\b",
+      "name": "constant.language.afk"
+    },
+
+    "package": {
+      "comment": "A lower-case word before a . is a package, painted by its position alone and alike for every package, a std one, an agent kind's or a plugin's, so the grammar lists none. A local before a . (reply.error, s.ask) paints the same, since its position cannot tell it apart. A word right after a . is a member, not a package, and a word before ..< is none either. Every word rule above comes first, so a keyword, a prelude word or a definition kind before a . keeps its own scope.",
+      "match": "(?<!\\.)\\b([a-z_]\\w*)(?=\\s*\\.(?!\\.))",
+      "name": "support.type.namespace.afk"
+    },
+
+    "operator": {
+      "comment": "Binding (:=) takes a scope of its own, as the $ that opens a shell line does: a theme can mark the two places a value moves without marking every operator. Each is still a keyword.operator, so a theme that colours that colours them all alike.",
+      "match": "(:=)|(::|\\.\\.<|\\?\\??|->|=>|~)",
+      "captures": {
+        "1": { "name": "keyword.operator.assignment.afk" },
+        "2": { "name": "keyword.operator.afk" }
+      }
+    },
+
+    "enum-value": {
+      "comment": "A . right before a name where an operand starts: not after a word, a closing ), ] or }, a quote or another ., so field access (fs.is_file, x().y), the point in 1.5 and the dots of ..< stay out. A .name that continues a chain at the start of a line paints as an enum value.",
+      "match": "(?<![A-Za-z0-9_\\)\\]}\".])\\.[A-Za-z_][A-Za-z0-9_]*",
+      "name": "variable.other.enummember.afk"
+    },
+
+    "duration": {
+      "comment": "One or more digits-and-unit parts, units d h m s ms largest first and each once, as in 1h30m. 1h 30m paints as two durations and 30m1h as plain text; both are the lexer's error.",
+      "match": "\\b(?=\\d)(?:\\d(?:_?\\d)*d)?(?:\\d(?:_?\\d)*h)?(?:\\d(?:_?\\d)*m)?(?:\\d(?:_?\\d)*s)?(?:\\d(?:_?\\d)*ms)?(?<=[dhms])\\b",
+      "name": "constant.numeric.duration.afk"
+    },
+
+    "number": {
+      "comment": "An int, or a float: digits, a point and digits, as in 1_000.25.",
+      "match": "\\b\\d(?:_?\\d)*(?:\\.\\d(?:_?\\d)*)?\\b",
+      "name": "constant.numeric.afk"
+    },
+
+    "constant-name": {
+      "comment": "By case only, so a one-word capital like X1 reads as a constant.",
+      "match": "\\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*\\b",
+      "name": "variable.other.constant.afk"
+    },
+
+    "type-name": {
+      "comment": "By case only: any Ada_Case or PascalCase word is a type, wherever it stands.",
+      "match": "\\b[A-Z][a-z0-9]+(?:_?[A-Z][a-z0-9]*)*\\b",
+      "name": "entity.name.type.afk"
+    }
+  }
+}

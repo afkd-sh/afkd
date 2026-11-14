@@ -10,7 +10,7 @@ use afkd_lang::{format, format_settings, Diagnostic, FormatError, Label, LabelKi
 use crate::support::{self, config_dir, tree, typecheck, v2_files};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afk", "\nimport \"apps\"\n");
 
 /// Asserts `before` formats to `after`, and `after` to itself.
 #[track_caller]
@@ -63,9 +63,9 @@ fn every_v2_file_prints_to_a_fixed_point_and_reparses_equal() {
     v2_files(&root, &mut files);
     let found: Vec<String> = files.iter().map(|path| name(path)).collect();
     for expected in [
-        "crates/app/assets/default-config.afkd",
-        "crates/lang/tests/fixtures/selfdev/selfdev/selfdev.afkd",
-        "crates/cli/tests/fixtures/v2/tools/tools.afkd",
+        "crates/app/assets/default-config.afk",
+        "crates/lang/tests/fixtures/selfdev/selfdev/selfdev.afk",
+        "crates/cli/tests/fixtures/v2/tools/tools.afk",
     ] {
         assert!(
             found.iter().any(|f| f == expected),
@@ -111,7 +111,7 @@ fn every_v2_file_in_the_repo_is_formatted() {
     );
 }
 
-/// The conformance cases, the spec's examples and the manuals' `afkd` fences, which `afkd fmt`
+/// The conformance cases, the spec's examples and the manuals' `afk` fences, which `afkd fmt`
 /// does not hold to its style, still write a proc's last value without `return`: no `return`
 /// there is one fmt drops. A case or fence that does not parse is read all the same.
 #[test]
@@ -124,7 +124,7 @@ fn no_case_or_spec_fence_ends_a_proc_on_a_return_fmt_drops() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 dirs.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "afkd") {
+            } else if path.extension().is_some_and(|ext| ext == "afk") {
                 let rel = path.strip_prefix(&root).unwrap().to_string_lossy();
                 sources.push((
                     rel.replace('\\', "/"),
@@ -135,7 +135,7 @@ fn no_case_or_spec_fence_ends_a_proc_on_a_return_fmt_drops() {
         }
     }
     assert!(sources.len() > 500, "the walk found the cases");
-    // Each fenced block of the spec, and each `afkd` one of a manual, with the line of the
+    // Each fenced block of the spec, and each `afk` one of a manual, with the line of the
     // page it starts on.
     for page in [
         "docs/lang-v2.md",
@@ -147,7 +147,7 @@ fn no_case_or_spec_fence_ends_a_proc_on_a_return_fmt_drops() {
         let text = fs::read_to_string(root.join(page)).unwrap();
         let opens = |line: &str| {
             let info = line.trim_start().strip_prefix("```");
-            info.is_some_and(|info| page == "docs/lang-v2.md" || info == "afkd")
+            info.is_some_and(|info| page == "docs/lang-v2.md" || info == "afk")
         };
         let mut fence: Option<(usize, String)> = None;
         for (i, line) in text.lines().enumerate() {
@@ -476,7 +476,7 @@ build :: service(interval) { every 1h }
 
 #[test]
 fn imports_sort_packages_then_plugins_then_one_blank() {
-    let before = r#"// release.afkd - ships a tagged build.
+    let before = r#"// release.afk - ships a tagged build.
 
 import "@acme/kanban" as kanban
 // shared helpers: git and the toolchain
@@ -485,7 +485,7 @@ import "@acme/chat"
 import "lib" // vendored
 RELEASE :: "v1.2.0"
 "#;
-    let after = r#"// release.afkd - ships a tagged build.
+    let after = r#"// release.afk - ships a tagged build.
 
 import "lib" // vendored
 // shared helpers: git and the toolchain
@@ -2008,7 +2008,7 @@ nightly :: service(manual) {
   }
 }
 "#;
-    let annotated = config_dir(&[MAIN, ("apps/retry.afkd", retry)]);
+    let annotated = config_dir(&[MAIN, ("apps/retry.afk", retry)]);
     assert_eq!(typecheck(annotated.path(), &[], &[]), "");
     let formatted = format(retry, support::agents()).unwrap();
     for given in [
@@ -2020,7 +2020,7 @@ nightly :: service(manual) {
         assert!(formatted.contains(given), "{given} is not in {formatted}");
     }
     assert!(!formatted.contains(": float ="), "{formatted}");
-    let inferred = config_dir(&[MAIN, ("apps/retry.afkd", &formatted)]);
+    let inferred = config_dir(&[MAIN, ("apps/retry.afk", &formatted)]);
     assert_eq!(typecheck(inferred.path(), &[], &[]), "");
 }
 
@@ -2108,7 +2108,7 @@ ship :: proc() -> Result[afkd.Process_Result, afkd.Process_Error] {
     // the `$` kept the subshell a command, not options.
     assert!(!tree(after).contains("comment"), "{}", tree(after));
     for src in [before, after] {
-        let dir = config_dir(&[MAIN, ("apps/ship.afkd", src)]);
+        let dir = config_dir(&[MAIN, ("apps/ship.afk", src)]);
         assert_eq!(typecheck(dir.path(), &[], &[]), "", "{src}");
     }
 }
@@ -2162,7 +2162,7 @@ ship :: proc(dir: str) -> Result[afkd.Process_Result, afkd.Process_Error] {
 }
 "##;
     assert_format(canonical, canonical);
-    let dir = config_dir(&[MAIN, ("apps/ship.afkd", canonical)]);
+    let dir = config_dir(&[MAIN, ("apps/ship.afk", canonical)]);
     assert_eq!(typecheck(dir.path(), &[], &[]), "");
 }
 
@@ -2668,7 +2668,7 @@ staging :: Target {
     assert_eq!(afkd_lang::droppable_returns(after), [], "{after}");
     // Either way the program checks clean and means the same.
     for src in [before, after] {
-        let dir = config_dir(&[MAIN, ("apps/ship.afkd", src)]);
+        let dir = config_dir(&[MAIN, ("apps/ship.afk", src)]);
         assert_eq!(typecheck(dir.path(), &[], &[]), "", "{src}");
     }
 }
@@ -2864,7 +2864,7 @@ f :: proc() {
 
 #[test]
 fn a_fenced_argument_hugs_its_call() {
-    // The proc of `tests/conformance/syntax/line_break_inside_an_item.afkd`, its second
+    // The proc of `tests/conformance/syntax/line_break_inside_an_item.afk`, its second
     // call bare, which the parser reads as one-line argument lists.
     let canonical = "p :: proc() {
   r := sh(`
@@ -3186,7 +3186,7 @@ go :: proc() {
 
 #[test]
 fn settings_files_format() {
-    let before = r#"// web_ui.afkd - the dashboard's port, and its panels.
+    let before = r#"// web_ui.afk - the dashboard's port, and its panels.
 
 port 8080   // the dashboard
 theme dark
@@ -3200,7 +3200,7 @@ panels {
   modal { "accept": [ "y" ] }
 }
 "#;
-    let after = r#"// web_ui.afkd - the dashboard's port, and its panels.
+    let after = r#"// web_ui.afk - the dashboard's port, and its panels.
 
 port  8080 // the dashboard
 theme dark

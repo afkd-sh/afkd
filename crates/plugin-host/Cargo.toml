@@ -17,7 +17,7 @@ workspace = true
 testutil = ["dep:tempfile"]
 
 [dependencies]
-# The afkd language (ADR-0083): the plugin host answers its plugin `Schemas` seam from the
+# The afk language (ADR-0083): the plugin host answers its plugin `Schemas` seam from the
 # installed manifests and drives the config load through `afkd_lang::load_v2`.
 afkd-lang.workspace = true
 afkd-engine.workspace = true

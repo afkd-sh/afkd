@@ -390,8 +390,8 @@ mod tests {
         // 203 errors in one file and two in another, found out of order. By path, then line:
         // the second file prints whole, then the first prints 200 errors, then one line for
         // the other 3.
-        let a = "/home/ops/.config/afkd/媒体/a.afkd";
-        let b = "/home/ops/.config/afkd/b.afkd";
+        let a = "/home/ops/.config/afkd/媒体/a.afk";
+        let b = "/home/ops/.config/afkd/b.afk";
         let mut errors: Vec<Finding> = (1..=MAX_ERRORS_PER_FILE + 3)
             .rev()
             .map(|line| lang_error(a, line))
@@ -402,7 +402,7 @@ mod tests {
         let mut expected = vec![format!("✗ {b}:2"), format!("✗ {b}:7")];
         expected.extend((1..=MAX_ERRORS_PER_FILE).map(|line| format!("✗ {a}:{line}")));
         // Named as the blocks above it name the file, from the config root.
-        expected.push("... and 3 more in 媒体/a.afkd".to_owned());
+        expected.push("... and 3 more in 媒体/a.afk".to_owned());
         assert_eq!(lines, expected);
         // Every row is still on the card itself: only the printing caps.
         assert_eq!(rows.len(), MAX_ERRORS_PER_FILE + 5);
@@ -410,7 +410,7 @@ mod tests {
         // The edges: exactly the limit prints whole and one more collapses to a line of
         // one; and a path-located v1 fault's location is the bare path, the same file a
         // `file:line` row names, so both count against one cap.
-        let root = "/home/ops/.config/afkd/daemon.afkd";
+        let root = "/home/ops/.config/afkd/daemon.afk";
         let v1 = "/home/ops/.config/afkd/afkd.conf";
         let at =
             |n: usize| -> Vec<Finding> { (1..=n).map(|line| lang_error(root, line)).collect() };
@@ -444,7 +444,7 @@ mod tests {
                 at(MAX_ERRORS_PER_FILE + 1),
                 root,
                 MAX_ERRORS_PER_FILE + 1,
-                Some("... and 1 more in daemon.afkd".to_owned()),
+                Some("... and 1 more in daemon.afk".to_owned()),
             ),
             (
                 "a path-located row",
@@ -515,12 +515,12 @@ mod tests {
     fn every_row_kind_speaks_the_18_1_json_fields_it_has() {
         // A v2 fault is not in any include closure (a v2 tree has none), so it trails
         // nothing even when its file is not the root; its block and JSON are v2's own.
-        let root = "/home/ops/.config/afkd/daemon.afkd";
-        let rendered = "tools/媒体.afkd:4:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n";
-        let json = r#"{"file":"tools/媒体.afkd","line":4}"#;
+        let root = "/home/ops/.config/afkd/daemon.afk";
+        let rendered = "tools/媒体.afk:4:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n";
+        let json = r#"{"file":"tools/媒体.afk","line":4}"#;
         let rows = card_rows(
             &[err_finding(
-                "/home/ops/.config/afkd/tools/媒体.afkd",
+                "/home/ops/.config/afkd/tools/媒体.afk",
                 ConfigError::Lang {
                     line: 4,
                     message: "unknown name \"sya\"".into(),
@@ -533,7 +533,7 @@ mod tests {
         assert_eq!(rows[0].block, rendered);
         assert_eq!(rows[0].json, json);
         assert!(rows[0].trail.is_empty(), "{rows:?}");
-        assert_eq!(rows[0].loc, "/home/ops/.config/afkd/tools/媒体.afkd:4");
+        assert_eq!(rows[0].loc, "/home/ops/.config/afkd/tools/媒体.afk:4");
 
         // `--log-format json` is one shape for every row: a v1 fault fills the §18.1 field
         // set with what it knows, a path-located one with a null line, and a row with no

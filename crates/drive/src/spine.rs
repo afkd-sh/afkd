@@ -2247,7 +2247,7 @@ mod tests {
 
     /// The pre-run hook's failure, as `PluginUnits` spells one: wide text, a dash.
     const ON_CLAIM_FAULT: &str =
-        "on_claim failed for acme/widgets#7: daemon.afkd:9: @acme/kanban.move_to: no such list — 看板";
+        "on_claim failed for acme/widgets#7: daemon.afk:9: @acme/kanban.move_to: no such list — 看板";
 
     #[test]
     fn a_failing_pre_run_hook_runs_no_attempt_and_gives_the_claim_back() {
@@ -2335,7 +2335,7 @@ mod tests {
             run_id: Some("260708-094000-issue-7-1".into()),
             ..RunFacts::of(Signal::Proceed)
         };
-        let fault = "daemon.afkd:12: command failed: cargo test — 日本 (exit status 1)";
+        let fault = "daemon.afk:12: command failed: cargo test — 日本 (exit status 1)";
         let failed = RunFacts {
             turns: None,
             run_id: None,
@@ -2483,7 +2483,7 @@ mod tests {
     }
 
     /// The fault a cut attempt ends with, as the evaluator words one.
-    const CUT: &str = "daemon.afkd:117: stopped — 看板 card A8B5dQJy";
+    const CUT: &str = "daemon.afk:117: stopped — 看板 card A8B5dQJy";
 
     /// **The spine half.** An attempt that fails while the service winds down —
     /// a drain or a service stop, or an abandon cutting it at its next statement — is the

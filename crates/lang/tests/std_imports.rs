@@ -45,7 +45,7 @@ fn without_imports() -> String {
 
 #[test]
 fn the_example_checks_clean() {
-    let dir = config_dir(&[("daemon.afkd", EXAMPLE)]);
+    let dir = config_dir(&[("daemon.afk", EXAMPLE)]);
     assert_typecheck(dir.path(), &[], &[], "");
     let program = build_ir(dir.path(), &[], &[]).expect("the example lowers");
     assert_eq!(program.services[0].kind, Kind::Builtin("daily".into()));
@@ -55,7 +55,7 @@ fn the_example_checks_clean() {
 fn the_example_without_its_imports_does_not_lower() {
     // Its three missing imports fail the load. The errors are the case
     // `packages/the_example_without_its_imports_is_an_error_per_missing_import`.
-    let dir = config_dir(&[("daemon.afkd", &without_imports())]);
+    let dir = config_dir(&[("daemon.afk", &without_imports())]);
     let errors = build_ir(dir.path(), &[], &[]).expect_err("a missing import fails the load");
     assert_eq!(errors.matches(": error: ").count(), 3, "{errors}");
 }
@@ -65,7 +65,7 @@ fn a_renamed_kind_lowers_as_its_own() {
     // A renamed `service:webhook` names its kind by the `as` name, and the semantic kind
     // stays `webhook`. What the file reports is `packages/kinds_come_from_their_imports`.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"import "afkd"
 import "service:webhook" as hook
 
@@ -137,7 +137,7 @@ fn each_schedule_kind_is_its_own_package() {
     // `service:fswatch` does: the kind is that name, or the import's `as` name. Beside a
     // renamed import the kind's own name is unknown, the case
     // `packages/a_schedule_kind_beside_its_renamed_import`.
-    let dir = config_dir(&[("daemon.afkd", SCHEDULE_KINDS)]);
+    let dir = config_dir(&[("daemon.afk", SCHEDULE_KINDS)]);
     assert_typecheck(dir.path(), &[], &[], "");
     let program = build_ir(dir.path(), &[], &[]).expect("the schedule kinds lower");
     let kinds: Vec<&Kind> = program.services.iter().map(|s| &s.kind).collect();
@@ -152,7 +152,7 @@ fn each_schedule_kind_is_its_own_package() {
 
 /// The diagnostics of a one-file config `src`, rendered.
 fn diagnostics_of(src: &str) -> String {
-    let dir = config_dir(&[("daemon.afkd", src)]);
+    let dir = config_dir(&[("daemon.afk", src)]);
     typecheck(dir.path(), &[], &[])
 }
 
@@ -179,7 +179,7 @@ deploy :: service(manual) {
   }
 }
 "#;
-    let dir = config_dir(&[("daemon.afkd", src)]);
+    let dir = config_dir(&[("daemon.afk", src)]);
     let program = load_dir(dir.path(), &[]);
     let resolved = resolve(&program, &with_env(&[], &env_of(&[])));
     let [split] = resolved.diagnostics.as_slice() else {
@@ -269,7 +269,7 @@ doorbell :: service(hook) {
 fn the_service_collection_gives_every_service_kind() {
     // Each of the seven compiled-in service kinds comes from its own package of the
     // `service` collection, under its own name or an `as` name, and lowers as that kind.
-    let dir = config_dir(&[("daemon.afkd", SERVICE_KINDS)]);
+    let dir = config_dir(&[("daemon.afk", SERVICE_KINDS)]);
     assert_typecheck(dir.path(), &[], &[], "");
     let program = build_ir(dir.path(), &[], &[]).expect("the service kinds lower");
     let kinds: Vec<&Kind> = program.services.iter().map(|s| &s.kind).collect();
@@ -325,7 +325,7 @@ fn a_core_kind_import_s_hint_checks_clean_written_over_it() {
         let as_alias = alias.map(|a| format!(" as {a}")).unwrap_or_default();
         let name = alias.unwrap_or(kind);
         let src = one_service(&format!("import \"core:{kind}\"{as_alias}"), kind, name);
-        let dir = config_dir(&[("daemon.afkd", &src)]);
+        let dir = config_dir(&[("daemon.afk", &src)]);
         let program = load_dir(dir.path(), &[]);
         let [moved] = program.diagnostics.as_slice() else {
             panic!("one diagnostic for core:{kind}: {:?}", program.diagnostics);
@@ -381,7 +381,7 @@ fn a_core_import_s_hints_check_clean_written_over_it() {
         let as_alias = alias.map(|a| format!(" as {a}")).unwrap_or_default();
         let name = alias.unwrap_or("afkd");
         let src = runtime_user(&format!("import \"{import}\"{as_alias}"), ty, name);
-        let dir = config_dir(&[("daemon.afkd", &src)]);
+        let dir = config_dir(&[("daemon.afk", &src)]);
         let program = load_dir(dir.path(), &[]);
         let [moved] = program.diagnostics.as_slice() else {
             panic!(
@@ -427,7 +427,7 @@ fn a_bare_hourly_service_does_not_lower() {
     // load fails on it alone. The error is the case
     // `packages/a_bare_hourly_service_is_an_error_naming_service_hourly`.
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         r#"import "afkd"
 
 chime :: service(hourly) {
@@ -491,15 +491,12 @@ fn time_sleep_is_std_time() {
     // `time.sleep` is `std:time`'s one function (§14.8), read off the name the file
     // binds. Without the import it is an error: `packages/time_not_imported`.
     let sleep = [(Some("time"), "sleep")];
-    let imported = config_dir(&[(
-        "daemon.afkd",
-        &poller("; import \"std:time\"", "time.sleep"),
-    )]);
+    let imported = config_dir(&[("daemon.afk", &poller("; import \"std:time\"", "time.sleep"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_calls(imported.path()), sleep);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &poller("; import \"std:time\" as clock", "clock.sleep"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -559,12 +556,12 @@ fn time_reads_are_std_time() {
         (Some("time"), "format"),
         (Some("time"), "parse"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &stopwatch("; import \"std:time\"", "time"))]);
+    let imported = config_dir(&[("daemon.afk", &stopwatch("; import \"std:time\"", "time"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &stopwatch("; import \"std:time\" as clock", "clock"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -581,25 +578,25 @@ fn time_reads_are_std_time() {
 /// §14.20's script that names and samples a run at random and §14.21's script that lists its
 /// bugs by age, as check cases: each case's body after its two header lines.
 const SPEC_EXAMPLES: [&str; 19] = [
-    include_str!("conformance/calls/int_float_spec_example.afkd"),
-    include_str!("conformance/calls/bool_spec_example.afkd"),
-    include_str!("conformance/calls/json_spec_example.afkd"),
-    include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
-    include_str!("conformance/calls/time_spec_example.afkd"),
-    include_str!("conformance/calls/time_calendar_spec_example.afkd"),
-    include_str!("conformance/calls/io_spec_example.afkd"),
-    include_str!("conformance/calls/io_print_spec_example.afkd"),
-    include_str!("conformance/calls/os_spec_example.afkd"),
-    include_str!("conformance/calls/hash_spec_example.afkd"),
-    include_str!("conformance/calls/re_spec_example.afkd"),
-    include_str!("conformance/calls/math_spec_example.afkd"),
-    include_str!("conformance/calls/csv_spec_example.afkd"),
-    include_str!("conformance/calls/git_spec_example.afkd"),
-    include_str!("conformance/calls/http_spec_example.afkd"),
-    include_str!("conformance/calls/path_spec_example.afkd"),
-    include_str!("conformance/calls/str_spec_example.afkd"),
-    include_str!("conformance/calls/rnd_spec_example.afkd"),
-    include_str!("conformance/calls/fn_spec_example.afkd"),
+    include_str!("conformance/calls/int_float_spec_example.afk"),
+    include_str!("conformance/calls/bool_spec_example.afk"),
+    include_str!("conformance/calls/json_spec_example.afk"),
+    include_str!("conformance/calls/fs_write_file_spec_example.afk"),
+    include_str!("conformance/calls/time_spec_example.afk"),
+    include_str!("conformance/calls/time_calendar_spec_example.afk"),
+    include_str!("conformance/calls/io_spec_example.afk"),
+    include_str!("conformance/calls/io_print_spec_example.afk"),
+    include_str!("conformance/calls/os_spec_example.afk"),
+    include_str!("conformance/calls/hash_spec_example.afk"),
+    include_str!("conformance/calls/re_spec_example.afk"),
+    include_str!("conformance/calls/math_spec_example.afk"),
+    include_str!("conformance/calls/csv_spec_example.afk"),
+    include_str!("conformance/calls/git_spec_example.afk"),
+    include_str!("conformance/calls/http_spec_example.afk"),
+    include_str!("conformance/calls/path_spec_example.afk"),
+    include_str!("conformance/calls/str_spec_example.afk"),
+    include_str!("conformance/calls/rnd_spec_example.afk"),
+    include_str!("conformance/calls/fn_spec_example.afk"),
 ];
 
 #[test]
@@ -672,14 +669,14 @@ fn int_and_float_are_std_int_and_std_float() {
         (Some("float"), "to_str"),
     ];
     let imported = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &tally("; import \"std:float\"; import \"std:int\"", "int", "float"),
     )]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &tally(
             "; import \"std:float\" as real; import \"std:int\" as whole",
             "whole",
@@ -700,12 +697,12 @@ fn bool_is_std_bool() {
         (Some("bool"), "parse_str"),
         (Some("bool"), "to_str"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &flags("; import \"std:bool\"", "bool"))]);
+    let imported = config_dir(&[("daemon.afk", &flags("; import \"std:bool\"", "bool"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &flags("; import \"std:bool\" as flag", "flag"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -761,12 +758,12 @@ fn json_is_std_json() {
         (Some("json"), "int"),
         (Some("json"), "string"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &catalog("; import \"std:json\"", "json"))]);
+    let imported = config_dir(&[("daemon.afk", &catalog("; import \"std:json\"", "json"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), getters);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &catalog("; import \"std:json\" as api", "api"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -804,11 +801,11 @@ fn io_is_std_io() {
         (Some("io"), "println"),
         (Some("io"), "eprintln"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &asker("; import \"std:io\"", "io"))]);
+    let imported = config_dir(&[("daemon.afk", &asker("; import \"std:io\"", "io"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
-    let aliased = config_dir(&[("daemon.afkd", &asker("; import \"std:io\" as term", "term"))]);
+    let aliased = config_dir(&[("daemon.afk", &asker("; import \"std:io\" as term", "term"))]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
@@ -842,12 +839,12 @@ fn os_is_std_os() {
         (Some("os"), "hostname"),
         (Some("os"), "which"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &deployer("; import \"std:os\"", "os"))]);
+    let imported = config_dir(&[("daemon.afk", &deployer("; import \"std:os\"", "os"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &deployer("; import \"std:os\" as machine", "machine"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -883,14 +880,14 @@ fn hash_is_std_hash() {
     // `sha256_file`: `packages/hash_not_imported`.
     let reads = [(Some("hash"), "sha256"), (Some("hash"), "sha256_file")];
     let imported = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &fingerprinter("; import \"std:hash\"", "hash"),
     )]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &fingerprinter("; import \"std:hash\" as digests", "digests"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -927,12 +924,12 @@ fn re_is_std_re() {
         (Some("re"), "find_all"),
         (Some("re"), "replace"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &subjects("; import \"std:re\"", "re"))]);
+    let imported = config_dir(&[("daemon.afk", &subjects("; import \"std:re\"", "re"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &subjects("; import \"std:re\" as regex", "regex"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -971,12 +968,12 @@ fn math_is_std_math() {
     // `packages/math_not_imported`.
     let reads = ["sum", "round", "floor", "ceil", "abs", "pow", "min", "max"]
         .map(|name| (Some("math"), name));
-    let imported = config_dir(&[("daemon.afkd", &ledger("; import \"std:math\"", "math"))]);
+    let imported = config_dir(&[("daemon.afk", &ledger("; import \"std:math\"", "math"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &ledger("; import \"std:math\" as numbers", "numbers"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -993,12 +990,12 @@ fn csv_is_std_csv() {
         (Some("csv"), "decode_rows"),
         (Some("csv"), "encode"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &price_list("; import \"std:csv\"", "csv"))]);
+    let imported = config_dir(&[("daemon.afk", &price_list("; import \"std:csv\"", "csv"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &price_list("; import \"std:csv\" as table", "table"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -1033,12 +1030,12 @@ fn http_is_std_http() {
         (Some("http"), "post"),
         (Some("http"), "request"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &api_caller("; import \"std:http\"", "http"))]);
+    let imported = config_dir(&[("daemon.afk", &api_caller("; import \"std:http\"", "http"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &api_caller("; import \"std:http\" as web", "web"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -1086,12 +1083,12 @@ fn path_is_std_path() {
         (Some("path"), "abs"),
         (Some("path"), "home"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &archiver("; import \"std:path\"", "path"))]);
+    let imported = config_dir(&[("daemon.afk", &archiver("; import \"std:path\"", "path"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &archiver("; import \"std:path\" as paths", "paths"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -1136,12 +1133,12 @@ fn str_is_std_str() {
         (Some("str"), "lower"),
         (Some("str"), "upper"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &tidier("; import \"std:str\"", "str"))]);
+    let imported = config_dir(&[("daemon.afk", &tidier("; import \"std:str\"", "str"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &tidier("; import \"std:str\" as text", "text"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -1183,12 +1180,12 @@ fn rnd_is_std_rnd() {
         (Some("rnd"), "int"),
         (Some("rnd"), "float"),
     ];
-    let imported = config_dir(&[("daemon.afkd", &sampler("; import \"std:rnd\"", "rnd"))]);
+    let imported = config_dir(&[("daemon.afk", &sampler("; import \"std:rnd\"", "rnd"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         &sampler("; import \"std:rnd\" as chance", "chance"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
@@ -1229,11 +1226,11 @@ go :: proc(xs: List[str]) {
 "#;
     assert_text(
         &diagnostics_of(src),
-        r#"daemon.afkd:4:8: error: cannot compare str with int
+        r#"daemon.afk:4:8: error: cannot compare str with int
   a := contains([ 1, 2 ], "日本")
        ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: the second argument of contains is one item of the list
-daemon.afkd:6:16: error: expected a list, found str
+daemon.afk:6:16: error: expected a list, found str
   c := reverse("rapport — 日本")
                ^^^^^^^^^^^^^^^^
 "#,
@@ -1245,7 +1242,7 @@ fn a_missing_import_error_is_what_the_repo_gate_reads() {
     // Every diagnostic of the example without its imports is a missing import, an error
     // the repo gate's predicate picks out. That nothing else is reported is
     // `packages/the_example_without_its_imports_is_an_error_per_missing_import`.
-    let dir = config_dir(&[("daemon.afkd", &without_imports())]);
+    let dir = config_dir(&[("daemon.afk", &without_imports())]);
     let program = load_dir(dir.path(), &[]);
     let env = env_of(&[]);
     let resolved = resolve(&program, &with_env(&[], &env));

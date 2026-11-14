@@ -18,10 +18,10 @@ pub enum ConfigError {
         path: PathBuf,
     },
 
-    /// The entry file's name does not end in `.afkd`, so it is refused by name before it is
+    /// The entry file's name does not end in `.afk`, so it is refused by name before it is
     /// read.
-    #[error("not a .afkd config file: {path}")]
-    NotAfkdFile {
+    #[error("not a .afk config file: {path}")]
+    NotAfkFile {
         /// The entry file that was refused.
         path: PathBuf,
     },
@@ -87,20 +87,20 @@ pub(crate) fn headline(rendered: &str) -> &str {
 }
 
 impl ConfigError {
-    /// Whether this fault is fatal: the entry file is missing or not a `.afkd` file, so
+    /// Whether this fault is fatal: the entry file is missing or not a `.afk` file, so
     /// nothing was read. Every other variant lets the load keep collecting.
     #[must_use]
     pub fn is_fatal(&self) -> bool {
-        matches!(self, Self::ReadMainConfig { .. } | Self::NotAfkdFile { .. })
+        matches!(self, Self::ReadMainConfig { .. } | Self::NotAfkFile { .. })
     }
 
     /// The source line this fault carries, or `None` for the variants located by path.
     #[must_use]
     pub fn line(&self) -> Option<usize> {
         match self {
-            Self::ReadMainConfig { .. }
-            | Self::NotAfkdFile { .. }
-            | Self::PluginManifest { .. } => None,
+            Self::ReadMainConfig { .. } | Self::NotAfkFile { .. } | Self::PluginManifest { .. } => {
+                None
+            }
             Self::UnknownKind { line, .. }
             | Self::InvalidSetting { line, .. }
             | Self::Lang { line, .. } => Some(*line),
@@ -114,8 +114,8 @@ impl ConfigError {
             Self::ReadMainConfig { path } => {
                 format!("Main config not found: {}", path.display())
             }
-            Self::NotAfkdFile { path } => {
-                format!("Not a .afkd config file: {}", path.display())
+            Self::NotAfkFile { path } => {
+                format!("Not a .afk config file: {}", path.display())
             }
             Self::PluginManifest { path, problem } => {
                 format!("Plugin manifest {}: {problem}", path.display())
@@ -135,9 +135,7 @@ impl ConfigError {
     pub fn fix_note(&self) -> String {
         match self {
             Self::ReadMainConfig { .. } => "Create it, or pass a path".to_owned(),
-            Self::NotAfkdFile { .. } => {
-                "Rewrite it as daemon.afkd; afkd no longer reads a v1 config".to_owned()
-            }
+            Self::NotAfkFile { .. } => "Name it with the .afk extension".to_owned(),
             Self::PluginManifest { .. } => {
                 "Fix the manifest, or remove the plugin directory".to_owned()
             }
@@ -167,31 +165,28 @@ mod tests {
             let tag = tag(&error);
             assert_eq!(
                 error.is_fatal(),
-                matches!(tag, "ReadMainConfig" | "NotAfkdFile"),
+                matches!(tag, "ReadMainConfig" | "NotAfkFile"),
                 "{tag}: is_fatal disagrees with the entry-file set"
             );
         }
     }
 
-    /// The refusal of an entry not named `.afkd` is pinned on every surface: the run
-    /// path's `Display`, the card body naming the path and the fix pointing at v2.
+    /// The refusal of an entry not named `.afk` is pinned on every surface: the run
+    /// path's `Display`, the card body naming the path and the fix naming the extension.
     #[test]
-    fn a_not_afkd_entry_is_pinned() {
-        let error = ConfigError::NotAfkdFile {
+    fn a_not_afk_entry_is_pinned() {
+        let error = ConfigError::NotAfkFile {
             path: "/home/媒体 ops/.config/afkd/afkd.conf".into(),
         };
         assert_eq!(
             error.to_string(),
-            "not a .afkd config file: /home/媒体 ops/.config/afkd/afkd.conf"
+            "not a .afk config file: /home/媒体 ops/.config/afkd/afkd.conf"
         );
         assert_eq!(
             error.card_message(),
-            "Not a .afkd config file: /home/媒体 ops/.config/afkd/afkd.conf"
+            "Not a .afk config file: /home/媒体 ops/.config/afkd/afkd.conf"
         );
-        assert_eq!(
-            error.fix_note(),
-            "Rewrite it as daemon.afkd; afkd no longer reads a v1 config"
-        );
+        assert_eq!(error.fix_note(), "Name it with the .afk extension");
         assert_eq!(error.line(), None);
         assert!(error.is_fatal());
     }
@@ -207,7 +202,7 @@ mod tests {
     fn tag(error: &ConfigError) -> &'static str {
         match error {
             ConfigError::ReadMainConfig { .. } => "ReadMainConfig",
-            ConfigError::NotAfkdFile { .. } => "NotAfkdFile",
+            ConfigError::NotAfkFile { .. } => "NotAfkFile",
             ConfigError::PluginManifest { .. } => "PluginManifest",
             ConfigError::UnknownKind { .. } => "UnknownKind",
             ConfigError::InvalidSetting { .. } => "InvalidSetting",
@@ -220,7 +215,7 @@ mod tests {
 
     /// The three **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
-    const PATH_LOCATED: [&str; 3] = ["ReadMainConfig", "NotAfkdFile", "PluginManifest"];
+    const PATH_LOCATED: [&str; 3] = ["ReadMainConfig", "NotAfkFile", "PluginManifest"];
 
     /// One specimen per [`ConfigError`] variant, plus a second wherever an arm
     /// **branches internally** and words each branch differently: every
@@ -231,10 +226,10 @@ mod tests {
     fn specimens() -> Vec<ConfigError> {
         vec![
             ConfigError::ReadMainConfig {
-                path: "/home/ops/.config/afkd/daemon.afkd".into(),
+                path: "/home/ops/.config/afkd/daemon.afk".into(),
             },
             // The v1 entry a config dir may still hold, under a non-ASCII home.
-            ConfigError::NotAfkdFile {
+            ConfigError::NotAfkFile {
                 path: "/home/媒体 ops/.config/afkd/afkd.conf".into(),
             },
             ConfigError::PluginManifest {
@@ -262,7 +257,7 @@ mod tests {
             ConfigError::Lang {
                 line: 3,
                 message: "unknown name \"sya\"".into(),
-                rendered: "媒体/ingest.afkd:3:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n".into(),
+                rendered: "媒体/ingest.afk:3:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n".into(),
                 json: "{}".into(),
             },
         ]

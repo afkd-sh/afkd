@@ -146,11 +146,11 @@ fn read(root: &Path, rel: &str) -> String {
 /// must leave alone — a `plugins/` tree holding a settings file, a dot directory, a dot file, a
 /// file of another extension and a symlink to a directory already walked.
 fn messy_tree(root: &Path) {
-    write(root, "d/a.afkd", MESSY);
-    write(root, "d/sub/b.afkd", MESSY);
-    write(root, "d/plugins/@s/n.afkd", MESSY_SETTINGS);
-    write(root, "d/.hidden/c.afkd", MESSY);
-    write(root, "d/.d.afkd", MESSY);
+    write(root, "d/a.afk", MESSY);
+    write(root, "d/sub/b.afk", MESSY);
+    write(root, "d/plugins/@s/n.afk", MESSY_SETTINGS);
+    write(root, "d/.hidden/c.afk", MESSY);
+    write(root, "d/.d.afk", MESSY);
     write(root, "d/notes.txt", MESSY);
     std::os::unix::fs::symlink(root.join("d/sub"), root.join("d/link")).expect("dir symlink");
 }
@@ -160,42 +160,42 @@ fn formats_named_files_in_place_and_lists_only_the_changed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let canonical = canonical();
-    write(root, "messy.afkd", MESSY);
-    write(root, "clean.afkd", &canonical);
+    write(root, "messy.afk", MESSY);
+    write(root, "clean.afk", &canonical);
     // An mtime far in the past, so a rewrite of the same bytes would still show.
     let old = SystemTime::now() - Duration::from_hours(24);
     fs::File::options()
         .write(true)
-        .open(root.join("clean.afkd"))
+        .open(root.join("clean.afk"))
         .and_then(|file| file.set_modified(old))
-        .expect("backdate clean.afkd");
+        .expect("backdate clean.afk");
 
-    let (code, out, err) = afkd(root, &["fmt", "messy.afkd", "clean.afkd"]);
+    let (code, out, err) = afkd(root, &["fmt", "messy.afk", "clean.afk"]);
     assert_eq!(
         (code, out.as_str(), err.as_str()),
-        (Some(0), "messy.afkd\n", "")
+        (Some(0), "messy.afk\n", "")
     );
-    assert_eq!(read(root, "messy.afkd"), canonical);
-    assert_eq!(read(root, "clean.afkd"), canonical);
-    let mtime = fs::metadata(root.join("clean.afkd"))
+    assert_eq!(read(root, "messy.afk"), canonical);
+    assert_eq!(read(root, "clean.afk"), canonical);
+    let mtime = fs::metadata(root.join("clean.afk"))
         .and_then(|meta| meta.modified())
         .expect("mtime");
     assert_eq!(mtime, old, "an already-formatted file was written");
 
     // A second pass has nothing to do.
-    let (code, out, err) = afkd(root, &["fmt", "messy.afkd", "clean.afkd"]);
+    let (code, out, err) = afkd(root, &["fmt", "messy.afk", "clean.afk"]);
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
 
     // A path that does not exist faults by name, and the files beside it are still formatted.
-    write(root, "messy.afkd", MESSY);
-    let (code, out, err) = afkd(root, &["fmt", "missing.afkd", "messy.afkd"]);
+    write(root, "messy.afk", MESSY);
+    let (code, out, err) = afkd(root, &["fmt", "missing.afk", "messy.afk"]);
     assert_eq!(code, Some(1), "stderr=\n{err}");
-    assert_eq!(out, "messy.afkd\n");
+    assert_eq!(out, "messy.afk\n");
     assert!(
-        err.starts_with("afkd fmt: missing.afkd: No such file or directory"),
+        err.starts_with("afkd fmt: missing.afk: No such file or directory"),
         "{err}"
     );
-    assert_eq!(read(root, "messy.afkd"), canonical);
+    assert_eq!(read(root, "messy.afk"), canonical);
 }
 
 #[test]
@@ -203,39 +203,39 @@ fn check_lists_what_would_change_exits_1_and_writes_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     messy_tree(root);
-    write(root, "d/clean.afkd", &canonical());
+    write(root, "d/clean.afk", &canonical());
 
     // `--check` is position-free: both spellings are the same invocation.
     for args in [&["fmt", "--check", "d"][..], &["fmt", "d", "--check"]] {
         let (code, out, err) = afkd(root, args);
         assert_eq!(code, Some(1), "{args:?}; stderr=\n{err}");
-        assert_eq!(out, "d/a.afkd\nd/sub/b.afkd\n", "{args:?}");
+        assert_eq!(out, "d/a.afk\nd/sub/b.afk\n", "{args:?}");
         assert_eq!(err, "", "{args:?}");
     }
-    assert_eq!(read(root, "d/a.afkd"), MESSY);
-    assert_eq!(read(root, "d/sub/b.afkd"), MESSY);
-    assert_eq!(read(root, "d/plugins/@s/n.afkd"), MESSY_SETTINGS);
+    assert_eq!(read(root, "d/a.afk"), MESSY);
+    assert_eq!(read(root, "d/sub/b.afk"), MESSY);
+    assert_eq!(read(root, "d/plugins/@s/n.afk"), MESSY_SETTINGS);
 }
 
 #[test]
 fn fmt_formats_a_named_plugin_config_file_with_the_settings_printer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write(root, "plugins/@s/n.afkd", MESSY_SETTINGS);
-    let (code, out, err) = afkd(root, &["fmt", "plugins/@s/n.afkd"]);
+    write(root, "plugins/@s/n.afk", MESSY_SETTINGS);
+    let (code, out, err) = afkd(root, &["fmt", "plugins/@s/n.afk"]);
     assert_eq!(
         (code, out.as_str(), err.as_str()),
-        (Some(0), "plugins/@s/n.afkd\n", "")
+        (Some(0), "plugins/@s/n.afk\n", "")
     );
-    assert_eq!(read(root, "plugins/@s/n.afkd"), canonical_settings());
+    assert_eq!(read(root, "plugins/@s/n.afk"), canonical_settings());
 
     // The same text beside the entry file is a file of package main, whatever its name: the
     // package printer refuses it, and the file stays as written.
-    write(root, "client.afkd", MESSY_SETTINGS);
-    let (code, out, err) = afkd(root, &["fmt", "client.afkd"]);
+    write(root, "client.afk", MESSY_SETTINGS);
+    let (code, out, err) = afkd(root, &["fmt", "client.afk"]);
     assert_eq!((code, out.as_str()), (Some(1), ""), "stderr=\n{err}");
-    assert!(err.starts_with("client.afkd:"), "{err}");
-    assert_eq!(read(root, "client.afkd"), MESSY_SETTINGS);
+    assert!(err.starts_with("client.afk:"), "{err}");
+    assert_eq!(read(root, "client.afk"), MESSY_SETTINGS);
 }
 
 #[test]
@@ -273,18 +273,16 @@ fn fmt_refuses_an_old_form_slot_and_leaves_the_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let old = "import \"afkd\"; import \"service:manual\"\n\n// 毎晩 ✓ 夜間ビルド\ngo :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ echo 日本 🚀\n  }\n}\n";
-    write(root, "d/old.afkd", old);
-    let (code, out, err) = afkd(root, &["fmt", "d/old.afkd"]);
+    write(root, "d/old.afk", old);
+    let (code, out, err) = afkd(root, &["fmt", "d/old.afk"]);
     assert_eq!((code, out.as_str()), (Some(1), ""), "stderr=\n{err}");
     assert!(
-        err.starts_with(
-            "d/old.afkd:5:9: error: slot \"on_run\" needs proc before its parameters\n"
-        ),
+        err.starts_with("d/old.afk:5:9: error: slot \"on_run\" needs proc before its parameters\n"),
         "{err}"
     );
     assert!(
         err.contains("  hint: write on_run proc(run: afkd.Run) { … }\n"),
         "{err}"
     );
-    assert_eq!(read(root, "d/old.afkd"), old);
+    assert_eq!(read(root, "d/old.afk"), old);
 }

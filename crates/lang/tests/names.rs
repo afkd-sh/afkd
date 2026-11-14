@@ -10,7 +10,7 @@ use afkd_lang::{resolve, ImportedPlugin, PluginShape, Severity};
 use crate::support::{assert_check, config_dir, env_of, load_dir, provider, typecheck, with_env};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afk", "\nimport \"apps\"\n");
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -58,7 +58,7 @@ fn a_package_path_binds_the_import_that_loaded() {
     // errors are `names/a_package_path_binds_its_last_segment`'s.
     let dir = config_dir(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             r#"import "clients/acme"
 import "x/util"
 import "a/util"
@@ -68,9 +68,9 @@ import "clients/acme"
 LIMIT :: acme.QUOTA + util.MAX
 "#,
         ),
-        ("clients/acme/請求.afkd", "QUOTA :: 3\n"),
-        ("a/util/u.afkd", "MAX :: 2\n"),
-        ("b/util/u.afkd", "MAX :: 9\n"),
+        ("clients/acme/請求.afk", "QUOTA :: 3\n"),
+        ("a/util/u.afk", "MAX :: 2\n"),
+        ("b/util/u.afk", "MAX :: 9\n"),
     ]);
     let program = load_dir(dir.path(), &[]);
     let env = env_of(&[]);
@@ -89,7 +89,7 @@ fn a_package_imported_with_as_binds_only_its_as_name() {
     // errors are `names/a_package_imported_with_as_binds_only_its_as_name`'s.
     let dir = config_dir(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             r#"import "clients/acme" as acme_client
 import "missing" as gone
 
@@ -97,10 +97,10 @@ LIMIT :: acme_client.QUOTA + 1
 "#,
         ),
         (
-            "other.afkd",
+            "other.afk",
             "import \"clients/acme\"\n\nQUOTA_TOO :: acme.QUOTA\n",
         ),
-        ("clients/acme/請求.afkd", "QUOTA :: 3\n"),
+        ("clients/acme/請求.afk", "QUOTA :: 3\n"),
     ]);
     let program = load_dir(dir.path(), &[]);
     let env = env_of(&[]);
@@ -121,14 +121,14 @@ LIMIT :: acme_client.QUOTA + 1
         resolved.files[&file.id].packages.clone()
     };
     assert_eq!(
-        scope("daemon.afkd").into_iter().collect::<Vec<_>>(),
+        scope("daemon.afk").into_iter().collect::<Vec<_>>(),
         [
             ("acme_client".to_owned(), "acme".to_owned()),
             ("gone".to_owned(), "missing".to_owned()),
         ]
     );
     assert_eq!(
-        scope("other.afkd").into_iter().collect::<Vec<_>>(),
+        scope("other.afk").into_iter().collect::<Vec<_>>(),
         [("acme".to_owned(), "acme".to_owned())]
     );
 }
@@ -141,7 +141,7 @@ fn a_plugin_imported_with_as_binds_only_its_as_name() {
     let dir = config_dir(&[
         MAIN,
         (
-            "apps/develop.afkd",
+            "apps/develop.afk",
             "import \"afkd\"\nimport \"@test/kanban\" as board\n",
         ),
     ]);
@@ -170,7 +170,7 @@ fn two_renamed_plugins_sharing_a_leaf_hint_alike_every_time() {
     let dir = config_dir(&[
         MAIN,
         (
-            "apps/develop.afkd",
+            "apps/develop.afk",
             r#"import "afkd"
 import "@test/kanban" as board
 import "@acme/kanban" as acme_board
@@ -203,10 +203,10 @@ fn an_as_equal_to_the_default_name_binds_as_without_it() {
     // `names/an_as_equal_to_the_default_name_warns_once_at_the_as_name`'s.
     let dir = config_dir(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             "import \"shared\" as shared\n\nLIMIT :: shared.QUOTA\n",
         ),
-        ("shared/q.afkd", "QUOTA :: 3\n"),
+        ("shared/q.afk", "QUOTA :: 3\n"),
     ]);
     let program = load_dir(dir.path(), &[]);
     let env = env_of(&[]);
@@ -231,7 +231,7 @@ fn two_plugins_of_one_leaf_bind_under_their_own_names() {
     let dir = config_dir(&[
         MAIN,
         (
-            "apps/renamed.afkd",
+            "apps/renamed.afk",
             "import \"@test/kanban\"\nimport \"@acme/kanban\" as acme_kanban\n",
         ),
     ]);

@@ -482,7 +482,7 @@ mod tests {
         );
     }
 
-    /// The service names a `daemon.afkd` importing package `selfdev` (written from `src`)
+    /// The service names a `daemon.afk` importing package `selfdev` (written from `src`)
     /// lowers to, through the config crate's own v2 load with no plugin installed.
     fn load_v2_names(src: &str) -> Vec<String> {
         struct NoPlugins;
@@ -498,14 +498,14 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().expect("a temp dir");
-        std::fs::write(dir.path().join("daemon.afkd"), "\n\nimport \"selfdev\"\n")
+        std::fs::write(dir.path().join("daemon.afk"), "\n\nimport \"selfdev\"\n")
             .expect("write the entry");
         std::fs::create_dir(dir.path().join("selfdev")).expect("mk the package dir");
-        std::fs::write(dir.path().join("selfdev").join("selfdev.afkd"), src)
+        std::fs::write(dir.path().join("selfdev").join("selfdev.afk"), src)
             .expect("write the package");
         let env = |_: &str| None;
         let outcome = afkd_lang::load_v2(
-            &dir.path().join("daemon.afkd"),
+            &dir.path().join("daemon.afk"),
             &afkd_lang::V2Options {
                 installed: &[],
                 schemas: &NoPlugins,

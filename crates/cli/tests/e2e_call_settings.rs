@@ -143,7 +143,7 @@ fn a_call_launches_with_its_own_model_and_effort_and_the_next_with_the_agents() 
     let (claude_log, codex_log) = (dir.path().join("claude.log"), dir.path().join("codex.log"));
     claude_stub(stubs.path(), &claude_log);
     codex_stub(stubs.path(), &codex_log);
-    std::fs::write(daemon_afkd(dir.path()), config(&work)).expect("write config");
+    std::fs::write(daemon_afk(dir.path()), config(&work)).expect("write config");
 
     let host_path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{host_path}", stubs.path().display());

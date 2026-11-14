@@ -232,7 +232,7 @@ fn a_typed_claude_agent_is_handed_the_schema_and_its_reply_fits_or_says_why_not(
         "claude",
         &["right", "prose", "misshapen", "give_up"],
     );
-    std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
+    std::fs::write(daemon_afk(dir.path()), config).expect("write config");
 
     let (values, errors) = run(dir.path(), stub.path());
     assert_eq!(values, FITTING_LINES, "the fitting reply decodes whole");
@@ -308,7 +308,7 @@ worker :: service(interval) {{
 "#,
         root = dir.path().display(),
     );
-    std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
+    std::fs::write(daemon_afk(dir.path()), config).expect("write config");
 
     let (values, errors) = run(dir.path(), stub.path());
     assert_eq!(
@@ -369,7 +369,7 @@ fn a_typed_codex_agent_is_handed_the_schema_file_and_its_reply_fits_or_says_why_
         "codex",
         &["right", "prose", "broken", "misshapen"],
     );
-    std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
+    std::fs::write(daemon_afk(dir.path()), config).expect("write config");
 
     let (values, errors) = run(dir.path(), stub.path());
     assert_eq!(values, FITTING_LINES, "the pairs fold back into a map");

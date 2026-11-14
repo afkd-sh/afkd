@@ -84,7 +84,7 @@ fn a_local_agent_launches_with_the_model_its_run_read() {
     std::fs::write(work.join("model.txt"), MODEL).expect("write the model file");
     let log = dir.path().join(ARGV);
     let stub = claude_stub(&log);
-    std::fs::write(daemon_afkd(dir.path()), config(&work)).expect("write config");
+    std::fs::write(daemon_afk(dir.path()), config(&work)).expect("write config");
 
     let host_path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{host_path}", stub.path().display());

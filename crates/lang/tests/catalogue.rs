@@ -22,7 +22,7 @@ use afkd_lang::{
 use crate::support::{self, config_dir, env_of, rendered, with_env, TestSchemas};
 
 /// The entry file every case's tree has.
-const D: &str = "daemon.afkd";
+const D: &str = "daemon.afk";
 
 /// One diagnostic kind, raised once.
 struct Case {
@@ -39,7 +39,7 @@ struct Case {
     installed: Vec<(&'static str, PluginShape)>,
     /// Why its error carries no hint, when the message alone is the fix.
     bare: Option<&'static str>,
-    /// The entry file is run by hand, `afkd daemon.afkd` (§3.7).
+    /// The entry file is run by hand, `afkd daemon.afk` (§3.7).
     by_hand: bool,
 }
 
@@ -72,7 +72,7 @@ fn config_case(name: &'static str, expect: &'static str, text: &str) -> Case {
         expect,
         &[
             (D, "LABEL :: \"日本\"\n"),
-            ("plugins/@examples/web_ui.afkd", text),
+            ("plugins/@examples/web_ui.afk", text),
         ],
     )
     .installed(&[("@examples/web_ui", PluginShape::Companion)])
@@ -167,7 +167,7 @@ fn import_chain(depth: usize) -> Vec<(String, String)> {
             } else {
                 "X :: 1\n".to_owned()
             };
-            (format!("p{i}/p{i}.afkd"), text)
+            (format!("p{i}/p{i}.afk"), text)
         }))
         .collect()
 }
@@ -347,7 +347,7 @@ fn cases() -> Vec<Case> {
             "holds no code",
             &[
                 (D, "\n"),
-                ("plugins/@test/notes.afkd", "notify proc() {\n  $ echo hi\n}\n"),
+                ("plugins/@test/notes.afk", "notify proc() {\n  $ echo hi\n}\n"),
             ],
         )
         .installed(&[("@test/notes", Companion)]),
@@ -356,14 +356,14 @@ fn cases() -> Vec<Case> {
             "has no imports",
             &[
                 (D, "\n"),
-                ("plugins/@test/notes.afkd", "import \"shared\"\n"),
+                ("plugins/@test/notes.afk", "import \"shared\"\n"),
             ],
         )
         .installed(&[("@test/notes", Companion)]),
         case(
             "parser/settings_file_declares_nothing",
             "declares nothing",
-            &[(D, "\n"), ("plugins/@test/notes.afkd", "X :: 1\n")],
+            &[(D, "\n"), ("plugins/@test/notes.afk", "X :: 1\n")],
         )
         .installed(&[("@test/notes", Companion)]),
         main_case(
@@ -444,7 +444,7 @@ fn cases() -> Vec<Case> {
         case(
             "parser/import_after_a_declaration",
             "imports come before",
-            &[(D, "X :: 1\nimport \"shared\"\n"), ("shared/q.afkd", "\n")],
+            &[(D, "X :: 1\nimport \"shared\"\n"), ("shared/q.afk", "\n")],
         ),
         main_case(
             "parser/package_line",
@@ -754,7 +754,7 @@ fn cases() -> Vec<Case> {
             "afkd/ is not read",
             &[
                 (D, "X :: 1\n"),
-                ("afkd/jobs.afkd", "nightly :: proc() { }\n"),
+                ("afkd/jobs.afk", "nightly :: proc() { }\n"),
             ],
         ),
         main_case(
@@ -783,11 +783,11 @@ fn cases() -> Vec<Case> {
             "import \"core:fs\" as files\n\ngo :: proc() -> bool {\n  return files.is_file(\"/srv/キャッシュ ✓\")\n}\n",
         ),
         main_case("package/not_utf8", "not UTF-8", "import \"apps\"\n")
-            .raw("apps/bad.afkd", b"X :: 1\n// caf\xe9\n"),
+            .raw("apps/bad.afk", b"X :: 1\n// caf\xe9\n"),
         case(
             "package/file_larger_than_4mib",
             "file larger than 4 MiB",
-            &[(D, "import \"apps\"\n"), ("apps/big.afkd", &big)],
+            &[(D, "import \"apps\"\n"), ("apps/big.afk", &big)],
         ),
         Case {
             files: import_chain(MAX_IMPORT_DEPTH + 1),
@@ -800,20 +800,20 @@ fn cases() -> Vec<Case> {
         case(
             "package/missing_directory_near",
             "no package directory",
-            &[(D, "import \"sharde\"\n"), ("shared/q.afkd", "\n")],
+            &[(D, "import \"sharde\"\n"), ("shared/q.afk", "\n")],
         ),
         case(
             "package/missing_directory",
             "no package directory",
-            &[(D, "import \"nothing\"\n"), ("shared/q.afkd", "\n")],
+            &[(D, "import \"nothing\"\n"), ("shared/q.afk", "\n")],
         ),
         case(
-            "package/no_afkd_file",
-            "holds no .afkd file",
+            "package/no_afk_file",
+            "holds no .afk file",
             &[
                 (D, "import \"empty\"\n"),
                 ("empty/README.md", "# 空\n"),
-                ("shared/q.afkd", "\n"),
+                ("shared/q.afk", "\n"),
             ],
         ),
         case(
@@ -821,8 +821,8 @@ fn cases() -> Vec<Case> {
             "two packages named",
             &[
                 (D, "import \"a/tools\"\nimport \"b/tools\"\n"),
-                ("a/tools/x.afkd", "\n"),
-                ("b/tools/x.afkd", "\n"),
+                ("a/tools/x.afk", "\n"),
+                ("b/tools/x.afk", "\n"),
             ],
         ),
         case(
@@ -830,8 +830,8 @@ fn cases() -> Vec<Case> {
             "two packages named",
             &[
                 (D, "import \"tools\"\nimport \"@local/tools\"\n"),
-                ("tools/x.afkd", "\n"),
-                ("plugins/@local/tools/x.afkd", "\n"),
+                ("tools/x.afk", "\n"),
+                ("plugins/@local/tools/x.afk", "\n"),
             ],
         )
         .installed(&[("@local/tools", ConfPack)]),
@@ -840,8 +840,8 @@ fn cases() -> Vec<Case> {
             "two packages named",
             &[
                 (D, "import \"@local/tools\"\nimport \"@acme/tools\"\n"),
-                ("plugins/@local/tools/x.afkd", "\n"),
-                ("plugins/@acme/tools/x.afkd", "\n"),
+                ("plugins/@local/tools/x.afk", "\n"),
+                ("plugins/@acme/tools/x.afk", "\n"),
             ],
         )
         .installed(&[("@local/tools", ConfPack), ("@acme/tools", ConfPack)]),
@@ -850,7 +850,7 @@ fn cases() -> Vec<Case> {
             "two packages named",
             &[
                 (D, "import \"@local/main\"\n"),
-                ("plugins/@local/main/x.afkd", "\n"),
+                ("plugins/@local/main/x.afk", "\n"),
             ],
         )
         .installed(&[("@local/main", ConfPack)]),
@@ -870,7 +870,7 @@ fn cases() -> Vec<Case> {
             "cannot be imported",
             &[
                 (D, "import \"@examples/web_ui\"\n"),
-                ("plugins/@examples/web_ui.afkd", "token \"t\"\n"),
+                ("plugins/@examples/web_ui.afk", "token \"t\"\n"),
             ],
         )
         .installed(&[("@examples/web_ui", Companion)]),
@@ -879,7 +879,7 @@ fn cases() -> Vec<Case> {
             "import cycle: apps -> apps",
             &[
                 (D, "import \"apps\"\n"),
-                ("apps/x.afkd", "import \"apps\"\n"),
+                ("apps/x.afk", "import \"apps\"\n"),
             ],
         ),
         case(
@@ -887,14 +887,14 @@ fn cases() -> Vec<Case> {
             "import cycle: apps -> shared -> apps",
             &[
                 (D, "import \"apps\"\n"),
-                ("apps/x.afkd", "import \"shared\"\n"),
-                ("shared/x.afkd", "import \"apps\"\n"),
+                ("apps/x.afk", "import \"shared\"\n"),
+                ("shared/x.afk", "import \"apps\"\n"),
             ],
         ),
         case(
             "package/daemon_outside_main",
             "belongs in package main",
-            &[(D, "import \"apps\"\n"), ("apps/x.afkd", "daemon {\n}\n")],
+            &[(D, "import \"apps\"\n"), ("apps/x.afk", "daemon {\n}\n")],
         ),
         main_case(
             "package/two_daemon_blocks",
@@ -906,7 +906,7 @@ fn cases() -> Vec<Case> {
             "a script is a single file: it cannot import the package \"shared\"",
             &[
                 (D, "import \"shared\"\n\nmain :: proc(args: List[str]) {\n}\n"),
-                ("shared/x.afkd", "\n"),
+                ("shared/x.afk", "\n"),
             ],
         ),
         case(
@@ -914,14 +914,14 @@ fn cases() -> Vec<Case> {
             "a script is a single file: it cannot import the conf pack \"@local/tools\"",
             &[
                 (D, "import \"@local/tools\"\n\nmain :: proc(args: List[str]) {\n}\n"),
-                ("plugins/@local/tools/x.afkd", "\n"),
+                ("plugins/@local/tools/x.afk", "\n"),
             ],
         )
         .installed(&[("@local/tools", ConfPack)]),
         case(
             "package/ignored_plugin_config",
             "is a conf pack",
-            &[(D, "\n"), ("plugins/@test/notes.afkd", "board \"b\"\n")],
+            &[(D, "\n"), ("plugins/@test/notes.afk", "board \"b\"\n")],
         )
         .installed(&[("@test/notes", ConfPack)]),
         main_case(
@@ -962,12 +962,12 @@ fn cases() -> Vec<Case> {
         case(
             "package/directory_not_lower_snake",
             "cannot be a package",
-            &[(D, "import \"My-Tools\"\n"), ("My-Tools/x.afkd", "\n")],
+            &[(D, "import \"My-Tools\"\n"), ("My-Tools/x.afk", "\n")],
         ),
         case(
             "package/directory_reserved",
             "cannot be a package",
-            &[(D, "import \"queue\"\n"), ("queue/x.afkd", "\n")],
+            &[(D, "import \"queue\"\n"), ("queue/x.afk", "\n")],
         ),
         // --- Resolver -------------------------------------------------------------------
         main_case(
@@ -1000,7 +1000,7 @@ fn cases() -> Vec<Case> {
             "is imported twice",
             &[
                 (D, "import \"shared\"\nimport \"shared\"\n"),
-                ("shared/q.afkd", "\n"),
+                ("shared/q.afk", "\n"),
             ],
         ),
         main_case(
@@ -1014,8 +1014,8 @@ fn cases() -> Vec<Case> {
             "are both named",
             &[
                 (D, "import \"shared\" as util\nimport \"tools\" as util\n"),
-                ("shared/q.afkd", "\n"),
-                ("tools/t.afkd", "\n"),
+                ("shared/q.afk", "\n"),
+                ("tools/t.afk", "\n"),
             ],
         ),
         main_case(
@@ -1074,7 +1074,7 @@ fn cases() -> Vec<Case> {
             "is also a package imported",
             &[
                 (D, "import \"tools\"\nimport \"@test/tools\"\n"),
-                ("tools/x.afkd", "\n"),
+                ("tools/x.afk", "\n"),
             ],
         )
         .installed(&[("@test/tools", Provider)]),
@@ -1089,7 +1089,7 @@ fn cases() -> Vec<Case> {
             "is both a top-level name",
             &[
                 (D, "import \"shared\"\n\nshared :: queue\n"),
-                ("shared/q.afkd", "\n"),
+                ("shared/q.afk", "\n"),
             ],
         ),
         main_case(
@@ -1108,8 +1108,8 @@ fn cases() -> Vec<Case> {
             "is declared twice in package",
             &[
                 (D, "import \"apps\"\n"),
-                ("apps/a.afkd", "REPO :: \"/srv/a\"\n"),
-                ("apps/b.afkd", "\nREPO :: \"/srv/b\"\n"),
+                ("apps/a.afk", "REPO :: \"/srv/a\"\n"),
+                ("apps/b.afk", "\nREPO :: \"/srv/b\"\n"),
             ],
         ),
         case(
@@ -1118,7 +1118,7 @@ fn cases() -> Vec<Case> {
             &[
                 (D, "go :: proc() {\n  main([\"再実行\"])\n}\n"),
                 (
-                    "a.afkd",
+                    "a.afk",
                     "main :: proc(args: List[str]) {\n  $ echo \"起動\"\n}\n",
                 ),
             ],
@@ -1166,8 +1166,8 @@ fn cases() -> Vec<Case> {
             "unknown name \"shared\"",
             &[
                 (D, "import \"apps\"\n\nX :: shared.Y\n"),
-                ("apps/a.afkd", "import \"shared\"\n"),
-                ("shared/q.afkd", "Y :: 1\n"),
+                ("apps/a.afk", "import \"shared\"\n"),
+                ("shared/q.afk", "Y :: 1\n"),
             ],
         ),
         case(
@@ -1175,7 +1175,7 @@ fn cases() -> Vec<Case> {
             "unknown name \"apps\"",
             &[
                 (D, "import \"apps\"\n"),
-                ("apps/a.afkd", "Y :: 1\nX :: apps.Y\n"),
+                ("apps/a.afk", "Y :: 1\nX :: apps.Y\n"),
             ],
         ),
         main_case(
@@ -1193,7 +1193,7 @@ fn cases() -> Vec<Case> {
             "has no name",
             &[
                 (D, "import \"shared\"\n\nX :: shared.REPOO\n"),
-                ("shared/q.afkd", "REPO :: 1\n"),
+                ("shared/q.afk", "REPO :: 1\n"),
             ],
         ),
         case(
@@ -1201,7 +1201,7 @@ fn cases() -> Vec<Case> {
             "is not a value",
             &[
                 (D, "import \"shared\"\n\nX :: shared\n"),
-                ("shared/q.afkd", "\n"),
+                ("shared/q.afk", "\n"),
             ],
         ),
         main_case(
@@ -2362,7 +2362,7 @@ fn cases() -> Vec<Case> {
                     D,
                     "import \"std:json\"\nimport \"shared\"\n\ngo :: proc(text: str, n: int) {\n  a := json.decode(text, n)\n  b := json.decode(text, len)\n  c := json.decode(text, shared.LIMIT)\n}\n",
                 ),
-                ("shared/shared.afkd", "LIMIT :: 50\n"),
+                ("shared/shared.afk", "LIMIT :: 50\n"),
             ],
         ),
         main_case(
@@ -2945,7 +2945,7 @@ fn cases() -> Vec<Case> {
             &[
                 (D, "LABEL :: \"日本\"\n"),
                 (
-                    "plugins/@examples/web_ui.afkd",
+                    "plugins/@examples/web_ui.afk",
                     "// the web UI — ウェブ\ntoken \"t\"\nport  \"8080\"\n",
                 ),
             ],
@@ -3048,7 +3048,7 @@ fn cases() -> Vec<Case> {
             "renames nothing",
             &[
                 (D, "import \"shared\" as shared\nNOTE :: \"上限 #{shared.QUOTA}\"\n"),
-                ("shared/q.afkd", "QUOTA :: 3\n"),
+                ("shared/q.afk", "QUOTA :: 3\n"),
             ],
         ),
         main_case(
@@ -3060,7 +3060,7 @@ fn cases() -> Vec<Case> {
         case(
             "warn/config_file_without_a_schema",
             "has no config schema",
-            &[(D, "LABEL :: \"日本\"\n"), ("plugins/@local/quiet.afkd", "volume 3\n")],
+            &[(D, "LABEL :: \"日本\"\n"), ("plugins/@local/quiet.afk", "volume 3\n")],
         )
         .installed(&[("@local/quiet", Companion)]),
         main_case(

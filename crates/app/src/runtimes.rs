@@ -136,7 +136,7 @@ mod tests {
         let names = vec!["claude.brownout".to_owned()];
         reporter.set_status(Arc::new(StatusHandle::new(
             home.path().join("status.json"),
-            &home.path().join("daemon.afkd"),
+            &home.path().join("daemon.afk"),
             &names,
         )));
         let times = DaemonRunTimes::new(Some(runs), Arc::clone(&reporter));

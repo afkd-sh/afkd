@@ -11,7 +11,7 @@
 //! manifest default crossing either wire: how a plugin gives "myself" now that it exposes
 //! no values.
 //!
-//! The plugin declares a `[config]`, and its settings file `plugins/@test/kanban.afkd` sets
+//! The plugin declares a `[config]`, and its settings file `plugins/@test/kanban.afk` sets
 //! it (lang-v2 §16.4): each per-call child is sent the file's settings, typed, in its
 //! request, and the trigger child none, its `hello` carrying its service's own.
 //!
@@ -102,12 +102,12 @@ default = 3
 /// request carries as JSON.
 const TOKEN: &str = "tok-1 — トークン \"q\" ✓";
 
-/// `plugins/@test/kanban.afkd` with `token` and `refresh` as given, under a comment, with
+/// `plugins/@test/kanban.afk` with `token` and `refresh` as given, under a comment, with
 /// two boards, one of them wide glyphs. `retries` is left to its default.
 fn settings_file(token: &str, refresh: &str) -> String {
     let token = token.replace('\\', "\\\\").replace('"', "\\\"");
     format!(
-        "// ~/.config/afkd/plugins/@test/kanban.afkd — 看板\n\
+        "// ~/.config/afkd/plugins/@test/kanban.afk — 看板\n\
          token   \"{token}\"\n\
          boards  [\"看板 one\", \"two words\"]\n\
          refresh {refresh}\n"
@@ -225,7 +225,7 @@ fn home_with(config: fn(&Path) -> String) -> tempfile::TempDir {
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
     std::fs::create_dir_all(work_dir(home.path())).expect("mk the work dir");
-    std::fs::write(daemon_afkd(home.path()), config(home.path())).expect("write config");
+    std::fs::write(daemon_afk(home.path()), config(home.path())).expect("write config");
     write_settings(home.path(), &settings_file(TOKEN, "1m"));
     let plugin = plugins_root(home.path()).join("@test").join("kanban");
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
@@ -237,7 +237,7 @@ fn home_with(config: fn(&Path) -> String) -> tempfile::TempDir {
 
 /// Writes `body` as the plugin's settings file.
 fn write_settings(home: &Path, body: &str) {
-    let path = plugins_root(home).join("@test").join("kanban.afkd");
+    let path = plugins_root(home).join("@test").join("kanban.afk");
     std::fs::create_dir_all(path.parent().expect("has a parent")).expect("mk the scope dir");
     std::fs::write(path, body).expect("write the settings file");
 }
@@ -517,7 +517,7 @@ relay :: service(chat) {{
 fn chat_home() -> tempfile::TempDir {
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    std::fs::write(daemon_afkd(home.path()), chat_config(home.path())).expect("write config");
+    std::fs::write(daemon_afk(home.path()), chat_config(home.path())).expect("write config");
     let plugin = plugins_root(home.path()).join("@test").join("chat");
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
     std::fs::write(plugin.join("afkd-plugin.toml"), CHAT_MANIFEST).expect("write the manifest");

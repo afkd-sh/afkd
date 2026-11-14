@@ -1,2 +1,0 @@
-package notifier // error: a file's package is its directory; delete this line // hint: without it, the file goes on with `channel "#ops"` (plugins/@local/notifier.afkd:2)
-channel "#ops"

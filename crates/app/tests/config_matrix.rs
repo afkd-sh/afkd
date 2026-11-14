@@ -13,12 +13,12 @@ use std::path::Path;
 
 use afkd_app::{load, plan_run, service_plan, validate, ProviderRegistry, RunPlan};
 
-/// Writes `main` as `daemon.afkd` (plus any `(relative path, body)` package files) into a
+/// Writes `main` as `daemon.afk` (plus any `(relative path, body)` package files) into a
 /// fresh tempdir and returns the dir handle and the path to the entry file. A package file
 /// lands in its own directory under the entry's, so `import "name"` finds it.
 fn config_dir(main: &str, siblings: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let main_path = dir.path().join("daemon.afkd");
+    let main_path = dir.path().join("daemon.afk");
     std::fs::write(&main_path, main).expect("write main config");
     for (name, body) in siblings {
         let path = dir.path().join(name);
@@ -154,7 +154,7 @@ main_svc :: service(interval) {
 }
 "#,
         &[(
-            "extra/extra.afkd",
+            "extra/extra.afk",
             r#"import "afkd"; import "service:interval"
 
 included_svc :: service(interval) {

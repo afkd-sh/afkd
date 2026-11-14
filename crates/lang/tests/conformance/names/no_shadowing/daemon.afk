@@ -1,0 +1,20 @@
+// case: fail
+// spec: 2.4, 2.5, 7.2, 7.3
+import "shared"
+import "@test/kanban"
+
+REPO :: "/srv"
+deploy :: proc(target: str) {
+  for repo in [ "blog" ] {
+    target := "x" // error: "target" is already declared // note: the parameter target is here (daemon.afk:7) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+    step := 1
+    {
+      step := 2 // error: "step" is already declared // note: the local step is here (daemon.afk:10) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+    }
+    REPO := 2 // error: local "REPO" is not lower_snake // hint: rename it to "repo" // error: "REPO" is already declared // note: the top-level REPO is here (daemon.afk:6) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+    repo := 3 // error: "repo" is already declared // note: the loop variable repo is here (daemon.afk:8) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+    shared := 4 // error: "shared" is already declared // note: the imported package shared is here (daemon.afk:3) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+    kanban := 5 // error: "kanban" is already declared // note: the imported plugin kanban is here (daemon.afk:4) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+    fresh := fresh // error: unknown name "fresh"
+  }
+}

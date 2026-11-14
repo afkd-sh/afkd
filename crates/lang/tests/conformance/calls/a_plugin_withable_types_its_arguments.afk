@@ -1,0 +1,32 @@
+// case: fail
+// spec: 15.2, 6.6, 5.2
+// `@test/locker`'s withable `lock(name: str, ~wait: duration = 30s,
+// ~mode: shared|exclusive = exclusive)` types each argument against its parameter, as
+// an action's call does: `mode` is an enum of its words, written `.shared`.
+import "afkd"
+import "service:manual"
+import "@test/locker"
+
+deploy :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    with locker.lock(3) { // error: expected str, found int // note: parameter name of locker.lock takes a str // hint: write "3"
+      $ ./deploy.sh
+    }
+    with locker.lock("deploy", wait=5) { // error: expected duration, found int // note: parameter wait of locker.lock takes a duration // hint: a duration has a unit: write 5s or 5m
+      $ ./deploy.sh
+    }
+    with locker.lock("deploy", mode=shared) { // error: unknown name "shared" // note: an enum value is written with a leading dot // hint: write .shared
+      $ ./deploy.sh
+    }
+    with locker.lock("deploy", mode="exclusive") { // error: expected enum { shared, exclusive }, found str // note: parameter mode of locker.lock takes an enum { shared, exclusive } // hint: write .exclusive
+      $ ./deploy.sh
+    }
+    stage := "deploy — 配備"
+    with locker.lock(stgae) { // error: unknown name "stgae" // note: only an enum parameter of a plugin action or withable takes a bare word // hint: did you mean "stage" (daemon.afk:24)?
+      $ ./deploy.sh
+    }
+    with locker.lock("deploy", "b") { // error: locker.lock takes 1 positional argument // hint: its named-only parameters are wait and mode, and none takes a str
+      $ ./deploy.sh
+    }
+  }
+}

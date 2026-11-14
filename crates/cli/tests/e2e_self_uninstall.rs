@@ -301,10 +301,10 @@ fn seeded() -> Option<(Sandbox, Daemon)> {
     }
     let (out, err, code) = sandbox.run(&["install", &source.display().to_string()]);
     assert_eq!(code, Some(0), "{out}{err}");
-    let config = daemon_afkd(home);
+    let config = daemon_afk(home);
     write(&config, &services(repo, sandbox.markers.path(), "1s"));
     write(
-        &plugins_root(home).join("@local/notes.afkd"),
+        &plugins_root(home).join("@local/notes.afk"),
         "# 会議ノート settings\n",
     );
     let units = home.join(".config/systemd/user");
@@ -393,10 +393,10 @@ fn yes_keeps_only_the_config_and_yes_config_leaves_nothing() {
     expected.extend(
         [
             ".config/afkd",
-            ".config/afkd/daemon.afkd",
+            ".config/afkd/daemon.afk",
             ".config/afkd/plugins",
             ".config/afkd/plugins/@local",
-            ".config/afkd/plugins/@local/notes.afkd",
+            ".config/afkd/plugins/@local/notes.afk",
         ]
         .map(String::from),
     );

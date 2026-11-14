@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn a_post_runs_error_is_the_fault_or_failed_and_empty_when_ok() {
-        let fault = "daemon.afkd:9: command failed: cargo test — ✗ 日本 (exit status 1)";
+        let fault = "daemon.afk:9: command failed: cargo test — ✗ 日本 (exit status 1)";
         let faulted =
             RunFacts::of(Signal::Fault(fault.into())).with_duration(Duration::from_millis(90_500));
         let failed = faulted.post_run(false);

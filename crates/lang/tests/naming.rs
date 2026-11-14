@@ -23,7 +23,7 @@ fn the_specs_example_is_what_a_load_reports() {
         .expect("§2.4 has an example")
         .0;
     let dir = config_dir(&[(
-        "daemon.afkd",
+        "daemon.afk",
         "\n\nREPO :: \"/srv/afkd\"\n\nsites :: { blog: \"/srv/blog\" }\n",
     )]);
     assert_check(dir.path(), &[], &[], example);
@@ -42,9 +42,9 @@ fn every_v2_file_in_the_repo_is_named_by_the_rules() {
         })
         .collect();
     for expected in [
-        "crates/app/assets/default-config.afkd",
-        "crates/lang/tests/fixtures/selfdev/selfdev/selfdev.afkd",
-        "crates/cli/tests/fixtures/v2/tools/tools.afkd",
+        "crates/app/assets/default-config.afk",
+        "crates/lang/tests/fixtures/selfdev/selfdev/selfdev.afk",
+        "crates/cli/tests/fixtures/v2/tools/tools.afk",
     ] {
         assert!(
             found.iter().any(|f| f == expected),

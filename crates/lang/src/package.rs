@@ -70,7 +70,7 @@ impl InstalledPlugin {
         leaf(&self.name)
     }
 
-    /// The plugin config file beside the install directory, `plugins/@scope/name.afkd`
+    /// The plugin config file beside the install directory, `plugins/@scope/name.afk`
     /// (§16.4).
     #[must_use]
     pub fn config_path(&self) -> Option<PathBuf> {
@@ -168,7 +168,7 @@ impl Program {
     }
 }
 
-/// One loaded package: the `.afkd` files directly in its directory.
+/// One loaded package: the `.afk` files directly in its directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedPackage {
     /// The package's name.
@@ -461,14 +461,14 @@ pub(crate) fn is_main(decl: &ast::Decl) -> bool {
     decl.name.name == MAIN && matches!(decl.value, ast::DeclValue::Proc(_))
 }
 
-/// Whether `path` is a script however it is loaded (§3.7): a readable `.afkd` file that
+/// Whether `path` is a script however it is loaded (§3.7): a readable `.afk` file that
 /// declares a `main` proc and no service. It reads `path` alone.
 #[must_use]
 pub fn is_script(path: &Path) -> bool {
     read_entry(path).is_some_and(|file| is_script_file(&file, false))
 }
 
-/// Whether `path` is a readable `.afkd` file that declares a `main` proc at its top level,
+/// Whether `path` is a readable `.afk` file that declares a `main` proc at its top level,
 /// so it runs as a script by hand, beside services or not (§3.7). It reads `path` alone.
 #[must_use]
 pub fn declares_main(path: &Path) -> bool {
@@ -476,7 +476,7 @@ pub fn declares_main(path: &Path) -> bool {
 }
 
 /// The names of the services `path` declares at its top level, in source order; empty
-/// when it is not a readable `.afkd` file. It reads `path` alone.
+/// when it is not a readable `.afk` file. It reads `path` alone.
 pub fn service_names(path: &Path) -> Vec<String> {
     read_entry(path).map_or_else(Vec::new, |file| {
         top_decls(&file)
@@ -486,7 +486,7 @@ pub fn service_names(path: &Path) -> Vec<String> {
     })
 }
 
-/// The syntax tree of the regular `.afkd` file at `path`, read within [`MAX_FILE_BYTES`]
+/// The syntax tree of the regular `.afk` file at `path`, read within [`MAX_FILE_BYTES`]
 /// as UTF-8, or `None`.
 fn read_entry(path: &Path) -> Option<ast::File> {
     if !has_ext(path, EXT) || !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
@@ -507,7 +507,7 @@ pub const MAX_IMPORT_DEPTH: usize = 64;
 pub(crate) const MAIN: &str = "main";
 
 /// The extension of every file in the language (§2.1).
-const EXT: &str = "afkd";
+const EXT: &str = "afk";
 
 /// The directory under the root that holds installed plugins, never a package (§3.4).
 const PLUGINS_DIR: &str = "plugins";
@@ -556,7 +556,7 @@ impl Entry {
         self.name.as_encoded_bytes().starts_with(b".")
     }
 
-    /// Whether it is a file of a package: a visible `.afkd` file.
+    /// Whether it is a file of a package: a visible `.afk` file.
     fn is_package_file(&self) -> bool {
         self.kind == EntryKind::File && !self.hidden() && has_ext(&self.path, EXT)
     }
@@ -914,9 +914,9 @@ impl<'a> Loader<'a> {
             return Err(Some(
                 Diagnostic::error(
                     span,
-                    format!("\"{path}/\" holds no .afkd file, so it is not a package"),
+                    format!("\"{path}/\" holds no .afk file, so it is not a package"),
                 )
-                .hint("add a .afkd file to it, or import a directory the note lists")
+                .hint("add a .afk file to it, or import a directory the note lists")
                 .note(note),
             ));
         }
@@ -1101,7 +1101,7 @@ impl<'a> Loader<'a> {
                     chain.join(" -> ")
                 ),
             )
-            .hint("import the package from one nearer daemon.afkd"),
+            .hint("import the package from one nearer daemon.afk"),
         );
         true
     }
@@ -1264,7 +1264,7 @@ impl<'a> Loader<'a> {
 
     /// Where `plugin`'s config file is read from (§16.4): beside its install directory, or,
     /// for a config held in memory and a plugin installed on the disk, at
-    /// `plugins/@scope/name.afkd` among the config's own files. So each configuration a joined
+    /// `plugins/@scope/name.afk` among the config's own files. So each configuration a joined
     /// machine runs sets its own, and none reads the machine's.
     fn plugin_config_path(&self, plugin: &InstalledPlugin) -> Option<PathBuf> {
         match self.files {
@@ -1278,7 +1278,7 @@ impl<'a> Loader<'a> {
     }
 
     /// Reads each installed companion's and provider's config file (§16.4) at its path in
-    /// `paths`, and warns about every other `plugins/@scope/name.afkd`: nothing reads one
+    /// `paths`, and warns about every other `plugins/@scope/name.afk`: nothing reads one
     /// for a plugin that is not installed or a conf pack (§16.4, §16.6). A script's
     /// directory is not the config root, so it is not searched for them (§3.7).
     fn plugin_configs(
@@ -1343,7 +1343,7 @@ impl<'a> Loader<'a> {
         );
     }
 
-    /// Every `plugins/@scope/name.afkd` under the root, as `(@scope/name, path)`, in
+    /// Every `plugins/@scope/name.afk` under the root, as `(@scope/name, path)`, in
     /// name order.
     fn plugin_files(&self) -> Vec<(String, PathBuf)> {
         let sorted = |dir: &Path| self.files.list(dir).unwrap_or_default();
@@ -1688,7 +1688,7 @@ pub enum Tree<'a> {
     /// The file system, symlinks followed.
     Disk,
     /// Files held in memory, keyed by their `/`-separated path from the config root, the
-    /// directory of the entry file: `daemon.afkd`, `tools/tools.afkd`. A directory is
+    /// directory of the entry file: `daemon.afk`, `tools/tools.afk`. A directory is
     /// any proper prefix of a key that ends at a `/`, so there is no empty directory.
     /// A path that climbs out of the root or is absolute names nothing.
     Memory(&'a BTreeMap<String, String>),
@@ -1844,7 +1844,7 @@ fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
 }
 
 /// What `path`, listed with `file_type`, is: a symlink counts as what it points to. A
-/// dangling one counts as a file, so a `.afkd` one is reported as unreadable.
+/// dangling one counts as a file, so a `.afk` one is reported as unreadable.
 fn entry_kind(path: &Path, file_type: fs::FileType) -> EntryKind {
     let (is_dir, is_file) = if file_type.is_symlink() {
         match fs::metadata(path) {

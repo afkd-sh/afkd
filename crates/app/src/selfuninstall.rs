@@ -884,7 +884,7 @@ fn plugins_item(layout: &Layout) -> Option<Item> {
     let notes = vec![
         "removed even where your configuration still uses them — afkd itself is going away"
             .to_owned(),
-        "their settings files (plugins/<name>.afkd) are configuration, and go only with it"
+        "their settings files (plugins/<name>.afk) are configuration, and go only with it"
             .to_owned(),
     ];
     paths_item(
@@ -1745,7 +1745,7 @@ mod tests {
         run_log(&alpha, "r1", &[add_line("afkd/run/alpha/tok", &copy)]);
         let other = layout.temp_runs.join("other").join("keep");
         write(&other, "another home's scratch\n");
-        layout.config_unread = Some(root.path().join("config/daemon.afkd"));
+        layout.config_unread = Some(root.path().join("config/daemon.afk"));
 
         let survey = survey_at(layout.clone());
         assert_eq!(
@@ -1805,9 +1805,9 @@ mod tests {
         let mut layout = layout(root.path());
         layout.config_dir = home.clone();
         layout.state_dir = home.clone();
-        write(&home.join("daemon.afkd"), "import \"afkd\"\n");
+        write(&home.join("daemon.afk"), "import \"afkd\"\n");
         write(&home.join("skills/review/SKILL.md"), "# review\n");
-        write(&home.join("plugins/@a/b.afkd"), "token \"…\"\n");
+        write(&home.join("plugins/@a/b.afk"), "token \"…\"\n");
         write(
             &home.join("plugins/@a/b/afkd-plugin.toml"),
             "name = \"b\"\n",
@@ -1850,16 +1850,16 @@ mod tests {
         assert_eq!(
             left,
             [
-                "daemon.afkd",
+                "daemon.afk",
                 "plugins",
                 "plugins/@a",
-                "plugins/@a/b.afkd",
+                "plugins/@a/b.afk",
                 "skills",
                 "skills/review",
                 "skills/review/SKILL.md",
             ]
         );
-        // `daemon.afkd`, `SKILL.md` and `b.afkd`: only what the other items leave.
+        // `daemon.afk`, `SKILL.md` and `b.afk`: only what the other items leave.
         assert_eq!(config.bytes, 14 + 9 + 12);
         let _ = remove_item(config);
         assert!(!home.exists());
@@ -1906,7 +1906,7 @@ mod tests {
             &plugins.join("@kept/tracker/afkd-plugin.toml"),
             "name = \"tracker\"\n",
         );
-        write(&plugins.join("@kept/tracker.afkd"), "board \"週報\"\n");
+        write(&plugins.join("@kept/tracker.afk"), "board \"週報\"\n");
         write(
             &plugins.join("@gone/broken/afkd-plugin.toml"),
             "[[[ not a manifest\n",
@@ -1918,9 +1918,9 @@ mod tests {
             .contains(&plugins.join("@gone/broken").display().to_string()));
         assert!(item.notes[0].contains("afkd itself is going away"));
         let _ = remove_item(item);
-        assert_eq!(walk(&plugins), ["@kept", "@kept/tracker.afkd"]);
+        assert_eq!(walk(&plugins), ["@kept", "@kept/tracker.afk"]);
 
-        std::fs::remove_file(plugins.join("@kept/tracker.afkd")).expect("rm settings");
+        std::fs::remove_file(plugins.join("@kept/tracker.afk")).expect("rm settings");
         write(&plugins.join("@kept/tracker/afkd-plugin.toml"), "");
         let _ = remove_item(self::item(&survey_at(layout), &ItemKind::Plugins));
         assert!(!plugins.exists(), "an empty scope and root go");

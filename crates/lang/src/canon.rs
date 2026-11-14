@@ -91,7 +91,7 @@ mod tests {
         worker: &[(&str, &str)],
     ) -> Config {
         let mut cfg = testload::v2(&[(
-            "daemon.afkd",
+            "daemon.afk",
             "import \"afkd\"\nimport \"service:manual\"\nimport \"agent:claude\"\n\ncoder :: claude.agent()\n\na :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo x\n  }\n}\n",
         )]);
         cfg.services[0].trigger.kind = kind.to_owned();

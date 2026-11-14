@@ -1,3 +1,0 @@
-/* notes */ package notes // error: a file's package is its directory; delete this line // hint: without it, the file goes on with `import "agent:claude"` (plugins/@local/notes/agents.afkd:2)
-import "agent:claude"
-triage :: claude.agent(model="opus")

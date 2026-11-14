@@ -392,7 +392,7 @@ fn each_twin_gives_what_the_engine_gives() {
             stand_in(proc, &args)
         })
         .unwrap_or_else(|| panic!("{shown}: the twin gave nothing"));
-        let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 3);
+        let mut frame = Frame::new(PathBuf::from("daemon.afk"), 3);
         let engine = evaluator.eval(&mut frame, &expr, &ctx);
         match (twin, engine) {
             // Debug tells `-0.0` from `0.0`, which `==` does not.
@@ -402,7 +402,7 @@ fn each_twin_gives_what_the_engine_gives() {
                 "{shown}"
             ),
             (Err(twin), Err(engine)) => {
-                assert_eq!(format!("daemon.afkd:3: {twin}"), engine.reason, "{shown}");
+                assert_eq!(format!("daemon.afk:3: {twin}"), engine.reason, "{shown}");
             }
             (twin, engine) => panic!("{shown}: the twin gave {twin:?}, the engine {engine:?}"),
         }

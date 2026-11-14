@@ -1,2 +1,2 @@
 before
-fail: daemon.afkd:10: failed
+fail: daemon.afk:10: failed

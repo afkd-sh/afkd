@@ -5574,7 +5574,7 @@ mod tests {
                 cards.push(card("w.2", Badge::Idle, None));
             }
             cards.push(card("solo", badge, Some(0)));
-            let m = DashboardModel::seed("daemon.afkd", started, cards);
+            let m = DashboardModel::seed("daemon.afk", started, cards);
             let kind = |name: &str| {
                 let row_card = m.row_card(name).expect("the row card");
                 service_row(&m, row_card, "", NameStyle::Qualified, now).kind

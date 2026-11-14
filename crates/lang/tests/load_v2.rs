@@ -1,7 +1,7 @@
 //! `load_v2` (lang-v2 §21.3): a v2 tree loaded into the collecting load's outcome, each
 //! diagnostic carried rendered in the §18.1 shape — the load's and the checker's, and a
 //! lowering error too — and the files it read listed `main` first, with every plugin import
-//! they write. An entry that is missing or not named `.afkd` is refused before anything
+//! they write. An entry that is missing or not named `.afk` is refused before anything
 //! is read.
 
 use std::collections::BTreeMap;
@@ -32,9 +32,9 @@ impl Schemas for NoPlugins {
     }
 }
 
-/// `files` written under a fresh directory, loaded from its `daemon.afkd`.
+/// `files` written under a fresh directory, loaded from its `daemon.afk`.
 fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
-    load_entry(files, "daemon.afkd")
+    load_entry(files, "daemon.afk")
 }
 
 /// `files` written under a fresh directory, loaded from the entry file `entry`.
@@ -115,10 +115,10 @@ const TOOLS: &str =
 #[test]
 fn a_clean_tree_lowers_and_lists_main_first() {
     let (dir, outcome) = load(&[
-        ("daemon.afkd", MAIN),
-        ("tools/tools.afkd", TOOLS),
-        ("aaa.afkd", "\n"),
-        ("aa/stray.afkd", "\n"),
+        ("daemon.afk", MAIN),
+        ("tools/tools.afk", TOOLS),
+        ("aaa.afk", "\n"),
+        ("aa/stray.afk", "\n"),
     ]);
     let root = dir.path();
     // `main`'s files lead, the entry file first even where a sibling sorts ahead of it;
@@ -127,9 +127,9 @@ fn a_clean_tree_lowers_and_lists_main_first() {
     assert_eq!(
         outcome.files,
         [
-            root.join("daemon.afkd"),
-            root.join("aaa.afkd"),
-            root.join("tools/tools.afkd")
+            root.join("daemon.afk"),
+            root.join("aaa.afk"),
+            root.join("tools/tools.afk")
         ]
     );
     assert!(!outcome.stopped_early);
@@ -149,15 +149,15 @@ fn a_nested_package_lowers_under_its_last_segment() {
     // its package's group.
     let (dir, outcome) = load(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             "import \"shared\"; import \"afkd\"; import \"service:manual\"\nimport \"clients/acme\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 監視\n  }\n}\n",
         ),
         (
-            "shared/queues.afkd",
+            "shared/queues.afk",
             "import \"afkd\"; import \"service:manual\"\nx :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo shared\n  }\n}\n",
         ),
         (
-            "clients/acme/請求.afkd",
+            "clients/acme/請求.afk",
             "import \"afkd\"; import \"service:interval\"\ny :: service(interval) {\n  every 1h\n  description \"Acme — 請求書の送付\"\n  on_run proc(run: afkd.Run) {\n    $ echo acme\n  }\n}\n",
         ),
     ]);
@@ -167,9 +167,9 @@ fn a_nested_package_lowers_under_its_last_segment() {
     assert_eq!(
         outcome.files,
         [
-            root.join("daemon.afkd"),
-            root.join("clients/acme/請求.afkd"),
-            root.join("shared/queues.afkd")
+            root.join("daemon.afk"),
+            root.join("clients/acme/請求.afk"),
+            root.join("shared/queues.afk")
         ]
     );
     let config = outcome.config.expect("a clean tree lowers");
@@ -187,9 +187,9 @@ fn a_nested_package_lowers_under_its_last_segment() {
 #[test]
 fn a_warning_is_carried_as_its_rules_finding_at_its_file() {
     let (dir, outcome) = load(&[
-        ("daemon.afkd", MAIN),
-        ("tools/tools.afkd", TOOLS),
-        ("媒体.afkd", "hold :: queue { capacity 0 }\n"),
+        ("daemon.afk", MAIN),
+        ("tools/tools.afk", TOOLS),
+        ("媒体.afk", "hold :: queue { capacity 0 }\n"),
     ]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert!(outcome.config.is_some());
@@ -203,11 +203,11 @@ fn a_warning_is_carried_as_its_rules_finding_at_its_file() {
         panic!("one lint finding: {:?}", outcome.lints)
     };
     assert_eq!(*lint, Lint::PausedQueue);
-    assert_eq!(*file, dir.path().join("媒体.afkd"));
+    assert_eq!(*file, dir.path().join("媒体.afk"));
     // The rule's name leads the message, in the text form and the JSON one.
     assert!(
         rendered.starts_with(
-            "媒体.afkd:1:26: warning: paused-queue: queue \"hold\" is paused at capacity 0\n"
+            "媒体.afk:1:26: warning: paused-queue: queue \"hold\" is paused at capacity 0\n"
         ),
         "{rendered}"
     );
@@ -222,11 +222,11 @@ fn a_warning_is_carried_as_its_rules_finding_at_its_file() {
 fn every_error_comes_back_in_file_order() {
     let (dir, outcome) = load(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             "import \"afkd\"; import \"service:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    n := 1 + \"x\"\n  }\n}\n",
         ),
         (
-            "tools/tools.afkd",
+            "tools/tools.afk",
             "import \"afkd\"; import \"service:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    $ echo beat\n  }\n}\n",
         ),
     ]);
@@ -240,9 +240,9 @@ fn every_error_comes_back_in_file_order() {
     assert_eq!(
         located,
         [
-            (format!("{}:7", root.join("daemon.afkd").display()), Some(7)),
+            (format!("{}:7", root.join("daemon.afk").display()), Some(7)),
             (
-                format!("{}:4", root.join("tools/tools.afkd").display()),
+                format!("{}:4", root.join("tools/tools.afk").display()),
                 Some(4)
             ),
         ]
@@ -251,7 +251,7 @@ fn every_error_comes_back_in_file_order() {
         panic!("a v2 fault: {:?}", outcome.errors[1])
     };
     assert!(
-        rendered.starts_with("tools/tools.afkd:4:3: error: unknown setting \"evrey\""),
+        rendered.starts_with("tools/tools.afk:4:3: error: unknown setting \"evrey\""),
         "{rendered}"
     );
     assert!(
@@ -267,11 +267,11 @@ fn every_plugin_import_is_recorded_at_its_file_and_line_errors_or_not() {
     // plugin no differently, and a std or package import is not a plugin import.
     let (dir, outcome) = load(&[
         (
-            "daemon.afkd",
+            "daemon.afk",
             "import \"afkd\"; import \"service:manual\"\n\nimport \"@local/notes\"\nimport \"tools\"\n\n// 日本語のコメント\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo hi\n  }\n}\n",
         ),
         (
-            "tools/tools.afkd",
+            "tools/tools.afk",
             "import \"afkd\"\n\n\nimport \"@acme/linear-tracker\" as tracker\nimport \"@local/notes\"\n",
         ),
     ]);
@@ -289,9 +289,9 @@ fn every_plugin_import_is_recorded_at_its_file_and_line_errors_or_not() {
     assert_eq!(
         outcome.imports,
         [
-            edge("daemon.afkd", 3, "@local/notes"),
-            edge("tools/tools.afkd", 4, "@acme/linear-tracker"),
-            edge("tools/tools.afkd", 5, "@local/notes"),
+            edge("daemon.afk", 3, "@local/notes"),
+            edge("tools/tools.afk", 4, "@acme/linear-tracker"),
+            edge("tools/tools.afk", 5, "@local/notes"),
         ]
     );
 }
@@ -301,21 +301,21 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
     // Text the runtime would read as a run reference checks clean but cannot be lowered;
     // it still comes back with its file's source line and carets.
     let (dir, outcome) = load(&[(
-        "daemon.afkd",
+        "daemon.afk",
         "import \"afkd\"; import \"service:manual\"\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
     )]);
     assert!(outcome.config.is_none());
     let [finding] = outcome.errors.as_slice() else {
         panic!("one lowering error: {:?}", outcome.errors)
     };
-    assert_eq!(finding.file, dir.path().join("daemon.afkd"));
+    assert_eq!(finding.file, dir.path().join("daemon.afk"));
     let ConfigError::Lang { rendered, line, .. } = &finding.error else {
         panic!("a v2 fault: {finding:?}")
     };
     assert_eq!(*line, 4);
     assert_eq!(
         rendered,
-        "daemon.afkd:4:3: error: description: the text \"keep @{run:name} ✓ literal\" holds @{run:, which the runtime would read as a run reference\n  description \"keep @{run:name} ✓ literal\"\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+        "daemon.afk:4:3: error: description: the text \"keep @{run:name} ✓ literal\" holds @{run:, which the runtime would read as a run reference\n  description \"keep @{run:name} ✓ literal\"\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
     );
 }
 
@@ -326,7 +326,7 @@ fn a_lowering_error_names_a_renamed_key_as_written() {
     const FSWATCH: &str = "import \"afkd\"; import \"service:fswatch\"\n\nwatch :: service(fswatch) {\n  paths \"docs\"\n  match \"文書/@{run:x}/*.md\"\n  on_run proc(run: afkd.Run, changes: List[str]) {\n    $ true\n  }\n}\n";
     const WEBHOOK: &str = "import \"afkd\"; import \"service:webhook\"\n\ndeploy :: service(webhook) {\n  secret \"@{run:x}-0123456789abcdef0123456789abcdef\"\n  on_run proc(run: afkd.Run, request: webhook.Request) {\n    $ true\n  }\n}\n";
     for (text, written, lowered) in [(FSWATCH, "match", "glob"), (WEBHOOK, "secret", "id")] {
-        let (_dir, outcome) = load(&[("daemon.afkd", text)]);
+        let (_dir, outcome) = load(&[("daemon.afk", text)]);
         let (errors, warnings) = headlines(&outcome);
         let [error] = errors.as_slice() else {
             panic!("{written}: one lowering error: {errors:?}")
@@ -345,16 +345,16 @@ fn a_lowering_error_names_a_renamed_key_as_written() {
     }
 }
 
-/// An entry whose name does not end in `.afkd` is refused by name before it is read
+/// An entry whose name does not end in `.afk` is refused by name before it is read
 /// (§2.1): a v1 `afkd.conf` is, and so is a `.conf` holding valid v2 text, with the
 /// unicode it would have rendered.
 #[test]
 fn an_entry_not_named_afkd_is_refused_before_it_is_read() {
     const V1: &str = "# 監視 — the old language\nservice hello {\n  trigger interval { every 1m }\n  run { run_cmd \"echo 日本\" }\n}\n";
     for (name, text) in [("afkd.conf", V1), ("daemon.conf", MAIN), ("daemon", MAIN)] {
-        let (dir, outcome) = load_entry(&[(name, text), ("tools/tools.afkd", TOOLS)], name);
+        let (dir, outcome) = load_entry(&[(name, text), ("tools/tools.afk", TOOLS)], name);
         match refused(outcome) {
-            ConfigError::NotAfkdFile { path } => assert_eq!(path, dir.path().join(name)),
+            ConfigError::NotAfkFile { path } => assert_eq!(path, dir.path().join(name)),
             other => panic!("{name}: {other:?}"),
         }
     }
@@ -371,15 +371,15 @@ fn a_missing_entry_is_read_main_config() {
         let (dir, outcome) = load(files);
         match refused(outcome) {
             ConfigError::ReadMainConfig { path } => {
-                assert_eq!(path, dir.path().join("daemon.afkd"));
+                assert_eq!(path, dir.path().join("daemon.afk"));
             }
             other => panic!("{other:?}"),
         }
     }
     // A directory named like the entry is not a file either.
-    let (dir, outcome) = load(&[("daemon.afkd/x.afkd", "\n")]);
+    let (dir, outcome) = load(&[("daemon.afk/x.afk", "\n")]);
     match refused(outcome) {
-        ConfigError::ReadMainConfig { path } => assert_eq!(path, dir.path().join("daemon.afkd")),
+        ConfigError::ReadMainConfig { path } => assert_eq!(path, dir.path().join("daemon.afk")),
         other => panic!("{other:?}"),
     }
 }
@@ -436,8 +436,8 @@ fn service_names(outcome: &LoadOutcome) -> Vec<String> {
 #[test]
 fn a_file_with_main_and_services_runs_by_hand_as_a_script() {
     let (dir, outcome) = load_entry_as(
-        &[("m.afkd", MIXED), ("broken.afkd", "x :: {{{ 未完\n")],
-        "m.afkd",
+        &[("m.afk", MIXED), ("broken.afk", "x :: {{{ 未完\n")],
+        "m.afk",
         true,
     );
     let (errors, warnings) = headlines(&outcome);
@@ -449,25 +449,22 @@ fn a_file_with_main_and_services_runs_by_hand_as_a_script() {
             "pool is a service and is skipped when the file runs as a script",
         ]
     );
-    assert_eq!(outcome.files, [dir.path().join("m.afkd")]);
+    assert_eq!(outcome.files, [dir.path().join("m.afk")]);
     let config = outcome.config.expect("a script lowers");
     assert!(config.main.is_some(), "a script's main is lowered");
 }
 
-/// The same file loaded by the daemon, as an entry named anything or as `daemon.afkd`, is
+/// The same file loaded by the daemon, as an entry named anything or as `daemon.afk`, is
 /// a daemon config (§3.7): its services load, its siblings are read, `main` is a proc
 /// nobody calls, and nothing is reported.
 #[test]
 fn a_file_with_main_and_services_loads_as_a_daemon_config() {
-    for entry in ["m.afkd", "daemon.afkd"] {
-        let (dir, outcome) = load_entry(&[(entry, MIXED), ("x.afkd", "LIMIT :: 3\n")], entry);
+    for entry in ["m.afk", "daemon.afk"] {
+        let (dir, outcome) = load_entry(&[(entry, MIXED), ("x.afk", "LIMIT :: 3\n")], entry);
         let (errors, warnings) = headlines(&outcome);
         assert!(errors.is_empty(), "{entry}: {errors:?}");
         assert!(warnings.is_empty(), "{entry}: {warnings:?}");
-        assert!(
-            outcome.files.contains(&dir.path().join("x.afkd")),
-            "{entry}"
-        );
+        assert!(outcome.files.contains(&dir.path().join("x.afk")), "{entry}");
         assert_eq!(
             service_names(&outcome),
             ["tick", "pool.0", "pool.1", "pool.2"],
@@ -483,7 +480,7 @@ fn a_file_with_main_and_services_loads_as_a_daemon_config() {
 fn a_scripts_service_errors_are_the_daemons() {
     let text = "import \"afkd\"; import \"service:interval\"\n\nmain :: proc(args: List[str]) {\n}\n\nodd :: service(nope) {\n}\n\nbeat :: service(interval) {\n  on_run proc(run: afkd.Run) {\n    $ echo 鼓動\n  }\n}\n";
     let errors = |by_hand| {
-        let (_, outcome) = load_entry_as(&[("m.afkd", text)], "m.afkd", by_hand);
+        let (_, outcome) = load_entry_as(&[("m.afk", text)], "m.afk", by_hand);
         let mut errors = headlines(&outcome).0;
         errors.sort();
         errors
@@ -509,7 +506,7 @@ fn a_mixed_files_daemon_calls_take_names_as_strings() {
         "other is a service and is skipped when the file runs as a script",
     ];
     for by_hand in [false, true] {
-        let (_, outcome) = load_entry_as(&[("m.afkd", text)], "m.afkd", by_hand);
+        let (_, outcome) = load_entry_as(&[("m.afk", text)], "m.afk", by_hand);
         let (errors, warnings) = headlines(&outcome);
         assert!(errors.is_empty(), "by hand {by_hand}: {errors:?}");
         let expected: &[&str] = if by_hand { &skipped } else { &[] };
@@ -519,7 +516,7 @@ fn a_mixed_files_daemon_calls_take_names_as_strings() {
     let bare = text
         .replace("(\"tick\")", "(tick)")
         .replace("(\"other\")", "(other)");
-    let (_, outcome) = load_entry_as(&[("m.afkd", &bare)], "m.afkd", false);
+    let (_, outcome) = load_entry_as(&[("m.afk", &bare)], "m.afk", false);
     let (errors, _) = headlines(&outcome);
     assert_eq!(
         errors,
@@ -533,7 +530,7 @@ fn a_mixed_files_daemon_calls_take_names_as_strings() {
     );
 
     // Run by hand, a name outside the skipped services is the script's error alone.
-    let (_, outcome) = load_entry_as(&[("m.afkd", &bare)], "m.afkd", true);
+    let (_, outcome) = load_entry_as(&[("m.afk", &bare)], "m.afk", true);
     let (errors, warnings) = headlines(&outcome);
     assert_eq!(
         errors,
@@ -553,7 +550,7 @@ fn a_mixed_files_daemon_calls_take_names_as_strings() {
 #[test]
 fn a_mixed_script_still_declares_no_queue_or_daemon_block() {
     let text = format!("{MIXED}\nheavy :: queue {{ capacity 1 }}\n\ndaemon {{\n}}\n");
-    let (_, outcome) = load_entry_as(&[("m.afkd", &text)], "m.afkd", true);
+    let (_, outcome) = load_entry_as(&[("m.afk", &text)], "m.afk", true);
     assert_eq!(
         headlines(&outcome).0,
         [
@@ -561,7 +558,7 @@ fn a_mixed_script_still_declares_no_queue_or_daemon_block() {
             "a script cannot declare a daemon block"
         ]
     );
-    let (_, outcome) = load_entry(&[("m.afkd", &text)], "m.afkd");
+    let (_, outcome) = load_entry(&[("m.afk", &text)], "m.afk");
     let (errors, warnings) = headlines(&outcome);
     assert!(errors.is_empty(), "{errors:?}");
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -574,7 +571,7 @@ const DAEMON: &str = "import \"afkd\"; import \"service:manual\"\n\nhello :: ser
 const A_FILE: &str = "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: List[str]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\na_svc :: service(manual) {\n  description \"一つ目 — the first installed file, its run a long line of 日本語\"\n  on_run proc(run: afkd.Run) {\n    $ echo a\n  }\n}\n";
 
 /// Another installed script, its `main` further down and defining a proc it calls.
-const B_FILE: &str = "// 二つ目のスクリプト\n// installed beside a.afkd\nimport \"afkd\"; import \"service:manual\"\n\nb_svc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo b\n  }\n}\n\nmain :: proc(args: List[str]) {\n  poke :: proc() {\n    $ echo \"突く\"\n  }\n  poke()\n}\n";
+const B_FILE: &str = "// 二つ目のスクリプト\n// installed beside a.afk\nimport \"afkd\"; import \"service:manual\"\n\nb_svc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo b\n  }\n}\n\nmain :: proc(args: List[str]) {\n  poke :: proc() {\n    $ echo \"突く\"\n  }\n  poke()\n}\n";
 
 /// The 1-based line of `text`'s first top-level `main ::`.
 fn main_line(text: &str) -> usize {
@@ -600,17 +597,13 @@ fn named_procs(outcome: &LoadOutcome, workflow: &str) -> Vec<String> {
         .collect()
 }
 
-/// Each file of package main may declare its own `main` (§3.7): a config of `daemon.afkd`
+/// Each file of package main may declare its own `main` (§3.7): a config of `daemon.afk`
 /// and two installed files, each with `main` and a service, loads with nothing
 /// reported. Every service lowers, the daemon has no entry `main`, and each `main` is a
 /// workflow of its own.
 #[test]
 fn two_files_of_main_each_declare_their_own_main() {
-    let (_, outcome) = load(&[
-        ("daemon.afkd", DAEMON),
-        ("a.afkd", A_FILE),
-        ("b.afkd", B_FILE),
-    ]);
+    let (_, outcome) = load(&[("daemon.afk", DAEMON), ("a.afk", A_FILE), ("b.afk", B_FILE)]);
     let (errors, warnings) = headlines(&outcome);
     assert!(errors.is_empty(), "{errors:?}");
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -646,7 +639,7 @@ fn a_files_main_is_named_only_in_its_own_file() {
         "{A_FILE}\nrerun :: proc() {{\n  main([\"再\"])\n}}\n\nF :: main\n\nagain :: proc() {{\n  F([\"又\"])\n}}\n"
     );
     let b = format!("{B_FILE}\npoke2 :: proc() {{\n  main([])\n}}\n");
-    let (_, outcome) = load(&[("daemon.afkd", DAEMON), ("a.afkd", &a), ("b.afkd", &b)]);
+    let (_, outcome) = load(&[("daemon.afk", DAEMON), ("a.afk", &a), ("b.afk", &b)]);
     let (errors, warnings) = headlines(&outcome);
     assert!(errors.is_empty(), "{errors:?}");
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -656,16 +649,16 @@ fn a_files_main_is_named_only_in_its_own_file() {
 
     // A file of package main that declares none cannot name another's.
     let go = "go :: proc() {\n  main([\"行く\"])\n}\n";
-    let at_a = format!("(a.afkd:{})", main_line(A_FILE));
+    let at_a = format!("(a.afk:{})", main_line(A_FILE));
     for (files, file) in [
-        (vec![("daemon.afkd", DAEMON), ("c.afkd", go)], "c.afkd:2:3"),
+        (vec![("daemon.afk", DAEMON), ("c.afk", go)], "c.afk:2:3"),
         (
-            vec![("daemon.afkd", &*format!("{DAEMON}\n{go}"))],
-            "daemon.afkd:10:3",
+            vec![("daemon.afk", &*format!("{DAEMON}\n{go}"))],
+            "daemon.afk:10:3",
         ),
     ] {
         let mut files = files;
-        files.extend([("a.afkd", A_FILE), ("b.afkd", B_FILE)]);
+        files.extend([("a.afk", A_FILE), ("b.afk", B_FILE)]);
         let (_, outcome) = load(&files);
         assert_eq!(
             headlines(&outcome).0,
@@ -691,16 +684,16 @@ fn a_files_main_is_named_only_in_its_own_file() {
         );
     }
 
-    let (_, outcome) = load(&[("daemon.afkd", DAEMON), ("c.afkd", go)]);
+    let (_, outcome) = load(&[("daemon.afk", DAEMON), ("c.afk", go)]);
     assert_eq!(headlines(&outcome).0, ["unknown name \"main\""]);
 }
 
-/// The one error `files` load with, `daemon.afkd` among them, as its file and headline.
+/// The one error `files` load with, `daemon.afk` among them, as its file and headline.
 #[track_caller]
 fn one_error(files: &[(&str, &str)], file: &str, headline: &str) {
     let mut files = files.to_vec();
-    if files.iter().all(|(f, _)| *f != "daemon.afkd") {
-        files.push(("daemon.afkd", DAEMON));
+    if files.iter().all(|(f, _)| *f != "daemon.afk") {
+        files.push(("daemon.afk", DAEMON));
     }
     let names: Vec<&str> = files.iter().map(|(f, _)| *f).collect();
     let (_, outcome) = load(&files);
@@ -725,39 +718,35 @@ fn other_duplicates_in_package_main_are_still_declared_twice() {
     let a_limit = format!("{A_FILE}\nLIMIT :: 1\n");
     let b_limit = format!("{B_FILE}\nLIMIT :: 2\n");
     let limit = "\"LIMIT\" is declared twice in package main";
-    one_error(
-        &[("a.afkd", &a_limit), ("b.afkd", &b_limit)],
-        "b.afkd",
-        limit,
-    );
+    one_error(&[("a.afk", &a_limit), ("b.afk", &b_limit)], "b.afk", limit);
 
     let manual_main =
         "main :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 主\n  }\n}\n";
     let daemon_main = format!("{DAEMON}\n{manual_main}");
     one_error(
-        &[("daemon.afkd", &daemon_main), ("a.afkd", A_FILE)],
-        "a.afkd",
+        &[("daemon.afk", &daemon_main), ("a.afk", A_FILE)],
+        "a.afk",
         twice,
     );
     let z_main = format!("import \"afkd\"; import \"service:manual\"\n\n{manual_main}");
-    one_error(&[("a.afkd", A_FILE), ("z.afkd", &z_main)], "z.afkd", twice);
+    one_error(&[("a.afk", A_FILE), ("z.afk", &z_main)], "z.afk", twice);
 
     let two_mains = format!("{A_FILE}\nmain :: proc() {{\n  $ echo 二度目\n}}\n");
-    one_error(&[("a.afkd", &two_mains)], "a.afkd", twice);
+    one_error(&[("a.afk", &two_mains)], "a.afk", twice);
 
     let daemon_case = format!("{DAEMON}\nMAIN :: 1\n");
     one_error(
-        &[("daemon.afkd", &daemon_case), ("a.afkd", A_FILE)],
-        "a.afkd",
+        &[("daemon.afk", &daemon_case), ("a.afk", A_FILE)],
+        "a.afk",
         case,
     );
     one_error(
         &[
-            ("daemon.afkd", &daemon_case),
-            ("a.afkd", A_FILE),
-            ("b.afkd", B_FILE),
+            ("daemon.afk", &daemon_case),
+            ("a.afk", A_FILE),
+            ("b.afk", B_FILE),
         ],
-        "a.afkd",
+        "a.afk",
         case,
     );
 }
@@ -767,15 +756,15 @@ fn a_tree_held_in_memory_loads_with_its_imports_resolved_among_its_own_files() {
     let outcome = load_memory(
         &[
             (
-                "daemon.afkd",
+                "daemon.afk",
                 "import \"afkd\"; import \"service:manual\"\nimport \"jobs\"\n\n// 監視 — the configuration\ncloud_ticker :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo \"監視 #{run.id}\"\n  }\n}\n",
             ),
             (
-                "jobs/jobs.afkd",
+                "jobs/jobs.afk",
                 "import \"afkd\"; import \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
             ),
         ],
-        "daemon.afkd",
+        "daemon.afk",
     );
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     let config = outcome.config.expect("the tree loads");
@@ -784,10 +773,7 @@ fn a_tree_held_in_memory_loads_with_its_imports_resolved_among_its_own_files() {
     assert_eq!(names, ["cloud_ticker", "jobs.nightly"]);
     assert_eq!(
         outcome.files,
-        [
-            PathBuf::from("daemon.afkd"),
-            PathBuf::from("jobs/jobs.afkd")
-        ]
+        [PathBuf::from("daemon.afk"), PathBuf::from("jobs/jobs.afk")]
     );
 }
 
@@ -795,15 +781,15 @@ fn a_tree_held_in_memory_loads_with_its_imports_resolved_among_its_own_files() {
 fn a_tree_held_in_memory_never_reads_the_disk() {
     // No entry in the map is one refusal, though the process's directory may hold anything.
     let missing = refused(load_memory(
-        &[("jobs/jobs.afkd", "// ジョブ\n")],
-        "daemon.afkd",
+        &[("jobs/jobs.afk", "// ジョブ\n")],
+        "daemon.afk",
     ));
     assert!(
-        matches!(&missing, ConfigError::ReadMainConfig { path } if path == Path::new("daemon.afkd")),
+        matches!(&missing, ConfigError::ReadMainConfig { path } if path == Path::new("daemon.afk")),
         "{missing:?}"
     );
     // This crate's own fixture is on disk beside the test, and still not read.
-    let fixture = "tests/fixtures/wide_v2.afkd";
+    let fixture = "tests/fixtures/wide_v2.afk";
     assert!(Path::new(fixture).is_file(), "the fixture is on disk");
     assert!(matches!(
         refused(load_memory(&[], fixture)),
@@ -811,8 +797,8 @@ fn a_tree_held_in_memory_never_reads_the_disk() {
     ));
     // A package that is only on disk is not found from memory.
     let outcome = load_memory(
-        &[("tests/daemon.afkd", "import \"fixtures\"\n")],
-        "tests/daemon.afkd",
+        &[("tests/daemon.afk", "import \"fixtures\"\n")],
+        "tests/daemon.afk",
     );
     let headlines: Vec<String> = outcome
         .errors

@@ -579,7 +579,7 @@ nightly :: service(interval) {
   }
 }
 "#;
-        let mut config = crate::testload::v2(&[("daemon.afkd", src)]);
+        let mut config = crate::testload::v2(&[("daemon.afk", src)]);
         let title = |text: &str| {
             vec![(
                 "title".to_owned(),

@@ -1,2 +1,2 @@
 2 rows — 日本 ✓
-fail: daemon.afkd:8: csv.decode_rows: invalid separator ";;": the separator is one character other than a quote or a line break
+fail: daemon.afk:8: csv.decode_rows: invalid separator ";;": the separator is one character other than a quote or a line break

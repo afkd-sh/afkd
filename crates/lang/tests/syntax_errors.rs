@@ -293,7 +293,7 @@ fn a_settings_file_list_ending_in_a_comma_no_item_follows() {
         .collect();
     assert_eq!(
         rendered,
-        r#"kanban/kanban.afkd:1:9: error: the list after `quit` ends in `,`, but no item follows
+        r#"kanban/kanban.afk:1:9: error: the list after `quit` ends in `,`, but no item follows
 quit "q",
         ^
   hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there

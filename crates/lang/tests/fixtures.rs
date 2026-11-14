@@ -15,10 +15,10 @@ use afkd_lang::{parse, Parsed};
 
 use crate::support::{self, assert_typecheck, config_dir, provider};
 
-const MAIN: &str = include_str!("fixtures/selfdev/daemon.afkd");
-const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.afkd");
-const SELFDEV: &str = include_str!("fixtures/selfdev/selfdev/selfdev.afkd");
-const BEFORE_AFTER: &str = include_str!("fixtures/before_after.afkd");
+const MAIN: &str = include_str!("fixtures/selfdev/daemon.afk");
+const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.afk");
+const SELFDEV: &str = include_str!("fixtures/selfdev/selfdev/selfdev.afk");
+const BEFORE_AFTER: &str = include_str!("fixtures/before_after.afk");
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -436,7 +436,7 @@ fn the_before_and_after_example_parses_clean() {
 
 #[test]
 fn the_before_and_after_example_type_checks_clean() {
-    let dir = config_dir(&[("daemon.afkd", BEFORE_AFTER)]);
+    let dir = config_dir(&[("daemon.afk", BEFORE_AFTER)]);
     assert_typecheck(dir.path(), &[], &[], "");
 }
 
@@ -452,20 +452,20 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
 
     // The same tree with `board` dropped from `develop`: the pass above is not vacuous.
     let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
-    let selfdev = read("selfdev/selfdev.afkd");
+    let selfdev = read("selfdev/selfdev.afk");
     let without_board = selfdev.replacen("  board        KANBAN_BOARD\n", "", 1);
     assert_ne!(selfdev, without_board);
     let dir = config_dir(&[
-        ("daemon.afkd", &read("daemon.afkd")),
-        ("shared/queues.afkd", &read("shared/queues.afkd")),
-        ("selfdev/selfdev.afkd", &without_board),
+        ("daemon.afk", &read("daemon.afk")),
+        ("shared/queues.afk", &read("shared/queues.afk")),
+        ("selfdev/selfdev.afk", &without_board),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_typecheck(
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r#"selfdev/selfdev.afkd:175:1: error: missing required setting "board" for service(kanban)
+        r#"selfdev/selfdev.afk:175:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"

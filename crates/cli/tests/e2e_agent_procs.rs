@@ -164,7 +164,7 @@ impl Place {
 
     /// Starts the afkd binary at `bin` as a daemon running `config`.
     fn daemon(&self, bin: &Path, config: &str) -> Daemon {
-        let config_path = daemon_afkd(self.home.path());
+        let config_path = daemon_afk(self.home.path());
         std::fs::create_dir_all(config_path.parent().expect("a parent")).expect("mk config dir");
         std::fs::write(&config_path, self.fill(config)).expect("write the config");
         let path = self.path();
@@ -455,7 +455,7 @@ fn a_script_serves_its_tools_with_no_daemon() {
     let place = Place::new();
     served_calls(&place, "served");
     let source = place.script(
-        "served.afkd",
+        "served.afk",
         &script(PROCS, &SERVED_BODY.replace("NAME", "served")),
     );
     let out = place.run(&source);
@@ -490,7 +490,7 @@ fn a_service_serves_its_tools() {
         service("worker", "", &SERVED_BODY.replace("NAME", "served"))
     );
     place.serve(&config, &["worker.done.marker"]);
-    let source = daemon_afkd(place.home.path());
+    let source = daemon_afk(place.home.path());
     assert_served(&place, "served", &source.display().to_string(), &source);
 }
 
@@ -521,7 +521,7 @@ fn two_scripts_at_once_each_reach_only_their_own_tools() {
             "second"
         };
         whoami_calls(&place, name);
-        let source = place.script(&format!("{name}.afkd"), &script(&whoami(word), &body(name)));
+        let source = place.script(&format!("{name}.afk"), &script(&whoami(word), &body(name)));
         children.push((word, name, place.command(&source).spawn().expect("spawn")));
     }
     for (word, name, child) in children {
@@ -736,7 +736,7 @@ fn a_sandboxed_agent_with_network_off_reaches_its_tools() {
     };
 
     let source = place.script(
-        "jailed.afkd",
+        "jailed.afk",
         &script(
             JAILED_PROCS,
             &format!(
@@ -783,7 +783,7 @@ fn a_tool_proc_runs_in_the_callers_work_dir_and_env() {
     place.calls("service", &[], &[call(1, "where_am_i", &json!({}))]);
 
     let source = place.script(
-        "placed.afkd",
+        "placed.afk",
         &script(
             WHERE,
             &format!(
@@ -846,7 +846,7 @@ quick :: proc() -> str {
         &[call(1, "bounded", &json!({})), call(2, "quick", &json!({}))],
     );
     let source = place.script(
-        "bounded.afkd",
+        "bounded.afk",
         &script(
             procs,
             "checker := claude.agent[str](timeout=1m, tools=[ bounded, quick ])\nmatch checker(\"calls bounded\") {\n  .ok(v) => io.println(\"agent said #{v}\")\n  .err(e) => fail(e.message)\n}",
@@ -891,7 +891,7 @@ hold :: proc() -> str {
 "#;
     place.calls("hold", &["#hold 60"], &[call(1, "hold", &json!({}))]);
     let source = place.script(
-        "hold.afkd",
+        "hold.afk",
         &script(
             procs,
             "waiter := claude.agent[str](timeout=3s, tools=[ hold ])\nmatch waiter(\"calls hold\") {\n  .ok(v) => io.println(v)\n  .err(e) => io.println(\"agent: #{e.message}\")\n}",

@@ -79,7 +79,7 @@ fn a_steps_error_reads_against_the_block_not_the_frame() {
     let errors = errors_of(&found);
     assert_eq!(errors.len(), 1, "{}", rendered(&found));
     let error = errors[0];
-    assert_eq!(error.file.path(), "daemon.afkd");
+    assert_eq!(error.file.path(), "daemon.afk");
     assert_eq!(error.file.text(), STEPS, "the block's own text, no frame");
     let span = error.diagnostic.span;
     assert_eq!(&STEPS[span.start..span.end], "repyl");
@@ -88,9 +88,9 @@ fn a_steps_error_reads_against_the_block_not_the_frame() {
     assert_eq!((at.line, at.col), (9, 30));
     assert_eq!(
         error.diagnostic.render(&error.file),
-        "daemon.afkd:9:30: error: unknown name \"repyl\"\n  \
+        "daemon.afk:9:30: error: unknown name \"repyl\"\n  \
          .err(e) => fail(\"échec : #{repyl.message}\")\n                             ^^^^^\n  \
-         hint: did you mean \"reply\" (daemon.afkd:2)?\n"
+         hint: did you mean \"reply\" (daemon.afk:2)?\n"
     );
 }
 
@@ -130,7 +130,7 @@ fn a_trigger_s_format_errors_read_as_afkd_validate_s() {
     ];
     assert_eq!(errors.len(), want.len(), "{}", rendered(&found));
     for (error, (setting, value, message)) in errors.iter().zip(want) {
-        assert_eq!(error.file.path(), "daemon.afkd");
+        assert_eq!(error.file.path(), "daemon.afk");
         assert_eq!(
             error.file.text(),
             TRIGGERS,
@@ -160,7 +160,7 @@ fn a_hint_naming_a_frame_line_loses_it() {
     let text = rendered(&found);
     assert!(text.contains("did you mean \"cleanup\"?"), "{text}");
     assert!(
-        !text.contains("(daemon.afkd:"),
+        !text.contains("(daemon.afk:"),
         "a frame line leaked:\n{text}"
     );
 }
@@ -287,9 +287,9 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
 #[test]
 fn a_tree_diagnostic_keeps_its_own_file() {
     let input = Input::Tree(vec![
-        ("daemon.afkd".into(), "import \"tools\"\n".into()),
+        ("daemon.afk".into(), "import \"tools\"\n".into()),
         (
-            "tools/tools.afkd".into(),
+            "tools/tools.afk".into(),
             "// ツール\nimport \"afkd\"\nimport \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    frobnicate()\n  }\n}\n"
                 .into(),
         ),
@@ -297,7 +297,7 @@ fn a_tree_diagnostic_keeps_its_own_file() {
     let found = check(&input, &plugins());
     let errors = errors_of(&found);
     assert_eq!(errors.len(), 1, "{}", rendered(&found));
-    assert_eq!(errors[0].file.path(), "tools/tools.afkd");
+    assert_eq!(errors[0].file.path(), "tools/tools.afk");
     assert_eq!(
         errors[0]
             .file
@@ -313,7 +313,7 @@ fn a_companion_block_reads_as_the_companion_s_config_file() {
     let errors = errors_of(&found);
     assert_eq!(errors.len(), 1, "{}", rendered(&found));
     assert_eq!(errors[0].file.path(), fence::companion_path());
-    assert_eq!(fence::companion_path(), format!("plugins/{COMPANION}.afkd"));
+    assert_eq!(fence::companion_path(), format!("plugins/{COMPANION}.afk"));
     assert_eq!(
         errors[0]
             .file
@@ -361,7 +361,7 @@ fn every_finding_of_one_file_shares_its_one_source() {
             "import \"tools\"\nA :: 1_\nB :: 1_\n".to_owned(),
         ),
         (
-            "tools/tools.afkd".to_owned(),
+            "tools/tools.afk".to_owned(),
             "// ツール ✓\nC :: 1_\nD :: 1_\n".to_owned(),
         ),
     ];
@@ -372,7 +372,7 @@ fn every_finding_of_one_file_shares_its_one_source() {
     }
     assert_eq!(
         by_file.keys().copied().collect::<Vec<_>>(),
-        [ENTRY_FILE, "tools/tools.afkd"],
+        [ENTRY_FILE, "tools/tools.afk"],
         "{}",
         rendered(&found)
     );
@@ -382,7 +382,7 @@ fn every_finding_of_one_file_shares_its_one_source() {
     }
     assert_ne!(
         by_file[ENTRY_FILE][0].file.text().as_ptr(),
-        by_file["tools/tools.afkd"][0].file.text().as_ptr()
+        by_file["tools/tools.afk"][0].file.text().as_ptr()
     );
 
     for (shape, source) in [
@@ -499,8 +499,8 @@ fn a_check_answer_is_the_18_1_shape_with_byte_offsets() {
     let tree = serde_json::json!({
         "shape": "file",
         "files": [
-            { "path": "daemon.afkd", "source": "import \"tools\"\n" },
-            { "path": "tools/tools.afkd", "source": "LIMIT :: 3\n" },
+            { "path": "daemon.afk", "source": "import \"tools\"\n" },
+            { "path": "tools/tools.afk", "source": "LIMIT :: 3\n" },
         ],
     });
     assert_eq!(
@@ -569,27 +569,27 @@ fn a_malformed_check_request_is_answered_with_its_error() {
         ),
         (
             files(&[]),
-            "a tree's first file is its entry file, `daemon.afkd`",
+            "a tree's first file is its entry file, `daemon.afk`",
         ),
         (
-            files(&["tools/tools.afkd", "daemon.afkd"]),
+            files(&["tools/tools.afk", "daemon.afk"]),
             "a tree's first file is its entry file",
         ),
-        (files(&["daemon.afkd", "/etc/x.afkd"]), "it is absolute"),
+        (files(&["daemon.afk", "/etc/x.afk"]), "it is absolute"),
         (
-            files(&["daemon.afkd", "../x.afkd"]),
+            files(&["daemon.afk", "../x.afk"]),
             "it climbs out with `..`",
         ),
         (
-            files(&["daemon.afkd", "notes.md"]),
-            "it does not end in `.afkd`",
+            files(&["daemon.afk", "notes.md"]),
+            "it does not end in `.afk`",
         ),
         (
-            files(&["daemon.afkd", "daemon.afkd"]),
-            "`daemon.afkd` is in the tree twice",
+            files(&["daemon.afk", "daemon.afk"]),
+            "`daemon.afk` is in the tree twice",
         ),
         (
-            r#"{"shape":"file","files":[{"path":"daemon.afkd"}]}"#.to_owned(),
+            r#"{"shape":"file","files":[{"path":"daemon.afk"}]}"#.to_owned(),
             "each of `files` is `{path, source}`",
         ),
     ] {

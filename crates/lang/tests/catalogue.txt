@@ -1,2854 +1,2854 @@
 == lexer/continuation ==
-daemon.afkd:1:11: error: `\` continues a line only on a `$` line
+daemon.afk:1:11: error: `\` continues a line only on a `$` line
 X :: (1 + \
           ^
   hint: wrap an expression that spans lines in parentheses
 == lexer/shebang_off_line_one ==
-daemon.afkd:2:1: error: `#!` is only allowed as the first line of a file
+daemon.afk:2:1: error: `#!` is only allowed as the first line of a file
 #!/bin/sh
 ^^
   hint: delete it; only line 1 may start with `#!`
 == lexer/hash_comment ==
-daemon.afkd:1:1: error: `#` does not start a comment
+daemon.afk:1:1: error: `#` does not start a comment
 # a v1 comment
 ^
   hint: use `//`
 == lexer/unterminated_block_comment ==
-daemon.afkd:2:1: error: unterminated block comment
+daemon.afk:2:1: error: unterminated block comment
 /* never closed
 ^^
   hint: close it with `*/`; block comments nest, so every `/*` needs one
 == lexer/dollar_mid_line ==
-daemon.afkd:2:6: error: a `$` command must start its line or follow `:=`, `=`, `return` or `=>`
+daemon.afk:2:6: error: a `$` command must start its line or follow `:=`, `=`, `return` or `=>`
   if $ test -f x {
      ^
   hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
 == lexer/dollar_without_command ==
-daemon.afkd:2:3: error: a `$` line needs a command
+daemon.afk:2:3: error: a `$` line needs a command
   $
   ^
   hint: write the command after `$`, as in `$ make test`
 == lexer/unterminated_dollar_options ==
-daemon.afkd:2:3: error: unterminated `$(`
+daemon.afk:2:3: error: unterminated `$(`
   $(cd web && make
   ^^
   hint: close the options with `)` on the `$`'s line, as in `$(timeout=1h) make`; a command that starts with a subshell is written `$ (…)`, with a blank
 == lexer/unterminated_interpolation ==
-daemon.afkd:1:10: error: unterminated interpolation
+daemon.afk:1:10: error: unterminated interpolation
 X :: "媒体 #{Y"
            ^^
   hint: close it with `}` on the same line; `##{` writes a literal `#{`
 == lexer/unknown_escape ==
-daemon.afkd:1:10: error: unknown escape `\q`
+daemon.afk:1:10: error: unknown escape `\q`
 X :: "tab\q"
          ^^
   hint: the escapes are `\"`, `\\`, `\n` and `\t`
 == lexer/unterminated_string ==
-daemon.afkd:1:6: error: unterminated string
+daemon.afk:1:6: error: unterminated string
 X :: "媒体 never closed
      ^^^^^^^^^^^^^^^^^^
   hint: a "..." string ends on its own line; use a backtick string for multi-line text
 == lexer/backtick_in_interpolation ==
-daemon.afkd:1:11: error: a backtick string cannot appear inside `#{...}`
+daemon.afk:1:11: error: a backtick string cannot appear inside `#{...}`
 X :: "a #{`b`}"
           ^
   hint: bind the text to a local first, then interpolate the local
-daemon.afkd:1:12: error: unexpected `b` in interpolation
+daemon.afk:1:12: error: unexpected `b` in interpolation
 X :: "a #{`b`}"
            ^
   hint: an interpolation holds one expression
-daemon.afkd:1:13: error: a backtick string cannot appear inside `#{...}`
+daemon.afk:1:13: error: a backtick string cannot appear inside `#{...}`
 X :: "a #{`b`}"
             ^
   hint: bind the text to a local first, then interpolate the local
 == lexer/one_line_backtick ==
-daemon.afkd:1:6: error: a backtick string cannot open and close on one line
+daemon.afk:1:6: error: a backtick string cannot open and close on one line
 X :: `日本`
      ^^^^^^
   hint: use "..." for one line of text
 == lexer/opener_not_ending_its_line ==
-daemon.afkd:1:7: error: an opening fence must end its line
+daemon.afk:1:7: error: an opening fence must end its line
 X :: `review
       ^^^^^^
   hint: start the text on the next line
 == lexer/unterminated_backtick ==
-daemon.afkd:1:6: error: unterminated backtick string
+daemon.afk:1:6: error: unterminated backtick string
 X :: `
      ^
   hint: close it with a line holding exactly 1 backtick
 == lexer/under_indented_line ==
-daemon.afkd:3:1: error: line indented less than its closing fence
+daemon.afk:3:1: error: line indented less than its closing fence
   two
 ^^^
   hint: indent it at least as far as the closing fence
-  note: the closing fence's indentation is stripped from every line (daemon.afkd:4)
+  note: the closing fence's indentation is stripped from every line (daemon.afk:4)
 == lexer/invalid_int ==
-daemon.afkd:1:6: error: invalid number `1__000`
+daemon.afk:1:6: error: invalid number `1__000`
 X :: 1__000
      ^^^^^^
   hint: `_` goes between two digits, as in `1_000`
 == lexer/int_too_large ==
-daemon.afkd:1:6: error: invalid number `9223372036854775808`
+daemon.afk:1:6: error: invalid number `9223372036854775808`
 X :: 9223372036854775808
      ^^^^^^^^^^^^^^^^^^^
   hint: the largest integer is 9223372036854775807
 == lexer/hex ==
-daemon.afkd:1:6: error: invalid number `0x1f`
+daemon.afk:1:6: error: invalid number `0x1f`
 X :: 0x1f
      ^^^^
   hint: numbers are decimal; there is no hex
 == lexer/float_without_fraction ==
-daemon.afkd:1:6: error: invalid number `1.`
+daemon.afk:1:6: error: invalid number `1.`
 X :: 1.
      ^^
   hint: write `1.0`
 == lexer/float_exponent ==
-daemon.afkd:1:6: error: invalid number `1.0e5`
+daemon.afk:1:6: error: invalid number `1.0e5`
 X :: 1.0e5
      ^^^^^
   hint: a float is digits, `.` and digits, as in `1.5`; there is no exponent
 == lexer/invalid_duration ==
-daemon.afkd:1:6: error: invalid duration `30m1h`
+daemon.afk:1:6: error: invalid duration `30m1h`
 X :: 30m1h
      ^^^^^
   hint: a duration's units go from largest to smallest, each once: write `1h30m`
 == lexer/spaced_duration ==
-daemon.afkd:1:6: error: invalid duration `1h 30m`
+daemon.afk:1:6: error: invalid duration `1h 30m`
 X :: 1h 30m
      ^^^^^^
   hint: a duration has no spaces inside: write `1h30m`
 == lexer/duration_too_large ==
-daemon.afkd:1:9: error: invalid duration `2562047788016h`
+daemon.afk:1:9: error: invalid duration `2562047788016h`
 LONG :: 2562047788016h
         ^^^^^^^^^^^^^^
   hint: the duration is too large
 == lexer/invalid_identifier ==
-daemon.afkd:1:1: error: invalid identifier `café`
+daemon.afk:1:1: error: invalid identifier `café`
 café :: 1
 ^^^^
   hint: an identifier is ASCII letters, digits and `_`
 == lexer/dot_dot ==
-daemon.afkd:1:8: error: `..` is not an operator
+daemon.afk:1:8: error: `..` is not an operator
 X :: 2m..3m
        ^^
   hint: a jitter range is `2m~3m`; `..<` is the loop range
 == lexer/ampersand ==
-daemon.afkd:3:8: error: unexpected `&`
+daemon.afk:3:8: error: unexpected `&`
 X :: A & B
        ^
   hint: `&&` is logical and
 == lexer/single_quote ==
-daemon.afkd:1:9: error: unexpected character `'`
+daemon.afk:1:9: error: unexpected character `'`
 NAME :: 'kanban'
         ^^^^^^^^
   hint: strings are written in double quotes: "kanban"
 == lexer/other_character ==
-daemon.afkd:1:8: error: unexpected character `@`
+daemon.afk:1:8: error: unexpected character `@`
 X :: 1 @ 2
        ^
   hint: delete it
 == parser/settings_file_holds_no_code ==
-plugins/@test/notes.afkd:1:8: error: a settings file holds no code
+plugins/@test/notes.afk:1:8: error: a settings file holds no code
 notify proc() {
        ^^^^^^^^
   hint: code lives in the config tree's services; this file takes `key value` settings
 == parser/settings_file_has_no_imports ==
-plugins/@test/notes.afkd:1:1: error: a settings file has no imports
+plugins/@test/notes.afk:1:1: error: a settings file has no imports
 import "shared"
 ^^^^^^
   hint: a plugin's config file holds settings only
 == parser/settings_file_declares_nothing ==
-plugins/@test/notes.afkd:1:1: error: a settings file declares nothing
+plugins/@test/notes.afk:1:1: error: a settings file declares nothing
 X :: 1
 ^
   hint: write `key value`
 == parser/range_out_of_place ==
-daemon.afkd:1:7: error: unexpected `..<`
+daemon.afk:1:7: error: unexpected `..<`
 X :: 0..<3
       ^^^
   hint: `..<` makes a range only in a `for` head: `for i in 0..<n`
 == parser/jitter_out_of_place ==
-daemon.afkd:1:8: error: unexpected `~`
+daemon.afk:1:8: error: unexpected `~`
 X :: 1m~2m
        ^
   hint: `~` makes a jitter range only as a setting's value, `every 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
 == parser/dollar_options_empty ==
-daemon.afkd:2:3: error: `$()` sets no option
+daemon.afk:2:3: error: `$()` sets no option
   $() make
   ^^^
   hint: write `$ …`, or name an option, as in `$(timeout=1h) make`
 == parser/named_argument_takes_no_tilde ==
-daemon.afkd:6:10: error: a named argument takes no ~
+daemon.afk:6:10: error: a named argument takes no ~
   deploy(~pause=1m)
          ^^^^^^^^^
   hint: write pause=1m
 == parser/field_alone_takes_a_name ==
-daemon.afkd:5:10: error: a field alone takes a plain name
+daemon.afk:5:10: error: a field alone takes a plain name
   Check{ r.name, ok: true }
          ^^^^^^
   hint: write name: r.name
 == parser/jitter_written_with_to ==
-daemon.afkd:3:9: error: a jitter range is written lo~hi, not lo to hi
+daemon.afk:3:9: error: a jitter range is written lo~hi, not lo to hi
   every 4m to 7m
         ^^^^^^^^
   hint: write 4m~7m
 == parser/slot_without_proc ==
-daemon.afkd:3:9: error: slot "on_run" needs proc before its parameters
+daemon.afk:3:9: error: slot "on_run" needs proc before its parameters
   on_run(run: afkd.Run) {
         ^^^^^^^^^^^^^^^
   hint: write on_run proc(run: afkd.Run) { … }
 == parser/slot_proc_without_parentheses ==
-daemon.afkd:3:12: error: slot "on_start" needs parentheses after proc
+daemon.afk:3:12: error: slot "on_start" needs parentheses after proc
   on_start proc {
            ^^^^
   hint: write its parameters after proc, as in on_start proc(…) { … }
 == parser/single_pipe ==
-daemon.afkd:2:14: error: unexpected `|`
+daemon.afk:2:14: error: unexpected `|`
   ready := a | b
              ^
   hint: `||` is logical or
 == parser/send_arrow ==
-daemon.afkd:5:21: error: unexpected `<-`
+daemon.afk:5:21: error: unexpected `<-`
   reply := reviewer <- "review the diff — 差分"
                     ^^
   hint: an agent is called with its prompt: reviewer("review the diff — 差分")
 == parser/expected ==
-daemon.afkd:1:9: error: expected an expression, found a line break
+daemon.afk:1:9: error: expected an expression, found a line break
 X :: 1 +
         ^
 == parser/eq_at_top_level ==
-daemon.afkd:1:6: error: expected `::` after `REPO`, found `=`
+daemon.afk:1:6: error: expected `::` after `REPO`, found `=`
 REPO = "/srv/媒体"
      ^
   hint: a top-level name is declared with `::`: REPO :: …
 == parser/reserved_word_as_parameter ==
-daemon.afkd:1:12: error: expected a parameter name, found `if`
+daemon.afk:1:12: error: expected a parameter name, found `if`
 go :: proc(if: int) {
            ^^
   hint: `if` is a reserved word; pick another name
 == parser/reserved_word_at_top_level ==
-daemon.afkd:1:1: error: expected a declaration, found `with`
+daemon.afk:1:1: error: expected a declaration, found `with`
 with :: 1
 ^^^^
   hint: `with` is a reserved word; pick another name
 == parser/unmatched ==
-daemon.afkd:1:1: error: unmatched `}`
+daemon.afk:1:1: error: unmatched `}`
 }
 ^
   hint: nothing before it opens it: delete it, or add the `{` it closes
 == parser/missing_semicolon ==
-daemon.afkd:1:30: error: missing `;` between two settings on one line
+daemon.afk:1:30: error: missing `;` between two settings on one line
 jail :: sandbox { network [] read_only [ "/srv/リポジトリ" ] }
                              ^^^^^^^^^
   hint: separate them with `;`, or put each on its own line
 == parser/unclosed ==
-daemon.afkd:1:6: error: unclosed `[`
+daemon.afk:1:6: error: unclosed `[`
 X :: [1, 2
      ^
   hint: close it with `]`
 == parser/nesting_too_deep ==
-daemon.afkd:1:262: error: nesting deeper than 256
+daemon.afk:1:262: error: nesting deeper than 256
 X :: -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------1
                                                                                                                                                                                                                                                                      ^
   hint: brackets, blocks, bodies, operator chains and interpolations nest at most 256 deep
 == parser/import_after_a_declaration ==
-daemon.afkd:2:1: error: imports come before any declaration
+daemon.afk:2:1: error: imports come before any declaration
 import "shared"
 ^^^^^^
   hint: move it up, before the first declaration
 == parser/package_line ==
-daemon.afkd:1:1: error: a file's package is its directory; delete this line
+daemon.afk:1:1: error: a file's package is its directory; delete this line
 package main
 ^^^^^^^^^^^^
-  hint: without it, the file goes on with `X :: 1` (daemon.afkd:2)
+  hint: without it, the file goes on with `X :: 1` (daemon.afk:2)
 == parser/empty_import_path ==
-daemon.afkd:1:8: error: an import path is empty
+daemon.afk:1:8: error: an import path is empty
 import ""
        ^^
   hint: name a directory under the config root, as in import "shared"
 == parser/interpolated_import_path ==
-daemon.afkd:1:8: error: an import path is a plain string
+daemon.afk:1:8: error: an import path is a plain string
 import "#{X}"
        ^^^^^^
   hint: an import names a package or plugin; it cannot interpolate
 == parser/parameter_without_type ==
-daemon.afkd:1:12: error: parameter `path` needs a type or a default
+daemon.afk:1:12: error: parameter `path` needs a type or a default
 go :: proc(path) {
            ^^^^
   hint: write `path: T`, `path := default` or `path: T = default`
 == parser/struct_without_fields ==
-daemon.afkd:1:9: error: a struct declares at least one field
+daemon.afk:1:9: error: a struct declares at least one field
 Repo :: struct {}
         ^^^^^^^^^
   hint: write its fields: `Name :: struct { field: type, … }`
 == parser/struct_field_default ==
-daemon.afkd:1:27: error: struct fields have no defaults
+daemon.afk:1:27: error: struct fields have no defaults
 Repo :: struct { url: str = "x" }
                           ^^^^^
   hint: every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER
 == parser/schema_without_fields ==
-daemon.afkd:1:11: error: a schema declares at least one field
+daemon.afk:1:11: error: a schema declares at least one field
 Target :: schema {}
           ^^^^^^^^^
   hint: write its fields: `Name :: schema { field: type, … }`
 == parser/optional_slot_field ==
-daemon.afkd:1:35: error: a slot field is never optional
+daemon.afk:1:35: error: a slot field is never optional
 Target :: schema { on_done: proc()? }
                                   ^
   hint: a slot that returns nothing may be left out of an instance already
 == parser/slot_field_default ==
-daemon.afkd:1:47: error: a slot field has no default
+daemon.afk:1:47: error: a slot field has no default
 Target :: schema { on_done: proc(note: str) = "./notify.sh ✓" }
                                               ^^^^^^^^^^^^^^^
   hint: leave it out of an instance to do nothing, or write it there: `on_done proc(note: str) { … }`
 == parser/slot_type_parameter_without_type ==
-daemon.afkd:1:31: error: parameter `xs` of a slot type needs a type
+daemon.afk:1:31: error: parameter `xs` of a slot type needs a type
 Target :: schema { pick: proc(xs) -> str }
                               ^^
   hint: write `xs: T`
 == parser/proc_type_parameter_without_type ==
-daemon.afkd:1:28: error: parameter `dir` of a proc type needs a type
+daemon.afk:1:28: error: parameter `dir` of a proc type needs a type
 ship :: proc(on_done: proc(dir) -> bool) {
                            ^^^
   hint: write `dir: T`
 == parser/proc_type_default_value ==
-daemon.afkd:1:48: error: a proc type marks a default with _, not a value
+daemon.afk:1:48: error: a proc type marks a default with _, not a value
 ship :: proc(step: proc(cmd: str, tries: int = 3) -> bool) {
                                                ^
   hint: write tries: int = _
 == parser/optional_return_list ==
-daemon.afkd:1:49: error: several return values are not optional together
+daemon.afk:1:49: error: several return values are not optional together
 ship :: proc(pick: proc(repo: str) -> (int, str)?) {
                                                 ^
   hint: write `(proc(repo: str) -> (int, str))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil
 == parser/agent_reply_brackets_hold_no_type ==
-daemon.afkd:3:24: error: the brackets after claude.agent hold its reply type
+daemon.afk:3:24: error: the brackets after claude.agent hold its reply type
 finder :: claude.agent[1 + 2](model="sonnet")
                        ^^^^^
   hint: write a type, as in claude.agent[List[Bad_File]](…)
 == parser/reply_type_after_an_arrow ==
-daemon.afkd:5:31: error: a reply type is written in brackets
+daemon.afk:5:31: error: a reply type is written in brackets
 count :: proc(a: claude.Agent -> List[Bad_File]) -> int {
                               ^^^^^^^^^^^^^^^^^
   hint: write claude.Agent[List[Bad_File]]
 == parser/bang_written_as_a_type ==
-daemon.afkd:2:6: error: `!` is written only after the `->` of a proc or a proc type
+daemon.afk:2:6: error: `!` is written only after the `->` of a proc or a proc type
   x: ! = fail("日本 ✓")
      ^
   hint: a proc that never returns is declared -> !, as in die :: proc(msg: str) -> ! { … }
 == parser/nil_written_as_a_type ==
-daemon.afkd:2:9: error: `nil` is a type only as a result's value type
+daemon.afk:2:9: error: `nil` is a type only as a result's value type
   last: nil,
         ^^^
   hint: a call that gives nothing returns Result[nil, E], as in Result[nil, fs.Error]
 == parser/bang_made_optional ==
-daemon.afkd:1:27: error: `!` is never optional
+daemon.afk:1:27: error: `!` is never optional
 die :: proc(msg: str) -> !? {
                           ^
   hint: drop the ?
 == parser/set_of_strings_as_a_type ==
-daemon.afkd:1:22: error: a type is not a set of strings
+daemon.afk:1:22: error: a type is not a set of strings
 ship :: proc(target: "staging" | "Production — 本番") {
                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: declare an enum and name it here: `Target :: enum { staging, production }`
 == parser/empty_enum ==
-daemon.afkd:1:11: error: an enum declares at least one member
+daemon.afk:1:11: error: an enum declares at least one member
 Target :: enum { }
           ^^^^^^^^
   hint: write its members: `Name :: enum { a, b }`
 == parser/a_member_names_its_values ==
-daemon.afkd:1:32: error: the values a member carries have no names
+daemon.afk:1:32: error: the values a member carries have no names
 Build :: enum { queued, failed(why: str, code: int) }
                                ^^^^^^^^
   hint: write failed(str, int)
 == parser/a_member_named_ok_carries_values ==
-daemon.afkd:1:19: error: a member named ok cannot carry values
+daemon.afk:1:19: error: a member named ok cannot carry values
 Verdict :: enum { ok(str), refused }
                   ^^
   hint: .ok(…) builds a result; pick another name for the member
 == parser/a_member_with_empty_parentheses ==
-daemon.afkd:1:31: error: a member's ( ) hold at least one type
+daemon.afk:1:31: error: a member's ( ) hold at least one type
 Build :: enum { queued, failed() }
                               ^^
   hint: write failed alone, or the types it carries: failed(str)
 == parser/lowercase_builtin_type ==
-daemon.afkd:1:15: error: unknown type `agent`
+daemon.afk:1:15: error: unknown type `agent`
 go :: proc(a: agent) {
               ^^^^^
   hint: an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent`
 == parser/string_is_str_now ==
-daemon.afkd:1:21: error: string is str now
+daemon.afk:1:21: error: string is str now
 greet :: proc(name: string) -> str {
                     ^^^^^^
   hint: write str
 == parser/a_retired_container_word ==
-daemon.afkd:1:22: error: list is List now
+daemon.afk:1:22: error: list is List now
 count :: proc(names: list[str]) -> int {
                      ^^^^
   hint: write List
 == parser/top_level_for ==
-daemon.afkd:3:1: error: a `for` runs only inside a proc or a slot
+daemon.afk:3:1: error: a `for` runs only inside a proc or a slot
 for repo, dir in REPOS {
 ^^^
   hint: write each definition out, and put the part they repeat in a proc they call
 == parser/daemon_in_a_proc ==
-daemon.afkd:2:3: error: the daemon block is declared at the top level, not inside a proc or slot
+daemon.afk:2:3: error: the daemon block is declared at the top level, not inside a proc or slot
   daemon {
   ^^^^^^
   hint: move it to the top level of a file of package main: the daemon finds its block only there
 == parser/for_binds_three ==
-daemon.afkd:2:13: error: a `for` binds one or two names
+daemon.afk:2:13: error: a `for` binds one or two names
   for a, b, c in [1] {
             ^
   hint: `for v in xs` binds each item; `for i, v in xs` puts the index or key first
 == parser/setting_without_value ==
-daemon.afkd:2:3: error: setting `network` has no value
+daemon.afk:2:3: error: setting `network` has no value
   network
   ^^^^^^^
   hint: write `network value` or `network { ... }`
 == parser/dangling_list_comma ==
-daemon.afkd:3:21: error: the list after `paths` ends in `,`, but no item follows
+daemon.afk:3:21: error: the list after `paths` ends in `,`, but no item follows
   paths    "docs/設計",
                       ^
   hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there
 == parser/typed_local_without_value ==
-daemon.afkd:4:23: error: expected `=` and the local's value, found a line break
+daemon.afk:4:23: error: expected `=` and the local's value, found a line break
   chat: claude.Session
                       ^
   hint: a local needs a value: write `name: T = value`
 == parser/fail_written_as_a_keyword ==
-daemon.afkd:2:3: error: `fail` is a call, not a keyword
+daemon.afk:2:3: error: `fail` is a call, not a keyword
   fail "失敗 ✗ #{n} tests"
   ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write fail("失敗 ✗ #{n} tests")
 == parser/queue_slots_is_renamed ==
-daemon.afkd:2:18: error: slots is now capacity
+daemon.afk:2:18: error: slots is now capacity
 heavy :: queue { slots 2 }
                  ^^^^^
   hint: write capacity
 == parser/else_without_if ==
-daemon.afkd:2:3: error: `else` without `if`
+daemon.afk:2:3: error: `else` without `if`
   else {
   ^^^^
   hint: `else` follows an `if` block's `}` on the same line
 == parser/colon_eq_into_a_field ==
-daemon.afkd:3:3: error: `:=` declares a plain name
+daemon.afk:3:3: error: `:=` declares a plain name
   m.a := 2
   ^^^
   hint: assign into a field or index with `=`
 == parser/assign_to_a_call ==
-daemon.afkd:2:3: error: cannot assign to this expression
+daemon.afk:2:3: error: cannot assign to this expression
   len("a") = 2
   ^^^^^^^^
   hint: assign to a local, or into its fields, keys and indexes: `s.field = v`, `m["k"] = v`, `xs[i] = v`
 == parser/destructure_only_discards ==
-daemon.afkd:6:3: error: a destructuring of only _ keeps nothing
+daemon.afk:6:3: error: a destructuring of only _ keeps nothing
   _, _ := split("a b")
   ^^^^
   hint: drop every value with `_ = …`
 == parser/optional_twice ==
-daemon.afkd:1:21: error: a type is optional once
+daemon.afk:1:21: error: a type is optional once
 go :: proc(name: str??) {
                     ^^
   hint: write `str?`
 == parser/stray_question ==
-daemon.afkd:2:11: error: unexpected `?`
+daemon.afk:2:11: error: unexpected `?`
   n := ok ? 1 : 2
           ^
   hint: `??` gives a fallback for nil; `T?` is an optional type
 == parser/else_on_the_next_line ==
-daemon.afkd:4:3: error: `else` must follow `}` on the same line
+daemon.afk:4:3: error: `else` must follow `}` on the same line
   else {
   ^^^^
   hint: write `} else {`
 == parser/else_if_on_the_next_line ==
-daemon.afkd:4:3: error: `else` must follow `}` on the same line
+daemon.afk:4:3: error: `else` must follow `}` on the same line
   else if !a {
   ^^^^
   hint: write `} else if … {`
 == parser/let_in_a_body ==
-daemon.afkd:2:3: error: `let` is not a keyword
+daemon.afk:2:3: error: `let` is not a keyword
   let label = "日本 ✓"
   ^^^
   hint: a local is declared with `:=`: write `label := "日本 ✓"`
 == parser/const_at_top_level ==
-daemon.afkd:1:1: error: `const` is not a keyword
+daemon.afk:1:1: error: `const` is not a keyword
 const limit = 3
 ^^^^^
   hint: a constant is declared with `::`: write `LIMIT :: 3`
 == parser/fn_at_top_level ==
-daemon.afkd:1:1: error: `fn` is not a keyword
+daemon.afk:1:1: error: `fn` is not a keyword
 fn go() {
 ^^
   hint: a proc is declared with `::`: write `go :: proc(…) { … }`
 == parser/elif ==
-daemon.afkd:4:3: error: `elif` is not a keyword
+daemon.afk:4:3: error: `elif` is not a keyword
   elif !a {
   ^^^^
   hint: write `} else if … {` on the closing brace's line
 == parser/while ==
-daemon.afkd:2:3: error: `while` is not a keyword
+daemon.afk:2:3: error: `while` is not a keyword
   while n > 0 {
   ^^^^^
   hint: loops are bounded: write `for _ in 0..<n { … }`
 == parser/bar_before_a_match_arm ==
-daemon.afkd:7:5: error: unexpected `|` before a match arm
+daemon.afk:7:5: error: unexpected `|` before a match arm
     | .ok(v) => return v
     ^
   hint: write the arm without it: .ok(v) => return v
 == parser/a_retired_result_word ==
-daemon.afkd:3:12: error: Err is .err now
+daemon.afk:3:12: error: Err is .err now
     return Err("負 — #{n}")
            ^^^
   hint: write .err("負 — #{n}")
 == parser/parallel_argument ==
-daemon.afkd:2:11: error: `parallel` takes only `max=N`
+daemon.afk:2:11: error: `parallel` takes only `max=N`
   parallel(limit=2) {
           ^^^^^^^^^
   hint: `parallel(max=2) { ... }` runs at most two branches at once
 == parser/chained_comparison ==
-daemon.afkd:1:6: error: comparisons do not chain
+daemon.afk:1:6: error: comparisons do not chain
 X :: 1 < 2 < 3
      ^^^^^^^^^
   hint: join them with `&&`: `a < b && b < c`
 == parser/bare_fraction ==
-daemon.afkd:1:6: error: invalid number `.5`
+daemon.afk:1:6: error: invalid number `.5`
 X :: .5
      ^^
   hint: write `0.5`
 == parser/missing_comma ==
-daemon.afkd:1:9: error: missing `,` between list items
+daemon.afk:1:9: error: missing `,` between list items
 X :: [1 2]
         ^
   hint: separate list items with `,`
 == parser/missing_trailing_comma ==
-daemon.afkd:3:4: error: missing trailing `,` in a multi-line list
+daemon.afk:3:4: error: missing trailing `,` in a multi-line list
   2
    ^
   hint: a list spanning lines ends every item with `,`, the last one included
 == parser/trailing_comma_on_one_line ==
-daemon.afkd:1:11: error: trailing `,` in a one-line list
+daemon.afk:1:11: error: trailing `,` in a one-line list
 X :: [1, 2,]
           ^
   hint: drop it; only a list spanning lines ends in `,`
 == parser/interpolated_map_key ==
-daemon.afkd:2:7: error: a map key cannot interpolate
+daemon.afk:2:7: error: a map key cannot interpolate
 X :: {"#{K}": 1}
       ^^^^^^
   hint: keys are literal; set a computed key with `m[key] = value`
 == parser/empty_interpolation ==
-daemon.afkd:1:7: error: empty interpolation
+daemon.afk:1:7: error: empty interpolation
 X :: "#{}"
       ^^^
   hint: put the value to insert between the braces: `#{name}`
 == parser/two_expressions_in_an_interpolation ==
-daemon.afkd:3:11: error: unexpected `B` in interpolation
+daemon.afk:3:11: error: unexpected `B` in interpolation
 X :: "#{A B}"
           ^
   hint: an interpolation holds one expression
 == package/unknown_collection ==
-daemon.afkd:1:8: error: unknown collection "acme"
+daemon.afk:1:8: error: unknown collection "acme"
 import "acme:claude"
        ^^^^^^^^^^^^^
   hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"
 == package/unknown_std_package ==
-daemon.afkd:1:8: error: unknown std package "std:filesystem"
+daemon.afk:1:8: error: unknown std package "std:filesystem"
 import "std:filesystem"
        ^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
   note: the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:hash, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn
 == package/unknown_collection_core ==
-daemon.afkd:1:8: error: unknown collection "core"
+daemon.afk:1:8: error: unknown collection "core"
 import "core:daemn"
        ^^^^^^^^^^^^
   hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"
 == package/core_is_afkd_now ==
-daemon.afkd:1:1: error: "core" is "afkd" now
+daemon.afk:1:1: error: "core" is "afkd" now
 import "core" as rt
 ^^^^^^^^^^^^^^^^^^^
   hint: write import "afkd" as rt
 == package/afkd_directory_under_the_root ==
-afkd/jobs.afkd:1:1: error: afkd/ is not read, since "afkd" is the runtime's package
+afkd/jobs.afk:1:1: error: afkd/ is not read, since "afkd" is the runtime's package
 nightly :: proc() { }
 ^
   hint: rename the directory, and import it by its new name
 == package/unknown_agent_package ==
-daemon.afkd:1:8: error: unknown agent package "agent:gemini"
+daemon.afk:1:8: error: unknown agent package "agent:gemini"
 import "agent:gemini"
        ^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
   note: the agent packages are agent:claude, agent:codex
 == package/unknown_service_package ==
-daemon.afkd:1:8: error: unknown service package "service:dialy"
+daemon.afk:1:8: error: unknown service package "service:dialy"
 import "service:dialy"
        ^^^^^^^^^^^^^^^
   hint: did you mean import "service:daily"?
   note: the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook
 == package/std_service_kind_from_core ==
-daemon.afkd:2:1: error: "core:daily" is not a core package: service kind daily is in the service collection
+daemon.afk:2:1: error: "core:daily" is not a core package: service kind daily is in the service collection
 import "core:daily" as clock
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "service:daily" as clock
 == package/agent_kind_from_vendor ==
-daemon.afkd:1:1: error: "vendor:claude" is "agent:claude" now
+daemon.afk:1:1: error: "vendor:claude" is "agent:claude" now
 import "vendor:claude" as cl
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "agent:claude" as cl
 == package/library_package_from_core ==
-daemon.afkd:1:1: error: "core:fs" is "std:fs" now
+daemon.afk:1:1: error: "core:fs" is "std:fs" now
 import "core:fs" as files
 ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "std:fs" as files
 == package/not_utf8 ==
-apps/bad.afkd:1:1: error: the file is not UTF-8 text
+apps/bad.afk:1:1: error: the file is not UTF-8 text
 
 ^
   hint: save it as UTF-8
 == package/file_larger_than_4mib ==
-apps/big.afkd:1:1: error: file larger than 4 MiB
+apps/big.afk:1:1: error: file larger than 4 MiB
 
 ^
   hint: split it into several files in the same directory
 == package/import_chain_deeper_than_64 ==
-p64/p64.afkd:1:8: error: import chain deeper than 64: main -> p1 -> p2 -> p3 -> p4 -> p5 -> p6 -> p7 -> p8 -> p9 -> p10 -> p11 -> p12 -> p13 -> p14 -> p15 -> p16 -> p17 -> p18 -> p19 -> p20 -> p21 -> p22 -> p23 -> p24 -> p25 -> p26 -> p27 -> p28 -> p29 -> p30 -> p31 -> p32 -> p33 -> p34 -> p35 -> p36 -> p37 -> p38 -> p39 -> p40 -> p41 -> p42 -> p43 -> p44 -> p45 -> p46 -> p47 -> p48 -> p49 -> p50 -> p51 -> p52 -> p53 -> p54 -> p55 -> p56 -> p57 -> p58 -> p59 -> p60 -> p61 -> p62 -> p63 -> p64 -> p65
+p64/p64.afk:1:8: error: import chain deeper than 64: main -> p1 -> p2 -> p3 -> p4 -> p5 -> p6 -> p7 -> p8 -> p9 -> p10 -> p11 -> p12 -> p13 -> p14 -> p15 -> p16 -> p17 -> p18 -> p19 -> p20 -> p21 -> p22 -> p23 -> p24 -> p25 -> p26 -> p27 -> p28 -> p29 -> p30 -> p31 -> p32 -> p33 -> p34 -> p35 -> p36 -> p37 -> p38 -> p39 -> p40 -> p41 -> p42 -> p43 -> p44 -> p45 -> p46 -> p47 -> p48 -> p49 -> p50 -> p51 -> p52 -> p53 -> p54 -> p55 -> p56 -> p57 -> p58 -> p59 -> p60 -> p61 -> p62 -> p63 -> p64 -> p65
 import "p65"
        ^^^^^
-  hint: import the package from one nearer daemon.afkd
+  hint: import the package from one nearer daemon.afk
 == package/missing_directory_near ==
-daemon.afkd:1:8: error: no package directory "sharde" under the config root
+daemon.afk:1:8: error: no package directory "sharde" under the config root
 import "sharde"
        ^^^^^^^^
   hint: did you mean import "shared"?
   note: importable directories: shared
 == package/missing_directory ==
-daemon.afkd:1:8: error: no package directory "nothing" under the config root
+daemon.afk:1:8: error: no package directory "nothing" under the config root
 import "nothing"
        ^^^^^^^^^
   hint: create the directory, or import one the note lists
   note: importable directories: shared
-== package/no_afkd_file ==
-daemon.afkd:1:8: error: "empty/" holds no .afkd file, so it is not a package
+== package/no_afk_file ==
+daemon.afk:1:8: error: "empty/" holds no .afk file, so it is not a package
 import "empty"
        ^^^^^^^
-  hint: add a .afkd file to it, or import a directory the note lists
+  hint: add a .afk file to it, or import a directory the note lists
   note: importable directories: shared
 == package/two_packages_one_name ==
-daemon.afkd:2:8: error: two packages named "tools": a/tools/ and b/tools/
+daemon.afk:2:8: error: two packages named "tools": a/tools/ and b/tools/
 import "b/tools"
        ^^^^^^^^^
-  note: a/tools/ is loaded first (daemon.afkd:1)
+  note: a/tools/ is loaded first (daemon.afk:1)
   hint: identities are package.name, so no two loaded packages may share a name: rename one directory
 == package/conf_pack_and_directory_one_name ==
-daemon.afkd:2:8: error: two packages named "tools": tools/ and plugins/@local/tools/
+daemon.afk:2:8: error: two packages named "tools": tools/ and plugins/@local/tools/
 import "@local/tools"
        ^^^^^^^^^^^^^^
-  note: tools/ is loaded first (daemon.afkd:1)
+  note: tools/ is loaded first (daemon.afk:1)
   note: "@local/tools" is a conf pack, and its package is its leaf
   hint: identities are package.name, so no two loaded packages may share a name: rename the directory
 == package/two_conf_packs_one_leaf ==
-daemon.afkd:2:8: error: two packages named "tools": plugins/@local/tools/ and plugins/@acme/tools/
+daemon.afk:2:8: error: two packages named "tools": plugins/@local/tools/ and plugins/@acme/tools/
 import "@acme/tools"
        ^^^^^^^^^^^^^
-  note: plugins/@local/tools/ is loaded first (daemon.afkd:1)
+  note: plugins/@local/tools/ is loaded first (daemon.afk:1)
   note: "@local/tools" is a conf pack, and its package is its leaf
   note: "@acme/tools" is a conf pack, and its package is its leaf
   hint: two conf packs sharing a leaf cannot both be imported
-daemon.afkd:2:8: error: two plugins imported in this file are both named tools
+daemon.afk:2:8: error: two plugins imported in this file are both named tools
 import "@acme/tools"
        ^^^^^^^^^^^^^
-  note: the first is here (daemon.afkd:1)
+  note: the first is here (daemon.afk:1)
   hint: rename all but one with as, as in import "@acme/tools" as acme_tools
 == package/conf_pack_named_main ==
-daemon.afkd:1:8: error: two packages named "main": ./ and plugins/@local/main/
+daemon.afk:1:8: error: two packages named "main": ./ and plugins/@local/main/
 import "@local/main"
        ^^^^^^^^^^^^^
   note: ./ is package main, the entry file's directory
   note: "@local/main" is a conf pack, and its package is its leaf
   hint: a conf pack whose leaf is main cannot be imported
 == package/plugin_not_installed_near ==
-daemon.afkd:1:8: error: plugin "@test/kanbn" is not installed
+daemon.afk:1:8: error: plugin "@test/kanbn" is not installed
 import "@test/kanbn"
        ^^^^^^^^^^^^^
   hint: did you mean import "@test/kanban"?
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
 == package/plugin_not_installed ==
-daemon.afkd:1:8: error: plugin "@test/kanban" is not installed
+daemon.afk:1:8: error: plugin "@test/kanban" is not installed
 import "@test/kanban"
        ^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
 == package/companion_import ==
-daemon.afkd:1:8: error: companion plugin "@examples/web_ui" cannot be imported
+daemon.afk:1:8: error: companion plugin "@examples/web_ui" cannot be imported
 import "@examples/web_ui"
        ^^^^^^^^^^^^^^^^^^
-  hint: a companion runs whenever it is installed; its settings live in plugins/@examples/web_ui.afkd
+  hint: a companion runs whenever it is installed; its settings live in plugins/@examples/web_ui.afk
 == package/self_import ==
-apps/x.afkd:1:8: error: import cycle: apps -> apps
+apps/x.afk:1:8: error: import cycle: apps -> apps
 import "apps"
        ^^^^^^
   hint: a package sees its own names without importing itself
 == package/import_cycle ==
-shared/x.afkd:1:8: error: import cycle: apps -> shared -> apps
+shared/x.afk:1:8: error: import cycle: apps -> shared -> apps
 import "apps"
        ^^^^^^
   hint: move what the packages share into one that each of them imports
 == package/daemon_outside_main ==
-apps/x.afkd:1:1: error: a `daemon` block belongs in package main
+apps/x.afk:1:1: error: a `daemon` block belongs in package main
 daemon {
 ^^^^^^
   hint: move it into a file of the entry file's directory
 == package/two_daemon_blocks ==
-daemon.afkd:3:1: error: only one `daemon` block
+daemon.afk:3:1: error: only one `daemon` block
 daemon {
 ^^^^^^
-  note: the first is here (daemon.afkd:1)
+  note: the first is here (daemon.afk:1)
   hint: merge their settings into one block
 == package/a_script_imports_no_local_package ==
-daemon.afkd:1:8: error: a script is a single file: it cannot import the package "shared"
+daemon.afk:1:8: error: a script is a single file: it cannot import the package "shared"
 import "shared"
        ^^^^^^^^
   hint: a script imports std packages and installed plugins; copy what it needs into this file
 == package/a_script_imports_no_conf_pack ==
-daemon.afkd:1:8: error: a script is a single file: it cannot import the conf pack "@local/tools"
+daemon.afk:1:8: error: a script is a single file: it cannot import the conf pack "@local/tools"
 import "@local/tools"
        ^^^^^^^^^^^^^^
   hint: a script imports std packages and installed plugins; copy what it needs into this file
 == package/ignored_plugin_config ==
-plugins/@test/notes.afkd:1:1: warning: @test/notes is a conf pack, which reads no config file, so this file is ignored
+plugins/@test/notes.afk:1:1: warning: @test/notes is a conf pack, which reads no config file, so this file is ignored
 
 ^
   hint: its settings are its own config files
 == package/path_goes_up ==
-daemon.afkd:1:8: error: an import path cannot go up with ".."
+daemon.afk:1:8: error: an import path cannot go up with ".."
 import "../shared"
        ^^^^^^^^^^^
   hint: import paths start at the config root, whichever file imports them
 == package/absolute_path ==
-daemon.afkd:1:8: error: an import path is relative to the config root
+daemon.afk:1:8: error: an import path is relative to the config root
 import "/srv/shared"
        ^^^^^^^^^^^^^
   hint: write import "srv/shared"
 == package/trailing_slash ==
-daemon.afkd:1:8: error: an import path has no trailing "/"
+daemon.afk:1:8: error: an import path has no trailing "/"
 import "shared/"
        ^^^^^^^^^
   hint: write import "shared"
 == package/dot_segment ==
-daemon.afkd:1:8: error: an import path has no empty or "." segments
+daemon.afk:1:8: error: an import path has no empty or "." segments
 import "./shared"
        ^^^^^^^^^^
   hint: write import "shared"
 == package/empty_segment ==
-daemon.afkd:1:8: error: an import path has no empty or "." segments
+daemon.afk:1:8: error: an import path has no empty or "." segments
 import "a//shared"
        ^^^^^^^^^^^
   hint: write import "a/shared"
 == package/into_plugins ==
-daemon.afkd:1:8: error: plugins/ holds installed plugins, not packages
+daemon.afk:1:8: error: plugins/ holds installed plugins, not packages
 import "plugins/@test/kanban"
        ^^^^^^^^^^^^^^^^^^^^^^
   hint: import a plugin by its name: import "@test/kanban"
 == package/import_main ==
-daemon.afkd:1:8: error: `main` cannot be imported
+daemon.afk:1:8: error: `main` cannot be imported
 import "main"
        ^^^^^^
   hint: package main is the entry file's directory; move what others need into a package of its own
 == package/directory_not_lower_snake ==
-daemon.afkd:1:8: error: directory "My-Tools/" cannot be a package: "My-Tools" is not a lower_snake name
+daemon.afk:1:8: error: directory "My-Tools/" cannot be a package: "My-Tools" is not a lower_snake name
 import "My-Tools"
        ^^^^^^^^^^
   hint: rename the directory to "my_tools"
 == package/directory_reserved ==
-daemon.afkd:1:8: error: directory "queue/" cannot be a package: "queue" is a reserved word
+daemon.afk:1:8: error: directory "queue/" cannot be a package: "queue" is a reserved word
 import "queue"
        ^^^^^^^
   hint: rename the directory
 == resolve/reserved_name ==
-daemon.afkd:2:3: error: "sh" is a reserved word and cannot be a name
+daemon.afk:2:3: error: "sh" is a reserved word and cannot be a name
   sh := 1
   ^^
   hint: pick another name
 == resolve/a_global_type_declared ==
-daemon.afkd:1:1: error: "Result" is a global type and cannot be declared
+daemon.afk:1:1: error: "Result" is a global type and cannot be declared
 Result :: struct { passed: bool, note: str }
 ^^^^^^
   hint: pick another name
 == resolve/field_name_not_declared ==
-daemon.afkd:4:10: error: "name" is not declared
+daemon.afk:4:10: error: "name" is not declared
   Check{ name, ok: true }
          ^^^^
   hint: give it a value: name: …
 == resolve/discard_declared ==
-daemon.afkd:1:1: error: "_" discards a value and declares nothing
+daemon.afk:1:1: error: "_" discards a value and declares nothing
 _ :: 1
 ^
   hint: give it a name
 == resolve/discard_read ==
-daemon.afkd:3:14: error: "_" cannot be read
+daemon.afk:3:14: error: "_" cannot be read
     $ echo #{_}
              ^
   hint: give the value a name to read it
 == resolve/package_imported_twice ==
-daemon.afkd:2:8: error: package "shared" is imported twice in this file
+daemon.afk:2:8: error: package "shared" is imported twice in this file
 import "shared"
        ^^^^^^^^
-  note: the first is here (daemon.afkd:1)
+  note: the first is here (daemon.afk:1)
   hint: delete this import
 == resolve/plugin_imported_twice ==
-daemon.afkd:2:8: error: "@test/kanban" is imported twice in this file
+daemon.afk:2:8: error: "@test/kanban" is imported twice in this file
 import "@test/kanban"
        ^^^^^^^^^^^^^^
-  note: the first is here (daemon.afkd:1)
+  note: the first is here (daemon.afk:1)
   hint: delete this import
 == resolve/two_packages_bound_alike ==
-daemon.afkd:2:19: error: two packages imported in this file are both named util
+daemon.afk:2:19: error: two packages imported in this file are both named util
 import "tools" as util
                   ^^^^
-  note: the first is here (daemon.afkd:1)
+  note: the first is here (daemon.afk:1)
   hint: import one of them under another name: import "tools" as tools_pkg or import "shared" as shared_pkg
 == resolve/std_named_like_a_plugin ==
-daemon.afkd:2:8: error: "git" is also a plugin imported in this file
+daemon.afk:2:8: error: "git" is also a plugin imported in this file
 import "std:git"
        ^^^^^^^^^
-  note: the plugin import is here (daemon.afkd:1)
+  note: the plugin import is here (daemon.afk:1)
   hint: import one of them under another name: import "std:git" as std_git or import "@test/git" as test_git
 == resolve/std_imported_twice ==
-daemon.afkd:2:8: error: "std:fs" is imported twice in this file
+daemon.afk:2:8: error: "std:fs" is imported twice in this file
 import "std:fs"
        ^^^^^^^^
-  note: the first is here (daemon.afkd:1)
+  note: the first is here (daemon.afk:1)
   hint: delete this import
 == resolve/std_schedule_split ==
-daemon.afkd:2:1: error: "core:schedule" was split so that each schedule kind is its own package
+daemon.afk:2:1: error: "core:schedule" was split so that each schedule kind is its own package
 import "core:schedule"
 ^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "service:daily"; import "service:manual"
   note: the schedule kinds' packages are service:interval, service:daily, service:hourly, service:monthly, service:manual
 == resolve/std_gone ==
-daemon.afkd:1:1: error: "std:strconv" is gone
+daemon.afk:1:1: error: "std:strconv" is gone
 import "std:strconv"
 ^^^^^^^^^^^^^^^^^^^^
   hint: write import "std:int" or import "std:float"
 == resolve/std_gone_call ==
-daemon.afkd:2:8: error: strconv.parse_int is int.from_str now
+daemon.afk:2:8: error: strconv.parse_int is int.from_str now
   n := strconv.parse_int(text) ?? 0
        ^^^^^^^^^^^^^^^^^
   hint: write int.from_str(…)
 == resolve/std_not_imported ==
-daemon.afkd:2:7: error: fs is not imported in this file
+daemon.afk:2:7: error: fs is not imported in this file
   _ = fs.exists("/srv/日本")
       ^^
   hint: add import "std:fs" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/std_old_spelling ==
-daemon.afkd:1:17: error: core.Run is now afkd.Run
+daemon.afk:1:17: error: core.Run is now afkd.Run
 go :: proc(run: core.Run) { }
                 ^^^^^^^^
   hint: write afkd.Run, and add import "afkd" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/agent_kind_not_imported ==
-daemon.afkd:1:13: error: agent kind claude is not imported in this file
+daemon.afk:1:13: error: agent kind claude is not imported in this file
 reviewer :: claude.agent(
             ^^^^^^^^^^^^
   hint: add import "agent:claude" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/agent_kind_imported_as ==
-daemon.afkd:3:13: error: unknown agent kind "claude.agent"
+daemon.afk:3:13: error: unknown agent kind "claude.agent"
 reviewer :: claude.agent()
             ^^^^^^^^^^^^
   hint: this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)
 == resolve/kind_neutral_agent_type ==
-daemon.afkd:3:16: error: unknown type "afkd.Agent"
+daemon.afk:3:16: error: unknown type "afkd.Agent"
 ask :: proc(a: afkd.Agent) { }
                ^^^^^^^^^^
   hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
 == resolve/plugin_named_like_a_package ==
-daemon.afkd:2:8: error: plugin name "tools" is also a package imported in this file
+daemon.afk:2:8: error: plugin name "tools" is also a package imported in this file
 import "@test/tools"
        ^^^^^^^^^^^^^
-  note: the package import is here (daemon.afkd:1)
+  note: the package import is here (daemon.afk:1)
   hint: import one of them under another name: import "@test/tools" as test_tools or import "tools" as tools_pkg
 == resolve/two_plugins_one_name ==
-daemon.afkd:2:8: error: two plugins imported in this file are both named kanban
+daemon.afk:2:8: error: two plugins imported in this file are both named kanban
 import "@acme/kanban"
        ^^^^^^^^^^^^^^
-  note: the first is here (daemon.afkd:1)
+  note: the first is here (daemon.afk:1)
   hint: rename all but one with as, as in import "@acme/kanban" as acme_kanban
 == resolve/top_level_named_like_a_package ==
-daemon.afkd:1:8: error: "shared" is both a top-level name of package main and a name imported in this file
+daemon.afk:1:8: error: "shared" is both a top-level name of package main and a name imported in this file
 import "shared"
        ^^^^^^^^
-  note: the declaration is here (daemon.afkd:3)
+  note: the declaration is here (daemon.afk:3)
   hint: rename the declaration, or import the package under another name: import "shared" as shared_pkg
 == resolve/top_level_named_like_a_plugin ==
-daemon.afkd:1:26: error: "board" is both a top-level name of package main and a name imported in this file
+daemon.afk:1:26: error: "board" is both a top-level name of package main and a name imported in this file
 import "@test/kanban" as board
                          ^^^^^
-  note: the declaration is here (daemon.afkd:4)
+  note: the declaration is here (daemon.afk:4)
   hint: rename the declaration, or import the plugin under another name: import "@test/kanban" as test_kanban
 == resolve/enum_member_twice ==
-daemon.afkd:4:3: error: member "staging" is declared twice
+daemon.afk:4:3: error: member "staging" is declared twice
   staging,
   ^^^^^^^
-  note: the first is here (daemon.afkd:2)
+  note: the first is here (daemon.afk:2)
   hint: delete one
 == resolve/declared_twice ==
-apps/b.afkd:2:1: error: "REPO" is declared twice in package apps
+apps/b.afk:2:1: error: "REPO" is declared twice in package apps
 REPO :: "/srv/b"
 ^^^^
-  note: first declared here (apps/a.afkd:1)
+  note: first declared here (apps/a.afk:1)
   hint: rename one of them, or delete one
 == resolve/main_of_another_file ==
-daemon.afkd:2:3: error: this file cannot name "main"
+daemon.afk:2:3: error: this file cannot name "main"
   main(["再実行"])
   ^^^^
-  note: a main is declared here (a.afkd:1)
+  note: a main is declared here (a.afk:1)
   hint: main is local to its file: move what it runs into a proc of its own, and call that
 == resolve/unknown_name_near ==
-daemon.afkd:2:6: error: unknown name "BUILDR"
+daemon.afk:2:6: error: unknown name "BUILDR"
 X :: BUILDR
      ^^^^^^
-  hint: did you mean "BUILDER" (daemon.afkd:1)?
+  hint: did you mean "BUILDER" (daemon.afk:1)?
 == resolve/unknown_name ==
-daemon.afkd:1:6: error: unknown name "nope"
+daemon.afk:1:6: error: unknown name "nope"
 X :: nope
      ^^^^
 == resolve/null_word ==
-daemon.afkd:1:6: error: unknown name "null"
+daemon.afk:1:6: error: unknown name "null"
 X :: null
      ^^^^
   hint: afkd spells "no value" nil, and only a T? holds it
 == resolve/boolean_word ==
-daemon.afkd:1:6: error: unknown name "True"
+daemon.afk:1:6: error: unknown name "True"
 X :: True
      ^^^^
   hint: did you mean "true"?
 == resolve/assign_undeclared ==
-daemon.afkd:2:3: error: "label" is not declared
+daemon.afk:2:3: error: "label" is not declared
   label = "日本"
   ^^^^^
   hint: declare it with `:=`: write `label := "日本"`
 == resolve/unknown_name_near_an_unimported_plugin ==
-daemon.afkd:2:3: error: unknown name "kanbn"
+daemon.afk:2:3: error: unknown name "kanbn"
   kanbn.comment("媒体")
   ^^^^^
   hint: did you mean "kanban"? add import "@test/kanban"
 == resolve/unknown_name_of_an_unimported_plugin ==
-daemon.afkd:2:3: error: unknown name "kanban"
+daemon.afk:2:3: error: unknown name "kanban"
   kanban.comment("媒体")
   ^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban"
 == resolve/unknown_name_of_an_unimported_package ==
-daemon.afkd:3:6: error: unknown name "shared"
+daemon.afk:3:6: error: unknown name "shared"
 X :: shared.Y
      ^^^^^^
   hint: package shared is not imported in this file: add import "shared"
 == resolve/own_package_qualified ==
-apps/a.afkd:2:6: error: unknown name "apps"
+apps/a.afk:2:6: error: unknown name "apps"
 X :: apps.Y
      ^^^^
   hint: apps is this file's own package: use its names without the package
 == resolve/unknown_name_of_a_std_function ==
-daemon.afkd:2:3: error: unknown name "svc"
+daemon.afk:2:3: error: unknown name "svc"
   svc.stop()
   ^^^
   hint: did you mean "afkd.stop()"?
 == resolve/sleep_is_time_sleep ==
-daemon.afkd:2:3: error: sleep is time.sleep
+daemon.afk:2:3: error: sleep is time.sleep
   sleep(30s)
   ^^^^^
   hint: write time.sleep(30s), and add import "std:time" at the top of the file
 == resolve/unknown_package_member ==
-daemon.afkd:3:13: error: package shared has no name "REPOO"
+daemon.afk:3:13: error: package shared has no name "REPOO"
 X :: shared.REPOO
             ^^^^^
-  hint: did you mean "REPO" (shared/q.afkd:1)?
+  hint: did you mean "REPO" (shared/q.afk:1)?
 == resolve/package_as_a_value ==
-daemon.afkd:3:6: error: package shared is not a value
+daemon.afk:3:6: error: package shared is not a value
 X :: shared
      ^^^^^^
   hint: name one of its members, as in shared.<name>
 == resolve/field_declared_twice ==
-daemon.afkd:1:28: error: field "url" is declared twice
+daemon.afk:1:28: error: field "url" is declared twice
 Repo :: struct { url: str, url: str }
                            ^^^
-  note: the first is here (daemon.afkd:1)
+  note: the first is here (daemon.afk:1)
   hint: delete one
 == resolve/schema_field_declared_twice ==
-daemon.afkd:1:31: error: field "host" is declared twice
+daemon.afk:1:31: error: field "host" is declared twice
 Target :: schema { host: str, host: str = "例え.example.com" }
                               ^^^^
-  note: the first is here (daemon.afkd:1)
+  note: the first is here (daemon.afk:1)
   hint: delete one
 == resolve/instance_of_a_struct ==
-daemon.afkd:2:14: error: "Repo" is a struct, not a schema
+daemon.afk:2:14: error: "Repo" is a struct, not a schema
 main_repo :: Repo {
              ^^^^
   hint: a struct's value is a literal: NAME :: Repo{ … }
 == resolve/schema_in_a_proc ==
-daemon.afkd:2:3: error: a schema is declared at the top level, not inside a proc or slot
+daemon.afk:2:3: error: a schema is declared at the top level, not inside a proc or slot
   Target :: schema { host: str }
   ^^^^^^
   hint: move "Target" to the top level of the file
 == resolve/assign_to_an_instance ==
-daemon.afkd:6:3: error: cannot assign to instance "staging"
+daemon.afk:6:3: error: cannot assign to instance "staging"
   staging.host = "例え.example.com"
   ^^^^^^^^^^^^
   hint: an instance is fixed at load; copy the field into a local with :=
 == resolve/primitive_literal ==
-daemon.afkd:1:6: error: int is not a struct
+daemon.afk:1:6: error: int is not a struct
 X :: int{ a: 1 }
      ^^^
   hint: a literal Name{ field: value } builds a struct, declared with Name :: struct { … }
 == resolve/scope_type_as_a_parameter ==
-daemon.afkd:2:15: error: afkd.Scope cannot be a parameter or return type
+daemon.afk:2:15: error: afkd.Scope cannot be a parameter or return type
 go :: proc(s: afkd.Scope) {
               ^^^^^^^^^^
   hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 == resolve/unknown_type ==
-daemon.afkd:1:15: error: unknown type "Rpo"
+daemon.afk:1:15: error: unknown type "Rpo"
 go :: proc(r: Rpo) {
               ^^^
   hint: did you mean "Repo"?
 == resolve/scratch_dir_listed ==
-daemon.afkd:2:25: warning: the run's scratch dir is bound automatically
+daemon.afk:2:25: warning: the run's scratch dir is bound automatically
   read_write "/srv/リポ", run.scratch_dir
                           ^^^^^^^^^^^^^^^
   hint: remove it: every sandbox binds the run's scratch dir read-write
 == resolve/assign_to_a_constant ==
-daemon.afkd:3:3: error: cannot assign to constant "X"
+daemon.afk:3:3: error: cannot assign to constant "X"
   X = 2
   ^
   hint: constants are immutable; copy it into a local with :=
 == resolve/assign_to_a_std_namespace ==
-daemon.afkd:2:3: error: cannot assign to a name of std namespace "fs"
+daemon.afk:2:3: error: cannot assign to a name of std namespace "fs"
   fs = 2
   ^^
   hint: declare a local with := and assign to that
 == resolve/parameter_declared_twice ==
-daemon.afkd:1:23: error: parameter "path" is declared twice
+daemon.afk:1:23: error: parameter "path" is declared twice
 go :: proc(path: str, path: str) {
                       ^^^^
-  note: the first is here (daemon.afkd:1)
+  note: the first is here (daemon.afk:1)
   hint: rename one
 == resolve/local_declared_twice ==
-daemon.afkd:3:3: error: "a" is already declared in this block
+daemon.afk:3:3: error: "a" is already declared in this block
   a := 2
   ^
-  note: the first is here (daemon.afkd:2)
+  note: the first is here (daemon.afk:2)
   hint: use `=` to reassign
 == resolve/loop_variable_twice ==
-daemon.afkd:2:12: error: "key" is already declared
+daemon.afk:2:12: error: "key" is already declared
   for key, key in {a: 1} {
            ^^^
-  note: the first is here (daemon.afkd:2)
+  note: the first is here (daemon.afk:2)
   hint: rename one
 == resolve/a_pattern_binds_a_name_twice ==
-daemon.afkd:5:18: error: "why" is already declared
+daemon.afk:5:18: error: "why" is already declared
     .failed(why, why) => $ echo 失敗 #{why}
                  ^^^
-  note: the first is here (daemon.afkd:5)
+  note: the first is here (daemon.afk:5)
   hint: rename one
 == resolve/shadowing ==
-daemon.afkd:3:5: error: "path" is already declared
+daemon.afk:3:5: error: "path" is already declared
     path := "x"
     ^^^^
-  note: the parameter path is here (daemon.afkd:1)
+  note: the parameter path is here (daemon.afk:1)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
 == resolve/unknown_kind ==
-daemon.afkd:1:17: error: unknown service kind "manul"
+daemon.afk:1:17: error: unknown service kind "manul"
 site :: service(manul) {
                 ^^^^^
   hint: did you mean "manual"?
 == resolve/struct_as_a_value ==
-daemon.afkd:2:6: error: struct "Repo" is a type, not a value
+daemon.afk:2:6: error: struct "Repo" is a type, not a value
 X :: Repo
      ^^^^
   hint: build one with Repo{ … }
 == resolve/run_in_code ==
-daemon.afkd:2:12: error: unknown name "run"
+daemon.afk:2:12: error: unknown name "run"
   $ echo #{run.id}
            ^^^
   hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
 == resolve/run_at_load ==
-daemon.afkd:1:6: error: unknown name "run"
+daemon.afk:1:6: error: unknown name "run"
 X :: run.id
      ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
 == resolve/self_outside_a_slot ==
-daemon.afkd:1:6: error: self is valid only in a service's own slots
+daemon.afk:1:6: error: self is valid only in a service's own slots
 X :: self
      ^^^^
   hint: name the service instead
 == resolve/local_service ==
-daemon.afkd:4:3: error: a service is declared at the top level, not inside a proc or slot
+daemon.afk:4:3: error: a service is declared at the top level, not inside a proc or slot
   nightly :: service(interval) {
   ^^^^^^^
   hint: move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there
 == resolve/local_queue ==
-daemon.afkd:2:3: error: a queue is declared at the top level, not inside a proc or slot
+daemon.afk:2:3: error: a queue is declared at the top level, not inside a proc or slot
   lane :: queue
   ^^^^
   hint: move "lane" to the top level of the file: the daemon finds services, queues and the daemon block only there
 == resolve/local_declared_twice_in_a_block ==
-daemon.afkd:3:3: error: "TRIES" is declared twice in this block
+daemon.afk:3:3: error: "TRIES" is declared twice in this block
   TRIES :: 4
   ^^^^^
-  note: the first is here (daemon.afkd:2)
+  note: the first is here (daemon.afk:2)
   hint: rename one of them, or delete one
 == resolve/local_definition_shadows ==
-daemon.afkd:2:3: error: "path" is already declared
+daemon.afk:2:3: error: "path" is already declared
   path :: proc() {
   ^^^^
-  note: the parameter path is here (daemon.afkd:1)
+  note: the parameter path is here (daemon.afk:1)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
 == resolve/local_definition_reads_a_local ==
-daemon.afkd:2:25: error: parameter "name" cannot be read in a local definition
+daemon.afk:2:25: error: parameter "name" cannot be read in a local definition
   GREETING :: "hello, #{name}"
                         ^^^^
   note: "GREETING" is evaluated at load, before any run, as a top-level definition is
   hint: use a literal, a constant or env.get(…)
 == resolve/local_proc_captures ==
-daemon.afkd:3:14: error: local proc "helper" cannot capture parameter "diff"
+daemon.afk:3:14: error: local proc "helper" cannot capture parameter "diff"
     $ echo #{diff}
              ^^^^
   hint: add a parameter to "helper" and pass diff in
 == resolve/case_only_top_level ==
-daemon.afkd:2:1: error: "Repo" and "REPO" differ only in case
+daemon.afk:2:1: error: "Repo" and "REPO" differ only in case
 Repo :: struct { url: str }
 ^^^^
-  note: "REPO" is declared here (daemon.afkd:1)
+  note: "REPO" is declared here (daemon.afk:1)
   hint: names are case-sensitive but must not differ only in case; rename one
 == resolve/alias_cycle ==
-daemon.afkd:1:1: error: alias cycle: Steps -> Each -> Steps
+daemon.afk:1:1: error: alias cycle: Steps -> Each -> Steps
 Steps :: List[Each]
 ^^^^^
   hint: an alias names a type that already exists; declare a struct for a type that holds itself
 == naming/constant ==
-daemon.afkd:1:1: error: constant "repo_path" is not UPPER_SNAKE
+daemon.afk:1:1: error: constant "repo_path" is not UPPER_SNAKE
 repo_path :: "/srv"
 ^^^^^^^^^
   hint: rename it to "REPO_PATH"
 == naming/ada_case_constant ==
-daemon.afkd:1:1: error: constant "Repo_Path" is not UPPER_SNAKE
+daemon.afk:1:1: error: constant "Repo_Path" is not UPPER_SNAKE
 Repo_Path :: "/srv"
 ^^^^^^^^^
   note: an Ada_Case name declares a type alias, and "/srv" is not a type
   hint: write REPO_PATH :: "/srv"
 == naming/blockless_proc ==
-daemon.afkd:1:1: error: proc "step" has no block
+daemon.afk:1:1: error: proc "step" has no block
 step :: proc(cmd: str) -> bool
 ^^^^
   hint: a proc needs a block, and a type alias is Ada_Case: Step :: proc(…)
 == naming/type ==
-daemon.afkd:1:1: error: struct "repo" is not Ada_Case
+daemon.afk:1:1: error: struct "repo" is not Ada_Case
 repo :: struct { url: str }
 ^^^^
   hint: rename it to "Repo"
 == naming/pascal_case_type ==
-daemon.afkd:1:1: warning: struct "DeployTarget" is PascalCase, not Ada_Case
+daemon.afk:1:1: warning: struct "DeployTarget" is PascalCase, not Ada_Case
 DeployTarget :: struct { url: str }
 ^^^^^^^^^^^^
   hint: rename it to "Deploy_Target"
 == naming/lower_snake ==
-daemon.afkd:1:1: error: proc "Go" is not lower_snake
+daemon.afk:1:1: error: proc "Go" is not lower_snake
 Go :: proc() {
 ^^
   hint: rename it to "go"
 == consts/cycle ==
-daemon.afkd:1:1: error: constant cycle: ROOT -> HOME -> ROOT
+daemon.afk:1:1: error: constant cycle: ROOT -> HOME -> ROOT
 ROOT :: "#{HOME}/リポ"
 ^^^^
   hint: a constant cannot depend on itself
 == consts/not_known_at_load ==
-daemon.afkd:1:10: error: a constant must be known at load: a call is not
+daemon.afk:1:10: error: a constant must be known at load: a call is not
 STAMP :: fail("no stamp — 日本")
          ^^^^^^^^^^^^^^^^^^^^^^^
   hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
 == consts/std_not_at_load ==
-daemon.afkd:3:6: error: time.now() cannot run at load
+daemon.afk:3:6: error: time.now() cannot run at load
 T :: time.now()
      ^^^^^^^^^^
   hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call time.now in a slot
 == consts/random_not_at_load ==
-daemon.afkd:3:6: error: rnd.int() cannot run at load: its value is only known at run time
+daemon.afk:3:6: error: rnd.int() cannot run at load: its value is only known at run time
 N :: rnd.int(0, 10)
      ^^^^^^^^^^^^^^
   hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call rnd.int in a slot
 == consts/local_not_known_at_load ==
-daemon.afkd:5:12: error: a constant must be known at load: a call is not
+daemon.afk:5:12: error: a constant must be known at load: a call is not
   WIDTH :: cols()
            ^^^^^^
   hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
 == consts/index_out_of_range ==
-daemon.afkd:2:7: error: index 5 is out of range for a list of 3 items
+daemon.afk:2:7: error: index 5 is out of range for a list of 3 items
 AT :: PORTS[5]
       ^^^^^^^^
   hint: its indexes are 0 to 2
 == consts/map_has_no_key ==
-daemon.afkd:2:14: error: constant map ROOTS has no key "blgo"
+daemon.afk:2:14: error: constant map ROOTS has no key "blgo"
 API :: ROOTS["blgo"]
              ^^^^^^
   hint: did you mean "blog"?
 == consts/integer_overflow ==
-daemon.afkd:1:8: error: integer overflow
+daemon.afk:1:8: error: integer overflow
 BIG :: 9223372036854775807 + 1
        ^^^^^^^^^^^^^^^^^^^^^^^
 == consts/duration_overflow ==
-daemon.afkd:1:9: error: duration overflow
+daemon.afk:1:9: error: duration overflow
 LONG :: 2562047788015h + 2562047788015h
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 == consts/float_overflow ==
-daemon.afkd:2:9: error: float overflow
+daemon.afk:2:9: error: float overflow
 HUGE :: E50 * E50 * E50 * E50 * E50 * E50 * E50
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 == consts/division_by_zero ==
-daemon.afkd:1:10: error: division by zero
+daemon.afk:1:10: error: division by zero
 SHARE :: 100 / 0
          ^^^^^^^
 == consts/value_nesting_too_deep ==
-daemon.afkd:2:1: error: nesting deeper than 256
+daemon.afk:2:1: error: nesting deeper than 256
 X :: [ DEEP ]
 ^
   hint: lists, maps, structs and instances nest at most 256 deep in a constant's value and in its type
 == consts/value_too_large ==
-daemon.afkd:5:1: error: value larger than 100000 values
+daemon.afk:5:1: error: value larger than 100000 values
 X :: [ D, D, D, D, D, D, D, D, D, D ]
 ^
   hint: a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole
 == consts/value_text_too_large ==
-daemon.afkd:7:1: error: value larger than 4 MiB of text
+daemon.afk:7:1: error: value larger than 4 MiB of text
 T6 :: "#{T5}#{T5}#{T5}#{T5}#{T5}#{T5}#{T5}#{T5}"
 ^^
   hint: a constant's value holds at most 100000 values and 4 MiB of text, and each constant it reads counts whole
 == consts/reads_too_large ==
-daemon.afkd:8:1: error: constants read more than 400000 values in all
+daemon.afk:8:1: error: constants read more than 400000 values in all
 R3 :: X
 ^^
   hint: the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole
 == consts/reads_text_too_large ==
-daemon.afkd:11:1: error: constants read more than 16 MiB of text in all
+daemon.afk:11:1: error: constants read more than 16 MiB of text in all
 R5 :: T5
 ^^
   hint: the constants of a load read at most 400000 values and 16 MiB of text in all, and each read counts the constant it reads whole
 == consts/proc_reaches_at_load ==
-daemon.afkd:6:9: error: probe() cannot run at load: it reaches sh at daemon.afkd:2
+daemon.afk:6:9: error: probe() cannot run at load: it reaches sh at daemon.afk:2
 HOST :: probe()
         ^^^^^^^
   hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
 == consts/proc_fails_at_load ==
-daemon.afkd:7:8: error: repo_dir() failed at load: REPO_DIR is unset: 日本 ✓
+daemon.afk:7:8: error: repo_dir() failed at load: REPO_DIR is unset: 日本 ✓
 DIR :: repo_dir()
        ^^^^^^^^^^
   hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
 == consts/empty_sum_item_type_at_load ==
-daemon.afkd:10:6: error: opening() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load
+daemon.afk:10:6: error: opening() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load
 N :: opening([ [ ] ])
      ^^^^^^^^^^^^^^^^
   hint: write the list's type where it is bound, as in xs: List[float] = [ ], or call it in a slot
 == consts/load_steps ==
-daemon.afkd:9:6: error: spin() ran past the load's 1000000 steps
+daemon.afk:9:6: error: spin() ran past the load's 1000000 steps
 N :: spin()
      ^^^^^^
   hint: the procs a load calls run at most 1000000 steps in all; compute less at load, or call it in a slot
 == consts/load_nesting ==
-daemon.afkd:1:6: error: p0() nests deeper than 256 at load
+daemon.afk:1:6: error: p0() nests deeper than 256 at load
 X :: p0()
      ^^^^
   hint: a proc called at load, with the procs it calls, nests calls, statements and expressions at most 256 deep
 == consts/definition_cycle ==
-daemon.afkd:7:14: error: sandbox cycle: repo_jail -> repo_dirs -> repo_jail
+daemon.afk:7:14: error: sandbox cycle: repo_jail -> repo_dirs -> repo_jail
   read_write repo_dirs()
              ^^^^^^^^^^^
   hint: a sandbox cannot depend on itself
 == consts/default_calls_a_local_proc ==
-daemon.afkd:5:20: error: near() cannot run at load: a proc called at load is a top-level one, and near is local
+daemon.afk:5:20: error: near() cannot run at load: a proc called at load is a top-level one, and near is local
   tag :: proc(t := near()) -> str {
                    ^^^^^^
   hint: move near to the top level of the file
 == consts/setting_calls_a_local_proc ==
-daemon.afkd:6:16: error: near() cannot run at load: a proc called at load is a top-level one, and near is local
+daemon.afk:6:16: error: near() cannot run at load: a proc called at load is a top-level one, and near is local
     read_write near()
                ^^^^^^
   hint: move near to the top level of the file
 == check/mismatch_interpolate ==
-daemon.afkd:6:9: error: expected str, found int
+daemon.afk:6:9: error: expected str, found int
   greet(n)
         ^
-  note: parameter name of greet is declared here (daemon.afkd:1)
-  note: "n" is an int, declared here (daemon.afkd:5)
+  note: parameter name of greet is declared here (daemon.afk:1)
+  note: "n" is an int, declared here (daemon.afk:5)
   hint: interpolate it: "#{n}"
 == check/an_empty_literal_where_a_struct_goes ==
-daemon.afkd:7:9: error: expected Repo, found Map
+daemon.afk:7:9: error: expected Repo, found Map
   build({ })
         ^^^
-  note: parameter repo of build is declared here (daemon.afkd:3)
+  note: parameter repo of build is declared here (daemon.afk:3)
   hint: build a Repo with Repo{ … }
 == check/mismatch_quoted_literal ==
-daemon.afkd:3:11: error: expected int, found str
+daemon.afk:3:11: error: expected int, found str
   tries = "3"
           ^^^
-  note: tries is declared here (daemon.afkd:2)
+  note: tries is declared here (daemon.afk:2)
   hint: write 3 without quotes
 == check/mismatch_int_for_float ==
-daemon.afkd:5:9: error: expected float, found int
+daemon.afk:5:9: error: expected float, found int
   scale(2)
         ^
-  note: parameter f of scale is declared here (daemon.afkd:1)
+  note: parameter f of scale is declared here (daemon.afk:1)
   hint: write 2.0
 == check/mismatch_float_for_int ==
-daemon.afkd:5:8: error: expected int, found float
+daemon.afk:5:8: error: expected int, found float
   pick(1.5)
        ^^^
-  note: parameter n of pick is declared here (daemon.afkd:1)
+  note: parameter n of pick is declared here (daemon.afk:1)
   hint: write int(1.5), which drops the fraction
 == check/mismatch_duration_unit ==
-daemon.afkd:4:14: error: expected duration, found int
+daemon.afk:4:14: error: expected duration, found int
   time.sleep(30)
              ^^
   note: parameter d of time.sleep takes a duration
   hint: a duration has a unit: write 30s or 30m
 == check/mismatch_one_item_list ==
-daemon.afkd:5:11: error: expected List[str], found str
+daemon.afk:5:11: error: expected List[str], found str
   run_all("cargo test — 日本")
           ^^^^^^^^^^^^^^^^^^^
-  note: parameter cmds of run_all is declared here (daemon.afkd:1)
+  note: parameter cmds of run_all is declared here (daemon.afk:1)
   hint: write [ "cargo test — 日本" ]
 == check/mismatch_enum ==
-daemon.afkd:7:8: error: expected Target, found str
+daemon.afk:7:8: error: expected Target, found str
   ship("staging")
        ^^^^^^^^^
-  note: parameter target of ship is declared here (daemon.afkd:3)
+  note: parameter target of ship is declared here (daemon.afk:3)
   hint: write .staging
 == check/mismatch_struct_from_map ==
-daemon.afkd:7:9: error: expected Repo, found Map[str]
+daemon.afk:7:9: error: expected Repo, found Map[str]
   build({ url: "/srv/リポ", branch: "main" })
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  note: parameter r of build is declared here (daemon.afkd:3)
+  note: parameter r of build is declared here (daemon.afk:3)
   hint: build a Repo with Repo{ … }
 == check/mismatch_return ==
-daemon.afkd:3:10: error: expected bool, found Result[nil, fs.Error]
+daemon.afk:3:10: error: expected bool, found Result[nil, fs.Error]
   return fs.make_dir("/srv/キャッシュ")
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  note: made returns bool (daemon.afkd:2)
+  note: made returns bool (daemon.afk:2)
 == check/error_has_no_ok ==
-daemon.afkd:3:11: error: fs.Error? has no field "ok"
+daemon.afk:3:11: error: fs.Error? has no field "ok"
   if made.ok {
           ^^
   hint: an optional error is nil or the error itself: test made != nil, and read made.message there
 == check/nil_of_a_result_compared ==
-daemon.afkd:5:10: error: made is always nil
+daemon.afk:5:10: error: made is always nil
       if made == nil {
          ^^^^^^^^^^^
   hint: it is what a Result[nil, E] carries on .ok: match the result, .ok(_) => …
 == check/ok_on_a_result ==
-daemon.afkd:4:16: error: afkd.Process_Result has no field "ok"
+daemon.afk:4:16: error: afkd.Process_Result has no field "ok"
   return built.ok
                ^^
   hint: it is what worked: the failure is its call's .err, as in .err(e) => … e.message …
 == check/default_not_known_at_load ==
-daemon.afkd:1:22: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
+daemon.afk:1:22: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
 stamp :: proc(~at := fail("no stamp — 日本")) {
                      ^^^^^^^^^^^^^^^^^^^^^^^
   hint: a default holds literals, constants, env.get(…), a named proc, a schema instance, and calls of top-level procs and of the std functions that run at load; compute anything else in the body
 == check/default_names_a_definition ==
-daemon.afkd:4:31: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
+daemon.afk:4:31: error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load
 ask :: proc(a: claude.Agent = builder) {
                               ^^^^^^^
   hint: agent "builder" is not known at load; drop the default and pass it, or name it in the body
 == check/every_slot_in_one_scope ==
-daemon.afkd:4:1: error: every slot of service "site" runs inside the same sandbox(jail)
+daemon.afk:4:1: error: every slot of service "site" runs inside the same sandbox(jail)
 site :: service(manual) {
 ^^^^
   hint: use the service's sandbox setting, which applies the sandbox to every slot
 == check/whole_run_in_one_queue ==
-daemon.afkd:4:1: error: every run of service "nightly" runs inside queue(heavy)
+daemon.afk:4:1: error: every run of service "nightly" runs inside queue(heavy)
 nightly :: service(daily) {
 ^^^^^^^
   hint: write queue heavy on the service, which puts every run on the lane
 == check/proc_without_a_default_its_type_marks ==
-daemon.afkd:8:12: error: expected proc(cmd: str, tries: int = _) -> bool, found proc(cmd: str, tries: int) -> bool
+daemon.afk:8:12: error: expected proc(cmd: str, tries: int = _) -> bool, found proc(cmd: str, tries: int) -> bool
   _ = once(strict)
            ^^^^^^
-  note: parameter step of once is declared here (daemon.afkd:3)
-  note: strict has no default for tries (daemon.afkd:1)
+  note: parameter step of once is declared here (daemon.afk:3)
+  note: strict has no default for tries (daemon.afk:1)
   hint: give tries a default, or write tries: int in the type
 == check/optional_proc_called ==
-daemon.afkd:2:3: error: cannot call on_fail, a proc(name: str)?, which may be nil
+daemon.afk:2:3: error: cannot call on_fail, a proc(name: str)?, which may be nil
   on_fail("lint")
   ^^^^^^^
   hint: on_fail may be nil: check it first with if on_fail != nil { … }, or give a fallback: on_fail ?? …
 == check/prelude_not_a_value ==
-daemon.afkd:2:13: error: prelude function "sh" is not a value
+daemon.afk:2:13: error: prelude function "sh" is not a value
   run_it := sh
             ^^
   hint: call it: sh(…)
 == check/prelude_read_as_a_namespace ==
-daemon.afkd:5:3: error: prelude function "queue" is not a value
+daemon.afk:5:3: error: prelude function "queue" is not a value
   queue.set_capacity(heavy, 2)
   ^^^^^
   hint: did you mean "afkd.set_capacity()"?
 == check/range_binds_one_name ==
-daemon.afkd:2:10: error: a range binds one name
+daemon.afk:2:10: error: a range binds one name
   for i, j in 0..<3 {
          ^
   hint: bind one name: for i in …
 == check/cannot_iterate ==
-daemon.afkd:2:12: error: cannot iterate an int
+daemon.afk:2:12: error: cannot iterate an int
   for x in n {
            ^
   hint: a for iterates a list, a map or a range such as 0..<n
 == check/positional_after_named_only ==
-daemon.afkd:1:34: error: positional parameter target follows a named-only one
+daemon.afk:1:34: error: positional parameter target follows a named-only one
 ship :: proc(~dry: bool = false, target: str) {
                                  ^^^^^^
   hint: move target before the ~ parameters
 == check/required_after_defaulted ==
-daemon.afkd:1:26: error: required parameter cmd follows a defaulted one
+daemon.afk:1:26: error: required parameter cmd follows a defaulted one
 poll :: proc(tries := 3, cmd: str) {
                          ^^^
   hint: move cmd before the defaulted parameters, or give it a default
 == check/proc_can_reach_its_end ==
-daemon.afkd:5:1: error: proc "label" can reach its end without returning str
+daemon.afk:5:1: error: proc "label" can reach its end without returning str
 }
 ^
   hint: end the body on its value, or every path with return or fail(…)
 == check/bang_proc_can_reach_its_end ==
-daemon.afkd:5:1: error: proc "die" returns !, but can reach its end
+daemon.afk:5:1: error: proc "die" returns !, but can reach its end
 }
 ^
   hint: end every path with fail(…) or a call to a proc that returns !
 == check/bang_proc_returns ==
-daemon.afkd:3:5: error: proc "die" returns !, so it never returns
+daemon.afk:3:5: error: proc "die" returns !, so it never returns
     return
     ^^^^^^
   hint: end this path with fail(…) or a call to a proc that returns !, not return
 == check/proc_last_line_gives_nothing ==
-daemon.afkd:4:3: error: proc "report" returns int, but its last line gives nothing
+daemon.afk:4:3: error: proc "report" returns int, but its last line gives nothing
   io.println("✓ 完了 #{n}")
   ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: end the body on an int, or return one with return …
 == check/schema_slot_can_reach_its_end ==
-daemon.afkd:8:3: error: slot "pick" of "staging" can reach its end without returning str
+daemon.afk:8:3: error: slot "pick" of "staging" can reach its end without returning str
   }
   ^
   hint: end every path with return or fail(…)
 == check/schema_literal ==
-daemon.afkd:2:12: error: a schema's instance is a settings body, not a literal
+daemon.afk:2:12: error: a schema's instance is a settings body, not a literal
 STAGING :: Target{ host: "staging.example.com", retries: 5 }
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: declare it at the top level: name :: Target { host "staging.example.com"; retries 5 }
 == check/assign_to_an_instance_field ==
-daemon.afkd:4:3: error: cannot assign to a field of t, an instance of Target
+daemon.afk:4:3: error: cannot assign to a field of t, an instance of Target
   t.host = "例え.example.com"
   ^^^^^^
   hint: an instance is fixed at load; copy the field into a local with :=
 == check/schema_slot_read ==
-daemon.afkd:4:13: error: "on_done" is a slot of Target, called rather than read
+daemon.afk:4:13: error: "on_done" is a slot of Target, called rather than read
   hook := t.on_done
             ^^^^^^^
   hint: call it: t.on_done(…)
 == check/with_takes_a_scope ==
-daemon.afkd:2:8: error: with takes an afkd.Scope, found Result[afkd.Process_Result, afkd.Process_Error]
+daemon.afk:2:8: error: with takes an afkd.Scope, found Result[afkd.Process_Result, afkd.Process_Error]
   with sh("make") {
        ^^^^^^^^^^
   hint: with enters a scope, such as sandbox(…), queue(…), fs.temp_dir(…), fs.lock(…), git.worktree(…) or env.vars(…)
 == check/break_leaves_a_branch ==
-daemon.afkd:4:7: error: break cannot leave a parallel branch
+daemon.afk:4:7: error: break cannot leave a parallel branch
       break
       ^^^^^
   hint: a branch ends at the end of its block; skip the rest with if
 == check/break_outside_a_for ==
-daemon.afkd:2:3: error: break outside a for
+daemon.afk:2:3: error: break outside a for
   break
   ^^^^^
   hint: remove it: break ends the innermost for
 == check/continue_leaves_a_branch ==
-daemon.afkd:3:5: error: continue cannot leave a parallel branch
+daemon.afk:3:5: error: continue cannot leave a parallel branch
     continue
     ^^^^^^^^
   hint: a branch ends at the end of its block; skip the rest with if
 == check/continue_outside_a_for ==
-daemon.afkd:2:3: error: continue outside a for
+daemon.afk:2:3: error: continue outside a for
   continue
   ^^^^^^^^
   hint: remove it: continue goes on with the innermost for's next iteration
 == check/expression_statement ==
-daemon.afkd:2:3: error: an expression statement must be a call
+daemon.afk:2:3: error: an expression statement must be a call
   n + 1
   ^^^^^
   hint: assign it to a local with :=, or remove it
 == check/if_value_needs_an_else ==
-daemon.afkd:2:10: error: an if used as a value needs an else
+daemon.afk:2:10: error: an if used as a value needs an else
   tag := if urgent { "至急" }
          ^^
   hint: add an else that gives a value: if urgent { … } else { … }
 == check/value_branch_of_another_type ==
-daemon.afkd:5:5: error: expected int, found str
+daemon.afk:5:5: error: expected int, found str
     if n < -5 { "負" } else { "零" }
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  note: the first branch gives int (daemon.afkd:3)
+  note: the first branch gives int (daemon.afk:3)
   hint: end it on an int, as the first branch does
 == check/value_branch_gives_nothing ==
-daemon.afkd:4:23: error: the if is used as a value, but this branch's last line gives nothing
+daemon.afk:4:23: error: the if is used as a value, but this branch's last line gives nothing
   word := if urgent { io.println("日本") } else { "calm" }
                       ^^^^^^^^^^^^^^^^^^
   hint: end it on the value it gives, or on return, break, continue or fail(…)
 == check/branch_assigns_outer ==
-daemon.afkd:4:5: error: a parallel branch cannot assign total, declared outside it
+daemon.afk:4:5: error: a parallel branch cannot assign total, declared outside it
     total = 1
     ^^^^^
-  note: total is declared here (daemon.afkd:2)
+  note: total is declared here (daemon.afk:2)
   hint: declare a local in the branch with :=, or assign after the parallel
 == check/compound_assignment ==
-daemon.afkd:3:3: error: += needs an int, float, duration, str or list, found bool
+daemon.afk:3:3: error: += needs an int, float, duration, str or list, found bool
   done += true
   ^^^^
   hint: use = to replace the value
 == check/read_only_fields ==
-daemon.afkd:3:3: error: fields of afkd.Run are read-only
+daemon.afk:3:3: error: fields of afkd.Run are read-only
   r.id = "x"
   ^^^^
   hint: copy it into a local with :=
 == check/parallel_max ==
-daemon.afkd:2:16: error: max must be at least 1, not 0
+daemon.afk:2:16: error: max must be at least 1, not 0
   parallel(max=0) {
                ^
   hint: give max 1 or more, or drop it to start every branch at once
 == check/return_leaves_a_branch ==
-daemon.afkd:3:5: error: return cannot leave a parallel branch
+daemon.afk:3:5: error: return cannot leave a parallel branch
     return
     ^^^^^^
   hint: return after the parallel
 == check/return_needs_a_value ==
-daemon.afkd:2:3: error: return needs a value of type int
+daemon.afk:2:3: error: return needs a value of type int
   return
   ^^^^^^
   hint: return an int: return …
 == check/no_return_type ==
-daemon.afkd:2:10: error: proc "go" declares no return type, so return takes no value
+daemon.afk:2:10: error: proc "go" declares no return type, so return takes no value
   return 1
          ^
   hint: declare one with -> T after the parameters
 == check/return_count ==
-daemon.afkd:2:10: error: return gives 1 value, but proc "split" returns 2
+daemon.afk:2:10: error: return gives 1 value, but proc "split" returns 2
   return "日本 x"
          ^^^^^^^^
   hint: give one value per return type, comma-separated: (str, str)
 == check/destructure_count ==
-daemon.afkd:6:14: error: 3 names, but split("a b") gives 2 values
+daemon.afk:6:14: error: 3 names, but split("a b") gives 2 values
   a, b, c := split("a b")
              ^^^^^^^^^^^^
   hint: give one name per value; _ drops one
 == check/multi_value_in_single_position ==
-daemon.afkd:6:12: error: split returns 2 values, where one value is expected
+daemon.afk:6:12: error: split returns 2 values, where one value is expected
   $ echo #{split("a b")}
            ^^^^^^^^^^^^
   hint: destructure them first, one name per value: a, b := split(…)
 == check/a_result_as_a_condition ==
-daemon.afkd:3:7: error: a condition is a bool, found Result[bool, git.Error]
+daemon.afk:3:7: error: a condition is a bool, found Result[bool, git.Error]
   if !git.is_merged("feat/ünï — 日本", into="origin/master") {
       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: read it with match, or give a fallback: git.is_merged("feat/ünï — 日本", into="origin/master") ?? …
 == check/slot_returns_no_value ==
-daemon.afkd:4:12: error: a slot returns no value
+daemon.afk:4:12: error: a slot returns no value
     return 1
            ^
   hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
 == check/condition_not_a_bool ==
-daemon.afkd:2:6: error: a condition is a bool, found str
+daemon.afk:2:6: error: a condition is a bool, found str
   if name {
      ^^^^
   hint: compare it: name != ""
 == check/cannot_negate ==
-daemon.afkd:2:8: error: cannot apply - to str
+daemon.afk:2:8: error: cannot apply - to str
   n := -name
        ^^^^^
   hint: - negates an int, float or duration
 == check/returns_nothing ==
-daemon.afkd:6:8: error: notify returns nothing, so it is a statement only
+daemon.afk:6:8: error: notify returns nothing, so it is a statement only
   x := notify("日本 ✓")
        ^^^^^^^^^^^^^^^^
   hint: call it on a line of its own
 == check/fail_has_no_value_to_bind ==
-daemon.afkd:2:8: error: fail never returns, so it has no value to bind
+daemon.afk:2:8: error: fail never returns, so it has no value to bind
   x := fail("no branch — 日本 ✓")
        ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call it on a line of its own: fail("no branch — 日本 ✓")
 == check/never_given_has_none_to_bind ==
-daemon.afkd:2:8: error: this never gives a value, so there is none to bind
+daemon.afk:2:8: error: this never gives a value, so there is none to bind
   n := -fail("negated — 日本 ✓")
        ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: end the path on a line of its own, as in fail(…)
 == check/handle_from_a_literal ==
-daemon.afkd:4:22: error: a kanban.Card cannot be built from a literal
+daemon.afk:4:22: error: a kanban.Card cannot be built from a literal
   _ = kanban.comment("card-1", "landed ✓")
                      ^^^^^^^^
   hint: a handle comes from a slot parameter or a plugin action
 == check/afkd_value_from_a_literal ==
-daemon.afkd:3:8: error: an afkd.Run cannot be built from a literal
+daemon.afk:3:8: error: an afkd.Run cannot be built from a literal
   r := afkd.Run{ id: "1" }
        ^^^^^^^^^^^^^^^^^^^
   hint: built-in values come from slot parameters and calls
 == check/field_set_twice ==
-daemon.afkd:3:35: error: field "url" is set twice
+daemon.afk:3:35: error: field "url" is set twice
 MAIN_REPO :: Repo{ url: "/srv/a", url: "/srv/リポ", branch: "main" }
                                   ^^^
-  note: the first is here (daemon.afkd:3)
+  note: the first is here (daemon.afk:3)
   hint: remove one of them
 == check/missing_field ==
-daemon.afkd:3:14: error: Repo is missing field "branch"
+daemon.afk:3:14: error: Repo is missing field "branch"
 MAIN_REPO :: Repo{
              ^^^^
   hint: add branch: … to the literal; struct fields have no defaults
 == check/no_field ==
-daemon.afkd:3:52: error: Repo has no field "zzz"
+daemon.afk:3:52: error: Repo has no field "zzz"
 MAIN_REPO :: Repo{ url: "/srv/リポ", branch: "main", zzz: 1 }
                                                      ^^^
   hint: its fields are url and branch
 == check/no_builtin_field ==
-daemon.afkd:3:16: error: afkd.Run has no field "cost"
+daemon.afk:3:16: error: afkd.Run has no field "cost"
   $ echo #{run.cost}
                ^^^^
   hint: its fields are id and scratch_dir
 == check/agent_field_its_kind_lacks ==
-daemon.afkd:6:21: error: codex.Agent has no field "cost"
+daemon.afk:6:21: error: codex.Agent has no field "cost"
   $ echo #{reviewer.cost}
                     ^^^^
   hint: its fields are turns and duration
 == check/unknown_bare_word ==
-daemon.afkd:3:41: error: unknown name "yes"
+daemon.afk:3:41: error: unknown name "yes"
   _ = fs.make_dir("/srv/キャッシュ", parents=yes)
                                              ^^^
   note: std functions take no bare enum words
   hint: did you mean "true"?
 == check/unknown_bare_word_near_a_local ==
-daemon.afkd:5:28: error: unknown name "txt"
+daemon.afk:5:28: error: unknown name "txt"
   _ = kanban.comment(card, txt)
                            ^^^
   note: only an enum parameter of a plugin action or withable takes a bare word
-  hint: did you mean "text" (daemon.afkd:4)?
+  hint: did you mean "text" (daemon.afk:4)?
 == check/no_enum_member ==
-daemon.afkd:7:9: error: Target has no member "stagng"
+daemon.afk:7:9: error: Target has no member "stagng"
   ship(.stagng)
         ^^^^^^
   hint: did you mean .staging?
 == check/enum_value_without_its_type ==
-daemon.afkd:4:8: error: cannot tell which enum .staging belongs to
+daemon.afk:4:8: error: cannot tell which enum .staging belongs to
   t := .staging
        ^^^^^^^^
   hint: write t: Target = .staging
 == check/a_member_build_without_its_enum ==
-daemon.afkd:4:12: error: cannot tell which enum .running belongs to
+daemon.afk:4:12: error: cannot tell which enum .running belongs to
   $ echo #{.running(2)} 走行
            ^^^^^^^^^^^
   hint: write it in full: Build.running(…)
 == check/a_member_build_as_an_untyped_default ==
-daemon.afkd:3:17: error: cannot tell which enum .running belongs to
+daemon.afk:3:17: error: cannot tell which enum .running belongs to
 go :: proc(b := .running(1)) {
                 ^^^^^^^^^^^
   hint: write `b: T = default`
 == check/a_member_build_of_a_plain_member ==
-daemon.afkd:7:8: error: Build.queued takes no values
+daemon.afk:7:8: error: Build.queued takes no values
   ship(.queued(1))
        ^^^^^^^^^^
   hint: write .queued
 == check/a_member_build_names_its_values ==
-daemon.afkd:7:16: error: the values a member carries have no names
+daemon.afk:7:16: error: the values a member carries have no names
   ship(.failed(why="clippy は赤", code=101))
                ^^^
   hint: drop the names: .failed("clippy は赤", 101)
 == check/a_member_build_with_too_few_values ==
-daemon.afkd:7:8: error: Build.failed takes 2 values, found 1
+daemon.afk:7:8: error: Build.failed takes 2 values, found 1
   ship(Build.failed("clippy は赤"))
        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write a value for each of failed(str, int)
 == check/a_member_without_its_values ==
-daemon.afkd:7:8: error: Build.failed takes 2 values
+daemon.afk:7:8: error: Build.failed takes 2 values
   ship(.failed)
        ^^^^^^^
   hint: write .failed(…, …) with a value for each of failed(str, int)
 == check/an_enum_carrying_values_keys_no_map ==
-daemon.afkd:4:17: error: a Build cannot key a map
+daemon.afk:4:17: error: a Build cannot key a map
   return counts[b] ?? 0
                 ^
   hint: match it first, then key the map by what an arm reads
 == check/bare_enum_word ==
-daemon.afkd:4:46: error: unknown name "top"
+daemon.afk:4:46: error: unknown name "top"
   _ = kanban.move_to(card, "Review — 査読", at=top)
                                                ^^^
   note: an enum value is written with a leading dot
   hint: write .top
 == check/cannot_interpolate ==
-daemon.afkd:2:12: error: cannot interpolate a List[str]
+daemon.afk:2:12: error: cannot interpolate a List[str]
   $ echo #{xs}
            ^^
   hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
 == check/empty_literal ==
-daemon.afkd:2:9: error: cannot infer the item type of an empty list
+daemon.afk:2:9: error: cannot infer the item type of an empty list
   xs := [ ]
         ^^^
   hint: write it where its type is known, such as an argument or an assignment to a typed local
 == check/empty_map_literal ==
-daemon.afkd:2:12: error: cannot infer the value type of an empty map
+daemon.afk:2:12: error: cannot infer the value type of an empty map
   ports := { }
            ^^^
   hint: write it where its type is known, such as an argument or an assignment to a typed local
 == check/list_items_share_one_type ==
-daemon.afkd:1:32: error: list items share one type: expected str, found int
+daemon.afk:1:32: error: list items share one type: expected str, found int
 ALLOW :: [ "Bash(git push *)", 3 ]
                                ^
   hint: write "3"
 == check/cannot_add_string_and_int ==
-daemon.afkd:2:12: error: cannot apply + to str and int
+daemon.afk:2:12: error: cannot apply + to str and int
   label := "日本-" + count
            ^^^^^^^^^^^^^^^
   hint: write "日本-#{count}"
 == check/cannot_apply ==
-daemon.afkd:2:8: error: cannot apply + to int and duration
+daemon.afk:2:8: error: cannot apply + to int and duration
   t := n + d
        ^^^^^
   hint: + takes two ints, two floats, two durations, two strings or two lists
 == check/cannot_compare ==
-daemon.afkd:2:11: error: cannot compare int with str
+daemon.afk:2:11: error: cannot compare int with str
   same := n == name
           ^^^^^^^^^
   hint: compare values of one type
 == check/values_cannot_be_compared ==
-daemon.afkd:2:11: error: Result[afkd.Process_Result, afkd.Process_Error] values cannot be compared
+daemon.afk:2:11: error: Result[afkd.Process_Result, afkd.Process_Error] values cannot be compared
   same := sh("true") == sh("false")
           ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: read a result with match or ??
 == check/cannot_order ==
-daemon.afkd:2:11: error: cannot order List[str]
+daemon.afk:2:11: error: cannot order List[str]
   less := xs < xs
           ^^^^^^^
   hint: <, <=, > and >= take ints, floats, durations, strings and time.Time values
 == check/contains_item_type ==
-daemon.afkd:2:12: error: cannot compare int with str
+daemon.afk:2:12: error: cannot compare int with str
   found := contains([ "a", "日本" ], 3)
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: the second argument of contains is one item of the list
 == check/in_is_not_an_operator ==
-daemon.afkd:3:12: error: in is not an operator; test membership with a call
+daemon.afk:3:12: error: in is not an operator; test membership with a call
   found := name in OWNERS
            ^^^^^^^^^^^^^^
   hint: write has_key(OWNERS, name)
 == check/never_nil_coalesce ==
-daemon.afkd:2:8: error: the left side of ?? is never nil
+daemon.afk:2:8: error: the left side of ?? is never nil
   m := n ?? 3
        ^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 == check/destructured_result_call ==
-daemon.afkd:3:17: error: float.from_str(reply) gives one Result[float, float.Error], not 2 values
+daemon.afk:3:17: error: float.from_str(reply) gives one Result[float, float.Error], not 2 values
   ratio, err := float.from_str(reply)
                 ^^^^^^^^^^^^^^^^^^^^^
   hint: match it: match float.from_str(reply) { .ok(ratio) => …; .err(err) => … }
 == check/env_index ==
-daemon.afkd:3:8: error: env[…] is now env.get(…)
+daemon.afk:3:8: error: env[…] is now env.get(…)
   h := env["HOOK_#{repo}"] ?? ""
        ^^^^^^^^^^^^^^^^^^^
   hint: write env.get("HOOK_#{repo}")
 == check/env_field ==
-daemon.afkd:2:6: error: env.HOME is now env.get("HOME")
+daemon.afk:2:6: error: env.HOME is now env.get("HOME")
 X :: env.HOME ?? "/root"
      ^^^^^^^^
   hint: write env.get("HOME")
   note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 == check/nil_has_no_type ==
-daemon.afkd:1:6: error: nil has no type here
+daemon.afk:1:6: error: nil has no type here
 X :: nil
      ^^^
   hint: nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place
 == check/untyped_field_default ==
-daemon.afkd:1:41: error: nil has no type of its own
+daemon.afk:1:41: error: nil has no type of its own
 Target :: schema { host: str, notify := nil }
                                         ^^^
   hint: write `notify: T = default`
 == check/untyped_parameter_default ==
-daemon.afkd:1:36: error: cannot infer the item type of an empty list
+daemon.afk:1:36: error: cannot infer the item type of an empty list
 deploy :: proc(host: str, tries := [ ]) {
                                    ^^^
   hint: write `tries: T = default`
 == check/nil_local ==
-daemon.afkd:2:11: error: nil has no type of its own
+daemon.afk:2:11: error: nil has no type of its own
   last := nil
           ^^^
   hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env.get(name), a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
 == check/nil_for_a_plain_type ==
-daemon.afkd:6:9: error: expected str, found nil
+daemon.afk:6:9: error: expected str, found nil
   greet(nil)
         ^^^
-  note: parameter name of greet is declared here (daemon.afkd:1)
+  note: parameter name of greet is declared here (daemon.afk:1)
   hint: declare name: str? to take nil, then check it with if name != nil { … }
 == check/never_nil_compared ==
-daemon.afkd:2:6: error: name is a str, which is never nil
+daemon.afk:2:6: error: name is a str, which is never nil
   if name != nil {
      ^^^^^^^^^^^
   hint: only a T? may be nil, and a str always holds a value: drop the comparison
 == check/nil_compared_with_nil ==
-daemon.afkd:2:6: error: nil compared with nil
+daemon.afk:2:6: error: nil compared with nil
   if nil == nil {
      ^^^^^^^^^^
   hint: compare a T? value with nil: if x != nil { … }
 == check/field_of_an_optional ==
-daemon.afkd:4:12: error: cannot read .reason of a Problem?, which may be nil
+daemon.afk:4:12: error: cannot read .reason of a Problem?, which may be nil
   $ echo #{problem.reason}
            ^^^^^^^^^^^^^^
   hint: problem may be nil: check it first with if problem != nil { … problem.reason … }, or give a fallback: (problem ?? …).reason
 == check/index_an_optional ==
-daemon.afkd:2:12: error: cannot index a List[str]?, which may be nil
+daemon.afk:2:12: error: cannot index a List[str]?, which may be nil
   $ echo #{names[0]}
            ^^^^^
   hint: names may be nil: check it first with if names != nil { … }, or give a fallback: names ?? …
 == check/iterate_an_optional ==
-daemon.afkd:2:15: error: cannot iterate a List[str]?, which may be nil
+daemon.afk:2:15: error: cannot iterate a List[str]?, which may be nil
   for name in names {
               ^^^^^
   hint: names may be nil: check it first with if names != nil { … }, or give a fallback: names ?? …
 == check/copy_selector ==
-daemon.afkd:2:10: error: .1 selects a service's instance copy
+daemon.afk:2:10: error: .1 selects a service's instance copy
   x := m.1
          ^
   note: this is a Map[str]
   hint: drop .1
 == check/std_namespace_not_a_value ==
-daemon.afkd:3:8: error: std namespace fs is not a value
+daemon.afk:3:8: error: std namespace fs is not a value
   s := fs["read_file"]
        ^^
   hint: name one of its members, as in fs.<name>
 == check/std_namespace_has_no_member ==
-daemon.afkd:3:13: error: std namespace fs has no member "scrtch_dir"
+daemon.afk:3:13: error: std namespace fs has no member "scrtch_dir"
   dir := fs.scrtch_dir
             ^^^^^^^^^^
   hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, symlink, temp_dir and lock
 == check/fs_read_is_renamed ==
-daemon.afkd:3:17: error: fs.read is now fs.read_file
+daemon.afk:3:17: error: fs.read is now fs.read_file
   notes, err := fs.read("/srv/メモ — notes ✓.md")
                 ^^^^^^^
   hint: write fs.read_file
 == check/set_slots_is_renamed ==
-daemon.afkd:6:3: error: afkd.set_slots is now afkd.set_capacity
+daemon.afk:6:3: error: afkd.set_slots is now afkd.set_capacity
   afkd.set_slots(heavy, 1)
   ^^^^^^^^^^^^^^
   hint: write afkd.set_capacity
 == check/std_function_not_a_value ==
-daemon.afkd:3:11: error: fs.read_file is a function
+daemon.afk:3:11: error: fs.read_file is a function
   read := fs.read_file
           ^^^^^^^^^^^^
   hint: call it: fs.read_file(…)
 == check/std_package_not_a_value ==
-daemon.afkd:3:8: error: std package hook is not a value
+daemon.afk:3:8: error: std package hook is not a value
   c := hook["Request"]
        ^^^^
   hint: hook declares only service kind hook and type hook.Request
 == check/std_type_not_a_value ==
-daemon.afkd:3:10: error: afkd.Run is a type, not a value
+daemon.afk:3:10: error: afkd.Run is a type, not a value
   run := afkd.Run
          ^^^^^^^^
   hint: write it where a type goes, as in p: afkd.Run
 == check/std_package_has_no_value ==
-daemon.afkd:3:21: error: std package webhook has no value "secret"
+daemon.afk:3:21: error: std package webhook has no value "secret"
   secret := webhook.secret
                     ^^^^^^
   hint: webhook declares only service kind webhook and type webhook.Request
 == check/cannot_index ==
-daemon.afkd:2:8: error: cannot index an int
+daemon.afk:2:8: error: cannot index an int
   x := n[0]
        ^
   hint: […] indexes a list, a map or a service's copies
 == check/map_key_with_a_dot ==
-daemon.afkd:2:11: error: a map key is read with brackets
+daemon.afk:2:11: error: a map key is read with brackets
   blog := m.blog
           ^^^^^^
   hint: write m["blog"]
 == check/scope_outside_with ==
-daemon.afkd:3:3: error: an afkd.Scope is valid only directly after with
+daemon.afk:3:3: error: an afkd.Scope is valid only directly after with
   git.worktree("origin/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: enter it: with git.worktree("origin/master") { … }
 == check/run_outside_a_run ==
-daemon.afkd:9:5: error: proc "keep" takes an afkd.Run, and on_start has no run
+daemon.afk:9:5: error: proc "keep" takes an afkd.Run, and on_start has no run
     keep(LABEL, LABEL)
     ^^^^
   note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)
   hint: call it from a run slot, such as on_run
 == check/not_callable ==
-daemon.afkd:4:8: error: constant "LIMIT" is not callable
+daemon.afk:4:8: error: constant "LIMIT" is not callable
   n := LIMIT()
        ^^^^^
   note: only procs, agents, sessions, prelude functions, std functions and plugin actions are called
   hint: remove the ( ) to read it: LIMIT
 == check/positional_after_named ==
-daemon.afkd:2:25: error: a positional argument cannot follow a named one
+daemon.afk:2:25: error: a positional argument cannot follow a named one
   _ = sh(cwd="/tmp/日本", "ls")
                           ^^^^
   hint: pass positional arguments first
 == check/named_only ==
-daemon.afkd:2:29: error: timeout is named-only
+daemon.afk:2:29: error: timeout is named-only
   _ = sh("cargo test — 日本", timeout)
                               ^^^^^^^
   hint: pass it by name: timeout=timeout
 == check/too_many_positional ==
-daemon.afkd:3:32: error: fs.read_file takes 1 positional argument
+daemon.afk:3:32: error: fs.read_file takes 1 positional argument
   text := fs.read_file("a.md", "b.md") ?? ""
                                ^^^^^^
   hint: remove the extra argument
 == check/no_parameter ==
-daemon.afkd:5:18: error: deploy has no parameter "versoin"
+daemon.afk:5:18: error: deploy has no parameter "versoin"
   deploy("prod", versoin="2.0 — 日本")
                  ^^^^^^^
   hint: did you mean "version"?
 == check/passed_twice ==
-daemon.afkd:5:23: error: cmd is passed twice
+daemon.afk:5:23: error: cmd is passed twice
   retry("cargo test", cmd="cargo build")
                       ^^^
-  note: the first is here (daemon.afkd:5)
+  note: the first is here (daemon.afk:5)
   hint: remove one of them
 == check/positional_by_name ==
-daemon.afkd:5:9: error: cmd is positional
+daemon.afk:5:9: error: cmd is positional
   retry(cmd="cargo test — 日本")
         ^^^
   hint: pass it in its place
 == check/expected_a_sized_value ==
-daemon.afkd:2:12: error: expected a list, map or str, found int
+daemon.afk:2:12: error: expected a list, map or str, found int
   n := len(3)
            ^
 == check/missing_argument ==
-daemon.afkd:5:3: error: missing argument target of deploy
+daemon.afk:5:3: error: missing argument target of deploy
   deploy()
   ^^^^^^^^
-  note: deploy is declared here (daemon.afkd:1)
+  note: deploy is declared here (daemon.afk:1)
 == check/doc_tag_names_no_parameter ==
-daemon.afkd:2:1: error: @param "nmae" names no parameter of run_check
+daemon.afk:2:1: error: @param "nmae" names no parameter of run_check
 /// @param nmae The target.
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: did you mean "name"?
 == check/doc_tag_written_twice ==
-daemon.afkd:3:1: error: @param "name" is written twice for run_check
+daemon.afk:3:1: error: @param "name" is written twice for run_check
 /// @param name Again.
 ^^^^^^^^^^^^^^^^^^^^^^
   hint: keep one
 == check/doc_return_on_nothing ==
-daemon.afkd:2:1: error: @return on greet, which returns nothing
+daemon.afk:2:1: error: @return on greet, which returns nothing
 /// @return Nothing.
 ^^^^^^^^^^^^^^^^^^^^
   hint: drop the @return line, or declare what it returns: -> T
 == check/doc_tag_unknown ==
-daemon.afkd:2:1: error: unknown tag @returns on count
+daemon.afk:2:1: error: unknown tag @returns on count
 /// @returns The count.
 ^^^^^^^^^^^^^^^^^^^^^^^
   hint: write @return
 == check/doc_tag_without_text ==
-daemon.afkd:2:1: error: @param on tick needs a parameter's name and its text
+daemon.afk:2:1: error: @param on tick needs a parameter's name and its text
 /// @param
 ^^^^^^^^^^
   hint: write /// @param name <what it is>
 == check/fn_partial_takes_a_proc ==
-daemon.afkd:4:19: error: fn.partial's first argument is a proc, and 3 is an int
+daemon.afk:4:19: error: fn.partial's first argument is a proc, and 3 is an int
   f := fn.partial(3)
                   ^
   hint: name a proc declared with ::, as in fn.partial(comment, card=card)
 == check/fn_partial_takes_a_named_proc ==
-daemon.afkd:7:19: error: fn.partial's first argument is a proc, and check is a proc(text: str) -> str value
+daemon.afk:7:19: error: fn.partial's first argument is a proc, and check is a proc(text: str) -> str value
   f := fn.partial(check, text="日本")
                   ^^^^^
   hint: name a proc declared with ::, as in fn.partial(comment, card=card): a proc value's type keeps no positional parameter names
 == check/fn_partial_without_a_proc ==
-daemon.afkd:4:8: error: missing argument p of fn.partial
+daemon.afk:4:8: error: missing argument p of fn.partial
   f := fn.partial()
        ^^^^^^^^^^^^
   hint: name a proc declared with ::, as in fn.partial(comment, card=card)
 == check/fn_partial_proc_by_name ==
-daemon.afkd:6:19: error: p is positional
+daemon.afk:6:19: error: p is positional
   f := fn.partial(p=shout)
                   ^
   hint: pass it in its place
 == check/fn_partial_sets_by_name ==
-daemon.afkd:7:28: error: fn.partial sets each parameter by name
+daemon.afk:7:28: error: fn.partial sets each parameter by name
   f := fn.partial(comment, card)
                            ^^^^
   hint: write card=card
 == check/fn_proc_leaves_its_letter_open ==
-daemon.afkd:6:27: error: expected proc(x: str) -> K, found proc(s: str) -> bool
+daemon.afk:6:27: error: expected proc(x: str) -> K, found proc(s: str) -> bool
   _ = fn.sort_by([ "a" ], loud)
                           ^^^^
   note: parameter key of fn.sort_by takes a proc(x: str) -> K, where K is a str, an int or a float
   hint: return the str or number to sort by, as in name :: proc(x: str) -> str { … }
 == check/fn_partial_sets_twice ==
-daemon.afkd:6:38: error: fn.partial sets card twice
+daemon.afk:6:38: error: fn.partial sets card twice
   f := fn.partial(comment, card="a", card="ü")
                                      ^^^^
-  note: the first is here (daemon.afkd:6)
+  note: the first is here (daemon.afk:6)
   hint: drop one of them
 == check/tools_strings_go_in_allow ==
-daemon.afkd:5:23: error: an agent's own tools go in allow
+daemon.afk:5:23: error: an agent's own tools go in allow
 fixer :: claude.agent(tools=READS)
                       ^^^^^
   hint: write allow=READS
 == check/tools_written_in_place ==
-daemon.afkd:3:29: error: tools is a list of procs written in place
+daemon.afk:3:29: error: tools is a list of procs written in place
 fixer :: claude.agent(tools=5)
                             ^
   hint: write tools=[ run_check, … ]
 == check/tools_listed_strings_go_in_allow ==
-daemon.afkd:3:23: error: an agent's own tools go in allow
+daemon.afk:3:23: error: an agent's own tools go in allow
 fixer :: claude.agent(tools=[ "Read", "Grep — 日本" ])
                       ^^^^^
   hint: write allow=[ "Read", "Grep — 日本" ]
 == check/tools_string_among_procs ==
-daemon.afkd:8:42: error: an agent's own tools go in allow
+daemon.afk:8:42: error: an agent's own tools go in allow
 fixer :: claude.agent(tools=[ run_check, "Read" ])
                                          ^^^^^^
   hint: write allow=[ "Read" ]
 == check/tools_take_procs ==
-daemon.afkd:3:31: error: tools takes procs, and 7 is an int
+daemon.afk:3:31: error: tools takes procs, and 7 is an int
 fixer :: claude.agent(tools=[ 7 ])
                               ^
   hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
 == check/tools_take_no_std_function ==
-daemon.afkd:4:31: error: tools takes procs, and int.to_str is a std function
+daemon.afk:4:31: error: tools takes procs, and int.to_str is a std function
 fixer :: claude.agent(tools=[ int.to_str ])
                               ^^^^^^^^^^
   hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
 == check/tools_take_procs_by_name ==
-daemon.afkd:10:33: error: tools takes procs by name, and check is a proc(name: str) -> bool value
+daemon.afk:10:33: error: tools takes procs by name, and check is a proc(name: str) -> bool value
   fixer := claude.agent(tools=[ check ])
                                 ^^^^^
   hint: name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration
 == check/tools_share_no_name ==
-daemon.afkd:8:42: error: tools holds two tools named run_check
+daemon.afk:8:42: error: tools holds two tools named run_check
 fixer :: claude.agent(tools=[ run_check, run_check ])
                                          ^^^^^^^^^
   hint: a tool is known by its proc's name: keep one
 == check/tool_has_a_description ==
-daemon.afkd:7:31: error: tool run_check has no /// description
+daemon.afk:7:31: error: tool run_check has no /// description
 fixer :: claude.agent(tools=[ run_check ])
                               ^^^^^^^^^
   hint: describe it in /// lines directly above run_check :: proc(…)
 == check/tool_has_each_param ==
-daemon.afkd:7:31: error: tool run_check has no @param for name
+daemon.afk:7:31: error: tool run_check has no @param for name
 fixer :: claude.agent(tools=[ run_check ])
                               ^^^^^^^^^
   hint: add /// @param name <what it is> above run_check
 == check/tool_has_its_return ==
-daemon.afkd:7:31: error: tool run_check returns bool and has no @return
+daemon.afk:7:31: error: tool run_check returns bool and has no @return
 fixer :: claude.agent(tools=[ run_check ])
                               ^^^^^^^^^
   hint: add /// @return <what it gives> above run_check
 == check/tool_takes_json_data ==
-daemon.afkd:9:31: error: tool file_row takes row, and Row.when is a duration, which has no JSON form
+daemon.afk:9:31: error: tool file_row takes row, and Row.when is a duration, which has no JSON form
 fixer :: claude.agent(tools=[ file_row ])
                               ^^^^^^^^
   hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(file_row, row=row) sets it for the agent
 == check/tool_returns_json_data ==
-daemon.afkd:10:31: error: tool split returns (str, str), which has no JSON form
+daemon.afk:10:31: error: tool split returns (str, str), which has no JSON form
 fixer :: claude.agent(tools=[ split ])
                               ^^^^^
   hint: a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/plugin_kind_takes_no_tools ==
-daemon.afkd:8:42: error: scribe.agent takes no tools
+daemon.afk:8:42: error: scribe.agent takes no tools
 writer :: scribe.agent(model="scribe-2", tools=[ run_check ])
                                          ^^^^^
   note: only a claude or codex agent calls procs as tools
   hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
 == check/sh_takes_a_string ==
-daemon.afkd:2:10: error: sh takes a string
+daemon.afk:2:10: error: sh takes a string
   _ = sh([ "make", "test" ])
          ^^^^^^^^^^^^^^^^^^
   hint: write exec([ "make", "test" ])
 == check/exec_takes_a_list ==
-daemon.afkd:2:12: error: exec takes a List[str]
+daemon.afk:2:12: error: exec takes a List[str]
   _ = exec("make test — 日本")
            ^^^^^^^^^^^^^^^^^^
   hint: write sh("make test — 日本")
 == check/exec_empty_command_list ==
-daemon.afkd:2:12: error: the command list is empty
+daemon.afk:2:12: error: the command list is empty
   _ = exec([], timeout=1m)
            ^^
   hint: name the program as its first item, as in exec([ "make", "test" ])
 == check/detached_with_a_timeout ==
-daemon.afkd:2:49: error: detached=true cannot take a timeout
+daemon.afk:2:49: error: detached=true cannot take a timeout
   _ = sh("./server --port 8788", detached=true, timeout=1m)
                                                 ^^^^^^^^^^
   hint: drop the timeout, or set detached=false
 == check/service_starts_itself ==
-daemon.afkd:4:20: error: a service cannot start itself: it is already running
+daemon.afk:4:20: error: a service cannot start itself: it is already running
     _ = afkd.start(self)
                    ^^^^
   hint: restart it with afkd.restart(self)
 == check/service_waits_on_itself ==
-daemon.afkd:4:25: error: a service cannot wait on itself
+daemon.afk:4:25: error: a service cannot wait on itself
     _ = afkd.stop(self, wait=true)
                         ^^^^^^^^^
   hint: drop wait=true: the call happens after this slot returns
 == check/timeout_without_a_wait ==
-daemon.afkd:10:40: error: timeout bounds a wait, and this call does not wait
+daemon.afk:10:40: error: timeout bounds a wait, and this call does not wait
     _ = afkd.stop("other", wait=false, timeout=1m)
                                        ^^^^^^^^^^
   hint: drop the timeout, or pass wait=true
 == check/a_daemon_call_takes_a_name_as_a_string ==
-daemon.afkd:10:19: error: afkd.stop takes the service's name as a string
+daemon.afk:10:19: error: afkd.stop takes the service's name as a string
     _ = afkd.stop(other, wait=true, timeout=1m)
                   ^^^^^
   hint: write afkd.stop("other", wait=true, timeout=1m)
 == check/a_daemon_call_names_a_declared_service ==
-daemon.afkd:10:19: error: no service is named "othr"
+daemon.afk:10:19: error: no service is named "othr"
     _ = afkd.stop("othr")
                   ^^^^^^
-  hint: did you mean "other" (daemon.afkd:2)?
+  hint: did you mean "other" (daemon.afk:2)?
 == check/self_takes_no_daemon ==
-daemon.afkd:4:28: error: self is a service of this daemon, so it takes no daemon
+daemon.afk:4:28: error: self is a service of this daemon, so it takes no daemon
     _ = afkd.restart(self, daemon=afkd.connect("orion"))
                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: name the service as a string, as in "site"
 == check/a_literal_endpoint_is_a_host_and_port ==
-daemon.afkd:4:39: error: "orion:http" is not a host[:port]
+daemon.afk:4:39: error: "orion:http" is not a host[:port]
   _ = afkd.reload(daemon=afkd.connect("orion:http"))
                                       ^^^^^^^^^^^^
   note: the port must be 1 to 65535
   hint: write a host name or an IP address, and a port after a colon, as in "orion:8788"
 == check/set_capacity_range ==
-daemon.afkd:5:34: error: capacity must be 0 to 32, not 33
+daemon.afk:5:34: error: capacity must be 0 to 32, not 33
   _ = afkd.set_capacity("heavy", 33)
                                  ^^
 == check/invalid_pattern ==
-daemon.afkd:4:19: error: invalid pattern "日本(語" at character 3: unclosed group
+daemon.afk:4:19: error: invalid pattern "日本(語" at character 3: unclosed group
   return re.match("日本(語", text) ?? false
                   ^^^^^^^^^
   hint: escape a character the pattern reads as syntax to match it as itself: "\\(" matches (
 == check/unsupported_pattern ==
-daemon.afkd:4:22: error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported
+daemon.afk:4:22: error: invalid pattern "(\w+) \1" at character 7: backreferences are not supported
   return re.find_all("(\\w+) \\1", text) ?? [ ]
                      ^^^^^^^^^^^^
   hint: re runs in linear time and has no backreferences or look-around: match the parts separately and compare them in code
 == check/pattern_class_not_found ==
-daemon.afkd:4:19: error: invalid pattern "\p{Klingon}" at character 1: Unicode property not found
+daemon.afk:4:19: error: invalid pattern "\p{Klingon}" at character 1: Unicode property not found
   return re.match("\\p{Klingon}", text) ?? false
                   ^^^^^^^^^^^^^^
 == check/pattern_flag_repeated ==
-daemon.afkd:4:19: error: invalid pattern "(?ii)x" at character 4: duplicate flag
+daemon.afk:4:19: error: invalid pattern "(?ii)x" at character 4: duplicate flag
   return re.match("(?ii)x", text) ?? false
                   ^^^^^^^^
 == check/pattern_too_big ==
-daemon.afkd:4:21: error: the pattern compiles past the 10 MiB size limit
+daemon.afk:4:21: error: the pattern compiles past the 10 MiB size limit
   return re.replace("\\w{1000}{1000}", text, "—") ?? text
                     ^^^^^^^^^^^^^^^^^
   hint: a counted repetition compiles to a copy per count: repeat less, or match in steps
 == check/invalid_separator ==
-daemon.afkd:4:40: error: invalid separator ";;": the separator is one character other than a quote or a line break
+daemon.afk:4:40: error: invalid separator ";;": the separator is one character other than a quote or a line break
   return len(csv.decode_rows(text, sep=";;") ?? [ ])
                                        ^^^^
   hint: write one character, such as ";" or "\t"
 == check/type_argument_is_a_value ==
-daemon.afkd:5:26: error: json.decode's second argument is a type, as in json.decode(text, List[Row])
+daemon.afk:5:26: error: json.decode's second argument is a type, as in json.decode(text, List[Row])
   a := json.decode(text, n)
                          ^
   hint: write a type, as a parameter's is written: str, Row, List[Row], Map[int] or Row?
-daemon.afkd:6:26: error: prelude function "len" is not a value
+daemon.afk:6:26: error: prelude function "len" is not a value
   b := json.decode(text, len)
                          ^^^
   hint: call it: len(…)
-daemon.afkd:6:26: error: json.decode's second argument is a type, as in json.decode(text, List[Row])
+daemon.afk:6:26: error: json.decode's second argument is a type, as in json.decode(text, List[Row])
   b := json.decode(text, len)
                          ^^^
   hint: write a type, as a parameter's is written: str, Row, List[Row], Map[int] or Row?
-daemon.afkd:7:26: error: json.decode's second argument is a type, as in json.decode(text, List[Row])
+daemon.afk:7:26: error: json.decode's second argument is a type, as in json.decode(text, List[Row])
   c := json.decode(text, shared.LIMIT)
                          ^^^^^^^^^^^^
   hint: write a type, as a parameter's is written: str, Row, List[Row], Map[int] or Row?
 == check/type_is_not_a_value ==
-daemon.afkd:4:14: error: a type is not a value
+daemon.afk:4:14: error: a type is not a value
   return len(List[Row]?) + len(List[Row?])
              ^^^^^^^^^^
   hint: ?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes
-daemon.afkd:4:32: error: a type is not a value
+daemon.afk:4:32: error: a type is not a value
   return len(List[Row]?) + len(List[Row?])
                                ^^^^^^^^^^
   hint: only json.decode takes a type, as its second argument: json.decode(text, List[Row])
 == check/decode_not_json_data ==
-daemon.afkd:6:29: error: json.decode reads JSON data, and Row.when is a duration
+daemon.afk:6:29: error: json.decode reads JSON data, and Row.when is a duration
   rows := json.decode(text, List[Row])
                             ^^^^^^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-daemon.afkd:7:26: error: json.decode reads JSON data, not a duration
+daemon.afk:7:26: error: json.decode reads JSON data, not a duration
   d := json.decode(text, duration)
                          ^^^^^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/encode_not_json_data ==
-daemon.afkd:6:22: error: json.encode writes JSON data, and Row.when is a duration
+daemon.afk:6:22: error: json.encode writes JSON data, and Row.when is a duration
   return json.encode(rows) + json.encode(wait, indent=true)
                      ^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-daemon.afkd:6:42: error: json.encode writes JSON data, not a duration
+daemon.afk:6:42: error: json.encode writes JSON data, not a duration
   return json.encode(rows) + json.encode(wait, indent=true)
                                          ^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_not_json_data ==
-daemon.afkd:5:24: error: a reply is JSON data, and Bad_File.when is a duration
+daemon.afk:5:24: error: a reply is JSON data, and Bad_File.when is a duration
 finder :: claude.agent[List[Bad_File]](model="sonnet")
                        ^^^^^^^^^^^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_on_a_type_without_replies ==
-daemon.afkd:3:20: error: only a claude or codex agent or session type has a reply type
+daemon.afk:3:20: error: only a claude or codex agent or session type has a reply type
 count :: proc(run: afkd.Run[int]) -> int {
                    ^^^^^^^^^^^^^
   hint: drop the brackets and their type
 == check/plugin_has_no_action ==
-daemon.afkd:4:10: error: plugin kanban has no action "archive"
+daemon.afk:4:10: error: plugin kanban has no action "archive"
   kanban.archive(card)
          ^^^^^^^
   hint: its actions are add_label, add_member, comment or move_to
 == check/plugin_has_no_sessions ==
-daemon.afkd:6:11: error: plugin scribe has no sessions
+daemon.afk:6:11: error: plugin scribe has no sessions
   chat := scribe.session(writer, key="notes — メモ")
           ^^^^^^^^^^^^^^
   note: its worker kinds deep and scribe declare no session support
   hint: call the agent itself: <agent>(prompt), which its session setting governs
 == check/session_open_is_now_session ==
-daemon.afkd:6:12: error: claude.session_open is now claude.session
+daemon.afk:6:12: error: claude.session_open is now claude.session
   notes := claude.session_open(coder, "#{card}/notes — メモ")
            ^^^^^^^^^^^^^^^^^^^
   hint: write claude.session(coder, key="#{card}/notes — メモ")
 == check/retired_agent_form ==
-daemon.afkd:5:11: error: an agent is made by a call: claude.agent(…)
+daemon.afk:5:11: error: an agent is made by a call: claude.agent(…)
 finder :: agent(claude) -> List[Bad_File] {
           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write finder :: claude.agent[List[Bad_File]](model="sonnet", effort=.high, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
 == check/agent_call_outside_a_declaration ==
-daemon.afkd:8:16: error: claude.agent(…) makes an agent only as the value of a declaration or a local
+daemon.afk:8:16: error: claude.agent(…) makes an agent only as the value of a declaration or a local
   return count(claude.agent(model=model))
                ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: make it on a line of its own: a := claude.agent(…)
 == check/local_agent_keeps_no_conversation ==
-daemon.afkd:5:35: error: a local agent cannot keep a conversation
+daemon.afk:5:35: error: a local agent cannot keep a conversation
   notes := claude.session(writer, key="#{card}/notes — メモ")
                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: declare it with ::, as in writer :: claude.agent(model=model)
 == check/local_enum_member_names_its_enum ==
-daemon.afkd:4:13: error: cannot tell which enum .high belongs to
+daemon.afk:4:13: error: cannot tell which enum .high belongs to
   effort := .high
             ^^^^^
   hint: write effort: claude.Effort = .high
 == check/plugin_agent_declares_a_reply_type ==
-daemon.afkd:3:24: error: only a claude or codex agent declares its reply type
+daemon.afk:3:24: error: only a claude or codex agent declares its reply type
 writer :: scribe.agent[List[str]](model="scribe-2")
                        ^^^^^^^^^
   note: an agent of a plugin's worker kind replies with text
   hint: drop the brackets: scribe.agent(…)
 == check/plugin_member_of_another_role ==
-daemon.afkd:4:11: error: kanban.comment is an action of plugin kanban, not a value
+daemon.afk:4:11: error: kanban.comment is an action of plugin kanban, not a value
   post := kanban.comment
           ^^^^^^^^^^^^^^
   hint: call it: kanban.comment(…)
 == check/plugin_exposes_no_values ==
-daemon.afkd:4:12: error: plugin kanban has no value "me": plugins expose no values
+daemon.afk:4:12: error: plugin kanban has no value "me": plugins expose no values
   $ echo #{kanban.me}
            ^^^^^^^^^
   hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
 == check/plugin_value_fills_a_defaulted_parameter ==
-daemon.afkd:4:31: error: plugin kanban has no value "me": plugins expose no values
+daemon.afk:4:31: error: plugin kanban has no value "me": plugins expose no values
   _ = kanban.add_member(card, kanban.me)
                               ^^^^^^^^^
   hint: leave the argument out: member defaults to "me"
 == check/plugin_has_no_handle_type ==
-daemon.afkd:3:18: error: plugin kanban has no handle type "Crad"
+daemon.afk:3:18: error: plugin kanban has no handle type "Crad"
 go :: proc(card: kanban.Crad) {
                  ^^^^^^^^^^^
   hint: did you mean "kanban.Card"?
 == check/a_script_declares_no_queue ==
-daemon.afkd:1:1: error: a script cannot declare a queue
+daemon.afk:1:1: error: a script cannot declare a queue
 heavy :: queue { capacity 1 }
 ^^^^^
   hint: a script runs once, outside the daemon: delete it, or delete main to make this file a daemon config
 == check/a_script_declares_no_daemon_block ==
-daemon.afkd:1:1: error: a script cannot declare a daemon block
+daemon.afk:1:1: error: a script cannot declare a daemon block
 daemon {
 ^^^^^^
   hint: a script runs once, outside the daemon: delete it, or delete main to make this file a daemon config
 == check/a_scripts_main_has_one_of_two_signatures ==
-daemon.afkd:1:1: error: a script's main takes () or (args: List[str])
+daemon.afk:1:1: error: a script's main takes () or (args: List[str])
 main :: proc(args: List[int]) {
 ^^^^
   hint: write main :: proc(args: List[str])
 == check/a_scripts_main_takes_no_run ==
-daemon.afkd:3:1: error: a script's main takes no run
+daemon.afk:3:1: error: a script's main takes no run
 main :: proc(run: afkd.Run, args: List[str]) {
 ^^^^
   note: the run's scratch directory is $AFKD_SCRATCH_DIR in a $ line
   hint: write main :: proc(args: List[str])
 == check/a_script_names_no_skipped_service ==
-daemon.afkd:4:16: error: a script cannot name the service tick, which it skips
+daemon.afk:4:16: error: a script cannot name the service tick, which it skips
   _ = afkd.run(tick)
                ^^^^
   hint: name it from a service's code, or delete main to make this file a daemon config
-daemon.afkd:7:1: warning: tick is a service and is skipped when the file runs as a script
+daemon.afk:7:1: warning: tick is a service and is skipped when the file runs as a script
 tick :: service(manual) {
 ^^^^
 == check/a_match_arm_after_any ==
-daemon.afkd:6:5: error: this arm never runs: _ above takes every case
+daemon.afk:6:5: error: this arm never runs: _ above takes every case
     .low => $ echo low
     ^^^^
   hint: move _ last, or drop this arm
 == check/a_match_case_with_two_arms ==
-daemon.afkd:8:5: error: .ok has two arms
+daemon.afk:8:5: error: .ok has two arms
     .ok(w) => $ echo #{w}
     ^^^^^^
-  note: the first is here (daemon.afkd:7)
+  note: the first is here (daemon.afk:7)
   hint: merge them into one arm
 == check/a_match_missing_a_case ==
-daemon.afkd:4:3: error: match does not cover .medium and .high
+daemon.afk:4:3: error: match does not cover .medium and .high
   match level {
   ^^^^^
   hint: add an arm for each, or _ => … for the rest
 == check/a_member_pattern_with_too_few_places ==
-daemon.afkd:5:5: error: .failed carries 2 values, found 1
+daemon.afk:5:5: error: .failed carries 2 values, found 1
     .failed(why) => $ echo 失敗 #{why}
     ^^^^^^^^^^^^
   hint: write .failed(_, _)
 == check/a_match_on_an_optional ==
-daemon.afkd:4:9: error: cannot match a Level?, which may be nil
+daemon.afk:4:9: error: cannot match a Level?, which may be nil
   match level {
         ^^^^^
   hint: level may be nil: check it first with if level != nil { … }, or give a fallback: level ?? …
 == check/a_match_on_a_string ==
-daemon.afkd:2:9: error: cannot match a str
+daemon.afk:2:9: error: cannot match a str
   match word {
         ^^^^
   hint: match takes a Result[T, E] or an enum value
 == check/a_member_pattern_on_a_result ==
-daemon.afkd:7:5: error: .low is not a pattern of a Result[int, str]
+daemon.afk:7:5: error: .low is not a pattern of a Result[int, str]
     .low => $ echo 日本
     ^^^^
   hint: its patterns are .ok(…), .err(…) and _
 == check/a_result_member_takes_one_value ==
-daemon.afkd:2:10: error: .ok takes 1 value, found 2
+daemon.afk:2:10: error: .ok takes 1 value, found 2
   return .ok(n, "半分")
          ^^^^^^^^^^^^^^
   hint: write .ok(value)
 == check/a_result_member_names_its_value ==
-daemon.afkd:2:15: error: the values a member carries have no names
+daemon.afk:2:15: error: the values a member carries have no names
   return .err(error="半分 — 日本")
               ^^^^^
   hint: drop the names: .err("半分 — 日本")
 == check/a_result_member_without_its_value ==
-daemon.afkd:2:10: error: Result[int, str].ok takes 1 value
+daemon.afk:2:10: error: Result[int, str].ok takes 1 value
   return .ok
          ^^^
   hint: write .ok(…) with a value for each of ok(int)
 == check/ok_where_no_result_is_expected ==
-daemon.afkd:2:10: error: expected int, found .ok(…)
+daemon.afk:2:10: error: expected int, found .ok(…)
   return .ok(n)
          ^^^^^^
   hint: .ok(…) and .err(…) build a result, which only a Result[T, E] place holds
 == check/ok_with_no_error_type ==
-daemon.afkd:2:12: error: .ok(3) does not say its error type
+daemon.afk:2:12: error: .ok(3) does not say its error type
   count := .ok(3)
            ^^^^^^
   hint: type the local: count: Result[int, E] = .ok(3), with E its error's type
 == check/err_with_no_value_type ==
-daemon.afkd:2:7: error: .err("半分 — 日本") does not say its value type
+daemon.afk:2:7: error: .err("半分 — 日本") does not say its value type
   _ = .err("半分 — 日本")
       ^^^^^^^^^^^^^^^^^^^
   hint: write it where its result type is known: a return, an argument or a typed local
 == check/a_result_has_no_value_field ==
-daemon.afkd:7:14: error: Result[int, str] has no field "value"
+daemon.afk:7:14: error: Result[int, str] has no field "value"
   $ echo #{r.value}
              ^^^^^
   hint: read the value with ?? or match: r ?? …, or match r { .ok(v) => …; .err(e) => … }
 == check/a_result_never_compares ==
-daemon.afkd:6:6: error: Result[int, str] values cannot be compared
+daemon.afk:6:6: error: Result[int, str] values cannot be compared
   if half(n) == half(2) {
      ^^^^^^^^^^^^^^^^^^
   hint: read a result with match or ??
 == check/a_result_does_not_interpolate ==
-daemon.afkd:6:18: error: cannot interpolate a Result[int, str]
+daemon.afk:6:18: error: cannot interpolate a Result[int, str]
   $ echo "半分 — #{half(n)}"
                    ^^^^^^^
   hint: match it first, then interpolate the value
 == settings/set_twice ==
-daemon.afkd:3:3: error: setting "capacity" is set twice
+daemon.afk:3:3: error: setting "capacity" is set twice
   capacity 2
   ^^^^^^^^
-  note: the first is here (daemon.afkd:2)
+  note: the first is here (daemon.afk:2)
   hint: remove one of them
 == settings/missing_required ==
-daemon.afkd:2:1: error: missing required setting "at" for service(daily)
+daemon.afk:2:1: error: missing required setting "at" for service(daily)
 nightly :: service(daily) {
 ^^^^^^^
   hint: add at "…"
 == settings/interval_needs_every ==
-daemon.afkd:2:1: error: missing required setting "every" for service(interval)
+daemon.afk:2:1: error: missing required setting "every" for service(interval)
 heartbeat :: service(interval) {
 ^^^^^^^^^
   hint: add every 5m
 == settings/unknown_setting ==
-daemon.afkd:2:3: error: unknown setting "lanes" for queue
+daemon.afk:2:3: error: unknown setting "lanes" for queue
   lanes 2
   ^^^^^
   hint: its settings are capacity
 == settings/setting_of_the_other_kind ==
-daemon.afkd:3:48: error: codex.agent has no parameter "allow"
+daemon.afk:3:48: error: codex.agent has no parameter "allow"
 reviewer :: codex.agent(model="gpt-5.1-codex", allow=[ "Bash" ])
                                                ^^^^^
   note: allow is a parameter of claude.agent
   hint: remove it, or call claude.agent(…)
 == settings/tools_go_in_allow ==
-daemon.afkd:3:40: error: an agent's own tools go in allow
+daemon.afk:3:40: error: an agent's own tools go in allow
 reviewer :: claude.agent(model="opus", tools=[ "Read", "Bash(cargo test *)" ])
                                        ^^^^^
   hint: write allow=[ "Read", "Bash(cargo test *)" ]
 == settings/disallowed_tools_go_in_deny ==
-daemon.afkd:4:3: error: claude.agent has no parameter "disallowed_tools"
+daemon.afk:4:3: error: claude.agent has no parameter "disallowed_tools"
   disallowed_tools=[ "Bash(git push *)", "WebFetch" ],
   ^^^^^^^^^^^^^^^^
   hint: write deny=[ "Bash(git push *)", "WebFetch" ]
 == settings/allow_rule_under_bypass ==
-daemon.afkd:5:19: error: under .bypass_permissions the rule "Bash(make — 日本 *)" refuses nothing
+daemon.afk:5:19: error: under .bypass_permissions the rule "Bash(make — 日本 *)" refuses nothing
   allow=[ "Read", "Bash(make — 日本 *)" ],
                   ^^^^^^^^^^^^^^^^^^^^^
   hint: drop permission_mode=.bypass_permissions, write "Bash" alone, or put what is refused in deny
 == settings/deny_takes_away_an_allowed_tool ==
-daemon.afkd:5:10: error: deny takes away Bash, which allow gives
+daemon.afk:5:10: error: deny takes away Bash, which allow gives
   deny=[ "Bash" ],
          ^^^^^^
   hint: drop "Bash(make *)" and "Bash(git diff *)" from allow
 == settings/rule_on_a_kind_without_rules ==
-daemon.afkd:3:45: error: scribe.deep_agent takes no rules in allow
+daemon.afk:3:45: error: scribe.deep_agent takes no rules in allow
 writer :: scribe.deep_agent(allow=[ "Read", "Bash(make *)" ])
                                             ^^^^^^^^^^^^^^
   hint: write the tool's name alone: "Bash"
 == settings/slot_needs_proc ==
-daemon.afkd:3:3: error: slot "on_run" needs proc and its parameters
+daemon.afk:3:3: error: slot "on_run" needs proc and its parameters
   on_run {
   ^^^^^^
   hint: write on_run proc(run: afkd.Run) { … }
 == settings/value_for_a_slot ==
-daemon.afkd:3:10: error: on_run is a code slot
+daemon.afk:3:10: error: on_run is a code slot
   on_run "make"
          ^^^^^^
   hint: write on_run proc(run: afkd.Run) { statements }
 == settings/named_proc_of_another_type ==
-daemon.afkd:8:10: error: on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool)
+daemon.afk:8:10: error: on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool)
   on_run build
          ^^^^^
-  note: build is declared here (daemon.afkd:3)
+  note: build is declared here (daemon.afk:3)
   hint: write on_run proc(run: afkd.Run)
 == settings/parameters_on_a_value ==
-daemon.afkd:3:7: error: "env" is not a code slot: only a slot takes a proc
+daemon.afk:3:7: error: "env" is not a code slot: only a slot takes a proc
   env proc(run) {
       ^^^^^^^^^
   hint: drop the proc and its parameters: env …
 == settings/block_for_a_value ==
-daemon.afkd:3:13: error: autostart takes a value, not a { … } block
+daemon.afk:3:13: error: autostart takes a value, not a { … } block
   autostart {
             ^
   hint: write autostart true
 == settings/no_jitter_range ==
-daemon.afkd:4:12: error: debounce takes no jitter range
+daemon.afk:4:12: error: debounce takes no jitter range
   debounce 1s~2s
            ^^^^^
   hint: write one duration
 == settings/jitter_end_not_a_duration ==
-daemon.afkd:3:12: error: expected duration, found int
+daemon.afk:3:12: error: expected duration, found int
   every 1m~5
            ^
   note: setting "every" takes a duration
   hint: a duration has a unit: write 5s or 5m
 == settings/jitter_of_one_duration ==
-daemon.afkd:3:9: error: a jitter range needs two different durations
+daemon.afk:3:9: error: a jitter range needs two different durations
   every 2m~2m
         ^^^^^
   hint: write one duration for a fixed value
 == settings/jitter_runs_backwards ==
-daemon.afkd:3:9: error: a jitter range runs from low to high
+daemon.afk:3:9: error: a jitter range runs from low to high
   every 5m~1m
         ^^^^^
   hint: write 1m~5m
 == settings/enum_has_no_value ==
-daemon.afkd:6:12: error: priority has no value "urgent"
+daemon.afk:6:12: error: priority has no value "urgent"
   priority urgent
            ^^^^^^
   hint: write one of its words, such as priority low
   note: priority takes low, normal or high
 == settings/dotted_enum_word ==
-daemon.afkd:6:12: error: .high is written bare in a setting
+daemon.afk:6:12: error: .high is written bare in a setting
   priority .high
            ^^^^^
   hint: write priority high
 == settings/quoted_enum_word ==
-daemon.afkd:6:12: error: high is a bare word here
+daemon.afk:6:12: error: high is a bare word here
   priority "high"
            ^^^^^^
   hint: write high, without quotes
 == settings/quoted_word_of_a_value ==
-daemon.afkd:3:13: error: auto is a bare word here
+daemon.afk:3:13: error: auto is a bare word here
   instances "auto"
             ^^^^^^
   hint: write auto, without quotes
 == settings/env_name ==
-daemon.afkd:4:5: error: "GH-TOKEN" is not an environment variable name
+daemon.afk:4:5: error: "GH-TOKEN" is not an environment variable name
     "GH-TOKEN": "ghp_日本",
     ^^^^^^^^^^
   note: a name is letters, digits and _, not starting with a digit
   hint: write GH_TOKEN
 == settings/mismatch ==
-daemon.afkd:2:12: error: expected int, found str
+daemon.afk:2:12: error: expected int, found str
   capacity "4"
            ^^^
   note: setting "capacity" takes an int
   hint: write 4 without quotes
 == settings/list_mismatch ==
-daemon.afkd:5:6: error: expected List[str], found int
+daemon.afk:5:6: error: expected List[str], found int
   at PORT
      ^^^^
   note: setting "at" takes a List[str]
-  note: "PORT" is an int, declared here (daemon.afkd:2)
+  note: "PORT" is an int, declared here (daemon.afk:2)
 == settings/int_out_of_range ==
-daemon.afkd:2:12: error: capacity must be 0 to 32, not 33
+daemon.afk:2:12: error: capacity must be 0 to 32, not 33
   capacity 33
            ^^
 == settings/relative_path ==
-daemon.afkd:3:12: error: work_dir takes an absolute path, not "srv/リポ"
+daemon.afk:3:12: error: work_dir takes an absolute path, not "srv/リポ"
   work_dir "srv/リポ"
            ^^^^^^^^^^
   hint: start it with /; a relative path, "." included, is an error here
 == settings/size_not_a_size ==
-daemon.afkd:3:11: error: memory takes a size such as "8G", not "8 GB"
+daemon.afk:3:11: error: memory takes a size such as "8G", not "8 GB"
   memory  "8 GB"
           ^^^^^^
   hint: write a whole number and one of K, M, G or T, counted in 1024s
 == settings/size_zero_memory ==
-daemon.afkd:3:11: error: memory must be more than 0
+daemon.afk:3:11: error: memory must be more than 0
   memory  "0"
           ^^^
   hint: a step with no memory cannot start; leave memory out for the default
 == settings/network_old_word ==
-daemon.afkd:2:11: error: network has no value "host"
+daemon.afk:2:11: error: network has no value "host"
   network host
           ^^^^
   hint: list the names and ports it reaches, as network [ "github.com:443" ]
   note: network takes a list of name:port entries
 == settings/network_unknown_word ==
-daemon.afkd:2:11: error: unknown name "loopbak"
+daemon.afk:2:11: error: unknown name "loopbak"
   network loopbak
           ^^^^^^^
   hint: write its entries, as network [ "github.com:443" ]
   note: network takes a list of name:port entries
 == settings/network_entry_without_a_port ==
-daemon.afkd:2:36: error: "github.com" is not a network entry: the entry has no port
+daemon.afk:2:36: error: "github.com" is not a network entry: the entry has no port
   network "api.anthropic.com:443", "github.com"
                                    ^^^^^^^^^^^^
   hint: add one, as "github.com:443"
 == settings/home_path ==
-daemon.afkd:3:9: error: a path in paths cannot start with ~
+daemon.afk:3:9: error: a path in paths cannot start with ~
   paths "~/src/日本"
         ^^^^^^^^^^^^
   hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
 == settings/takes_a_bare_word ==
-daemon.afkd:6:12: error: priority takes a bare word
+daemon.afk:6:12: error: priority takes a bare word
   priority 3
            ^
   hint: write one of low, normal or high
 == settings/unknown_bare_word ==
-daemon.afkd:5:9: error: unknown name "hevy"
+daemon.afk:5:9: error: unknown name "hevy"
   queue hevy
         ^^^^
-  hint: did you mean "heavy" (daemon.afkd:2)?
+  hint: did you mean "heavy" (daemon.afk:2)?
 == settings/unknown_word_near_a_constant ==
-daemon.afkd:4:12: error: unknown name "LIMTI"
+daemon.afk:4:12: error: unknown name "LIMTI"
   capacity LIMTI
            ^^^^^
-  hint: did you mean "LIMIT" (daemon.afkd:1)?
+  hint: did you mean "LIMIT" (daemon.afk:1)?
 == settings/unknown_word_differing_in_case ==
-daemon.afkd:4:12: error: unknown name "limit"
+daemon.afk:4:12: error: unknown name "limit"
   capacity limit
            ^^^^^
-  hint: did you mean "LIMIT" (daemon.afkd:1)?
+  hint: did you mean "LIMIT" (daemon.afk:1)?
 == settings/sandbox_sets_nothing ==
-daemon.afkd:1:1: error: sandbox "jail" sets none of network, read_only and read_write
+daemon.afk:1:1: error: sandbox "jail" sets none of network, read_only and read_write
 jail :: sandbox
 ^^^^
   hint: set at least one of them
 == settings/agent_timeout ==
-daemon.afkd:3:11: error: timeout must be longer than 0s
+daemon.afk:3:11: error: timeout must be longer than 0s
   timeout=0s,
           ^^
   hint: write a duration above 0s, such as 30m
 == settings/interval_every ==
-daemon.afkd:3:9: error: every must be longer than 0s
+daemon.afk:3:9: error: every must be longer than 0s
   every 0s
         ^^
   hint: write a duration above 0s, such as 30m
 == settings/interval_every_jitter ==
-daemon.afkd:3:9: error: every must be longer than 0s
+daemon.afk:3:9: error: every must be longer than 0s
   every 0s~1s
         ^^
   hint: write a duration above 0s, such as 30m
 == settings/unknown_timezone ==
-daemon.afkd:4:12: error: unknown timezone "Europe/Olso"
+daemon.afk:4:12: error: unknown timezone "Europe/Olso"
   timezone "Europe/Olso"
            ^^^^^^^^^^^^^
   hint: did you mean "Europe/Oslo"?
 == settings/unknown_timezone_far ==
-daemon.afkd:4:12: error: unknown timezone "Mars/Olympus"
+daemon.afk:4:12: error: unknown timezone "Mars/Olympus"
   timezone "Mars/Olympus"
            ^^^^^^^^^^^^^^
   hint: write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone
 == settings/trigger_format ==
-daemon.afkd:3:6: error: Invalid daily setting `at`: `25:00` is not a `HH:MM` time
+daemon.afk:3:6: error: Invalid daily setting `at`: `25:00` is not a `HH:MM` time
   at "25:00"
      ^^^^^^^
 == settings/priority_needs_a_queue ==
-daemon.afkd:3:3: error: priority needs a queue
+daemon.afk:3:3: error: priority needs a queue
   priority high
   ^^^^^^^^
   hint: add queue <lane>: priority orders the runs waiting on a lane
 == settings/description_empty ==
-daemon.afkd:3:15: error: description is empty
+daemon.afk:3:15: error: description is empty
   description ""
               ^^
   hint: describe the service, or drop the setting
 == settings/webhook_secret_empty ==
-daemon.afkd:3:10: error: Invalid webhook setting `secret`: setting `secret` must not be empty (an empty secret is an open door any request runs)
+daemon.afk:3:10: error: Invalid webhook setting `secret`: setting `secret` must not be empty (an empty secret is an open door any request runs)
   secret ""
          ^^
   hint: set a random secret of at least 32 characters
 == settings/description_too_long ==
-daemon.afkd:3:15: error: description is 202 characters long, over the 200 allowed
+daemon.afk:3:15: error: description is 202 characters long, over the 200 allowed
   description "日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本日本"
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 == settings/description_control_character ==
-daemon.afkd:3:15: error: description holds the control character \t
+daemon.afk:3:15: error: description holds the control character \t
   description "builds\tand ships ✓"
               ^^^^^^^^^^^^^^^^^^^^^
   hint: remove it: a description is one line of text
 == settings/icon_empty ==
-daemon.afkd:3:8: error: icon is empty
+daemon.afk:3:8: error: icon is empty
   icon ""
        ^^
   hint: write an emoji or a short word, or drop the setting
 == settings/icon_control_character ==
-daemon.afkd:3:8: error: icon holds the control character \t
+daemon.afk:3:8: error: icon holds the control character \t
   icon "\t🚀"
        ^^^^^^
 == settings/icon_too_wide ==
-daemon.afkd:3:8: error: icon is 10 cells wide, over the 8 allowed
+daemon.afk:3:8: error: icon is 10 cells wide, over the 8 allowed
   icon "🚀🚀🚀🚀🚀"
        ^^^^^^^^^^^^
 == settings/listen_needs_a_password ==
-daemon.afkd:2:3: error: listen needs a password
+daemon.afk:2:3: error: listen needs a password
   listen "0.0.0.0:8788"
   ^^^^^^
   hint: set password, or password nil to bind unauthenticated
 == settings/password_none ==
-daemon.afkd:3:12: error: password takes a str or nil, not none
+daemon.afk:3:12: error: password takes a str or nil, not none
   password none
            ^^^^
   note: password nil binds the TCP endpoint unauthenticated, and a quoted "none" is a literal password
   hint: write nil
 == settings/password_nil_fallback ==
-daemon.afkd:5:40: error: a computed password cannot be nil
+daemon.afk:5:40: error: a computed password cannot be nil
   password env.get("AFKD_PASSWORD") ?? nil
                                        ^^^
   note: only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint
   hint: fall back to a non-empty password, or write password nil to bind unauthenticated
 == settings/password_nil_at_load ==
-daemon.afkd:5:12: error: password is nil: AFKD_PASSWORD is unset
+daemon.afk:5:12: error: password is nil: AFKD_PASSWORD is unset
   password env.get("AFKD_PASSWORD")
            ^^^^^^^^^^^^^^^^^^^^^^^^
   note: only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint
   hint: set AFKD_PASSWORD, or write password nil to bind unauthenticated
 == settings/password_empty ==
-daemon.afkd:3:12: error: password is empty
+daemon.afk:3:12: error: password is empty
   password ""
            ^^
   hint: set a non-empty password, or password nil to bind unauthenticated
 == settings/no_main_kind ==
-daemon.afkd:3:10: error: plugin kanban marks no main agent kind
+daemon.afk:3:10: error: plugin kanban marks no main agent kind
 fixer :: kanban.agent()
          ^^^^^^^^^^^^
   hint: name one of its kinds: kanban.fast_agent(…)
 == settings/main_kind_spelled_out ==
-daemon.afkd:3:17: error: kanban.card is the main kind of plugin kanban
+daemon.afk:3:17: error: kanban.card is the main kind of plugin kanban
 site :: service(kanban.card) {
                 ^^^^^^^^^^^
   hint: write service(kanban)
 == settings/kind_of_the_other_role ==
-daemon.afkd:3:17: error: kanban.fast is an agent kind, not a service kind
+daemon.afk:3:17: error: kanban.fast is an agent kind, not a service kind
 site :: service(kanban.fast) {
                 ^^^^^^^^^^^
   hint: make an agent of it: kanban.fast_agent(…)
 == settings/unknown_plugin_kind ==
-daemon.afkd:3:17: error: unknown service kind "kanban.prs"
+daemon.afk:3:17: error: unknown service kind "kanban.prs"
 site :: service(kanban.prs) {
                 ^^^^^^^^^^
   hint: did you mean "kanban.pr"?
 == settings/slot_gives_no_parameters ==
-daemon.afkd:3:17: error: too many parameters: on_start gives none
+daemon.afk:3:17: error: too many parameters: on_start gives none
   on_start proc(run: afkd.Run) {
                 ^^^^^^^^^^^^^
   note: on_start and on_stop are not part of a run
   hint: write on_start proc()
 == settings/slot_too_many_parameters ==
-daemon.afkd:3:30: error: too many parameters: on_run under service(manual) gives (run: afkd.Run)
+daemon.afk:3:30: error: too many parameters: on_run under service(manual) gives (run: afkd.Run)
   on_run proc(run: afkd.Run, item: str) {
                              ^^^^^^^^^
   hint: write on_run proc(run: afkd.Run)
 == settings/slot_parameter_without_a_type ==
-daemon.afkd:3:15: error: parameter "run" of on_run under service(manual) has no type
+daemon.afk:3:15: error: parameter "run" of on_run under service(manual) has no type
   on_run proc(run) {
               ^^^
   hint: write on_run proc(run: afkd.Run)
 == settings/slot_parameter_type ==
-daemon.afkd:3:20: error: parameter "run" of on_run is afkd.Run under service(manual), not str
+daemon.afk:3:20: error: parameter "run" of on_run is afkd.Run under service(manual), not str
   on_run proc(run: str) {
                    ^^^
   hint: write on_run proc(run: afkd.Run)
 == settings/slot_missing_parameters ==
-daemon.afkd:8:14: error: on_run under service(kanban) is missing parameter "card"
+daemon.afk:8:14: error: on_run under service(kanban) is missing parameter "card"
   on_run proc(run: afkd.Run) {
              ^^^^^^^^^^^^^^^
   hint: write on_run proc(run: afkd.Run, card: kanban.Card)
 == settings/slot_run_before_the_run ==
-daemon.afkd:8:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
+daemon.afk:8:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
   on_claim proc(run: afkd.Run, card: kanban.Card) {
                 ^^^^^^^^^^^^^
   hint: write on_claim proc(card: kanban.Card)
 == settings/session_per_item ==
-daemon.afkd:3:11: error: session=.per_item needs a trigger that claims work
+daemon.afk:3:11: error: session=.per_item needs a trigger that claims work
   session=.per_item,
           ^^^^^^^^^
-  note: agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing
+  note: agent "groomer" is used by service "nightly" (daemon.afk:6), and service(daily) claims nothing
   hint: drop session=.per_item, or use the agent only under a claiming trigger
 == settings/session_per_item_in_a_script ==
-daemon.afkd:3:11: error: session=.per_item needs a trigger that claims work
+daemon.afk:3:11: error: session=.per_item needs a trigger that claims work
   session=.per_item,
           ^^^^^^^^^
-  note: agent "coder" is used by the script's main (daemon.afkd:6), and a script claims nothing
+  note: agent "coder" is used by the script's main (daemon.afk:6), and a script claims nothing
   hint: write session=.shared, or make a session with claude.session(…)
 == settings/plugin_setting_without_a_file ==
-daemon.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file
+daemon.afk:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file
 LABEL :: "日本"
 ^
-  hint: create plugins/@examples/web_ui.afkd and set token there
+  hint: create plugins/@examples/web_ui.afk and set token there
 == settings/plugin_config_file ==
-plugins/@examples/web_ui.afkd:3:7: error: expected int, found str
+plugins/@examples/web_ui.afk:3:7: error: expected int, found str
 port  "8080"
       ^^^^^^
   note: setting "port" takes an int
   hint: write 8080 without quotes
 == settings/cannot_interpolate ==
-plugins/@examples/web_ui.afkd:1:10: error: cannot interpolate a List[int]
+plugins/@examples/web_ui.afk:1:10: error: cannot interpolate a List[int]
 token "#{[ 1 ]}-ウェブ"
          ^^^^^
   hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value
 == settings/env_default ==
-plugins/@examples/web_ui.afkd:1:34: error: expected str, found int
+plugins/@examples/web_ui.afk:1:34: error: expected str, found int
 token env.get("WEB_UI_TOKEN") ?? 3
                                  ^
   hint: the default of a variable is a str: write "…"
 == settings/coalesce_never_nil ==
-plugins/@examples/web_ui.afkd:1:7: error: the left side of ?? is never nil
+plugins/@examples/web_ui.afk:1:7: error: the left side of ?? is never nil
 token 5 ?? "x"
       ^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 == settings/env_field ==
-plugins/@examples/web_ui.afkd:1:7: error: env.WEB_UI_TOKEN is now env.get("WEB_UI_TOKEN")
+plugins/@examples/web_ui.afk:1:7: error: env.WEB_UI_TOKEN is now env.get("WEB_UI_TOKEN")
 token env.WEB_UI_TOKEN ?? "x"
       ^^^^^^^^^^^^^^^^
   hint: write env.get("WEB_UI_TOKEN")
   note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 == settings/not_a_literal ==
-plugins/@examples/web_ui.afkd:1:7: error: a settings file value is a literal or env.get(…)
+plugins/@examples/web_ui.afk:1:7: error: a settings file value is a literal or env.get(…)
 token sh("pass show web-ui")
       ^^^^^^^^^^^^^^^^^^^^^^
   hint: write the value itself, or env.get("NAME") ?? … to read it from the environment
 == warn/queue_paused ==
-daemon.afkd:2:12: warning: queue "heavy" is paused at capacity 0
+daemon.afk:2:12: warning: queue "heavy" is paused at capacity 0
   capacity 0
            ^
   note: every run on it waits until the lane gets capacity
   hint: give it capacity, or open it at run time with afkd.set_capacity
 == warn/unresolved_skill ==
-daemon.afkd:3:12: warning: skill "review-日本" is not provided by an installed plugin
+daemon.afk:3:12: warning: skill "review-日本" is not provided by an installed plugin
   skills=[ "review-日本" ],
            ^^^^^^^^^^^^^
   note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
 == warn/weak_webhook_secret ==
-daemon.afkd:3:10: warning: webhook secret is shorter than 32 characters
+daemon.afk:3:10: warning: webhook secret is shorter than 32 characters
   secret "短い"
          ^^^^^^
   note: the secret is the only credential the trigger has
 == warn/auto_instances_without_claims ==
-daemon.afkd:3:13: warning: instances auto behind service(manual) adds runs, not capacity
+daemon.afk:3:13: warning: instances auto behind service(manual) adds runs, not capacity
   instances auto
             ^^^^
   note: an auto pool grows with claimed work, and service(manual) claims nothing
 == warn/auto_instances_on_a_lane_of_capacity_one ==
-daemon.afkd:11:13: warning: instances auto on a lane of capacity 1 never grows
+daemon.afk:11:13: warning: instances auto on a lane of capacity 1 never grows
   instances auto
             ^^^^
-  note: queue "lane" (daemon.afkd:3) admits one run at a time
+  note: queue "lane" (daemon.afk:3) admits one run at a time
   hint: give the lane more capacity, or drop instances auto
 == warn/monthly_day ==
-daemon.afkd:3:7: warning: day 31 never runs in a month shorter than 31 days
+daemon.afk:3:7: warning: day 31 never runs in a month shorter than 31 days
   day 31
       ^^
   note: such a month is skipped, not shifted to its last day
   hint: use last or a last_<weekday> token for the end of every month
 == warn/work_dir_not_bound ==
-daemon.afkd:7:12: warning: work_dir "/srv/api" is not under a path the sandbox binds
+daemon.afk:7:12: warning: work_dir "/srv/api" is not under a path the sandbox binds
   work_dir "/srv/api"
            ^^^^^^^^^^
-  note: sandbox "jail" is declared here (daemon.afkd:2)
+  note: sandbox "jail" is declared here (daemon.afk:2)
   hint: bind work_dir in read_write or read_only, or move it under a bound path
 == warn/password_nil ==
-daemon.afkd:3:12: warning: password nil binds the TCP endpoint unauthenticated
+daemon.afk:3:12: warning: password nil binds the TCP endpoint unauthenticated
   password nil
            ^^^
   note: anyone who reaches the listen address controls afkd
   hint: restrict listen to a trusted address, or set a password
 == warn/unused_value ==
-daemon.afkd:3:3: warning: the Result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used
+daemon.afk:3:3: warning: the Result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used
   git.fetch("origin", "日本/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match git.fetch(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = git.fetch(…)
 == warn/sh_duplicates_std ==
-daemon.afkd:2:10: warning: this sh command duplicates fs.make_dir
+daemon.afk:2:10: warning: this sh command duplicates fs.make_dir
   _ = sh("mkdir -p /srv/キャッシュ")
          ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call fs.make_dir(…), which needs no shell
 == warn/code_after_match ==
-daemon.afkd:10:3: warning: code after match never runs
+daemon.afk:10:3: warning: code after match never runs
   return 0
   ^^^^^^^^
-  note: each arm of this match returns, breaks, continues or fails (daemon.afkd:6)
+  note: each arm of this match returns, breaks, continues or fails (daemon.afk:6)
 == warn/code_after_fail ==
-daemon.afkd:3:3: warning: code after fail(…) never runs
+daemon.afk:3:3: warning: code after fail(…) never runs
   $ echo #{card}
   ^^^^^^^^^^^^^^
-  note: fail(…) ends the run here (daemon.afkd:2)
+  note: fail(…) ends the run here (daemon.afk:2)
 == warn/code_after_a_bang_call ==
-daemon.afkd:7:3: warning: code after die(…) never runs
+daemon.afk:7:3: warning: code after die(…) never runs
   $ echo #{card}
   ^^^^^^^^^^^^^^
-  note: die(…) ends the run here (daemon.afkd:6)
+  note: die(…) ends the run here (daemon.afk:6)
 == warn/as_names_the_default ==
-daemon.afkd:1:20: warning: "as shared" renames nothing: the import binds shared without it
+daemon.afk:1:20: warning: "as shared" renames nothing: the import binds shared without it
 import "shared" as shared
                    ^^^^^^
   hint: drop `as shared`
 == warn/a_scripts_service_is_skipped ==
-daemon.afkd:6:1: warning: tick is a service and is skipped when the file runs as a script
+daemon.afk:6:1: warning: tick is a service and is skipped when the file runs as a script
 tick :: service(manual) {
 ^^^^
 == warn/config_file_without_a_schema ==
-plugins/@local/quiet.afkd:1:1: warning: plugin @local/quiet has no config schema, so this file is ignored
+plugins/@local/quiet.afk:1:1: warning: plugin @local/quiet has no config schema, so this file is ignored
 volume 3
 ^
   hint: delete the file, or check the plugin's docs for where its settings go
 == warn/too_many_positionals ==
-daemon.afkd:1:1: warning: `ship` takes 4 positional parameters, and at most 3 read at a call
+daemon.afk:1:1: warning: `ship` takes 4 positional parameters, and at most 3 read at a call
 ship :: proc(target: str, site: str, names: List[str], counts: Map[int]) {
 ^^^^
   hint: make the rest named-only with ~, or pass them as one struct

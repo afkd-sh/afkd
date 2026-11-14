@@ -1,0 +1,61 @@
+// case: fail
+// spec: 4.3, 10.1
+// A setting's call runs at load under a constant's rules: a proc that reaches sh, through
+// another, is one error at the call; a fail at load fails the load there; and a proc that
+// reads back the definition whose setting calls it is that definition's cycle, its chain
+// naming each proc the read goes through.
+import "afkd"; import "service:manual"
+import "std:env"
+
+probe :: proc() -> str {
+  r := sh("uname -n") ?? fail("uname failed")
+  r.stdout
+}
+
+/// The dirs this host keeps, which asks the shell.
+host_dirs :: proc() -> List[str] {
+  [ probe() ]
+}
+
+/// The work dir, which the environment must name.
+work_root :: proc() -> str {
+  env.get("WORK_ROOT_日本") ?? fail("WORK_ROOT_日本 is unset on this host ✓")
+}
+
+/// The repo and its cache, beside the jail that binds them.
+repo_dirs :: proc() -> List[str] {
+  jail := repo_jail
+  [ "/srv/app", "/srv/app/.cache" ]
+}
+
+name_of :: proc() -> str {
+  s := ship
+  "/srv/ship"
+}
+
+/// The ship service's work dir, described through another proc.
+describe :: proc() -> str {
+  name_of()
+}
+
+probed :: sandbox {
+  read_write host_dirs() // error: host_dirs() cannot run at load: it reaches sh at daemon.afk:11, through host_dirs -> probe // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot
+}
+
+repo_jail :: sandbox {
+  read_write repo_dirs() // error: sandbox cycle: repo_jail -> repo_dirs -> repo_jail // hint: a sandbox cannot depend on itself
+}
+
+site :: service(manual) {
+  work_dir work_root() // error: work_root() failed at load: WORK_ROOT_日本 is unset on this host ✓ // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+  on_run proc(run: afkd.Run) {
+    $ echo "日本 ✓"
+  }
+}
+
+ship :: service(manual) {
+  work_dir describe() // error: service cycle: ship -> describe -> name_of -> ship // hint: a service cannot depend on itself
+  on_run proc(run: afkd.Run) {
+    $ echo "日本 ✓"
+  }
+}

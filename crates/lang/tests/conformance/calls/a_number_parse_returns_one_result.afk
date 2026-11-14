@@ -1,0 +1,28 @@
+// case: fail
+// spec: 14, 5.4
+// A parse returns one result: where its number is expected it is a mismatch, it does not
+// destructure into a number and an error, and one never used is a warning. The error an `.err`
+// holds is read as every package error is (§5.4).
+import "std:float"
+import "std:int"
+
+total :: proc(text: str, e: int.Eror) -> int { // error: unknown type "int.Eror" // hint: int's only type is int.Error
+  sure: int = int.from_str(text) // error: expected int, found Result[int, int.Error] // note: local sure is declared here (daemon.afk:10)
+  // error-next: cannot interpolate a Result[float, float.Error] // hint: match it first, then interpolate the value
+  $ echo #{float.from_str(text)}
+  takes(int.from_str(text)) // error: expected int, found Result[int, int.Error] // note: parameter n of takes is declared here (daemon.afk:28)
+  int.from_str("合計 — 7") // warning: the Result[int, int.Error] that int.from_str returns is never used // hint: match it, as in match int.from_str(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = int.from_str(…)
+  n, err := int.from_str(text) // error: int.from_str(text) gives one Result[int, int.Error], not 2 values // hint: match it: match int.from_str(text) { .ok(n) => …; .err(err) => … }
+  match int.from_str(text) {
+    .ok(v) => v
+    .err(bad) => {
+      // error-next: cannot interpolate an int.Error // hint: interpolate one of its fields: #{bad.<field>}
+      $ echo #{bad}
+      if bad == bad { return 0 } // error: int.Error values cannot be compared // hint: an error never compares: compare its fields, as in bad.message
+      if bad.ok { return 1 } // error: int.Error has no field "ok" // hint: it is the error itself: read bad.message
+      fail(bad.message)
+    }
+  }
+}
+
+takes :: proc(n: int) { }

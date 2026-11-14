@@ -50,9 +50,9 @@ impl std::fmt::Display for Family {
     }
 }
 
-/// The config's entry filename. Unlike the state files it says afkd, in its extension: it is
-/// typed on the command line, the one leaf that travels without its directory.
-pub const ENTRY_FILENAME: &str = "daemon.afkd";
+/// The config's entry filename, named for the daemon it configures, in the language's extension
+/// (lang-v2 §3.2).
+pub const ENTRY_FILENAME: &str = "daemon.afk";
 
 /// The v1 entry file, never read. While one is present the first-run seed writes nothing, so
 /// an unmigrated home fails naming [`ENTRY_FILENAME`] rather than running a starter config.
@@ -82,7 +82,7 @@ pub fn anchor_unset(family: Family) -> String {
     )
 }
 
-/// The default main-config path, `<config dir>/daemon.afkd`, for `run`, `validate` and
+/// The default main-config path, `<config dir>/daemon.afk`, for `run`, `validate` and
 /// `doctor` without a `[PATH]`.
 ///
 /// # Errors

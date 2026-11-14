@@ -136,7 +136,7 @@ impl Unit {
         let work = home.path().join("work");
         std::fs::create_dir_all(&afkd).expect("mk AFKD_HOME");
         std::fs::create_dir_all(&work).expect("mk the work dir");
-        std::fs::write(afkd.join("daemon.afkd"), config(&work)).expect("write the config");
+        std::fs::write(afkd.join("daemon.afk"), config(&work)).expect("write the config");
         let name = format!(
             "afkd-e2e-mem-{}-{}",
             std::process::id(),

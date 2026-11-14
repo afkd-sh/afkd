@@ -1,0 +1,25 @@
+// case: fail
+// spec: 8
+import "afkd"; import "service:manual"
+
+notify :: proc(msg: str) {
+  $ echo #{msg}
+  return msg // error: proc "notify" declares no return type, so return takes no value // hint: declare one with -> T after the parameters
+}
+
+count :: proc() -> int {
+  return // error: return needs a value of type int // hint: return an int: return …
+}
+
+label :: proc(urgent: bool) -> str {
+  if urgent {
+    return 42 // error: expected str, found int // note: label returns str (daemon.afk:14) // hint: write "42"
+  }
+  "落ち着いて — calm"
+}
+
+nightly :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    return 1 // error: a slot returns no value // hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
+  }
+}

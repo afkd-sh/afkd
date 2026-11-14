@@ -30,11 +30,8 @@ fn validate(dir: &std::path::Path) -> (Option<i32>, String, String) {
 #[test]
 fn the_confinement_probe_config_validates_clean() {
     let dir = dir_with_config("");
-    std::fs::write(
-        daemon_afkd(dir.path()),
-        confinement_probe_config(dir.path()),
-    )
-    .expect("write the probe config");
+    std::fs::write(daemon_afk(dir.path()), confinement_probe_config(dir.path()))
+        .expect("write the probe config");
 
     let (code, _, stderr) = validate(dir.path());
     assert_eq!(

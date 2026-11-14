@@ -18,12 +18,12 @@ use crate::support::{
 };
 
 /// The lang-v2 §9.5 example, the case that checks it clean.
-const EXAMPLE: &str = include_str!("conformance/agents/the_cards_example_validates.afkd");
+const EXAMPLE: &str = include_str!("conformance/agents/the_cards_example_validates.afk");
 
-/// A tree whose `daemon.afkd` is `src`, with `@test/kanban`, `@test/scribe` and
+/// A tree whose `daemon.afk` is `src`, with `@test/kanban`, `@test/scribe` and
 /// `@test/plain` installed.
 fn tree(src: &str) -> (tempfile::TempDir, Vec<InstalledPlugin>) {
-    let dir = config_dir(&[("daemon.afkd", src)]);
+    let dir = config_dir(&[("daemon.afk", src)]);
     let installed = vec![
         provider(dir.path(), "@test/kanban"),
         provider(dir.path(), "@test/scribe"),
@@ -32,7 +32,7 @@ fn tree(src: &str) -> (tempfile::TempDir, Vec<InstalledPlugin>) {
     (dir, installed)
 }
 
-/// The resolver's and checker's diagnostics for `dir`'s `daemon.afkd` run by hand, in the
+/// The resolver's and checker's diagnostics for `dir`'s `daemon.afk` run by hand, in the
 /// §18.1 text form, with the plugin schemas of [`TestSchemas`].
 fn by_hand(dir: &std::path::Path, installed: &[InstalledPlugin]) -> String {
     let program = load_dir_as(dir, installed, true);
@@ -145,7 +145,7 @@ cards :: service(kanban) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r"daemon.afkd:16:1: warning: cards is a service and is skipped when the file runs as a script
+        r"daemon.afk:16:1: warning: cards is a service and is skipped when the file runs as a script
 cards :: service(kanban) {
 ^^^^^
 ",
@@ -179,12 +179,12 @@ nightly :: service(daily) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r#"daemon.afkd:4:11: error: session=.per_item needs a trigger that claims work
+        r#"daemon.afk:4:11: error: session=.per_item needs a trigger that claims work
   session=.per_item,
           ^^^^^^^^^
-  note: agent "coder" is used by the script's main (daemon.afkd:11), and a script claims nothing
+  note: agent "coder" is used by the script's main (daemon.afk:11), and a script claims nothing
   hint: write session=.shared, or make a session with claude.session(…)
-daemon.afkd:15:1: warning: nightly is a service and is skipped when the file runs as a script
+daemon.afk:15:1: warning: nightly is a service and is skipped when the file runs as a script
 nightly :: service(daily) {
 ^^^^^^^
 "#,
@@ -207,10 +207,10 @@ main :: proc(args: List[str]) {
     );
     assert_text(
         &by_hand(dir.path(), &installed),
-        r#"daemon.afkd:4:11: error: session=.per_item needs a trigger that claims work
+        r#"daemon.afk:4:11: error: session=.per_item needs a trigger that claims work
   session=.per_item,
           ^^^^^^^^^
-  note: agent "writer" is used by the script's main (daemon.afkd:7), and a script claims nothing
+  note: agent "writer" is used by the script's main (daemon.afk:7), and a script claims nothing
   hint: write session=.shared
 "#,
     );

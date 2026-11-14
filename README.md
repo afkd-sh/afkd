@@ -7,7 +7,7 @@
 </div>
 
 afkd is a daemon that supervises AI agents — systemd for AI agents — and it is
-programmed in the afkd language, a hybrid scripting language: one language for
+programmed in the afk language, a hybrid scripting language: one language for
 scripts you run now, services the daemon runs on a schedule, agents you call
 with a prompt, and the shell lines between them. You describe a job once — when it
 runs, what it does, and which agent does it — and afkd runs it while you are
@@ -55,7 +55,7 @@ Every run writes a `run.log` — the same narration the console prints — and a
 socket, locally or across the network.
 [`examples/gallery/`](examples/gallery/) holds **26 focused, single-feature
 configs** (`02`–`30`), one lesson per trigger and construct, each a directory
-whose `daemon.afkd` is a whole config you can run as it stands.
+whose `daemon.afk` is a whole config you can run as it stands.
 
 ## What a config looks like
 
@@ -122,7 +122,7 @@ git clone https://github.com/afkd-sh/afkd afkd
 cd afkd
 # provides the `afkd` command
 cargo install --path crates/cli
-# seeds ~/.config/afkd/daemon.afkd, then supervises
+# seeds ~/.config/afkd/daemon.afk, then supervises
 afkd
 ```
 
@@ -142,7 +142,7 @@ welcome :: service(interval) {
   work_dir "/tmp"
 
   on_start proc() {
-    $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/daemon.afkd) to define your own agents and services - see the commented examples in that file.'
+    $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/daemon.afk) to define your own agents and services - see the commented examples in that file.'
   }
 
   on_run proc(run: afkd.Run) {
@@ -196,7 +196,7 @@ flowchart TD
 
 | Crate | Owns |
 |---|---|
-| [`lang`](crates/lang) | the afkd language ([spec](docs/lang-v2.md)): lexer to checked program, the runtime config model it lowers onto, and the load |
+| [`lang`](crates/lang) | the afk language ([spec](docs/lang-v2.md)): lexer to checked program, the runtime config model it lowers onto, and the load |
 | [`lang-derive`](crates/lang-derive) | proc-macro: derives `StripSpans` over the runtime config model |
 | [`engine`](crates/engine) | the step interpreter, the trigger seam, the supervisor |
 | [`sandbox`](crates/sandbox) | the `ResolvedPolicy` algebra and the `Confiner` port (ADR-0011) |

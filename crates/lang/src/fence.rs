@@ -31,7 +31,7 @@ mod stand_in;
 
 /// The entry file of a config tree (lang-v2 §3.2): where a complete, `decl` or `steps`
 /// block is checked, and the `file` path that opens a package tree.
-pub const ENTRY_FILE: &str = "daemon.afkd";
+pub const ENTRY_FILE: &str = "daemon.afk";
 
 /// The companion whose config file a `companion` block is: the repo's example plugin.
 pub const COMPANION: &str = "@examples/web_ui";
@@ -62,7 +62,7 @@ const PLUGINS_DIR: &str = "plugins";
 /// Where a `companion` block is checked: the [`COMPANION`]'s config file (lang-v2 §16.4).
 #[must_use]
 pub fn companion_path() -> String {
-    format!("{PLUGINS_DIR}/{COMPANION}.afkd")
+    format!("{PLUGINS_DIR}/{COMPANION}.afk")
 }
 
 /// What a doc block holds. A block with no directive is [`Shape::Complete`]: the default
@@ -122,16 +122,16 @@ impl Shape {
 }
 
 /// Why `path` cannot name a file of a package tree, or `None` when it can: it must be
-/// relative to the config directory, stay inside it, and end in `.afkd` (lang-v2 §2.1).
+/// relative to the config directory, stay inside it, and end in `.afk` (lang-v2 §2.1).
 #[expect(
     clippy::case_sensitive_file_extension_comparisons,
-    reason = "a package file ends in `.afkd` exactly; `.AFKD` is not one"
+    reason = "a package file ends in `.afk` exactly; `.AFK` is not one"
 )]
 pub fn tree_path_fault(path: &str) -> Option<&'static str> {
     if path.starts_with('/') {
         Some("it is absolute")
-    } else if !path.ends_with(".afkd") {
-        Some("it does not end in `.afkd`")
+    } else if !path.ends_with(".afk") {
+        Some("it does not end in `.afk`")
     } else if path.split('/').any(|segment| segment == "..") {
         Some("it climbs out with `..`")
     } else if path.split('/').any(str::is_empty) {
@@ -203,7 +203,7 @@ impl Frame {
     }
 
     /// `diagnostic`, about the frame's text, as one about the block's. A label or a
-    /// `(daemon.afkd:LINE)` pointing at a frame line outside the block loses its location
+    /// `(daemon.afk:LINE)` pointing at a frame line outside the block loses its location
     /// rather than naming a line the reader never sees.
     #[must_use]
     pub fn diagnostic(&self, diagnostic: &Diagnostic) -> Diagnostic {
@@ -219,7 +219,7 @@ impl Frame {
         mapped
     }
 
-    /// `message` with each ` (daemon.afkd:LINE)` in it moved to the block's lines.
+    /// `message` with each ` (daemon.afk:LINE)` in it moved to the block's lines.
     fn relocate(&self, message: &str) -> String {
         let open = format!(" ({ENTRY_FILE}:");
         let before = self.text[..self.offset].matches('\n').count();
@@ -495,8 +495,11 @@ fn run(
     (program, diagnostics, built)
 }
 
-/// The answer is `{"diagnostics": [ … ]}`, each one [`Found::to_json`], or `{"error":
-/// "…"}` for a request that is not one.
+/// Answers one check request, the JSON the site's checker module takes:
+/// `{"shape": "steps", "source": "…"}` for one block (`shape` a [`Shape::name`]), or
+/// `{"shape": "file", "files": [{"path": "daemon.afk", "source": "…"}, …]}` for a package
+/// tree, entry file first. The answer is `{"diagnostics": [ … ]}`, each one
+/// [`Found::to_json`], or `{"error": "…"}` for a request that is not one.
 pub fn answer_check(request: &str, plugins: &Plugins) -> String {
     let answer = match check_request(request) {
         Ok(input) => {

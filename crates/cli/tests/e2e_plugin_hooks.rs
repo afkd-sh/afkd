@@ -338,7 +338,7 @@ fn home_configured_with_hello(
 ) -> tempfile::TempDir {
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    std::fs::write(daemon_afkd(home.path()), config(home.path())).expect("write config");
+    std::fs::write(daemon_afk(home.path()), config(home.path())).expect("write config");
     let plugin = plugins_root(home.path()).join("@acme").join("kanban");
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
     std::fs::write(plugin.join("afkd-plugin.toml"), MANIFEST).expect("write the manifest");
@@ -514,7 +514,7 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
     assert_eq!(key, "kanban:3");
     assert!(
         failed.starts_with("failed — 失敗 kanban:3 ok=false: ")
-            && failed.contains("daemon.afkd:")
+            && failed.contains("daemon.afk:")
             && failed.contains("exit status 1"),
         "on_fail is passed the run's fault: {failed:?}"
     );
@@ -635,10 +635,10 @@ fn on_fail_hook(home: &Path) -> String {
 }
 
 /// Whether any statement in `said` faulted `stopped` — the evaluator's cut, as
-/// `<file>.afkd:<line>: stopped`, not the daemon's `service …: stopped` state line.
+/// `<file>.afk:<line>: stopped`, not the daemon's `service …: stopped` state line.
 fn faulted_stopped(said: &str) -> bool {
     said.lines()
-        .any(|line| line.contains(".afkd:") && line.contains(": stopped"))
+        .any(|line| line.contains(".afk:") && line.contains(": stopped"))
 }
 
 /// Every request the plugin received, as [`step`]s — **not** [`worked`], which trims the
@@ -1149,7 +1149,7 @@ fn every_is_the_gap_between_two_checks_for_work() {
         bare, config,
         "the cadence line moved and the control no longer applies"
     );
-    std::fs::write(daemon_afkd(dir), bare).expect("rewrite the config");
+    std::fs::write(daemon_afk(dir), bare).expect("rewrite the config");
     for counted in ["polls", "calls.jsonl"] {
         std::fs::remove_file(dir.join(counted)).expect("clear the first leg's count");
     }

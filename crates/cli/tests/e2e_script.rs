@@ -131,7 +131,7 @@ const ARGS: [&str; 6] = [
 fn a_script_runs_once_with_its_arguments_verbatim() {
     let place = Place::new();
     let script = place.write(
-        "do_something.afkd",
+        "do_something.afk",
         r#"main :: proc(args: List[str]) {
   for a in args {
     $ printf '%s\n' #{a}
@@ -171,7 +171,7 @@ fn a_script_runs_once_with_its_arguments_verbatim() {
 
     // The parameter name is free.
     let args_only = place.write(
-        "words.afkd",
+        "words.afk",
         "main :: proc(words: List[str]) {\n  $ echo #{len(words)} #{words[4]}\n}\n",
     );
     let mut argv = vec![args_only.to_str().unwrap()];
@@ -188,7 +188,7 @@ fn bool_reads_flags_through_a_script() {
     // `bool.parse_str`, which takes a flag in any case; `bool.to_str` is passed as a proc.
     let place = Place::new();
     let script = place.write(
-        "flags.afkd",
+        "flags.afk",
         r##"import "std:bool"
 import "std:io"
 import "std:json"
@@ -243,7 +243,7 @@ fn continue_skips_the_rest_of_an_iteration_in_a_script() {
     // `continue` leaves the outer loop running, and one inside a `with` ends the scope first.
     let place = Place::new();
     let script = place.write(
-        "skip.afkd",
+        "skip.afk",
         r##"import "std:env"
 import "std:io"
 import "std:str"
@@ -297,7 +297,7 @@ fn a_script_draws_random_values_from_the_operating_system() {
     // and differ. Two runs draw differently, as there is no seed.
     let place = Place::new();
     let script = place.write(
-        "draw.afkd",
+        "draw.afk",
         r##"import "std:io"
 import "std:re"
 import "std:rnd"
@@ -342,7 +342,7 @@ main :: proc() {
 fn a_script_whose_random_range_is_empty_fails() {
     let place = Place::new();
     let script = place.write(
-        "empty.afkd",
+        "empty.afk",
         "import \"std:rnd\"\n\nmain :: proc() {\n  $ echo before 日本\n  $ echo #{rnd.int(2, 1)}\n}\n",
     );
     let out = place.run(&[script.to_str().unwrap()]);
@@ -351,7 +351,7 @@ fn a_script_whose_random_range_is_empty_fails() {
     assert_eq!(text(&out.stdout), "before 日本\n");
     assert!(
         stderr.lines().any(|line| line.starts_with("afkd: ")
-            && line.contains("empty.afkd:5: rnd.int: to 1 is not above from 2")),
+            && line.contains("empty.afk:5: rnd.int: to 1 is not above from 2")),
         "stderr=\n{stderr}"
     );
 }
@@ -405,7 +405,7 @@ fn a_script_walks_a_chain_by_calling_itself_up_to_the_depth_limit() {
     // 256 nodes take 256 calls of `walk` open at once, the most a run may have; on the
     // script's own run thread that is no stack overflow, which would abort the process.
     let place = Place::new();
-    let script = place.write("walks.afkd", WALKS);
+    let script = place.write("walks.afk", WALKS);
     let out = place.run(&[script.to_str().unwrap(), "256"]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "nodes 256\n");
@@ -415,15 +415,15 @@ fn a_script_walks_a_chain_by_calling_itself_up_to_the_depth_limit() {
 fn a_script_that_calls_itself_past_the_depth_limit_fails_naming_the_proc() {
     // One node more is one call past the limit, and a proc that never stops is stopped there.
     let place = Place::new();
-    let script = place.write("walks.afkd", WALKS);
+    let script = place.write("walks.afk", WALKS);
     for (arg, reason) in [
         (
             "257",
-            "walks.afkd:13: walk() nests 257 calls deep, past the limit of 256",
+            "walks.afk:13: walk() nests 257 calls deep, past the limit of 256",
         ),
         (
             "永遠",
-            "walks.afkd:23: forever() nests 257 calls deep, past the limit of 256",
+            "walks.afk:23: forever() nests 257 calls deep, past the limit of 256",
         ),
     ] {
         let out = place.run(&[script.to_str().unwrap(), arg]);
@@ -444,11 +444,11 @@ fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
     let place = Place::new();
     // One fails by `fail(…)`, one by a command that fails.
     for (stem, last, reason) in [
-        ("failing", "fail(\"boom ✗\")", "failing.afkd:5: boom ✗"),
-        ("falsy", "$ false", "falsy.afkd:5:"),
+        ("failing", "fail(\"boom ✗\")", "failing.afk:5: boom ✗"),
+        ("falsy", "$ false", "falsy.afk:5:"),
     ] {
         let script = place.write(
-            &format!("{stem}.afkd"),
+            &format!("{stem}.afk"),
             &format!(
                 "main :: proc() {{\n  $ printf '%s' 日本 > \"$AFKD_SCRATCH_DIR/note.txt\"\n  $ echo before\n\n  {last}\n}}\n"
             ),
@@ -484,7 +484,7 @@ fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
 fn a_script_whose_main_takes_nothing_refuses_arguments() {
     let place = Place::new();
     let script = place.write(
-        "hello.afkd",
+        "hello.afk",
         "import \"std:io\"\n\nmain :: proc() {\n  io.println(\"hi ✓\")\n}\n",
     );
     let path = script.to_str().unwrap();
@@ -530,7 +530,7 @@ fn ctrl_c_stops_the_script_after_teardown() {
     git(&["init", "-q"]);
     git(&["commit", "-q", "--allow-empty", "-m", "init"]);
     let script = place.write(
-        "wedge.afkd",
+        "wedge.afk",
         r#"import "std:git"
 
 main :: proc(args: List[str]) {
@@ -594,20 +594,20 @@ main :: proc(args: List[str]) {
 }
 
 #[test]
-fn a_sibling_afkd_file_is_never_read() {
+fn a_sibling_afk_file_is_never_read() {
     let place = Place::new();
     let script = place.write(
-        "s.afkd",
+        "s.afk",
         "main :: proc(args: List[str]) {\n  $ echo ran #{args[0]}\n}\n",
     );
     // Each of these is an error or a warning wherever a daemon config's root reads it.
-    place.write("broken.afkd", "this is :: not { valid\n");
+    place.write("broken.afk", "this is :: not { valid\n");
     place.write(
-        "clash.afkd",
+        "clash.afk",
         "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: List[str]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo hi\n  }\n}\n",
     );
-    place.write("plugins/@x/y.afkd", "token \"t\"\n");
-    place.write("shared/shared.afkd", "this is :: not { valid\n");
+    place.write("plugins/@x/y.afk", "token \"t\"\n");
+    place.write("shared/shared.afk", "this is :: not { valid\n");
 
     let out = place.run(&[script.to_str().unwrap(), "日本"]);
     let stderr = text(&out.stderr);
@@ -628,7 +628,7 @@ fn a_script_that_breaks_lint_rules_runs_with_no_warning() {
     // finds both, and the run prints neither, its `main` running as written.
     let place = Place::new();
     let script = place.write(
-        "s.afkd",
+        "s.afk",
         "import \"agent:claude\"\nimport \"std:fs\" as fs\n\n\
          critic :: claude.agent(model=\"claude-sonnet-6\")\n\n\
          main :: proc() {\n  if fs.exists(\"/\") {\n    $ echo ran 日本\n  }\n}\n",
@@ -659,20 +659,20 @@ fn a_broken_script_prints_what_validate_prints() {
     // Parity: a load error reads the same from the script route as from `afkd validate`,
     // byte for byte on both streams, and both exit 1.
     let place = Place::new();
-    place.write("shared/shared.afkd", "X :: 1\n");
+    place.write("shared/shared.afk", "X :: 1\n");
     let cases = [
         (
-            "local.afkd",
+            "local.afk",
             "import \"shared\"\n\nmain :: proc(args: List[str]) {\n  $ echo #{shared.X}\n}\n",
             "a script is a single file: it cannot import the package \"shared\"",
         ),
         (
-            "signature.afkd",
+            "signature.afk",
             "main :: proc(args: List[int]) -> int {\n  return len(args)\n}\n",
             "a script's main takes () or (args: List[str])",
         ),
         (
-            "re.afkd",
+            "re.afk",
             "import \"std:re\"\n\nmain :: proc(args: List[str]) {\n  hit := re.match(\"(日本\", args[0]) ?? false\n  $ echo #{hit}\n}\n",
             "invalid pattern \"(日本\" at character 1: unclosed group",
         ),
@@ -695,7 +695,7 @@ fn a_broken_script_prints_what_validate_prints() {
 fn a_script_runs_through_its_shebang_line() {
     let place = Place::new();
     let script = place.write_executable(
-        "hello.afkd",
+        "hello.afk",
         "#!/usr/bin/env afkd\nmain :: proc(args: List[str]) {\n  $ echo #{len(args)} #{args[0]} #{args[1]}\n}\n",
     );
     let out = place.exec(&script, &["a b", "--c"]);
@@ -714,7 +714,7 @@ fn an_agent_reply_streams_to_stderr_not_stdout() {
          printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"num_turns\":1}'\n",
     );
     let script = place.write(
-        "review.afkd",
+        "review.afk",
         "import \"agent:claude\"\n\nreviewer :: claude.agent()\n\nmain :: proc(args: List[str]) {\n  r := reviewer(\"go\")\n  $ echo said #{r ?? \"nothing\"}\n}\n",
     );
     let path = format!(
@@ -752,7 +752,7 @@ fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     }
     let stub = place.write_executable(&format!("bin/{kind}"), &body);
     let script = place.write(
-        "ask.afkd",
+        "ask.afk",
         &format!(
             "import \"agent:{kind}\"\n\nbot :: {kind}.agent()\n\nmain :: proc(args: List[str]) {{\n  match bot(\"List the first three primes.\") {{\n    .ok(_) => $ echo finished\n    .err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
         ),
@@ -815,7 +815,7 @@ fn an_agent_that_got_no_reply_says_why() {
 fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     let place = Place::new();
     let script = place.write(
-        "reload.afkd",
+        "reload.afk",
         "import \"afkd\"\n\nmain :: proc(args: List[str]) {\n  match afkd.reload() {\n    .ok(_) => $ echo reloaded\n    .err(err) => $ echo #{err.message}\n  }\n}\n",
     );
     let script = script.to_str().unwrap();
@@ -832,10 +832,10 @@ fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     // A daemon under the same HOME: the reload reaches it over its control socket. A paused
     // lane beside its config is an `afkd lint` finding, which the reload does not print.
     std::fs::create_dir_all(config_dir(place.home.path())).unwrap();
-    std::fs::write(daemon_afkd(place.home.path()), NEUTRAL).unwrap();
+    std::fs::write(daemon_afk(place.home.path()), NEUTRAL).unwrap();
     write_sibling(
         place.home.path(),
-        "stray.afkd",
+        "stray.afk",
         "stray_lane :: queue { capacity 0 }\n",
     );
     let daemon = spawn_headless(place.home.path(), &[]);
@@ -956,7 +956,7 @@ fn with_no_daemon_reload_and_quit_say_so() {
         "afkd.stop(\"lunchbox.develop\", wait=true)",
         "afkd.set_capacity(\"ops.重い\", 2)",
     ];
-    let script = place.write("reload_and_quit.afkd", &calls_script(&calls));
+    let script = place.write("reload_and_quit.afk", &calls_script(&calls));
     let out = place.run(&[script.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
     let stdout = text(&out.stdout);
@@ -985,7 +985,7 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
     let daemon = place.daemon();
     let socket = socket_path(place.home.path());
     let script = place.write(
-        "names.afkd",
+        "names.afk",
         &format!(
             "import \"afkd\"\n\nsay :: proc(r: Result[nil, afkd.Daemon_Error]) {{\n  match r {{\n    .ok(_) => $ echo nil\n    .err(err) => $ echo [#{{err.service}}] #{{err.message}}\n  }}\n}}\n\nmain :: proc(args: List[str]) {{\n  say(afkd.set_capacity(\"OPS.heavy\", 2))\n  say(afkd.stop(\"{SVC}\", wait=true, timeout=10s))\n  say(afkd.stop(\"ウェブ.nope\", wait=true))\n  say(afkd.reset_capacity(\"ops.重い\"))\n  n := afkd.get_capacity(args[0]) ?? -1\n  $ echo capacity #{{n}}\n}}\n"
         ),
@@ -1024,7 +1024,7 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
     );
 
     let reset = place.write(
-        "reset.afkd",
+        "reset.afk",
         &calls_script(&[&format!("afkd.reset_capacity(\"{LANE}\")")]),
     );
     let out = place.run(&[reset.to_str().unwrap()]);
@@ -1043,13 +1043,13 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
             "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: List[str]) {{\n  _ = afkd.run({run})\n}}\n\ntick :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n    $ echo 日本\n  }}\n}}\n"
         )
     };
-    let file = place.write("poke.afkd", &poke("tick"));
+    let file = place.write("poke.afk", &poke("tick"));
     let out = place.run(&[file.to_str().unwrap()]);
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
     assert!(
         stderr.contains(
-            "poke.afkd:4:16: error: a script cannot name the service tick, which it skips"
+            "poke.afk:4:16: error: a script cannot name the service tick, which it skips"
         ),
         "{stderr}"
     );
@@ -1064,7 +1064,7 @@ fn a_script_stops_a_service_and_sets_a_lane_by_name() {
         1,
         "one mistake, one error:\n{stderr}"
     );
-    let file = place.write("poke.afkd", &poke("\"tick\""));
+    let file = place.write("poke.afk", &poke("\"tick\""));
     let out = place.run(&["validate", file.to_str().unwrap()]);
     let report = text(&out.stdout) + &text(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{report}");
@@ -1077,7 +1077,7 @@ fn daemon_quit_from_a_script_drains_the_daemon() {
     // exits 0, gracefully, and the transcript records the quit as a control.
     let place = Place::new();
     let script = place.write(
-        "quit.afkd",
+        "quit.afk",
         "import \"afkd\"\n\nmain :: proc(args: List[str]) {\n  match afkd.quit() {\n    .ok(_) => $ echo true\n    .err(_) => $ echo false\n  }\n}\n",
     );
     let daemon = place.daemon();
@@ -1104,7 +1104,7 @@ fn a_script_after_a_flag_is_refused_with_a_hint() {
     // A flag before the path is the daemon route, which runs no script: it refuses
     // before it takes the lock or seeds a home.
     let place = Place::new();
-    let script = place.write("s.afkd", "main :: proc(args: List[str]) {\n}\n");
+    let script = place.write("s.afk", "main :: proc(args: List[str]) {\n}\n");
     let script = script.to_str().unwrap();
     for flag in ["--log-format=json", "--managed"] {
         let out = place.run(&[flag, script]);
@@ -1185,7 +1185,7 @@ fn the_io_example_reads_typed_input_and_ctrl_d_is_nil() {
         &work,
         &["remote", "add", "origin", upstream.to_str().unwrap()],
     );
-    let script = place.write("review.afkd", REVIEW);
+    let script = place.write("review.afk", REVIEW);
 
     // A typed branch is read without its newline and fetched.
     let out = place.run_typing(&work, &script, b"feature/x\n");
@@ -1236,7 +1236,7 @@ fn piped_lines_are_read_then_nil() {
     // it narrowing the line to a `str` for the rest of the body.
     let place = Place::new();
     let script = place.write(
-        "lines.afkd",
+        "lines.afk",
         r#"import "std:io"
 
 main :: proc(args: List[str]) {
@@ -1264,7 +1264,7 @@ main :: proc(args: List[str]) {
 
     // A read takes its line and no more: a command after it reads the rest of the pipe.
     let script = place.write(
-        "then_cat.afkd",
+        "then_cat.afk",
         "import \"std:io\"\n\nmain :: proc(args: List[str]) {\n  $ printf '[%s]\\n' #{io.read_line() ?? \"nil\"}\n  $ cat\n}\n",
     );
     let out = place.run_piped(&script, b"one\ntwo\nthree\n");
@@ -1335,7 +1335,7 @@ fn ctrl_c_while_reading_stops_the_script() {
     // A read waiting on a pipe nobody writes still ends on an interrupt, as any step does.
     let place = Place::new();
     let script = place.write(
-        "wait.afkd",
+        "wait.afk",
         "import \"std:io\"\n\nmain :: proc(args: List[str]) {\n  line := io.read_line(\"waiting: \")\n  $ echo never #{line ?? \"nil\"}\n}\n",
     );
     let mut child = place
@@ -1395,7 +1395,7 @@ main :: proc(args: List[str]) {
 #[test]
 fn the_io_print_example_writes_stdout_and_stderr() {
     let place = Place::new();
-    let script = place.write("review.afkd", PRINTS);
+    let script = place.write("review.afk", PRINTS);
     let out = place.run(&[script.to_str().unwrap(), "feature/x", "日本 語 ✓"]);
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
@@ -1406,7 +1406,7 @@ fn the_io_print_example_writes_stdout_and_stderr() {
     // Text that looks like shell is written as is, a `print` leaves the line open for a
     // `$` line's output, and `println()` alone is an empty line.
     let script = place.write(
-        "verbatim.afkd",
+        "verbatim.afk",
         "import \"std:io\"\n\nmain :: proc(args: List[str]) {\n  io.println(\"$HOME `id` 'q' * ; ls\")\n  io.print(\"a: \")\n  $ echo b\n  io.println(\"c\\n日本 ✓\")\n  io.println()\n  io.print(\"\")\n}\n",
     );
     let out = place.run(&[script.to_str().unwrap()]);
@@ -1428,7 +1428,7 @@ fn re_matches_finds_and_replaces_in_a_script() {
         "feat(lang): PROJ-41 std:re — 日本 ✓\nfix(app): proj-7 and PROJ-12\n",
     );
     let script = place.write(
-        "subjects.afkd",
+        "subjects.afk",
         r##"import "std:fs"
 import "std:io"
 import "std:re"
@@ -1467,7 +1467,7 @@ fn math_totals_and_rounds_through_a_script() {
     // the run with its located reason, after the empty sum printed `0`.
     let place = Place::new();
     let script = place.write(
-        "ledger — 日本.afkd",
+        "ledger — 日本.afk",
         r#"import "std:int"
 import "std:io"
 import "std:math"
@@ -1512,7 +1512,7 @@ fn an_empty_sum_at_load_prints_what_the_run_prints() {
     // local and a parameter, and `main` prints each beside the same call made in the run.
     let place = Place::new();
     let script = place.write(
-        "totals — 日本.afkd",
+        "totals — 日本.afk",
         r##"import "std:io"
 import "std:math"
 
@@ -1561,7 +1561,7 @@ fn http_calls_an_api_through_a_script() {
         .port();
     let place = Place::new();
     let script = place.write(
-        "api — 日本.afkd",
+        "api — 日本.afk",
         r##"import "std:http"
 import "std:io"
 import "std:json"
@@ -1632,7 +1632,7 @@ fn csv_totals_a_price_list_through_a_script() {
     // is two characters fails the run with its located reason.
     let place = Place::new();
     let script = place.write(
-        "priser — 日本.afkd",
+        "priser — 日本.afk",
         r##"import "std:csv"
 import "std:fs"
 import "std:int"
@@ -1711,7 +1711,7 @@ fn json_decode_reads_rows_through_a_script() {
     // fails the run.
     let place = Place::new();
     let script = place.write(
-        "rader — 日本.afkd",
+        "rader — 日本.afk",
         r##"import "std:fs"
 import "std:io"
 import "std:json"
@@ -1778,7 +1778,7 @@ fn json_encode_writes_rows_through_a_script() {
     // The compact text decodes back to the same rows.
     let place = Place::new();
     let script = place.write(
-        "skriv — 日本.afkd",
+        "skriv — 日本.afk",
         r##"import "std:fs"
 import "std:io"
 import "std:json"
@@ -1875,7 +1875,7 @@ fn git_calls_build_commit_and_push_through_a_script() {
     let feat = git_in(&up, &["rev-parse", "feat/日本"]).trim().to_owned();
 
     let clone = place.write(
-        "clone — 日本.afkd",
+        "clone — 日本.afk",
         r#"import "std:git"
 import "std:io"
 
@@ -1912,7 +1912,7 @@ main :: proc(args: List[str]) {
     git_in(&work, &["config", "user.name", "t"]);
     git_in(&work, &["config", "user.email", "t@t.example"]);
     let build = place.write(
-        "build — 日本.afkd",
+        "build — 日本.afk",
         r#"import "std:fs"
 import "std:git"
 import "std:io"
@@ -2064,7 +2064,7 @@ fn git_rebase_leaves_a_rebase_already_in_progress_alone() {
     assert!(state("rebase-merge").is_absolute());
 
     let fresh = place.write(
-        "fresh — 日本.afkd",
+        "fresh — 日本.afk",
         r#"import "std:git"
 import "std:io"
 
@@ -2098,7 +2098,7 @@ main :: proc(args: List[str]) {
     assert_eq!(git_in(&wt, &["status", "--porcelain"]), "");
 
     let stop = place.write(
-        "stop — 日本.afkd",
+        "stop — 日本.afk",
         r#"import "std:fs"
 import "std:git"
 import "std:io"
@@ -2174,7 +2174,7 @@ fn os_reads_the_platform_the_host_and_the_path() {
     place.write("tools — 日本/notes", "#!/bin/sh\n");
     let extra = place.write_executable("more bin/extra-tool", "#!/bin/sh\n");
     let script = place.write(
-        "host.afkd",
+        "host.afk",
         r#"import "std:env"
 import "std:io"
 import "std:os"
@@ -2225,7 +2225,7 @@ fn path_joins_splits_and_anchors_at_the_scripts_directory() {
     // the `HOME` afkd was started with: a set one, an empty one and none at all.
     let place = Place::new();
     let script = place.write(
-        "paths.afkd",
+        "paths.afk",
         r#"import "std:io"
 import "std:path"
 
@@ -2291,7 +2291,7 @@ fn str_tidies_a_file_s_lines_through_a_script() {
     // replaced, matched and upper-cased by the script, with no `sed` or `tr`.
     let place = Place::new();
     let script = place.write(
-        "tidy.afkd",
+        "tidy.afk",
         r##"import "std:fs"
 import "std:io"
 import "std:str"
@@ -2364,7 +2364,7 @@ fn hash_digests_text_and_files_off_the_disk() {
             .expect("lock the file");
     }
     let script = place.write(
-        "digests.afkd",
+        "digests.afk",
         r##"import "std:hash"
 import "std:io"
 
@@ -2431,7 +2431,7 @@ fn time_formats_parses_and_adds_in_the_zone_the_daemon_runs_in() {
     // a date no calendar has is the parse's error, quoted as it was given.
     let place = Place::new();
     let script = place.write(
-        "stamp.afkd",
+        "stamp.afk",
         r##"import "std:io"
 import "std:time"
 
@@ -2484,7 +2484,7 @@ main :: proc(args: List[str]) {
 
     // A second past the calendar's range fails the run, naming the range.
     let script = place.write(
-        "far.afkd",
+        "far.afk",
         "import \"std:time\"\n\nmain :: proc(args: List[str]) {\n  $ echo #{time.from_unix(999999999999999)}\n}\n",
     );
     let out = place.run_with_env(&[script.to_str().unwrap()], &pinned);
@@ -2506,7 +2506,7 @@ fn a_closed_stdout_ends_the_script_quietly() {
     let place = Place::new();
     let after = place.files.path().join("after");
     let script = place.write(
-        "flood.afkd",
+        "flood.afk",
         &format!(
             "import \"std:io\"\n\nmain :: proc(args: List[str]) {{\n  for i in 0..<10000000 {{\n    io.println(\"line #{{i}} 日本 ✓\")\n  }}\n  $ touch {}\n}}\n",
             after.display()
@@ -2532,7 +2532,7 @@ fn a_closed_stdout_ends_the_script_quietly() {
     // A closed stderr is dropped: the run goes on. The read holds the script until the
     // test has closed its stderr.
     let script = place.write(
-        "warn.afkd",
+        "warn.afk",
         &format!(
             "import \"std:io\"\n\nmain :: proc(args: List[str]) {{\n  _ = io.read_line()\n  io.eprintln(\"warned 日本 ✓\")\n  $ touch {}\n  io.println(\"still here\")\n}}\n",
             after.display()
@@ -2606,7 +2606,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
     assert!(at("[io] 名前: \n") < at("[io:err] warned\n"), "{log}");
 }
 
-/// A file with `main` and two services, as `<stem>.afkd` holds it: `main` echoes its first
+/// A file with `main` and two services, as `<stem>.afk` holds it: `main` echoes its first
 /// argument and touches `main-ran` in `home`; `tick`'s and `pool`'s starts touch
 /// `<name>-started`, and their runs `<name>-ran`.
 fn mixed(home: &Path) -> String {
@@ -2633,7 +2633,7 @@ fn skipped(service: &str) -> String {
 fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
     let place = Place::new();
     let home = place.home.path();
-    let file = place.write_executable("tool.afkd", &mixed(home));
+    let file = place.write_executable("tool.afk", &mixed(home));
     let markers = ["tick-started", "tick-ran", "pool-started", "pool-ran"];
     for how in ["afkd FILE", "#!"] {
         let out = match how {
@@ -2672,8 +2672,8 @@ fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
     assert_eq!(
         found,
         vec![
-            format!("tool.afkd:4:1: {}", skipped("tick")),
-            format!("tool.afkd:19:1: {}", skipped("pool")),
+            format!("tool.afk:4:1: {}", skipped("tick")),
+            format!("tool.afk:19:1: {}", skipped("pool")),
         ],
         "stderr=\n{stderr}"
     );
@@ -2685,7 +2685,7 @@ fn a_scripts_service_error_is_reported_by_hand() {
     // as `afkd validate` reports it, and neither runs.
     let place = Place::new();
     let file = place.write(
-        "beat.afkd",
+        "beat.afk",
         "import \"afkd\"; import \"service:interval\"\n\nmain :: proc(args: List[str]) {\n  $ echo never\n}\n\nbeat :: service(interval) {\n  description \"鼓動 — no every\"\n  on_run proc(run: afkd.Run) {\n    $ echo beat\n  }\n}\n",
     );
     let path = file.to_str().unwrap();
@@ -2707,7 +2707,7 @@ fn a_scripts_per_item_agent_is_refused_before_it_runs() {
     // conversation to keep: the load refuses it, and no agent is called.
     let place = Place::new();
     let file = place.write(
-        "kiwi.afkd",
+        "kiwi.afk",
         "import \"agent:claude\"\nimport \"std:io\"\n\ncoder :: claude.agent(\n  model=\"haiku\",\n  session=.per_item,\n)\n\nmain :: proc(args: List[str]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
     );
     let path = file.to_str().unwrap();
@@ -2718,7 +2718,7 @@ fn a_scripts_per_item_agent_is_refused_before_it_runs() {
         for want in [
             "session=.per_item needs a trigger that claims work",
             "agent \"coder\" is used by the script's main (",
-            "kiwi.afkd:9), and a script claims nothing",
+            "kiwi.afk:9), and a script claims nothing",
             "write session=.shared, or make a session with claude.session(…)",
         ] {
             assert!(report.contains(want), "{argv:?}: {want}: {report}");
@@ -2732,7 +2732,7 @@ fn a_daemon_entry_with_main_runs_its_services_and_not_main() {
     let place = Place::new();
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).unwrap();
-    std::fs::write(daemon_afkd(home), mixed(home)).unwrap();
+    std::fs::write(daemon_afk(home), mixed(home)).unwrap();
 
     let out = run_subcommand_args(home, &["validate"]);
     let report = text(&out.stdout) + &text(&out.stderr);
@@ -2797,9 +2797,9 @@ fn install_puts_a_files_services_in_the_running_daemon() {
     let place = Place::new();
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).unwrap();
-    std::fs::write(daemon_afkd(home), NEUTRAL).unwrap();
+    std::fs::write(daemon_afk(home), NEUTRAL).unwrap();
     let text_of = update_file(home);
-    let file = place.write("update.afkd", &text_of);
+    let file = place.write("update.afk", &text_of);
     let daemon = spawn_headless(home, &[]);
     assert!(
         wait_for(&socket_path(home), BUDGET),
@@ -2813,7 +2813,7 @@ fn install_puts_a_files_services_in_the_running_daemon() {
         Some(0),
         "stdout=\n{stdout}\nstderr=\n{stderr}"
     );
-    let dest = config_dir(home).join("update.afkd");
+    let dest = config_dir(home).join("update.afk");
     assert!(
         stdout.contains(&format!(
             "installed {} as {}",
@@ -2847,7 +2847,7 @@ fn install_refuses_and_copies_nothing() {
     let place = Place::new();
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).unwrap();
-    std::fs::write(daemon_afkd(home), NEUTRAL).unwrap();
+    std::fs::write(daemon_afk(home), NEUTRAL).unwrap();
     let daemon = spawn_headless(home, &[]);
     assert!(
         wait_for(&socket_path(home), BUDGET),
@@ -2857,7 +2857,7 @@ fn install_refuses_and_copies_nothing() {
 
     // A service named as one already in the config: the validate card, then the refusal.
     let clash = place.write(
-        "noop.afkd",
+        "noop.afk",
         "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: List[str]) {\n}\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 重複\n  }\n}\n",
     );
     let out = place.run(&["--install", clash.to_str().unwrap()]);
@@ -2882,8 +2882,8 @@ fn install_refuses_and_copies_nothing() {
 
     // A file of that name already there is kept as it was.
     let kept = "// 既存 — mine\n";
-    std::fs::write(config_dir(home).join("update.afkd"), kept).unwrap();
-    let file = place.write("update.afkd", &update_file(home));
+    std::fs::write(config_dir(home).join("update.afk"), kept).unwrap();
+    let file = place.write("update.afk", &update_file(home));
     let out = place.run(&["--install", file.to_str().unwrap()]);
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
@@ -2892,7 +2892,7 @@ fn install_refuses_and_copies_nothing() {
         "{stderr}"
     );
     assert_eq!(
-        std::fs::read_to_string(config_dir(home).join("update.afkd")).unwrap(),
+        std::fs::read_to_string(config_dir(home).join("update.afk")).unwrap(),
         kept
     );
 
@@ -2914,8 +2914,8 @@ fn install_with_no_daemon_copies_and_the_daemon_runs_it() {
     let place = Place::new();
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).unwrap();
-    std::fs::write(daemon_afkd(home), NEUTRAL).unwrap();
-    let file = place.write("update.afkd", &update_file(home));
+    std::fs::write(daemon_afk(home), NEUTRAL).unwrap();
+    let file = place.write("update.afk", &update_file(home));
 
     let out = place.run(&["--install", file.to_str().unwrap()]);
     let stdout = text(&out.stdout);
@@ -2939,7 +2939,7 @@ fn install_with_no_daemon_copies_and_the_daemon_runs_it() {
     assert!(!home.join("main-ran").exists(), "the daemon called main");
 }
 
-/// A file to install as `<stem>.afkd`: `main` touches `<stem>-main-ran` and
+/// A file to install as `<stem>.afk`: `main` touches `<stem>-main-ran` and
 /// `<stem>_svc`'s run `<stem>-ran`, both in `home`. `main` sits on a line of its own
 /// choosing, after the service in `b`.
 fn with_main(home: &Path, stem: &str) -> String {
@@ -2964,7 +2964,7 @@ fn two_installed_files_each_with_main_run_side_by_side() {
     let place = Place::new();
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).unwrap();
-    std::fs::write(daemon_afkd(home), NEUTRAL).unwrap();
+    std::fs::write(daemon_afk(home), NEUTRAL).unwrap();
     let daemon = spawn_headless(home, &[]);
     assert!(
         wait_for(&socket_path(home), BUDGET),
@@ -2972,7 +2972,7 @@ fn two_installed_files_each_with_main_run_side_by_side() {
     );
 
     for stem in ["a", "b"] {
-        let file = place.write(&format!("{stem}.afkd"), &with_main(home, stem));
+        let file = place.write(&format!("{stem}.afk"), &with_main(home, stem));
         let out = place.run(&["--install", file.to_str().unwrap()]);
         let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
         assert_eq!(
@@ -2980,7 +2980,7 @@ fn two_installed_files_each_with_main_run_side_by_side() {
             Some(0),
             "{stem}: stdout=\n{stdout}\nstderr=\n{stderr}"
         );
-        let dest = config_dir(home).join(format!("{stem}.afkd"));
+        let dest = config_dir(home).join(format!("{stem}.afk"));
         assert!(
             stdout.contains(&format!(
                 "installed {} as {}",
@@ -3010,7 +3010,7 @@ fn two_installed_files_each_with_main_run_side_by_side() {
 
     // Each installed copy still runs by hand as a script, its own `main` alone.
     for (stem, other) in [("a", "b"), ("b", "a")] {
-        let installed = config_dir(home).join(format!("{stem}.afkd"));
+        let installed = config_dir(home).join(format!("{stem}.afk"));
         let out = place.run(&[installed.to_str().unwrap(), "引数 ✓"]);
         let stderr = text(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{stem}: stderr=\n{stderr}");
@@ -3029,7 +3029,7 @@ fn two_scripts_take_an_fs_lock_one_after_the_other() {
     // in once the first lets go, whatever the timing.
     let place = Place::new();
     let script = place.write(
-        "locked.afkd",
+        "locked.afk",
         r##"import "std:fs"
 import "std:time"
 

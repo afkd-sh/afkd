@@ -372,12 +372,12 @@ fn run_cases() {
     );
 }
 
-/// The in-memory run case `text`, shown as `tests/conformance/t/x.afkd`.
+/// The in-memory run case `text`, shown as `tests/conformance/t/x.afk`.
 fn case_of(text: &str) -> Case {
-    let shown = "tests/conformance/t/x.afkd";
+    let shown = "tests/conformance/t/x.afk";
     let header = cases::header(shown, text).unwrap_or_else(|problem| panic!("{problem}"));
     Case::new(
-        Path::new(ROOT).join("t/x.afkd"),
+        Path::new(ROOT).join("t/x.afk"),
         shown.to_owned(),
         vec![(ENTRY_FILE.to_owned(), text.to_owned())],
         header,
@@ -391,7 +391,7 @@ fn outcome_of(text: &str) -> Result<String, Vec<String>> {
     outcome(&case_of(text), &plugins).map(|out| String::from_utf8(out).expect("UTF-8"))
 }
 
-/// `daemon.afkd` with service `site` running `body`, then `rest`.
+/// `daemon.afk` with service `site` running `body`, then `rest`.
 fn site(body: &str, rest: &str) -> String {
     let body: String = body.lines().fold(String::new(), |mut out, line| {
         let _ = writeln!(out, "    {line}");
@@ -418,7 +418,7 @@ fail("after the last line")"#,
     assert_eq!(
         out,
         Ok("Zoë 日本 🦀\none line\nbracket ] ok\nno break\n\
-            fail: daemon.afkd:10: after the last line\n"
+            fail: daemon.afk:10: after the last line\n"
             .to_owned())
     );
     // A run that ends well prints its stdout alone, even none.
@@ -431,14 +431,14 @@ fn a_run_case_that_cannot_run_is_reported() {
     assert_eq!(
         failures(&site("x := 1 + 0.5 // error: cannot apply +", "")),
         [
-            "tests/conformance/t/x.afkd:6: a run case expects no error, so make it a fail case: \
+            "tests/conformance/t/x.afk:6: a run case expects no error, so make it a fail case: \
           error: cannot apply +"
         ]
     );
     let unclaimed = failures(&site("sh(\"exit 3\")", ""));
     assert_eq!(unclaimed.len(), 1, "{unclaimed:#?}");
     assert!(
-        unclaimed[0].starts_with("tests/conformance/t/x.afkd:6: unclaimed: warning: "),
+        unclaimed[0].starts_with("tests/conformance/t/x.afk:6: unclaimed: warning: "),
         "{unclaimed:#?}"
     );
     assert_eq!(
@@ -447,7 +447,7 @@ fn a_run_case_that_cannot_run_is_reported() {
             "\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n"
         )),
         [
-            "tests/conformance/t/x.afkd:10: a run case declares one service(manual), and this is \
+            "tests/conformance/t/x.afk:10: a run case declares one service(manual), and this is \
           another"
         ]
     );
@@ -457,12 +457,12 @@ fn a_run_case_that_cannot_run_is_reported() {
                   service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ true\n  \
                   }\n}\n"
         ),
-        ["tests/conformance/t/x.afkd:4: a run case's service is a service(manual)"]
+        ["tests/conformance/t/x.afk:4: a run case's service is a service(manual)"]
     );
     assert_eq!(
         failures("// case: run\nimport \"afkd\"\n\nX :: 1\n"),
         [
-            "tests/conformance/t/x.afkd:1: a run case declares one service(manual), and this one \
+            "tests/conformance/t/x.afk:1: a run case declares one service(manual), and this one \
           none"
         ]
     );
@@ -472,18 +472,18 @@ fn a_run_case_that_cannot_run_is_reported() {
     );
     assert_eq!(
         failures(&agent),
-        ["tests/conformance/t/x.afkd:10: agents do not run in run cases, so make it a check case"]
+        ["tests/conformance/t/x.afk:10: agents do not run in run cases, so make it a check case"]
     );
     assert_eq!(
-        cases::header("t.afkd", "// case: run\n// env: HOME=/x\n").err(),
-        Some("t.afkd:2: a run case takes no env line: its run reads the real environment".into())
+        cases::header("t.afk", "// case: run\n// env: HOME=/x\n").err(),
+        Some("t.afk:2: a run case takes no env line: its run reads the real environment".into())
     );
 }
 
 /// The case acceptance pins: two lines, then a failure.
 const TWO_LINES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../lang/tests/conformance/run/two_lines_then_fail.afkd"
+    "/../lang/tests/conformance/run/two_lines_then_fail.afk"
 );
 
 #[test]
@@ -552,11 +552,11 @@ fn a_skipped_run_case_is_never_blessed_and_reddens_once_it_passes() {
         )
     };
     // One whose output is its golden: the skip is stale.
-    std::fs::write(topic.join("passes.afkd"), skipped("$ echo 'Zoë 日本'")).unwrap();
+    std::fs::write(topic.join("passes.afk"), skipped("$ echo 'Zoë 日本'")).unwrap();
     std::fs::write(topic.join("passes.out"), "Zoë 日本\n").unwrap();
     // One whose output is not: quiet, and its golden, the spec's, stays as written.
     std::fs::write(
-        topic.join("differs.afkd"),
+        topic.join("differs.afk"),
         skipped("$ echo 'what the code prints'"),
     )
     .unwrap();
@@ -566,7 +566,7 @@ fn a_skipped_run_case_is_never_blessed_and_reddens_once_it_passes() {
         assert_eq!(ran, 2);
         assert_eq!(
             failures,
-            ["tests/conformance/run/passes.afkd:3: a skipped case passes: drop its skip line"],
+            ["tests/conformance/run/passes.afk:3: a skipped case passes: drop its skip line"],
             "bless {bless}"
         );
         assert_eq!(

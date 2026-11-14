@@ -8,10 +8,10 @@
 //! The text form is the spec's, line for line:
 //!
 //! ```text
-//! afkd/selfdev.afkd:112:5: error: unknown name "buidler"
+//! afkd/selfdev.afk:112:5: error: unknown name "buidler"
 //!     buidler(prompt(build))
 //!     ^^^^^^^
-//!   hint: did you mean "builder" (afkd/selfdev.afkd:41)?
+//!   hint: did you mean "builder" (afkd/selfdev.afk:41)?
 //! ```
 //!
 //! The JSON form (`--log-format json`) is one object per diagnostic with the same
@@ -384,7 +384,7 @@ fn push_json_str(out: &mut String, text: &str) {
 impl Label {
     /// The message with its location, if any, as `(path:line)`. The location goes
     /// before closing sentence punctuation, so a question reads
-    /// `did you mean "builder" (afkd/selfdev.afkd:41)?` as §18.1 shows.
+    /// `did you mean "builder" (afkd/selfdev.afk:41)?` as §18.1 shows.
     fn text(&self, file: &SourceFile) -> String {
         let Some(at) = self.at else {
             return self.message.clone();
@@ -645,7 +645,7 @@ mod tests {
             .collect();
         let line = hostile.replace('\n', " ");
         let text = format!("X :: \"{line}\"\r\n{line}\nY :: 1");
-        let file = SourceFile::new(format!("app/{hostile}.afkd"), text.as_str());
+        let file = SourceFile::new(format!("app/{hostile}.afk"), text.as_str());
         let tail = text.len() - 1;
         let diagnostics = [
             Diagnostic::error(Span::new(5, tail), format!("bad {hostile}"))
@@ -679,7 +679,7 @@ mod tests {
 
     #[test]
     fn rendered_parts_splits_a_diagnostic_by_role() {
-        let file = SourceFile::new("app/日本.afkd", "x :: 1\n\t名前 := f(1) // ok\n");
+        let file = SourceFile::new("app/日本.afk", "x :: 1\n\t名前 := f(1) // ok\n");
         let span_start = file.text().find("f(1)").unwrap();
         let rendered = Diagnostic::error(Span::new(span_start, span_start + 4), "bad call: f")
             .note_at("f is declared here", Span::new(0, 1))
@@ -689,7 +689,7 @@ mod tests {
         assert_eq!(
             parts,
             [
-                part(Role::Location, "app/日本.afkd:2:8"),
+                part(Role::Location, "app/日本.afk:2:8"),
                 part(Role::Plain, ": "),
                 part(Role::Severity(Severity::Error), "error:"),
                 part(Role::Plain, " "),
@@ -698,7 +698,7 @@ mod tests {
                 part(Role::Carets(Severity::Error), "^^^^"),
                 part(Role::Plain, "\n  "),
                 part(Role::Label(LabelKind::Note), "note:"),
-                part(Role::Plain, " f is declared here (app/日本.afkd:1)\n  "),
+                part(Role::Plain, " f is declared here (app/日本.afk:1)\n  "),
                 part(Role::Label(LabelKind::Hint), "hint:"),
                 part(Role::Plain, " write `g(1)`: error: is not a label\n"),
             ],
@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn rendered_parts_splits_a_warning_and_a_headline_alone() {
-        let file = SourceFile::new("x.afkd", "stray :: queue { capacity 0 }\n");
+        let file = SourceFile::new("x.afk", "stray :: queue { capacity 0 }\n");
         let rendered = Diagnostic::warning(
             Lint::PausedQueue,
             Span::new(0, 5),
@@ -724,7 +724,7 @@ mod tests {
         assert_eq!(
             parts,
             [
-                part(Role::Location, "x.afkd:1:1"),
+                part(Role::Location, "x.afk:1:1"),
                 part(Role::Plain, ": "),
                 part(Role::Severity(Severity::Warning), "warning:"),
                 part(Role::Plain, " "),
@@ -741,11 +741,11 @@ mod tests {
             "the parts join back to the render"
         );
 
-        let headline = "x.afkd:7:1: warning: hello is a service and is skipped";
+        let headline = "x.afk:7:1: warning: hello is a service and is skipped";
         assert_eq!(
             rendered_parts(headline),
             [
-                part(Role::Location, "x.afkd:7:1"),
+                part(Role::Location, "x.afk:7:1"),
                 part(Role::Plain, ": "),
                 part(Role::Severity(Severity::Warning), "warning:"),
                 part(Role::Plain, " "),
@@ -756,7 +756,7 @@ mod tests {
 
     #[test]
     fn named_leads_a_warnings_message_with_its_rule() {
-        let file = SourceFile::new("服务/daemon.afkd", "idle :: queue { capacity 0 }\n");
+        let file = SourceFile::new("服务/daemon.afk", "idle :: queue { capacity 0 }\n");
         let span = Span::new(25, 26);
         let warning = Diagnostic::warning(Lint::PausedQueue, span, "queue \"idle\" is paused")
             .note("every run on it waits")
@@ -771,7 +771,7 @@ mod tests {
         assert!(
             named
                 .render(&file)
-                .starts_with("服务/daemon.afkd:1:26: warning: paused-queue: queue \"idle\""),
+                .starts_with("服务/daemon.afk:1:26: warning: paused-queue: queue \"idle\""),
             "{}",
             named.render(&file)
         );
@@ -798,14 +798,14 @@ mod tests {
     #[test]
     fn rendered_parts_of_any_other_text_is_one_plain_part() {
         for text in [
-            "afkd fmt: x.afkd: permission denied\n",
-            "... and 3 more in x.afkd",
+            "afkd fmt: x.afk: permission denied\n",
+            "... and 3 more in x.afk",
             "warning: workflow \"w\" is never run",
-            "a: error: b.afkd: the path holds the word",
-            "x.afkd:1: error: no column",
+            "a: error: b.afk: the path holds the word",
+            "x.afk:1: error: no column",
             ":1:2: error: no path",
-            "x.afkd:1:2:error: no space",
-            "  ✗ x.afkd:3  unknown name  → did you mean y",
+            "x.afk:1:2:error: no space",
+            "  ✗ x.afk:3  unknown name  → did you mean y",
         ] {
             assert_eq!(rendered_parts(text), [part(Role::Plain, text)], "{text:?}");
         }
@@ -814,9 +814,9 @@ mod tests {
 
     #[test]
     fn a_headline_location_is_the_first_numeric_one() {
-        let headline = "a: error: b.afkd:1:2: error: m";
+        let headline = "a: error: b.afk:1:2: error: m";
         let parts = rendered_parts(headline);
-        assert_eq!(parts[0], part(Role::Location, "a: error: b.afkd:1:2"));
+        assert_eq!(parts[0], part(Role::Location, "a: error: b.afk:1:2"));
         assert_eq!(parts[4], part(Role::Message, "m"));
     }
 
@@ -832,7 +832,7 @@ mod tests {
         ];
         let mut seen = 0;
         for source in sources {
-            let file = SourceFile::new("t/x.afkd", source);
+            let file = SourceFile::new("t/x.afk", source);
             for diagnostic in crate::parse(source, crate::agent::fixture()).diagnostics {
                 let rendered = diagnostic.render(&file);
                 let parts = rendered_parts(&rendered);
