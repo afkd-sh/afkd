@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use afkd_lang::ir::{self, Iter, ParallelBody};
 
 use super::frame::Frame;
 use super::value::Val;
-use super::{bind_loop, expected, millis, Ctl, Evaluator, Fault};
+use super::{bind_loop, expected, millis, Ctl, Evaluator, Fault, RUN_STACK};
 use crate::context::{RunContext, RunToken};
 use crate::trace::{NodeKind, NodeStatus};
 
@@ -107,7 +108,7 @@ impl Evaluator<'_, '_> {
         let total = branches.len();
         let max = max.unwrap_or(total);
         let (tx, rx) = mpsc::channel::<Ended>();
-        std::thread::scope(|scope| {
+        thread::scope(|scope| {
             let mut pending = branches.into_iter().enumerate();
             let mut launched = 0;
             // Each branch still running: its token, and its node.
@@ -132,26 +133,35 @@ impl Evaluator<'_, '_> {
                     let branch_ctx = branch_ctx.with_node(node);
                     let mut branch_frame = frame.clone();
                     branch_frame.push();
-                    let tx = tx.clone();
-                    scope.spawn(move || {
-                        let started = self.seams.clock.now();
-                        let ran = panic::catch_unwind(AssertUnwindSafe(|| {
-                            self.branch(&mut branch_frame, branch, &branch_ctx)
-                        }));
-                        let elapsed = self.seams.clock.now().saturating_duration_since(started);
-                        match ran {
-                            Ok(result) => {
-                                let _ = tx.send((index, result, elapsed));
+                    let branch_tx = tx.clone();
+                    let spawned = thread::Builder::new().stack_size(RUN_STACK).spawn_scoped(
+                        scope,
+                        move || {
+                            let tx = branch_tx;
+                            let started = self.seams.clock.now();
+                            let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+                                self.branch(&mut branch_frame, branch, &branch_ctx)
+                            }));
+                            let elapsed = self.seams.clock.now().saturating_duration_since(started);
+                            match ran {
+                                Ok(result) => {
+                                    let _ = tx.send((index, result, elapsed));
+                                }
+                                // Ended, so the coordinator cancels the rest rather than
+                                // waiting on it; the scope re-raises the panic on join.
+                                Err(panic) => {
+                                    let fault = branch_frame.fault("the branch panicked");
+                                    let _ = tx.send((index, Err(fault), elapsed));
+                                    panic::resume_unwind(panic);
+                                }
                             }
-                            // Ended, so the coordinator cancels the rest rather than
-                            // waiting on it; the scope re-raises the panic on join.
-                            Err(panic) => {
-                                let fault = branch_frame.fault("the branch panicked");
-                                let _ = tx.send((index, Err(fault), elapsed));
-                                panic::resume_unwind(panic);
-                            }
-                        }
-                    });
+                        },
+                    );
+                    // A branch that cannot start ends at once, as one that failed.
+                    if let Err(err) = spawned {
+                        let fault = frame.fault(format!("cannot start the branch: {err}"));
+                        let _ = tx.send((index, Err(fault), Duration::ZERO));
+                    }
                     running.insert(index, (token, node));
                     launched += 1;
                 }

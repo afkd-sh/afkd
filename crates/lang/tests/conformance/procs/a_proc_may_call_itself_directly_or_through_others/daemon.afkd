@@ -1,0 +1,7 @@
+// case: check
+// spec: 8, 3.4
+// A proc may call itself, directly or through other procs. Imports are acyclic (§3.4), so a
+// cycle of calls by name stays inside one package; here it spans two of its files.
+
+import "apps"
+import "shared"

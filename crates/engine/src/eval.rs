@@ -887,6 +887,12 @@ impl Evaluator<'_, '_> {
         mut named: BTreeMap<String, Val>,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
+        let depth = ctx.calls + 1;
+        if depth > MAX_CALL_DEPTH {
+            return Err(frame.fault(format!(
+                "{identity}() nests {depth} calls deep, past the limit of {MAX_CALL_DEPTH}"
+            )));
+        }
         let declared = ctx.qualified(identity);
         let code = self
             .seams
@@ -926,7 +932,7 @@ impl Evaluator<'_, '_> {
             String::new(),
         );
         let started = self.seams.clock.now();
-        let ended = self.block(&mut callee, &code.body, &ctx.with_node(id));
+        let ended = self.block(&mut callee, &code.body, &ctx.in_call(id));
         let elapsed = self.seams.clock.now().saturating_duration_since(started);
         let status = match ended {
             Ok(_) => NodeStatus::Ok,
@@ -1245,6 +1251,18 @@ fn argv_items(frame: &Frame, items: Vec<Val>) -> Result<Vec<String>, Fault> {
 /// How a `$` line names itself where a call names its callee: `a $ line's timeout cannot be
 /// negative`.
 const DOLLAR: &str = "a $ line";
+
+/// How many proc calls a run may have open at once on one path (§8.2): a call that would be
+/// the next one past it fails the run, naming the proc and the depth. It is the depth afkd
+/// lets every other nesting reach, `afkd_lang::parser::MAX_DEPTH`, so a proc that calls
+/// itself once for each level of a value afkd holds walks the deepest one.
+pub const MAX_CALL_DEPTH: usize = 256;
+
+/// The stack a thread that runs afkd code gets: [`MAX_CALL_DEPTH`] nested calls of a proc
+/// that walks a struct in a `for` and an `if` took about 45 KB of it each in a debug build
+/// and 9 KB optimized, so 32 MiB holds them about three times over in a debug build. Only
+/// the pages a run reaches are ever touched.
+pub const RUN_STACK: usize = 32 << 20;
 
 /// A `$` line's options (§7.11): `sh`'s and `exec`'s named parameters, in the order
 /// [`request`] takes their values.

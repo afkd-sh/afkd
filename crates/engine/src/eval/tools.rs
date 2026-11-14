@@ -20,7 +20,7 @@ use super::frame::Frame;
 use super::json;
 use super::parallel::CANCEL_GRACE;
 use super::value::Val;
-use super::{Evaluator, Interpreter};
+use super::{Evaluator, Interpreter, RUN_STACK};
 use crate::clock::WaitOutcome;
 use crate::context::{RunContext, RunToken};
 use crate::mcp::{self, Answer};
@@ -280,25 +280,40 @@ impl Interpreter<'_> {
                             cancelled: false,
                         });
                         let (answer, running) = (&answer, &running);
-                        scope.spawn(move || {
-                            let called = self.call_telling(
-                                tool,
-                                calls,
-                                &arguments,
-                                &ctx.with_run_token(token.clone()).with_stop(stop),
-                                &returned,
-                                &|sent, message| answer(&mcp::progress(&progress, sent, message)),
-                            );
-                            lock(in_flight).tokens.retain(|running| *running != token);
-                            let cancelled = {
-                                let mut running = lock(running);
-                                let call = running.iter().position(|call| call.token == token);
-                                call.is_some_and(|call| running.remove(call).cancelled)
-                            };
-                            if !cancelled {
-                                answer(&mcp::call_result(&id, called));
-                            }
-                        });
+                        let (call_id, call_token) = (id.clone(), token.clone());
+                        let spawned = thread::Builder::new().stack_size(RUN_STACK).spawn_scoped(
+                            scope,
+                            move || {
+                                let called = self.call_telling(
+                                    tool,
+                                    calls,
+                                    &arguments,
+                                    &ctx.with_run_token(token.clone()).with_stop(stop),
+                                    &returned,
+                                    &|sent, message| {
+                                        answer(&mcp::progress(&progress, sent, message));
+                                    },
+                                );
+                                lock(in_flight).tokens.retain(|running| *running != token);
+                                let cancelled = {
+                                    let mut running = lock(running);
+                                    let call = running.iter().position(|call| call.token == token);
+                                    call.is_some_and(|call| running.remove(call).cancelled)
+                                };
+                                if !cancelled {
+                                    answer(&mcp::call_result(&id, called));
+                                }
+                            },
+                        );
+                        // A call that cannot start is answered as one that failed.
+                        if let Err(err) = spawned {
+                            lock(in_flight)
+                                .tokens
+                                .retain(|running| *running != call_token);
+                            lock(running).retain(|call| call.token != call_token);
+                            let failed = Err(format!("cannot start the call: {err}"));
+                            answer(&mcp::call_result(&call_id, failed));
+                        }
                     }
                 }
             }

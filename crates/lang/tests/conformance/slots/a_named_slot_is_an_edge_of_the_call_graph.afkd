@@ -1,11 +1,11 @@
 // case: fail
 // spec: 8.2, 9.4, 5.11
-// A slot that names a proc calls it: an edge of the call graph, for the recursion check
-// and for the agents a service's slots reach.
+// A slot that names a proc calls it, so the agents the proc reaches are the slot's, and a
+// cycle through it loads.
 import "afkd"; import "service:daily"; import "agent:claude"
 
 ship_it :: proc() {
-  staging.on_done() // error: recursive call: ship_it -> staging::on_done -> ship_it // hint: a proc cannot call itself, directly or through other procs
+  staging.on_done()
 }
 
 Target :: schema {

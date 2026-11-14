@@ -110,6 +110,22 @@ pub(super) struct Scanned<'p> {
     calls: Vec<ProcAt<'p>>,
 }
 
+/// What a proc reaches at load, and the proc it calls that reaches it, `None` when it holds
+/// it itself, as [`Reach`] keeps them.
+type Reached = (Rc<Found>, Option<(FileId, usize)>);
+
+/// A proc a reach walks, with what its scan found, while its component is worked out.
+struct Visit<'p> {
+    proc: ProcAt<'p>,
+    events: Vec<Event<'p>>,
+    reads: Vec<Node<'p>>,
+    /// The next of its events to walk.
+    next: usize,
+    /// The order the walk entered it in, and the lowest such order it reaches back to.
+    order: usize,
+    low: usize,
+}
+
 /// What a scan of one proc found, in source order.
 enum Event<'p> {
     /// A thing that does not only compute.
@@ -796,67 +812,163 @@ impl<'p> Resolver<'p, '_> {
 
     /// What `root` reaches at load that does not only compute, memoized: the first event in
     /// source order of its scan that is a thing found, or a call of a proc that reaches one.
-    /// Worked out post-order on a work stack, so a call chain of any length is scanned in
-    /// constant stack. A proc already on the stack is recursion, which the checker reports,
-    /// and reaches nothing through that call.
+    /// Worked out over the procs `root` calls, each scanned once, a component of procs that
+    /// call each other at a time, callees first, so a call chain of any length is scanned in
+    /// constant stack.
     fn reach(&mut self, root: ProcAt<'p>) -> Option<Rc<Found>> {
         if !self.memo.procs.contains_key(&root.key()) {
-            let (events, reads) = self.scan(root);
-            let mut stack = vec![(root, events, reads, 0)];
-            while let Some((proc, events, _, next)) = stack.last_mut() {
-                let proc = *proc;
-                let reach = match events.get(*next) {
-                    None => None,
-                    Some(Event::Found(found)) => Some((Rc::clone(found), None)),
-                    Some(Event::Calls(callee)) => {
-                        let callee = *callee;
-                        match self.memo.procs.get(&callee.key()).map(|s| &s.reach) {
-                            Some(Some(reach)) => {
-                                Some((Rc::clone(&reach.found), Some(callee.key())))
-                            }
-                            Some(None) => {
-                                *next += 1;
-                                continue;
-                            }
-                            None if stack.iter().any(|(on, ..)| on.key() == callee.key()) => {
-                                if let Some((.., next)) = stack.last_mut() {
-                                    *next += 1;
-                                }
-                                continue;
-                            }
-                            None => {
-                                let (events, reads) = self.scan(callee);
-                                stack.push((callee, events, reads, 0));
-                                continue;
-                            }
-                        }
-                    }
-                };
-                let Some((_, events, reads, _)) = stack.pop() else {
-                    break;
-                };
-                let reach = reach.map(|(found, through)| Reach {
-                    proc: self.proc_identity(proc),
-                    found,
-                    through,
-                });
-                let calls = events
-                    .into_iter()
-                    .filter_map(|event| match event {
-                        Event::Calls(callee) => Some(callee),
-                        Event::Found(_) => None,
-                    })
-                    .collect();
-                let scanned = Scanned {
-                    reach,
-                    reads,
-                    calls,
-                };
-                self.memo.procs.insert(proc.key(), scanned);
+            for component in self.components(root) {
+                self.settle(component);
             }
         }
         let reach = self.memo.procs.get(&root.key())?.reach.as_ref()?;
         Some(Rc::clone(&reach.found))
+    }
+
+    /// The procs `root` calls, itself included, that no earlier reach settled, each scanned
+    /// once, as the strongly connected components of their calls, a component's callees
+    /// outside it in components before it (Tarjan's, on a work stack).
+    fn components(&self, root: ProcAt<'p>) -> Vec<Vec<Visit<'p>>> {
+        // The procs entered whose component is not yet found, and those whose component is.
+        let mut visits: HashMap<(FileId, usize), Visit<'p>> = HashMap::new();
+        let mut closed: HashSet<(FileId, usize)> = HashSet::new();
+        let mut order = 0;
+        let mut open: Vec<(FileId, usize)> = Vec::new();
+        let mut walk: Vec<(FileId, usize)> = Vec::new();
+        let mut out = Vec::new();
+        let mut enter = |proc: ProcAt<'p>, visits: &mut HashMap<_, _>, open: &mut Vec<_>| {
+            let (events, reads) = self.scan(proc);
+            visits.insert(
+                proc.key(),
+                Visit {
+                    proc,
+                    events,
+                    reads,
+                    next: 0,
+                    order,
+                    low: order,
+                },
+            );
+            order += 1;
+            open.push(proc.key());
+            proc.key()
+        };
+        walk.push(enter(root, &mut visits, &mut open));
+        while let Some(&at) = walk.last() {
+            let visit = visits.get_mut(&at).expect("a walked proc was entered");
+            let event = visit.events.get(visit.next).map(|event| match event {
+                Event::Calls(proc) => Some(*proc),
+                Event::Found(_) => None,
+            });
+            visit.next += 1;
+            match event {
+                Some(Some(proc))
+                    if self.memo.procs.contains_key(&proc.key())
+                        || closed.contains(&proc.key()) => {}
+                Some(Some(proc)) => match visits.get(&proc.key()).map(|entered| entered.order) {
+                    None => walk.push(enter(proc, &mut visits, &mut open)),
+                    Some(order) => {
+                        let visit = visits.get_mut(&at).expect("a walked proc was entered");
+                        visit.low = visit.low.min(order);
+                    }
+                },
+                Some(None) => {}
+                None => {
+                    walk.pop();
+                    let (low, order) = (visits[&at].low, visits[&at].order);
+                    if let Some(up) = walk.last() {
+                        let up = visits.get_mut(up).expect("a walked proc was entered");
+                        up.low = up.low.min(low);
+                    }
+                    if low == order {
+                        let mut component = Vec::new();
+                        while let Some(key) = open.pop() {
+                            let visit = visits.remove(&key).expect("an open proc was entered");
+                            closed.insert(key);
+                            component.push(visit);
+                            if key == at {
+                                break;
+                            }
+                        }
+                        component.reverse();
+                        out.push(component);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Memoizes what each proc of `component` reaches, its callees outside it settled. A proc
+    /// that calls no proc of its component reaches its first event in source order that is a
+    /// thing found or a call of a proc that reaches one. The procs of a cycle reach something
+    /// together or not at all, since each calls the rest: one whose own events reach something
+    /// outside the cycle takes the first of those, and each other takes, a round later, its
+    /// first event that does or that calls a proc of the cycle an earlier round settled, so the
+    /// chain [`reach_chain`] follows always ends.
+    ///
+    /// [`reach_chain`]: Self::reach_chain
+    fn settle(&mut self, component: Vec<Visit<'p>>) {
+        let members: HashMap<(FileId, usize), usize> = component
+            .iter()
+            .enumerate()
+            .map(|(i, visit)| (visit.proc.key(), i))
+            .collect();
+        let mut reaches: Vec<Option<Reached>> = vec![None; component.len()];
+        loop {
+            let settled: Vec<bool> = reaches.iter().map(Option::is_some).collect();
+            let mut changed = false;
+            for (i, visit) in component.iter().enumerate() {
+                if settled[i] {
+                    continue;
+                }
+                let first = visit.events.iter().find_map(|event| match event {
+                    Event::Found(found) => Some((Rc::clone(found), None)),
+                    Event::Calls(callee) => {
+                        let key = callee.key();
+                        let found = match members.get(&key) {
+                            Some(&j) if settled[j] => reaches[j].as_ref().map(|r| &r.0),
+                            Some(_) => None,
+                            None => self
+                                .memo
+                                .procs
+                                .get(&key)
+                                .and_then(|scanned| scanned.reach.as_ref())
+                                .map(|reach| &reach.found),
+                        };
+                        found.map(|found| (Rc::clone(found), Some(key)))
+                    }
+                });
+                if first.is_some() {
+                    reaches[i] = first;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (visit, reach) in component.into_iter().zip(reaches) {
+            let reach = reach.map(|(found, through)| Reach {
+                proc: self.proc_identity(visit.proc),
+                found,
+                through,
+            });
+            let calls = visit
+                .events
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::Calls(callee) => Some(callee),
+                    Event::Found(_) => None,
+                })
+                .collect();
+            let scanned = Scanned {
+                reach,
+                reads: visit.reads,
+                calls,
+            };
+            self.memo.procs.insert(visit.proc.key(), scanned);
+        }
     }
 
     /// The top-level constants and instances read by the procs `expr`, a top-level
@@ -959,20 +1071,15 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Runs `proc` with `args`, each named or not, in a frame of its own: its values, one
-    /// for a proc of one return type. Entering a proc already running is recursion, which
-    /// the checker reports.
+    /// for a proc of one return type. A proc may call itself, bounded as every call is by
+    /// [`nest`](Self::nest).
     fn run_proc(
         &mut self,
         proc: ProcAt<'p>,
         args: Vec<(Option<&'p str>, Value)>,
     ) -> Flow<Vec<Value>> {
-        if self.memo.calls.iter().any(|on| on.key() == proc.key()) {
-            return Err(Stop::Stuck);
-        }
         self.nest()?;
-        self.memo.calls.push(proc);
         let out = self.run_body(proc, args);
-        self.memo.calls.pop();
         self.memo.nesting -= 1;
         out
     }

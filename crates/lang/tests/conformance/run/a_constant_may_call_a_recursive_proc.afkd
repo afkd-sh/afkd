@@ -1,0 +1,19 @@
+// case: run
+// spec: 4.1, 8.2
+// A constant may call a proc that calls itself: it runs at load, under the load's own limit.
+import "afkd"; import "service:manual"
+
+fact :: proc(n: int) -> int {
+  if n <= 1 {
+    return 1
+  }
+  n * fact(n - 1)
+}
+
+FACTORIAL :: fact(5)
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{FACTORIAL}
+  }
+}

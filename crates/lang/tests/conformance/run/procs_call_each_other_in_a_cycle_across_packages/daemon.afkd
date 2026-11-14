@@ -1,0 +1,80 @@
+// case: run
+// spec: 8.2, 5.11, 8.6
+// Procs call each other in cycles of every kind, and run: a proc that calls itself, two that
+// call each other, a call through a value in a list, through `fn.partial`, through a schema's
+// slot, and a cycle through another package that calls a proc value back.
+import "afkd"; import "service:manual"; import "std:fn"
+
+import "shared"
+
+countdown :: proc(n: int) -> str {
+  if n == 0 {
+    return "0"
+  }
+  "#{n} #{countdown(n - 1)}"
+}
+
+is_even :: proc(n: int) -> bool {
+  if n == 0 {
+    return true
+  }
+  is_odd(n - 1)
+}
+
+is_odd :: proc(n: int) -> bool {
+  if n == 0 {
+    return false
+  }
+  is_even(n - 1)
+}
+
+STEPS :: [ halve ]
+
+halve :: proc(n: int) -> int {
+  if n <= 1 {
+    return n
+  }
+  total := 0
+  for step in STEPS {
+    total = total + step(n / 2)
+  }
+  total
+}
+
+sum_to :: proc(n: int, acc: int) -> int {
+  if n == 0 {
+    return acc
+  }
+  next := fn.partial(sum_to, acc=acc + n)
+  next(n - 1)
+}
+
+Target :: schema {
+  host: str,
+  hop:  proc(n: int) -> str,
+}
+
+relay :: Target {
+  host "relay — 中継"
+  hop proc(n: int) {
+    if n == 0 {
+      return relay.host
+    }
+    return relay.hop(n - 1)
+  }
+}
+
+ping :: proc(n: int) -> str {
+  shared.bounce(n, ping)
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{countdown(3)}
+    $ echo #{is_even(10)} #{is_odd(7)}
+    $ echo #{halve(16)}
+    $ echo #{sum_to(4, 0)}
+    $ echo #{relay.hop(3)}
+    $ echo #{ping(2)}
+  }
+}

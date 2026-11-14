@@ -1645,11 +1645,6 @@ fn cases() -> Vec<Case> {
             "import \"std:io\"\n\nreport :: proc(n: int) -> int {\n  io.println(\"✓ 完了 #{n}\")\n}\n",
         ),
         main_case(
-            "check/recursive_call",
-            "recursive call",
-            "plan :: proc() {\n  review()\n}\n\nreview :: proc() {\n  plan()\n}\n",
-        ),
-        main_case(
             "check/schema_slot_can_reach_its_end",
             "slot \"pick\" of \"staging\" can reach its end without returning str",
             "Target :: schema { pick: proc(xs: List[str]) -> str }\n\nstaging :: Target {\n  pick proc(xs: List[str]) {\n    if len(xs) > 0 {\n      return xs[0]\n    }\n  }\n}\n",
@@ -3230,7 +3225,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 436;
+const SITES: usize = 435;
 
 #[test]
 fn the_catalogue_covers_every_site() {

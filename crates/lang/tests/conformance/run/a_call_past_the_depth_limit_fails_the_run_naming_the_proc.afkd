@@ -1,0 +1,23 @@
+// case: run
+// spec: 8.2
+// A run may have 256 proc calls open at once: `depth` reaches 256 and returns, and a proc that
+// never stops calling itself fails the run at the 257th call, naming the proc and the depth.
+import "afkd"; import "service:manual"
+
+depth :: proc(n: int) -> int {
+  if n == 1 {
+    return 1
+  }
+  1 + depth(n - 1)
+}
+
+forever :: proc(label: str) -> str {
+  forever("#{label}.")
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{depth(256)}
+    $ echo #{forever("深さ")}
+  }
+}

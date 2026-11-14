@@ -935,7 +935,7 @@ Full rules: [`match`](../lang-v2.md#712-match).
 
 ## Procs
 
-A proc is a named, typed sequence of statements, declared as `name :: proc(params) -> T { ... }` and called like a function. A proc may not call itself, directly or through others, so every run stays bounded.
+A proc is a named, typed sequence of statements, declared as `name :: proc(params) -> T { ... }` and called like a function. A proc may call itself, directly or through others, with at most 256 proc calls open at once, and a call past that fails the run.
 
 ### Parameters
 

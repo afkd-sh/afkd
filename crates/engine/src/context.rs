@@ -133,6 +133,10 @@ pub struct RunContext {
     /// enclosing `with fs.lock(…)` block. A block on one of them takes no second lock; a
     /// `parallel` branch's context is a clone, so it holds them too.
     pub locks_held: Vec<PathBuf>,
+    /// The proc calls open on the run's path to the code this context runs, that code's own
+    /// call included: 0 in a slot's or `main`'s own code. A `parallel` branch's context and a
+    /// tool call's are its caller's, so a branch or a tool counts on from its caller.
+    pub(crate) calls: usize,
     /// The run's `parallel` branch counter, shared by every clone, so no two branches in one
     /// run share a token.
     pub(crate) branch_seq: Arc<AtomicUsize>,
@@ -168,6 +172,7 @@ impl std::fmt::Debug for RunContext {
             .field("payload", &self.payload)
             .field("lanes_held", &self.lanes_held)
             .field("locks_held", &self.locks_held)
+            .field("calls", &self.calls)
             .field("branch_seq", &self.branch_seq)
             .field("session_seq", &self.session_seq)
             .finish()
@@ -204,6 +209,7 @@ impl RunContext {
             payload: None,
             lanes_held: Vec::new(),
             locks_held: Vec::new(),
+            calls: 0,
             branch_seq: Arc::new(AtomicUsize::new(0)),
             session_seq: Arc::new(AtomicUsize::new(0)),
         }
@@ -322,6 +328,17 @@ impl RunContext {
     pub fn with_node(&self, id: u64) -> Self {
         Self {
             trace_node: Some(id),
+            ..self.clone()
+        }
+    }
+
+    /// The context a proc call's body runs in: `id`, the call's node, as the current trace
+    /// node, and one more call open on the run's path.
+    #[must_use]
+    pub(crate) fn in_call(&self, id: u64) -> Self {
+        Self {
+            trace_node: Some(id),
+            calls: self.calls + 1,
             ..self.clone()
         }
     }

@@ -1,0 +1,20 @@
+// case: check
+// spec: 5.11, 8.2
+// A slot called through a value of the schema's type may call back the proc that called it.
+import "afkd"
+
+Target :: schema {
+  host:    str,
+  on_done: proc(),
+}
+
+deploy :: proc(t: Target) {
+  t.on_done()
+}
+
+prod :: Target {
+  host "例え.example.com"
+  on_done proc() {
+    deploy(prod)
+  }
+}

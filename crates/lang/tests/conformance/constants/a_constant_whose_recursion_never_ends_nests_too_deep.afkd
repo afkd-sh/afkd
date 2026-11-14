@@ -1,0 +1,9 @@
+// case: fail
+// spec: 4.1, 8.2
+// A constant that calls a proc whose recursion never ends is an error at the call: the load
+// stops it past its own limit on nesting.
+spin :: proc(n: int) -> int {
+  spin(n + 1)
+}
+
+SPUN :: spin(0) // error: spin() nests deeper than 256 at load // hint: a proc called at load, with the procs it calls, nests calls, statements and expressions at most 256 deep

@@ -1,0 +1,10 @@
+// case: check
+// spec: 8.1, 8.2
+// A proc may call itself through a value it reads, here a constant's list that holds it.
+HOOKS :: [ a ]
+
+a :: proc() {
+  for h in HOOKS {
+    h()
+  }
+}

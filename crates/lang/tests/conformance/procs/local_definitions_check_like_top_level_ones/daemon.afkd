@@ -1,6 +1,6 @@
 // case: fail
 // spec: 4.4
 // A local definition is checked as a top-level one is: its name's case, cycles, load-time
-// values, settings, recursion, types and `session=.per_item`.
+// values, settings, types and `session=.per_item`.
 
 import "apps"

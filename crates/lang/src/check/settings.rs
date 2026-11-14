@@ -198,7 +198,7 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         };
         let file = self.sc.file;
         self.checker.in_code(self.sc, Site::Code, code, |this, sc| {
-            this.called(sc, expr.span, To::Node(Node::Proc(super::key(decl))));
+            this.called(sc, To::Node(Node::Proc(super::key(decl))));
             if let Code::Slot {
                 slot: Some(slot),
                 runless: true,

@@ -1,0 +1,560 @@
+// case: check
+// spec: 4.1
+// A constant may call a proc that reaches the same procs along many paths, here a lattice
+// forty layers deep and two wide, each proc calling both of the next layer's: each proc is
+// scanned once, so it loads at once.
+TOP :: a0(1)
+
+a0 :: proc(n: int) -> int {
+  if n > 100 {
+    return a1(n) + b1(n)
+  }
+  n
+}
+
+b0 :: proc(n: int) -> int {
+  if n > 100 {
+    return a1(n) + b1(n)
+  }
+  n
+}
+
+a1 :: proc(n: int) -> int {
+  if n > 100 {
+    return a2(n) + b2(n)
+  }
+  n
+}
+
+b1 :: proc(n: int) -> int {
+  if n > 100 {
+    return a2(n) + b2(n)
+  }
+  n
+}
+
+a2 :: proc(n: int) -> int {
+  if n > 100 {
+    return a3(n) + b3(n)
+  }
+  n
+}
+
+b2 :: proc(n: int) -> int {
+  if n > 100 {
+    return a3(n) + b3(n)
+  }
+  n
+}
+
+a3 :: proc(n: int) -> int {
+  if n > 100 {
+    return a4(n) + b4(n)
+  }
+  n
+}
+
+b3 :: proc(n: int) -> int {
+  if n > 100 {
+    return a4(n) + b4(n)
+  }
+  n
+}
+
+a4 :: proc(n: int) -> int {
+  if n > 100 {
+    return a5(n) + b5(n)
+  }
+  n
+}
+
+b4 :: proc(n: int) -> int {
+  if n > 100 {
+    return a5(n) + b5(n)
+  }
+  n
+}
+
+a5 :: proc(n: int) -> int {
+  if n > 100 {
+    return a6(n) + b6(n)
+  }
+  n
+}
+
+b5 :: proc(n: int) -> int {
+  if n > 100 {
+    return a6(n) + b6(n)
+  }
+  n
+}
+
+a6 :: proc(n: int) -> int {
+  if n > 100 {
+    return a7(n) + b7(n)
+  }
+  n
+}
+
+b6 :: proc(n: int) -> int {
+  if n > 100 {
+    return a7(n) + b7(n)
+  }
+  n
+}
+
+a7 :: proc(n: int) -> int {
+  if n > 100 {
+    return a8(n) + b8(n)
+  }
+  n
+}
+
+b7 :: proc(n: int) -> int {
+  if n > 100 {
+    return a8(n) + b8(n)
+  }
+  n
+}
+
+a8 :: proc(n: int) -> int {
+  if n > 100 {
+    return a9(n) + b9(n)
+  }
+  n
+}
+
+b8 :: proc(n: int) -> int {
+  if n > 100 {
+    return a9(n) + b9(n)
+  }
+  n
+}
+
+a9 :: proc(n: int) -> int {
+  if n > 100 {
+    return a10(n) + b10(n)
+  }
+  n
+}
+
+b9 :: proc(n: int) -> int {
+  if n > 100 {
+    return a10(n) + b10(n)
+  }
+  n
+}
+
+a10 :: proc(n: int) -> int {
+  if n > 100 {
+    return a11(n) + b11(n)
+  }
+  n
+}
+
+b10 :: proc(n: int) -> int {
+  if n > 100 {
+    return a11(n) + b11(n)
+  }
+  n
+}
+
+a11 :: proc(n: int) -> int {
+  if n > 100 {
+    return a12(n) + b12(n)
+  }
+  n
+}
+
+b11 :: proc(n: int) -> int {
+  if n > 100 {
+    return a12(n) + b12(n)
+  }
+  n
+}
+
+a12 :: proc(n: int) -> int {
+  if n > 100 {
+    return a13(n) + b13(n)
+  }
+  n
+}
+
+b12 :: proc(n: int) -> int {
+  if n > 100 {
+    return a13(n) + b13(n)
+  }
+  n
+}
+
+a13 :: proc(n: int) -> int {
+  if n > 100 {
+    return a14(n) + b14(n)
+  }
+  n
+}
+
+b13 :: proc(n: int) -> int {
+  if n > 100 {
+    return a14(n) + b14(n)
+  }
+  n
+}
+
+a14 :: proc(n: int) -> int {
+  if n > 100 {
+    return a15(n) + b15(n)
+  }
+  n
+}
+
+b14 :: proc(n: int) -> int {
+  if n > 100 {
+    return a15(n) + b15(n)
+  }
+  n
+}
+
+a15 :: proc(n: int) -> int {
+  if n > 100 {
+    return a16(n) + b16(n)
+  }
+  n
+}
+
+b15 :: proc(n: int) -> int {
+  if n > 100 {
+    return a16(n) + b16(n)
+  }
+  n
+}
+
+a16 :: proc(n: int) -> int {
+  if n > 100 {
+    return a17(n) + b17(n)
+  }
+  n
+}
+
+b16 :: proc(n: int) -> int {
+  if n > 100 {
+    return a17(n) + b17(n)
+  }
+  n
+}
+
+a17 :: proc(n: int) -> int {
+  if n > 100 {
+    return a18(n) + b18(n)
+  }
+  n
+}
+
+b17 :: proc(n: int) -> int {
+  if n > 100 {
+    return a18(n) + b18(n)
+  }
+  n
+}
+
+a18 :: proc(n: int) -> int {
+  if n > 100 {
+    return a19(n) + b19(n)
+  }
+  n
+}
+
+b18 :: proc(n: int) -> int {
+  if n > 100 {
+    return a19(n) + b19(n)
+  }
+  n
+}
+
+a19 :: proc(n: int) -> int {
+  if n > 100 {
+    return a20(n) + b20(n)
+  }
+  n
+}
+
+b19 :: proc(n: int) -> int {
+  if n > 100 {
+    return a20(n) + b20(n)
+  }
+  n
+}
+
+a20 :: proc(n: int) -> int {
+  if n > 100 {
+    return a21(n) + b21(n)
+  }
+  n
+}
+
+b20 :: proc(n: int) -> int {
+  if n > 100 {
+    return a21(n) + b21(n)
+  }
+  n
+}
+
+a21 :: proc(n: int) -> int {
+  if n > 100 {
+    return a22(n) + b22(n)
+  }
+  n
+}
+
+b21 :: proc(n: int) -> int {
+  if n > 100 {
+    return a22(n) + b22(n)
+  }
+  n
+}
+
+a22 :: proc(n: int) -> int {
+  if n > 100 {
+    return a23(n) + b23(n)
+  }
+  n
+}
+
+b22 :: proc(n: int) -> int {
+  if n > 100 {
+    return a23(n) + b23(n)
+  }
+  n
+}
+
+a23 :: proc(n: int) -> int {
+  if n > 100 {
+    return a24(n) + b24(n)
+  }
+  n
+}
+
+b23 :: proc(n: int) -> int {
+  if n > 100 {
+    return a24(n) + b24(n)
+  }
+  n
+}
+
+a24 :: proc(n: int) -> int {
+  if n > 100 {
+    return a25(n) + b25(n)
+  }
+  n
+}
+
+b24 :: proc(n: int) -> int {
+  if n > 100 {
+    return a25(n) + b25(n)
+  }
+  n
+}
+
+a25 :: proc(n: int) -> int {
+  if n > 100 {
+    return a26(n) + b26(n)
+  }
+  n
+}
+
+b25 :: proc(n: int) -> int {
+  if n > 100 {
+    return a26(n) + b26(n)
+  }
+  n
+}
+
+a26 :: proc(n: int) -> int {
+  if n > 100 {
+    return a27(n) + b27(n)
+  }
+  n
+}
+
+b26 :: proc(n: int) -> int {
+  if n > 100 {
+    return a27(n) + b27(n)
+  }
+  n
+}
+
+a27 :: proc(n: int) -> int {
+  if n > 100 {
+    return a28(n) + b28(n)
+  }
+  n
+}
+
+b27 :: proc(n: int) -> int {
+  if n > 100 {
+    return a28(n) + b28(n)
+  }
+  n
+}
+
+a28 :: proc(n: int) -> int {
+  if n > 100 {
+    return a29(n) + b29(n)
+  }
+  n
+}
+
+b28 :: proc(n: int) -> int {
+  if n > 100 {
+    return a29(n) + b29(n)
+  }
+  n
+}
+
+a29 :: proc(n: int) -> int {
+  if n > 100 {
+    return a30(n) + b30(n)
+  }
+  n
+}
+
+b29 :: proc(n: int) -> int {
+  if n > 100 {
+    return a30(n) + b30(n)
+  }
+  n
+}
+
+a30 :: proc(n: int) -> int {
+  if n > 100 {
+    return a31(n) + b31(n)
+  }
+  n
+}
+
+b30 :: proc(n: int) -> int {
+  if n > 100 {
+    return a31(n) + b31(n)
+  }
+  n
+}
+
+a31 :: proc(n: int) -> int {
+  if n > 100 {
+    return a32(n) + b32(n)
+  }
+  n
+}
+
+b31 :: proc(n: int) -> int {
+  if n > 100 {
+    return a32(n) + b32(n)
+  }
+  n
+}
+
+a32 :: proc(n: int) -> int {
+  if n > 100 {
+    return a33(n) + b33(n)
+  }
+  n
+}
+
+b32 :: proc(n: int) -> int {
+  if n > 100 {
+    return a33(n) + b33(n)
+  }
+  n
+}
+
+a33 :: proc(n: int) -> int {
+  if n > 100 {
+    return a34(n) + b34(n)
+  }
+  n
+}
+
+b33 :: proc(n: int) -> int {
+  if n > 100 {
+    return a34(n) + b34(n)
+  }
+  n
+}
+
+a34 :: proc(n: int) -> int {
+  if n > 100 {
+    return a35(n) + b35(n)
+  }
+  n
+}
+
+b34 :: proc(n: int) -> int {
+  if n > 100 {
+    return a35(n) + b35(n)
+  }
+  n
+}
+
+a35 :: proc(n: int) -> int {
+  if n > 100 {
+    return a36(n) + b36(n)
+  }
+  n
+}
+
+b35 :: proc(n: int) -> int {
+  if n > 100 {
+    return a36(n) + b36(n)
+  }
+  n
+}
+
+a36 :: proc(n: int) -> int {
+  if n > 100 {
+    return a37(n) + b37(n)
+  }
+  n
+}
+
+b36 :: proc(n: int) -> int {
+  if n > 100 {
+    return a37(n) + b37(n)
+  }
+  n
+}
+
+a37 :: proc(n: int) -> int {
+  if n > 100 {
+    return a38(n) + b38(n)
+  }
+  n
+}
+
+b37 :: proc(n: int) -> int {
+  if n > 100 {
+    return a38(n) + b38(n)
+  }
+  n
+}
+
+a38 :: proc(n: int) -> int {
+  if n > 100 {
+    return a39(n) + b39(n)
+  }
+  n
+}
+
+b38 :: proc(n: int) -> int {
+  if n > 100 {
+    return a39(n) + b39(n)
+  }
+  n
+}
+
+a39 :: proc(n: int) -> int {
+  n
+}
+
+b39 :: proc(n: int) -> int {
+  n
+}

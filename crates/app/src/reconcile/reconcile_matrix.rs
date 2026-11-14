@@ -23,9 +23,7 @@
 //! suite (a wire/SIGHUP reload applied on the run path).
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use afkd_lang::ir;
 use afkd_lang::Config;
 
 use super::{effective_def, ConfigOfRecord, Reconcile};
@@ -407,48 +405,33 @@ fn a_v2_edit_to_a_proc_a_slot_names_drifts_every_service_naming_it() {
 
 #[test]
 fn a_v2_proc_cycle_terminates_and_still_drifts() {
-    // The checker refuses every recursive call, through a proc value too, so no loaded
-    // program holds a cycle: splice `q → p` and `q → q` into the IR by hand, as a guard
-    // against the walk ever recursing forever.
+    // A proc may call itself, directly and through others (§8.2): the walk of what a service
+    // reaches takes each proc once, so `q`'s calls of `p` and of itself end it.
     let src = r#"import "afkd"; import "service:manual"; import "agent:claude"
 
 c :: claude.agent(model="opus")
 
-p :: proc() {
-  _ = c("x")
-  q()
+p :: proc(n: int) {
+  _ = c("x — 日本")
+  q(n)
 }
 
-q :: proc() {
+q :: proc(n: int) {
   $ echo q
+  if n > 0 {
+    p(n - 1)
+    q(n - 1)
+  }
 }
 
 reacher :: service(manual) {
   on_run proc(run: afkd.Run) {
-    p()
+    p(2)
   }
 }
 "#;
-    let splice = |config: &mut Config| {
-        let q = config
-            .workflows
-            .iter_mut()
-            .find(|w| w.name == "q")
-            .expect("q lowers to a workflow");
-        for callee in ["p", "q"] {
-            Arc::make_mut(&mut q.code).body.stmts.push(ir::Stmt {
-                kind: ir::StmtKind::Expr(ir::Expr::Call {
-                    callee: ir::Callee::Proc(callee.to_owned()),
-                    args: Vec::new(),
-                }),
-                line: 0,
-            });
-        }
-    };
     let edited = src.replace("model=\"opus\"", "model=\"haiku\"");
-    let (mut old, mut new) = reload_src(src, &edited);
-    splice(&mut old);
-    splice(&mut new);
+    let (old, new) = reload_src(src, &edited);
 
     let def = effective_def(&old, &old.services[0]);
     let workflows: Vec<&str> = def.workflows.iter().map(|w| w.name.as_str()).collect();

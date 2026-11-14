@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::{Bound, Checker, Scope, To, Why};
 use crate::ast::Arg;
-use crate::diag::{Diagnostic, Span};
+use crate::diag::Diagnostic;
 use crate::stdlib::{Shape, StdFn};
 use crate::types::{article, ProcParam, ProcSig, SigParam, Signature, Type};
 
@@ -28,14 +28,13 @@ struct Fitted {
 }
 
 impl<'a> Checker<'a> {
-    /// The type of `f(…)`, an `fn` call at `span` written `shown`, bound against `sig` as
+    /// The type of `f(…)`, an `fn` call written `shown`, bound against `sig` as
     /// `bound` (§14.21): each proc it was passed checked against its shape and, for the six
     /// that call it, called through as a value; `List[U]`, `List[T]`, `bool`, `T?` or
     /// `proc(x: A) -> C` by the function, `Unknown` where a part is not known.
     pub(super) fn higher_call(
         &mut self,
         sc: &Scope<'a>,
-        span: Span,
         f: &StdFn,
         sig: &Signature,
         bound: &Bound<'a>,
@@ -56,7 +55,7 @@ impl<'a> Checker<'a> {
                 continue;
             };
             if let (true, Type::Proc(called)) = (f.calls_its_proc(), given) {
-                self.called(sc, span, To::AnyProc(Arc::clone(called)));
+                self.called(sc, To::AnyProc(Arc::clone(called)));
             }
             // `g` takes what `f` returns.
             let input = match shape {

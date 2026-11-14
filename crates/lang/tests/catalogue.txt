@@ -1427,11 +1427,6 @@ daemon.afkd:4:3: error: proc "report" returns int, but its last line gives nothi
   io.println("✓ 完了 #{n}")
   ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: end the body on an int, or return one with return …
-== check/recursive_call ==
-daemon.afkd:2:3: error: recursive call: plan -> review -> plan
-  review()
-  ^^^^^^^^
-  hint: a proc cannot call itself, directly or through other procs
 == check/schema_slot_can_reach_its_end ==
 daemon.afkd:8:3: error: slot "pick" of "staging" can reach its end without returning str
   }

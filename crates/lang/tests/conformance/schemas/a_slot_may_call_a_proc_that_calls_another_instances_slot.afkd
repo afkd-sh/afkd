@@ -1,0 +1,25 @@
+// case: check
+// spec: 5.11, 8.2
+// A slot may call a proc that calls a slot of the schema through a value, here of another
+// instance that writes no slot of its own.
+import "afkd"
+
+Target :: schema {
+  host:    str,
+  on_done: proc(),
+}
+
+deploy :: proc(t: Target) {
+  t.on_done()
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done proc() {
+    deploy(production)
+  }
+}
+
+production :: Target {
+  host "example.com"
+}

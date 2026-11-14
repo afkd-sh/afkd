@@ -547,8 +547,6 @@ pub(crate) struct Memo<'p> {
     steps: usize,
     /// How deep the procs running at load nest their calls, statements and expressions.
     nesting: usize,
-    /// The procs running at load, innermost last.
-    calls: Vec<run::ProcAt<'p>>,
     /// What the scan of each top-level proc a constant calls, or a proc it calls, found,
     /// by the proc's file and where its name starts.
     procs: HashMap<(FileId, usize), run::Scanned<'p>>,

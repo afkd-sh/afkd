@@ -259,6 +259,7 @@ impl RetainedSpec {
         let spec = Arc::clone(self);
         let handle = thread::Builder::new()
             .name(spec.name.clone())
+            .stack_size(crate::eval::RUN_STACK)
             .spawn(move || {
                 run_service_lifecycle(
                     &spec.name,

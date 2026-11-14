@@ -71,6 +71,7 @@ use super::tools::{LiveTool, ToolCalls as _, PROGRESS_EVERY};
 use super::{Evaluator, Fault, Interpreter, Val};
 
 mod parity;
+mod recursion;
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
 /// work, so an agent of a service of it may keep a `per_item` session, and has a

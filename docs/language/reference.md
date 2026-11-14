@@ -2165,7 +2165,7 @@ deploy :: service(manual) {
 - a `$` line on its own (§4.10) that exits non-zero, is killed by a signal, or times out;
 - `fail(…)` (§4.9);
 - a proc whose body failed: a proc's failure reaches its caller, which cannot catch it;
-- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, and a `parallel` `max` below 1; and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `afkd`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `http`'s (§14.17), `rnd`'s (§14.20), `claude.session`'s (§14.23), and a plugin's (§2.10, §13.5, §13.8).
+- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, a `parallel` `max` below 1, and a proc call past the depth limit (§6.3); and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `afkd`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `http`'s (§14.17), `rnd`'s (§14.20), `claude.session`'s (§14.23), and a plugin's (§2.10, §13.5, §13.8).
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
@@ -2217,7 +2217,7 @@ match git.is_merged("HEAD", into="origin/master") {
 - `<call> gives one <type>, not <n> values`, for a destructured call that returns a result (§4.3). Hint: `match it: match fs.read_file(p) { .ok(text) => …; .err(err) => … }`.
 - `Result[bool, git.Error] values cannot be compared`, for `== nil` and `!= nil` on a call that returns a result (§2.13). Hint: `read a result with match or ??`.
 - `expected bool, found Result[bool, git.Error]`, for a call that returns a result where its value is expected, and `a condition is a bool, found Result[bool, git.Error]` (§2.13).
-- Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, and `max must be at least 1, not 0`. A function's own faults are listed in its section.
+- Fails the run: `index 5 is out of range for a list of 2 items`, `no key "gone"`, `division by zero`, `integer overflow`, `float overflow`, `duration overflow`, `int: <x> is outside the 64-bit integer range`, `max must be at least 1, not 0`, and `is_even() nests 257 calls deep, past the limit of 256` (§6.3). A function's own faults are listed in its section.
 
 ### 4.14 `match`
 
@@ -2396,7 +2396,7 @@ A constant names a value that is known at load.
 - **A std function at load** computes as in a run, from the same arguments, to the same value. One that can fail returns its result, which `??` and `match` read, and a fault fails the load as `fail` does. An empty list's `math.sum` is `0` or `0.0` by the item type its list is written with, as in a run: a parameter's or a local's type, `xs: List[float] = [ ]`, or the return type of the proc whose call gives the list, followed through untyped locals, constants and type aliases. An empty list written with no type, such as a `for` variable's, is refused.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
-- **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load calls run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep.
+- **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load calls run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep, and a proc that calls itself at load, as `fact` does for `FACTORIAL :: fact(5)`, runs under that bound (§6.3).
 - **Where a call runs.** A top-level or local constant, a setting of a queue, a sandbox, a service or the `daemon` block, and a parameter's default call at load; a field default, a schema instance's field and an agent's argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load.
 
 The limits on a constant's value:
@@ -2648,8 +2648,8 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 - Instances are fixed at load. Assigning a field, through the instance or through a parameter or local that holds it, is an error.
 - A schema's value is never compared with `==` or `!=`, looked for with `contains` or interpolated: interpolate a field. A slot is called, never read as a value.
 - Schemas and instances are exported across packages: `deploy.Target`, `deploy.staging`, `deploy.staging.on_done()`.
-- A written slot runs as a proc named `<instance>::<slot>`, such as `staging::on_done`, which is the node a run's tree shows. It is a node of the call graph, so recursion through it is an error (§6.3). A call through a value of the schema's type, `t.on_done()`, reaches the slot of that name in every instance.
-- A slot that names a proc runs as that proc, under the proc's own name, so a run's tree shows `first_host`. The slot still has its node in the call graph, with an edge to the proc, so `on_done ship` where `ship` calls `staging.on_done()` is recursion too.
+- A written slot runs as a proc named `<instance>::<slot>`, such as `staging::on_done`, which is the node a run's tree shows. A call of it is a proc call, which counts toward the depth limit (§6.3), so a slot may call back into the proc that called it. It is a node of the call graph, and a call through a value of the schema's type, `t.on_done()`, reaches the slot of that name in every instance.
+- A slot that names a proc runs as that proc, under the proc's own name, so a run's tree shows `first_host`. The slot still has its node in the call graph, with an edge to the proc (§6.3).
 - An instance runs nothing by itself: it has no trigger and no lifecycle, and only code calls its slots.
 
 ```afkd
@@ -2729,7 +2729,6 @@ deploy :: service(manual) {
 - `Target values cannot be compared`. Hint: `compare their fields one by one`.
 - `cannot interpolate a Target`. Hint: `#{…} takes a str, int, float, duration, bool, time.Time or enum value`.
 - `instance "staging" is not callable`, with the note `only procs, agents, sessions, prelude functions, std functions and plugin actions are called`. Hint: `call one of its slots: staging.<slot>(…)`. A schema called is `schema "Target" is not callable`, hint `fill it in at the top level: name :: Target { … }`.
-- `recursive call: deploy -> staging::on_done -> deploy` (§6.3).
 
 ### 5.6 Local definitions
 
@@ -2927,9 +2926,11 @@ nightly :: proc() {
 
 - `name(args)` calls a proc of the same package, `pkg.name(args)` one of another package. Arguments bind as §3.7 says.
 - A call is an expression wherever its value fits: `if !retry("cargo test") { … }`. A proc that returns nothing is called as a statement only, and a proc that returns several values only on the right of a destructuring (§3.7).
-- **No recursion.** A proc never calls itself, directly or through other procs: the call graph is acyclic, which keeps every run bounded. The graph has an edge for each named call, a parameter default's included, for each slot that names a proc (§10.3), for each call through a schema instance's slot (§5.5), and for each call through a proc value to every proc used as a value that fits its type (§6.4).
+- **Recursion.** A proc may call itself, directly or through other procs, and through a proc value (§6.4), a schema instance's slot (§5.5) or a proc of another package. At most 256 proc calls are open at once on a run's path, the call being made included, so a call a slot or `main` makes is 1 deep. Every proc call counts, whether it recurses or not: a call by name, through a value, of an instance's slot, or of the proc an `fn` function calls (§14.21). A `parallel` branch (§4.11) and a tool call (§7.6) count on from the calls open where they start.
+- **Past the limit.** The call that would be the 257th open one is a fault, at the call and before the proc runs: `is_even() nests 257 calls deep, past the limit of 256`, naming the proc as the run's tree does (§6.5). It fails the run as any fault does (§4.13), and no `match` or `??` catches it. 256 is the depth every other nesting reaches (§1.1, §5.2), so a proc that calls itself once for each level walks any value afkd holds, a `json.decode` document being at most 128 deep (§14.10). A list is walked with `for` (§4.6).
+- **The call graph.** Whether a service or a script's `main` uses an agent (§7.5) follows every call its code may make: each named call, a parameter default's included, each slot that names a proc (§10.3), each call through a schema instance's slot (§5.5), and each call through a proc value to every proc used as a value that fits its type (§6.4). A cycle in the graph is no error.
 - **Failure.** A proc whose body fails fails its caller, and the run: the caller cannot catch it (§4.13). A failed result it returns, such as a program's, is the caller's to read.
-- **At load.** A constant, a setting or a parameter's default may call a proc, which then runs at load, on the machine that loads the config (§5.2). It and every proc it calls only compute: no command, no std function but those that run at load (§14), no agent, and no local definition in its body.
+- **At load.** A constant, a setting or a parameter's default may call a proc, which then runs at load, on the machine that loads the config (§5.2). It and every proc it calls only compute: no command, no std function but those that run at load (§14), no agent, and no local definition in its body. A proc called there may call itself, under the load's own bound on nesting (§5.2).
 
 <!-- validate: decl -->
 ```afkd
@@ -2954,9 +2955,39 @@ build_all :: proc() -> int {
 }
 ```
 
+`count` calls itself once for each level of a tree, and `is_even` and `is_odd` call each other:
+
+<!-- validate: decl -->
+```afkd
+Tree :: struct {
+  name: str,
+  children: List[Tree],
+}
+
+count :: proc(tree: Tree) -> int {
+  total := 1
+  for child in tree.children {
+    total += count(child)
+  }
+  total
+}
+
+is_even :: proc(n: int) -> bool {
+  if n == 0 { return true }
+  is_odd(n - 1)
+}
+
+is_odd :: proc(n: int) -> bool {
+  if n == 0 { return false }
+  is_even(n - 1)
+}
+```
+
+Called from a slot, `is_even(255)` opens 256 calls and gives `false`, and `is_even(256)` fails the run at its 257th call, `is_even(0)`.
+
 **Errors**
 
-- `recursive call: plan -> review -> plan`, at the call that closes the cycle. Hint: `a proc cannot call itself, directly or through other procs`. A cycle through a slot or a value names it in the chain: `recursive call: deploy -> staging::on_done -> deploy`.
+- Fails the run: `is_even() nests 257 calls deep, past the limit of 256`, at the call past the limit, the proc named as the run's tree names it, `shared.is_even()` for package shared's (§6.5).
 - `<callee> returns nothing, so it is a statement only`, and `<callee> returns 2 values, where one value is expected` (§3.7).
 - `package shared has no name "<name>"` (§3.6).
 
@@ -2970,7 +3001,7 @@ A named proc is a value of its whole proc type (§2.7) wherever a value of that 
 - **Bound procs.** `fn.partial(p, name=value, …)` is a value of `p`'s type less the parameters it sets (§6.6): `fn.partial(comment, card=card)` is a `proc(text: str) -> str`.
 - **Only procs.** Prelude and std functions, plugin actions, withables and a schema's slots are not values: naming one where a value is expected is an error, and the hint calls it. `int.to_str`, `float.to_str` and `bool.to_str` are the three std functions that are also values (§14.9). The `fn` package's functions take a proc value and call it, compose two, or set some of one's parameters (§14.21). An agent is a value of its own type (§2.8), never a proc value, so one where a proc value is expected is a type mismatch.
 - **No closures.** A local proc captures nothing (§5.6), so a proc value carries no state of the code around it. A bound proc carries the values bound and nothing else (§6.6).
-- **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), its arguments bound as a direct call's are (§3.7). A parameter the value's type marks `= _` may be left out, and the proc the value holds fills it with its own default, so two procs of one type with different defaults each use their own. For the call graph, it reaches every proc that the program uses as a value anywhere, in any package, whose type fits the value's, so a cycle closed through a value is the recursion error.
+- **Calls through a value.** `step(dir)` or `c.run(dir)` calls the proc the value holds, in the caller's context (§6.5), its arguments bound as a direct call's are (§3.7). A parameter the value's type marks `= _` may be left out, and the proc the value holds fills it with its own default, so two procs of one type with different defaults each use their own. For the call graph (§6.3), it reaches every proc that the program uses as a value anywhere, in any package, whose type fits the value's.
 - A proc value never compares and never interpolates; a `proc(…)?` compares only with `nil` (§2.7).
 
 <!-- validate: decl -->
@@ -3053,7 +3084,6 @@ nightly :: proc() {
 - `"on_done" is a slot of Target, called rather than read` (§5.5).
 - `cannot call on_fail, a proc(name: str)?, which may be nil`. Hint: `on_fail may be nil: check it first with if on_fail != nil { … }, or give a fallback: on_fail ?? …`.
 - `proc(dir: str) -> bool values cannot be compared` (§2.7).
-- `recursive call: a -> a`, for `a :: proc() { for h in HOOKS { h() } }` with `HOOKS :: [ a ]` (§6.3).
 
 ### 6.5 Context and tracing
 
@@ -3097,7 +3127,7 @@ publish :: proc(dir: str) {
 - **The rest is the value's type.** The value is a `proc(…)` of the parameters left unset, in order, each as `p`'s type writes it, and of `p`'s return types: `fn.partial(notify, text="hi")` is a `proc(~via: str, ~loud: bool = _) -> str`. A default counts, as it does for `p` itself (§6.4), and `fn.partial(p)`, which sets nothing, is `p`'s value.
 - **Copies, not variables.** The values are evaluated when `fn.partial` runs, left to right, and copied (§2.12): a later assignment to `card` does not reach `f`. A bound proc carries the values bound and nothing else, so a proc value is still no closure (§6.4).
 - **Wherever a proc value goes.** An argument, a return value, a local, a list or map item, a struct field. An `fn.partial` whose values are all known at load is known at load itself, so a constant or a parameter's default may hold one: `PAGER :: fn.partial(notify, via="pager", loud=true)`.
-- **Calls through it.** A call runs `p` with the values bound and the call's arguments, bound as for any proc value (§6.4), in the caller's context, and its node is named after `p` (§6.5). `fn.partial(p, …)` uses `p` as a value of the type it gives, so a call through a value of that type reaches `p`, and a cycle closed that way is the recursion error (§6.3).
+- **Calls through it.** A call runs `p` with the values bound and the call's arguments, bound as for any proc value (§6.4), in the caller's context, and its node is named after `p` (§6.5). `fn.partial(p, …)` uses `p` as a value of the type it gives, so in the call graph a call through a value of that type reaches `p` (§6.3).
 
 <!-- validate: decl -->
 ```afkd
@@ -3139,7 +3169,6 @@ claimed :: proc(card: Card) {
 - `fn.partial sets each parameter by name`, for `fn.partial(comment, card)`. Hint: `write card=card`, the parameter in the argument's place, or `write card="c-1"`; past the last positional parameter, `its parameters are card and text`.
 - `a named argument takes no ~`, for `fn.partial(comment, ~card=c)` (§3.7).
 - `expected str, found int`, for `fn.partial(comment, text=5)`, with the note `parameter text of comment is declared here`.
-- `recursive call: count -> count`, for a call through `fn.partial(count, n=n + 1)` inside `count` (§6.3).
 - `fn.partial is a function`, for `fn.partial` read without a call. Hint: `call it: fn.partial(…)` (§14.21).
 
 ## 7. Agents and replies
@@ -3590,7 +3619,7 @@ fix_ci :: service(manual) {
 - **Its input** is a JSON object of the proc's parameters, in order, but those an `fn.partial` sets: each a property named after its parameter, of its type's JSON schema as a typed reply's struct field is written (§7.4), described by its `@param` text, joined with a described type's own as a field's is. A positional parameter is required even when it has a default: only a named-only one with a default is optional, and when the agent leaves it out it takes its default. No other property is allowed.
 - **Its result** is the proc's value, written as `json.encode` writes it (§14.10). A proc that returns nothing answers with nothing.
 - **A tool is described.** A proc in `tools` has a description, an `@param` for each parameter the agent sets and an `@return` when it returns a value, and each of those parameters and its return type is JSON data, as a reply's type is (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `List`, `Map` or `T?` of them. A proc that returns several values has no JSON form. A parameter an `fn.partial` sets needs neither an `@param` nor a JSON form, so `fn.partial(comment, card=card)` hands the agent a tool of `text` alone, whatever type `card` has.
-- **Naming a proc there is no call.** The agent decides whether to call it, so naming it in `tools` is neither a call of the proc nor a use of it as a value for §6.3's recursion rule: a tool may make an agent with itself among its tools.
+- **Naming a proc there is no call.** The agent decides whether to call it, so naming it in `tools` is neither a call of the proc nor a use of it as a value in the call graph (§6.3). A tool may make an agent with itself among its tools, and a tool's call counts toward §6.3's depth limit on from the calls open where the agent was called.
 - **When it is known.** A declared agent's tools are known at load: each proc, and each `fn.partial`'s values, which are load-time values (§6.6). A local agent's and a call's are evaluated as the call runs, each `fn.partial`'s values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `creator(prompt, tools=[ fn.partial(comment, card=card) ])`.
 
 ```afkd
@@ -6776,7 +6805,7 @@ main :: proc(args: List[str]) {
 - **`map`, `filter` and `sort_by` give new lists** and leave `xs` as it was. `sort_by` calls `key` once for each item, then orders the items by their keys as `sort` orders a list: strings byte-wise and numbers from least to greatest. It is stable, so items with equal keys keep their order.
 - **`any`, `all` and `find` stop at the first item that settles them**: `any` and `find` at the first item that passes, `all` at the first that does not, and the proc is never called on the items after it. `any` of an empty list is `false`, `all` of one is `true` and `find` of one is `nil`.
 - **`partial` follows §6.6.** It sets some of a proc's parameters and gives a proc value of the rest, calling nothing: its proc is named directly, not passed as any proc value, and every other argument sets one of its parameters by name.
-- **`compose` calls nothing.** Its value carries `f` and `g` and nothing else, so it is no closure (§6.4). A call through it, `h(x)`, runs `f(x)`, then `g` on what `f` returned, each its own node. A call through a value of its type reaches what a call through `f` and through `g` reach, so a cycle closed through it is the recursion error (§6.3).
+- **`compose` calls nothing.** Its value carries `f` and `g` and nothing else, so it is no closure (§6.4). A call through it, `h(x)`, runs `f(x)`, then `g` on what `f` returned, each its own node. In the call graph, a call through a value of its type reaches what a call through `f` and through `g` reach (§6.3).
 - **The proc's failure is the caller's.** A `fail` in the proc, or a fault, fails the run as at a direct call (§4.13), with the proc's own reason.
 - **At load** (§5.2), each runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc an `fn` function calls at load is written in the call: by its name, as an `fn.partial` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). `compose` calls nothing, so a constant may hold `fn.compose(build, ship)` whatever `build` does.
 - **A file that imports `std:fn` cannot also name a local, a parameter or a local definition `fn`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "std:fn" as each`. `fn` before a name at the top level is still the error that says a proc is declared with `::` (§1.6).
@@ -6968,7 +6997,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Names | unknown names and types; names declared twice; case-only twins; names out of case; reserved words; `_`; shadowing; definitions out of their place; imports that clash or repeat; std names without their import and retired spellings; `as` names; `sleep` | §1.4 to §1.6, §5.1, §5.6, §12.4 to §12.6 |
 | Types | every expression, argument, return value and setting value; enums and `.member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
 | Constants | values not known at load; cycles; faults while evaluating; size and nesting bounds | §5.2 |
-| Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; recursion; expression statements | §4.2, §4.3, §4.8, §6 |
+| Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; expression statements | §4.2, §4.3, §4.8, §6 |
 | Statements | assignment; `if`, `for`, `break`, `continue` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
 | Agents | the retired form; arguments of another kind; `timeout`; `session=.per_item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |

@@ -1,0 +1,16 @@
+// case: check
+// spec: 5.11, 8.2
+// A written slot may call itself through its instance.
+import "afkd"
+
+Target :: schema {
+  host:    str,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done proc() {
+    staging.on_done()
+  }
+}

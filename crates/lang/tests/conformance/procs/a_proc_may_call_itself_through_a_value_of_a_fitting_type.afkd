@@ -1,0 +1,11 @@
+// case: check
+// spec: 8.1, 8.2
+// A proc may call itself through a local of a proc type that fits it, here one that does not
+// mark its default.
+count :: proc(n: int, step := 1) -> int {
+  next: proc(n: int, step: int) -> int = count
+  if n <= 0 {
+    return 0
+  }
+  next(n - step, step)
+}

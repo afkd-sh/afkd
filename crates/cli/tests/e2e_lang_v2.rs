@@ -286,6 +286,81 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
     );
 }
 
+/// A service whose slot builds a chain of 256 nodes and walks it with a proc that calls itself
+/// once for each node, in a `for` and an `if` as a walk of a tree is written.
+const WALKER: &str = r#"
+Node :: struct {
+  name: str,
+  children: List[Node],
+}
+
+walk :: proc(node: Node) -> int {
+  total := 0
+  for child in node.children {
+    if child.name != "" && len(child.children) >= 0 {
+      total = total + walk(child)
+    }
+  }
+  total + 1
+}
+
+walker :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    root := Node{ name: "葉", children: [] }
+    for i in 1..<256 {
+      root = Node{ name: "n#{i}", children: [ root ] }
+    }
+    $ echo nodes #{walk(root)} ✓ 日本 > walked.txt
+  }
+}
+"#;
+
+#[test]
+fn a_service_walks_a_chain_by_calling_itself_up_to_the_depth_limit() {
+    // A slot runs on its service's lifecycle thread, whose stack holds the 256 calls a run
+    // may have open at once; an overflow there would abort the daemon.
+    let home = home_with_tree();
+    let daemon = spawn_headless(home.path(), &[]);
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the v2 service never finished a run"
+    );
+    edit(home.path(), "daemon.afkd", |s| format!("{s}{WALKER}"));
+    let out = run_subcommand(home.path(), "reload");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("1 added"),
+        "the reload added `walker`:\n{said}"
+    );
+
+    // A service a reload adds starts stopped.
+    for verb in ["start", "run"] {
+        let out = run_subcommand_args(home.path(), &[verb, "walker"]);
+        assert_eq!(out.status.code(), Some(0), "afkd {verb}: {out:?}");
+    }
+    let walked = home.path().join("walked.txt");
+    assert!(wait_for(&walked, BUDGET), "walker never ran");
+    let read = || std::fs::read_to_string(&walked).unwrap_or_default();
+    let deadline = std::time::Instant::now() + BUDGET;
+    while read().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(read(), "nodes 256 ✓ 日本\n");
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The address space the capped daemon below gets: 640 MiB. Measured with one malloc
 /// arena, it takes 62 MB before the reload and peaks at 333 MB through it; holding maps as
 /// `BTreeMap`s and every literal's spare room, the same reload peaked at 854 MB and

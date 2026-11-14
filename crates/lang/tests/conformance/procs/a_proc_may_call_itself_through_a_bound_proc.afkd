@@ -1,0 +1,15 @@
+// case: check
+// spec: 8.2, 8.6
+// A proc may call itself through `fn.partial(p, …)` of itself, which loads as any call of
+// itself does.
+import "std:io"
+import "std:fn"
+
+count :: proc(n: int, label: str) {
+  next := fn.partial(count, n=n + 1)
+  next("again — 日本")
+}
+
+main :: proc() {
+  io.println("start")
+}

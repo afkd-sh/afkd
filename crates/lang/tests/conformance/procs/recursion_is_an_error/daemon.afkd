@@ -1,7 +1,0 @@
-// case: fail
-// spec: 8, 3.4
-// Imports are acyclic (§3.4), so a cycle stays inside one package; here it spans
-// two of its files. Each cycle is reported once, at its first call.
-
-import "apps"
-import "shared"

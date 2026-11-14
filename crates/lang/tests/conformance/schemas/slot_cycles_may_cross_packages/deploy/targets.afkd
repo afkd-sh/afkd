@@ -10,7 +10,7 @@ ship :: proc(t: Target) {
 }
 
 retry :: proc() {
-  staging.on_done() // error: recursive call: deploy.retry -> deploy.staging::on_done -> deploy.retry // hint: a proc cannot call itself, directly or through other procs
+  staging.on_done()
 }
 
 staging :: Target {

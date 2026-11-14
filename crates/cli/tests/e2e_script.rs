@@ -356,6 +356,89 @@ fn a_script_whose_random_range_is_empty_fails() {
     );
 }
 
+/// A script whose `walk` calls itself once for each node of a chain as long as its argument,
+/// in a `for` and an `if` as a walk of a tree is written, and whose `forever` never stops.
+const WALKS: &str = r##"import "std:int"
+import "std:io"
+
+Node :: struct {
+  name: str,
+  children: List[Node],
+}
+
+walk :: proc(node: Node) -> int {
+  total := 0
+  for child in node.children {
+    if child.name != "" && len(child.children) >= 0 {
+      total = total + walk(child)
+    }
+  }
+  total + 1
+}
+
+forever :: proc(node: Node) -> int {
+  total := 0
+  for child in [ node ] {
+    if child.name != "" {
+      total = total + forever(child)
+    }
+  }
+  total
+}
+
+main :: proc(args: List[str]) {
+  root := Node{ name: "葉 ✓", children: [] }
+  match int.from_str(args[0]) {
+    .ok(n) => {
+      for i in 1..<n {
+        root = Node{ name: "n#{i}", children: [ root ] }
+      }
+      io.println("nodes #{walk(root)}")
+    }
+    .err(_) => io.println("#{forever(root)}")
+  }
+}
+"##;
+
+#[test]
+fn a_script_walks_a_chain_by_calling_itself_up_to_the_depth_limit() {
+    // 256 nodes take 256 calls of `walk` open at once, the most a run may have; on the
+    // script's own run thread that is no stack overflow, which would abort the process.
+    let place = Place::new();
+    let script = place.write("walks.afkd", WALKS);
+    let out = place.run(&[script.to_str().unwrap(), "256"]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "nodes 256\n");
+}
+
+#[test]
+fn a_script_that_calls_itself_past_the_depth_limit_fails_naming_the_proc() {
+    // One node more is one call past the limit, and a proc that never stops is stopped there.
+    let place = Place::new();
+    let script = place.write("walks.afkd", WALKS);
+    for (arg, reason) in [
+        (
+            "257",
+            "walks.afkd:13: walk() nests 257 calls deep, past the limit of 256",
+        ),
+        (
+            "永遠",
+            "walks.afkd:23: forever() nests 257 calls deep, past the limit of 256",
+        ),
+    ] {
+        let out = place.run(&[script.to_str().unwrap(), arg]);
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{arg}: stderr=\n{stderr}");
+        assert_eq!(text(&out.stdout), "", "{arg}");
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.starts_with("afkd: ") && line.contains(reason)),
+            "{arg}: stderr=\n{stderr}"
+        );
+    }
+}
+
 #[test]
 fn a_failing_script_keeps_its_scratch_dir_and_says_where() {
     let place = Place::new();

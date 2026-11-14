@@ -1,0 +1,14 @@
+// case: check
+// spec: 5.11, 8.2
+// A cycle through slots may cross packages: this package's instance calls another package's
+// proc, which calls the slot back through a value of its schema, and that package's own
+// instance calls back a proc of its package.
+import "afkd"
+import "deploy"
+
+local_target :: deploy.Target {
+  host "localhost"
+  on_done proc() {
+    deploy.ship(local_target)
+  }
+}

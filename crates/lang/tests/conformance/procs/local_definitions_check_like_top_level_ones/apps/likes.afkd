@@ -8,7 +8,7 @@ likes :: proc() {
   CALLED :: len("x")
   helper :: proc() {
     s := self // error: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
-    helper() // error: recursive call: helper -> helper // hint: a proc cannot call itself, directly or through other procs
+    helper()
   }
   Repo :: struct { path: str, tries: int }
   Stage :: enum { draft, live }

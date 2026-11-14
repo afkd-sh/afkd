@@ -793,7 +793,7 @@ nightly :: service(daily) {
 - `-> bool` is the type it returns, and the body's last expression, the `match`, is the value it gives back: `true` or `false`, from the arm that runs. `return value` gives one back early, from inside an `if` or a loop. A proc that returns nothing, such as `note`, leaves the arrow out.
 - An `if` with an `else` gives a value the same way, the last line of the branch that runs: `word := if passed { "pass" } else { "fail" }`. Without the `else` it gives none, so using one as a value is a load error whose hint adds the `else`.
 - A call is the name and its arguments. A call that returns a value goes wherever the value does, here a condition, and one that returns nothing is a statement of its own.
-- A proc never calls itself, directly or through other procs, so every run is bounded.
+- A proc may call itself, directly or through other procs, up to 256 calls deep: a call past that fails the run.
 
 A proc that declares `-> T` ends every path on its value, a `return` or a `fail(…)`. Say its `match` were `.ok(_) => return true` and `.err(_) => { }`, with nothing after it. The load refuses it:
 

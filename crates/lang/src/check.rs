@@ -36,8 +36,8 @@ use crate::parser::{self, MAX_DEPTH};
 use crate::re::{self, PatternErrorKind, SyntaxFault};
 use crate::reply::ReplyShape;
 use crate::resolve::{
-    and_list, flatten, identity, member_key, member_span, reads, slot_identity, std_member_hint,
-    str_twin_hint, type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, LITERALS, PRELUDE,
+    and_list, flatten, identity, member_key, member_span, reads, std_member_hint, str_twin_hint,
+    type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, LITERALS, PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
@@ -152,7 +152,6 @@ pub fn check<'p>(
     let mut checker = Checker::new(program, resolved, opts);
     checker.walk_all();
     checker.script_rules();
-    checker.recursion();
     checker.reach();
     checker.plugin_configs();
     checker.finish()
@@ -302,15 +301,6 @@ struct Slot<'a> {
     claims: bool,
 }
 
-/// A call from one node of the call graph to what it reaches, for the recursion check
-/// (§8.2).
-struct Edge {
-    from: Node,
-    to: To,
-    file: FileId,
-    span: Span,
-}
-
 /// An agent's `session per_item` (§7.5, §9.4): the file and span of the word, and the
 /// `<package>.session` a hint can name, which only a kind declared with sessions has.
 struct PerItem {
@@ -370,7 +360,6 @@ struct Checker<'a> {
     tools: HashMap<(FileId, Span), ToolDef>,
     /// Each `~tools` argument taken as an agent's procs, by its file and name's span.
     tool_lists: HashSet<(FileId, Span)>,
-    edges: Vec<Edge>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
     /// What each slot, proc or schema slot calls.
@@ -814,7 +803,6 @@ impl<'a> Checker<'a> {
             member_calls: HashMap::new(),
             tools: HashMap::new(),
             tool_lists: HashSet::new(),
-            edges: Vec::new(),
             slots: Vec::new(),
             calls: Vec::new(),
             instances: HashMap::new(),
@@ -2069,7 +2057,7 @@ impl<'a> Checker<'a> {
         };
         self.sig_building.insert(key(decl));
         let mut sc = self.site_scope(decl, Site::Default);
-        // What a default calls at load is a call of the proc's, for recursion (§6.3).
+        // What a default calls is a call of the proc's, for the agents it reaches (§9.4).
         sc.code = Code::Proc {
             decl,
             rets: Vec::new(),
@@ -2504,88 +2492,6 @@ impl<'a> Checker<'a> {
                 self.comparable_in(item, seen)
             }
             ty => ty.comparable(),
-        }
-    }
-
-    /// §8.2: the call graph is acyclic. Each cycle is reported once, at its first call.
-    /// A call through a value of a schema's type reaches every instance's slot of its
-    /// name (§5.11).
-    fn recursion(&mut self) {
-        let edges: Vec<(&Edge, Vec<Node>)> = self
-            .edges
-            .iter()
-            .map(|edge| (edge, self.targets(&edge.to)))
-            .collect();
-        let mut graph: HashMap<Node, Vec<Node>> = HashMap::new();
-        for (edge, targets) in &edges {
-            graph.entry(edge.from).or_default().extend(targets);
-            for to in targets {
-                graph.entry(*to).or_default();
-            }
-        }
-        let mut nodes: Vec<Node> = graph.keys().copied().collect();
-        nodes.sort_by_key(|node| self.decl_order(*node));
-        let mut found = Vec::new();
-        for scc in tarjan(&nodes, &graph) {
-            let members: HashSet<Node> = scc.iter().copied().collect();
-            let Some((first, to)) = edges
-                .iter()
-                .filter(|(e, _)| members.contains(&e.from))
-                .filter_map(|(e, targets)| {
-                    let to = targets
-                        .iter()
-                        .find(|to| members.contains(to) && (scc.len() > 1 || **to == e.from))?;
-                    Some((*e, *to))
-                })
-                .min_by_key(|(e, _)| (e.file, e.span.start))
-            else {
-                continue;
-            };
-            let mut chain = vec![first.from];
-            chain.extend(path(&graph, &members, to, first.from));
-            let names: Vec<String> = chain.iter().map(|node| self.proc_name(*node)).collect();
-            found.push((first.file, first.span, names));
-        }
-        for (file, span, names) in found {
-            self.push(
-                file,
-                Diagnostic::error(span, format!("recursive call: {}", names.join(" -> ")))
-                    .hint("a proc cannot call itself, directly or through other procs"),
-            );
-        }
-    }
-
-    /// Where `node` is written: a proc's declaration, or a schema slot's setting.
-    fn decl_order(&self, node: Node) -> (FileId, usize) {
-        match node {
-            Node::Proc(decl) => {
-                let site = &self.sites[&decl];
-                (site.file, site.decl.span.start)
-            }
-            Node::Slot(instance, index) => {
-                let site = &self.sites[&instance];
-                let start = instance_setting(site.decl, index).map_or(0, |s| s.span.start);
-                (site.file, start)
-            }
-        }
-    }
-
-    /// A proc's qualified identity (§3.6), for a cycle's chain; a local one's name as
-    /// written (§4.4); a schema slot's proc identity, `staging::on_done` (§5.11).
-    fn proc_name(&self, node: Node) -> String {
-        let (decl, index) = match node {
-            Node::Proc(decl) => (decl, None),
-            Node::Slot(instance, index) => (instance, Some(index)),
-        };
-        let site = &self.sites[&decl];
-        let name = &site.decl.name.name;
-        match (index, self.resolved.local(site.file, site.decl)) {
-            (Some(index), _) => {
-                let slot = instance_setting(site.decl, index).map_or("", |s| &s.key.name);
-                slot_identity(&identity(site.pkg, name), slot)
-            }
-            (None, Some(_)) => name.clone(),
-            (None, None) => identity(site.pkg, name),
         }
     }
 
@@ -5834,7 +5740,7 @@ impl<'a> Checker<'a> {
         let mut agent = None;
         let (sig, std, words) = match self.callee(sc, callee) {
             Callee::Proc(decl) => {
-                self.called(sc, expr.span, To::Node(Node::Proc(key(decl))));
+                self.called(sc, To::Node(Node::Proc(key(decl))));
                 let sig = self.proc_sig(decl);
                 if let Code::Slot {
                     slot: Some(slot),
@@ -5882,12 +5788,12 @@ impl<'a> Checker<'a> {
             }
             Callee::Slot { sig, to } => {
                 if let Some(to) = to {
-                    self.called(sc, expr.span, to);
+                    self.called(sc, to);
                 }
                 (sig, None, Words::Resolver)
             }
             Callee::Value(sig) => {
-                self.called(sc, expr.span, To::AnyProc(Arc::clone(&sig)));
+                self.called(sc, To::AnyProc(Arc::clone(&sig)));
                 (Rc::new(value_sig(&sig)), None, Words::Resolver)
             }
             Callee::Agent(sig, found) => {
@@ -5923,7 +5829,7 @@ impl<'a> Checker<'a> {
             }
             // An `fn` function's procs fit the shapes its list fills in (§14.21).
             if f.higher() {
-                rets = vec![self.higher_call(sc, expr.span, f, &sig, &bound, shown)];
+                rets = vec![self.higher_call(sc, f, &sig, &bound, shown)];
             }
         }
         // `json.decode` gives a result holding a value of the type it is passed (§14.10).
@@ -6107,19 +6013,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Records a call at `span` that reaches `to`: for the agents the code it is in
-    /// reaches (§9.4), and for the call graph (§8.2).
-    fn called(&mut self, sc: &Scope<'a>, span: Span, to: To) {
+    /// Records a call that reaches `to`, for the agents the code it is in reaches (§9.4).
+    fn called(&mut self, sc: &Scope<'a>, to: To) {
         if let Some(owner) = Self::owner(sc) {
-            self.calls.push((owner, to.clone()));
-        }
-        if let Some(from) = Self::node(sc) {
-            self.edges.push(Edge {
-                from,
-                to,
-                file: sc.file,
-                span,
-            });
+            self.calls.push((owner, to));
         }
     }
 
@@ -8759,88 +8656,4 @@ fn same_str(a: &StrLit, b: &StrLit) -> bool {
             (StrPart::Interp(a), StrPart::Interp(b)) => same_expr(a, b),
             _ => false,
         })
-}
-
-/// The strongly connected components of `graph`, visiting `nodes` in order (Tarjan).
-fn tarjan(nodes: &[Node], graph: &HashMap<Node, Vec<Node>>) -> Vec<Vec<Node>> {
-    struct State {
-        index: HashMap<Node, usize>,
-        low: HashMap<Node, usize>,
-        stack: Vec<Node>,
-        on_stack: HashSet<Node>,
-        out: Vec<Vec<Node>>,
-    }
-    fn visit(node: Node, graph: &HashMap<Node, Vec<Node>>, st: &mut State) {
-        let n = st.index.len();
-        st.index.insert(node, n);
-        st.low.insert(node, n);
-        st.stack.push(node);
-        st.on_stack.insert(node);
-        for &next in &graph[&node] {
-            if !st.index.contains_key(&next) {
-                visit(next, graph, st);
-                let low = st.low[&node].min(st.low[&next]);
-                st.low.insert(node, low);
-            } else if st.on_stack.contains(&next) {
-                let low = st.low[&node].min(st.index[&next]);
-                st.low.insert(node, low);
-            }
-        }
-        if st.low[&node] == st.index[&node] {
-            let mut scc = Vec::new();
-            loop {
-                let top = st.stack.pop().expect("the node is on the stack");
-                st.on_stack.remove(&top);
-                scc.push(top);
-                if top == node {
-                    break;
-                }
-            }
-            st.out.push(scc);
-        }
-    }
-    let mut st = State {
-        index: HashMap::new(),
-        low: HashMap::new(),
-        stack: Vec::new(),
-        on_stack: HashSet::new(),
-        out: Vec::new(),
-    };
-    for &node in nodes {
-        if !st.index.contains_key(&node) {
-            visit(node, graph, &mut st);
-        }
-    }
-    st.out
-}
-
-/// The shortest path from `from` to `to` inside `within`, both ends included.
-fn path(
-    graph: &HashMap<Node, Vec<Node>>,
-    within: &HashSet<Node>,
-    from: Node,
-    to: Node,
-) -> Vec<Node> {
-    let mut prev: HashMap<Node, Node> = HashMap::new();
-    let mut queue = std::collections::VecDeque::from([from]);
-    let mut seen = HashSet::from([from]);
-    while let Some(node) = queue.pop_front() {
-        if node == to {
-            break;
-        }
-        for &next in &graph[&node] {
-            if within.contains(&next) && seen.insert(next) {
-                prev.insert(next, node);
-                queue.push_back(next);
-            }
-        }
-    }
-    let mut out = vec![to];
-    let mut node = to;
-    while node != from {
-        node = prev[&node];
-        out.push(node);
-    }
-    out.reverse();
-    out
 }

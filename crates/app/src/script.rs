@@ -8,6 +8,7 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -17,6 +18,7 @@ use std::time::Duration;
 
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
+use afkd_engine::eval::RUN_STACK;
 use afkd_engine::interrupt::SignalSource;
 use afkd_engine::log::{stdio_sink, CapturedOutput, LogSink, LogStream, StampingSink};
 use afkd_engine::logclock::LogClock;
@@ -149,7 +151,18 @@ pub fn run_script(
             &stem,
         ))
         .with_stop(stop);
-    let outcome = runner.run_once_facts(&base).outcome;
+    // The run gets a thread of its own, whose stack holds every call the evaluator allows.
+    let outcome = thread::scope(|scope| {
+        let run = thread::Builder::new()
+            .name("afkd-script-run".into())
+            .stack_size(RUN_STACK)
+            .spawn_scoped(scope, || runner.run_once_facts(&base).outcome);
+        match run.map(thread::ScopedJoinHandle::join) {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(panicked)) => panic::resume_unwind(panicked),
+            Err(err) => Signal::Fault(format!("cannot start the run: {err}")),
+        }
+    });
 
     let interrupted = interrupted.load(Ordering::SeqCst);
     let end = match outcome {

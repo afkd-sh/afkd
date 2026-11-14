@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::eval::Interpreter;
+use afkd_engine::eval::{Interpreter, RUN_STACK};
 use afkd_engine::log::{LogSink, LogStream};
 use afkd_engine::queue::QueueRegistry;
 use afkd_engine::sandbox::SandboxPolicy;
@@ -199,9 +199,17 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
     .with_queues(&config.queues)
     .with_lanes(&lanes, QueuePriority::Normal);
     let ctx = RunContext::new(&work, &scratch, RunToken::new(RUN_TOKEN)).with_service(name);
-    let signal = interp
-        .run(&Body::new(service.on_trigger.clone()), &ctx)
-        .outcome;
+    // On a stack of its own, as the daemon runs a service's code, so a case may nest every
+    // call the evaluator allows.
+    let body = Body::new(service.on_trigger.clone());
+    let signal = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(RUN_STACK)
+            .spawn_scoped(scope, || interp.run(&body, &ctx).outcome)
+            .expect("the run's thread starts")
+            .join()
+            .expect("the run does not panic")
+    });
     let mut out = std::mem::take(&mut *stdout.0.lock().unwrap_or_else(PoisonError::into_inner));
     match signal {
         Signal::Proceed => {}

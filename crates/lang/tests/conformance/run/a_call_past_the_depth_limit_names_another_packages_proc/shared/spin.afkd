@@ -1,0 +1,3 @@
+spin :: proc(n: int) -> int {
+  spin(n + 1)
+}
