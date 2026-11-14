@@ -54,7 +54,7 @@ pub use consts::{Entries, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Lint, Position, Severity, SourceFile, Span};
 pub use duration::DurationSpec;
 pub use endpoint::{daemon_endpoint, DEFAULT_PORT};
-pub use env::{bind_run_context, has_context_ref, CONTEXT_KEYS, ENV_SCRATCH_DIR};
+pub use env::{bind_run_context, has_context_ref, is_env_name, CONTEXT_KEYS, ENV_SCRATCH_DIR};
 pub use error::ConfigError;
 pub use float::Float;
 pub use glob::glob_matches;

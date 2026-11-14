@@ -2566,7 +2566,7 @@ repo_jail :: sandbox {
 - `unknown name "<word>"`, for a bare word that names nothing. Hint: `a string is quoted: "opus"` where the key takes a string, `did you mean "true"?` for a bool, `did you mean "heavy" (daemon.afk:2)?` for a name near one in scope, and `declare it: lane :: queue { … }` or `declare it: jail :: sandbox { … }` where the key takes a definition.
 - `<key> must be <min> to <max>, not <n>`, as in `capacity must be 0 to 32, not 33`, or `<key> must be at least 1, not 0` for a key with no upper bound.
 - `<key> takes an absolute path, not "<path>"`. Hint: `start it with /; a relative path, "." included, is an error here`.
-- `"<name>" is not an environment variable name`, for a map key of `env`, with the note `a name is letters, digits and _, not starting with a digit`. Hint: `write GH_TOKEN`.
+- `"<name>" is not an environment variable name`, for a map key of a service's `env`, with the note `a name is letters, digits and _, not starting with a digit`. Hint: `write GH_TOKEN`. For an entry of a sandbox's `env` the hint quotes it, `write "GH_TOKEN"` (§8.1).
 - `<key> takes no jitter range`. Hint: `write one duration`. The range's own errors are §1.7's.
 - `<key> takes a value, not a { … } block`. Hint: `write autostart true`.
 - `"<key>" is not a code slot: only a slot takes a proc`. Hint: `drop the proc and its parameters: env …`.
@@ -3692,10 +3692,11 @@ A sandbox is a named confinement policy for the commands and agents that run ins
 | `network` | `list[str]` of `name:port` entries | `[ ]` | what the sandbox may connect to and listen on; nothing else is reached |
 | `read_only` | `list[str]` of absolute paths | `[ ]` | bound read-only |
 | `read_write` | `list[str]` of absolute paths | `[ ]` | bound read-write |
+| `env` | `list[str]` of environment variable names | `[ ]` | the daemon's environment variables its commands and agents get; they get no other |
 | `memory` | a size string, such as `"8G"` | half of afkd's own memory limit, or of the machine's RAM | a ceiling on each command and agent |
 | `swap` | a size string, such as `"1G"` | half of afkd's own swap limit, or of the machine's swap | a ceiling on each command and agent |
 
-- A sandbox sets at least one of `network`, `read_only` and `read_write`. `memory` and `swap` alone do not count: a sandbox denies the filesystem and the network by default.
+- A sandbox sets at least one of `network`, `read_only` and `read_write`. `env`, `memory` and `swap` alone do not count: a sandbox denies the filesystem and the network by default.
 - Every path is absolute.
 - A size is a whole number with an optional `K`, `M`, `G` or `T`, uppercase and counted in 1024s, so `"8G"` is 8 GiB. Bare digits are bytes. `swap "0"` allows no swap at all.
 - Each command and agent a confined step starts runs in a cgroup of its own, under its sandbox's ceiling. One over its ceiling is killed alone, and its step fails as a killed command does. The run's log says `out of memory: killed at its 64M memory ceiling`.
@@ -3715,6 +3716,15 @@ The network:
 - **A refusal is named.** A connection the list does not name is refused at once, and the step's stderr says so, as in `afkd: sandbox refused github.com:443, which its network list does not name`.
 - **What it needs.** A sandbox needs Linux 6.12 or later, for Landlock; one with a list also needs seccomp notifications and pidfds, which that kernel has. Where they are missing, a confined step fails closed and says what is missing.
 
+The environment:
+
+- **Only the names it lists.** A command or agent inside a sandbox gets none of the daemon's environment variables but the ones its `env` lists, each with the daemon's value. A sandbox with no `env`, or with `env [ ]`, passes none of them, not even `HOME` or `PATH`. A listed name the daemon does not have stays unset.
+- **What the config sets is added.** The service's `env` setting, afkd's `AFKD_SCRATCH_DIR`, `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT`, each `env.vars(…)` around the step and an `sh` call's own `env` reach it whatever `env` lists (§17.4), and so do the variables afkd sets for the step itself: a network list's proxy variables, above, and an agent's own, such as codex's `CODEX_HOME`. Where one of them sets a name `env` lists, its value wins over the daemon's.
+- **Names, not values.** A sandbox's `env` lists names, `env "HOME", "PATH"`, and passes the daemon's values. A service's `env { }` is a map that sets values, `env { GH_TOKEN: TOKEN }`. A map written in a sandbox is a type error.
+- **What an agent needs.** afkd starts an agent's command-line tool by name, and the tool keeps its login and settings under the home directory, so a sandbox that confines an agent lists `PATH` and `HOME`, and the variable its credential is in when it logs in with one, such as `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. The same holds for a command that reads its tools' caches from the home directory, as `cargo` and `npm` do.
+- **The shell's own search path.** A `$` line whose sandbox passes no `PATH` still finds a program in `/usr/bin` and `/bin`, through the shell's built-in default, which is the shell's and not the daemon's.
+- An entry is a variable's name, letters, digits and `_`, not starting with a digit, written as a string.
+
 ```afk
 REPO :: "/srv/afkd"
 
@@ -3722,6 +3732,7 @@ repo_jail :: sandbox {
   network    "api.anthropic.com:443", "github.com:22", "*.crates.io:443", "localhost:5432"
   read_write REPO, "/srv/キャッシュ"
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
+  env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 
 offline :: sandbox {
@@ -3753,6 +3764,8 @@ build_jail :: sandbox {
 - `"127.0.0.1:5432" is not a network entry: the loopback is written localhost`. Hint: `write "localhost:5432"`.
 - `"x:0" is not a network entry: the port must be 1 to 65535`.
 - `"git hub.com:443" is not a network entry: the name is not a host name`. Hint: `write a name such as "github.com:443"`.
+- `"GH-TOKEN" is not an environment variable name`, for an entry of `env`, with the note `a name is letters, digits and _, not starting with a digit`. Hint: `write "GH_TOKEN"`. For `"$HOME"` and `"${HOME}"` the hint is `write "HOME"`, since an entry names the variable rather than reading it, and for an entry with no letter or digit, such as `""`, it is `write a name, as "HOME"`.
+- `expected list[str], found map[str]`, with the note `setting "env" takes a list[str]`, for a service's map form, `env { HOME: "/home/you" }`, written in a sandbox.
 - `memory takes a size such as "8G", not "8 GB"`, and the same for `swap`. Hint: `write a whole number and one of K, M, G or T, counted in 1024s`.
 - `memory must be more than 0`. Hint: `a step with no memory cannot start; leave memory out for the default`.
 - Warning: `the run's scratch dir is bound automatically`, for a listed `run.scratch_dir`. Hint: `remove it: every sandbox binds the run's scratch dir read-write`.
@@ -3761,7 +3774,7 @@ build_jail :: sandbox {
 
 - **To a service.** The setting `sandbox repo_jail` confines every slot of the service (§10.2): `on_start`, `on_stop`, `on_run`, and a tracker's hooks. A plugin action a slot calls still runs in the plugin's own process: the sandbox confines the slot's commands and agents, not the plugin.
 - **To a block.** `with sandbox(repo_jail) { … }` confines one block (§4.12).
-- **Nesting tightens.** Nested sandboxes compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, and the memory and swap ceilings are the lower of the two. An inner scope never widens the outer one, and an inner sandbox that sets no network takes the outer one's.
+- **Nesting tightens.** Nested sandboxes compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, a variable passes only where every `env` names it, and the memory and swap ceilings are the lower of the two. An inner scope never widens the outer one, and an inner sandbox that sets no network takes the outer one's, as one that sets no `env` takes the outer one's names.
 - **Into calls.** The confinement reaches every proc called inside it and every agent called, calls on a session included (§6.5).
 - **A process tree per step.** Each confined command runs in its own pid namespace, so its process tree ends with it, and its pids are its own.
 - **To a request afkd sends itself.** An `http` call is sent by afkd, not by a confined process, so it checks the URL's host and port against every list itself, and each redirect before it follows it. Where every list names them it sends, through the daemon's own proxy if it has one; anywhere else it sends nothing and gives an `.err` of an `http.Error` naming the sandbox whose list does not (§14.17).
@@ -3776,6 +3789,7 @@ repo_jail :: sandbox {
   network    "static.crates.io:443", "index.crates.io:443"
   read_write "/srv/app"
   read_only  "/usr/", "/etc/ssl/"
+  env        "HOME", "PATH"
 }
 
 no_network :: sandbox {
@@ -3795,7 +3809,7 @@ ship :: service(manual) {
 }
 ```
 
-Inside the `with`, the tests run with no network and only the paths `repo_jail` binds.
+Inside the `with`, the tests run with no network, only the paths `repo_jail` binds and only the `HOME` and `PATH` it passes.
 
 **Errors**
 
@@ -4035,7 +4049,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `description` | `str` | none | what the service is for: 1 to 200 characters, no control characters |
 
 - Every other key of the body belongs to the trigger kind (§11.1). An unknown key is an error whose did-you-mean looks at both sets.
-- `env` is the service's layer of the environment its commands and agents get, over the daemon's own and under any `env.vars(…)` (§4.12). `env.get(…)` in code reads the daemon's environment only.
+- `env` is the service's layer of the environment its commands and agents get, over the daemon's own and under any `env.vars(…)` (§4.12). Inside a sandbox the daemon's own is only the variables the sandbox's `env` lists, and the service's `env` reaches a confined step whatever that list names (§8.1). `env.get(…)` in code reads the daemon's environment only.
 - `autostart false` applies at boot only: a service a reload adds is stopped regardless.
 - `stop_on_fail true` lets the faulted run finish and `on_stop` run, then stops the service as `afkd.stop(self)` would. A faulted `on_start` stops the service in any case.
 - `icon` and `description` are cosmetic: changing them and reloading repaints the dashboard without a restart.
@@ -6311,7 +6325,7 @@ main :: proc(args: list[str]) {
 - **The name** is the one `uname -n` prints. It is not looked up in DNS, so it is not a fully qualified name. Bytes that are not UTF-8 read as U+FFFD.
 - **`os.which` looks in the directories of `PATH` in order**, and gives the first `<dir>/<name>` that is a regular file with an execute bit, a symlink followed to check it. The path comes back as the directory and the name joined: it is not made canonical, and a symlink is not resolved. An empty or relative `PATH` entry is skipped, since it would resolve against the daemon's working directory, not the run's.
 - **It is `nil`** when no directory holds the program, when `name` is `""` or holds a `/`, since it looks up program names on `PATH` only, and when the path it finds is not UTF-8.
-- **It searches the `PATH` a `$` line in the same place would**: the one a service's `env` setting or an `env.vars` block sets (§14.5), else the daemon's own. `env.get` reads the daemon's environment only, but `os.which` answers whether a command will find the program. It looks at the host's files, so inside `with sandbox(…)` a program it finds may still be hidden from a command.
+- **It searches the `PATH` a `$` line in the same place would**: the one a service's `env` setting or an `env.vars` block sets (§14.5), else the daemon's own. `env.get` reads the daemon's environment only, but `os.which` answers whether a command will find the program. It looks at the host's files, so inside `with sandbox(…)` a program it finds may still be hidden from a command. Inside a sandbox whose `env` passes no `PATH`, and where the config sets none, a `$` line searches only the shell's own default, `/usr/bin` and `/bin` among it, while `os.which` still searches the daemon's `PATH`, so there it can name a program a command will not find (§8.1).
 - **None of the three can fail**, so none returns an error. They read the host the daemon runs on, the same in services, procs and scripts and inside a sandbox, and they open no node in the run tree. In a proc a constant calls at load, `os.platform` and `os.hostname` read the machine that loads the config (§5.2).
 
 ```afk
@@ -7084,7 +7098,7 @@ $ ./summarise.sh "$AFKD_SCRATCH_DIR" "copy ${AFKD_INSTANCE:-0} of ${AFKD_INSTANC
 
 A command or an agent gets the daemon's environment with layers on top, a later layer winning:
 
-1. the daemon's own environment;
+1. the daemon's own environment, or inside a sandbox only the variables its `env` passes (§8.1);
 2. the service's `env` setting (§10.2);
 3. afkd's variables for the run: `AFKD_SCRATCH_DIR`, which a service's `env` cannot change, and an instance copy's `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT`;
 4. each enclosing `env.vars(…)` overlay, outermost first (§14.5);

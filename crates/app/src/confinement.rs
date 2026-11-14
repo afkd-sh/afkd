@@ -4,8 +4,12 @@
 //! closed, unconditionally: a declared sandbox with no backend refuses the run rather than
 //! running it unconfined, and that refusal is not a config error.
 
+use std::path::PathBuf;
+
+use afkd_engine::host::Host as _;
 use afkd_lang::Config;
 use afkd_sandbox::Confiner;
+use afkd_system::SystemHost;
 
 use crate::{sandbox_registry, uses_in_sandbox};
 
@@ -100,10 +104,12 @@ pub(crate) fn joined_confiner() -> ConfinerSelection {
     }
 }
 
-/// The `bwrap` backend, starting each sandbox through this afkd binary's network launcher.
+/// The `bwrap` backend, starting each sandbox through this afkd binary's network launcher and
+/// the `bwrap` [`bwrap_path`] finds.
 pub(crate) fn bwrap_confiner() -> Box<dyn Confiner> {
     Box::new(afkd_bwrap::BwrapConfiner::new(
         afkd_system::tools::afkd_binary(),
+        bwrap_path(),
     ))
 }
 
@@ -127,11 +133,20 @@ fn decide_confiner(
     })
 }
 
-/// Whether `bwrap` is available here: Linux with it on `PATH`. No spawn: a host whose user
-/// namespaces do not work fails the spawn closed at the chokepoint instead.
+/// Whether `bwrap` is available here: Linux with it on `PATH`, by the lookup the confiner
+/// takes its path from. No spawn: a host whose user namespaces do not work fails the spawn
+/// closed at the chokepoint instead.
 #[must_use]
 pub fn bwrap_available() -> bool {
-    cfg!(target_os = "linux") && afkd_system::readiness::which_on_path(BWRAP).is_some()
+    cfg!(target_os = "linux") && bwrap_path().is_some()
+}
+
+/// The absolute path of the first `bwrap` on the daemon's own `PATH`, an empty or relative
+/// entry skipped, or `None`. The confiner execs it by this path, so a sandbox starts whatever
+/// its working directory and whether or not its environment holds a `PATH`.
+#[must_use]
+pub fn bwrap_path() -> Option<PathBuf> {
+    SystemHost.which(BWRAP, None).map(PathBuf::from)
 }
 
 /// The reason no backend was selected, for the fail-closed message.

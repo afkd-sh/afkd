@@ -3,7 +3,8 @@
 //! `(run token, pgid)`, and that record is the single mechanism behind both the deadline
 //! cut-short and the forced-shutdown kill, so no child outlives the daemon. Under a
 //! [`MemoryCeilings::Capped`] tree each child also joins a cgroup leaf of its own before it
-//! execs, capped at its sandbox's memory and swap ceiling or the default.
+//! execs, capped at its sandbox's memory and swap ceiling or the default. A confined child
+//! starts with only the daemon's environment variables its sandbox passes on.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -68,7 +69,8 @@ pub struct SpawnSpec {
     read_only_carveouts: Vec<PathBuf>,
     /// Paths bound read-only where the composed grant names nothing at that exact path.
     read_only_paths: Vec<PathBuf>,
-    /// Environment variables set on top of the inherited environment.
+    /// Environment variables set on top of what the child starts from: the daemon's whole
+    /// environment, or for a confined spawn only the variables its sandbox passes on.
     env: BTreeMap<String, String>,
     /// The run context a deferred `@{run:KEY}` policy path late-binds against, built from
     /// the `RunContext` rather than the child env, so an `env` binding cannot move the
@@ -95,8 +97,9 @@ impl std::fmt::Debug for SpawnSpec {
 }
 
 impl SpawnSpec {
-    /// A spec to run `program`, inheriting the parent's environment, stdio and working
-    /// directory until refined.
+    /// A spec to run `program`, inheriting the parent's stdio and working directory until
+    /// refined, and its environment as far as [`ChildProcessGroups::spawn_in_group`] passes
+    /// it on.
     pub fn new(program: impl Into<OsString>) -> Self {
         Self {
             program: program.into(),
@@ -203,7 +206,11 @@ impl SpawnSpec {
     /// Builds the `Command` for this spec with `plan`'s launcher prefix and env additions;
     /// an identity plan builds exactly the `Command` the call site described. Stdio, cwd and
     /// env are applied here, after the launcher, so it can never strand them.
-    fn build(&self, plan: &LaunchPlan) -> Command {
+    ///
+    /// `passed` is the whole of the daemon's environment a confined child starts from, the
+    /// launcher included, so no value ever goes into an argv; `None` inherits all of it. The
+    /// spec's own variables, then the plan's, are set on top either way.
+    fn build(&self, plan: &LaunchPlan, passed: Option<&[(String, OsString)]>) -> Command {
         // A non-empty launcher execs its first element with the rest, then the original
         // program and args, after it.
         let mut command = match plan.launcher.split_first() {
@@ -222,6 +229,12 @@ impl SpawnSpec {
 
         if let Some(dir) = &self.cwd {
             command.current_dir(dir);
+        }
+        if let Some(passed) = passed {
+            command.env_clear();
+            for (key, value) in passed {
+                command.env(key, value);
+            }
         }
         for (key, value) in &self.env {
             command.env(key, value);
@@ -251,6 +264,15 @@ impl SpawnSpec {
         }
         command
     }
+}
+
+/// The daemon's value of each of `names` it has, the environment a confined child starts
+/// from; a name the daemon lacks is left out, so it stays unset.
+fn inherited(names: &[String]) -> Vec<(String, OsString)> {
+    names
+        .iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name.clone(), value)))
+        .collect()
 }
 
 /// The escalation sent to a group whose deadline fired: interrupt, interrupt, terminate,
@@ -401,6 +423,12 @@ impl ChildProcessGroups {
     /// cannot make cgroups fails closed too, before any confinement; without one, an
     /// uncapped chokepoint spawns as it always did.
     ///
+    /// A confined child starts with none of the daemon's environment variables but those its
+    /// composed sandbox passes on, with the daemon's values; a name the daemon lacks stays
+    /// unset. The spec's own variables and the launch plan's are set on top, so what the
+    /// config sets for the run always reaches it. An unconfined child inherits the daemon's
+    /// whole environment.
+    ///
     /// # Errors
     ///
     /// Returns the [`std::io::Error`] of a spawn that fails closed, as above, or of a `spawn` that
@@ -430,6 +458,7 @@ impl ChildProcessGroups {
                 )));
             }
         }
+        let passed = resolved.as_ref().map(|policy| inherited(&policy.env));
         let plan = match resolved {
             None => LaunchPlan::identity(),
             Some(resolved) => match &self.confiner {
@@ -445,7 +474,7 @@ impl ChildProcessGroups {
                 }
             },
         };
-        let mut command = spec.build(&plan);
+        let mut command = spec.build(&plan, passed.as_deref());
         command.process_group(0);
         // The leaf is made last, so a refused policy leaves none behind; a leaf that cannot
         // be capped fails the spawn closed.
@@ -873,6 +902,146 @@ mod tests {
             "every structural dir is bound at its absolute path, `.` components dropped, \
              and the run path at the context's value"
         );
+    }
+
+    /// A confined child starts with only the daemon's variables its composed sandbox passes
+    /// on, with the daemon's values, and the spec's and the launch plan's set on top; an
+    /// unconfined one inherits them all. The child is `/usr/bin/env` by path, so the rows
+    /// that pass no `PATH` rest on no search path. The daemon's variables here are the ones
+    /// cargo sets for the test run, since `readiness`'s tests change this process's `PATH`.
+    #[test]
+    fn a_confined_spawn_gets_only_the_names_its_sandbox_passes() {
+        struct AddingEnv;
+        impl Confiner for AddingEnv {
+            fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+                Ok(LaunchPlan {
+                    launcher: Vec::new(),
+                    env: vec![("AFKD_PLAN_ENV".into(), "applied".into())],
+                })
+            }
+        }
+        // (label, stack, the daemon's variables the child gets beside the config's).
+        type Case<'a> = (&'a str, SandboxStack, &'a [(&'a str, &'a str)]);
+        let ours = |name: &str| std::env::var(name).expect("cargo sets it for the test run");
+        assert_eq!(ours("CARGO_MANIFEST_DIR"), env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(ours("CARGO_PKG_VERSION"), env!("CARGO_PKG_VERSION"));
+        let unset = "AFKD_TEST_NEVER_SET_ENV_7c1";
+        assert_eq!(std::env::var_os(unset), None, "no process sets {unset}");
+        let level = |env: &[&str]| {
+            SandboxPolicy::new(SettingsTree::from_entries(vec![
+                SettingsEntry {
+                    key: "network".into(),
+                    line: 1,
+                    value: Some(SettingsValue::List(Vec::new())),
+                    block: None,
+                },
+                SettingsEntry {
+                    key: "env".into(),
+                    line: 2,
+                    value: Some(SettingsValue::List(
+                        env.iter().map(|&name| name.to_owned()).collect(),
+                    )),
+                    block: None,
+                },
+            ]))
+        };
+        let spec = SpawnSpec::new("/usr/bin/env")
+            .arg("-0")
+            .envs([
+                ("DEPLOY_REGION", "大阪 — ✓"),
+                ("CARGO_PKG_NAME", "the run's own"),
+            ])
+            .stdio(SpawnStdio::PipedCapture);
+        let groups = ChildProcessGroups::with_confiner(Box::new(AddingEnv));
+        let child_env = |stack: &SandboxStack| -> BTreeMap<String, String> {
+            let out = groups
+                .output_tracked("run-env", &spec, stack)
+                .expect("env runs");
+            assert!(
+                out.status.success(),
+                "{}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout)
+                .expect("UTF-8 variables")
+                .split_terminator('\0')
+                .map(|pair| {
+                    let (name, value) = pair.split_once('=').expect("NAME=value");
+                    (name.to_owned(), value.to_owned())
+                })
+                .collect()
+        };
+        let config = [
+            ("AFKD_PLAN_ENV", "applied"),
+            ("CARGO_PKG_NAME", "the run's own"),
+            ("DEPLOY_REGION", "大阪 — ✓"),
+        ];
+        let manifest = ours("CARGO_MANIFEST_DIR");
+        let cases: [Case<'_>; 4] = [
+            (
+                "a sandbox that sets no env passes none of the daemon's",
+                sandboxed_stack(),
+                &[],
+            ),
+            (
+                "an empty env passes none either",
+                SandboxStack(vec![level(&[])]),
+                &[],
+            ),
+            (
+                "a listed name passes the daemon's value, an unset one stays unset and the \
+                 run's own value wins a clash",
+                SandboxStack(vec![level(&[
+                    "CARGO_MANIFEST_DIR",
+                    "CARGO_PKG_NAME",
+                    unset,
+                ])]),
+                &[("CARGO_MANIFEST_DIR", manifest.as_str())],
+            ),
+            (
+                "a name only the inner of two sandboxes lists is not passed",
+                SandboxStack(vec![
+                    level(&["CARGO_MANIFEST_DIR"]),
+                    level(&["CARGO_MANIFEST_DIR", "CARGO_PKG_VERSION"]),
+                ]),
+                &[("CARGO_MANIFEST_DIR", manifest.as_str())],
+            ),
+        ];
+        for (label, stack, daemon) in cases {
+            let expected: BTreeMap<String, String> = config
+                .iter()
+                .chain(daemon)
+                .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+                .collect();
+            let got = child_env(&stack);
+            // Names first, so a leak shows which of the daemon's variables leaked and never
+            // their values, which may be a credential.
+            assert_eq!(
+                got.keys().collect::<Vec<_>>(),
+                expected.keys().collect::<Vec<_>>(),
+                "{label}"
+            );
+            assert_eq!(got, expected, "{label}");
+        }
+
+        // The same spec unconfined: the daemon's variables, the spec's over them, no plan.
+        let unconfined = child_env(&SandboxStack::default());
+        for (name, value) in [
+            ("CARGO_MANIFEST_DIR", manifest.as_str()),
+            ("CARGO_PKG_VERSION", env!("CARGO_PKG_VERSION")),
+            ("CARGO_PKG_NAME", "the run's own"),
+            ("DEPLOY_REGION", "大阪 — ✓"),
+        ] {
+            assert_eq!(
+                unconfined.get(name).map(String::as_str),
+                Some(value),
+                "{name}"
+            );
+        }
+        let names: Vec<_> = unconfined.keys().collect();
+        assert!(!unconfined.contains_key("AFKD_PLAN_ENV"), "{names:?}");
+        assert!(!unconfined.contains_key(unset), "{names:?}");
     }
 
     /// An **empty** stack composes to `None` ⇒ unconfined: no launcher is

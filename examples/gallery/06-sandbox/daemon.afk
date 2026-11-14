@@ -7,10 +7,11 @@
 //                                service (`on_start`, `on_run`, `on_stop`) the same way.
 // There is no agent or per-call sandbox setting; confinement is only ever a scope.
 //
-// The policy keys are intent vocabulary (the `network` entries it reaches and the
-// `read_only`/`read_write` paths), enforced by whichever platform backend afkd
-// selects. Paths MUST be absolute. Every sandbox also binds the run's own scratch
-// dir read-write, so it is never listed.
+// The policy keys are intent vocabulary (the `network` entries it reaches, the
+// `read_only`/`read_write` paths and the `env` names of the daemon's environment
+// variables it passes on), enforced by whichever platform backend afkd selects. A
+// confined command gets no other of the daemon's variables. Paths MUST be absolute.
+// Every sandbox also binds the run's own scratch dir read-write, so it is never listed.
 //
 // Note: a config that uses a sandbox is also what `afkd doctor` reads a host-readiness
 // probe from (it must find a confinement backend). The probe is DERIVED from this
@@ -23,6 +24,7 @@ repo_only :: sandbox {
   network    [ ]                // no network: maximum defense-in-depth
   read_write "/path/to/repo"    // the working tree is writable
   read_only  "/usr", "/etc/ssl" // toolchain + TLS roots visible, not writable
+  env        "HOME", "PATH"     // cargo is found on PATH and keeps its cache under HOME
 }
 
 // Region form: confine just the build, leaving the rest of the run unconfined.

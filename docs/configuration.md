@@ -173,10 +173,10 @@ Skills reach a codex agent through a per-run config home: afkd stages the agent'
 skills under the run's scratch and points `CODEX_HOME` at that directory. So the
 operator's own `~/.codex` configuration deliberately does **not** apply to afkd's agents,
 and authentication has to reach the new home — an `OPENAI_API_KEY` (or `CODEX_API_KEY`) in
-the daemon's environment is inherited and needs nothing further, while a saved CLI login is
-symlinked in. The symlink puts a credential inside a directory the agent can read, so
-prefer the environment key for a confined service. A service `env` naming `CODEX_HOME`
-overrides afkd's choice.
+the daemon's environment is inherited and needs nothing further, inside a sandbox once its
+`env` lists the name, while a saved CLI login is symlinked in. The symlink puts a
+credential inside a directory the agent can read, so prefer the environment key for a
+confined service. A service `env` naming `CODEX_HOME` overrides afkd's choice.
 
 ### Calls, results and spend
 
@@ -329,6 +329,7 @@ Bubblewrap (`bwrap`) on Linux.
 | `network`    | `name:port` entries                    | nothing                      |
 | `read_only`  | `list[str]` of absolute paths          | nothing bound read-only      |
 | `read_write` | `list[str]` of absolute paths          | nothing bound read-write     |
+| `env`        | `list[str]` of variable names          | none of the daemon's variables |
 | `memory`     | a size string, such as `"8G"`          | half of afkd's own memory limit, or of the machine's RAM |
 | `swap`       | a size string, such as `"1G"`          | half of afkd's own swap limit, or of the machine's swap  |
 
@@ -339,6 +340,15 @@ Bubblewrap (`bwrap`) on Linux.
   machine itself (`"localhost:*"` for every port). Nothing else is reached, and `network []`
   reaches nothing. Names go through a proxy afkd runs, named in the `*_PROXY` variables, and
   no UDP leaves. See [the reference](language/reference.md#81-declaring-a-sandbox).
+- **`env` names the daemon's environment variables a confined step gets**, each with the
+  daemon's value: `env "HOME", "PATH"`. It gets no others, so a sandbox with no `env` passes
+  none, not even `HOME` or `PATH`, and a listed name the daemon lacks stays unset. What the
+  config sets for the run reaches it whatever the list names: the service's `env { }`, a map
+  that sets values where a sandbox's `env` lists names, `env.vars(…)`, an `sh` call's `env`,
+  afkd's `AFKD_*` variables and the proxy variables `network` adds. An agent's CLI needs
+  `PATH`, since afkd starts it by name, `HOME` for its own files, and the variable its
+  credential is in, such as `ANTHROPIC_API_KEY`. An entry that is not a variable's name is
+  an error.
 - **`memory` and `swap` are ceilings on each command and agent**, counted in 1024s
   (`"512M"`, `"8G"`; `swap "0"` allows none). Each runs in a cgroup of its own, and one
   over its ceiling is killed alone: its step fails and its `run.log` says `out of memory`.
@@ -366,8 +376,8 @@ service has — `on_start`, `on_stop`, its run slots and a tracker's hooks (a pl
 hook calls still runs in the plugin's own process: the sandbox confines the slot's commands
 and agents, not the plugin). `with sandbox(name) { … }` confines one block. Nested
 sandboxes compose by **meet**: an inner scope can only tighten — the network takes the
-narrower value and the paths intersect — and the confinement carries into every proc called
-and every agent called inside.
+narrower value, the paths intersect and only the names every `env` lists pass — and the
+confinement carries into every proc called and every agent called inside.
 
 ```conf
 import "afkd"
@@ -378,9 +388,10 @@ REPO :: "/path/to/repo"
 
 // The run's scratch dir needs no entry: every sandbox binds it.
 repo_only :: sandbox {
-  network    [ ]
+  network    "api.anthropic.com:443"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/"
+  env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 
 fixer :: claude.agent(model="sonnet")
@@ -656,6 +667,7 @@ repo_jail :: sandbox {
   network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
+  env        "HOME", "PATH"
 }
 
 heavy :: queue { capacity 2 }

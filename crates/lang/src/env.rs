@@ -1,5 +1,7 @@
 //! The run context a `@{run:KEY}` reference late-binds against (ADR-0064): its keys,
-//! the scratch-dir env var every child gets, and the one late bind.
+//! the scratch-dir env var every child gets, and the one late bind; and the rule an
+//! environment variable's name follows, which a service's `env` keys and a sandbox's `env`
+//! entries share.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +18,31 @@ pub const CONTEXT_KEYS: [&str; 2] = ["scratch_dir", "name"];
 
 /// The opening token of a `@{run:KEY}` reference.
 const RUN_REF_OPEN: &str = "@{run:";
+
+/// Whether `name` is an environment variable's name, `[A-Za-z_][A-Za-z0-9_]*` (§10.1,
+/// §12.1): letters, digits and `_`, not starting with a digit.
+#[must_use]
+pub fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `name` as an environment variable name: every other character `_`, and `_` before a
+/// leading digit.
+pub(crate) fn env_name(name: &str) -> String {
+    let fixed: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    if fixed.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{fixed}")
+    } else {
+        fixed
+    }
+}
 
 /// Whether `s` carries a reference to a [`CONTEXT_KEYS`] key, by substring, so a
 /// composite like `@{run:scratch_dir}/design.ok` counts; the cheap filter that spares the

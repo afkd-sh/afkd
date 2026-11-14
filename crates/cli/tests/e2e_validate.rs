@@ -3,7 +3,8 @@
 //! artifacts), and `none` is no setting's word while `password nil` stays valid, and `daily`
 //! and `hourly` take `day`, with `days` an unknown setting, and a service kind
 //! imported from `core` is one error whose hint is its `service` import. An empty webhook
-//! `secret` is one error, the checker's, with no warning beside it. An `effort` or a
+//! `secret` is one error, the checker's, with no warning beside it. A sandbox's `env` entry
+//! that is not a variable's name is one error whose hint writes the name. An `effort` or a
 //! `permission_mode` the claude CLI refuses is still an error. A trigger's bad time, minute,
 //! window or address is one error naming the kind, the key and the setting's line. A positional
 //! argument past an agent call's prompt is hinted by the setting of its type, and one no setting
@@ -308,6 +309,83 @@ fn a_network_takes_name_and_port_entries_and_says_how_to_write_one() {
     ));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
+}
+
+#[test]
+fn a_sandbox_env_lists_variable_names_and_says_how_to_write_one() {
+    // lang-v2 §10.1: `env` lists the names of the daemon's variables a sandbox passes on.
+    // Each entry that is not a name is one error whose hint writes the name it meant.
+    let jail = |env: &str| {
+        main(&format!(
+            "jail :: sandbox {{\n  network    [ \"api.anthropic.com:443\" ]\n  \
+             read_write \"/srv/リポジトリ\"\n  env        {env}\n}}\n\n{}",
+            service(
+                "notes",
+                "manual",
+                "",
+                "    with sandbox(jail) {\n      $ env\n    }\n    $ echo \"夜間メモ — notes ✓\"\n",
+            )
+        ))
+    };
+    for (env, lines) in [
+        (
+            "[ \"HOME\", \"GH-TOKEN\" ]",
+            &[
+                "error: \"GH-TOKEN\" is not an environment variable name",
+                "note: a name is letters, digits and _, not starting with a digit",
+                "hint: write \"GH_TOKEN\"",
+            ][..],
+        ),
+        (
+            "\"1PASSWORD\"",
+            &[
+                "error: \"1PASSWORD\" is not an environment variable name",
+                "hint: write \"_1PASSWORD\"",
+            ],
+        ),
+        (
+            "[ \"PATH\", \"$HOME\" ]",
+            &[
+                "error: \"$HOME\" is not an environment variable name",
+                "hint: write \"HOME\"",
+            ],
+        ),
+        (
+            "[ \"\" ]",
+            &[
+                "error: \"\" is not an environment variable name",
+                "hint: write a name, as \"HOME\"",
+            ],
+        ),
+        (
+            "[ \"LC ALL\" ]",
+            &[
+                "error: \"LC ALL\" is not an environment variable name",
+                "hint: write \"LC_ALL\"",
+            ],
+        ),
+        (
+            "[ HOME ]",
+            &[
+                "error: unknown name \"HOME\"",
+                "hint: a string is quoted: \"HOME\"",
+            ],
+        ),
+    ] {
+        let dir = dir_with_config(&jail(env));
+        let (stdout, stderr, code) = validate(dir.path());
+        assert_eq!(code, Some(1), "{env}: {stdout}{stderr}");
+        for line in lines {
+            assert!(stderr.contains(line), "{env}: {line}:\n{stderr}");
+        }
+        assert_eq!(stderr.matches("error: ").count(), 1, "{env}: {stderr}");
+    }
+    let dir = dir_with_config(&jail(
+        "[ \"HOME\", \"PATH\", \"CLAUDE_CODE_OAUTH_TOKEN\", \"LC_ALL\", \"_private\" ]",
+    ));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
 }
 
 #[test]

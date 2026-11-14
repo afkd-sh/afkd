@@ -13,6 +13,7 @@ use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValu
 use crate::check::{env_field, is_nil, mismatch_hint, strip_parens, NEVER_NIL_HINT};
 use crate::consts::{load_time_value, Entries, Value};
 use crate::diag::{Diagnostic, Span};
+use crate::env::{env_name, is_env_name};
 use crate::ir;
 use crate::model::{MAX_INSTANCES, MAX_QUEUE_CAPACITY};
 use crate::package::SettingsFile;
@@ -224,6 +225,8 @@ pub enum StrRule {
     },
     /// A sandbox's `network` entry such as `"github.com:443"` (§10.1).
     NetworkEntry,
+    /// An environment variable's name, `[A-Za-z_][A-Za-z0-9_]*` (§10.1).
+    EnvName,
 }
 
 /// What a map key's keys must be.
@@ -487,6 +490,8 @@ pub fn sandbox() -> Schema {
         .default(Value::List(Vec::new())),
         Key::new("read_only", paths()).default(Value::List(Vec::new())),
         Key::new("read_write", paths()).default(Value::List(Vec::new())),
+        Key::new("env", ValueType::list(ValueType::Str(StrRule::EnvName)))
+            .default(Value::List(Vec::new())),
         Key::new("memory", ValueType::Str(StrRule::Size { zero: false })),
         Key::new("swap", ValueType::Str(StrRule::Size { zero: true })),
     ])
@@ -1047,17 +1052,9 @@ fn check_value<'a, C: SettingsCx<'a>>(
             ExprKind::Map(entries) => {
                 for entry in entries {
                     if *keys == MapKeys::EnvNames && !is_env_name(&entry.key.name) {
-                        cx.push(
-                            Diagnostic::error(
-                                entry.key.span,
-                                format!(
-                                    "\"{}\" is not an environment variable name",
-                                    entry.key.name
-                                ),
-                            )
-                            .note("a name is letters, digits and _, not starting with a digit")
-                            .hint(format!("write {}", env_name(&entry.key.name))),
-                        );
+                        let name = &entry.key.name;
+                        let hint = format!("write {}", env_name(name));
+                        cx.push(not_an_env_name(entry.key.span, name, hint));
                     }
                     let entry_key = format!("{}:", cx.text(entry.key.span));
                     check_value(cx, key, &entry.value, item, &entry_key);
@@ -1407,7 +1404,10 @@ pub(crate) fn value_rules<'a, C: SettingsCx<'a>>(
                     });
                 }
             }
-            StrRule::Any | StrRule::Absolute | StrRule::Relative => {}
+            StrRule::EnvName if !is_env_name(text) => {
+                cx.push(not_an_env_name(span, text, listed_env_name(text)));
+            }
+            StrRule::Any | StrRule::Absolute | StrRule::Relative | StrRule::EnvName => {}
         },
         (ValueType::List(item), Value::List(items)) => {
             for value in items {
@@ -1596,6 +1596,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Str(StrRule::Absolute) => "\"/…\"".into(),
         ValueType::Str(StrRule::Size { .. }) => "\"8G\"".into(),
         ValueType::Str(StrRule::NetworkEntry) => "\"github.com:443\"".into(),
+        ValueType::Str(StrRule::EnvName) => "\"HOME\"".into(),
         ValueType::Str(_) | ValueType::Password => "\"…\"".into(),
         ValueType::Duration => "5m".into(),
         ValueType::Enum(words) | ValueType::Or(_, words) => {
@@ -1619,17 +1620,30 @@ fn example(ty: &ValueType) -> String {
     }
 }
 
-/// `name` as an environment variable name: every other character `_`, and `_` before a
-/// leading digit.
-fn env_name(name: &str) -> String {
-    let fixed: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    if fixed.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("_{fixed}")
+/// The error for `text`, written at `span` where an environment variable's name goes: a
+/// service's `env` key or an entry of a sandbox's `env`, with `hint` writing it as one.
+fn not_an_env_name(span: Span, text: &str, hint: String) -> Diagnostic {
+    Diagnostic::error(
+        span,
+        format!("\"{text}\" is not an environment variable name"),
+    )
+    .note("a name is letters, digits and _, not starting with a digit")
+    .hint(hint)
+}
+
+/// The hint that writes `text`, an entry of a sandbox's `env`, as the quoted name it
+/// meant: a shell's `$` or `${…}` around it dropped, a brace left unclosed too, since the
+/// entry names the variable rather than reading it, and an entry with no letter or digit in
+/// it pointed at an example.
+fn listed_env_name(text: &str) -> String {
+    let name = text.strip_prefix('$').map_or(text, |rest| {
+        let braced = rest.strip_prefix('{').unwrap_or(rest);
+        braced.strip_suffix('}').unwrap_or(braced)
+    });
+    if name.chars().any(|c| c.is_ascii_alphanumeric()) {
+        format!("write \"{}\"", env_name(name))
     } else {
-        fixed
+        "write a name, as \"HOME\"".to_owned()
     }
 }
 
@@ -1642,14 +1656,6 @@ pub(crate) fn or_list(words: &[String]) -> String {
         _ if words.len() > SHOWN => format!("{}, …", words[..SHOWN].join(", ")),
         [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
     }
-}
-
-fn is_env_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Reads settings-only `file`, which checked clean against `schema`, as what it sets: a

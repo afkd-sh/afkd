@@ -2687,6 +2687,11 @@ fn cases() -> Vec<Case> {
             "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  env {\n    \"GH-TOKEN\": \"ghp_日本\",\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
+            "settings/env_list_name",
+            "\"GH-TOKEN\" is not an environment variable name",
+            "jail :: sandbox {\n  network [ \"api.github.com:443\" ]\n  env     [ \"HOME\", \"GH-TOKEN\" ]\n}\n",
+        ),
+        main_case(
             "settings/mismatch",
             "expected int, found str",
             "heavy :: queue {\n  capacity \"4\"\n}\n",

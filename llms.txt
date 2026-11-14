@@ -477,8 +477,9 @@ so work left in the background would be killed. A service `env` naming
 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` or `BASH_MAX_TIMEOUT_MS` overrides that. A codex
 agent gets a per-run `CODEX_HOME` under the run's scratch, where afkd stages its skills,
 so your own `~/.codex` configuration does not apply; an `OPENAI_API_KEY` (or
-`CODEX_API_KEY`) in the daemon's environment reaches it, while a saved CLI login is
-symlinked in — prefer the key for a confined service.
+`CODEX_API_KEY`) in the daemon's environment reaches it, inside a sandbox when its `env`
+lists the name, while a saved CLI login is symlinked in — prefer the key for a confined
+service.
 
 ```conf
 import "afkd"
@@ -558,6 +559,7 @@ A **sandbox** is a named OS confinement policy, enforced by the platform backend
 | `network`    | `name:port` entries              | nothing                         |
 | `read_only`  | `list[str]` of absolute paths    | nothing bound read-only         |
 | `read_write` | `list[str]` of absolute paths    | nothing bound read-write        |
+| `env`        | `list[str]` of variable names    | none of the daemon's variables  |
 | `memory`     | a size string, such as `"8G"`    | half of afkd's limit, or of RAM |
 | `swap`       | a size string, such as `"1G"`    | half of afkd's swap, or of swap |
 
@@ -571,6 +573,15 @@ A **sandbox** is a named OS confinement policy, enforced by the platform backend
   the machine's. Names go through a proxy afkd runs outside the sandbox, named in the
   `*_PROXY` variables, so a tool that reads them reaches a listed name; there is no DNS
   inside and no UDP leaves. A refused connection is named on the step's stderr.
+- `env` names the daemon's environment variables a confined command or agent gets, each
+  with the daemon's value, written as strings: `env "HOME", "PATH"`. It gets no others: a
+  sandbox with no `env` passes none, not even `HOME` or `PATH`, and a listed name the daemon
+  lacks stays unset. What the config sets for the run is added whatever the list names: the
+  service's `env { }` map, which sets values where a sandbox's `env` names them,
+  `env.vars(…)`, an `sh` call's `env`, afkd's `AFKD_*` variables and the proxy variables
+  above. An agent's CLI needs `PATH`, since afkd starts it by name, `HOME` for its own
+  files, and the variable its credential is in. An entry that is not a variable's name is
+  an error.
 - `memory` and `swap` are ceilings on each command and agent, counted in 1024s (`"512M"`,
   `"8G"`; `swap "0"` allows none). Each runs in a cgroup of its own; one over its ceiling
   is killed alone, its step fails, and its `run.log` says `out of memory`. Unsandboxed
@@ -591,8 +602,9 @@ A **sandbox** is a named OS confinement policy, enforced by the platform backend
 A sandbox is applied by the service setting `sandbox name`, which wraps every slot of the
 service — hooks included; a plugin action a hook calls still runs in the plugin's own
 process — or by `with sandbox(name) { … }` around one block. Nested sandboxes compose by
-**meet**: an inner one only tightens (what every network list names, the intersected paths), and
-confinement carries into every proc called and every agent called inside.
+**meet**: an inner one only tightens (what every network list names, the intersected paths,
+the names every `env` lists), and confinement carries into every proc called and every agent
+called inside.
 
 ```conf
 import "afkd"
@@ -603,9 +615,10 @@ REPO  :: "/srv/widgets"
 TRUST :: [ "/usr/", "/etc/ssl/" ]
 
 repo_only :: sandbox {
-  network    "static.crates.io:443", "index.crates.io:443"
+  network    "api.anthropic.com:443", "static.crates.io:443", "index.crates.io:443"
   read_write REPO
   read_only  TRUST + [ "/etc/resolv.conf" ]
+  env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 
 offline :: sandbox {
@@ -897,6 +910,7 @@ repo_jail :: sandbox {
   network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
+  env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 
 heavy :: queue { capacity 2 }
@@ -1531,6 +1545,7 @@ repo_only :: sandbox {
   network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
+  env        "HOME", "PATH"
 }
 
 builder :: claude.agent(

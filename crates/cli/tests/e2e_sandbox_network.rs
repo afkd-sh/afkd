@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use afkd_app::bwrap_path;
 use afkd_bwrap::BwrapConfiner;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
 use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
@@ -497,7 +498,7 @@ fn a_spawn_through_the_chokepoint_and_bwrap_holds_the_list() {
     }
     let (port, other) = (server(), server());
     let groups = Arc::new(ChildProcessGroups::with_confiner(Box::new(
-        BwrapConfiner::new(Some(PathBuf::from(AFKD))),
+        BwrapConfiner::new(Some(PathBuf::from(AFKD)), bwrap_path()),
     )));
     let work = tempfile::TempDir::new().expect("a work dir");
     let stack = SandboxStack(vec![policy(&[&format!("localhost:{port}")])]);

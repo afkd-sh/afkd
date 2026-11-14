@@ -678,10 +678,12 @@ write_inside :: proc() {
   $ touch "@WORK@/y"
 }
 
+// Passes on `PATH`, which the fake `claude` leads, so the agent starts inside it.
 jail :: sandbox {
   network    []
   read_only  [ "/usr", "/etc", "@STUBS@" ]
   read_write [ "@WORK@" ]
+  env        [ "PATH" ]
 }
 "#;
 

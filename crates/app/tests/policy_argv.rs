@@ -22,6 +22,9 @@ use afkd_sandbox::{compose, Confiner};
 /// The afkd binary the confiner launches each sandbox through; never run here.
 const AFKD: &str = "/opt/afkd/afkd";
 
+/// The `bwrap` the confiner starts, by the absolute path the daemon found; never run here.
+const BWRAP: &str = "/usr/local/bin/bwrap";
+
 /// A scalar settings value.
 fn scalar(v: &str) -> SettingsValue {
     SettingsValue::Scalar(v.into())
@@ -59,7 +62,7 @@ fn argv(stack: &SandboxStack, dirs: &SpawnDirs) -> Vec<String> {
     let resolved = compose(stack, dirs)
         .expect("well-formed policy")
         .expect("a non-empty stack composes to a policy");
-    BwrapConfiner::new(Some(PathBuf::from(AFKD)))
+    BwrapConfiner::new(Some(PathBuf::from(AFKD)), Some(PathBuf::from(BWRAP)))
         .confine(&resolved)
         .expect("bwrap translates a composed policy")
         .launcher
@@ -82,8 +85,8 @@ fn the_always_present_prefix_leads_every_argv() {
     // `network []` is one list with no entry, which the launcher reads as reaching nothing.
     assert_eq!(
         argv[..5],
-        [AFKD, "sandbox-net", "--list", "--", "bwrap"],
-        "the network launcher starts bwrap; argv={argv:?}"
+        [AFKD, "sandbox-net", "--list", "--", BWRAP],
+        "the network launcher starts bwrap by its path; argv={argv:?}"
     );
     assert!(
         argv.contains(&"--die-with-parent".to_owned()),

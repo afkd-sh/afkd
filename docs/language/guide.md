@@ -1414,11 +1414,13 @@ build_jail :: sandbox {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
+  env        "HOME", "PATH"
 }
 ```
 
 - `network` lists the `name:port` entries a confined command may reach, such as `"github.com:443"` or `"localhost:5432"`, and it reaches nothing else. `[]` reaches nothing at all. Names go through a proxy afkd runs, so a command that reads `HTTPS_PROXY`, as `git`, `cargo`, `curl` and the agents' tools do, reaches a listed name.
 - `read_write` and `read_only` list what a confined command can see, each an absolute path. Here that is the repository and cargo's cache, read-write, and the system and the Rust toolchain, read-only.
+- `env` names the daemon's environment variables a confined command gets, and it gets no others. `cargo` is found through `PATH` and finds its cache and toolchain through `HOME`, so `build_jail` passes those two. The service's own `env` setting and afkd's variables, such as `AFKD_SCRATCH_DIR`, reach it whatever the list names.
 - The run's directory, `run.scratch_dir`, is always bound read-write, so it is never listed.
 - A sandbox's name is `lower_snake`.
 
@@ -1470,6 +1472,7 @@ The run's log, from a `manual` service named `peek` whose `work_dir` is `REPO`:
 - **Files.** A path outside the binds is not there at all, not merely read-only, so `ls` finds no `.ssh`. Nothing a confined command writes outside the binds reaches the host.
 - **The network.** Under `network []` nothing is reachable, not even a name server, so `curl` cannot resolve the host.
 - **Processes.** Each confined command runs in a process namespace of its own, so nothing it starts outlives it.
+- **The environment.** A confined command gets only the `HOME` and `PATH` `build_jail` passes of the daemon's variables, so a token in the daemon's environment, such as `GH_TOKEN`, never reaches the repository's build scripts.
 
 `[sbox] enter` and `[sbox] leave` mark the block's edges. A command whose result is kept in a local is logged as `sh:` rather than `run_cmd:`, and its failure does not fail the run, which is why the `echo` runs.
 
@@ -1487,6 +1490,7 @@ build_jail :: sandbox {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
+  env        "HOME", "PATH"
 }
 
 verify :: service(manual) {
@@ -1529,7 +1533,7 @@ if fs.is_file("#{run.scratch_dir}/tests.failed") {
 
 - **Everything called inside the block is confined:** its commands, the procs it calls and the agents it calls. An agent's command-line tool reaches its vendor over the network, which `network []` takes away, so the call to `fixer` stays outside. That is also why `nightly` does not take the `sandbox` setting.
 - **A file carries the outcome out.** The run's directory is bound in every sandbox, so a command inside can leave a file there, and `fs.is_file` reads it after the block.
-- **Nesting tightens.** An inner `with sandbox(…)` meets the outer one: only what both network lists name, and only the paths both bind. It never widens it.
+- **Nesting tightens.** An inner `with sandbox(…)` meets the outer one: only what both network lists name, only the paths both bind, and only the variables both `env` lists name. It never widens it.
 
 Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [`with`](reference.md#412-with).
 
@@ -1568,6 +1572,7 @@ build_jail :: sandbox {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
+  env        "HOME", "PATH"
 }
 
 fixer :: claude.agent(
@@ -1741,6 +1746,7 @@ build_jail :: sandbox {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
+  env        "HOME", "PATH"
 }
 
 fixer :: claude.agent(
@@ -1976,6 +1982,7 @@ build_jail :: sandbox {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
+  env        "HOME", "PATH"
 }
 
 fixer :: claude.agent(
@@ -2267,6 +2274,7 @@ build_jail :: sandbox {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
+  env        "HOME", "PATH"
 }
 
 fixer :: claude.agent(
@@ -2513,6 +2521,7 @@ build_jail :: sandbox {
   network    [ ]
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
+  env        "HOME", "PATH"
 }
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
@@ -2780,7 +2789,7 @@ build_and_review :: proc(run: afkd.Run) {
 - `session=.per_item` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
 - The critic may read and run what it likes, but `deny` takes away editing and committing, so it can only judge.
 - `break` leaves the loop as soon as the verdict file exists. The run's directory is new for each attempt, so a verdict from an earlier attempt never counts.
-- The agents run inside a sandbox, through the service's `sandbox` setting. An agent's command-line tool needs the network and its own files, so this sandbox gives it the host's network and binds its configuration, unlike chapter 7's `build_jail`. The plugin's actions run in the plugin's own process, outside it.
+- The agents run inside a sandbox, through the service's `sandbox` setting. An agent's command-line tool needs the network and its own files, so this sandbox lets it reach its vendor's API and binds its configuration, unlike chapter 7's `build_jail`. It finds that configuration through the `HOME` the sandbox passes, and afkd starts it by name, through the `PATH`. The plugin's actions run in the plugin's own process, outside it.
 
 Full rules: [agents and replies](reference.md#7-agents-and-replies), [sessions](reference.md#75-sessions), [applying a sandbox](reference.md#82-applying-a-sandbox).
 
@@ -2821,6 +2830,7 @@ agent_jail :: sandbox {
             "/home/you/.rustup",
             "/home/you/.local/bin/",
             "/home/you/.local/share/claude/"
+  env "HOME", "PATH"
 }
 
 builder :: claude.agent(

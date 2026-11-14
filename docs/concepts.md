@@ -154,7 +154,8 @@ your config directory's `skills/`, or a plugin such as `@afkd/telegram`.
 ## Sandbox — the box the agent stays in
 
 A **sandbox** is a named confinement policy: what is readable, what is writable,
-which hosts and ports the network reaches. Attaching it to a region — `with sandbox(repo_only) { … }`
+which hosts and ports the network reaches, and which of the daemon's environment
+variables its commands get. Attaching it to a region — `with sandbox(repo_only) { … }`
 — confines *every* command inside that region, not just the agent's own.
 
 Confinement is **fail-closed by construction**. If a policy needs a confinement

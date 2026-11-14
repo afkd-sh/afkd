@@ -45,7 +45,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_app::bwrap_available;
+use afkd_app::{bwrap_available, bwrap_path};
 use afkd_bwrap::BwrapConfiner;
 use afkd_engine::context::RunToken;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
@@ -80,9 +80,13 @@ fn stack_of(entries: Vec<(&str, SettingsValue)>) -> SandboxStack {
     SandboxStack(vec![SandboxPolicy::new(tree)])
 }
 
-/// The confiner under test, starting each sandbox through the afkd binary this test built.
+/// The confiner under test, starting each sandbox through the afkd binary this test built and
+/// the `bwrap` the daemon would find.
 fn confiner() -> BwrapConfiner {
-    BwrapConfiner::new(Some(PathBuf::from(env!("CARGO_BIN_EXE_afkd"))))
+    BwrapConfiner::new(
+        Some(PathBuf::from(env!("CARGO_BIN_EXE_afkd"))),
+        bwrap_path(),
+    )
 }
 
 /// Runs `sh -c script` confined under `stack` (with `working_dir` folded into the

@@ -2,8 +2,8 @@
 //! and the only place the tool name `bwrap` appears. It translates an already composed and
 //! validated [`ResolvedPolicy`] into an argv prefix the spawn chokepoint prepends: afkd's own
 //! network launcher, `afkd sandbox-net`, which raises the network walls (ADR-0084), then
-//! `bwrap` for the filesystem and the process tree. The meet, the structural dirs and key
-//! validation all happened in `afkd-sandbox`.
+//! `bwrap` for the filesystem and the process tree, by the absolute path the daemon found it
+//! at. The meet, the structural dirs and key validation all happened in `afkd-sandbox`.
 //!
 //! It makes one narrow, read-only host probe: on a merged-/usr host binding `/usr` does
 //! not recreate the top-level `/bin`, `/lib`, `/lib64` and `/sbin` links, so a `/usr`-only
@@ -25,24 +25,27 @@ use std::path::{Path, PathBuf};
 
 use afkd_sandbox::{ConfinementError, Confiner, FsMode, LaunchPlan, ResolvedPolicy, NET_LAUNCHER};
 
-/// The `bwrap` program this backend prepends as the isolation launcher.
-const BWRAP: &str = "bwrap";
-
-/// The bwrap confinement backend: the afkd binary that launches a sandbox's network walls,
-/// and nothing else, so one instance is shared across the spawning threads.
+/// The bwrap confinement backend: the afkd binary that launches a sandbox's network walls
+/// and the `bwrap` it starts, and nothing else, so one instance is shared across the
+/// spawning threads.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BwrapConfiner {
     /// The afkd binary run as `afkd sandbox-net`, or `None` when it could not be found, in
     /// which case every sandbox fails closed.
     launcher: Option<PathBuf>,
+    /// The absolute path of `bwrap`, or `None` when it could not be found, in which case
+    /// every sandbox fails closed. By path, since the launcher runs with the sandbox's
+    /// environment, which may hold no `PATH` to find it by.
+    bwrap: Option<PathBuf>,
 }
 
 impl BwrapConfiner {
     /// A confiner whose sandboxes start through `launcher`, the afkd binary, which a sandbox
-    /// with a network list also gets bound read-only, for `afkd sandbox-connect`.
+    /// with a network list also gets bound read-only, for `afkd sandbox-connect`, and then
+    /// through `bwrap`, an absolute path.
     #[must_use]
-    pub fn new(launcher: Option<PathBuf>) -> Self {
-        Self { launcher }
+    pub fn new(launcher: Option<PathBuf>, bwrap: Option<PathBuf>) -> Self {
+        Self { launcher, bwrap }
     }
 }
 
@@ -52,20 +55,21 @@ impl Confiner for BwrapConfiner {
     /// | composed input | argv |
     /// |---|---|
     /// | always | `<afkd> sandbox-net`, the network's lists as `--list ENTRY…`, then `--` |
-    /// | always | `bwrap --die-with-parent --unshare-pid --proc /proc --dev /dev` |
+    /// | always | `<bwrap> --die-with-parent --unshare-pid --proc /proc --dev /dev` |
     /// | `fs (P, ReadOnly)` | `--ro-bind P P` |
     /// | `fs (P, ReadWrite)` | `--bind P P`, or `--dev-bind P P` at or under `/dev` |
     /// | a network list | `--ro-bind <afkd> <afkd>`, after every grant, so none hides it |
     /// | each host usrmerge symlink over a bound read-only root | `--symlink TARGET /<name>` |
     /// | always | `--` |
     ///
-    /// Deny by default: nothing is bound that is not an `fs` entry, and the sandbox has no
-    /// network of its own; the launcher's walls decide what it reaches.
+    /// `<afkd>` and `<bwrap>` are the paths the confiner was given. Deny by default: nothing is
+    /// bound that is not an `fs` entry, and the sandbox has no network of its own; the
+    /// launcher's walls decide what it reaches.
     ///
     /// # Errors
     ///
-    /// A [`ConfinementError`] when the confiner has no launcher: failing closed rather than
-    /// starting a sandbox whose network nothing walls.
+    /// A [`ConfinementError`] when the confiner has no launcher, failing closed rather than
+    /// starting a sandbox whose network nothing walls, or no `bwrap`.
     fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
         // - `--die-with-parent` is a PDEATHSIG on bwrap's own child only; it is not inherited
         //   across a fork, so a backgrounded or `setsid` grandchild would outlive us.
@@ -81,13 +85,15 @@ impl Confiner for BwrapConfiner {
                 "afkd cannot find its own binary, which starts every sandbox",
             ));
         };
+        let Some(bwrap) = &self.bwrap else {
+            return Err(ConfinementError::new("afkd cannot find bwrap on its PATH"));
+        };
         let launcher = launcher.to_string_lossy().into_owned();
         let mut argv: Vec<String> = vec![launcher.clone(), NET_LAUNCHER.to_owned()];
         argv.extend(policy.network.to_args());
+        argv.extend(["--".to_owned(), bwrap.to_string_lossy().into_owned()]);
         argv.extend(
             [
-                "--",
-                BWRAP,
                 "--die-with-parent",
                 "--unshare-pid",
                 "--proc",
@@ -279,6 +285,7 @@ mod tests {
         ResolvedPolicy {
             network: Network::default(),
             fs: fs.iter().map(|(p, m)| (PathBuf::from(p), *m)).collect(),
+            env: Vec::new(),
             memory: None,
             swap: None,
         }
@@ -287,9 +294,12 @@ mod tests {
     /// The afkd binary the tests' confiner launches through.
     const AFKD: &str = "/opt/afkd/afkd";
 
-    /// A confiner launching through [`AFKD`].
+    /// The `bwrap` the tests' confiner starts, where no search path would find it.
+    const BWRAP: &str = "/opt/bubble wrap/bin/bwrap";
+
+    /// A confiner launching through [`AFKD`] and [`BWRAP`].
     fn confiner() -> BwrapConfiner {
-        BwrapConfiner::new(Some(PathBuf::from(AFKD)))
+        BwrapConfiner::new(Some(PathBuf::from(AFKD)), Some(PathBuf::from(BWRAP)))
     }
 
     /// The argv `BwrapConfiner` produces for `policy`.
@@ -320,7 +330,7 @@ mod tests {
             AFKD,
             "sandbox-net",
             "--",
-            "bwrap",
+            BWRAP,
             "--die-with-parent",
             "--unshare-pid",
             "--proc",
@@ -415,7 +425,7 @@ mod tests {
             ..resolved(&[("/opt", FsMode::ReadWrite), ("/usr", FsMode::ReadOnly)])
         };
         let argv = launcher_for(&policy);
-        let bwrap = argv.iter().position(|a| a == "bwrap").expect("bwrap runs");
+        let bwrap = argv.iter().position(|a| a == BWRAP).expect("bwrap runs");
         assert_eq!(
             argv[..bwrap],
             [
@@ -446,13 +456,21 @@ mod tests {
     }
 
     #[test]
-    fn a_confiner_without_its_launcher_fails_closed() {
-        assert_eq!(
-            BwrapConfiner::new(None).confine(&resolved(&[("/usr", FsMode::ReadOnly)])),
-            Err(ConfinementError::new(
-                "afkd cannot find its own binary, which starts every sandbox"
-            ))
-        );
+    fn a_confiner_without_its_launcher_or_bwrap_fails_closed() {
+        let own = "afkd cannot find its own binary, which starts every sandbox";
+        let no_bwrap = "afkd cannot find bwrap on its PATH";
+        for (launcher, bwrap, why) in [
+            (None, Some(BWRAP), own),
+            (None, None, own),
+            (Some(AFKD), None, no_bwrap),
+        ] {
+            let (launcher, bwrap) = (launcher.map(PathBuf::from), bwrap.map(PathBuf::from));
+            assert_eq!(
+                BwrapConfiner::new(launcher, bwrap)
+                    .confine(&resolved(&[("/usr", FsMode::ReadOnly)])),
+                Err(ConfinementError::new(why))
+            );
+        }
     }
 
     #[test]
@@ -556,6 +574,7 @@ mod tests {
         let policy = ResolvedPolicy {
             network: Network::default(),
             fs: fs.iter().map(|(p, m)| (p.clone(), *m)).collect(),
+            env: Vec::new(),
             memory: None,
             swap: None,
         };

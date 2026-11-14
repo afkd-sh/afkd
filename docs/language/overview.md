@@ -1736,7 +1736,7 @@ A sandbox confines what commands and agents can reach. `with` runs a block insid
 
 ### Sandboxes
 
-`name :: sandbox { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. The service setting `sandbox name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or `afkd lint` reports it.
+`name :: sandbox { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. `env` names the daemon's environment variables its commands and agents get, and they get no others, beside what the config sets for the run. The service setting `sandbox name` confines every slot, agent calls included. Keep the service's `work_dir` under a bound path, or `afkd lint` reports it.
 
 ```afk
 import "afkd"
@@ -1749,6 +1749,7 @@ repo_jail :: sandbox {
   network    "localhost:*"
   read_write REPO
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
+  env        "HOME", "PATH"
 }
 
 fixer :: claude.agent(timeout=1h)
@@ -1786,6 +1787,7 @@ offline :: sandbox {
   network    [ ]
   read_write "/srv/app"
   read_only  "/usr/", "/opt/cargo/"
+  env        "CARGO_HOME", "PATH"
 }
 
 build :: service(manual) {
@@ -1889,6 +1891,7 @@ repo_jail :: sandbox {
   network    "localhost:*"
   read_write REPO
   read_only  "/usr/"
+  env        "HOME", "PATH"
 }
 
 release_check :: service(manual) {

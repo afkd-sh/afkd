@@ -61,7 +61,7 @@ pub(crate) use claims::set_claim_journal;
 pub use claims::FileClaimJournal;
 pub(crate) use confinement::joined_confiner;
 pub use confinement::{
-    bwrap_available, select_confiner, ConfinementUnavailable, ConfinerSelection,
+    bwrap_available, bwrap_path, select_confiner, ConfinementUnavailable, ConfinerSelection,
 };
 pub(crate) use daemonlog::DaemonLog;
 pub use due::FileDueJournal;

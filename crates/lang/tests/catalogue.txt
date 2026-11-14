@@ -2491,6 +2491,12 @@ daemon.afk:4:5: error: "GH-TOKEN" is not an environment variable name
     ^^^^^^^^^^
   note: a name is letters, digits and _, not starting with a digit
   hint: write GH_TOKEN
+== settings/env_list_name ==
+daemon.afk:3:21: error: "GH-TOKEN" is not an environment variable name
+  env     [ "HOME", "GH-TOKEN" ]
+                    ^^^^^^^^^^
+  note: a name is letters, digits and _, not starting with a digit
+  hint: write "GH_TOKEN"
 == settings/mismatch ==
 daemon.afk:2:12: error: expected int, found str
   capacity "4"

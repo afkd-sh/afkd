@@ -1,0 +1,51 @@
+// case: check
+// spec: 10.1, 10.2
+// A sandbox's `env` lists the names of the daemon's environment variables its commands and
+// agents get, a constant's and a lone name too, lowercase and a leading `_` included. `env`
+// alone does not satisfy the rule that a sandbox sets one of network, read_only and
+// read_write, and `env []` passes none. An inner `with sandbox(…)` that sets no `env` takes
+// the outer one's names.
+import "afkd"; import "service:manual"
+
+REPO     :: "/home/user/Projects/リポジトリ"
+JAIL_ENV :: [ "HOME", "PATH", "LANG" ]
+
+repo_jail :: sandbox {
+  network    [ "api.anthropic.com:443", "github.com:22" ]
+  read_write REPO
+  read_only  "/usr", "/etc"
+  env        JAIL_ENV + [ "CLAUDE_CODE_OAUTH_TOKEN", "http_proxy", "_AFKD_LOCAL" ]
+}
+
+pathed :: sandbox {
+  network [ ]
+  env     "PATH"
+}
+
+bare :: sandbox {
+  read_only "/srv/déploiement"
+  env       [ ]
+}
+
+offline :: sandbox {
+  network [ ]
+}
+
+build :: service(manual) {
+  work_dir REPO
+  sandbox  repo_jail
+  env      { DEPLOY_REGION: "大阪" }
+
+  on_run proc(run: afkd.Run) {
+    $ cargo build
+    with sandbox(offline) {
+      $ cargo test --offline -- "大きな入力"
+    }
+    with sandbox(pathed) {
+      $ env
+    }
+    with sandbox(bare) {
+      $ /usr/bin/env
+    }
+  }
+}

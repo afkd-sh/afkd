@@ -7,7 +7,9 @@
 //! The invariant: every sandbox attachment is a ceiling for everything nested inside it,
 //! and the effective policy at a spawn is the meet of every attachment in its chain, so
 //! composition can only restrict, never widen. The meet is per axis, commutative and
-//! associative, so the stack's order serves only diagnostics.
+//! associative, so the stack's order serves only diagnostics. The axes are the network,
+//! the filesystem grant, the memory and swap ceilings, and `env`, the names of the
+//! daemon's environment variables a confined process may be given.
 
 #![deny(clippy::expect_used)]
 #![cfg_attr(
@@ -39,6 +41,9 @@ const KEY_READ_WRITE: &str = "read_write";
 const KEY_MEMORY: &str = "memory";
 /// The `swap` ceiling key, a size as `memory` is.
 const KEY_SWAP: &str = "swap";
+/// The `env` intent key: a list of the names of the daemon's environment variables a
+/// confined process may be given.
+const KEY_ENV: &str = "env";
 
 /// The intent keys an attachment may declare; anything else is an unknown-key
 /// [`PolicyError`].
@@ -46,6 +51,7 @@ const ALLOWED_KEYS: &[&str] = &[
     KEY_NETWORK,
     KEY_READ_ONLY,
     KEY_READ_WRITE,
+    KEY_ENV,
     KEY_MEMORY,
     KEY_SWAP,
 ];
@@ -162,12 +168,15 @@ pub enum FsMode {
 }
 
 /// A composed, validated, canonical policy, the output of [`compose`]. Deny by default:
-/// any path absent from [`fs`](Self::fs) is invisible. `fs` already includes the
-/// structural dirs forced read-write, sorted by path with one entry per path, and
-/// `network` is the meet of every list.
+/// any path absent from [`fs`](Self::fs) is invisible, and any of the daemon's environment
+/// variables absent from [`env`](Self::env) is not passed on. `fs` already includes the
+/// structural dirs forced read-write, sorted by path with one entry per path, `network` is
+/// the meet of every list, and `env` the names every level that sets it lists, sorted
+/// without repeats.
 ///
 /// The two ceilings are not the confiner's: the spawn chokepoint enforces them with a
-/// cgroup of the child's own, so a backend ignores them.
+/// cgroup of the child's own, so a backend ignores them. Nor is `env`, which names what the
+/// child's environment may take from the daemon's, not what a backend binds or blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedPolicy {
     /// The composed network.
@@ -175,17 +184,20 @@ pub struct ResolvedPolicy {
     /// The composed filesystem grant, `(path, mode)` sorted by path; any path absent is
     /// invisible.
     pub fs: Vec<(PathBuf, FsMode)>,
+    /// The names of the daemon's environment variables passed on: those every level that
+    /// sets `env` lists, none when no level sets it.
+    pub env: Vec<String>,
     /// The composed memory ceiling in bytes, or `None` when no level sets one.
     pub memory: Option<u64>,
     /// The composed swap ceiling in bytes, or `None` when no level sets one.
     pub swap: Option<u64>,
 }
 
-/// An attachment that failed intent validation: an unknown key, a bad `network` entry, a
-/// bad size or a non-string path, or at spawn a `@{run:KEY}` path this run has no value
-/// for. The offline, load-time failure class but for that last one, distinct from a
-/// backend's [`ConfinementError`] when a well-formed policy cannot be honoured on this
-/// platform.
+/// An attachment that failed intent validation: an unknown key, a bad `network` entry, an
+/// `env` entry that is not a variable's name, a bad size or a non-string path, or at spawn
+/// a `@{run:KEY}` path this run has no value for. The offline, load-time failure class but
+/// for that last one, distinct from a backend's [`ConfinementError`] when a well-formed
+/// policy cannot be honoured on this platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyError {
     /// Human-readable description of what is malformed.
@@ -255,9 +267,10 @@ pub trait Confiner: Send + Sync {
 /// # Errors
 ///
 /// A [`PolicyError`] if any attachment declares an unknown key or a non-repeatable one
-/// twice, a bad `network` entry, a size that is not one, a value that is not a single
-/// string where one is expected, or a path key with no path value; and, at line `0`, if a
-/// `@{run:KEY}` path names a key this run's context has no value for.
+/// twice, a bad `network` entry, an `env` entry that is not a variable's name, a size that
+/// is not one, a value that is not a single string where one is expected, or a path key
+/// with no path value; and, at line `0`, if a `@{run:KEY}` path names a key this run's
+/// context has no value for.
 pub fn compose(
     stack: &SandboxStack,
     dirs: &SpawnDirs,
@@ -276,6 +289,7 @@ pub fn compose(
 
     let network = meet_network(&levels);
     let mut fs = meet_fs(&levels);
+    let env = meet_env(&levels);
     let memory = meet_ceiling(&levels, |l| l.memory);
     let swap = meet_ceiling(&levels, |l| l.swap);
 
@@ -285,6 +299,7 @@ pub fn compose(
     Ok(Some(ResolvedPolicy {
         network,
         fs: fs.into_iter().collect(),
+        env,
         memory,
         swap,
     }))
@@ -392,6 +407,9 @@ struct LevelPolicy {
     /// The level's declared fs prefixes, or `None` if it set no fs line, so it inherits.
     /// Lifted for a spawn, its `@{run:KEY}` paths are already bound, so they are concrete.
     fs: Option<Vec<(PathBuf, FsMode)>>,
+    /// The level's `env` names, or `None` if it did not set the axis; `env []` is `Some`
+    /// of none.
+    env: Option<Vec<String>>,
     /// The level's `memory` ceiling in bytes, or `None` if it did not set one.
     memory: Option<u64>,
     /// The level's `swap` ceiling in bytes, or `None` if it did not set one.
@@ -410,6 +428,7 @@ impl LevelPolicy {
             .map_err(|e| PolicyError::new(e.problem, e.line))?;
 
         let network = network_entries(tree)?;
+        let env = env_names(tree)?;
 
         let ro = string_list(tree, KEY_READ_ONLY)?;
         let rw = string_list(tree, KEY_READ_WRITE)?;
@@ -430,6 +449,7 @@ impl LevelPolicy {
         Ok(Self {
             network,
             fs,
+            env,
             memory,
             swap,
         })
@@ -452,6 +472,23 @@ fn network_entries(tree: &SettingsTree) -> Result<Option<Vec<NetworkEntry>>, Pol
         })
         .collect::<Result<_, _>>()
         .map(Some)
+}
+
+/// The `env` names of a level, `None` when it sets none, `Some` of none for `env []`. The
+/// language already refuses an entry that is not a variable's name, by the same rule, so
+/// this is the chokepoint's own defence.
+fn env_names(tree: &SettingsTree) -> Result<Option<Vec<String>>, PolicyError> {
+    let Some(entry) = tree.entries().iter().find(|e| e.key == KEY_ENV) else {
+        return Ok(None);
+    };
+    let names = tree.list(KEY_ENV);
+    match names.iter().find(|name| !afkd_lang::is_env_name(name)) {
+        Some(bad) => Err(PolicyError::new(
+            format!("env entry `{bad}` is not an environment variable name"),
+            entry.line,
+        )),
+        None => Ok(Some(names)),
+    }
 }
 
 /// A size key's bytes, or `None` if absent; an error if it is not one size. The language
@@ -525,6 +562,20 @@ fn resolve_level_fs(read_only: &[String], read_write: &[String]) -> Vec<(PathBuf
 /// all pass; with none set, nothing is reached.
 fn meet_network(levels: &[LevelPolicy]) -> Network {
     Network::of(levels.iter().filter_map(|l| l.network.clone()).collect())
+}
+
+/// The env meet: the names every level that sets `env` lists, sorted without repeats; with
+/// none set, none. A level silent on `env` inherits, as it does on the network and the paths.
+fn meet_env(levels: &[LevelPolicy]) -> Vec<String> {
+    let mut lists = levels.iter().filter_map(|l| l.env.as_deref());
+    let Some(first) = lists.next() else {
+        return Vec::new();
+    };
+    let mut names: BTreeSet<&String> = first.iter().collect();
+    for list in lists {
+        names.retain(|name| list.contains(name));
+    }
+    names.into_iter().cloned().collect()
 }
 
 /// A ceiling's meet: the min over the levels that set it, else `None`, so a nested
@@ -1045,6 +1096,7 @@ mod tests {
             let expected = ResolvedPolicy {
                 network: network_of(network),
                 fs: fs.into_iter().map(|(p, m)| (PathBuf::from(p), m)).collect(),
+                env: Vec::new(),
                 memory: None,
                 swap: None,
             };
@@ -1260,6 +1312,7 @@ mod tests {
             let expected = ResolvedPolicy {
                 network: network_of(&[&["localhost:*"]]),
                 fs: vec![(PathBuf::from("/work"), FsMode::ReadWrite)],
+                env: Vec::new(),
                 memory,
                 swap,
             };
@@ -1268,6 +1321,95 @@ mod tests {
                 let stack = SandboxStack(order.iter().map(|&i| levels[i].clone()).collect());
                 let composed = compose(&stack, &dirs).expect(label);
                 assert_eq!(composed.as_ref(), Some(&expected), "{label} {order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn env_meets_as_the_lists_the_levels_set() {
+        let env = |names: &[&str]| {
+            attach(vec![
+                ("network", list(&["api.anthropic.com:443"]), 1),
+                ("env", list(names), 2),
+            ])
+        };
+        let silent = || attach(vec![("read_write", scalar("/srv/déploiement/リポ"), 1)]);
+        // (label, levels outer to inner, the names passed on). The meet is commutative, so
+        // every row also composes the same with its levels reversed.
+        let cases: Vec<(&str, Vec<SandboxPolicy>, &[&str])> = vec![
+            ("no level sets env passes nothing", vec![silent()], &[]),
+            (
+                "no level of two sets env passes nothing",
+                vec![silent(), attach(vec![("network", list(&[]), 1)])],
+                &[],
+            ),
+            (
+                "one level passes what it lists, a repeat folded",
+                vec![env(&[
+                    "PATH",
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                    "LC_ALL",
+                    "_PRIVATE",
+                    "http_proxy",
+                    "PATH",
+                ])],
+                &[
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                    "LC_ALL",
+                    "PATH",
+                    "_PRIVATE",
+                    "http_proxy",
+                ],
+            ),
+            (
+                "a lone name is a list of one",
+                vec![attach(vec![
+                    ("network", list(&[]), 1),
+                    ("env", scalar("PATH"), 2),
+                ])],
+                &["PATH"],
+            ),
+            (
+                "an empty list passes nothing whatever another lists",
+                vec![env(&["HOME", "PATH"]), env(&[])],
+                &[],
+            ),
+            (
+                "a level silent on env inherits",
+                vec![env(&["HOME", "PATH"]), silent()],
+                &["HOME", "PATH"],
+            ),
+            (
+                "a name only the inner of two lists is not passed",
+                vec![env(&["PATH"]), env(&["PATH", "CLAUDE_CODE_OAUTH_TOKEN"])],
+                &["PATH"],
+            ),
+            (
+                "both list: only the names both list",
+                vec![
+                    env(&["HOME", "PATH", "GH_TOKEN"]),
+                    env(&["PATH", "INNER_ONLY"]),
+                ],
+                &["PATH"],
+            ),
+            (
+                "three levels pass what all three list",
+                vec![
+                    env(&["HOME", "LANG", "PATH", "CLAUDE_CODE_OAUTH_TOKEN"]),
+                    silent(),
+                    env(&["LANG", "PATH", "CLAUDE_CODE_OAUTH_TOKEN"]),
+                    env(&["PATH", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"]),
+                ],
+                &["CLAUDE_CODE_OAUTH_TOKEN", "PATH"],
+            ),
+        ];
+        for (label, levels, passed) in cases {
+            let reversed: Vec<_> = levels.iter().rev().cloned().collect();
+            for stack in [levels, reversed] {
+                let composed = compose(&SandboxStack(stack), &SpawnDirs::default())
+                    .expect(label)
+                    .expect(label);
+                assert_eq!(composed.env, passed, "{label}");
             }
         }
     }
@@ -1364,6 +1506,33 @@ mod tests {
                 SpawnDirs::default(),
                 "invalid sandbox policy (line 4): setting `swap` is set more than once \
                  (line 3 already set it); keep one",
+                4,
+                true,
+            ),
+            (
+                "an env entry that is not a name",
+                attach(vec![
+                    ("network", list(&[]), 1),
+                    ("env", list(&["HOME", "GH-TOKEN", "$PATH"]), 3),
+                ]),
+                SpawnDirs::default(),
+                "invalid sandbox policy (line 3): env entry `GH-TOKEN` is not an environment \
+                 variable name",
+                3,
+                true,
+            ),
+            // `env` is one list, so a second line could only have meant a replacement, as
+            // for `network`.
+            (
+                "a repeated env",
+                attach(vec![
+                    ("env", list(&["HOME", "PATH"]), 2),
+                    ("network", list(&[]), 3),
+                    ("env", list(&["PATH"]), 4),
+                ]),
+                SpawnDirs::default(),
+                "invalid sandbox policy (line 4): setting `env` is set more than once \
+                 (line 2 already set it); keep one",
                 4,
                 true,
             ),

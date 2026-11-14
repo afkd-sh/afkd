@@ -1,0 +1,68 @@
+// case: fail
+// spec: 10.1
+// Each entry of a sandbox's `env` is a variable's name, letters, digits and `_` not starting
+// with a digit, quoted as a string: the hint writes the name meant, a shell's `$` and braces
+// dropped, an unclosed one too, or points at an example when no letter or digit is left, and
+// a constant's entries are judged as the list's own. `env` is one list, so a second `env`
+// line is set twice, and it does not count as one of network, read_only and read_write, so
+// a sandbox setting only `env` sets none of them.
+import "afkd"; import "service:manual"
+
+BAD_ENV :: [ "HOME", "LC-ALL" ]
+
+dashed :: sandbox {
+  network [ ]
+  env     [ "HOME", "GH-TOKEN" ] // error: "GH-TOKEN" is not an environment variable name // note: a name is letters, digits and _, not starting with a digit // hint: write "GH_TOKEN"
+}
+
+digit :: sandbox {
+  network [ ]
+  env     "1PASSWORD" // error: "1PASSWORD" is not an environment variable name // hint: write "_1PASSWORD"
+}
+
+read :: sandbox {
+  network [ ]
+  env     [ "$HOME", "${PATH}" ] // error: "$HOME" is not an environment variable name // hint: write "HOME" // error: "${PATH}" is not an environment variable name // hint: write "PATH"
+}
+
+empty :: sandbox {
+  network [ ]
+  env     [ "" ] // error: "" is not an environment variable name // hint: write a name, as "HOME"
+}
+
+spaced :: sandbox {
+  network [ ]
+  env     [ "LC ALL", "日本" ] // error: "LC ALL" is not an environment variable name // hint: write "LC_ALL" // error: "日本" is not an environment variable name // hint: write a name, as "HOME"
+}
+
+unquoted :: sandbox {
+  network [ ]
+  env     [ HOME ] // error: unknown name "HOME" // hint: a string is quoted: "HOME"
+}
+
+constant :: sandbox {
+  network [ ]
+  env     BAD_ENV // error: "LC-ALL" is not an environment variable name // hint: write "LC_ALL"
+}
+
+twice :: sandbox {
+  network [ ]
+  env     [ "HOME", "PATH" ]
+  env     [ "PATH" ] // error: setting "env" is set twice // note: the first is here (daemon.afk:50) // hint: remove one of them
+}
+
+unclosed :: sandbox {
+  network [ ]
+  env     [ "${PATH" ] // error: "${PATH" is not an environment variable name // hint: write "PATH"
+}
+
+only_env :: sandbox { // error: sandbox "only_env" sets none of network, read_only and read_write // hint: set at least one of them
+  env [ "PATH" ]
+}
+
+build :: service(manual) {
+  sandbox dashed
+  on_run proc(run: afkd.Run) {
+    $ echo "環境 ✓"
+  }
+}

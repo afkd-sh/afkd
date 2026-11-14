@@ -114,15 +114,18 @@ welcome :: service(interval) {
 // ===========================================================================
 // SANDBOX - a reusable confinement policy.
 // ===========================================================================
-// A sandbox names WHAT to confine, never HOW: the `network` entries it reaches and the
-// `read_only`/`read_write` paths, enforced by the platform backend. Paths MUST be
-// absolute. Every sandbox binds the run's own scratch directory ($AFKD_SCRATCH_DIR)
-// read-write on its own, so it is never listed.
+// A sandbox names WHAT to confine, never HOW: the `network` entries it reaches, the
+// `read_only`/`read_write` paths and the `env` names of the daemon's environment
+// variables it passes on, enforced by the platform backend. A confined command gets
+// no other of the daemon's variables. Paths MUST be absolute. Every sandbox binds the
+// run's own scratch directory ($AFKD_SCRATCH_DIR) read-write on its own, so it is
+// never listed.
 //
 // repo_only :: sandbox {
 //   network    [ ]                         // no network at all
 //   read_write "/REPLACE_ME/project"        // the working tree is writable
 //   read_only  "/usr", "/etc/ssl"           // toolchain + TLS roots, read-only
+//   env        "HOME", "PATH"               // the daemon's variables a command gets
 // }
 
 // ===========================================================================

@@ -4,9 +4,10 @@
 //! Two layers:
 //!
 //! - **Live (gated):** the setting genuinely confines `on_start` / `on_run` through the
-//!   production `afkd` supervised-run lifecycle. Gated on `bwrap` + usable unprivileged
+//!   production `afkd` supervised-run lifecycle, and a confined line gets only the daemon's
+//!   environment variables its sandbox passes on. Gated on `bwrap` + usable unprivileged
 //!   user namespaces (skips loudly otherwise, exactly like
-//!   `crates/app/tests/live_bwrap_confinement.rs`); the always-on structural wiring test
+//!   `crates/cli/tests/live_bwrap_confinement.rs`); the always-on structural wiring test
 //!   (`afkd_engine`'s `lifecycle_bodies_run_under_the_service_sandbox`) plus that confiner
 //!   suite carry the non-gated proof.
 //!
@@ -166,6 +167,160 @@ fn service_sandbox_property_confines_on_start_and_on_run() {
             !leak.join(format!("{slot}.leak")).exists(),
             "an out-of-grant write leaked from `{slot}` — confinement breach"
         );
+    }
+}
+
+/// A confined `$` line gets none of the daemon's environment variables but the ones its
+/// sandbox stack passes on, beside what the config sets for the run, the service's `env` and
+/// afkd's own `AFKD_SCRATCH_DIR`: nothing with no `env`, the daemon's `PATH` where `env`
+/// lists it and not a listed name the daemon lacks, and in two sandboxes only the names both
+/// list. The same run's unconfined line still gets the daemon's whole environment. The
+/// daemon holds two names only one level each lists, so a leak of either would show.
+#[test]
+fn a_sandbox_passes_only_the_variables_it_names() {
+    if !can_confine() {
+        return;
+    }
+    let home = tempfile::TempDir::new().expect("home dir");
+    let afkd = config_dir(home.path());
+    std::fs::create_dir_all(&afkd).expect("mk the config dir");
+    let work = home.path().join("work — 作業");
+    std::fs::create_dir_all(&work).expect("mk work");
+    assert_eq!(std::env::var_os("AFKD_E2E_UNSET"), None, "nothing sets it");
+    // `inner` binds the paths `outer` does: every sandbox also binds the run's scratch dir,
+    // so one that named no path would meet the outer's down to that dir alone.
+    let config = format!(
+        r#"import "afkd"; import "service:interval"
+
+JAIL_RO :: [ "/usr", "/etc/ssl" ]
+WORK    :: "{work}"
+
+bare :: sandbox {{
+  network    []
+  read_only  JAIL_RO
+  read_write WORK
+}}
+
+pathed :: sandbox {{
+  network    []
+  read_only  JAIL_RO
+  read_write WORK
+  env        [ "PATH", "AFKD_E2E_UNSET" ]
+}}
+
+outer :: sandbox {{
+  network    []
+  read_only  JAIL_RO
+  read_write WORK
+  env        [ "PATH", "AFKD_E2E_OUTER_ONLY" ]
+}}
+
+inner :: sandbox {{
+  network    []
+  read_only  JAIL_RO
+  read_write WORK
+  env        [ "PATH", "AFKD_E2E_INNER_ONLY" ]
+}}
+
+printer :: service(interval) {{
+  every    200ms
+  work_dir WORK
+  env {{ DEPLOY_REGION: "大阪 — ✓" }}
+
+  on_run proc(run: afkd.Run) {{
+    match sh("test ! -f done.marker") {{
+      .ok(_) => {{
+        $ /usr/bin/env -0 > open.env
+        with sandbox(bare) {{
+          $ /usr/bin/env -0 > bare.env
+        }}
+        with sandbox(pathed) {{
+          $ /usr/bin/env -0 > pathed.env
+        }}
+        with sandbox(outer) {{
+          with sandbox(inner) {{
+            $ /usr/bin/env -0 > nested.env
+          }}
+        }}
+        $ touch done.marker
+      }}
+      .err(_) => {{ }}
+    }}
+  }}
+}}
+"#,
+        work = work.display(),
+    );
+    std::fs::write(afkd.join("daemon.afk"), &config).expect("write config");
+
+    let out = run_observing_with_env(
+        home.path(),
+        &[
+            ("AFKD_E2E_OUTER_ONLY", "outer — 外"),
+            ("AFKD_E2E_INNER_ONLY", "inner — 内"),
+        ],
+        "work — 作業/done.marker",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // What each line's shell sets for itself is not the daemon's, so it is set aside.
+    let read = |name: &str| -> std::collections::BTreeMap<String, String> {
+        let bytes = std::fs::read(work.join(name)).expect("the line wrote its environment");
+        String::from_utf8(bytes)
+            .expect("UTF-8 variables")
+            .split_terminator('\0')
+            .map(|pair| pair.split_once('=').expect("NAME=value"))
+            .filter(|(key, _)| !["PWD", "OLDPWD", "SHLVL", "_"].contains(key))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect()
+    };
+    let open = read("open.env");
+    for (name, value) in [
+        ("AFKD_E2E_OUTER_ONLY", "outer — 外"),
+        ("AFKD_E2E_INNER_ONLY", "inner — 内"),
+        ("DEPLOY_REGION", "大阪 — ✓"),
+    ] {
+        // Names only: the daemon's own environment may hold a credential.
+        assert_eq!(
+            open.get(name).map(String::as_str),
+            Some(value),
+            "{:?}",
+            open.keys().collect::<Vec<_>>()
+        );
+    }
+    let scratch = open
+        .get("AFKD_SCRATCH_DIR")
+        .expect("the run's scratch dir")
+        .clone();
+    let config_set = [
+        ("AFKD_SCRATCH_DIR", scratch.as_str()),
+        ("DEPLOY_REGION", "大阪 — ✓"),
+    ];
+    let path = std::env::var("PATH").expect("the daemon's PATH");
+    for (file, daemon) in [
+        ("bare.env", &[][..]),
+        ("pathed.env", &[("PATH", path.as_str())][..]),
+        ("nested.env", &[("PATH", path.as_str())][..]),
+    ] {
+        let expected: std::collections::BTreeMap<String, String> = config_set
+            .iter()
+            .chain(daemon)
+            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        let got = read(file);
+        // Names first, so a leak shows which of the daemon's variables leaked and never
+        // their values, which may be a credential.
+        assert_eq!(
+            got.keys().collect::<Vec<_>>(),
+            expected.keys().collect::<Vec<_>>(),
+            "{file}"
+        );
+        assert_eq!(got, expected, "{file}");
     }
 }
 

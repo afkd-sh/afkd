@@ -6,9 +6,10 @@
 //! seam.
 //!
 //! A redirected home drops the operator's `~/.codex/config.toml`, the right default for a
-//! daemon. Auth must still reach it: an API key in the environment passes through, while
-//! a saved login is symlinked in, which puts a credential inside agent-reachable scratch,
-//! so prefer the key when the service is confined.
+//! daemon. Auth must still reach it: an API key in the daemon's environment passes through,
+//! inside a sandbox only when its `env` lists the key's name, while a saved login is
+//! symlinked in, which puts a credential inside agent-reachable scratch, so prefer a key the
+//! sandbox lists when the service is confined.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
