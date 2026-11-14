@@ -132,6 +132,7 @@ pub mod manifest;
 pub mod naming;
 pub mod package;
 pub mod parser;
+mod positionals;
 pub mod printer;
 pub mod re;
 pub mod reply;

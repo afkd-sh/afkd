@@ -10,7 +10,7 @@ report :: proc(found: bool) {
   $ echo found=#{found}
 }
 
-ship :: proc(t: Target, m: Map[int], site: Site, names: List[str]) {
+ship :: proc(t: Target, m: Map[int], site: Site, ~names: List[str]) {
   counts := { staging: 1, production: 2 }
   if has_key(counts, t) {
     $ echo #{counts[t] ?? 0}

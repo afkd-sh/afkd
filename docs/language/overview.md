@@ -442,16 +442,16 @@ announce :: proc(
   title: str,
   attempt: int,
   took: duration,
-  passed: bool,
-  tags: List[str],
-  owners: Map[str],
+  ~passed: bool,
+  ~tags: List[str],
+  ~owners: Map[str],
 ) {
   $ echo #{title} #{attempt} #{took} #{passed} #{len(tags)} #{owners["blog"] ?? "nobody"}
 }
 
 release :: service(manual) {
   on_run proc(run: afkd.Run) {
-    announce("v1.4", 2, 90s, true, [ "release", "web" ], OWNERS)
+    announce("v1.4", 2, 90s, passed=true, tags=[ "release", "web" ], owners=OWNERS)
   }
 }
 ```

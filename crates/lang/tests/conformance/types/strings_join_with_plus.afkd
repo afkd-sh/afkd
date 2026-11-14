@@ -11,7 +11,7 @@ join :: proc(a: str, b: str) -> str {
   a + b
 }
 
-joins :: proc(first: str, last: str, name: str, n: int, key: str) {
+joins :: proc(first: str, last: str, name: str, ~n: int, ~key: str) {
   full: str = first + " " + last
   same: bool = "a" + first == last
   label := name + "-日本 🦀"

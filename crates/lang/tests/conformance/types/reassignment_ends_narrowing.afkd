@@ -10,7 +10,7 @@ maybe :: proc() -> str? {
   nil
 }
 
-again :: proc(x: str?, n: int?, box: Box?, other: Box?) {
+again :: proc(x: str?, n: int?, box: Box?, ~other: Box?) {
   if x != nil {
     $ echo #{x}
     x = maybe()

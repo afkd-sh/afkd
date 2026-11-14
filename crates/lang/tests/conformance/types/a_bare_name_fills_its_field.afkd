@@ -44,7 +44,7 @@ uploads :: proc(paths: List[str]) -> List[Upload] {
   out
 }
 
-same :: proc(c: Check, name: str, ok: bool, log: str) -> bool {
+same :: proc(c: Check, name: str, ok: bool, ~log: str) -> bool {
   if c == Check{ name, ok, log } {
     return true
   }
@@ -55,6 +55,6 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     c := run_check("café — カフェ")
     d := either_order("api", c.ok)
-    $ echo "#{same(c, d.name, d.ok, d.log)} #{len(uploads([ "a b", "ü" ]))}"
+    $ echo "#{same(c, d.name, d.ok, log=d.log)} #{len(uploads([ "a b", "ü" ]))}"
   }
 }

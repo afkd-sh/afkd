@@ -1,0 +1,80 @@
+// case: fail
+// spec: 8.1, 18.3
+// A proc or a proc type takes at most three positional parameters, a defaulted one
+// counted and a `~` one never: once per proc at its name, once per proc type at the name
+// it is the type of, through a `?`, and where it starts when nested with no name. A slot
+// written in place has the signature its kind or its schema sets, so it is not counted.
+import "afkd"
+import "@test/kanban"
+
+KANBAN_BOARD   :: "b0ard1d"
+KANBAN_API_KEY :: "k"
+KANBAN_TOKEN   :: "t"
+
+sync_dir :: proc(from: str, to: str, mode: str) {
+  $ rsync -#{mode} #{from} #{to}
+}
+
+release :: proc(tag: str, site: str, dir: str, ~notes: List[str] = [ ], ~dry := false, ~via: str) {
+  $ echo #{tag} #{site} #{dir} #{len(notes)} #{dry} #{via}
+}
+
+ship :: proc(t: str, m: Map[int], site: str, names: List[str]) { // warning: `ship` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+  $ echo "#{t} → #{site} 日本" #{len(m)} #{len(names)}
+}
+
+retry :: proc(cmd: str, dir: str, tries: int, pause := 5s) { // warning: `retry` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+  $ echo #{cmd} #{dir} #{tries} #{pause}
+}
+
+deploy :: proc(host: str) {
+  announce :: proc(host: str, tag: str, site: str, owner: str) { // warning: `announce` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+    $ echo "#{owner} ships #{tag} to #{site} on #{host} — ñandú"
+  }
+  announce(host, "v1.4", "例え.example.com", "Zoë")
+}
+
+Step :: proc(dir: str, tag: str, site: str, dry: bool) -> bool // warning: `Step` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+
+Hook :: proc(dir: str, tag: str, site: str, ~dry: bool = _)
+
+walk :: proc(
+  root: str,
+  step: proc(a: str, b: str, c: str, d: str)?, // warning: `step` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+  steps: List[proc(a: str, b: str, c: str, d: str)], // warning: a proc type takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+) {
+  $ echo "#{root} #{len(steps)} #{step != nil}"
+}
+
+Job :: struct {
+  name: str,
+  run:  proc(a: str, b: str, c: str, d: str) -> bool, // warning: `run` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+}
+
+Ship_Hook :: schema {
+  host:    str,
+  on_ship: proc(a: str, b: str, c: str, d: str), // warning: `on_ship` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+}
+
+staging :: Ship_Hook {
+  host "ステージング.example.com"
+  on_ship proc(a: str, b: str, c: str, d: str) {
+    $ echo "#{a} #{b} #{c} #{d}"
+  }
+}
+
+develop :: service(kanban) {
+  board        KANBAN_BOARD
+  api_key      KANBAN_API_KEY
+  token        KANBAN_TOKEN
+  pick_from    "Up for Grabs"
+  every        1m~3m
+  max_attempts 3
+
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ echo working on #{card.title} #{card.id}
+  }
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    $ echo "#{card.title} landed in #{outcome.duration} ✓"
+  }
+}

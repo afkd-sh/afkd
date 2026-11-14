@@ -107,7 +107,7 @@ prompt :: proc(name: str) -> str {
 }
 
 // Builds, then critiques, up to three times.
-gate :: proc(run: afkd.Run, phase: str, build: str, critique: str) -> Verdict {
+gate :: proc(run: afkd.Run, phase: str, ~build: str, ~critique: str) -> Verdict {
   for _ in 0..<3 {
     match builder(prompt(build)) {
       .ok(_) => { }
@@ -125,7 +125,7 @@ gate :: proc(run: afkd.Run, phase: str, build: str, critique: str) -> Verdict {
 }
 
 plan :: proc(run: afkd.Run) {
-  verdict := gate(run, "plan", "20-plan-build.md", "21-plan-critique.md")
+  verdict := gate(run, "plan", build="20-plan-build.md", critique="21-plan-critique.md")
   if verdict == .blocked {
     fail("card unimplementable as written - see card comment")
   } else if verdict == .rejected {
@@ -134,7 +134,7 @@ plan :: proc(run: afkd.Run) {
 }
 
 implement :: proc(run: afkd.Run) {
-  verdict := gate(run, "impl", "30-implement-build.md", "31-implement-critique.md")
+  verdict := gate(run, "impl", build="30-implement-build.md", critique="31-implement-critique.md")
   if verdict == .blocked {
     fail("implementation blocked - see card comment")
   } else if verdict == .rejected {

@@ -2847,3 +2847,8 @@ plugins/@local/quiet.afkd:1:1: warning: plugin @local/quiet has no config schema
 volume 3
 ^
   hint: delete the file, or check the plugin's docs for where its settings go
+== warn/too_many_positionals ==
+daemon.afkd:1:1: warning: `ship` takes 4 positional parameters, and at most 3 read at a call
+ship :: proc(target: str, site: str, names: List[str], counts: Map[int]) {
+^^^^
+  hint: make the rest named-only with ~, or pass them as one struct

@@ -73,6 +73,8 @@ pub enum Lint {
     RedundantAs,
     /// A type's name written in `PascalCase`, which loads, rather than `Ada_Case`.
     PascalCase,
+    /// A proc or a proc type that takes more than three positional parameters.
+    TooManyPositionals,
     /// A sandbox that lists the run's scratch dir, which every sandbox binds.
     ScratchDirBound,
     /// A sandboxed service's `work_dir` outside every path its sandbox binds.
@@ -99,13 +101,14 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::LineLength,
         Self::UnusedValue,
         Self::NeverRuns,
         Self::ShDuplicatesStd,
         Self::RedundantAs,
         Self::PascalCase,
+        Self::TooManyPositionals,
         Self::ScratchDirBound,
         Self::WorkDirUnbound,
         Self::PausedQueue,
@@ -129,6 +132,7 @@ impl Lint {
             Self::ShDuplicatesStd => "sh-duplicates-std",
             Self::RedundantAs => "redundant-as",
             Self::PascalCase => "pascal-case",
+            Self::TooManyPositionals => "too-many-positionals",
             Self::ScratchDirBound => "scratch-dir-bound",
             Self::WorkDirUnbound => "work-dir-unbound",
             Self::PausedQueue => "paused-queue",

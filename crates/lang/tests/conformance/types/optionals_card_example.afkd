@@ -8,7 +8,7 @@ named :: proc(name: str?, ~fallback: str? = nil) -> str {
   name ?? fallback ?? "unnamed"
 }
 
-go :: proc(p: str, name: str?, hooks: Map[str], key: str) {
+go :: proc(p: str, name: str?, hooks: Map[str], ~key: str) {
   n, problem := check(p)
   if problem != nil {
     fail(problem.reason)

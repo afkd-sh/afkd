@@ -5,7 +5,7 @@ coder :: claude.agent(
   model="opus",
 )
 
-uses :: proc(s: str?, flag: bool?, n: int?, xs: List[str]?, prompt: str?) {
+uses :: proc(s: str?, flag: bool?, n: int?, ~xs: List[str]?, ~prompt: str?) {
   // error-next: cannot interpolate a str? // hint: s may be nil: #{s ?? "…"}, or check it first: if s != nil { … }
   $ echo #{s}
   if flag { // error: a condition is a bool, found bool? // hint: flag may be nil: give a fallback, flag ?? false

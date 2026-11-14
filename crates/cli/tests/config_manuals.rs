@@ -1909,6 +1909,33 @@ fn no_repo_afkd_file_or_fence_writes_a_slot_without_proc() {
 }
 
 #[test]
+fn no_repo_afkd_file_or_fence_takes_more_than_three_positionals() {
+    // No fence, example, gallery lesson or fixture declares a proc or a proc type with more
+    // than three positional parameters (lang-v2 §18.3): what a reader copies passes `afkd
+    // lint`. A proc of four, checked the same way, is found, so the scan is not vacuous.
+    fn too_many(diagnostic: &afkd_lang::Diagnostic) -> bool {
+        diagnostic.lint == Some(afkd_lang::Lint::TooManyPositionals)
+    }
+    let four = fence::Input::Block {
+        shape: Shape::Complete,
+        source: "ship :: proc(tag: str, site: str, dir: str, owner: str) {\n  \
+                 $ echo \"#{owner} ships #{tag} to #{site} — 日本\" #{dir}\n}\n"
+            .to_owned(),
+    };
+    let found = found_in_process("four.afkd", &four, &in_process_plugins(), too_many);
+    assert_eq!(found.len(), 1, "a proc of four is found: {found:?}");
+
+    let wide = found_in_repo(too_many);
+    assert!(
+        wide.is_empty(),
+        "{} proc(s) take more than three positional parameters: make the rest named-only \
+         with ~:\n\n{}",
+        wide.len(),
+        wide.join("\n")
+    );
+}
+
+#[test]
 fn every_conf_fence_is_in_afkd_fmt_style() {
     // The formatting leg of the snippet gate: every validated fence of every snippet page
     // is exactly what `afkd fmt` prints for it, formatted in the frame its shape is checked

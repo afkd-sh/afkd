@@ -5,7 +5,7 @@ import "afkd"
 Job :: struct { name: str, run: afkd.Run }
 Other :: struct { path: str, branch: str, checks: List[str] }
 
-compare :: proc(a: Repo, o: Other, j: Job, k: Job) {
+compare :: proc(a: Repo, o: Other, j: Job, ~k: Job) {
   if a == "x" { // error: cannot compare Repo with str // hint: compare values of one type
     $ echo string
   }

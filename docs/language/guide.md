@@ -2135,7 +2135,7 @@ daemon.afkd:8:5: warning: unused-value: the Result[afkd.Process_Result, afkd.Pro
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 17 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afkd: 1 finding — 18 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).

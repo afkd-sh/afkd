@@ -160,6 +160,16 @@ fn cases() -> Vec<Case> {
                        PascalCase, not Ada_Case",
         },
         Case {
+            rule: "too-many-positionals",
+            tree: entry(main(&format!(
+                "ship :: proc(build: str, site: str, names: List[str], counts: Map[int]) {{\n  \
+                 $ echo #{{build}} #{{site}} #{{len(names)}} #{{len(counts)}}\n}}\n\n{}",
+                manual("    ship(\"v1.4 — 日本\", \"/srv/リポ\", [ \"web\" ], { web: 1 })\n")
+            ))),
+            headline: "daemon.afkd:3:1: warning: too-many-positionals: `ship` takes 4 positional \
+                       parameters, and at most 3 read at a call",
+        },
+        Case {
             rule: "scratch-dir-bound",
             tree: entry(main(&format!(
                 "jail :: sandbox {{\n  read_write [ \"/srv/リポ\", run.scratch_dir ]\n}}\n\n{}",

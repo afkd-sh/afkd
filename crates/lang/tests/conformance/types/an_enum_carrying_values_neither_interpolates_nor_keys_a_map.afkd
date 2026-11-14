@@ -11,7 +11,7 @@ Step :: enum { idle, ran(Result[int, str]) }
 
 Other :: enum { queued, running(int) }
 
-go :: proc(b: Build, hook: Hook, step: Step, other: Other, counts: Map[int]) {
+go :: proc(b: Build, hook: Hook, step: Step, ~other: Other, ~counts: Map[int]) {
   $ echo #{b} // error: cannot interpolate a Build // hint: match it first, then interpolate what an arm reads
   n := counts[b] ?? 0 // error: a Build cannot key a map // hint: match it first, then key the map by what an arm reads
   if has_key(counts, b) { // error: a Build cannot key a map // hint: match it first, then key the map by what an arm reads

@@ -25,6 +25,7 @@ use crate::package::{
     PluginShape, Program, MAIN,
 };
 use crate::parser::{self, ITEM_TYPES, PRIMITIVE_TYPES};
+use crate::positionals;
 use crate::schema::{listed_scratch, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
@@ -1041,6 +1042,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
             self.tables.insert(pkg, BTreeMap::new());
             for file in &package.files {
                 for diagnostic in naming::check(&file.ast, program.source(file.id).text()) {
+                    self.push(file.id, diagnostic);
+                }
+                for diagnostic in positionals::check(&file.ast) {
                     self.push(file.id, diagnostic);
                 }
                 for item in &file.ast.items {

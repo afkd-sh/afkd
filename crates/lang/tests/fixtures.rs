@@ -253,7 +253,7 @@ fn the_complete_example_reads_as_written() {
     // paths, early returns and the enum return type.
     assert_eq!(
         excerpt(SELFDEV, "gate"),
-        r##"gate :: proc(run: afkd.Run, phase: str, build: str, critique: str) -> Verdict
+        r##"gate :: proc(run: afkd.Run, phase: str, ~build: str, ~critique: str) -> Verdict
   for _ in 0..<3
     match builder(prompt(build))
       .ok(_) =>

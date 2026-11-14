@@ -3,7 +3,7 @@
 // Each `write …` hint of `an_int_and_a_float_never_mix.afkd` is valid source that
 // type-checks clean.
 
-fixed :: proc(n: int, a: int, b: int, x: float) {
+fixed :: proc(n: int, a: int, b: int, ~x: float) {
   h0 := float(1) + 0.5
   $ echo #{h0}
   h1 := float(n) < 0.5

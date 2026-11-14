@@ -94,6 +94,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "Every type's name is `Ada_Case`, not `PascalCase`.",
     ),
     load_rule(
+        Lint::TooManyPositionals,
+        "A proc declares at most three positional parameters; the rest are named-only.",
+    ),
+    load_rule(
         Lint::ScratchDirBound,
         "No sandbox lists the run's scratch dir, which every sandbox binds.",
     ),
@@ -587,6 +591,65 @@ mod tests {
     }
 
     #[test]
+    fn too_many_positionals_counts_positional_parameters() {
+        // Three positionals pass, with any number of `~` ones; a fourth is a finding,
+        // defaulted or not, and so is a proc type's; a hook afkd sets is not counted.
+        let (_home, root) = write_tree(&[(
+            "daemon.afkd",
+            r#"import "afkd"; import "service:fswatch"
+
+sync_dir :: proc(from: str, to: str, mode: str) {
+  $ cp -#{mode} #{from} #{to}
+}
+
+ship :: proc(t: str, m: Map[int], site: str, names: List[str]) {
+  $ echo #{t} #{len(m)} #{site} #{len(names)}
+}
+
+deploy :: proc(target: str, site: str, tag: str, ~notes: List[str] = [ ], ~via: str) {
+  $ echo #{target} #{site} #{tag} #{len(notes)} #{via}
+}
+
+retry :: proc(cmd: str, dir: str, tries: int, pause := 5s) {
+  $ echo #{cmd} #{dir} #{tries} #{pause}
+}
+
+Step :: proc(dir: str, tag: str, site: str, dry: bool) -> bool
+
+docs :: service(fswatch) {
+  paths [ "docs/", "日本語/メモ.md" ]
+  on_run proc(run: afkd.Run, changes: List[str]) {
+    $ echo #{run.id} #{len(changes)}
+  }
+}
+"#,
+        )]);
+        let found = lint(&root);
+        let message = |at: &str, name: &str| {
+            format!(
+                "daemon.afkd:{at}: warning: too-many-positionals: `{name}` takes 4 positional \
+                 parameters, and at most 3 read at a call"
+            )
+        };
+        assert_eq!(
+            headlines(&found),
+            vec![
+                ("too-many-positionals", &*message("7:1", "ship")),
+                ("too-many-positionals", &*message("15:1", "retry")),
+                ("too-many-positionals", &*message("19:1", "Step")),
+            ],
+            "{found:?}"
+        );
+        assert!(
+            found[0]
+                .rendered
+                .ends_with("  hint: make the rest named-only with ~, or pass them as one struct\n"),
+            "{}",
+            found[0].rendered
+        );
+    }
+
+    #[test]
     fn unknown_model_lands_at_the_agents_own_file() {
         // A package agent on a model afkd does not know, beside a codex agent whose model is
         // its own worker's to judge: one finding, in the package file, with the caret on the
@@ -699,15 +762,15 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afkd", 0, 1),
-            "✓ /h/daemon.afkd: no findings — 17 rules over 1 file"
+            "✓ /h/daemon.afkd: no findings — 18 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afkd", 1, 3),
-            "✗ /h/daemon.afkd: 1 finding — 17 rules over 3 files"
+            "✗ /h/daemon.afkd: 1 finding — 18 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afkd", 2, 2),
-            "✗ daemon.afkd: 2 findings — 17 rules over 2 files"
+            "✗ daemon.afkd: 2 findings — 18 rules over 2 files"
         );
     }
 }

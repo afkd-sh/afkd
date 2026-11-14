@@ -11,7 +11,7 @@ LISTED  :: "blog" in OWNERS // error: in is not an operator; test membership wit
 
 Site :: struct { name: str, owners: Map[str] }
 
-ship :: proc(t: Target, xs: List[str], x: str, site: Site) {
+ship :: proc(t: Target, xs: List[str], x: str, ~site: Site) {
   counts := { staging: 1, production: 2 }
   if t in counts { // error: in is not an operator; test membership with a call // hint: write has_key(counts, t)
     $ echo #{counts[t] ?? 0}

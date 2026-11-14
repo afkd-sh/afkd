@@ -2,7 +2,7 @@
 // spec: 5.1
 
 
-mixes :: proc(n: int, a: int, b: int, x: float) {
+mixes :: proc(n: int, a: int, b: int, ~x: float) {
   p := 1 + 0.5 // error: cannot apply + to int and float // hint: write `float(1) + 0.5`
   q := n < 0.5 // error: cannot compare int with float // hint: write `float(n) < 0.5`
   r := 0.5 * 2 // error: cannot apply * to float and int // hint: write `0.5 * float(2)`

@@ -3063,6 +3063,11 @@ fn cases() -> Vec<Case> {
             &[(D, "LABEL :: \"日本\"\n"), ("plugins/@local/quiet.afkd", "volume 3\n")],
         )
         .installed(&[("@local/quiet", Companion)]),
+        main_case(
+            "warn/too_many_positionals",
+            "takes 4 positional parameters",
+            "ship :: proc(target: str, site: str, names: List[str], counts: Map[int]) {\n  $ echo \"#{target} → #{site} 日本\" #{len(names)} #{len(counts)}\n}\n",
+        ),
     ]
 }
 
@@ -3208,7 +3213,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the seventeen in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the nineteen in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -3225,7 +3230,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 435;
+const SITES: usize = 436;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -3237,6 +3242,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/resolve.rs"),
         include_str!("../src/resolve/alias.rs"),
         include_str!("../src/naming.rs"),
+        include_str!("../src/positionals.rs"),
         include_str!("../src/consts.rs"),
         include_str!("../src/consts/run.rs"),
         include_str!("../src/check.rs"),

@@ -3,7 +3,7 @@
 import "std:fs"
 Node :: struct { name: str, next: Node? }
 
-compare :: proc(s: str, maybe: str?, a: Node, b: Node) {
+compare :: proc(s: str, maybe: str?, a: Node, ~b: Node) {
   if s == nil || nil == nil { // error: s is a str, which is never nil // hint: only a T? may be nil, and a str always holds a value: drop the comparison // error: nil compared with nil // hint: compare a T? value with nil: if x != nil { … }
     $ echo never
   }

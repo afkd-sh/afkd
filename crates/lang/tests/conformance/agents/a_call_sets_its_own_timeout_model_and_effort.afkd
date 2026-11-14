@@ -18,7 +18,7 @@ finder :: claude.agent[List[Bad_File]](model="sonnet")
 writer :: scribe.agent(model="scribe-2")
 thinker :: scribe.deep_agent(tier=.large)
 
-review :: proc(a: claude.Agent, diff: str, model: str, effort: claude.Effort, t: duration) -> str {
+review :: proc(a: claude.Agent, diff: str, model: str, ~effort: claude.Effort, ~t: duration) -> str {
   quick := a("Review this diff:\n#{diff}")
   deep := a("Review this diff:\n#{diff}", model=model, effort=effort, timeout=t)
   (quick ?? "") + (deep ?? "")
@@ -47,7 +47,7 @@ site :: service(manual) {
       Read the plan.
       `
     , model="opus")
-    said := review(critic, "+ one line", "opus", .high, 30m)
+    said := review(critic, "+ one line", "opus", effort=.high, t=30m)
     $ echo "#{len(files)} #{said} #{a ?? ""}#{b ?? ""}#{c ?? ""}#{d ?? ""}#{e ?? ""}#{f ?? ""}#{g ?? ""}#{h ?? ""}#{i ?? ""}#{j ?? ""}#{l ?? ""}#{m ?? ""}#{n ?? ""}"
   }
 }

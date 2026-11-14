@@ -5,7 +5,7 @@ takes :: proc(s: str) {
   $ echo #{s}
 }
 
-chain :: proc(a: str?, b: str?, m: Map[int], key: str) {
+chain :: proc(a: str?, b: str?, m: Map[int], ~key: str) {
   takes(a ?? b ?? "c")
   takes(a ?? b) // error: expected str, found str? // note: parameter s of takes is declared here (daemon.afkd:4) // hint: a ?? b may be nil: give a fallback with a ?? b ?? …, or copy it into a local and check that: x := a ?? b, then if x != nil { … }
   takes(env.get("UNSET_NAME") ?? "フォールバック")

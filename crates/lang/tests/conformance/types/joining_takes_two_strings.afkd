@@ -4,7 +4,7 @@
 // its nil check, and a list side what `+` takes (§6.2).
 import "std:env"
 
-mixed :: proc(count: int, n: int, ok: bool, xs: List[str]) {
+mixed :: proc(count: int, n: int, ok: bool, ~xs: List[str]) {
   a := "n=" + 3 // error: cannot apply + to str and int // hint: write "n=3"
   b := "n=" + count // error: cannot apply + to str and int // hint: write "n=#{count}"
   c := count + "x" // error: cannot apply + to int and str // hint: write "#{count}x"

@@ -17,7 +17,7 @@ report :: proc(names: List[str]) {
   $ echo #{len(names)}
 }
 
-ship :: proc(names: List[str], counts: Map[int], sites: List[Site], title: str) {
+ship :: proc(names: List[str], counts: Map[int], sites: List[Site], ~title: str) {
   ns: List[int] = sort([ 3, -1, 2 ])
   zs: List[float] = sort([ 2.5, -0.0 ])
   ws: List[str] = reverse(names)
