@@ -1381,12 +1381,12 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   result or handle; an instance written as a struct literal, a slot read as a value; a
   proc value compared or interpolated, a proc short of a default its type marks `= _`, a
   built-in used as a value, a `proc(…)?` called unchecked.
-- **procs and calls**: a path missing its `return`, recursion, an expression statement
-  that is not a call, unknown or repeated arguments, a named-only parameter
-  passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`,
-  `wait=true` on the running service, `self` with a `daemon`, a literal endpoint that is
-  not a `host[:port]`, a handle of the wrong type, a run-reading proc
-  called from `on_start proc()` or `on_stop proc()`.
+- **procs and calls**: a path missing its `return`, an expression statement that is not
+  a call, unknown or repeated arguments, a named-only parameter passed positionally, `sh`
+  with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running
+  service, `self` with a `daemon`, a literal endpoint that is not a `host[:port]`, a
+  handle of the wrong type, a run-reading proc called from `on_start proc()` or
+  `on_stop proc()`.
 - **settings and services**: unknown and duplicate keys, missing required ones, enum
   values, a single value where a list is wanted, relative paths, bad jitter ranges, a
   missing kind or `on_run`, `priority` without `queue`, a slot without `proc` or
@@ -1398,6 +1398,10 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   `main`, `listen` without `password`,
   `password none`, an empty password, a password that is `nil` at load or falls back to
   `nil`, a plugin not installed or not imported.
+
+A proc may call itself, directly or through other procs. At most 256 proc calls are open
+at once on a run's path, and the next one fails the run, naming the proc and the depth:
+`is_even() nests 257 calls deep, past the limit of 256` (reference §6.3).
 
 **Warnings** are `afkd lint` findings, `file:line:col: warning: <rule>: message`: no load
 prints one, and `afkd validate` passes a config that has them. `afkd lint` exits 1 on any:
