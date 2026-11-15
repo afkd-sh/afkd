@@ -7,13 +7,13 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
 use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_wire::cloud::REFUSED_CLOSE;
+use afkd_wire::cloud::{READS_HEADER, READ_FRAMES, REFUSED_CLOSE};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use tungstenite::client::IntoClientRequest as _;
 use tungstenite::handshake::HandshakeError;
 use tungstenite::http::header::AUTHORIZATION;
-use tungstenite::http::{HeaderValue, StatusCode};
+use tungstenite::http::{HeaderName, HeaderValue, StatusCode};
 use tungstenite::{Message, WebSocket};
 
 /// How long an open waits for the server's TCP connect, and then for each read of its
@@ -27,7 +27,7 @@ pub(crate) const READ_TICK: Duration = Duration::from_secs(1);
 /// What one read of an open link brought.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Received {
-    /// A text frame, the server's assignment as it sent it.
+    /// A text frame as the server sent it: an assignment, a call, or a frame the link passes over.
     Frame(String),
     /// A ping or a pong: the server is there and has nothing new.
     Alive,
@@ -132,6 +132,12 @@ impl Connect for Tungstenite {
         let bearer = HeaderValue::from_str(&format!("Bearer {credential}"))
             .map_err(|_| unreachable("the credential is not a header value".to_owned()))?;
         request.headers_mut().insert(AUTHORIZATION, bearer);
+        // Name the frames this daemon reads, so the server sends it no other.
+        let reads = HeaderValue::from_str(&READ_FRAMES.join(", "))
+            .map_err(|_| unreachable("the frames read are not a header value".to_owned()))?;
+        request
+            .headers_mut()
+            .insert(HeaderName::from_static(READS_HEADER), reads);
         let uri = request.uri().clone();
         let secure = match uri.scheme_str() {
             Some("wss") => true,
@@ -298,9 +304,10 @@ mod tests {
     const FRAME: &str = r#"{"configurations":{"develop":{"files":{"daemon.afk":"import \"jobs\"\n// 監視 — the configuration\n","jobs/jobs.afk":"// ジョブ\n"},"share":{"index":0,"of":1}}}}"#;
 
     /// A loopback `wss://` server that takes `links` connections: each completes TLS and the
-    /// WebSocket handshake, reports its `Authorization` header, waits `quiet`, then sends
-    /// [`FRAME`] and holds the link until the client goes, reporting each text frame the client
-    /// sends after the header. A connection whose handshake fails is passed over.
+    /// WebSocket handshake, reports its `Authorization` header and then its [`READS_HEADER`] as
+    /// `afkd-reads: <value>`, waits `quiet`, then sends [`FRAME`] and holds the link until the
+    /// client goes, reporting each text frame the client sends after the headers. A connection
+    /// whose handshake fails is passed over.
     fn serve(links: usize, quiet: Duration) -> (u16, mpsc::Receiver<String>) {
         let tls =
             ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -335,6 +342,12 @@ mod tests {
                         .unwrap_or_default()
                         .to_owned();
                     let _ = seen_tx.send(bearer);
+                    let reads = request
+                        .headers()
+                        .get(READS_HEADER)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default();
+                    let _ = seen_tx.send(format!("{READS_HEADER}: {reads}"));
                     Ok::<_, ErrorResponse>(response)
                 };
                 let Ok(mut socket) = tungstenite::accept_hdr(stream, record) else {
@@ -363,6 +376,11 @@ mod tests {
         assert_eq!(
             seen.recv_timeout(Duration::from_secs(5)).unwrap(),
             "Bearer afk_machine_test"
+        );
+        assert_eq!(
+            seen.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "afkd-reads: service",
+            "the upgrade names the frames this afkd reads"
         );
         let mut quiet = 0;
         let frame = loop {

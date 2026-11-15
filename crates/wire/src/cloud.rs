@@ -2,8 +2,10 @@
 //! `<state dir>/cloud.json`, that `afkd cloud join` writes, `afkd cloud leave` removes, and the
 //! daemon reads to know whether it runs its own files. It lives in the state directory and
 //! never in a `.afk` file, readable by its owner alone. A joined daemon's link to the server,
-//! [`LINK_PATH`], carries the [`Assignment`] it runs, and back the machine's [`Report`], the
-//! [`Instances`] frame that holds each instance's [`Line`], and each run's [`TraceFrame`]s.
+//! [`LINK_PATH`], carries the [`Assignment`] it runs and each [`ServiceFrame`] that asks it to
+//! start, stop or restart a service, and back the machine's [`Report`], the [`Instances`] frame
+//! that holds each instance's [`Line`], each run's [`TraceFrame`]s and its [`AnswerFrame`] to
+//! each call. The link's upgrade names the frames the daemon reads ([`READS_HEADER`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths::{state_path, DefaultConfigPathError, CLOUD_FILENAME};
 use crate::proto::TraceEvent;
+use crate::verb::ControlVerb;
 
 /// What the credential file holds: the server the machine joined, the organization and the
 /// machine it is there, and the machine's credential, the bearer token every later request
@@ -46,15 +49,110 @@ impl fmt::Debug for Membership {
 }
 
 /// The path of the WebSocket a joined daemon opens to its server, which pushes it an
-/// [`Assignment`] on open and again whenever what it runs changes. The machine sends its
-/// [`Report`] and its [`Instances`] on each open and again whenever either changes, and a
-/// [`TraceFrame`] for each trace event of a run while the link is open. On each open, right after
-/// its `Instances`, it sends the opening event of each step still open in each run in flight, so
-/// the server knows where every run is without the events it missed.
+/// [`Assignment`] on open and again whenever what it runs changes, and a [`ServiceFrame`] for each
+/// start, stop or restart it asks, if the upgrade's [`READS_HEADER`] named it. The machine sends
+/// its [`Report`] and its [`Instances`] on each open and again whenever either changes, a
+/// [`TraceFrame`] for each trace event of a run while the link is open, and an [`AnswerFrame`] to
+/// each service frame on the link that carried it. On each open, right after its `Instances`, it
+/// sends the opening event of each step still open in each run in flight, so the server knows
+/// where every run is without the events it missed.
 pub const LINK_PATH: &str = "/api/machine/link";
 
 /// The close code the server ends a link with when its credential no longer names a machine.
 pub const REFUSED_CLOSE: u16 = 4401;
+
+/// The header of the link's upgrade request that names the frames the daemon reads beside its
+/// [`Assignment`], [`READ_FRAMES`] joined by `", "`. The server sends a link only the frames it
+/// named, and a link that names none, as an afkd before these frames, its assignment alone.
+pub const READS_HEADER: &str = "afkd-reads";
+
+/// The name of the [`ServiceFrame`], the frame's one key and its name in [`READS_HEADER`].
+pub const SERVICE_FRAME: &str = "service";
+
+/// The frames this afkd reads beside its [`Assignment`], by the names [`READS_HEADER`] gives
+/// them. A frame named here is parsed with `deny_unknown_fields`, so a field added to one later
+/// needs a frame of a new name, which an afkd that does not read it never names.
+pub const READ_FRAMES: &[&str] = &[SERVICE_FRAME];
+
+/// The server asking a machine to start, stop or restart a service of a configuration, as one
+/// text frame carries it: `{"service":{…}}`. Sent only to a link whose [`READS_HEADER`] named
+/// [`SERVICE_FRAME`], and answered with an [`AnswerFrame`] of its id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceFrame {
+    /// What the server asks.
+    pub service: ServiceCall,
+}
+
+/// What a [`ServiceFrame`] asks: a verb done to the copies of one service of one configuration
+/// that the machine runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceCall {
+    /// The server's own name for the call, which the answer carries back word for word.
+    pub id: String,
+    /// The configuration whose service it is, by its name.
+    pub configuration: String,
+    /// The service as the configuration declares it, `jobs.writer`, and not as the machine names
+    /// it under the configuration.
+    pub name: String,
+    /// What to do to it.
+    pub verb: ServiceVerb,
+}
+
+/// What a [`ServiceCall`] does to a service: one of the three operator verbs that change whether
+/// it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceVerb {
+    /// Arms it, as `afkd start` does.
+    Start,
+    /// Parks it, its run in flight finishing first, as `afkd stop` does.
+    Stop,
+    /// Drains it and arms it again, as `afkd restart` does.
+    Restart,
+}
+
+impl ServiceVerb {
+    /// The operator verb this is, which the control socket takes.
+    #[must_use]
+    pub fn control(self) -> ControlVerb {
+        match self {
+            Self::Start => ControlVerb::Start,
+            Self::Stop => ControlVerb::Stop,
+            Self::Restart => ControlVerb::Restart,
+        }
+    }
+}
+
+/// A machine's answer to a call of its server's, as one text frame carries it:
+/// `{"answer":{"id":…,"done":…}}` or `{"answer":{"id":…,"refused":…}}`. The machine writes it
+/// and never reads one, so it serializes only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AnswerFrame {
+    /// The answer.
+    pub answer: Answer,
+}
+
+/// The answer to one call: its id, then what the machine said of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Answer {
+    /// The call's id, as its frame held it.
+    pub id: String,
+    /// Whether the machine did as asked, and the line that says what it did or why not.
+    #[serde(flatten)]
+    pub said: Said,
+}
+
+/// What a machine said of a call: written as the answer's `done` or `refused` key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Said {
+    /// It did as asked, or found it so already; the line says which.
+    Done(String),
+    /// It did not, and why.
+    Refused(String),
+}
 
 /// What a machine runs, as one link frame carries it whole: the configurations it is in, each
 /// with its files and the machine's share of its copies, and whether its organization is not
@@ -943,6 +1041,110 @@ mod tests {
             .unwrap(),
             r#"{"state":"idle","since_ms":1762899000000}"#,
             "a line without failures has neither field"
+        );
+    }
+
+    /// A service frame as afkd.sh knows it, a stop; a start and a restart differ only in
+    /// their verb.
+    const SERVICE: &str = r#"{"service":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","configuration":"develop","name":"jobs.writer","verb":"stop"}}"#;
+
+    /// The two answers a machine sends, as afkd.sh knows them: a stop of two copies done,
+    /// and a call refused for a name the configuration's share holds no copy of.
+    const DONE: &str = r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","done":"stopped (jobs.writer.0, jobs.writer.2)"}}"#;
+    const REFUSED: &str = r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","refused":"this machine runs no copy of develop's wrtier"}}"#;
+
+    #[test]
+    fn a_service_frame_and_its_answers_are_the_links_literals() {
+        assert_eq!(
+            READ_FRAMES.join(", "),
+            "service",
+            "the upgrade's header names the service frame alone"
+        );
+        assert_eq!(READS_HEADER, "afkd-reads");
+        for (word, verb) in [
+            ("start", ServiceVerb::Start),
+            ("stop", ServiceVerb::Stop),
+            ("restart", ServiceVerb::Restart),
+        ] {
+            let text = SERVICE.replace(r#""verb":"stop""#, &format!(r#""verb":"{word}""#));
+            let frame: ServiceFrame = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                frame,
+                ServiceFrame {
+                    service: ServiceCall {
+                        id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1".to_owned(),
+                        configuration: "develop".to_owned(),
+                        name: "jobs.writer".to_owned(),
+                        verb,
+                    },
+                }
+            );
+            assert_eq!(
+                serde_json::to_string(&frame).unwrap(),
+                text,
+                "the frame round-trips byte for byte"
+            );
+            assert_eq!(verb.control().word(), word, "{verb:?} is `afkd {word}`");
+        }
+
+        let refused = [
+            (
+                SERVICE.replace(r#""verb":"stop""#, r#""verb":"run""#),
+                "a verb the frame does not carry",
+            ),
+            (
+                SERVICE.replace(r#""verb":"stop""#, r#""verb":"Stop""#),
+                "a verb spelt in capitals",
+            ),
+            (
+                SERVICE.replace(r#""verb":"stop"}"#, r#""verb":"stop","queue":"heavy"}"#),
+                "a field the call does not have",
+            ),
+            (
+                SERVICE.replace("}}", r#"},"capacity":3}"#),
+                "a key beside the call",
+            ),
+            (
+                SERVICE.replace(r#","name":"jobs.writer""#, ""),
+                "a call naming no service",
+            ),
+        ];
+        for (text, what) in refused {
+            assert!(
+                serde_json::from_str::<ServiceFrame>(&text).is_err(),
+                "{what}: {text}"
+            );
+        }
+
+        let answer = |said: Said| AnswerFrame {
+            answer: Answer {
+                id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1".to_owned(),
+                said,
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&answer(Said::Done(
+                "stopped (jobs.writer.0, jobs.writer.2)".to_owned()
+            )))
+            .unwrap(),
+            DONE,
+            "afkd.sh parses this frame"
+        );
+        assert_eq!(
+            serde_json::to_string(&answer(Said::Refused(
+                "this machine runs no copy of develop's wrtier".to_owned()
+            )))
+            .unwrap(),
+            REFUSED,
+            "afkd.sh parses this frame"
+        );
+        // A line past ASCII, with quotes and a line break, is escaped as any JSON string is.
+        assert_eq!(
+            serde_json::to_string(&answer(Said::Refused(
+                "媒体 builds does not run: \"no\"\nplugin".to_owned()
+            )))
+            .unwrap(),
+            r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","refused":"媒体 builds does not run: \"no\"\nplugin"}}"#
         );
     }
 

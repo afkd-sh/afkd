@@ -7,16 +7,23 @@
 //! imports a plugin the machine lacks installs it first, while the config before it keeps
 //! running. Why a configuration's config does not run goes back over the link, for the
 //! machine's row, and so does what each instance it runs is doing and each run's trace, through
-//! its [`feed`]. An organization not paid for runs nothing: its machine drains, then removes the
-//! plugins it installed for the configurations.
+//! its [`feed`]. The server may ask it to start, stop or restart a configuration's service: it
+//! does so to the copies it runs of that service alone, as `afkd start`, `afkd stop` and `afkd
+//! restart` do on the control socket, and answers whether it did. An organization not paid for
+//! runs nothing: its machine drains, then removes the plugins it installed for the
+//! configurations.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use afkd_engine::clock::Clock;
+use afkd_engine::control::{LifecycleOutcome, QUIT_REFUSAL};
+use afkd_lang::{fold_name, instance_base, unqualified};
 use afkd_wire::cloud::{
-    Assignment, CloudInstall, CloudStatus, Configuration, LinkState, Membership,
+    Answer, AnswerFrame, Assignment, CloudInstall, CloudStatus, Configuration, LinkState,
+    Membership, Said, ServiceCall, ServiceVerb,
 };
 use afkd_wire::status::now_ms;
 
@@ -117,9 +124,21 @@ pub(crate) trait Daemon {
     fn restart(&self, service: &str);
     /// Forgets the stopped `service`, a drained configuration's, so nothing of it is left.
     fn forget(&self, service: &str);
+    /// Does `verb` to each of `services` as `afkd <verb>` on the control socket does it, and hands
+    /// `settled` how each one ended, in their order, once each has or [`ANSWER_WAIT`] has passed,
+    /// off the caller's thread.
+    fn control(&self, verb: ServiceVerb, services: Vec<String>, settled: Settled);
     /// Writes one line about the link to stderr and the daemon log.
     fn note(&self, line: &str);
 }
+
+/// What a [`Daemon::control`] hands how each service it addressed ended, from a thread of its own.
+pub(crate) type Settled = Box<dyn FnOnce(Vec<LifecycleOutcome>) + Send>;
+
+/// How long a machine waits for a call's services to settle before it answers how far they got.
+/// The server waits 15 s for the answer (its `LINK_ANSWER`), which leaves room for the link's read
+/// tick after this.
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(10);
 
 /// What a frame asks of each configuration, against what each was last applied with and what is
 /// live.
@@ -395,6 +414,12 @@ impl Machine {
                 self.take(frame, &|_| false, daemon);
             }
             LinkEvent::Assignment(frame) => self.take(frame, &|_| false, daemon),
+            LinkEvent::Service(call) => self.obey(call, daemon),
+            LinkEvent::Skipped(what) => {
+                daemon.note(&format!(
+                    "cloud: {server} sent a frame this daemon passes over ({what})"
+                ));
+            }
         }
     }
 
@@ -410,6 +435,85 @@ impl Machine {
         }
         let frame = self.held.clone().unwrap_or_else(no_configuration);
         self.take(frame, &|_| true, daemon);
+    }
+
+    /// Does what the server's `call` asks to the copies this machine runs of the service it names,
+    /// in the configuration it names, and to nothing else, as `afkd <verb>` does each on the
+    /// control socket, and answers over the link once they settled: done and what was done, or
+    /// refused and why. A configuration the machine does not run, as a paused or unpaid machine
+    /// runs none, and a name its share holds no copy of, are refused before anything is sent.
+    fn obey(&self, call: ServiceCall, daemon: &dyn Daemon) {
+        let ServiceCall {
+            id,
+            configuration,
+            name,
+            verb,
+        } = call;
+        daemon.note(&format!(
+            "cloud: {} asks to {} {configuration}'s {name}",
+            self.membership.server,
+            verb.control().word()
+        ));
+        let refuse = |why: String| {
+            self.feed.answer(&AnswerFrame {
+                answer: Answer {
+                    id: id.clone(),
+                    said: Said::Refused(why),
+                },
+            });
+        };
+        if !self.running.contains(&configuration) {
+            refuse(
+                self.faults
+                    .get(&configuration)
+                    .cloned()
+                    .unwrap_or_else(|| format!("this machine does not run {configuration}")),
+            );
+            return;
+        }
+        let live = daemon.live();
+        let targets = self.copies(&configuration, &name, &live);
+        if targets.is_empty() {
+            refuse(format!(
+                "this machine runs no copy of {configuration}'s {name}"
+            ));
+            return;
+        }
+        let feed = Arc::clone(&self.feed);
+        let addressed = targets.clone();
+        daemon.control(
+            verb,
+            targets,
+            Box::new(move |outcomes| {
+                let said = said(verb, &addressed, &live, &outcomes);
+                feed.answer(&AnswerFrame {
+                    answer: Answer { id, said },
+                });
+            }),
+        );
+    }
+
+    /// The copies of `configuration`'s service `name` this machine runs, by their names here and
+    /// sorted: each one the last reload loaded or `live` holds, so an `instances auto` pool's
+    /// minted copies too, whose name under the configuration folds to `name` or is a copy of it,
+    /// and none a reload removed that is still stopping.
+    fn copies(&self, configuration: &str, name: &str, live: &HashSet<String>) -> Vec<String> {
+        let wanted = fold_name(name);
+        self.applied_services
+            .iter()
+            .chain(live)
+            .filter(|service| {
+                of_configuration(service, configuration) && !self.leaving.contains(*service)
+            })
+            .filter(|service| {
+                let declared = unqualified(service);
+                fold_name(declared) == wanted
+                    || instance_base(declared).is_some_and(|base| fold_name(base) == wanted)
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 
     /// Takes what the install of `generation` and `ticket` did: records how each plugin fared,
@@ -968,6 +1072,69 @@ fn fault_of(name: &str, why: &str, kept: bool) -> String {
     }
 }
 
+/// What a machine answers for `verb` done to `targets`, the copies it addressed, from how each one
+/// ended, `outcomes` in their order, read as `afkd <verb>` reads its outcome: a no-op is a copy so
+/// already when `live`, the services armed before the call was sent, says it is, and the daemon
+/// declining otherwise; a timeout is a command taken and still under way. The copies are named
+/// under their configuration.
+pub(crate) fn said(
+    verb: ServiceVerb,
+    targets: &[String],
+    live: &HashSet<String>,
+    outcomes: &[LifecycleOutcome],
+) -> Said {
+    if outcomes.iter().any(|outcome| {
+        matches!(
+            outcome,
+            LifecycleOutcome::Refused
+                | LifecycleOutcome::Interrupted
+                | LifecycleOutcome::Undelivered
+        )
+    }) {
+        return Said::Refused(QUIT_REFUSAL.to_owned());
+    }
+    if outcomes.contains(&LifecycleOutcome::Superseded) {
+        return Said::Refused("another command overtook it before it settled".to_owned());
+    }
+    let so_already = |target: &String| match verb {
+        ServiceVerb::Start => live.contains(target),
+        ServiceVerb::Stop => !live.contains(target),
+        ServiceVerb::Restart => false,
+    };
+    if targets
+        .iter()
+        .zip(outcomes)
+        .any(|(target, outcome)| *outcome == LifecycleOutcome::NoOp && !so_already(target))
+    {
+        return Said::Refused(format!(
+            "it is still stopping or was force-abandoned, so it did not {}",
+            verb.control().word()
+        ));
+    }
+    if outcomes.contains(&LifecycleOutcome::TimedOut) {
+        let under_way = match verb {
+            ServiceVerb::Start => "starting",
+            ServiceVerb::Stop => "stopping: a run in flight finishes first",
+            ServiceVerb::Restart => "restarting: a run in flight finishes first",
+        };
+        return Said::Done(under_way.to_owned());
+    }
+    let all_so = outcomes
+        .iter()
+        .all(|outcome| *outcome == LifecycleOutcome::NoOp);
+    match verb {
+        ServiceVerb::Start if all_so => return Said::Done("already running".to_owned()),
+        ServiceVerb::Stop if all_so => return Said::Done("already stopped".to_owned()),
+        _ => {}
+    }
+    let past = verb.control().past();
+    if let [_] = targets {
+        return Said::Done(past.to_owned());
+    }
+    let copies: Vec<&str> = targets.iter().map(|target| unqualified(target)).collect();
+    Said::Done(format!("{past} ({})", copies.join(", ")))
+}
+
 /// The assignment of a machine in no configuration.
 fn no_configuration() -> Assignment {
     Assignment {
@@ -1318,6 +1485,16 @@ mod tests {
 
         fn forget(&self, service: &str) {
             self.calls.lock().unwrap().push(format!("forget {service}"));
+        }
+
+        /// Records the call and settles each service at once, done as asked.
+        fn control(&self, verb: ServiceVerb, services: Vec<String>, settled: Settled) {
+            self.calls.lock().unwrap().push(format!(
+                "control {} {}",
+                verb.control().word(),
+                services.join(" ")
+            ));
+            settled(vec![LifecycleOutcome::Completed; services.len()]);
         }
 
         fn note(&self, line: &str) {
@@ -2975,5 +3152,362 @@ mod tests {
         machine.on_event(3, LinkEvent::Refused, &mut daemon);
         let refused = machine.status();
         assert_eq!((refused.link, refused.reason), (LinkState::Refused, None));
+    }
+
+    /// The server's `n`th call on a link, asking for `verb` of `configuration`'s `name`.
+    fn call(n: u32, configuration: &str, name: &str, verb: ServiceVerb) -> LinkEvent {
+        LinkEvent::Service(ServiceCall {
+            id: format!("5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:{n}"),
+            configuration: configuration.to_owned(),
+            name: name.to_owned(),
+            verb,
+        })
+    }
+
+    /// The answers queued for the link since it last took the feed's frames, as their text.
+    fn answers(machine: &Machine) -> Vec<String> {
+        machine
+            .feed
+            .pending()
+            .into_iter()
+            .filter(|frame| frame.starts_with(r#"{"answer":"#))
+            .collect()
+    }
+
+    /// The answer to the `n`th call that says `key`, `done` or `refused`, with `line`.
+    fn answered(n: u32, key: &str, line: &str) -> String {
+        let id = format!("5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:{n}");
+        let line = serde_json::to_string(line).unwrap();
+        format!(r#"{{"answer":{{"id":"{id}","{key}":{line}}}}}"#)
+    }
+
+    /// A machine running `develop`, whose share holds `builder.0` and `builder.2` of its three
+    /// copies, its `writer`, and its `instances auto` pool's base `pool.0`, beside `ops`, which
+    /// runs a `builder.0` of its own; all live, the pool with a copy it minted, `pool.3`.
+    fn building_copies() -> (Machine, Recorder) {
+        let services = names(&[
+            "develop/builder.0",
+            "develop/builder.2",
+            "develop/pool.0",
+            "develop/writer",
+            "ops/builder.0",
+        ]);
+        let mut daemon = Recorder {
+            applies: Some(Applied {
+                services: services.clone(),
+                autostart: services.clone(),
+                added: services,
+                ..Applied::default()
+            }),
+            ..Recorder::default()
+        };
+        let mut machine = machine();
+        let both = frame(&[("develop", "// 監視\n"), ("ops", "// 運用\n")]);
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(sharing(both, "develop", 0, 2)),
+            &mut daemon,
+        );
+        daemon.calls();
+        daemon.notes();
+        daemon.live = live(&[
+            "develop/builder.0",
+            "develop/builder.2",
+            "develop/pool.0",
+            "develop/pool.3",
+            "develop/writer",
+            "ops/builder.0",
+        ]);
+        answers(&machine);
+        (machine, daemon)
+    }
+
+    #[test]
+    fn a_service_frame_addresses_its_configurations_copies_and_no_other() {
+        let (mut machine, mut daemon) = building_copies();
+        // A stop of `develop`'s builder stops both its copies here, and not `ops`'s builder.
+        machine.on_event(
+            3,
+            call(1, "develop", "builder", ServiceVerb::Stop),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            ["control stop develop/builder.0 develop/builder.2"]
+        );
+        assert_eq!(
+            answers(&machine),
+            [answered(1, "done", "stopped (builder.0, builder.2)")]
+        );
+        assert_eq!(
+            daemon.notes(),
+            ["cloud: https://app.afkd.sh asks to stop develop's builder"],
+            "the daemon log says who asked for what"
+        );
+
+        // A start and a restart send their own verbs, and one service is named alone.
+        machine.on_event(
+            3,
+            call(2, "develop", "builder", ServiceVerb::Start),
+            &mut daemon,
+        );
+        machine.on_event(
+            3,
+            call(3, "develop", "writer", ServiceVerb::Restart),
+            &mut daemon,
+        );
+        assert_eq!(
+            daemon.calls(),
+            [
+                "control start develop/builder.0 develop/builder.2",
+                "control restart develop/writer"
+            ]
+        );
+        assert_eq!(
+            answers(&machine),
+            [
+                answered(2, "done", "armed (builder.0, builder.2)"),
+                answered(3, "done", "restarted")
+            ]
+        );
+
+        // The pool's base and the copy it minted both stop; a name is matched as the
+        // configuration folds it, and one copy named is that copy alone.
+        machine.on_event(
+            3,
+            call(4, "develop", "pool", ServiceVerb::Stop),
+            &mut daemon,
+        );
+        machine.on_event(
+            3,
+            call(5, "develop", "Builder.2", ServiceVerb::Stop),
+            &mut daemon,
+        );
+        machine.on_event(3, call(6, "ops", "builder", ServiceVerb::Stop), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "control stop develop/pool.0 develop/pool.3",
+                "control stop develop/builder.2",
+                "control stop ops/builder.0"
+            ]
+        );
+        assert_eq!(
+            answers(&machine),
+            [
+                answered(4, "done", "stopped (pool.0, pool.3)"),
+                answered(5, "done", "stopped"),
+                answered(6, "done", "stopped")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_copy_leaving_the_share_is_not_addressed() {
+        let (mut machine, mut daemon) = halving_develop();
+        answers(&machine);
+        daemon.notes();
+        // `develop/builder.1` left the share and still finishes its run: a stop reaches the copy
+        // that stays alone.
+        machine.on_event(
+            3,
+            call(1, "develop", "builder", ServiceVerb::Stop),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), ["control stop develop/builder.0"]);
+        assert_eq!(answers(&machine), [answered(1, "done", "stopped")]);
+    }
+
+    #[test]
+    fn a_service_frame_of_a_configuration_not_run_or_a_service_with_no_copy_is_refused() {
+        let why = "daemon.afk:5:9: error: invalid duration `soon` — 監視";
+        let mut daemon = Recorder {
+            applies: Some(Applied {
+                services: names(&["develop/writer"]),
+                autostart: names(&["develop/writer"]),
+                added: names(&["develop/writer"]),
+                faults: BTreeMap::from([(
+                    "nightly".to_owned(),
+                    ConfigurationFault {
+                        why: why.to_owned(),
+                        kept: false,
+                    },
+                )]),
+                ..Applied::default()
+            }),
+            ..Recorder::default()
+        };
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[("develop", "// 監視\n"), ("nightly", "// 夜\n")])),
+            &mut daemon,
+        );
+        daemon.calls();
+        daemon.live = live(&["develop/writer"]);
+        answers(&machine);
+
+        // A configuration the machine is not in, one whose config does not run, a name its
+        // share holds no copy of, and another configuration's service of a longer name.
+        machine.on_event(3, call(1, "ops", "writer", ServiceVerb::Stop), &mut daemon);
+        machine.on_event(
+            3,
+            call(2, "nightly", "writer", ServiceVerb::Start),
+            &mut daemon,
+        );
+        machine.on_event(
+            3,
+            call(3, "develop", "wrtier", ServiceVerb::Stop),
+            &mut daemon,
+        );
+        machine.on_event(
+            3,
+            call(4, "develop", "write", ServiceVerb::Restart),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), Vec::<String>::new(), "nothing was asked");
+        assert_eq!(
+            answers(&machine),
+            [
+                answered(1, "refused", "this machine does not run ops"),
+                answered(2, "refused", &format!("nightly does not run: {why}")),
+                answered(
+                    3,
+                    "refused",
+                    "this machine runs no copy of develop's wrtier"
+                ),
+                answered(4, "refused", "this machine runs no copy of develop's write"),
+            ]
+        );
+
+        // An organization not paid for runs nothing, so it is asked for nothing either.
+        machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
+        daemon.calls();
+        answers(&machine);
+        machine.on_event(
+            3,
+            call(5, "develop", "writer", ServiceVerb::Stop),
+            &mut daemon,
+        );
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        assert_eq!(
+            answers(&machine),
+            [answered(5, "refused", "this machine does not run develop")]
+        );
+    }
+
+    #[test]
+    fn an_outcome_is_answered_as_the_cli_reads_it() {
+        use LifecycleOutcome::{
+            Completed, Interrupted, NoOp, Refused, Superseded, TimedOut, Undelivered,
+        };
+        use ServiceVerb::{Restart, Start, Stop};
+        let writer = names(&["develop/writer"]);
+        let builders = names(&["develop/builder.0", "develop/builder.2"]);
+        let pool = names(&["develop/pool.0", "develop/pool.3"]);
+        let idle = live(&[]);
+        let busy = live(&[
+            "develop/writer",
+            "develop/builder.0",
+            "develop/builder.2",
+            "develop/pool.0",
+            "develop/pool.3",
+        ]);
+        let declined = |word: &str| {
+            Said::Refused(format!(
+                "it is still stopping or was force-abandoned, so it did not {word}"
+            ))
+        };
+        let done = |line: &str| Said::Done(line.to_owned());
+        let quitting = Said::Refused(QUIT_REFUSAL.to_owned());
+        let rows = [
+            // As asked, the copies named when there are several.
+            (Stop, &writer, &busy, vec![Completed], done("stopped")),
+            (Start, &writer, &idle, vec![Completed], done("armed")),
+            (Restart, &writer, &busy, vec![Completed], done("restarted")),
+            (
+                Stop,
+                &builders,
+                &busy,
+                vec![Completed, Completed],
+                done("stopped (builder.0, builder.2)"),
+            ),
+            (
+                Stop,
+                &pool,
+                &busy,
+                vec![Completed, Completed],
+                done("stopped (pool.0, pool.3)"),
+            ),
+            // A copy that was so already is as asked beside one that did it.
+            (
+                Stop,
+                &builders,
+                &live(&["develop/builder.0"]),
+                vec![Completed, NoOp],
+                done("stopped (builder.0, builder.2)"),
+            ),
+            // Every copy so already.
+            (Stop, &writer, &idle, vec![NoOp], done("already stopped")),
+            (
+                Start,
+                &builders,
+                &busy,
+                vec![NoOp, NoOp],
+                done("already running"),
+            ),
+            // A no-op the live set before it does not explain is the daemon declining.
+            (Stop, &writer, &busy, vec![NoOp], declined("stop")),
+            (Start, &writer, &idle, vec![NoOp], declined("start")),
+            (Restart, &writer, &busy, vec![NoOp], declined("restart")),
+            (
+                Stop,
+                &builders,
+                &busy,
+                vec![TimedOut, NoOp],
+                declined("stop"),
+            ),
+            // Taken, and still under way at the bound.
+            (
+                Stop,
+                &builders,
+                &busy,
+                vec![Completed, TimedOut],
+                done("stopping: a run in flight finishes first"),
+            ),
+            (
+                Restart,
+                &writer,
+                &busy,
+                vec![TimedOut],
+                done("restarting: a run in flight finishes first"),
+            ),
+            (Start, &writer, &idle, vec![TimedOut], done("starting")),
+            // Overtaken by another command.
+            (
+                Stop,
+                &writer,
+                &busy,
+                vec![Superseded],
+                Said::Refused("another command overtook it before it settled".to_owned()),
+            ),
+            // A daemon shutting down, which outweighs every other outcome.
+            (Start, &writer, &idle, vec![Refused], quitting.clone()),
+            (
+                Stop,
+                &builders,
+                &busy,
+                vec![Superseded, Interrupted],
+                quitting.clone(),
+            ),
+            (Restart, &writer, &busy, vec![Undelivered], quitting),
+        ];
+        for (verb, targets, before, outcomes, expected) in rows {
+            assert_eq!(
+                said(verb, targets, before, &outcomes),
+                expected,
+                "{verb:?} of {targets:?} ending {outcomes:?}"
+            );
+        }
     }
 }

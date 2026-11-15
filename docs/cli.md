@@ -1618,6 +1618,32 @@ Each time the link opens it sends, right after the lines, the steps still open i
 flight, so the server knows where every run is; the rest of what a run did while the link was
 down is not sent later.
 
+**What the server may ask.** The server may ask the machine to start, stop or restart one of a
+configuration's services, as an AI signed in to the configuration does with its
+`start_service`, `stop_service` and `restart_service` tools ([Connecting your own
+AI](ai-clients.md)). The machine does to each copy of that service it runs what `afkd start`,
+`afkd stop` or `afkd restart` does on its control socket, and to nothing else: another
+configuration's service of the same name runs on. It answers over the link what it did,
+`stopped`, `armed` or `restarted`, naming the copies when it holds several, or that the service
+was so already, or why not: it does not run that configuration, it holds no copy of the service,
+another command overtook it, the service was still stopping or had been force-abandoned, or its
+daemon is shutting down. A stop or a restart lets a run in flight finish first, and one
+still finishing after 10 seconds is answered as under way. The daemon log names each ask:
+
+```text
+cloud: https://app.afkd.sh asks to stop develop's jobs.writer
+```
+
+A stop holds as `afkd stop` on the machine does: a change saved in the configuration and `afkd
+reload` leave the service stopped, until it is started again, the daemon restarts, or the
+configuration comes to the machine afresh, as when the machine is taken out of it and put back or
+the organization is paid for again; a change that removes the service removes it.
+
+As its link opens, the daemon names the frames it reads besides its configurations, with the
+header `afkd-reads: service`, so the server asks nothing of an afkd older than these frames. A
+frame of a kind the daemon does not read is passed over, and the daemon log says so, while the
+link and everything the machine runs carry on.
+
 A link that drops is opened again after a pause that grows from one second to a minute, and
 the machine is sent its configuration anew once it is back; the services it runs keep running
 meanwhile. A daemon that restarts fetches its config again, since none was kept, and runs

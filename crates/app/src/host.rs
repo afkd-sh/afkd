@@ -2086,8 +2086,10 @@ pub(crate) fn queue_capacity_label(queue: &str, capacity: u32) -> String {
 /// names; `Start` carries no recipe. Every verb mapped is awaited, `run` and `abandon`
 /// included: a scripted client reads its whole verdict off this connection, so a declined
 /// verb that sent nothing would read as a timeout. The cross-verb revert that risks on a
-/// dashboard already exists for the edge-minting verbs and is transient.
-fn to_service_control(command: Command) -> Option<(String, ServiceControl)> {
+/// dashboard already exists for the edge-minting verbs and is transient. A joined machine maps
+/// its server's start, stop and restart through it too (`headless`'s `MachineSide::control`), so
+/// a call does what the verb does on this socket.
+pub(crate) fn to_service_control(command: Command) -> Option<(String, ServiceControl)> {
     Some(match command {
         Command::Start { service } => (
             service.clone(),

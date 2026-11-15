@@ -2880,3 +2880,235 @@ fn server_waits(server: &CloudLink, configuration: &str, instance: &str) -> bool
         .last()
         .is_some_and(|frame| frame["instances"][configuration][instance]["state"] == "waiting")
 }
+
+/// A configuration's `jobs` package whose `writer` writes a line to `@CONF@-words` each run, and
+/// one to `@CONF@-starts` each time it is armed.
+const ARMED_JOBS: &str = r#"import "afkd"; import "svc:interval"
+
+// @MARKER@ — 書き手
+writer :: service(interval) {
+  every    300ms
+  work_dir "@HOME@"
+
+  on_start proc() {
+    $ sh -c "echo 起動 >> @CONF@-starts"
+  }
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo ジョブ >> @CONF@-words"
+  }
+}
+"#;
+
+/// A configuration's `daemon.afk` that is its `jobs` package alone.
+const JOBS_ALONE: &str = r#"import "jobs"
+
+// @MARKER@ — 運用
+"#;
+
+/// The link's id of the server's calls in these tests, a link's UUID as the server mints them;
+/// a call's id is this, a colon and its number.
+const LINK_ID: &str = "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f";
+
+/// The service frame of the `n`th call, asking for `verb` of `configuration`'s `name`.
+fn service_frame(n: u32, configuration: &str, name: &str, verb: &str) -> String {
+    format!(
+        r#"{{"service":{{"id":"{LINK_ID}:{n}","configuration":"{configuration}","name":"{name}","verb":"{verb}"}}}}"#
+    )
+}
+
+/// The answer `server` was sent to the `n`th call, once it came, the daemon log under `home`
+/// shown if it never does.
+fn answer_to(home: &Path, server: &CloudLink, n: u32) -> serde_json::Value {
+    let id = format!("{LINK_ID}:{n}");
+    let find = || {
+        server
+            .answers()
+            .into_iter()
+            .find(|frame| frame["answer"]["id"] == id.as_str())
+    };
+    eventually_logged(home, &format!("an answer to {id}"), || find().is_some());
+    find().expect("the answer")
+}
+
+/// The answer to the `n`th call that says `key`, `done` or `refused`, with `line`.
+fn answered(n: u32, key: &str, line: &str) -> serde_json::Value {
+    let mut said = serde_json::Map::new();
+    said.insert("id".to_owned(), format!("{LINK_ID}:{n}").into());
+    said.insert(key.to_owned(), line.into());
+    serde_json::json!({ "answer": said })
+}
+
+#[test]
+fn the_server_stops_starts_and_restarts_one_configurations_service_alone() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let dir = joined_home(server.base_url());
+    let home = dir.path();
+    let (develop_jobs, ops_jobs) = (
+        ARMED_JOBS.replace("@CONF@", "develop"),
+        ARMED_JOBS.replace("@CONF@", "ops"),
+    );
+    server.set(&frame(
+        home,
+        &[
+            (
+                "develop",
+                &[
+                    ("daemon.afk", CLOUD_DAEMON),
+                    ("jobs/jobs.afk", &develop_jobs),
+                ],
+            ),
+            (
+                "ops",
+                &[("daemon.afk", JOBS_ALONE), ("jobs/jobs.afk", &ops_jobs)],
+            ),
+        ],
+    ));
+    let daemon = start_daemon(home);
+    eventually_logged(home, "both writers and the ticker run", || {
+        ["develop-words", "ops-words", "cloud-ticks"]
+            .iter()
+            .all(|name| lines(home, name).len() >= 2)
+    });
+    assert_eq!(
+        server.reads(),
+        [Some("service".to_owned())],
+        "the upgrade names the frames this afkd reads"
+    );
+    assert_eq!(lines(home, "develop-starts"), ["起動"]);
+    assert_eq!(lines(home, "ops-starts"), ["起動"]);
+
+    // A stop of `develop`'s writer parks it alone: `ops`'s writer and `develop`'s ticker run on.
+    server.push(&service_frame(1, "develop", "jobs.writer", "stop"));
+    assert_eq!(answer_to(home, &server, 1), answered(1, "done", "stopped"));
+    eventually_logged(home, "develop's writer reads stopped", || {
+        status_row(home, "develop/jobs.writer").contains(" stopped")
+    });
+    let (words, ops, ticks) = (
+        lines(home, "develop-words").len(),
+        lines(home, "ops-words").len(),
+        lines(home, "cloud-ticks").len(),
+    );
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        lines(home, "develop-words").len(),
+        words,
+        "the stopped writer ran"
+    );
+    eventually_logged(home, "ops's writer and develop's ticker run on", || {
+        lines(home, "ops-words").len() > ops && lines(home, "cloud-ticks").len() > ticks
+    });
+    assert!(
+        !status_row(home, "ops/jobs.writer").contains("stopped"),
+        "{}",
+        status_row(home, "ops/jobs.writer")
+    );
+
+    // A start arms it again: its `on_start` runs, and it writes again.
+    server.push(&service_frame(2, "develop", "jobs.writer", "start"));
+    assert_eq!(answer_to(home, &server, 2), answered(2, "done", "armed"));
+    eventually_logged(home, "develop's writer writes again", || {
+        lines(home, "develop-words").len() > words
+    });
+    assert_eq!(lines(home, "develop-starts"), ["起動", "起動"]);
+
+    // A restart arms it once more, and leaves `ops`'s writer as it was.
+    server.push(&service_frame(3, "develop", "jobs.writer", "restart"));
+    assert_eq!(
+        answer_to(home, &server, 3),
+        answered(3, "done", "restarted")
+    );
+    // A restart is answered once the service is armed again, before its `on_start` has run.
+    eventually_logged(home, "develop's writer ran on_start again", || {
+        lines(home, "develop-starts").len() == 3
+    });
+    assert_eq!(lines(home, "develop-starts"), ["起動", "起動", "起動"]);
+    assert_eq!(
+        lines(home, "ops-starts"),
+        ["起動"],
+        "ops's writer restarted"
+    );
+    let words = lines(home, "develop-words").len();
+    eventually_logged(home, "develop's writer writes on", || {
+        lines(home, "develop-words").len() > words
+    });
+
+    // A configuration this machine does not run, and a service it runs no copy of, are refused,
+    // and nothing stops.
+    server.push(&service_frame(4, "nightly", "jobs.writer", "stop"));
+    assert_eq!(
+        answer_to(home, &server, 4),
+        answered(4, "refused", "this machine does not run nightly")
+    );
+    server.push(&service_frame(5, "develop", "wrtier", "stop"));
+    assert_eq!(
+        answer_to(home, &server, 5),
+        answered(
+            5,
+            "refused",
+            "this machine runs no copy of develop's wrtier"
+        )
+    );
+    let (words, ops) = (
+        lines(home, "develop-words").len(),
+        lines(home, "ops-words").len(),
+    );
+    eventually_logged(home, "both writers write on", || {
+        lines(home, "develop-words").len() > words && lines(home, "ops-words").len() > ops
+    });
+
+    assert_eq!(server.upgrades(), 1, "a call dropped the link");
+    let said = log(home);
+    let asks = |verb: &str, of: &str| format!("cloud: {} asks to {verb} {of}", server.base_url());
+    for line in [
+        asks("stop", "develop's jobs.writer"),
+        asks("start", "develop's jobs.writer"),
+        asks("restart", "develop's jobs.writer"),
+        asks("stop", "nightly's jobs.writer"),
+        asks("stop", "develop's wrtier"),
+    ] {
+        assert!(said.contains(&line), "no {line:?} in\n{said}");
+    }
+    drain(daemon);
+}
+
+/// A frame of a kind this afkd does not read, as a later server sends one: a queue's capacity.
+const QUEUE_CAPACITY: &str = r#"{"queue_capacity":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:2","configuration":"develop","queue":"heavy","capacity":3}}"#;
+
+#[test]
+fn a_frame_the_daemon_does_not_read_keeps_its_link() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let dir = joined_home(server.base_url());
+    let home = dir.path();
+    server.set(&frame(
+        home,
+        &[(
+            "develop",
+            &[("daemon.afk", CLOUD_DAEMON), ("jobs/jobs.afk", CLOUD_JOBS)],
+        )],
+    ));
+    let daemon = start_daemon(home);
+    eventually_logged(home, "the configuration runs", || {
+        lines(home, "cloud-ticks").len() >= 2
+    });
+
+    server.push(QUEUE_CAPACITY);
+    let ticks = lines(home, "cloud-ticks").len();
+    std::thread::sleep(QUIET);
+    assert_eq!(server.upgrades(), 1, "the frame dropped the link");
+    eventually_logged(home, "the frame is passed over", || {
+        log(home).contains(&format!(
+            "cloud: {} sent a frame this daemon passes over (queue_capacity)",
+            server.base_url()
+        ))
+    });
+    eventually_logged(home, "the configuration runs on", || {
+        lines(home, "cloud-ticks").len() > ticks
+    });
+
+    // A call after it is answered on the same link.
+    server.push(&service_frame(3, "develop", "jobs.writer", "stop"));
+    assert_eq!(answer_to(home, &server, 3), answered(3, "done", "stopped"));
+    assert_eq!(server.upgrades(), 1, "the call dropped the link");
+    drain(daemon);
+}

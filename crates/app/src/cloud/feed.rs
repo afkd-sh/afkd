@@ -1,10 +1,11 @@
 //! What a joined daemon tells its server besides its report: the line of every instance it runs,
-//! as one whole [`Instances`] frame each time any line changes, and each of its runs' trace
-//! events as a [`TraceFrame`]. The [`FeedReporter`] folds the runs' lifecycle into the lines, the
-//! trace tap ([`tap_trace`]) hands the [`Feed`] each run's events, the
-//! [`Machine`](super::Machine) says which configurations and services it runs, and the link sends
-//! what is queued, the current lines first on each open. Frames are queued in order and never
-//! merged, so a run shorter than the link's read tick still sends its start and its end.
+//! as one whole [`Instances`] frame each time any line changes, each of its runs' trace events as
+//! a [`TraceFrame`], and its [`AnswerFrame`] to each call to start, stop or restart a service. The
+//! [`FeedReporter`] folds the runs' lifecycle into the lines, the trace tap ([`tap_trace`]) hands
+//! the [`Feed`] each run's events, the [`Machine`](super::Machine) says which configurations and
+//! services it runs and answers each call, and the link sends what is queued, the current lines
+//! first on each open. Frames are queued in order and never merged, so a run shorter than the
+//! link's read tick still sends its start and its end.
 //!
 //! The feed also folds each run's events into the steps still open in it, after the rules
 //! `afkd top`'s run tree reconciles a lost event by. A link that opens mid-run, after a drop or as
@@ -22,7 +23,7 @@ use afkd_engine::report::Reporter;
 use afkd_engine::sync::StopToken;
 use afkd_engine::trace::{TraceEvent as EngineTraceEvent, TraceSink};
 use afkd_lang::Value;
-use afkd_wire::cloud::{InstanceTrace, Instances, Issue, Line, LineState, TraceFrame};
+use afkd_wire::cloud::{AnswerFrame, InstanceTrace, Instances, Issue, Line, LineState, TraceFrame};
 use afkd_wire::convert::trace_event_to_wire;
 use afkd_wire::proto::TraceEvent;
 use afkd_wire::status::now_ms;
@@ -337,6 +338,20 @@ impl Feed {
     /// The frames queued since the link last took them, oldest first.
     pub(crate) fn pending(&self) -> Vec<String> {
         self.state().pending.drain(..).collect()
+    }
+
+    /// Queues `answer`, the machine's answer to a call of its server's, while a machine is
+    /// joined. It goes on the link open when it is queued: an open drops what was queued before
+    /// it, so the answer to a call of a link that dropped is never sent on the next one, which
+    /// asked no such call.
+    pub(crate) fn answer(&self, answer: &AnswerFrame) {
+        let mut state = self.state();
+        if !state.on {
+            return;
+        }
+        if let Ok(text) = serde_json::to_string(answer) {
+            state.push(text);
+        }
     }
 
     /// Where `service` is among what the machine runs, its configuration and its name under it,
@@ -797,6 +812,7 @@ mod tests {
     use afkd_engine::logclock::StampTime;
     use afkd_engine::testutil::RecordingReporter;
     use afkd_engine::trace::{NodeKind, NodeStatus, TraceNode};
+    use afkd_wire::cloud::{Answer, Said};
     use serde_json::{json, Value as Json};
 
     use super::*;
@@ -1252,6 +1268,55 @@ mod tests {
             Vec::<String>::new(),
             "no machine started it"
         );
+    }
+
+    #[test]
+    fn an_answer_goes_on_the_open_link_alone_and_a_feed_no_machine_started_answers_nothing() {
+        let answer = |n: u32, said: Said| AnswerFrame {
+            answer: Answer {
+                id: format!("5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:{n}"),
+                said,
+            },
+        };
+        let stopped = || Said::Done("stopped (builder.0, builder.2)".to_owned());
+        let (feed, reporter) = develop(noop());
+        reporter.run_started("develop/triage");
+        feed.answer(&answer(1, stopped()));
+        assert_eq!(
+            taken(&feed),
+            [
+                json!({"instances": {"develop": {
+                    "builder.0": {"state": "idle", "since_ms": 1000},
+                    "triage": {"state": "running", "since_ms": 2000},
+                }}}),
+                json!({"answer": {
+                    "id": "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1",
+                    "done": "stopped (builder.0, builder.2)",
+                }}),
+            ],
+            "the answer is queued after what came before it"
+        );
+
+        // An answer queued while the link was down goes with the link it was asked on: the next
+        // open does not send it.
+        feed.answer(&answer(
+            2,
+            Said::Refused("the daemon is shutting down".to_owned()),
+        ));
+        let opened = feed.opened();
+        assert!(
+            opened.iter().all(|frame| !frame.contains(r#""answer""#)),
+            "{opened:?}"
+        );
+        assert_eq!(feed.pending(), Vec::<String>::new());
+
+        // A daemon on its own files answers no server.
+        let fresh = Feed::new();
+        fresh.answer(&answer(3, stopped()));
+        assert_eq!(fresh.pending(), Vec::<String>::new());
+        feed.stop();
+        feed.answer(&answer(4, stopped()));
+        assert_eq!(feed.pending(), Vec::<String>::new(), "the machine left");
     }
 
     #[test]

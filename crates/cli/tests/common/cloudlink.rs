@@ -1,8 +1,9 @@
 //! A loopback stand-in for afkd's server as a joined daemon's link meets it: it completes the
-//! WebSocket handshake on the link's path for the right bearer credential, sends each link the
-//! current assignment frame, pushes every [`CloudLink::set`] to every open link, records each
-//! text frame a machine sends, and can drop every link at once. On the same port it answers the
-//! server's API, a join, a machine asking who it is, a leave, from routes a test sets
+//! WebSocket handshake on the link's path for the right bearer credential, recording the frames
+//! each upgrade names ([`CloudLink::reads`]), sends each link the current assignment frame, pushes
+//! every [`CloudLink::set`] to every open link and every [`CloudLink::push`] once to each, records
+//! each text frame a machine sends, and can drop every link at once. On the same port it answers
+//! the server's API, a join, a machine asking who it is, a leave, from routes a test sets
 //! ([`CloudLink::route`]), through [`loopback`](super::loopback)'s router, so a machine joins at
 //! the address its link then opens. It can refuse the machine's credential from then on
 //! ([`CloudLink::remove`]), and stand for a server no one reaches ([`CloudLink::unreachable`]).
@@ -27,12 +28,15 @@ const LINK_PATH: &str = "/api/machine/link";
 /// How often an open link looks for a new frame or a drop.
 const TICK: Duration = Duration::from_millis(50);
 
-/// What every link shares: the frame and its version, each frame the machines sent, how many drops
-/// were asked for, and the credential a link must present; the API's routes and the requests
-/// they answered; and whether the credential is refused and whether no one reaches the server.
+/// What every link shares: the frame and its version, the one-off frames pushed so far, each
+/// frame the machines sent, the frames each upgrade named, how many drops were asked for, and the
+/// credential a link must present; the API's routes and the requests they answered; and whether
+/// the credential is refused and whether no one reaches the server.
 struct Shared {
     frame: Mutex<(u64, String)>,
+    pushed: Mutex<Vec<String>>,
     frames: Mutex<Vec<String>>,
+    reads: Mutex<Vec<Option<String>>>,
     drops: AtomicU64,
     upgrades: AtomicUsize,
     credential: String,
@@ -59,7 +63,9 @@ impl CloudLink {
             .port();
         let shared = Arc::new(Shared {
             frame: Mutex::new((0, frame.to_owned())),
+            pushed: Mutex::new(Vec::new()),
             frames: Mutex::new(Vec::new()),
+            reads: Mutex::new(Vec::new()),
             drops: AtomicU64::new(0),
             upgrades: AtomicUsize::new(0),
             credential: credential.to_owned(),
@@ -103,6 +109,16 @@ impl CloudLink {
         *held = (held.0 + 1, frame.to_owned());
     }
 
+    /// Sends `frame` once to every open link, after its assignment, as the server sends a call;
+    /// a link opened later is not sent it.
+    pub(crate) fn push(&self, frame: &str) {
+        self.shared
+            .pushed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(frame.to_owned());
+    }
+
     /// Drops every open link without a close, as a lost connection does.
     pub(crate) fn drop_links(&self) {
         self.shared.drops.fetch_add(1, Ordering::SeqCst);
@@ -125,6 +141,21 @@ impl CloudLink {
     /// Each lines frame a machine sent so far, `{"instances":…}`, oldest first.
     pub(crate) fn lines(&self) -> Vec<serde_json::Value> {
         self.frames_of("instances")
+    }
+
+    /// Each answer a machine sent so far, `{"answer":…}`, oldest first.
+    pub(crate) fn answers(&self) -> Vec<serde_json::Value> {
+        self.frames_of("answer")
+    }
+
+    /// The `afkd-reads` header of each link's upgrade so far, the frames it reads beside its
+    /// assignment, `None` for an upgrade that named none, oldest first.
+    pub(crate) fn reads(&self) -> Vec<Option<String>> {
+        self.shared
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Each frame sent so far that holds `key`, parsed.
@@ -242,7 +273,8 @@ fn asks_for_the_link(tcp: &TcpStream) -> Option<bool> {
     }
 }
 
-/// Serves the link on `tcp`: the handshake, then the frame and every change until a drop.
+/// Serves the link on `tcp`: the handshake, then the frame, every change and every frame pushed
+/// from now on, until a drop.
 fn link(tcp: TcpStream, shared: &Shared) {
     #[expect(
         clippy::result_large_err,
@@ -262,6 +294,15 @@ fn link(tcp: TcpStream, shared: &Shared) {
         if !authorized {
             return Err(refusal(StatusCode::UNAUTHORIZED));
         }
+        let reads = request
+            .headers()
+            .get("afkd-reads")
+            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
+        shared
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(reads);
         Ok(response)
     };
     let Ok(mut socket) = tungstenite::accept_hdr(tcp, check) else {
@@ -271,6 +312,12 @@ fn link(tcp: TcpStream, shared: &Shared) {
     let drops = shared.drops.load(Ordering::SeqCst);
     let _ = socket.get_ref().set_read_timeout(Some(TICK));
     let mut sent = None;
+    // Only what is pushed after the link opened is its own to send.
+    let mut pushed = shared
+        .pushed
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len();
     loop {
         if shared.drops.load(Ordering::SeqCst) != drops {
             return;
@@ -285,6 +332,19 @@ fn link(tcp: TcpStream, shared: &Shared) {
                 return;
             }
             sent = Some(version);
+        }
+        let due: Vec<String> = shared
+            .pushed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(pushed..)
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+        for frame in due {
+            if socket.send(Message::text(frame)).is_err() {
+                return;
+            }
+            pushed += 1;
         }
         match socket.read() {
             Ok(Message::Text(text)) => shared

@@ -13,12 +13,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::control::{
-    control_channel, ControlRequest, ControlScope, ControlSender, ServiceControl, QUIT_REFUSAL,
+    control_channel, AckWaiter, ControlRequest, ControlScope, ControlSender, LifecycleOutcome,
+    ServiceControl, QUIT_REFUSAL,
 };
 use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
@@ -33,7 +34,7 @@ use afkd_system::{
     ChildProcessGroups, SignalListener, SignalObserver, SystemClock, SystemLogClock,
 };
 use afkd_wire::backfill::{RunBases, RunCorpus};
-use afkd_wire::cloud::{CloudStatus, Membership};
+use afkd_wire::cloud::{CloudStatus, Membership, ServiceVerb};
 use afkd_wire::paths::status_file_path;
 use afkd_wire::proto::{ReloadOutcome, ServiceState};
 use afkd_wire::Outcome;
@@ -44,7 +45,7 @@ use crate::cloud::link::LinkEvent;
 use crate::cloud::transport::{Connect, Tungstenite};
 use crate::cloud::{
     of_configuration, Applied, ConfigSource, Daemon as CloudDaemon, InstallOutcome, Installed,
-    Machine,
+    Machine, Settled, ANSWER_WAIT,
 };
 use crate::companion::{Companions, Limits};
 use crate::configurations::{self, Admitted, Candidate};
@@ -1187,6 +1188,41 @@ impl CloudDaemon for MachineSide<'_> {
         self.control
             .send(ServiceControl::Remove(service.to_owned()));
         self.reporter.drop_status(service);
+    }
+
+    fn control(&self, verb: ServiceVerb, services: Vec<String>, settled: Settled) {
+        // Send each one now, in order with what the loop sends next, by the socket's own mapping
+        // and one copy at a time, as the CLI fans a family out; only the wait goes off the loop.
+        let stop = StopToken::new();
+        let waiters: Vec<Option<AckWaiter>> = services
+            .iter()
+            .map(|service| {
+                let (_, command) =
+                    crate::host::to_service_control(verb.control().command(service))?;
+                let (ack, waiter) = AckWaiter::pair(&stop);
+                self.control.send_request(ControlRequest {
+                    command,
+                    ack: Some(ack),
+                    scope: ControlScope::One,
+                });
+                Some(waiter)
+            })
+            .collect();
+        thread::spawn(move || {
+            let deadline = Instant::now() + ANSWER_WAIT;
+            let outcomes = waiters
+                .into_iter()
+                .map(|waiter| match waiter {
+                    Some(waiter) => {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        waiter.wait(&SystemClock, &stop, Some(left))
+                    }
+                    // A verb the socket does not take is never sent.
+                    None => LifecycleOutcome::Undelivered,
+                })
+                .collect();
+            settled(outcomes);
+        });
     }
 
     fn note(&self, line: &str) {
