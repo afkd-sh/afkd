@@ -417,6 +417,9 @@ struct Checker<'a> {
     alias_types: RefCell<HashMap<DeclKey, Type>>,
     /// The type aliases being typed, so a cycle, which the resolver reports, ends.
     alias_typing: RefCell<HashSet<DeclKey>>,
+    /// Each alias whose type is made of more than 256 types or names such an alias, and so
+    /// is unknown (§5.12).
+    alias_grown: RefCell<HashSet<DeclKey>>,
     /// Each written type, by where it is written, as a mismatch shows it when it names a
     /// type alias: [`Checker::record_shown`].
     shown: RefCell<ShownTypes>,
@@ -856,6 +859,7 @@ impl<'a> Checker<'a> {
             enum_members: RefCell::default(),
             alias_types: RefCell::default(),
             alias_typing: RefCell::default(),
+            alias_grown: RefCell::default(),
             shown: RefCell::default(),
             held_itself: RefCell::default(),
             generic_sites: GenericSites::default(),
@@ -1307,7 +1311,7 @@ impl<'a> Checker<'a> {
             DeclValue::Instance(instance) => self.instance_settings(sc, decl, instance),
             // Its names are the resolver's, but for a plugin's handle types and reply types,
             // judged here as where the type is written out.
-            DeclValue::Alias(alias) => self.written_type_faults(sc.file, &alias.ty),
+            DeclValue::Alias(alias) => self.alias_decl_types(sc.file, decl, alias),
         }
     }
 
@@ -2240,7 +2244,26 @@ impl<'a> Checker<'a> {
     /// The checked type of `ty`, written in `file`.
     fn written_type(&self, file: FileId, ty: &ast::Type) -> Type {
         self.record_shown(file, ty);
-        Type::from_ast(ty, &|name| self.named_type(file, name))
+        Type::from_ast(ty, &|name, args| self.written_named(file, name, args))
+    }
+
+    /// The type `name`, written in `file` with the types `args` in brackets after it, none
+    /// for a bare name: a type alias that takes type parameters as its type with them in
+    /// place of those (§5.12), each `Unknown` where they are not as many as it takes or the
+    /// type would grow past an instance's bounds, both of which are reported; any other
+    /// name as [`named_type`](Self::named_type) gives it, its brackets applied.
+    fn written_named(&self, file: FileId, name: &QName, args: Vec<Type>) -> Type {
+        if let Some((decl, alias, declared_in)) = self.generic_alias(file, name) {
+            return self
+                .alias_applied(decl, alias, declared_in, args)
+                .unwrap_or(Type::Unknown);
+        }
+        let named = self.named_type(file, name);
+        if args.is_empty() {
+            named
+        } else {
+            named.applied(args)
+        }
     }
 
     /// The type `name` names in `file`: a struct, enum, schema or type alias of the file's
@@ -2273,7 +2296,18 @@ impl<'a> Checker<'a> {
                         name: decl.name.name.clone(),
                     }
                 }
-                DeclValue::Alias(ref alias) => return self.alias_type(decl, alias),
+                // One that takes type parameters, named with none, is its type with each
+                // `Unknown`, which its use reports (§5.12).
+                DeclValue::Alias(ref alias) => {
+                    let ty = self.alias_type(decl, alias);
+                    return match self.decl_file(file, decl) {
+                        Some(declared_in) if !alias.type_params.is_empty() => {
+                            let owner = (declared_in, decl.name.span.start);
+                            ty.subst(owner, &vec![Some(Type::Unknown); alias.type_params.len()])
+                        }
+                        _ => ty,
+                    };
+                }
                 _ => {}
             }
         }
@@ -2327,6 +2361,17 @@ impl<'a> Checker<'a> {
             return Type::Unknown;
         }
         let ty = self.written_type(site.file, &alias.ty);
+        // One made of more than 256 types is unknown, and so is one that names such an alias,
+        // so a chain of aliases whose type doubles at each step stops where it first passes
+        // that, which that declaration alone reports (§5.12).
+        let grown =
+            generic_struct::past_parts(&ty).is_some() || self.names_grown(site.file, &alias.ty);
+        let ty = if grown {
+            self.alias_grown.borrow_mut().insert(key);
+            Type::Unknown
+        } else {
+            ty
+        };
         self.alias_typing.borrow_mut().remove(&key);
         self.alias_types.borrow_mut().insert(key, ty.clone());
         ty

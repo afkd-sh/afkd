@@ -124,8 +124,9 @@ pub enum Type {
 }
 
 impl Type {
-    /// The checked type of a written one, `named` giving a qualified type's.
-    pub fn from_ast(ty: &ast::Type, named: &dyn Fn(&ast::QName) -> Self) -> Self {
+    /// The checked type of a written one, `named` giving a named type's from its name and
+    /// the types written in brackets after it, none for a bare name.
+    pub fn from_ast(ty: &ast::Type, named: &dyn Fn(&ast::QName, Vec<Self>) -> Self) -> Self {
         match &ty.kind {
             TypeKind::Int => Self::Int,
             TypeKind::Float => Self::Float,
@@ -139,10 +140,10 @@ impl Type {
                 Box::new(Self::from_ast(error, named)),
             ),
             TypeKind::Optional(inner) => Self::optional(Self::from_ast(inner, named)),
-            TypeKind::Named(name) => named(name),
+            TypeKind::Named(name) => named(name, Vec::new()),
             TypeKind::Applied { name, args } => {
                 let args = args.iter().map(|arg| Self::from_ast(arg, named)).collect();
-                named(name).applied(args)
+                named(name, args)
             }
             TypeKind::Proc(sig) => Self::Proc(Arc::new(ProcSig {
                 params: sig
@@ -610,7 +611,8 @@ impl Type {
     /// declared kind's agent or session type with its reply's value of the one type, as
     /// `claude.Agent[T]` writes it (§9.3). A struct given another count keeps the `Unknown`s it
     /// is named with, and any other type is `Unknown`, whose brackets the checker reports.
-    fn applied(self, args: Vec<Self>) -> Self {
+    #[must_use]
+    pub(crate) fn applied(self, args: Vec<Self>) -> Self {
         match (self, args.as_slice()) {
             (
                 Self::Struct {
@@ -2163,13 +2165,27 @@ mod tests {
                 panic!("a proc");
             };
             let ty = proc.params[0].ty.as_ref().expect("typed");
-            assert_eq!(Type::from_ast(ty, &|_| Type::Unknown).to_string(), written);
+            assert_eq!(
+                Type::from_ast(ty, &|_, _| Type::Unknown).to_string(),
+                written
+            );
         }
     }
 
-    /// The type a test names `name` with: the claude and codex agent and session types, a
-    /// plugin kind's agent type, and `Unknown` for any other.
-    fn agent_types(name: &ast::QName) -> Type {
+    /// The type a test names `name` with, the types `args` in brackets after it: the claude
+    /// and codex agent and session types, a plugin kind's agent type, and `Unknown` for any
+    /// other.
+    fn agent_types(name: &ast::QName, args: Vec<Type>) -> Type {
+        let named = agent_type(name);
+        if args.is_empty() {
+            named
+        } else {
+            named.applied(args)
+        }
+    }
+
+    /// The type [`agent_types`] names `name` with alone.
+    fn agent_type(name: &ast::QName) -> Type {
         let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
         let kind = match segments[0] {
             "claude" => claude_kind(),

@@ -1,0 +1,14 @@
+// case: check
+// spec: 5.12, 5.8
+// An alias with type parameters of another package is written through its package with its
+// types, its literal too, and an alias here fills in another package's generic struct.
+import "shared"
+
+Local[T] :: shared.Box[T]
+
+Inner :: shared.Nest[int]
+
+read :: proc(n: shared.Nest[str], l: Local[int], i: Inner) -> int {
+  slot: shared.Slot[int] = shared.Slot{ value: 1, seen: [ ] }
+  len(n.value.seen) + l.value + i.value.value + slot.value
+}

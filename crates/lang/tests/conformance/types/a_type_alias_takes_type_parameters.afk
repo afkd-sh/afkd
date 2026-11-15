@@ -1,0 +1,99 @@
+// case: check
+// spec: 5.12, 5.8, 8.7
+// A type alias takes type parameters on its name and stands for its type with them in place,
+// in both directions: Slot[int] is Box[int], Swap[A, B] reorders a struct's types, and
+// Parsed[T] fills in one of result's. An alias with no brackets on its name names one whole
+// type, Ints for Box[int], and one need not use its type parameters, Odd[int] is Job. A
+// literal through either builds the struct, an alias with type parameters reading its own
+// from its brackets, the type expected or the struct's fields, so Dup's one T is both of
+// Pair's and Wrapped's T is read inside a list. A struct ends a chain, so Forest loads, and
+// an alias of an agent type still takes a reply type. A type parameter named as an alias or a
+// struct is the type parameter, keep's Slot, Wrap's Slot and hold's Box, and Id[T] :: T
+// names its type parameter alone. An alias's type is held to 256 types and no depth, so
+// Deep, 33 lists deep, loads as the type written out in a parameter does, and so does
+// Slot[Deep].
+import "ai:claude"; import "std:json"
+
+Box[T] :: struct { value: T, seen: list[T] }
+
+Pair[A, B] :: struct { first: A, second: B }
+
+Tree[T] :: struct { value: T, kids: list[Tree[T]] }
+
+Verdict :: struct { ok: bool }
+
+Job :: struct { name: str }
+
+Slot[T] :: Box[T]
+
+Swap[A, B] :: Pair[B, A]
+
+Int_Pair[B] :: Pair[int, B]
+
+Dup[T] :: Pair[T, T]
+
+Wrapped[T] :: Box[list[T]]
+
+Odd[T] :: Job
+
+Wrap[Slot] :: list[Slot]
+
+Id[T] :: T
+
+Deep :: list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[int]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+
+Ints :: Box[int]
+
+Parsed[T] :: result[T, json.Error]
+
+Forest :: list[Tree[int]]
+
+Bot :: claude.Agent
+
+unslot[T] :: proc(s: Slot[T]) -> T {
+  s.value
+}
+
+keep[Slot] :: proc(x: Slot) -> Slot {
+  x
+}
+
+hold[Box] :: proc(x: Box) -> Box {
+  x
+}
+
+first_of :: proc(w: Wrap[int], same: Id[str], deep: Deep) -> int {
+  w[0] + len(same) + len(deep)
+}
+
+held :: proc(h: Slot[Deep]) -> int {
+  len(h.seen)
+}
+
+named :: proc(job: Odd[int]) -> str {
+  job.name
+}
+
+judge :: proc(bot: Bot[Verdict]) -> bool {
+  (bot("ok?") ?? Verdict{ ok: false }).ok
+}
+
+read :: proc() -> int {
+  one: Slot[int] = Box{ value: 1, seen: [ ] }
+  many: list[Slot[str]] = [ Slot{ value: "夜間", seen: [ "a" ] } ]
+  written := Slot[int]{ value: 2, seen: [ ] }
+  swapped: Swap[int, str] = Pair{ first: "Zoë", second: 3 }
+  fixed := Int_Pair{ first: 4, second: "日本" }
+  given := Int_Pair[str]{ first: 5, second: "x" }
+  ints := Ints{ value: 6, seen: [ ] }
+  parsed: Parsed[list[int]] = json.decode[list[int]]("[1, 2]")
+  forest: Forest = [ Tree{ value: 1, kids: [ ] } ]
+  dup := Dup{ first: 7, second: 8 }
+  wrapped := Wrapped{ value: [ 9 ], seen: [ ] }
+  expected: Wrapped[str] = Wrapped{ value: [ ], seen: [ ] }
+  job := named(Job{ name: "Ålesund" })
+  $ echo "#{many[0].value} #{swapped.first} #{fixed.second} #{given.second} #{len(forest)} #{job}"
+  total := unslot(one) + written.value + swapped.second + fixed.first + ints.value
+  kept := keep(3) + hold(4) + first_of([ 5 ], "夜", [ ]) + held(Box{ value: [ ], seen: [ ] })
+  total + len(parsed ?? [ ]) + dup.second + wrapped.value[0] + len(expected.seen) + kept
+}

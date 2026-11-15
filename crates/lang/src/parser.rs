@@ -1208,14 +1208,16 @@ impl<'s> Parser<'s> {
             // A proc type with no block names a type, whatever the name's case, which the
             // naming check judges (§5.12).
             TokenKind::Kw(Keyword::Proc) => DeclValue::Alias(AliasDecl {
+                type_params: Vec::new(),
                 ty: self.proc_type(Some(&name.name), ProcTypeAt::Type)?,
                 description: None,
             }),
             TokenKind::Kw(Keyword::Struct) => DeclValue::Struct(self.struct_decl()?),
             TokenKind::Kw(Keyword::Enum) => DeclValue::Enum(self.enum_decl()?),
             TokenKind::Kw(Keyword::Schema) => DeclValue::Schema(self.schema_decl()?),
-            _ => match self.alias_type(&name.name) {
+            _ => match self.alias_type(&name.name, type_params.as_ref().map_or(&[], |(p, _)| p)) {
                 Some(ty) => DeclValue::Alias(AliasDecl {
+                    type_params: Vec::new(),
                     ty,
                     description: None,
                 }),
@@ -1226,15 +1228,16 @@ impl<'s> Parser<'s> {
         match (type_params, &mut value) {
             (Some((params, _)), DeclValue::Proc(proc)) => proc.type_params = params,
             (Some((params, _)), DeclValue::Struct(decl)) => decl.type_params = params,
+            (Some((params, _)), DeclValue::Alias(alias)) => alias.type_params = params,
             (Some((_, brackets)), _) => {
                 let written = &name.name;
                 self.diags.push(
                     Diagnostic::error(
                         brackets,
-                        "type parameters are written only on a proc or a struct",
+                        "type parameters are written only on a proc, a struct or a type alias",
                     )
                     .hint(format!(
-                        "drop the brackets, or declare a proc or a struct: {written}[T] :: struct {{ … }}"
+                        "drop the brackets, or declare one of those: {written}[T] :: struct {{ … }}"
                     )),
                 );
             }
@@ -1296,8 +1299,9 @@ impl<'s> Parser<'s> {
     /// list[str]` name types, and `Step :: retry`, `Step :: MAX` and `Step ::
     /// Verdict.approved` are values. A name a constant may have too, a lone capital such as
     /// `A`, names a type only when no value is written so, so `A :: list[A]` and `A :: B?`
-    /// are aliases and `A :: B` a constant.
-    fn alias_type(&mut self, name: &str) -> Option<Type> {
+    /// are aliases and `A :: B` a constant. A name among `params`, the type parameters in
+    /// brackets on the declaration's name, reads as a type, so `Id[T] :: T` is an alias.
+    fn alias_type(&mut self, name: &str, params: &[Ident]) -> Option<Type> {
         if !alias_like(name) {
             return None;
         }
@@ -1309,7 +1313,14 @@ impl<'s> Parser<'s> {
                 TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
             );
             let named = matches!(ty.kind, TypeKind::Named(_) | TypeKind::Applied { .. });
-            let typed = spelled_as_type(&ty) && !(only_ada && named);
+            let own = match &ty.kind {
+                TypeKind::Named(name) => match name.segments.as_slice() {
+                    [one] => params.iter().any(|param| param.name == one.name),
+                    _ => false,
+                },
+                _ => false,
+            };
+            let typed = own || (spelled_as_type(&ty) && !(only_ada && named));
             // A retired type word was reported and read as its new one, so it keeps the type.
             let reported = self.diags.len() - mark.diags == self.retired - mark.retired;
             if ends && reported && typed {
@@ -2721,6 +2732,7 @@ impl<'s> Parser<'s> {
                     let name = &decl.name.name;
                     let what = match decl.value {
                         DeclValue::Struct(_) => "a struct",
+                        DeclValue::Alias(_) => "a type alias",
                         _ => "a proc",
                     };
                     self.diags.push(

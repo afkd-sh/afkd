@@ -7,6 +7,21 @@ use crate::diag::Diagnostic;
 use crate::package::{FileId, Program};
 
 impl<'p> Resolver<'p, '_> {
+    /// [`literal_end`] of `decl` of `pkg`, found from `file`.
+    pub(crate) fn literal_end(
+        &self,
+        file: FileId,
+        pkg: &'p str,
+        decl: &'p ast::Decl,
+    ) -> Option<(&'p str, &'p ast::Decl)> {
+        literal_end(
+            (pkg, decl),
+            file,
+            |file, name| self.decl_written(file, name),
+            |pkg, decl| self.top_file(pkg, decl),
+        )
+    }
+
     /// [`alias_end`] of `decl` of `pkg`, found from `file`.
     pub(crate) fn alias_end(
         &self,
@@ -165,6 +180,7 @@ impl Resolved<'_> {
 /// The declaration `at`, of a package and found from `file`, stands for: an alias whose type
 /// is another declaration's bare name, `Job :: Check` or `Step :: shared.Step`, is followed to
 /// the first that is not such an alias, each name read in its alias's own file. Anything else,
+/// an alias that takes type parameters, which is a type of its own whatever it names (§5.12),
 /// and an alias in a cycle, which is reported apart, is itself. `named` reads a name in a file,
 /// an alias as it is, and `top_file` the file a top-level declaration is in; a local one is in
 /// the file it was found from.
@@ -180,7 +196,7 @@ fn alias_end<'r>(
         let DeclValue::Alias(alias) = &decl.value else {
             return at;
         };
-        let TypeKind::Named(name) = &alias.ty.kind else {
+        let (TypeKind::Named(name), true) = (&alias.ty.kind, alias.type_params.is_empty()) else {
             return at;
         };
         if seen.iter().any(|done| std::ptr::eq(*done, decl)) {
@@ -195,8 +211,42 @@ fn alias_end<'r>(
     }
 }
 
+/// The struct a literal named by `at`, of a package and found from `file`, builds (§5.8,
+/// §5.12): `at` when it is one, else the struct at the end of the aliases it leads through,
+/// each one whose type is a name, with types in brackets or none, `Job :: Check`, `Ints ::
+/// Box[int]`, `Slot[T] :: Box[T]` or `Odd[T] :: Job`, each name read in its alias's own file.
+/// `None` for anything else, and for an alias in a cycle, which is reported apart. `named`
+/// and `top_file` are [`alias_end`]'s.
+fn literal_end<'r>(
+    mut at: (&'r str, &'r ast::Decl),
+    mut file: FileId,
+    named: impl Fn(FileId, &QName) -> Option<(&'r str, &'r ast::Decl)>,
+    top_file: impl Fn(&str, &ast::Decl) -> Option<FileId>,
+) -> Option<(&'r str, &'r ast::Decl)> {
+    let mut seen: Vec<&ast::Decl> = Vec::new();
+    loop {
+        let (pkg, decl) = at;
+        let alias = match &decl.value {
+            DeclValue::Struct(_) => return Some(at),
+            DeclValue::Alias(alias) => alias,
+            _ => return None,
+        };
+        let name = match &alias.ty.kind {
+            TypeKind::Named(name) => name,
+            TypeKind::Applied { name, .. } => &**name,
+            _ => return None,
+        };
+        if seen.iter().any(|done| std::ptr::eq(*done, decl)) {
+            return None;
+        }
+        seen.push(decl);
+        file = top_file(pkg, decl).unwrap_or(file);
+        at = named(file, name)?;
+    }
+}
+
 /// Pushes every name type `ty` holds onto `names`, in the order written.
-fn named_in<'t>(ty: &'t ast::Type, names: &mut Vec<&'t QName>) {
+pub(crate) fn named_in<'t>(ty: &'t ast::Type, names: &mut Vec<&'t QName>) {
     match &ty.kind {
         TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => {
             named_in(item, names);

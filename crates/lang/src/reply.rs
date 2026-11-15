@@ -824,6 +824,42 @@ finder :: claude.agent[Findings](
     }
 
     #[test]
+    fn an_alias_with_type_parameters_carries_its_description_written_with_its_types() {
+        // A `///` line on an alias that takes type parameters (§5.12) describes each
+        // position written as the alias with its types, the agent's `[T]` and a field, as it
+        // does one written as an alias that takes none.
+        let src = "import \"ai:claude\"
+
+/// Names, each once — 名前.
+Labels[T] :: list[T]
+
+Finding :: struct { tags: Labels[str] }
+
+finder :: claude.agent[Labels[Finding]](
+  timeout=5m,
+)
+";
+        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let finder = config.agents.iter().find(|a| a.name == "finder");
+        let reply = finder
+            .and_then(|a| a.reply.as_ref())
+            .expect("finder's reply shape");
+        let text = "Names, each once — 名前.";
+        let described = |items: Json| json!({"type": "array", "items": items, "description": text});
+        let mut want = strict_object(
+            &json!({"value": described(json!({"$ref": "#/$defs/Finding"}))}),
+            &["value"],
+        );
+        want["$defs"] = json!({
+            "Finding": strict_object(
+                &json!({"tags": described(json!({"type": "string"}))}),
+                &["tags"],
+            ),
+        });
+        assert_eq!(reply.schema(SchemaForm::Open), want);
+    }
+
+    #[test]
     fn an_enum_carrying_values_is_an_any_of_its_members() {
         // Members that carry nothing are one string case, each that carries values an
         // object of its one key: one value as its own schema, several keyed by position.

@@ -4,11 +4,13 @@
 // of types where a type is written, a literal whose types nothing gives, brackets on a literal
 // of a struct that takes none or of another count, a struct that holds itself with types
 // that grow, one that reaches another with a type past the bound an instance's types keep,
-// one declared in a block, and a struct's types matched loosely, which would let a proc that
-// takes a list[int] be handed nil.
+// one declared in a block, a type parameter not in Ada_Case, and a struct's types matched
+// loosely, which would let a proc that takes a list[int] be handed nil.
 Box[T] :: struct { value: T, seen: list[T] }
 
 Row :: struct { name: str }
+
+Lower[item] :: struct { value: item } // error: type parameter "item" is not Ada_Case // hint: rename it to "Item"
 
 Check[T] :: struct { pick: proc(xs: list[T]) -> T? }
 

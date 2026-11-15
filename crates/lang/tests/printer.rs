@@ -957,6 +957,17 @@ run_all :: proc(checks: list[Check]) {
 }
 
 #[test]
+fn an_alias_with_type_parameters_aligns_past_its_brackets() {
+    // An alias's type parameters print in brackets on its name, spaced as a list is, and
+    // its run lines `::` up past them, the alias with none beside them too (§5.12).
+    let before = "Slot[ T ] :: Box[T]\nSwap[A,B]  ::  Pair[B, A]\nInts :: Box[int]\n\n\
+                  Box[T] :: struct { value: T }\n\nPair[A, B] :: struct { first: A, second: B }\n";
+    let after = "Slot[T]    :: Box[T]\nSwap[A, B] :: Pair[B, A]\nInts       :: Box[int]\n\n\
+                 Box[T] :: struct { value: T }\n\nPair[A, B] :: struct { first: A, second: B }\n";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn local_definitions_print_as_top_level_ones() {
     // Comments before, after and inside a local agent's body stay put; consecutive local
     // constants align their `::`; a local proc's `_ = sh(…)` is a `$` value and its block

@@ -548,10 +548,10 @@ X :: "#{A B}"
           ^
   hint: an interpolation holds one expression
 == parser/type_params_only_on_a_proc ==
-daemon.afk:1:6: error: type parameters are written only on a proc or a struct
+daemon.afk:1:6: error: type parameters are written only on a proc, a struct or a type alias
 LIMIT[T] :: 3
      ^^^
-  hint: drop the brackets, or declare a proc or a struct: LIMIT[T] :: struct { … }
+  hint: drop the brackets, or declare one of those: LIMIT[T] :: struct { … }
 == parser/type_params_name_none ==
 daemon.afk:1:6: error: the brackets after first name no type parameter
 first[] :: proc() {
@@ -2291,6 +2291,20 @@ daemon.afk:1:24: error: Fan0 reaches more than 1024 structs, each with its types
 Fan0[T] :: struct { a: Fan1[list[T]]?, b: Fan1[map[T]]? }
                        ^^^^^^^^^^^^^^
   hint: hold fewer structs in its fields, or hold them with the types it is given rather than new ones built from them
+== check/alias_takes_no_types ==
+daemon.afk:5:22: error: Ints takes no types: it is Box[int]
+open :: proc(i: Ints[str]) -> int {
+                     ^^^
+  hint: drop the brackets: Ints
+== check/generic_alias_grows ==
+daemon.afk:5:13: error: Grow2[Three[T, T, T]] is a type made of more than 256 types
+Grow1[T] :: Grow2[Three[T, T, T]]
+            ^^^^^^^^^^^^^^^^^^^^^
+  hint: write a smaller type, or alias types that do not grow at each step
+== check/generic_alias_bare ==
+daemon.afk:5:17: error: Slot takes 1 type: write Slot[…]
+open :: proc(s: Slot) -> int {
+                ^^^^
 == check/agent_takes_one_reply_type ==
 daemon.afk:3:16: error: claude.Agent takes one reply type in its brackets
 ask :: proc(a: claude.Agent[int, str]) -> int {

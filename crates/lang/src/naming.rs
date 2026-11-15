@@ -169,6 +169,10 @@ fn decl_names(names: &mut Names<'_>, decl: &Decl) {
         DeclValue::Const(_) => misnamed(names, ident, "constant", Case::Upper),
         DeclValue::Struct(decl) => {
             type_named(names, ident, "struct");
+            // A type parameter is named as a type is (§5.8).
+            for param in &decl.type_params {
+                type_named(names, param, "type parameter");
+            }
             for field in &decl.fields {
                 misnamed(names, &field.name, "field", Case::Lower);
             }
@@ -218,11 +222,20 @@ fn decl_names(names: &mut Names<'_>, decl: &Decl) {
             misnamed(names, ident, "instance", Case::Lower);
             body_names(names, &decl.body);
         }
-        DeclValue::Alias(_) if alias_like(&ident.name) => type_named(names, ident, "type alias"),
-        // A global type's name is the resolver's, which no declared type may take.
-        DeclValue::Alias(_) if is_global_type(&ident.name) => {}
-        // Only a proc type with no block names a type under a name not spelled as one.
-        DeclValue::Alias(_) => blockless_proc(names, ident),
+        DeclValue::Alias(alias) => {
+            if alias_like(&ident.name) {
+                type_named(names, ident, "type alias");
+            } else if !is_global_type(&ident.name) {
+                // A global type's name is the resolver's, which no declared type may take,
+                // and only a proc type with no block names a type under a name not spelled
+                // as one.
+                blockless_proc(names, ident);
+            }
+            // A type parameter is named as a type is (§5.12).
+            for param in &alias.type_params {
+                type_named(names, param, "type parameter");
+            }
+        }
     }
 }
 

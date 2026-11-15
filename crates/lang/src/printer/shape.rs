@@ -151,7 +151,10 @@ fn decl(decl: &mut Decl) {
             qname(&mut decl.schema);
             body(&mut decl.body);
         }
-        DeclValue::Alias(decl) => ty(&mut decl.ty),
+        DeclValue::Alias(decl) => {
+            decl.type_params.iter_mut().for_each(ident);
+            ty(&mut decl.ty);
+        }
     }
 }
 

@@ -1,0 +1,62 @@
+// case: fail
+// spec: 5.12
+// What an alias's type parameters are refused: a bare alias that takes them or one with
+// another count where a type is written, an alias with no brackets naming a generic struct
+// bare, brackets after a filled-in alias, an alias that reaches itself, one with type
+// parameters in a block or not in Ada_Case, brackets after an alias of a struct that takes
+// none, brackets of another count on a literal through an alias, a literal whose fields give one type parameter two types, a value that misses an
+// alias written with its types, named as written, and an agent type's reply type that is a
+// type parameter, which is no data a reply can be read into.
+import "ai:claude"
+
+Box[T] :: struct { value: T, seen: list[T] }
+
+Pair[A, B] :: struct { first: A, second: B }
+
+Three[A, B, C] :: struct { a: A, b: B, c: C }
+
+Slot[T] :: Box[T]
+
+Int_Pair[B] :: Pair[int, B]
+
+Ints :: Box[int]
+
+Job :: struct { name: str }
+
+Job2 :: Job
+
+Whole :: Box // error: Box takes 1 type: write Box[…] // hint: write Whole[T] :: Box[T]
+
+Loop[T] :: list[Loop[T]] // error: alias cycle: Loop -> Loop
+
+Dup[T] :: Pair[T, T]
+
+Lower[item] :: Box[item] // error: type parameter "item" is not Ada_Case // hint: rename it to "Item"
+
+Bot_Of[T] :: claude.Agent[T] // error: a reply is JSON data, not a T // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+
+bare :: proc(s: Slot) -> int { // error: Slot takes 1 type: write Slot[…]
+  0
+}
+
+two :: proc(s: Slot[int, str]) -> int { // error: Slot takes 1 type: write Slot[…]
+  0
+}
+
+filled :: proc(i: Ints[str]) -> int { // error: Ints takes no types: it is Box[int] // hint: drop the brackets: Ints
+  0
+}
+
+employ :: proc(j: Job2[int]) -> int { // error: Job2 takes no types: it is Job // hint: drop the brackets: Job2
+  0
+}
+
+make :: proc() -> int {
+  local :: proc() {
+    Inner[T] :: list[T] // error: a type alias with type parameters is declared at the top level // hint: move Inner to the top level of the file
+  }
+  many := Int_Pair[int, str]{ first: 1, second: "x" } // error: Int_Pair takes 1 type in its brackets, found 2 // hint: write one type for each of B, in order
+  dup := Dup{ first: 1, second: "x" } // error: expected int, found str // note: field second of Pair[T, T] is declared here (daemon.afk:14)
+  slot: Slot[int] = "s" // error: expected Slot[int], found str // note: local slot is declared here (daemon.afk:60) // note: Slot[T] is Box[T] (daemon.afk:18)
+  0
+}

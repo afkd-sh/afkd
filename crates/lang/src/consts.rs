@@ -362,6 +362,39 @@ enum State {
     Done(Option<(Value, Size)>),
 }
 
+/// The types written for the type parameters of the type alias a type is read through
+/// (§5.12): each by the alias's name for it, with the file it is written in and what was
+/// given where it is written, so `Outer[U] :: Many[U]` written `Outer[float]` reads `Many`'s
+/// `T` as `float`. None outside an alias.
+#[derive(Debug, Clone, Default)]
+struct Given<'p>(Rc<Vec<(&'p str, FileId, &'p ast::Type, Self)>>);
+
+impl<'p> Given<'p> {
+    /// What is given for `ty` when it names one of the type parameters held here: the type
+    /// written for it, its file and what was given there.
+    fn get(&self, ty: &ast::Type) -> Option<(FileId, &'p ast::Type, Self)> {
+        let TypeKind::Named(name) = &ty.kind else {
+            return None;
+        };
+        let [word] = name.segments.as_slice() else {
+            return None;
+        };
+        let (_, file, written, outer) = self.0.iter().find(|(param, ..)| *param == word.name)?;
+        Some((*file, *written, outer.clone()))
+    }
+
+    /// What an alias that takes `params` is given when it is written in `file` with the
+    /// types `args`, here, in place of them in order; nothing where it takes none.
+    fn taken(&self, params: &'p [ast::Ident], args: &'p [ast::Type], file: FileId) -> Self {
+        let given = params
+            .iter()
+            .zip(args)
+            .map(|(param, arg)| (param.name.as_str(), file, arg, self.clone()))
+            .collect();
+        Self(Rc::new(given))
+    }
+}
+
 /// What the evaluator needs to know of a value's type to take a setting as that type
 /// takes it (§4.3): an enum, which takes a bare word, a list, which takes a lone item, a
 /// map, and an optional. A struct or an instance is there only so a read of one of its
@@ -1037,26 +1070,58 @@ impl<'p> Resolver<'p, '_> {
 
     /// The shape a field of declared type `ty`, written in `file`, takes a setting in.
     fn type_shape(&self, file: FileId, ty: &'p ast::Type) -> Shape<'p> {
-        self.typed_shape(file, ty, ALIAS_DEPTH)
+        self.typed_shape(file, ty, ALIAS_DEPTH, &Given::default())
     }
 
-    /// [`type_shape`](Self::type_shape), through at most `aliases` more type aliases.
-    fn typed_shape(&self, file: FileId, ty: &'p ast::Type, aliases: usize) -> Shape<'p> {
+    /// [`type_shape`](Self::type_shape), through at most `aliases` more type aliases, where
+    /// `given` holds the types written for the type parameters `ty` may name: an alias
+    /// written with its types is the shape of its type with them in place (§5.12), and a
+    /// struct written with its types a struct's (§5.8).
+    fn typed_shape(
+        &self,
+        file: FileId,
+        ty: &'p ast::Type,
+        aliases: usize,
+        given: &Given<'p>,
+    ) -> Shape<'p> {
+        if let Some((at, written, outer)) = given.get(ty) {
+            return self.typed_shape(at, written, aliases, &outer);
+        }
         match &ty.kind {
             TypeKind::List(item) => {
-                Shape::wrapping(self.typed_shape(file, item, aliases), Shape::List)
+                Shape::wrapping(self.typed_shape(file, item, aliases, given), Shape::List)
             }
             TypeKind::Map(item) => {
-                Shape::wrapping(self.typed_shape(file, item, aliases), Shape::Map)
+                Shape::wrapping(self.typed_shape(file, item, aliases, given), Shape::Map)
             }
-            TypeKind::Optional(inner) => {
-                Shape::wrapping(self.typed_shape(file, inner, aliases), Shape::Optional)
-            }
+            TypeKind::Optional(inner) => Shape::wrapping(
+                self.typed_shape(file, inner, aliases, given),
+                Shape::Optional,
+            ),
             TypeKind::Named(name) => self
                 .decl_named(file, name)
                 .map_or(Shape::Other, |(pkg, decl)| {
                     self.named_shape(file, pkg, decl, aliases)
                 }),
+            TypeKind::Applied { name, args } => match self.decl_named(file, name) {
+                Some((
+                    pkg,
+                    decl @ ast::Decl {
+                        value: DeclValue::Alias(alias),
+                        ..
+                    },
+                )) if !alias.type_params.is_empty() => match aliases.checked_sub(1) {
+                    // A local alias is declared in the file that names it.
+                    Some(left) => {
+                        let at = self.top_file(pkg, decl).unwrap_or(file);
+                        let inner = given.taken(&alias.type_params, args, file);
+                        self.typed_shape(at, &alias.ty, left, &inner)
+                    }
+                    None => Shape::Other,
+                },
+                Some((pkg, decl)) => self.named_shape(file, pkg, decl, aliases),
+                None => Shape::Other,
+            },
             _ => Shape::Other,
         }
     }
@@ -1077,7 +1142,7 @@ impl<'p> Resolver<'p, '_> {
                 // A local alias is declared in the file that names it.
                 Some(left) => {
                     let at = self.top_file(pkg, decl).unwrap_or(file);
-                    self.typed_shape(at, &alias.ty, left)
+                    self.typed_shape(at, &alias.ty, left, &Given::default())
                 }
                 None => Shape::Other,
             },

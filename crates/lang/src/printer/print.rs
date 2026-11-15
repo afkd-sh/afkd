@@ -516,7 +516,8 @@ impl<'s> Printer<'s> {
     }
 
     fn decl(&mut self, decl: &Decl) -> Code {
-        let name = Doc::text(&decl.name.name);
+        let decl_name = &decl.name.name;
+        let name = Doc::text(decl_name);
         match &decl.value {
             DeclValue::Const(value) => self.constant(name, value),
             // An agent prints as the call that makes it (§9.1).
@@ -599,6 +600,13 @@ impl<'s> Printer<'s> {
             ])),
             // A type is one line, however long (§5.12).
             DeclValue::Alias(decl) => {
+                let name = if decl.type_params.is_empty() {
+                    name
+                } else {
+                    let names: Vec<&str> =
+                        decl.type_params.iter().map(|p| p.name.as_str()).collect();
+                    Doc::text(format!("{}[{}]", decl_name, names.join(", ")))
+                };
                 Self::aligned(name, Doc::text(self.ty(&decl.ty)), self.indent)
             }
         }

@@ -25,7 +25,7 @@ lower[item] :: proc(x: item) -> item { // error: type parameter "item" is not Ad
 nothing[] :: proc() { // error: the brackets after nothing name no type parameter // hint: write one, as in nothing[T]
 }
 
-LIMIT[T] :: 3 // error: type parameters are written only on a proc or a struct // hint: drop the brackets, or declare a proc or a struct: LIMIT[T] :: struct { … }
+LIMIT[T] :: 3 // error: type parameters are written only on a proc, a struct or a type alias // hint: drop the brackets, or declare one of those: LIMIT[T] :: struct { … }
 
 helper :: proc(x: int) -> int {
   x

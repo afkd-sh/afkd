@@ -1,0 +1,275 @@
+// case: fail
+// spec: 5.12, 8.7
+// A chain of type aliases whose type doubles at each step, Twice1[T] naming Twice2[Pair[T, T]]
+// and so on down to a struct, is refused where its type first passes the bound an
+// instance's types keep, 256 types, so a load does not build a type of 2 to the 64th
+// types. Every alias above it is unknown and reported no more, and so is a use of one. A
+// chain of aliases with no type parameters, Half1 naming Pair[Half2, Half2] and so on, is held
+// to the same bound.
+Box[T] :: struct { value: T }
+
+Pair[A, B] :: struct { first: A, second: B }
+
+Twice1[T] :: Twice2[Pair[T, T]]
+
+Twice2[T] :: Twice3[Pair[T, T]]
+
+Twice3[T] :: Twice4[Pair[T, T]]
+
+Twice4[T] :: Twice5[Pair[T, T]]
+
+Twice5[T] :: Twice6[Pair[T, T]]
+
+Twice6[T] :: Twice7[Pair[T, T]]
+
+Twice7[T] :: Twice8[Pair[T, T]]
+
+Twice8[T] :: Twice9[Pair[T, T]]
+
+Twice9[T] :: Twice10[Pair[T, T]]
+
+Twice10[T] :: Twice11[Pair[T, T]]
+
+Twice11[T] :: Twice12[Pair[T, T]]
+
+Twice12[T] :: Twice13[Pair[T, T]]
+
+Twice13[T] :: Twice14[Pair[T, T]]
+
+Twice14[T] :: Twice15[Pair[T, T]]
+
+Twice15[T] :: Twice16[Pair[T, T]]
+
+Twice16[T] :: Twice17[Pair[T, T]]
+
+Twice17[T] :: Twice18[Pair[T, T]]
+
+Twice18[T] :: Twice19[Pair[T, T]]
+
+Twice19[T] :: Twice20[Pair[T, T]]
+
+Twice20[T] :: Twice21[Pair[T, T]]
+
+Twice21[T] :: Twice22[Pair[T, T]]
+
+Twice22[T] :: Twice23[Pair[T, T]]
+
+Twice23[T] :: Twice24[Pair[T, T]]
+
+Twice24[T] :: Twice25[Pair[T, T]]
+
+Twice25[T] :: Twice26[Pair[T, T]]
+
+Twice26[T] :: Twice27[Pair[T, T]]
+
+Twice27[T] :: Twice28[Pair[T, T]]
+
+Twice28[T] :: Twice29[Pair[T, T]]
+
+Twice29[T] :: Twice30[Pair[T, T]]
+
+Twice30[T] :: Twice31[Pair[T, T]]
+
+Twice31[T] :: Twice32[Pair[T, T]]
+
+Twice32[T] :: Twice33[Pair[T, T]]
+
+Twice33[T] :: Twice34[Pair[T, T]]
+
+Twice34[T] :: Twice35[Pair[T, T]]
+
+Twice35[T] :: Twice36[Pair[T, T]]
+
+Twice36[T] :: Twice37[Pair[T, T]]
+
+Twice37[T] :: Twice38[Pair[T, T]]
+
+Twice38[T] :: Twice39[Pair[T, T]]
+
+Twice39[T] :: Twice40[Pair[T, T]]
+
+Twice40[T] :: Twice41[Pair[T, T]]
+
+Twice41[T] :: Twice42[Pair[T, T]]
+
+Twice42[T] :: Twice43[Pair[T, T]]
+
+Twice43[T] :: Twice44[Pair[T, T]]
+
+Twice44[T] :: Twice45[Pair[T, T]]
+
+Twice45[T] :: Twice46[Pair[T, T]]
+
+Twice46[T] :: Twice47[Pair[T, T]]
+
+Twice47[T] :: Twice48[Pair[T, T]]
+
+Twice48[T] :: Twice49[Pair[T, T]]
+
+Twice49[T] :: Twice50[Pair[T, T]]
+
+Twice50[T] :: Twice51[Pair[T, T]]
+
+Twice51[T] :: Twice52[Pair[T, T]]
+
+Twice52[T] :: Twice53[Pair[T, T]]
+
+Twice53[T] :: Twice54[Pair[T, T]]
+
+Twice54[T] :: Twice55[Pair[T, T]]
+
+Twice55[T] :: Twice56[Pair[T, T]]
+
+Twice56[T] :: Twice57[Pair[T, T]] // error: Twice57[Pair[T, T]] is a type made of more than 256 types // hint: write a smaller type
+
+Twice57[T] :: Twice58[Pair[T, T]]
+
+Twice58[T] :: Twice59[Pair[T, T]]
+
+Twice59[T] :: Twice60[Pair[T, T]]
+
+Twice60[T] :: Twice61[Pair[T, T]]
+
+Twice61[T] :: Twice62[Pair[T, T]]
+
+Twice62[T] :: Twice63[Pair[T, T]]
+
+Twice63[T] :: Twice64[Pair[T, T]]
+
+Twice64[T] :: Box[T]
+
+use :: proc(t: Twice1[int]) -> int {
+  0
+}
+
+Half1 :: Pair[Half2, Half2]
+
+Half2 :: Pair[Half3, Half3]
+
+Half3 :: Pair[Half4, Half4]
+
+Half4 :: Pair[Half5, Half5]
+
+Half5 :: Pair[Half6, Half6]
+
+Half6 :: Pair[Half7, Half7]
+
+Half7 :: Pair[Half8, Half8]
+
+Half8 :: Pair[Half9, Half9]
+
+Half9 :: Pair[Half10, Half10]
+
+Half10 :: Pair[Half11, Half11]
+
+Half11 :: Pair[Half12, Half12]
+
+Half12 :: Pair[Half13, Half13]
+
+Half13 :: Pair[Half14, Half14]
+
+Half14 :: Pair[Half15, Half15]
+
+Half15 :: Pair[Half16, Half16]
+
+Half16 :: Pair[Half17, Half17]
+
+Half17 :: Pair[Half18, Half18]
+
+Half18 :: Pair[Half19, Half19]
+
+Half19 :: Pair[Half20, Half20]
+
+Half20 :: Pair[Half21, Half21]
+
+Half21 :: Pair[Half22, Half22]
+
+Half22 :: Pair[Half23, Half23]
+
+Half23 :: Pair[Half24, Half24]
+
+Half24 :: Pair[Half25, Half25]
+
+Half25 :: Pair[Half26, Half26]
+
+Half26 :: Pair[Half27, Half27]
+
+Half27 :: Pair[Half28, Half28]
+
+Half28 :: Pair[Half29, Half29]
+
+Half29 :: Pair[Half30, Half30]
+
+Half30 :: Pair[Half31, Half31]
+
+Half31 :: Pair[Half32, Half32]
+
+Half32 :: Pair[Half33, Half33]
+
+Half33 :: Pair[Half34, Half34]
+
+Half34 :: Pair[Half35, Half35]
+
+Half35 :: Pair[Half36, Half36]
+
+Half36 :: Pair[Half37, Half37]
+
+Half37 :: Pair[Half38, Half38]
+
+Half38 :: Pair[Half39, Half39]
+
+Half39 :: Pair[Half40, Half40]
+
+Half40 :: Pair[Half41, Half41]
+
+Half41 :: Pair[Half42, Half42]
+
+Half42 :: Pair[Half43, Half43]
+
+Half43 :: Pair[Half44, Half44]
+
+Half44 :: Pair[Half45, Half45]
+
+Half45 :: Pair[Half46, Half46]
+
+Half46 :: Pair[Half47, Half47]
+
+Half47 :: Pair[Half48, Half48]
+
+Half48 :: Pair[Half49, Half49]
+
+Half49 :: Pair[Half50, Half50]
+
+Half50 :: Pair[Half51, Half51]
+
+Half51 :: Pair[Half52, Half52]
+
+Half52 :: Pair[Half53, Half53]
+
+Half53 :: Pair[Half54, Half54]
+
+Half54 :: Pair[Half55, Half55]
+
+Half55 :: Pair[Half56, Half56]
+
+Half56 :: Pair[Half57, Half57] // error: Pair[Half57, Half57] is a type made of more than 256 types // hint: write a smaller type
+
+Half57 :: Pair[Half58, Half58]
+
+Half58 :: Pair[Half59, Half59]
+
+Half59 :: Pair[Half60, Half60]
+
+Half60 :: Pair[Half61, Half61]
+
+Half61 :: Pair[Half62, Half62]
+
+Half62 :: Pair[Half63, Half63]
+
+Half63 :: Pair[Half64, Half64]
+
+Half64 :: int
+
+half :: proc(h: Half1) -> int {
+  0
+}

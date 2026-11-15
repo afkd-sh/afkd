@@ -1233,10 +1233,10 @@ route :: proc(name: str) {
 ### 2.14 Aliases
 
 ```text
-alias = identifier '::' type
+alias = identifier [ '[' identifier { ',' identifier } ']' ] '::' type
 ```
 
-An alias is a second name for a type: `Name :: type` names exactly the type written, with no new word and no new type. A type written out in full in every parameter, field and list that holds one is written once.
+An alias is a second name for a type: `Name :: type` names exactly the type written, with no new word and no new type. A type written out in full in every parameter, field and list that holds one is written once. `Name[T] :: type` takes type parameters, and written with its types it names the type with them in place.
 
 <!-- validate: decl -->
 ```afk
@@ -1280,12 +1280,14 @@ CHECKS :: [ Check{ name: "lint", step: retry } ]
 - **The same type.** An alias is the type it names: a value of the one is a value of the other everywhere, in both directions. `retry` fits `Step` as it fits the type written out, and a `list[str]` fits `Paths`, a `Paths` a `list[str]`. An alias goes wherever a type is written: a parameter, a return, an annotated local, a struct or schema field, a list or map item, a `T?`, a proc type, `json.decode`'s type, `json.decode[Paths](text)` (§14.10), and an agent's reply type, `claude.agent[Verdict](…)` (§7.4).
 - **Structs and enums.** An alias of a struct or an enum builds and names it as the type does: with `Job :: Check`, `Job{ name: "lint", step: retry }` builds a `Check`, and with `Mood :: Verdict`, `Mood.approved` is `Verdict.approved`.
 - **A schema field.** A schema field typed by an alias of a proc type holds a proc value, as a struct field does. A code slot is written `name: proc(…)` (§5.4).
+- **Type parameters.** An alias takes them in brackets on its name, `Slot[T] :: Box[T]`, as a struct does (§2.5), each named as a type is and used anywhere in its type, and is then written with its types wherever a type is written: `Slot[int]` is `Box[int]`, `Swap[A, B] :: Pair[B, A]` reorders a struct's types and `Parsed[T] :: result[T, json.Error]` fills in one of `result`'s. An alias with no brackets on its name names one whole type, so a generic struct in it is written with all its types, `Ints :: Box[int]`, and brackets after it hold no types, but for an alias of an agent or session type, whose brackets hold its reply type, `Bot[Verdict]` with `Bot :: claude.Agent`. A literal through an alias of a generic struct builds the struct: `Ints{ value: 1, seen: [ ] }` with the types the alias names, and `Slot{ … }` reading the alias's own types from brackets after its name, then the type expected, then the struct's fields, so with `Dup[T] :: Pair[T, T]`, `Dup{ first: 1, second: 2 }` is a `Pair[int, int]`. `Id[T] :: T` names its type parameter alone. One with type parameters is declared at the top level.
+- **Bounded.** An alias's type, and the type an alias with type parameters makes with the types it is given, is made of at most 256 types (§6.7), so a chain of aliases whose type doubles at each step is an error once, where it first passes that, and every alias that names it is unknown. A deep type written through an alias loads as it does written out.
 - **Not a value.** An alias is a type, so it is never read as a value, called or assigned.
-- **Messages.** A mismatch names the type its place wants the way the code wrote it, the alias where an alias was written: a parameter's, a return's, a struct field's, an annotated local's or a parameter default's, `expected Step`, `expected list[Step]` or `expected proc(dir: Paths) -> bool`. Under the note that says where the place is declared comes one note for each alias the type names, in the order written, that writes out the type it stands for and where it is declared. The found type is the value's, which names no alias. A struct literal and an enum member written through an alias name it the same way, with its note: `Pal is missing field "x"`, `Mood has no member "maybe"`, `Mood.failed takes 1 value`.
-- **Descriptions.** `///` lines above an alias are its description (§1.2). A typed agent's schema carries it at each place written as the alias: the reply type itself, a struct field's type, a list's or map's item, and under `?` (§7.4).
+- **Messages.** A mismatch names the type its place wants the way the code wrote it, the alias where an alias was written: a parameter's, a return's, a struct field's, an annotated local's or a parameter default's, `expected Step`, `expected list[Step]` or `expected proc(dir: Paths) -> bool`. Under the note that says where the place is declared comes one note for each alias the type names, in the order written, that writes out the type it stands for and where it is declared. The found type is the value's, which names no alias. A struct literal and an enum member written through an alias name it the same way, with its note: `Pal is missing field "x"`, `Mood has no member "maybe"`, `Mood.failed takes 1 value`. An alias with type parameters is named as written, `expected Slot[int]`, with the note `Slot[T] is Box[T] (daemon.afk:4)`.
+- **Descriptions.** `///` lines above an alias are its description (§1.2). A typed agent's schema carries it at each place written as the alias, or as the alias with its types: the reply type itself, a struct field's type, a list's or map's item, and under `?` (§7.4).
 - **No cycles.** An alias that reaches itself through the aliases its type names, `A :: list[A]`, or `Left :: Right` with `Right :: Left`, is an error. A struct, an enum or a schema ends the chain, so a struct may hold itself through an alias: `Tree :: struct { kids: Kids }` with `Kids :: list[Tree]` loads.
 - **Packages.** An alias is a top-level name of its package, reached from another as `shared.Step`, as a struct is (§12.6).
-- **Formatting.** `afkd fmt` keeps an alias on its line, however long, and lines up the `::` of consecutive aliases and constants.
+- **Formatting.** `afkd fmt` keeps an alias on its line, however long, and lines up the `::` of consecutive aliases and constants, counting an alias's brackets.
 
 ```text
 daemon.afk:16:19: error: expected Step, found proc(cmd: str) -> bool
@@ -1299,7 +1301,7 @@ daemon.afk:16:19: error: expected Step, found proc(cmd: str) -> bool
 
 - `constant "Again" is not UPPER_SNAKE`, for an `Ada_Case` name with a value after `::`, and `proc "step" has no block`, for a `lower_snake` name with a proc type and no block (§1.5).
 - `type alias "HTTPRequest" is not Ada_Case`, and `"list" is a global type and cannot be declared` (§1.5).
-- `alias cycle: Left -> Right -> Left`, at the chain's first alias in source order, and `alias cycle: A -> A` for `A :: list[A]`. Hint: `an alias names a type that already exists; declare a struct for a type that holds itself`.
+- `alias cycle: Left -> Right -> Left`, at the chain's first alias in source order, and `alias cycle: A -> A` for `A :: list[A]` and `alias cycle: Loop -> Loop` for `Loop[T] :: list[Loop[T]]`. Hint: `an alias names a type that already exists; declare a struct for a type that holds itself`.
 - `afkd.Scope cannot be named by a type alias`. Hint: `an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }`.
 - `plugin kanban has no handle type "Nope"`, for `Nope :: kanban.Nope`, with a parameter's hint (§2.10).
 - `type alias "Paths" is a type, not a value`. Hint: `write a value of the type it names`.
@@ -1307,6 +1309,12 @@ daemon.afk:16:19: error: expected Step, found proc(cmd: str) -> bool
 - `type alias "Step" is not callable`, with the note `only procs, agents, sessions, prelude functions, std functions and plugin actions are called`. Hint: `declare a parameter of type Step and call that`.
 - `cannot assign to type alias "Paths"`. Hint: `a type alias is a type`.
 - `expected Step, found proc(cmd: str) -> bool`, with the note `Step is proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool (daemon.afk:4)` after the note at the place, one for each alias the expected type names.
+- `Slot takes 1 type: write Slot[…]`, for a bare `Slot` or another count of types where a type is written, and `Box takes 1 type: write Box[…]` for `Whole :: Box`. Hint: `write Whole[T] :: Box[T]`.
+- `Ints takes no types: it is Box[int]`, at the brackets of `Ints[str]`. Hint: `drop the brackets: Ints`.
+- `Pair[Half57, Half57] is a type made of more than 256 types`, at the type of `Half56 :: Pair[Half57, Half57]` where a chain of aliases first passes an instance's bounds, `Twice57[Pair[T, T]] is a type made of more than 256 types` at a type written with an alias that would make one past it. Hint: `write a smaller type, or alias types that do not grow at each step`.
+- `Int_Pair takes 1 type in its brackets, found 2`, for a literal through an alias. Hint: `write one type for each of B, in order`.
+- `type parameter "item" is not Ada_Case`. Hint: `rename it to "Item"`.
+- `a type alias with type parameters is declared at the top level`, for one in a block. Hint: `move Inner to the top level of the file`.
 
 ## 3. Expressions
 
@@ -3222,7 +3230,7 @@ show :: proc(names: list[str], nums: list[int]) {
 - `deep is given a type that nests deeper than 32 levels`, at the use that would build it, such as `deep([ x ])` in `deep[T] :: proc(x: T)`, and `grow is given a type that is made of more than 256 types`, for one that holds its `T` twice and doubles with each call. Hint: `pass deep a value of a type that does not grow with each call`.
 - `building spread[map[list[int]]] would make more than 1024 procs from type parameters`. Hint: `call procs with type parameters with fewer types, or write a proc out for the types that need one`.
 - `first takes 1 type in its brackets, found 2`. Hint: `write one type for each of T, in order`. `helper takes no type in brackets`, after a proc that takes none. Hint: `drop the brackets: helper(…)`. `the brackets after first hold its types`, for `first[1](xs)`. Hint: `write a type, as in first[str](…)`.
-- `type parameters are written only on a proc or a struct`, for `LIMIT[T] :: 3`; `the brackets after nothing name no type parameter`, for `nothing[]`; `type parameter "T" of twice is declared twice`; `a proc with type parameters is declared at the top level`, for one in a block; `type parameter "T" of keep cannot be read in a local definition`.
+- `type parameters are written only on a proc, a struct or a type alias`, for `LIMIT[T] :: 3`; `the brackets after nothing name no type parameter`, for `nothing[]`; `type parameter "T" of twice is declared twice`; `a proc with type parameters is declared at the top level`, for one in a block; `type parameter "T" of keep cannot be read in a local definition`.
 - `fn.partial takes a proc without type parameters, and first has T`, and `a tool's proc takes no type parameters, and first has T`.
 
 ## 7. Agents and replies

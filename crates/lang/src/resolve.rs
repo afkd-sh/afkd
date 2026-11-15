@@ -32,6 +32,8 @@ use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::{type_vars, Type, TypeVar};
 
+pub(crate) use alias::named_in;
+
 mod alias;
 
 /// The prelude words (§14.1), its functions.
@@ -1652,15 +1654,19 @@ impl<'p> Resolver<'p, '_> {
                 self.check_type_name(w.file, &decl.schema, TypeUse::Instance);
                 self.walk_body(w, &decl.body, None, In::Proc, BodyOf::Instance);
             }
+            // Its type parameters are read wherever its type writes one (§5.12).
             DeclValue::Alias(alias) => {
+                let vars = self.type_params_of(w.file, decl);
+                let outer = std::mem::replace(&mut self.type_params, vars);
                 self.walk_type(w.file, &alias.ty, TypeUse::Alias);
+                self.type_params = outer;
                 self.alias_cycle(w.file, w.pkg, decl);
             }
         }
     }
 
-    /// The type parameters proc or struct `decl`, declared in `file`, takes (§8.7, §5.8). A
-    /// second one of a name is reported; a type's name reads the first.
+    /// The type parameters proc, struct or type alias `decl`, declared in `file`, takes (§8.7,
+    /// §5.8, §5.12). A second one of a name is reported; a type's name reads the first.
     fn type_params_of(&mut self, file: FileId, decl: &ast::Decl) -> Vec<Arc<TypeVar>> {
         for (i, param) in decl.type_params().iter().enumerate() {
             if decl.type_params()[..i].iter().any(|p| p.name == param.name) {
@@ -1836,7 +1842,8 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// [`check_type_name`](Self::check_type_name) of a struct literal's name, with the
-    /// struct it names, when it names one: looked up once, as every literal asks.
+    /// struct it names, when it names one, itself or through aliases (§5.12): looked up
+    /// once, as every literal asks.
     pub(crate) fn literal_struct(
         &mut self,
         file: FileId,
@@ -1844,7 +1851,7 @@ impl<'p> Resolver<'p, '_> {
     ) -> Option<(&'p str, &'p ast::Decl)> {
         let found = self
             .decl_named(file, name)
-            .filter(|(_, decl)| matches!(decl.value, DeclValue::Struct(_)));
+            .and_then(|(pkg, decl)| self.literal_end(file, pkg, decl));
         match (found, name.segments.as_slice()) {
             (Some(_), [ty, ..]) => self.record_use(file, &ty.name, ty.span),
             _ => self.check_type_name(file, name, TypeUse::Literal),

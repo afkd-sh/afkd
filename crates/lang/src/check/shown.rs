@@ -1,7 +1,8 @@
 //! Type aliases in messages (lang-v2 §5.12): a mismatch names the type its place wants as
-//! the code wrote it, the alias where an alias was written, with a note under it for each
-//! alias that writes out the type it stands for and where it is declared. A struct literal
-//! and an enum member written through an alias name it the same way.
+//! the code wrote it, the alias where an alias was written, `Slot[int]` for one written with
+//! its types, with a note under it for each alias that writes out the type it stands for and
+//! where it is declared. A struct literal and an enum member written through an alias name it
+//! the same way.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -140,9 +141,7 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let written = self.text(file, name.span).to_owned();
-                if !aliases.iter().any(|(_, seen)| std::ptr::eq(*seen, decl)) {
-                    aliases.push((written.clone(), decl));
-                }
+                noted(aliases, &written, decl);
                 Some(written)
             }
             TypeKind::List(item) => self
@@ -166,11 +165,22 @@ impl<'a> Checker<'a> {
                 Some(optional(&inner.kind, &shown))
             }
             TypeKind::Applied { name, args } => {
+                // A type alias written with its types is named as written (§5.12).
+                let alias = self
+                    .resolved
+                    .decl_written(self.program, file, name)
+                    .map(|(_, decl)| decl)
+                    .filter(|decl| {
+                        matches!(&decl.value, DeclValue::Alias(alias) if !alias.type_params.is_empty())
+                    });
+                if let Some(decl) = alias {
+                    noted(aliases, self.text(file, name.span), decl);
+                }
                 let shown: Vec<Option<String>> = args
                     .iter()
                     .map(|arg| self.shown_type(file, arg, aliases))
                     .collect();
-                if shown.iter().all(Option::is_none) {
+                if alias.is_none() && shown.iter().all(Option::is_none) {
                     return None;
                 }
                 let args: Vec<String> = shown
@@ -246,21 +256,34 @@ impl<'a> Checker<'a> {
 
     /// The checked type of `ty`, written in `file`, as a message shows it.
     fn checked(&self, file: FileId, ty: &ast::Type) -> String {
-        Type::from_ast(ty, &|name| self.named_type(file, name)).to_string()
+        Type::from_ast(ty, &|name, args| self.written_named(file, name, args)).to_string()
     }
 
     /// The note under a mismatch for alias `decl`, written as `written`: `Step is
-    /// proc(cmd: str) -> bool (daemon.afk:2)`.
+    /// proc(cmd: str) -> bool (daemon.afk:2)`, and for one that takes type parameters
+    /// `Slot[T] is Box[T] (daemon.afk:4)`.
     fn alias_note(&self, written: &str, decl: &'a ast::Decl) -> Option<String> {
         let DeclValue::Alias(alias) = &decl.value else {
             return None;
         };
         let file = self.sites.get(&key(decl))?.file;
         let ty = self.alias_type(decl, alias);
+        let params: Vec<&str> = alias.type_params.iter().map(|p| p.name.as_str()).collect();
+        let written = match params.as_slice() {
+            [] => written.to_owned(),
+            params => format!("{written}[{}]", params.join(", ")),
+        };
         Some(format!(
             "{written} is {ty} {}",
             self.at(file, decl.name.span)
         ))
+    }
+}
+
+/// Pushes alias `decl`, written as `written`, to `aliases` unless it is there already.
+fn noted<'a>(aliases: &mut Vec<(String, &'a ast::Decl)>, written: &str, decl: &'a ast::Decl) {
+    if !aliases.iter().any(|(_, seen)| std::ptr::eq(*seen, decl)) {
+        aliases.push((written.to_owned(), decl));
     }
 }
 

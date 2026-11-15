@@ -25,8 +25,8 @@ use crate::stdlib::{self, StdFn};
 
 use super::{
     apply_binary, apply_unary, call_at_load, enum_member, measure, nests_deeper, std_enum_member,
-    value_too_deep, value_too_large, Bound, Cx, Entries, LoadHost, Node, OpFault, ProcRef, Size,
-    State, Value,
+    value_too_deep, value_too_large, Bound, Cx, Entries, Given, LoadHost, Node, OpFault, ProcRef,
+    Size, State, Value, ALIAS_DEPTH,
 };
 
 mod higher;
@@ -1741,7 +1741,10 @@ impl<'p> Resolver<'p, '_> {
         name: &QName,
         fields: &'p [FieldInit],
     ) -> Flow<Value> {
-        let (pkg, decl) = self.decl_named(frame.file, name).ok_or(Stop::Stuck)?;
+        let (pkg, decl) = self
+            .decl_named(frame.file, name)
+            .and_then(|(pkg, decl)| self.literal_end(frame.file, pkg, decl))
+            .ok_or(Stop::Stuck)?;
         let DeclValue::Struct(declared) = &decl.value else {
             return Err(Stop::Stuck);
         };
@@ -1976,34 +1979,51 @@ impl<'p> Resolver<'p, '_> {
     /// hands a run's call: `0` for a list of `int`, `0.0` for a list of `float`, either
     /// named through type aliases (§5.12).
     fn list_zero(&self, file: FileId, ty: &'p ast::Type) -> Option<Value> {
-        let (file, ty) = self.unalias(file, ty);
+        let (file, ty, given) = self.unalias(file, ty, Given::default());
         let TypeKind::List(item) = &ty.kind else {
             return None;
         };
-        match self.unalias(file, item).1.kind {
+        match self.unalias(file, item, given).1.kind {
             TypeKind::Int => Some(Value::Int(0)),
             TypeKind::Float => Some(Value::Float(Float::from_int(0))),
             _ => None,
         }
     }
 
-    /// The type `ty`, written in `file`, names, with the file it is written in: the type at
-    /// the end of the aliases a name follows (§5.12), or `ty` itself.
-    fn unalias(&self, file: FileId, ty: &'p ast::Type) -> (FileId, &'p ast::Type) {
-        let TypeKind::Named(name) = &ty.kind else {
-            return (file, ty);
-        };
-        match self.decl_named(file, name) {
+    /// The type `ty`, written in `file` where `given` holds the types written for the type
+    /// parameters it may name, names, with the file it is written in and the types given
+    /// there: the type at the end of the aliases it leads through (§5.12), with or without
+    /// types in brackets, a type parameter read as the type written for it, or `ty` itself.
+    /// A chain is followed at most [`ALIAS_DEPTH`] steps, so a cycle, which the resolver
+    /// reports, ends.
+    fn unalias(
+        &self,
+        mut file: FileId,
+        mut ty: &'p ast::Type,
+        mut given: Given<'p>,
+    ) -> (FileId, &'p ast::Type, Given<'p>) {
+        for _ in 0..ALIAS_DEPTH {
+            if let Some((at, written, outer)) = given.get(ty) {
+                (file, ty, given) = (at, written, outer);
+                continue;
+            }
+            let (name, args) = match &ty.kind {
+                TypeKind::Named(name) => (name, &[][..]),
+                TypeKind::Applied { name, args } => (&**name, args.as_slice()),
+                _ => break,
+            };
+            let Some((pkg, decl)) = self.decl_named(file, name) else {
+                break;
+            };
+            let DeclValue::Alias(alias) = &decl.value else {
+                break;
+            };
+            given = given.taken(&alias.type_params, args, file);
             // A local alias is declared in the file that names it.
-            Some((
-                pkg,
-                decl @ ast::Decl {
-                    value: DeclValue::Alias(alias),
-                    ..
-                },
-            )) => (self.top_file(pkg, decl).unwrap_or(file), &alias.ty),
-            _ => (file, ty),
+            file = self.top_file(pkg, decl).unwrap_or(file);
+            ty = &alias.ty;
         }
+        (file, ty, given)
     }
 
     /// Binds `name` to `value` in the innermost scope, measured and paid for, with the zero

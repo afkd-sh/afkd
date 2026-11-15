@@ -7,7 +7,7 @@
 
 use super::{key, Checker, Scope};
 use crate::agent;
-use crate::ast::{self, AgentCallee, DeclValue, Definition, Expr, QName};
+use crate::ast::{self, AgentCallee, Definition, Expr, QName};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
 use crate::parser::reply_not_a_type;
@@ -375,7 +375,7 @@ impl<'a> Checker<'a> {
                 }
             }
             // A struct's types are judged as types written anywhere are (§5.8).
-            ast::TypeKind::Applied { name, args } if self.generic_struct(file, name).is_some() => {
+            ast::TypeKind::Applied { name, args } if self.brackets_hold_types(file, name) => {
                 for arg in args {
                     self.reply_types(file, arg);
                 }
@@ -506,19 +506,22 @@ impl<'a> Checker<'a> {
     }
 
     /// The alias type `written`, in `file`, names, with the file it is declared in, the type
-    /// it names and its description; `None` when it names none.
+    /// it names and its description; `None` when it names none. One that takes type
+    /// parameters is written with its types, `Slot[int]` (§5.12).
     fn written_alias(
         &self,
         file: FileId,
         written: &ast::Type,
     ) -> Option<(FileId, &'a ast::Type, Option<&'a str>)> {
-        let ast::TypeKind::Named(name) = &written.kind else {
-            return None;
+        let (name, applied) = match &written.kind {
+            ast::TypeKind::Named(name) => (name, false),
+            ast::TypeKind::Applied { name, .. } => (&**name, true),
+            _ => return None,
         };
-        let (_, decl) = self.resolved.decl_written(self.program, file, name)?;
-        let DeclValue::Alias(alias) = &decl.value else {
+        let (decl, alias) = self.alias_as_written(file, name)?;
+        if applied == alias.type_params.is_empty() {
             return None;
-        };
+        }
         let alias_file = self.sites.get(&key(decl))?.file;
         Some((alias_file, &alias.ty, alias.description.as_deref()))
     }

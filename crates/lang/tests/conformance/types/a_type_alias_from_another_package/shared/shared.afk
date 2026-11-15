@@ -1,0 +1,8 @@
+/// A value and what was seen of it.
+Box[T] :: struct { value: T, seen: list[T] }
+
+/// A box of a box.
+Nest[T] :: Box[Box[T]]
+
+/// A box under another name.
+Slot[T] :: Box[T]

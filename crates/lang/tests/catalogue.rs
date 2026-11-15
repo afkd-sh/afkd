@@ -2496,6 +2496,22 @@ fn cases() -> Vec<Case> {
             "Fan0[T] :: struct { a: Fan1[list[T]]?, b: Fan1[map[T]]? }\n\nFan1[T] :: struct { a: Fan2[list[T]]?, b: Fan2[map[T]]? }\n\nFan2[T] :: struct { a: Fan3[list[T]]?, b: Fan3[map[T]]? }\n\nFan3[T] :: struct { a: Fan4[list[T]]?, b: Fan4[map[T]]? }\n\nFan4[T] :: struct { a: Fan5[list[T]]?, b: Fan5[map[T]]? }\n\nFan5[T] :: struct { a: Fan6[list[T]]?, b: Fan6[map[T]]? }\n\nFan6[T] :: struct { a: Fan7[list[T]]?, b: Fan7[map[T]]? }\n\nFan7[T] :: struct { a: Fan8[list[T]]?, b: Fan8[map[T]]? }\n\nFan8[T] :: struct { a: Fan9[list[T]]?, b: Fan9[map[T]]? }\n\nFan9[T] :: struct { a: Fan10[list[T]]?, b: Fan10[map[T]]? }\n\nFan10[T] :: struct { v: T }\n",
         ),
         main_case(
+            "check/alias_takes_no_types",
+            "Ints takes no types: it is Box[int]",
+            "Box[T] :: struct { value: T }\n\nInts :: Box[int]\n\nopen :: proc(i: Ints[str]) -> int {\n  0\n}\n",
+        ),
+        main_case(
+            "check/generic_alias_grows",
+            "Grow2[Three[T, T, T]] is a type made of more than 256 types",
+            "Box[T] :: struct { value: T }\n\nThree[A, B, C] :: struct { a: A, b: B, c: C }\n\nGrow1[T] :: Grow2[Three[T, T, T]]\n\nGrow2[T] :: Grow3[Three[T, T, T]]\n\nGrow3[T] :: Grow4[Three[T, T, T]]\n\nGrow4[T] :: Grow5[Three[T, T, T]]\n\nGrow5[T] :: Box[Three[T, T, T]]\n",
+        ),
+        main_case(
+            "check/generic_alias_bare",
+            "Slot takes 1 type: write Slot[…]",
+            "Box[T] :: struct { value: T }\n\nSlot[T] :: Box[T]\n\nopen :: proc(s: Slot) -> int {\n  0\n}\n",
+        )
+        .bare("the message writes the brackets to add"),
+        main_case(
             "check/agent_takes_one_reply_type",
             "claude.Agent takes one reply type in its brackets",
             "import \"ai:claude\"\n\nask :: proc(a: claude.Agent[int, str]) -> int {\n  0\n}\n",
@@ -3381,7 +3397,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 459;
+const SITES: usize = 461;
 
 #[test]
 fn the_catalogue_covers_every_site() {

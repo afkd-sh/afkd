@@ -1922,6 +1922,116 @@ main :: proc() {
 }
 
 #[test]
+fn a_type_alias_with_type_parameters_through_a_script() {
+    // lang-v2 §5.12: an alias takes type parameters on its name, `Slot[str]` is `Box[str]`,
+    // an alias with none fills in a generic struct's types, `Ints`, and one fills in one of
+    // `result`'s, so `afkd validate` finds the file valid and the run prints each value.
+    let place = Place::new();
+    let script = place.write(
+        "s.afk",
+        r##"import "std:io"
+import "std:json"
+
+Box[T] :: struct { value: T, seen: list[T] }
+
+Slot[T]   :: Box[T]
+Ints      :: Box[int]
+Parsed[T] :: result[T, json.Error]
+
+main :: proc() {
+  n: Ints = Ints{ value: 3, seen: [ ] }
+  s: Slot[str] = Slot{ value: "夜間", seen: [ ] }
+  m: Parsed[list[int]] = json.decode[list[int]]("[1, 2]")
+  io.println("#{n.value} #{s.value} #{len(m ?? [ ])}")
+}
+"##,
+    );
+    let script = script.to_str().unwrap();
+
+    let out = place.run(&["validate", script]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    assert!(report.contains("s.afk: valid"), "{report}");
+
+    let out = place.run(&[script]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "3 夜間 2\n");
+}
+
+#[test]
+fn a_type_alias_with_type_parameters_is_read_at_load() {
+    // lang-v2 §5.12 at load (§4.1): constants built through an alias of a struct, with type
+    // parameters or none, a proc run at load that builds one, a schema instance whose fields
+    // are typed through aliases with type parameters, so a lone item is a list and a bare
+    // word a member, and math.sum's zero of an empty list typed so.
+    let place = Place::new();
+    let script = place.write(
+        "s.afk",
+        r##"import "std:io"
+import "std:math"
+
+Box[T] :: struct { value: T, seen: list[T] }
+
+Job :: struct { name: str }
+
+Stage :: enum { canary, full }
+
+Slot[T]  :: Box[T]
+Ints     :: Box[int]
+Odd[T]   :: Job
+Many[T]  :: list[T]
+Outer[U] :: Many[U]
+
+Target :: schema {
+  hosts: Many[str],
+  stages: Outer[Stage],
+}
+
+staging :: Target {
+  hosts "夜間.example.com"
+  stages canary
+}
+
+FIRST  :: Slot{ value: 1, seen: [ ] }
+TWO    :: Ints{ value: 2, seen: [ ] }
+WORKER :: Odd{ name: "Zoë" }
+LIST   :: [ Slot{ value: 3, seen: [ 4 ] } ]
+
+make :: proc() -> Slot[int] {
+  Slot{ value: 7, seen: [ ] }
+}
+
+total :: proc(xs: Outer[float]) -> float {
+  math.sum(xs)
+}
+
+MADE    :: make()
+NOTHING :: total([ ])
+
+main :: proc() {
+  io.println("#{FIRST.value} #{TWO.value} #{WORKER.name} #{LIST[0].seen[0]} #{MADE.value} #{NOTHING}")
+  for host in staging.hosts {
+    io.println("#{host} #{len(staging.stages)} #{staging.stages[0] == .canary}")
+  }
+}
+"##,
+    );
+    let script = script.to_str().unwrap();
+
+    let out = place.run(&["validate", script]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    assert!(report.contains("s.afk: valid"), "{report}");
+
+    let out = place.run(&[script]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "1 2 Zoë 4 7 0.0\n夜間.example.com 1 true\n"
+    );
+}
+
+#[test]
 fn json_encode_writes_rows_through_a_script() {
     // Rows decoded from an API answer saved to a file are changed and written back as JSON
     // text, compact and indented: fields in declaration order, map keys byte-wise, a nil

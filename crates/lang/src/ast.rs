@@ -138,13 +138,14 @@ pub enum DeclValue {
 
 impl Decl {
     /// The type parameters in brackets after the name, `first[T] :: proc(…)` (lang-v2
-    /// §8.7) or `Box[T] :: struct { … }` (§5.8): a proc's or a struct's, and none for any
-    /// other declaration.
+    /// §8.7), `Box[T] :: struct { … }` (§5.8) or `Slot[T] :: Box[T]` (§5.12): a proc's, a
+    /// struct's or a type alias's, and none for any other declaration.
     #[must_use]
     pub fn type_params(&self) -> &[Ident] {
         match &self.value {
             DeclValue::Proc(proc) => &proc.type_params,
             DeclValue::Struct(decl) => &decl.type_params,
+            DeclValue::Alias(alias) => &alias.type_params,
             _ => &[],
         }
     }
@@ -167,9 +168,13 @@ impl DeclValue {
     }
 }
 
-/// `Name :: type` (lang-v2 §5.12): a second name for exactly the type written.
+/// `Name :: type` (lang-v2 §5.12): a second name for exactly the type written, or
+/// `Name[T] :: type`, the type written with the types it is given in place of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AliasDecl {
+    /// The type parameters in brackets after its name, `Slot[T] :: Box[T]` (lang-v2 §5.12);
+    /// none for an alias that takes none.
+    pub type_params: Vec<Ident>,
     /// The type it names.
     pub ty: Type,
     /// The text of the `///` lines directly above it (lang-v2 §2.2).
