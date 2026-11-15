@@ -3,9 +3,9 @@ import "afkd"; import "svc:manual"
 import "@test/kanban"
 import "@test/plain"
 
-bare :: service(manual) // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run: afkd.Run) { … }
+bare :: service(manual) // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run) { … }
 
-queued :: service(manual) { // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run: afkd.Run) { … }
+queued :: service(manual) { // error: missing required setting "on_run" for service(manual) // hint: add on_run proc(run) { … }
   priority high // error: priority needs a queue // hint: add queue <lane>: priority orders the runs waiting on a lane
 }
 

@@ -13,9 +13,27 @@
 //! deterministic rather than timing-sensitive (the pre-authorized fallback in the plan — demote to
 //! a smoke-level "arms and drains" assertion — proved unnecessary).
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::common::*;
+
+/// Writes `file`, under a watched path, again and again until `marker` appears or ten seconds
+/// pass, and says whether it appeared. The service's guard makes every run past the first a
+/// no-op, so over-writing is harmless and the loop simply outlasts however long the watcher
+/// takes to arm.
+fn touch_until_marker(file: &Path, marker: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut n = 0u32;
+    while Instant::now() < deadline {
+        n += 1;
+        std::fs::write(file, format!("change {n} ✓\n")).expect("write watched file");
+        if wait_for(marker, Duration::from_millis(300)) {
+            return true;
+        }
+    }
+    false
+}
 
 /// A `watch` trigger runs when a file under a watched path is created/modified:
 /// the guarded `on_run` writes `result.txt` and touches the marker. We drive
@@ -50,22 +68,7 @@ worker :: service(fswatch) {
 
     let child = spawn_headless(dir.path(), &[]);
 
-    // Repeatedly touch a file under the watched path until the marker appears.
-    // The guard makes every run idempotent, so over-writing is harmless and the
-    // loop simply outlasts however long the watcher takes to arm.
-    let marker = dir.path().join(DONE);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut ran = false;
-    let mut n = 0u32;
-    while Instant::now() < deadline {
-        n += 1;
-        std::fs::write(watched.join("file.txt"), format!("change {n}\n"))
-            .expect("write watched file");
-        if wait_for(&marker, Duration::from_millis(300)) {
-            ran = true;
-            break;
-        }
-    }
+    let ran = touch_until_marker(&watched.join("file.txt"), &dir.path().join(DONE));
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
@@ -77,4 +80,63 @@ worker :: service(fswatch) {
     );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
+}
+
+/// A slot whose parameters leave out their types runs with what its kind passes (lang-v2
+/// §12.6): `afkd validate` takes `on_run proc(run, changes)`, and the daemon's run reads the
+/// untyped `changes` as the kind's `list[str]` of changed paths, writing each into `seen.txt`,
+/// and the untyped `run` as the run.
+#[test]
+fn an_untyped_watch_slot_reads_the_changes_its_kind_passes() {
+    let dir = dir_with_config(
+        r#"import "svc:fswatch"
+
+worker :: service(fswatch) {
+  paths    [ "watched" ]
+  events   [ create, modify ]
+  debounce 50ms
+
+  on_run proc(run, changes) {
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        for c in changes {
+          $ echo #{c} >> seen.txt
+        }
+        $ echo #{run.id != ""} > result.txt
+        $ touch done.marker
+      }
+      .err(_) => { }
+    }
+  }
+}
+"#,
+    );
+
+    let validated = run_subcommand(dir.path(), "validate");
+    let report = String::from_utf8_lossy(&validated.stdout).into_owned()
+        + &String::from_utf8_lossy(&validated.stderr);
+    assert_eq!(validated.status.code(), Some(0), "{report}");
+    assert!(report.contains("valid"), "{report}");
+
+    let watched = dir.path().join("watched");
+    std::fs::create_dir_all(&watched).expect("mk watched dir");
+    let child = spawn_headless(dir.path(), &[]);
+
+    let ran = touch_until_marker(&watched.join("ノート.txt"), &dir.path().join(DONE));
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+
+    assert!(
+        ran,
+        "the watch trigger never ran; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "true");
+    let seen = read_trimmed(dir.path(), "seen.txt");
+    assert!(
+        seen.lines().any(|path| path.ends_with("ノート.txt")),
+        "the run's changes named no ノート.txt: {seen:?}"
+    );
 }

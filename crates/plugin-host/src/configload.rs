@@ -531,7 +531,7 @@ board/cards.afk:8:16: error: settle takes no jitter range
 board/cards.afk:9:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
   on_claim proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
                 ^^^^^^^^^^^^^
-  hint: write on_claim proc(card: kanban.Card)
+  hint: write on_claim proc(card)
 board/elsewhere.afk:3:8: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
        ^^^^^^^^^^^^^^

@@ -3056,11 +3056,6 @@ fn cases() -> Vec<Case> {
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run, item: str) {\n    $ make\n  }\n}\n",
         ),
         main_case(
-            "settings/slot_parameter_without_a_type",
-            "has no type",
-            "import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run) {\n    $ make\n  }\n}\n",
-        ),
-        main_case(
             "settings/slot_parameter_type",
             "is afkd.Run under service(manual), not str",
             "import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run: str) {\n    $ make\n  }\n}\n",
@@ -3386,7 +3381,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 460;
+const SITES: usize = 459;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -22,7 +22,6 @@ Everything else in the config hangs off a service, or is shared between several.
 A config with no service loads fine and supervises nothing.
 
 ```conf
-import "afkd"
 import "svc:daily"
 
 nightly_report :: service(daily) {
@@ -30,7 +29,7 @@ nightly_report :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./build-report.sh
   }
 }
@@ -101,7 +100,7 @@ their own: the steps they run take their place in the tree.
 A **proc** is a named, typed piece of code, called like a function —
 `lint_and_test()` — so several services can share one procedure. A service's own
 `on_start`, `on_run` and `on_stop` slots are procs too, written in place as the
-setting's value, `on_run proc(run: afkd.Run) { … }`, or named, `on_run build`, and run
+setting's value, `on_run proc(run) { … }`, or named, `on_run build`, and run
 once when it starts, once per run, and once when it stops.
 
 Steps nest, and a run is therefore a tree rather than a list. That is exactly what
@@ -210,7 +209,6 @@ Here is all of that in one config: a **service**, the **trigger** that runs it, 
 **proc** its **run** calls, and the **agent** that proc calls:
 
 ```conf
-import "afkd"
 import "ai:claude"
 import "std:git"
 import "svc:daily"
@@ -245,7 +243,7 @@ weekly_bump :: service(daily) {
   at       "06:00"
   day      mon
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match git.fetch("origin", "main") {
       .ok(_) => { }
       .err(r) => fail(r.message)

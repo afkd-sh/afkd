@@ -10,7 +10,6 @@
 // exit 0 without failing the run when the command fails. It stops at 10m unless it
 // writes a `timeout`, as the suite here does.
 
-import "afkd"
 import "ai:claude"
 import "std:git"
 import "svc:interval"
@@ -23,7 +22,7 @@ fix_flaky :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     with git.worktree("origin/main") {
       for _ in 0..<3 {
         match fixer("Make `cargo test` pass. Keep changes minimal.") {

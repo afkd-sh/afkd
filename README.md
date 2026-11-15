@@ -65,7 +65,6 @@ dependency — reading its migration guide and migrating the code — then re-ru
 tests and opens a pull request once they pass; a week with nothing to bump ends quietly:
 
 ```conf
-import "afkd"
 import "ai:claude"
 import "std:git"
 import "svc:daily"
@@ -100,7 +99,7 @@ weekly_bump :: service(daily) {
   at       "06:00"
   day      mon
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match git.fetch("origin", "main") {
       .ok(_) => { }
       .err(r) => fail(r.message)
@@ -133,7 +132,6 @@ config arms one service, deliberately inert — it works in `/tmp`, writes no fi
 needs no credentials and cannot fail:
 
 ```conf
-import "afkd"
 import "svc:interval"
 
 welcome :: service(interval) {
@@ -145,7 +143,7 @@ welcome :: service(interval) {
     $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/daemon.afk) to define your own agents and services - see the commented examples in that file.'
   }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ echo 'afkd heartbeat: still running (default welcome service).'
   }
 }

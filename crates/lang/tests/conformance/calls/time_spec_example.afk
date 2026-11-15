@@ -1,6 +1,5 @@
 // case: check
 // spec: 14.8
-import "afkd"
 import "std:time"
 import "svc:manual"
 import "ai:claude"
@@ -10,7 +9,7 @@ NEXT_ROW_PROMPT :: "Research the next row of the catalogue, or answer done when 
 researcher :: claude.agent()
 
 catalogue :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     start := time.now()
     for _ in 0..<50 {
       if time.since(start) > 30m { break }

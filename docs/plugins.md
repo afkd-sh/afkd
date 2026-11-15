@@ -460,9 +460,9 @@ declares `on_run` with no `when`, and every other slot runs `when = "pre"` the r
 so its `param` list is fixed: an `afkd.Run`, except in a slot run `"pre"` the run, which is
 passed no run since none exists yet; then, on a kind that `claims`, the item's handle; then,
 after the run, the `afkd.Outcome`. So a `"pre"` slot declares just the item, or nothing on
-a kind that claims nothing. The names are yours, and a config's slot
-writes every one of them, each with its type. Every slot of one kind is passed the same
-handle type.
+a kind that claims nothing. The names are yours: a config's slot names every one of them,
+in order, and may leave out their types, which are then the ones this list declares, while a
+type it writes must be that one. Every slot of one kind is passed the same handle type.
 
 **Handles** are the items a plugin hands over, opaque to config code: it reads their
 fields, passes them and compares them, and never builds one. Every handle has `id`, the
@@ -783,7 +783,6 @@ executable, and the operator's config is an ordinary service that imports it:
 
 <!-- example: trigger-config -->
 ```conf
-import "afkd"
 import "std:env"
 import "@local/inbox"
 
@@ -794,11 +793,11 @@ intake :: service(inbox) {
   dir      "#{HOME}/inbox/queue"
   every    5s
 
-  on_run proc(run: afkd.Run, item: inbox.Item) {
+  on_run proc(run, item) {
     $ cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM
   }
 
-  on_done proc(run: afkd.Run, item: inbox.Item, outcome: afkd.Outcome) {
+  on_done proc(run, item, outcome) {
     match inbox.archive(item) {
       .ok(_) => { }
       .err(archived) => fail("inbox.archive: #{archived.message}")
@@ -972,7 +971,6 @@ the reply's `value` and the `words` your manifest declares:
 
 <!-- example: worker-config -->
 ```conf
-import "afkd"
 import "std:env"
 import "svc:interval"
 import "@local/echoer"
@@ -985,7 +983,7 @@ nightly :: service(interval) {
   work_dir "#{HOME}/repo"
   every    1h
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match reviewer("review the デプロイ notes") {
       .ok(review) => $ echo #{review.words} words: #{review.value}
       .err(e) => fail("the review did not finish: #{e.message}")
@@ -1121,7 +1119,6 @@ its slots, `on_run` included — here a nightly digest with no item to act on:
 
 <!-- example: command-config -->
 ```conf
-import "afkd"
 import "std:env"
 import "svc:interval"
 import "@local/inbox"
@@ -1132,7 +1129,7 @@ digest :: service(interval) {
   work_dir QUEUE
   every    1h
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match inbox.note("digest ran in #{run.id}", labels=[ "digest" ]) {
       .ok(_) => { }
       .err(err) => fail("inbox.note: #{err.message}")
@@ -1252,7 +1249,6 @@ The config sends the message before the build and edits it once the build is don
 
 <!-- example: returns-config -->
 ```conf
-import "afkd"
 import "std:env"
 import "svc:interval"
 import "@local/telegram"
@@ -1263,7 +1259,7 @@ nightly :: service(interval) {
   work_dir "#{HOME}/repo"
   every    24h
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match telegram.send("-100", "nightly build — ビルド started") {
       .ok(msg) => {
         $ make nightly
@@ -1287,7 +1283,6 @@ and `react`, `edit` and `delete` take one. Here a `service(telegram)` takes each
 a deploy chat, marks it seen, answers it, deploys and edits its answer:
 
 ```conf
-import "afkd"
 import "std:env"
 import "@afkd/telegram"
 
@@ -1298,14 +1293,14 @@ deploys :: service(telegram) {
   chats    "-1001234567890"
   work_dir "/srv/acme/widgets"
 
-  on_claim proc(message: telegram.Message) {
+  on_claim proc(message) {
     match telegram.react(message, "👀") {
       .ok(_) => { }
       .err(seen) => fail("telegram.react: #{seen.message}")
     }
   }
 
-  on_run proc(run: afkd.Run, message: telegram.Message) {
+  on_run proc(run, message) {
     match telegram.reply(message, "deploying for #{message.sender_name} …") {
       .ok(sent) => {
         $ make deploy

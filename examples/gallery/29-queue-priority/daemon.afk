@@ -34,7 +34,6 @@
 // jobs, not the brackets around them), so a service on a busy lane still starts at once and `r`
 // restarts it without waiting for a lane-mate.
 
-import "afkd"
 import "svc:fswatch"
 import "svc:interval"
 import "svc:manual"
@@ -53,7 +52,7 @@ reindexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match sh("./reindex.sh", timeout=45m) {
       .ok(_) => { }
       .err(r) => fail("reindex: #{r.message}")
@@ -69,7 +68,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run, changes) {
     match sh("./build.sh", timeout=10m) {
       .ok(_) => { }
       .err(r) => fail("build: #{r.message}")
@@ -85,7 +84,7 @@ hotfix :: service(manual) {
   queue    heavy
   priority high
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match sh("./ship-hotfix.sh", timeout=10m) {
       .ok(_) => { }
       .err(r) => fail("hotfix: #{r.message}")

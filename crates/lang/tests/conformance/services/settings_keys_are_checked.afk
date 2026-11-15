@@ -58,7 +58,7 @@ ticker :: service(interval) {
 
 poller :: service(interval) {
   every  2m~2m // error: a jitter range needs two different durations // hint: write one duration for a fixed value
-  on_run "make" // error: on_run is a code slot // hint: write on_run proc(run: afkd.Run) { statements }
+  on_run "make" // error: on_run is a code slot // hint: write on_run proc(run) { statements }
 }
 
 tuned :: claude.agent(

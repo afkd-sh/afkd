@@ -6,7 +6,7 @@ import "@test/kanban"
 SCRATCH :: "#{run.scratch_dir}/cache" // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
 
 stamp :: proc() {
-  // error-next: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
+  // error-next: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run
   $ touch #{run.scratch_dir}/started
 }
 
@@ -31,6 +31,6 @@ nightly :: service(daily) {
     $ echo #{run.id}
   }
   on_stop proc() {
-    keep(run) // error: proc "keep" takes an afkd.Run, and on_stop has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
+    keep(run) // error: proc "keep" takes an afkd.Run, and on_stop has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run
   }
 }

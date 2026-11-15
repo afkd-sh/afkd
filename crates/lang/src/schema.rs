@@ -277,16 +277,18 @@ impl SlotSig {
         }
     }
 
-    /// `key proc(a: T, b: U)`, the slot's whole signature, as a hint writes it.
+    /// `key proc(a, b)`, the slot's head as a hint writes it: each parameter's name, its type
+    /// left to the kind (§12.6).
     #[must_use]
     pub fn head(&self, key: &str) -> String {
         format!("{key} {}", self.value())
     }
 
-    /// `proc(a: T, b: U)`, the head of the slot's value.
+    /// `proc(a, b)`, the head of the slot's value.
+    #[must_use]
     pub fn value(&self) -> String {
-        let params: Vec<String> = self.params.iter().map(SlotParam::shown).collect();
-        format!("proc({})", params.join(", "))
+        let names: Vec<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
+        format!("proc({})", names.join(", "))
     }
 
     /// `(a: T, b: U)`, or `none` for a slot passed nothing.
@@ -2263,9 +2265,10 @@ mod tests {
         let post = SlotSig::new(Timing::PostRun, hook_params(Timing::PostRun, card()));
         assert_eq!(pre.shown(), "(item: kanban.Card)");
         assert_eq!(hook_params(Timing::PreRun, None), []);
+        assert_eq!(post.head("on_done"), "on_done proc(run, item, outcome)");
         assert_eq!(
-            post.head("on_done"),
-            "on_done proc(run: afkd.Run, item: kanban.Card, outcome: afkd.Outcome)"
+            post.shown(),
+            "(run: afkd.Run, item: kanban.Card, outcome: afkd.Outcome)"
         );
         assert_eq!(run_params(None), [SlotParam::new("run", Type::Run)]);
     }

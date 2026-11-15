@@ -219,8 +219,9 @@ pub(crate) fn nesting_too_deep(span: Span) -> Diagnostic {
 }
 
 /// "a slot field has no default" at `span`, for the slot field `field` whose
-/// parameters, as written, are `params`. The checker reports it too, for a
-/// `field := default` whose default is a proc.
+/// parameters' names are `params`, which the hint writes as an instance's head does, the
+/// types left to the schema. The checker reports it too, for a `field := default` whose
+/// default is a proc.
 pub(crate) fn slot_default(span: Span, field: &str, params: &str) -> Diagnostic {
     Diagnostic::error(span, "a slot field has no default").hint(format!(
         "leave it out of an instance to do nothing, or write it there: `{field} proc({params}) {{ … }}`"
@@ -1623,6 +1624,10 @@ impl<'s> Parser<'s> {
                     name.span,
                     format!("parameter `{}` needs a type or a default", name.name),
                 )
+                .note(
+                    "only a slot written in place takes its parameters' types from its kind or \
+                     its schema",
+                )
                 .hint(format!(
                     "write `{0}: T`, `{0} := default` or `{0}: T = default`",
                     name.name
@@ -1767,11 +1772,7 @@ impl<'s> Parser<'s> {
             None => None,
         };
         if let (TypeKind::Proc(slot), Some(value)) = (&ty.kind, &default) {
-            let params: Vec<&str> = slot
-                .params
-                .iter()
-                .map(|p| &self.src[p.span.start..p.span.end])
-                .collect();
+            let params: Vec<&str> = slot.params.iter().map(|p| p.name.name.as_str()).collect();
             self.diags
                 .push(slot_default(value.span, &name.name, &params.join(", ")));
             default = None;
@@ -2584,8 +2585,7 @@ impl<'s> Parser<'s> {
     }
 
     /// `name` or `name: T`, in a parameter list closed by `close`. A type that fails to
-    /// parse is skipped and an `Error` type stands in, so the parameter keeps its name
-    /// and is not also reported as untyped.
+    /// parse is skipped and an `Error` type stands in, so the parameter keeps its name.
     fn slot_param(&mut self, close: &TokenKind) -> PResult<SlotParam> {
         let name = self.ident("a parameter name")?;
         let ty = match self.eat(&TokenKind::Colon) {

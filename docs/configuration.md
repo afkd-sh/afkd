@@ -380,7 +380,6 @@ narrower value, the paths intersect and only the names every `env` lists pass �
 confinement carries into every proc called and every agent called inside.
 
 ```conf
-import "afkd"
 import "ai:claude"
 import "svc:interval"
 
@@ -401,7 +400,7 @@ fix_flaky :: service(interval) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git fetch origin main
     with sandbox(repo_only) {
       match fixer("Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md.") {
@@ -421,7 +420,6 @@ A **queue** is a named lane spanning services — the way to say "these share on
 thing". Declare it at the top level, and join it with the service setting of the same name:
 
 ```conf
-import "afkd"
 import "svc:fswatch"
 import "svc:interval"
 
@@ -433,7 +431,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run, changes) {
     $ ./build.sh
   }
 }
@@ -444,7 +442,7 @@ reindexer :: service(interval) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./reindex.sh
   }
 }
@@ -519,7 +517,6 @@ setting `priority` — `high`, `normal` or `low`, default `normal`. `priority` w
 `queue` is an error.
 
 ```conf
-import "afkd"
 import "svc:interval"
 import "svc:manual"
 
@@ -532,7 +529,7 @@ reindexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./reindex.sh
   }
 }
@@ -542,7 +539,7 @@ hotfix :: service(manual) {
   queue    heavy
   priority high
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./ship-hotfix.sh
   }
 }
@@ -656,7 +653,6 @@ code slots. Its trigger's settings and its own sit in one flat block — by conv
 trigger's first, a blank line, the service's, then the slots.
 
 ```conf
-import "afkd"
 import "std:env"
 import "std:fs"
 import "svc:daily"
@@ -695,7 +691,7 @@ nightly :: service(daily) {
 
   on_start proc() { fs.make_dir("cache/tmp", parents=true) }
 
-  on_run proc(run: afkd.Run) { ship(.production) }
+  on_run proc(run) { ship(.production) }
 
   on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
@@ -782,7 +778,7 @@ vite :: service(interval) {
     time.sleep(2s)
   }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
       .ok(_) => { }
       .err(_) => fail("vite stopped answering")
@@ -881,13 +877,13 @@ its hooks) and what each is passed.
 | a tracker plugin                                 | `on_done`, `on_park`, `on_fail` | the same, then `outcome: afkd.Outcome`      |
 | a tracker plugin                                 | `on_claim`              | `card: trello.Card` (no run: none exists yet)      |
 
-- Every slot is a setting whose value is a proc — `on_start proc() { … }`, `on_run proc(run: afkd.Run) { … }` — and a
-  slot written without `proc`, `on_run(run: afkd.Run) { … }`, or without its parentheses is an error.
-- A slot writes its whole signature, like a proc: every parameter the kind passes, in the
-  kind's order, each with exactly the kind's type — `on_run proc(run: afkd.Run, card: trello.Card)`.
-  Names are free, and a parameter the slot does not read is simply unused. A missing type,
-  a missing or extra parameter, or another type is an error whose hint writes the signature
-  to copy: `write on_run proc(run: afkd.Run, changes: list[str])`.
+- Every slot is a setting whose value is a proc — `on_start proc() { … }`, `on_run proc(run) { … }` — and a
+  slot written without `proc`, `on_run(run) { … }`, or without its parentheses is an error.
+- A slot names every parameter the kind passes, in the kind's order, and leaves their types
+  to the kind — `on_run proc(run, card)` is checked as `run: afkd.Run, card: trello.Card`
+  written out would be. Names are free, and a parameter the slot does not read is simply
+  unused. A type that is written must be the kind's. A missing or extra parameter, or another
+  type, is an error whose hint writes the head: `write on_run proc(run, changes)`.
 - Every run slot is passed the run first, an `afkd.Run`: `run.id` is the run's directory
   name under `runs/<identity>/` — what `afkd runs` lists — and `run.scratch_dir` its
   scratch directory. There is no ambient run: code that needs run data takes it from this
@@ -904,7 +900,7 @@ the shell or read by the agent, never by afkd: write `run.scratch_dir` in code a
 design :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match architect("Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語.") {
       .ok(_) => { }
       .err(e) => fail("architect: #{e.message}")
@@ -933,7 +929,7 @@ deploy :: service(interval) {
   work_dir "/path/to/repo"
   env      { DEPLOY_ENV: "staging" }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./deploy.sh --check
     with env.vars({ DEPLOY_ENV: "production" }) {
       $ ./deploy.sh
@@ -1007,7 +1003,7 @@ running an `every 24h` service by hand postpones its next run by a whole new day
 heartbeat :: service(interval) {
   every 30m~40m
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ echo still alive
   }
 }
@@ -1033,7 +1029,7 @@ sweep :: service(hourly) {
   day      mon, tue, wed, thu, fri
   timezone "Europe/Lisbon"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./sweep.sh
   }
 }
@@ -1064,7 +1060,7 @@ reports :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./digest.sh
   }
 }
@@ -1108,7 +1104,7 @@ reconcile :: service(monthly) {
   at       "18:00"
   timezone "Asia/Kolkata"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./reconcile.sh
   }
 }
@@ -1139,7 +1135,7 @@ the service starts, not at load, and a path that cannot be watched then **crashe
 service with the reason on its own card rather than leaving it idle forever; fix it and
 restart it with `r`.
 
-`on_run proc(run: afkd.Run, changes: list[str])` is passed the path of every event that passed `events`, `match` and
+`on_run proc(run, changes)` is passed the path of every event that passed `events`, `match` and
 `ignore` in the window that started the run — relative to `work_dir` when under it, else
 absolute, each once, sorted. A run asked for by hand gets an empty list.
 
@@ -1154,7 +1150,7 @@ rebuild_docs :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run, changes) {
     for path in changes {
       $ ./render.sh #{path}
     }
@@ -1187,7 +1183,7 @@ sharing a `listen` share one server, routed by secret. An address that cannot be
 the services behind it crashed with the reason, and starting one again retries the bind; a
 request that is never finished is dropped after a couple of seconds.
 
-`on_run proc(run: afkd.Run, request: webhook.Request)` is passed the request that rang, as a `webhook.Request`: its
+`on_run proc(run, request)` is passed the request that rang, as a `webhook.Request`: its
 `method`; its `path` with the secret replaced (`/hook/***`, then `?` and the query string when
 one was sent), so the secret never reaches a run; its `headers` by lower-cased name, a header
 sent twice joined with `", "`; and its `body`, the `Content-Length` bytes as text. A body over
@@ -1205,7 +1201,7 @@ deploy :: service(webhook) {
 
   work_dir "/srv/app"
 
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(run, request) {
     if request.method != "POST" {
       return
     }
@@ -1225,7 +1221,7 @@ ask".
 release :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./release.sh
   }
 }
@@ -1249,26 +1245,26 @@ housekeeping :: service(interval) {
   every    24h
   catch_up true
 
-  on_run proc(run: afkd.Run) { }
+  on_run proc(run) { }
 }
 nightly_report :: service(daily) {
   at       "02:00"
   catch_up true
 
-  on_run proc(run: afkd.Run) { }
+  on_run proc(run) { }
 }
 sweep :: service(hourly) {
   at       ":15"
   catch_up true
 
-  on_run proc(run: afkd.Run) { }
+  on_run proc(run) { }
 }
 invoices :: service(monthly) {
   day      1
   at       "06:00"
   catch_up true
 
-  on_run proc(run: afkd.Run) { }
+  on_run proc(run) { }
 }
 ```
 
@@ -1357,7 +1353,7 @@ develop :: service(trello) {
 
   work_dir "/path/to/widgets"
 
-  on_claim proc(card: trello.Card) {
+  on_claim proc(card) {
     match trello.add_member(card) {
       .ok(_) => { }
       .err(added) => fail("trello.add_member: #{added.message}")
@@ -1368,9 +1364,9 @@ develop :: service(trello) {
     }
   }
 
-  on_run proc(run: afkd.Run, card: trello.Card) { task(run, card) }
+  on_run proc(run, card) { task(run, card) }
 
-  on_done proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
+  on_done proc(run, card, outcome) {
     match trello.move_to(card, "Review", at=.top) {
       .ok(_) => { }
       .err(moved) => fail("trello.move_to: #{moved.message}")
@@ -1378,7 +1374,7 @@ develop :: service(trello) {
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
-  on_fail proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
+  on_fail proc(run, card, outcome) {
     _ = trello.move_to(card, "Backlog", at=.bottom)
     if outcome.error != nil {
       _ = trello.comment(card, "failed: #{outcome.error.message}")

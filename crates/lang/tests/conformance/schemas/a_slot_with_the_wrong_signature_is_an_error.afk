@@ -1,7 +1,8 @@
 // case: fail
 // spec: 5.11, 12.6
-// A slot writes the schema's whole signature (§12.6): every parameter, in order, each of
-// its type; the names are free, and the return type is the schema's.
+// An instance's slot names every parameter of the schema, in order, the names free (§12.6): a
+// missing or extra parameter, or a written type other than the schema's, is an error whose
+// hint writes the head, and the return type is the schema's.
 import "afkd"
 
 Target :: schema {
@@ -17,14 +18,14 @@ staging :: Target {
   on_done proc(code: int) { // error: too many parameters: on_done takes none // hint: write on_done proc()
     $ echo #{code}
   }
-  pick proc(xs: map[str]) { // error: parameter "xs" of pick is list[str], not map[str] // hint: write pick proc(xs: list[str])
+  pick proc(xs: map[str]) { // error: parameter "xs" of pick is list[str], not map[str] // hint: write pick proc(xs)
     return "x"
   }
 }
 
 production :: Target {
   host "example.com"
-  pick proc() { // error: pick is missing parameter "xs" // hint: write pick proc(xs: list[str])
+  pick proc() { // error: pick is missing parameter "xs" // hint: write pick proc(xs)
     return "y"
   }
 }

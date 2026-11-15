@@ -1,0 +1,22 @@
+// case: fail
+// spec: 8.1, 12.6
+// A declared proc writes every parameter's type, top-level or local, even one a slot names:
+// only a slot written in place takes its parameters' types from its kind.
+import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(run) {
+    step :: proc(dir) { // error: parameter `dir` needs a type or a default // note: only a slot written in place takes its parameters' types from its kind or its schema // hint: write `dir: T`, `dir := default` or `dir: T = default`
+      $ echo #{dir}
+    }
+    step("src/日本")
+  }
+}
+
+named :: service(manual) {
+  on_run helper
+}
+
+helper :: proc(run) { // error: parameter `run` needs a type or a default // note: only a slot written in place takes its parameters' types from its kind or its schema // hint: write `run: T`, `run := default` or `run: T = default`
+  $ echo helper ✓
+}

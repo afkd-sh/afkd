@@ -76,11 +76,10 @@ A config is a tree of `.afk` files rooted at one entry file, `daemon.afk`. How t
 ```afk
 #!/usr/bin/env afkd
 // ~/.config/afkd/daemon.afk: the entry file of package main.
-import "afkd"
 import "svc:manual"
 
 greet :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ echo こんにちは from #{run.id}
   }
 }
@@ -119,7 +118,6 @@ block_comment = '/*' { block_comment | any character } '*/'
 
 ```afk
 // The nightly build. A line comment runs to the end of the line.
-import "afkd"
 import "svc:daily"
 
 /* A block comment spans lines,
@@ -132,7 +130,7 @@ TAG   :: "build #{BUILD} — ビルド" // `#` opens interpolation and nothing e
 nightly :: service(daily) {
   at "02:30"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ echo #{TAG} # the shell's comment // still the shell's text
   }
 }
@@ -175,7 +173,6 @@ run_check :: proc(name: str, dir := ".") -> bool {
 `jail :: sandbox { network []; read_only [ "/srv" ] }` is two settings, and without the `;` it is an error. `afkd fmt` puts `;`-separated items on lines of their own, so the examples on this page never show one.
 
 ```afk
-import "afkd"
 import "svc:fswatch"
 
 CHECKS :: [ "cargo fmt --check", "cargo clippy -- -D warnings" ]
@@ -186,7 +183,7 @@ docs :: service(fswatch) {
         "README.md",
         "日本語/メモ.md"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run, changes) {
     if len(changes) > 20 { fail("too many changes at once: #{len(changes)}") }
     for check in CHECKS {
       match sh(check, timeout=20m) {
@@ -371,13 +368,12 @@ SITES   :: { blog: "/srv/blog", "web-ui": "/srv/web ui", "日本": "/srv/日本 
 A jitter range in its one place, a setting's value:
 
 ```afk
-import "afkd"
 import "svc:interval"
 
 poll :: service(interval) {
   every 4m30s~7m
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./sync-inbox.sh
   }
 }
@@ -652,7 +648,6 @@ report :: proc(name: str) {
 ```
 
 ```afk
-import "afkd"
 import "@acme/kanban"
 
 Target :: enum { staging, production }
@@ -675,7 +670,7 @@ release :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Ready — 出荷待ち"
 
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(run, card) {
     target := pick(contains(card.labels, "urgent"))
     ship(target)
     shipped := [ Target.staging, .production ]
@@ -1085,7 +1080,6 @@ A handle is an item a plugin hands over, such as a tracker's card. Its type is d
 - A handle does not interpolate; interpolate a field, `#{card.title}`.
 
 ```afk
-import "afkd"
 import "@acme/kanban"
 
 triage :: service(kanban) {
@@ -1094,7 +1088,7 @@ triage :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Inbox — 受信箱"
 
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(run, card) {
     if contains(card.labels, "bug") {
       note(card, "Triaged as a bug: #{card.title}")
     }
@@ -1146,7 +1140,7 @@ $ echo #{tries} #{ratio} #{len(items)} #{len(seen)} #{maybe ?? "none"}
 
 **Errors**
 
-- `parameter <name> needs a type or a default`, as in ``parameter `a` needs a type or a default``. Hint: ``write `a: T`, `a := default` or `a: T = default` ``.
+- `parameter <name> needs a type or a default`, as in ``parameter `a` needs a type or a default``, with the note `only a slot written in place takes its parameters' types from its kind or its schema` (§10.3). Hint: ``write `a: T`, `a := default` or `a: T = default` ``.
 - `expected float, found int`, with a note at the local's declaration. Hint: `write 1.0`.
 - `` expected `=` and the local's value, found a line break ``, for `name: T` alone. Hint: ``a local needs a value: write `name: T = value` ``.
 - `cannot infer the item type of an empty list` (§2.3).
@@ -2035,7 +2029,7 @@ ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
 }
 
 deploy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     path := "builds/café menu; v2"
     $ rm -f #{path} $AFKD_SCRATCH_DIR/*.ok
     $ cd web && \
@@ -2122,7 +2116,6 @@ with_stmt = 'with' expr block
 - When a service's `on_run` is wrapped whole in one `with queue(…)`, it is an error: the service's own `queue` setting puts every run on the lane (§9.2). It stays legal when the service's `queue` names another lane, which holds both lanes for the whole run, and in `on_start` and `on_stop`, which never take the service's lane.
 
 ```afk
-import "afkd"
 import "std:env"
 import "std:git"
 import "svc:manual"
@@ -2132,7 +2125,7 @@ repo_jail :: sandbox {
 }
 
 deploy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     with git.worktree("origin/master") {
       $ cargo build --release
       with sandbox(repo_jail) {
@@ -2357,7 +2350,7 @@ nightly :: service(daily) {
   at       "02:30"
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     if review(run) == .rejected { fail("the nightly diff was rejected — 却下") }
   }
 }
@@ -2505,12 +2498,11 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
   - Brackets stay legal, and `afkd fmt` drops them, writing one item per line under the first when the list does not fit on one.
   - Only a setting drops them. In code and in a constant, a list literal keeps its brackets.
 - **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, a bare word included.
-- **Slots.** A key that the schema makes a code slot takes a proc, `proc`, a parameter list and a block: `on_start proc() { … }`, `on_run proc(run: afkd.Run) { … }`. Or it takes the name of a proc of its type: `on_run build` (§10.3).
+- **Slots.** A key that the schema makes a code slot takes a proc, `proc`, a parameter list and a block: `on_start proc() { … }`, `on_run proc(run) { … }`. Or it takes the name of a proc of its type: `on_run build` (§10.3).
 - **Each key once.** An unknown key, and a key written twice, are errors. A required key left out is an error at the definition's name.
 - `afkd fmt` lines up the values of consecutive one-line settings, and sets each slot apart with a blank line.
 
 ```afk
-import "afkd"
 import "std:env"
 import "svc:fswatch"
 
@@ -2530,7 +2522,7 @@ docs :: service(fswatch) {
   description "Rebuilds #{SITES["web-ui"]["dir"]} when the docs change — ドキュメント"
   env         { GH_TOKEN: TOKEN, LOG_LEVEL: "info" }
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run, changes) {
     $ ./build-docs.sh #{len(changes)}
   }
 }
@@ -2565,7 +2557,7 @@ repo_jail :: sandbox {
 
 - `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `queue`, `sandbox` or `instance of Target`. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near.
 - `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
-- `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run: afkd.Run) { … }`.
+- `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run) { … }`.
 - `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`.
 - `<key> has no value "<word>"`, with the note `priority takes low, normal or high`. Hint: `did you mean "high"?`, or `write one of its words, such as priority low`.
 - `<key> takes a bare word`, for a value that is not one. Hint: `write one of low, normal or high`.
@@ -2623,7 +2615,7 @@ Target :: schema {
 - `a schema declares at least one field`. Hint: ``write its fields: `Name :: schema { field: type, … }` ``.
 - `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
 - `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `retries: T = default` ``, with the field's name.
-- `a slot field has no default`, for a slot written with a default or a `:=` default that is a proc. Hint: ``leave it out of an instance to do nothing, or write it there: `on_done proc(note: str) { … }` ``, with the slot's parameters.
+- `a slot field has no default`, for a slot written with a default or a `:=` default that is a proc. Hint: ``leave it out of an instance to do nothing, or write it there: `on_done proc(note) { … }` ``, with the slot's parameters.
 - `a slot field is never optional`. Hint: `a slot that returns nothing may be left out of an instance already`.
 - ``parameter `<name>` of a slot type needs a type``. Hint: ``write `xs: T` ``.
 - `a schema is declared at the top level, not inside a proc or slot`. Hint: `move "Target" to the top level of the file`.
@@ -2643,7 +2635,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 - `name :: Schema { … }`, at the top level only. An instance's name is `lower_snake`. The schema is one of the file's package, `Target`, or of a package it imports, `deploy.Target`.
 - The body follows every rule of §5.3. A field of a config's enum of plain members takes its member bare, `stage stable`, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) is set as code writes it, `.running(2)` or `.queued`.
 - A field with no default that is not a `T?` must be written. A defaulted field left out takes its default, and a `T?` left out is `nil`, which may also be written.
-- A slot is written as a service's slot is (§10.3), with the schema's whole signature: `on_done proc() { … }`, `pick proc(hosts: list[str]) { … }`. Every parameter is written in order with the schema's type, the names are free, and `_` skips one. The return type is the schema's and is not written again.
+- A slot is written as a service's slot is (§10.3), naming the schema's parameters: `on_done proc() { … }`, `pick proc(hosts) { … }`. Every parameter is named in order, the names are free, and `_` skips one. A parameter's type may be left out, and is then the schema's; one that is written must be the schema's. The return type is the schema's and is not written again.
 - Or a slot names a proc of the slot's whole type, its return type included: `pick first_host`, with `first_host :: proc(hosts: list[str]) -> str`. The parameter names are free, as in §10.3.
 - A slot that returns nothing may be left out, and calling it then does nothing. A slot that returns a value must be written, and returns one on every path.
 
@@ -2659,7 +2651,6 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 - An instance runs nothing by itself: it has no trigger and no lifecycle, and only code calls its slots.
 
 ```afk
-import "afkd"
 import "svc:manual"
 
 Stage :: enum { canary, stable }
@@ -2681,7 +2672,7 @@ staging :: Target {
     $ ./notify.sh "staging is live — ステージング"
   }
 
-  pick proc(hosts: list[str]) {
+  pick proc(hosts) {
     if len(hosts) == 0 { fail("no staging host") }
     return hosts[0]
   }
@@ -2693,7 +2684,7 @@ production :: Target {
   stage   stable
   notify  "#ops"
 
-  pick proc(_: list[str]) {
+  pick proc(_) {
     return "example.com"
   }
 }
@@ -2701,7 +2692,7 @@ production :: Target {
 TARGETS :: [ staging, production ]
 
 deploy :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     for t in TARGETS {
       host := t.pick([ t.host ])
       match exec([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], timeout=30m) {
@@ -2719,11 +2710,11 @@ deploy :: service(manual) {
 
 **Errors**
 
-- `missing required setting "<field>" for instance of <Schema>`, at the instance's name. Hint: `add host "…"`, or for a slot that returns a value `add pick proc(xs: list[str]) { … }`.
+- `missing required setting "<field>" for instance of <Schema>`, at the instance's name. Hint: `add host "…"`, or for a slot that returns a value `add pick proc(xs) { … }`.
 - `unknown setting "<key>" for instance of <Schema>`. Hint: `did you mean "retries"?`.
-- `pick is missing parameter "xs"`, `parameter "xs" of pick is list[str], not map[str]` and `too many parameters: on_done takes none`, for a slot written with another signature. Hint: `write pick proc(xs: list[str])`, or `write on_done proc()`.
-- `pick is proc(xs: list[str]) -> str, found proc(hosts: list[str]) -> int`, for a proc of another type named in a slot, with the note `first_len is declared here (daemon.afk:22)`. Hint: `write pick proc(xs: list[str])`.
-- `slot "<slot>" needs proc and its parameters`. Hint: `write pick proc(xs: list[str]) { … }`.
+- `pick is missing parameter "xs"`, `parameter "xs" of pick is list[str], not map[str]` and `too many parameters: on_done takes none`, for a slot written with another signature. Hint: `write pick proc(xs)`, or `write on_done proc()`.
+- `pick is proc(xs: list[str]) -> str, found proc(hosts: list[str]) -> int`, for a proc of another type named in a slot, with the note `first_len is declared here (daemon.afk:22)`. Hint: `write pick proc(xs)`.
+- `slot "<slot>" needs proc and its parameters`. Hint: `write pick proc(xs) { … }`.
 - `<slot> is a code slot`, for a value that is not a proc's name where a slot goes. Hint: `write on_done proc() { statements }`.
 - `slot "<slot>" of "<instance>" can reach its end without returning <type>`. Hint: `end every path with return or fail(…)`.
 - `slot "<slot>" declares no return type, so return takes no value`. Hint: `declare it in the schema's slot type, as in name: proc() -> T`.
@@ -2753,7 +2744,7 @@ import "ai:claude"
 import "svc:manual"
 
 ship :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     diff := $ git diff origin/master
     text := match diff {
       .ok(d) => d.stdout
@@ -3122,7 +3113,7 @@ publish :: proc(dir: str) {
 
 - `self is valid only in a service's own slots`, in a proc. Hint: `a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self` (§10.7).
 - `proc "<name>" takes an afkd.Run, and on_start has no run` (§10.3).
-- `unknown name "run"`, for run data a proc did not take as a parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run`.
+- `unknown name "run"`, for run data a proc did not take as a parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run`.
 
 ### 6.6 `fn.partial`
 
@@ -3583,7 +3574,6 @@ The `session` setting says which conversation a call to the agent continues:
 - **Plugin kinds** have no sessions: `<leaf>.session(…)` on a plugin with worker kinds is an error, and a manifest may not name an action `session` (§13.5).
 
 ```afk
-import "afkd"
 import "ai:claude"
 import "@acme/kanban"
 
@@ -3595,7 +3585,7 @@ develop :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(run, card) {
     match coder("Plan #{card.title}") {
       .ok(_) => { }
       .err(e) => fail(e.message)
@@ -3647,7 +3637,6 @@ tool      = proc_name | 'fn' '.' 'partial' '(' proc_name { ',' named_arg } ')'  
 An agent calls the procs it is given: `tools` hands a claude or codex agent a list of procs, and the agent decides when to call one, with the arguments it picks, and reads what it returns. The config's own code does the work, typed as every other call is.
 
 ```afk
-import "afkd"
 import "ai:claude"
 import "std:io"
 import "svc:manual"
@@ -3667,7 +3656,7 @@ run_check :: proc(name: str) -> Check {
 fixer :: claude.agent(model="opus", allow=[ "Read", "Edit" ], tools=[ run_check ])
 
 fix_ci :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match fixer("Make every check in the Makefile pass, and say what you changed.") {
       .ok(changes) => io.println(changes)
       .err(e) => fail("no fix: #{e.message}")
@@ -3686,7 +3675,6 @@ fix_ci :: service(manual) {
 - **When it is known.** A declared agent's tools are known at load: each proc, and each `fn.partial`'s values, which are load-time values (§6.6). A local agent's and a call's are evaluated as the call runs, each `fn.partial`'s values copied then. A tracker service's agent declared with `::` keeps its session across calls, so the claimed item's tools go at the call: `creator(prompt, tools=[ fn.partial(comment, card=card) ])`.
 
 ```afk
-import "afkd"
 import "ai:claude"
 import "std:fn"
 import "@acme/kanban"
@@ -3708,7 +3696,7 @@ groom :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(run, card) {
     _ = creator(
       "Groom «#{card.title}», and comment what is missing.",
       tools=[ fn.partial(comment, card=card) ],
@@ -3847,7 +3835,6 @@ build_jail :: sandbox {
 - A service whose `work_dir` is not at or under a path its sandbox binds is a warning: its commands would start in a directory they cannot see.
 
 ```afk
-import "afkd"
 import "svc:manual"
 
 repo_jail :: sandbox {
@@ -3865,7 +3852,7 @@ ship :: service(manual) {
   work_dir "/srv/app"
   sandbox  repo_jail
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ cargo build --release
     with sandbox(no_network) {
       $ cargo test --offline
@@ -3929,7 +3916,6 @@ frozen :: queue { capacity 0 }
 - A service's instance copies share its lane and priority (§10.6).
 
 ```afk
-import "afkd"
 import "svc:fswatch"
 import "svc:interval"
 
@@ -3940,7 +3926,7 @@ builder :: service(fswatch) {
   queue    heavy
   priority high
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run, changes) {
     $ ./build.sh #{len(changes)}
   }
 }
@@ -3950,7 +3936,7 @@ indexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./reindex.sh --lang ja
   }
 }
@@ -3997,7 +3983,6 @@ _ = afkd.reset_capacity("heavy")
 - **Two lanes.** Two runs that take two lanes in opposite orders can each wait for the other's place for ever. Take lanes in one order everywhere.
 
 ```afk
-import "afkd"
 import "svc:daily"
 
 heavy :: queue { capacity 2 }
@@ -4005,7 +3990,7 @@ heavy :: queue { capacity 2 }
 nightly :: service(daily) {
   at "03:00"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./fetch.sh
     with queue(heavy) {
       $ ./build.sh --target "x86_64 — 夜間"
@@ -4041,7 +4026,6 @@ A service is a supervised unit of work: one trigger kind, named in its header, d
 - A service is a value of type `afkd.Service` (§10.7).
 
 ```afk
-import "afkd"
 import "std:fs"
 import "svc:daily"
 
@@ -4073,7 +4057,7 @@ nightly :: service(daily) {
     }
   }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ cargo test --workspace
   }
 
@@ -4087,7 +4071,7 @@ nightly :: service(daily) {
 
 - `` expected `(` and the service kind, as in `service(interval)`, found `{` `` (§5.1).
 - `unknown service kind "<kind>"`. Hint: `did you mean "manual"?`, or `compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual; a plugin adds its kinds where it is imported`. A kind's import missing is §11.1's error.
-- `missing required setting "on_run" for service(<kind>)`. Hint: `add on_run proc(run: afkd.Run) { … }`, with the kind's parameters.
+- `missing required setting "on_run" for service(<kind>)`. Hint: `add on_run proc(run) { … }`, with the kind's parameters.
 - `a service is declared at the top level, not inside a proc or slot`. Hint: `move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there`.
 - `unknown setting "<key>" for service(<kind>)`. Hint: `did you mean "day"?`, or a list of the service's and the kind's keys.
 - `service "<name>" is not lower_snake` (§1.5).
@@ -4136,15 +4120,15 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 
 ### 10.3 Slots
 
-A slot is a setting whose value is a proc: `proc`, a parameter list and a block, written after the slot's key as `on_run proc(run: afkd.Run) { … }`, or the name of a proc, `on_run build`. A service's slots have two owners:
+A slot is a setting whose value is a proc: `proc`, a parameter list and a block, written after the slot's key as `on_run proc(run) { … }`, or the name of a proc, `on_run build`. A service's slots have two owners:
 
 - **The base service** owns `on_start proc()` and `on_stop proc()`, the same in every service. They are passed nothing, since they are not part of any run.
 - **The trigger kind** owns everything about runs: which run slots it has, `on_run` always and a plugin's hooks, and what each is passed (§11.1, §11.9).
 
 The rules:
 
-- **A proc always.** Every slot is a setting whose value is a proc. One written in place is `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run: afkd.Run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
-- **The whole signature.** A slot names every parameter its kind passes, in the kind's order, each with exactly the kind's type. The names are free, `_` skips one, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is an error whose hint writes the whole signature.
+- **A proc always.** Every slot is a setting whose value is a proc. One written in place is `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
+- **Every parameter, its type left to the kind.** A slot names every parameter its kind passes, in the kind's order. The names are free, `_` skips one, and a parameter the slot does not read is simply unused. A parameter's type may be left out, and is then the one the kind passes there: `on_run proc(run, changes)` is checked exactly as `run: afkd.Run, changes: list[str]` written out would be, and its body gets the same errors. A type that is written must be the kind's, and a head may mix the two. A missing or extra parameter, or a written type other than the kind's, is an error whose hint writes the head, each parameter's name without its type. Only a slot written in place takes its types from its place: a declared proc writes every parameter's type (§6.2).
 - **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must fit the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's sandbox, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A `~` parameter is part of a proc's type, so a proc with one, even with a default, is no slot's code.
 - **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, an `afkd.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
 - **No run before the run.** A hook that runs before the run, such as a tracker's `on_claim`, is passed the claimed item and no run, since none exists yet. `on_start`, `on_stop` and such a hook have no run, so calling a proc that takes an `afkd.Run` from them, or naming one as their code, is an error.
@@ -4187,26 +4171,25 @@ ship_staging :: service(manual) {
 An `fswatch` service's `on_run` written with the wrong type:
 
 ```text
-daemon.afk:7:39: error: parameter "changes" of on_run is list[str] under service(fswatch), not list[int]
-  on_run proc(run: afkd.Run, changes: list[int]) {
-                                      ^^^^^^^^^
-  hint: write on_run proc(run: afkd.Run, changes: list[str])
+daemon.afk:7:29: error: parameter "changes" of on_run is list[str] under service(fswatch), not list[int]
+  on_run proc(run, changes: list[int]) {
+                            ^^^^^^^^^
+  hint: write on_run proc(run, changes)
 ```
 
 **Errors**
 
-- `slot "<slot>" needs proc before its parameters`, for `on_run(run: afkd.Run) { … }`. Hint: `write on_run proc(run: afkd.Run) { … }`, the parameters as written.
+- `slot "<slot>" needs proc before its parameters`, for `on_run(run) { … }`. Hint: `write on_run proc(run) { … }`, the parameters as written.
 - `slot "<slot>" needs parentheses after proc`, for `on_start proc { … }`. Hint: `write its parameters after proc, as in on_start proc(…) { … }`.
-- `slot "<slot>" needs proc and its parameters`, for a bare block, `on_run { … }`. Hint: `write on_run proc(run: afkd.Run) { … }`, or `write on_start proc() { … }`.
-- `<slot> is a code slot`, for a value that is not a proc's name where a slot goes, such as a string. Hint: `write on_run proc(run: afkd.Run) { statements }`.
-- `<slot> under service(<kind>) is <type>, found <type>`, for a proc of another type named in a slot, as in `on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool)`, with the note `wrong is declared here (daemon.afk:10)`, or `found proc(run: afkd.Run, ~via: str = _)` for one with a `~` parameter. Hint: `write on_run proc(run: afkd.Run)`, the whole signature.
-- `parameter "<name>" of <slot> is <type> under service(<kind>), not <type>`. Hint: `write on_run proc(run: afkd.Run)`, the whole signature.
-- `parameter "<name>" of <slot> under service(<kind>) has no type`. Hint: the whole signature.
-- `<slot> under service(<kind>) is missing parameter "card"`, or `parameters "card" and "outcome"`. Hint: the whole signature.
-- `too many parameters: on_run under service(manual) gives (run: afkd.Run)`. Hint: `write on_run proc(run: afkd.Run)`. For a base slot it is `too many parameters: on_start gives none`, with the note `on_start and on_stop are not part of a run`, hint `write on_start proc()`.
-- `on_claim under service(kanban) takes no run: it runs before any run exists`. Hint: `write on_claim proc(card: kanban.Card)`.
+- `slot "<slot>" needs proc and its parameters`, for a bare block, `on_run { … }`. Hint: `write on_run proc(run) { … }`, or `write on_start proc() { … }`.
+- `<slot> is a code slot`, for a value that is not a proc's name where a slot goes, such as a string. Hint: `write on_run proc(run) { statements }`.
+- `<slot> under service(<kind>) is <type>, found <type>`, for a proc of another type named in a slot, as in `on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool)`, with the note `wrong is declared here (daemon.afk:10)`, or `found proc(run: afkd.Run, ~via: str = _)` for one with a `~` parameter. Hint: `write on_run proc(run)`, the head.
+- `parameter "<name>" of <slot> is <type> under service(<kind>), not <type>`, for a written type other than the kind's. Hint: `write on_run proc(run)`, the head.
+- `<slot> under service(<kind>) is missing parameter "card"`, or `parameters "card" and "outcome"`. Hint: the head, as in `write on_done proc(run, card, outcome)`.
+- `too many parameters: on_run under service(manual) gives (run: afkd.Run)`. Hint: `write on_run proc(run)`. For a base slot it is `too many parameters: on_start gives none`, with the note `on_start and on_stop are not part of a run`, hint `write on_start proc()`.
+- `on_claim under service(kanban) takes no run: it runs before any run exists`. Hint: `write on_claim proc(card)`.
 - `proc "<name>" takes an afkd.Run, and on_start has no run`, for a proc called or named in `on_start`, with the note `on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)`. Hint: `call it from a run slot, such as on_run`.
-- `unknown name "run"`, in a slot that has no `run` parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run`.
+- `unknown name "run"`, in a slot that has no `run` parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run`.
 - `a slot returns no value` (§4.8).
 - `unknown setting "on_tick" for service(interval)`, for a slot the kind does not have (§10.1).
 
@@ -4220,7 +4203,6 @@ daemon.afk:7:39: error: parameter "changes" of on_run is list[str] under service
 - How a quit, a stop and a restart drain a run in flight is §17.6's.
 
 ```afk
-import "afkd"
 import "std:fs"
 import "std:time"
 import "svc:interval"
@@ -4235,7 +4217,7 @@ preview :: service(interval) {
     time.sleep(2s)
   }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match sh("curl -fsS http://localhost:5173/", timeout=10s) {
       .ok(_) => { }
       .err(_) => fail("the preview server stopped answering — 応答なし")
@@ -4306,11 +4288,11 @@ develop :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(run, card) {
     $ ./work-on.sh #{card.key}
   }
 
-  on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_fail proc(run, card, outcome) {
     report(self, card, outcome)
     _ = afkd.stop(self)
   }
@@ -4384,14 +4366,13 @@ A compiled-in kind claims nothing, so none of them takes `session=.per_item` age
 - **`catch_up`.** Without it, a restart starts the countdown over. With it, the countdown carries across the restart, and a gap that ended while afkd was down runs once when it is back.
 
 ```afk
-import "afkd"
 import "svc:interval"
 
 heartbeat :: service(interval) {
   every    30m
   catch_up true
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ curl -fsS https://afkd.sh/ -o /dev/null
   }
 }
@@ -4399,7 +4380,7 @@ heartbeat :: service(interval) {
 inbox_sync :: service(interval) {
   every 4m~6m
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./sync-inbox.sh --folder 受信箱
   }
 }
@@ -4427,7 +4408,6 @@ inbox_sync :: service(interval) {
   Tokyo too. A name afkd's zone database does not know is an error.
 
 ```afk
-import "afkd"
 import "svc:daily"
 
 standup :: service(daily) {
@@ -4436,7 +4416,7 @@ standup :: service(daily) {
   timezone "Asia/Tokyo"
   catch_up true
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./post-standup.sh --channel 朝会
   }
 }
@@ -4460,7 +4440,6 @@ standup :: service(daily) {
 | `catch_up` | `bool` | `false` | as for `daily` |
 
 ```afk
-import "afkd"
 import "svc:hourly"
 
 office_sync :: service(hourly) {
@@ -4469,7 +4448,7 @@ office_sync :: service(hourly) {
   day      mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./sync-calendar.sh --office Østfold
   }
 }
@@ -4501,7 +4480,6 @@ A day token is:
 A month without the day is skipped, never moved to its last day: day `31` skips the months of 30 days and February, and `fifth_mon` the months with four Mondays. Each is a warning whose hint gives `last` and `last_<weekday>` for the end of every month.
 
 ```afk
-import "afkd"
 import "svc:monthly"
 
 reconcile :: service(monthly) {
@@ -4509,7 +4487,7 @@ reconcile :: service(monthly) {
   at       "18:00"
   timezone "UTC"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./reconcile.sh --ledger 経理
   }
 }
@@ -4537,10 +4515,9 @@ reconcile :: service(monthly) {
 - A relative path in `paths` is read against the service's `work_dir`, and a path that starts with `~` is an error: write the home directory out.
 - The depth a watch reaches is its globs': `match "**/*.md"` counts Markdown files at any depth.
 - **Debounce.** Each change that counts starts the quiet window again, and the service runs once after `debounce` of quiet, so a burst of saves is one run.
-- **`changes`.** `on_run proc(run: afkd.Run, changes: list[str])` is passed the path of every change that counted in the window that started the run: relative to `work_dir` when it is under it, else absolute, each once, sorted. A run started by hand is passed an empty list, and a window it interrupted keeps its paths for its own run.
+- **`changes`.** `on_run proc(run, changes)` is passed the path of every change that counted in the window that started the run: relative to `work_dir` when it is under it, else absolute, each once, sorted. A run started by hand is passed an empty list, and a window it interrupted keeps its paths for its own run.
 
 ```afk
-import "afkd"
 import "std:env"
 import "svc:fswatch"
 
@@ -4555,7 +4532,7 @@ notes :: service(fswatch) {
 
   work_dir "/srv/site"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run, changes) {
     if len(changes) == 0 { return }
     for path in changes {
       $ ./render.sh #{path}
@@ -4581,7 +4558,7 @@ notes :: service(fswatch) {
 - **The secret is the credential.** A request to `/hook/<secret>` runs the service whose secret it names, and any other path is answered `404`. An empty secret is an error, and a secret under 32 characters a warning.
 - **Shared servers.** Services with the same `listen` share one server, and each request is routed by its secret.
 - **One pending request.** A request that arrives while a run is in flight replaces any that is still waiting, so the next run gets the latest.
-- **`request`.** `on_run proc(run: afkd.Run, request: webhook.Request)` is passed the request that rang. A run started by hand is passed an empty one.
+- **`request`.** `on_run proc(run, request)` is passed the request that rang. A run started by hand is passed an empty one.
 
 | Field | Type | Holds |
 | --- | --- | --- |
@@ -4594,7 +4571,6 @@ notes :: service(fswatch) {
 - The body is whatever the sender wrote: treat it as untrusted text, passed to a command as one quoted argument (§4.10), never spliced into one.
 
 ```afk
-import "afkd"
 import "std:env"
 import "svc:webhook"
 
@@ -4602,7 +4578,7 @@ deploy :: service(webhook) {
   secret env.get("DEPLOY_HOOK_SECRET") ?? "0123456789abcdef0123456789abcdef"
   listen "127.0.0.1:8787"
 
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(run, request) {
     event := request.headers["x-github-event"] ?? "none"
     if request.method != "POST" || event != "push" { return }
     $ ./deploy.sh --event #{event} --payload #{request.body}
@@ -4623,13 +4599,12 @@ deploy :: service(webhook) {
 `manual` has no keys. Its service runs only when asked: from the dashboard, with `afkd run`, or from code with `afkd.run(…)`.
 
 ```afk
-import "afkd"
 import "svc:manual"
 
 release :: service(manual) {
   work_dir "/srv/app"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./release.sh --notes "リリースノート — release notes"
   }
 }
@@ -4670,7 +4645,6 @@ A claimed item's new comments are always read back into its run when the plugin 
 - **A failing `on_done`, `on_park` or `on_fail`** is logged, and never changes the run's outcome.
 
 ```afk
-import "afkd"
 import "@acme/kanban"
 
 develop :: service(kanban) {
@@ -4681,7 +4655,7 @@ develop :: service(kanban) {
   every        1m~3m
   max_attempts 2
 
-  on_claim proc(card: kanban.Card) {
+  on_claim proc(card) {
     match kanban.add_member(card) {
       .ok(_) => { }
       .err(added) => fail("kanban.add_member: #{added.message}")
@@ -4692,22 +4666,22 @@ develop :: service(kanban) {
     }
   }
 
-  on_run proc(run: afkd.Run, card: kanban.Card) {
+  on_run proc(run, card) {
     $ ./work-on.sh #{card.key} #{card.title} #{run.scratch_dir}
   }
 
-  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done proc(run, card, outcome) {
     match kanban.comment(card, "Landed in #{outcome.duration} — 完了") {
       .ok(_) => { }
       .err(err) => fail("kanban.comment: #{err.message}")
     }
   }
 
-  on_park proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_park proc(run, card, outcome) {
     _ = kanban.add_label(card, "waiting on a reply")
   }
 
-  on_fail proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_fail proc(run, card, outcome) {
     if outcome.error == nil { return }
     match kanban.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
       .ok(_) => { }
@@ -4772,7 +4746,6 @@ A tree of three packages, each file a fence of its own:
 <!-- validate: file daemon.afk -->
 ```afk
 // daemon.afk: package main
-import "afkd"
 import "svc:daily"
 import "clients/acme" as acme_client
 import "shared"
@@ -4784,7 +4757,7 @@ nightly :: service(daily) {
   queue    shared.heavy
   env      { REGION: acme_client.REGION }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ cargo test --workspace
   }
 }
@@ -4805,7 +4778,6 @@ heavy :: queue { capacity 2 }
 <!-- validate: file clients/acme/deploy.afk -->
 ```afk
 // clients/acme/deploy.afk: package acme, which imports shared too
-import "afkd"
 import "svc:manual"
 import "shared"
 
@@ -4814,7 +4786,7 @@ REGION :: "東京 — Tokyo"
 deploy :: service(manual) {
   queue shared.heavy
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./deploy.sh --region #{REGION}
   }
 }
@@ -4948,11 +4920,16 @@ fs :: proc(path: str) -> bool {
   std_fs.is_file(path)
 }
 
+/// Whether the run's scratch directory holds the ready marker.
+ready :: proc(run: rt.Run) -> bool {
+  fs("#{run.scratch_dir}/ready — 準備")
+}
+
 triage :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run proc(run: rt.Run, request: hook.Request) {
-    if !fs("#{run.scratch_dir}/ready — 準備") { return }
+  on_run proc(run, request) {
+    if !ready(run) { return }
     count := int.from_str(request.headers["x-retry-count"] ?? "0") ?? 99
     if count > 3 { return }
     reply: result[str, claude_agent.Error] = reviewer(request.body)
@@ -5074,7 +5051,7 @@ A provider's manifest declares, with types, everything a config can name of it:
 | handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
 | its error type | `<leaf>.Error`, which its actions return and its worker kinds' calls give as their `.err` | `kanban.Error` | §2.9 |
 | skills | a skill name under the install name | `@local/inbox/triage` | §7.2 |
-| hooks | slots of a service of its trigger kind | `on_claim proc(card: kanban.Card) { … }` | §11.9 |
+| hooks | slots of a service of its trigger kind | `on_claim proc(card) { … }` | §11.9 |
 
 The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../plugins.md#manifest-v2):
 
@@ -5146,7 +5123,6 @@ An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progre
 - **`session` is afkd's.** `<leaf>.session(…)` is the call that makes a session (§7.5), so a manifest that names an action `session` is refused, as §13.6 says of a refused manifest: ``declares action `session`, which afkd provides as the call that makes a session; name the action otherwise``.
 
 ```afk
-import "afkd"
 import "std:env"
 import "svc:interval"
 import "@local/inbox"
@@ -5158,7 +5134,7 @@ digest :: service(interval) {
 
   work_dir QUEUE
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match inbox.note("digest ran in #{run.id} — 要約", labels=[ "digest", "日次" ]) {
       .ok(_) => { }
       .err(err) => fail("inbox.note: #{err.message}")
@@ -5172,14 +5148,13 @@ digest :: service(interval) {
 The plugin guide's `@local/telegram` returns the message `send` sent, which `edit` later changes ([An action that returns a handle](../plugins.md#an-action-that-returns-a-handle)):
 
 ```afk
-import "afkd"
 import "svc:interval"
 import "@local/telegram"
 
 nightly :: service(interval) {
   every 24h
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match telegram.send("-100", "nightly #{run.id} — ビルド started") {
       .ok(msg) => {
         $ make nightly
@@ -5621,7 +5596,6 @@ main :: proc(args: list[str]) {
 - A `with git.worktree` inside another, with no `parallel` branch between the two, cannot cut its worktree, and fails the run at the inner `with`. Each `parallel` branch can cut one of its own.
 
 ```afk
-import "afkd"
 import "std:fs"
 import "std:git"
 import "svc:manual"
@@ -5629,7 +5603,7 @@ import "svc:manual"
 release_notes :: service(manual) {
   work_dir "/srv/afkd"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match git.fetch("origin", "release/2.0") {
       .ok(_) => { }
       .err(fetched) => fail("git fetch: #{fetched.message}")
@@ -5649,7 +5623,6 @@ release_notes :: service(manual) {
 A build that commits and pushes with no `$ git`:
 
 ```afk
-import "afkd"
 import "std:fs"
 import "std:git"
 import "svc:manual"
@@ -5657,7 +5630,7 @@ import "svc:manual"
 changelog :: service(manual) {
   work_dir "/srv/afkd"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     if !fs.is_dir("vendor/plugins") {
       match git.clone("https://example.com/afkd-plugins.git", "vendor/plugins") {
         .ok(_) => { }
@@ -5738,7 +5711,6 @@ changelog :: service(manual) {
 - A plugin's config file reads `env.get(…)` without an import (§12.5).
 
 ```afk
-import "afkd"
 import "std:env"
 import "svc:interval"
 
@@ -5750,7 +5722,7 @@ sync :: service(interval) {
 
   work_dir "#{HOME}/sites"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     token := TOKEN ?? fail("GH_TOKEN is unset")
     hook := env.get("HOOK_BLOG") ?? ""
     with env.vars({ GH_TOKEN: token, LANG: "ja_JP.UTF-8" }) {
@@ -6236,7 +6208,6 @@ $ echo #{note ?? "no note — 日本"}
 A row read whole, its optional seats `nil` where the answer leaves them out:
 
 ```afk
-import "afkd"
 import "ai:claude"
 import "std:json"
 import "svc:manual"
@@ -6248,7 +6219,7 @@ Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str]
 researcher :: claude.agent()
 
 catalog :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     page_ran := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
     page := match page_ran {
       .ok(p) => p
@@ -6274,7 +6245,6 @@ catalog :: service(manual) {
 A row posted as JSON, its unset seats written `null`; the body is one argument of the `$` line, however it is quoted:
 
 ```afk
-import "afkd"
 import "std:json"
 import "svc:manual"
 
@@ -6283,7 +6253,7 @@ Level :: enum { low, high }
 Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str] }
 
 catalog :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     row := Row{
       id: "6ac7",
       title: "Kia Ceed — 日本 ✓",
@@ -7173,7 +7143,6 @@ A command or an agent gets the daemon's environment with layers on top, a later 
 `env.get(name)` reads layer 1 only, whatever the layers above it set.
 
 ```afk
-import "afkd"
 import "std:env"
 import "std:git"
 import "svc:manual"
@@ -7182,7 +7151,7 @@ deploy :: service(manual) {
   work_dir "/srv/app"
   env      { DEPLOY_ENV: "staging", REGION: "大阪" }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     with git.worktree("origin/master") {
       with env.vars({ REGION: "東京" }) {
         $ ./deploy.sh --env "$DEPLOY_ENV" --region "$REGION" --notes "$AFKD_SCRATCH_DIR/notes.md"
@@ -7221,7 +7190,7 @@ import "svc:interval"
 watcher :: service(interval) {
   every 1m
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     for _ in 0..<10 {
       match sh("curl -fsS http://localhost:5173/", timeout=10s) {
         .ok(_) => return

@@ -23,7 +23,6 @@
 // answers the agent with its message, and the agent goes on. A tool may call an agent of
 // its own: `ask_explorer` starts a read-only subagent.
 
-import "afkd"
 import "ai:claude"
 import "std:fn"
 import "std:io"
@@ -61,7 +60,7 @@ report :: proc(file: str, line: str) {
 fix_ci :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     fixer := claude.agent[str](
       model="opus",
       allow=[ "Read", "Edit" ],

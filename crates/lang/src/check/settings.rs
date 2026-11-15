@@ -1798,10 +1798,11 @@ impl<'a> Checker<'a> {
 
     /// The locals slot `key` declares for its `written` parameters against `sig`, the
     /// signature trigger kind `kind` gives it (§12.6): each typed by the kind. The slot
-    /// must write the whole signature, every parameter in order with the kind's type; the
-    /// first fault is reported, with the signature to write. A run written into a slot run
-    /// before the run is that fault, and takes no place in the signature, so the rest of
-    /// the head still lines up.
+    /// names every parameter in order; one may leave out its type, which is then the
+    /// kind's, and one that writes a type must write the kind's. The first fault is
+    /// reported, with the head to write. A run written into a slot run before the run is
+    /// that fault, and takes no place in the signature, so the rest of the head still lines
+    /// up.
     pub(super) fn slot_params(
         &mut self,
         file: FileId,
@@ -1854,26 +1855,16 @@ impl<'a> Checker<'a> {
                 });
                 break;
             };
-            match (&param.ty, found) {
-                (Some(ty), Some(found)) => {
-                    let unknown = found == Type::Unknown || given.ty == Type::Unknown;
-                    if !unknown && found != given.ty {
-                        fault.get_or_insert_with(|| {
-                            let message = format!(
-                                "parameter \"{}\" of {name} is {}{under}, not {found}",
-                                param.name.name, given.ty
-                            );
-                            Diagnostic::error(ty.span, message)
-                        });
-                    }
-                }
-                _ => {
+            // Judge only a written type: one left out is the kind's.
+            if let (Some(ty), Some(found)) = (&param.ty, found) {
+                let unknown = found == Type::Unknown || given.ty == Type::Unknown;
+                if !unknown && found != given.ty {
                     fault.get_or_insert_with(|| {
                         let message = format!(
-                            "parameter \"{}\" of {name}{under} has no type",
-                            param.name.name
+                            "parameter \"{}\" of {name} is {}{under}, not {found}",
+                            param.name.name, given.ty
                         );
-                        Diagnostic::error(param.span, message)
+                        Diagnostic::error(ty.span, message)
                     });
                 }
             }

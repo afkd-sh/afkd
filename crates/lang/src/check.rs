@@ -2225,11 +2225,7 @@ impl<'a> Checker<'a> {
         let mut sc = Scope::new(file, Site::LoadTime);
         let mut ty = self.untyped_default(&mut sc, &field.name, default);
         if let Type::Proc(sig) = &ty {
-            let params: Vec<String> = sig
-                .params
-                .iter()
-                .map(|param| format!("{}: {}", param.name, param.ty))
-                .collect();
+            let params: Vec<&str> = sig.params.iter().map(|param| param.name.as_str()).collect();
             self.push(
                 file,
                 parser::slot_default(default.span, &field.name.name, &params.join(", ")),

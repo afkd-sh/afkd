@@ -1,0 +1,35 @@
+// case: fail
+// spec: 12.6
+// A slot names every parameter its kind passes, in order: one missing, or one of another type,
+// is an error whose hint writes the head, each parameter's name without its type.
+import "afkd"; import "svc:interval"; import "svc:manual"
+import "@test/kanban"
+
+tick :: service(interval) {
+  every 1h
+  on_run proc() { // error: on_run under service(interval) is missing parameter "run" // hint: write on_run proc(run)
+    $ echo tick
+  }
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_claim proc() { // error: on_claim under service(kanban) is missing parameter "card" // hint: write on_claim proc(card)
+    $ echo claimed
+  }
+  on_done proc(run: afkd.Run) { // error: on_done under service(kanban) is missing parameters "card" and "outcome" // hint: write on_done proc(run, card, outcome)
+    $ echo done #{run.id}
+  }
+  on_park proc(run, card: kanban.Card) { // error: on_park under service(kanban) is missing parameter "outcome" // hint: write on_park proc(run, card, outcome)
+    $ echo parked #{card.title}
+  }
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ echo #{card.title}
+  }
+}
+
+by_hand :: service(manual) {
+  on_run proc(run: str) { // error: parameter "run" of on_run is afkd.Run under service(manual), not str // hint: write on_run proc(run)
+    $ echo #{run.id}
+  }
+}

@@ -5,7 +5,6 @@
 // share it. Here the same lint-and-test routine runs both on a schedule and on every
 // filesystem change, with no duplication.
 
-import "afkd"
 import "svc:daily"
 import "svc:fswatch"
 
@@ -29,7 +28,7 @@ nightly_check :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     lint_and_test()
   }
 }
@@ -42,7 +41,7 @@ check_on_change :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run, changes) {
     lint_and_test()
   }
 }

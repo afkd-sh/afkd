@@ -24,16 +24,16 @@ first_len :: proc(hosts: list[str]) -> int {
 }
 
 ship :: service(manual) {
-  on_run wrong // error: on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool) // note: wrong is declared here (daemon.afk:10) // hint: write on_run proc(run: afkd.Run)
+  on_run wrong // error: on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool) // note: wrong is declared here (daemon.afk:10) // hint: write on_run proc(run)
 }
 
 ship_quietly :: service(manual) {
-  on_run notify // error: on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, ~via: str = _) // note: notify is declared here (daemon.afk:18) // hint: write on_run proc(run: afkd.Run)
+  on_run notify // error: on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, ~via: str = _) // note: notify is declared here (daemon.afk:18) // hint: write on_run proc(run)
   on_stop "./cleanup.sh" // error: on_stop is a code slot // hint: write on_stop proc() { statements }
 }
 
 ship_by_constant :: service(manual) {
-  on_run BUILD_CMD // error: on_run is a code slot // hint: write on_run proc(run: afkd.Run) { statements }
+  on_run BUILD_CMD // error: on_run is a code slot // hint: write on_run proc(run) { statements }
 }
 
 cards :: service(kanban) {
@@ -41,7 +41,7 @@ cards :: service(kanban) {
   on_run proc(run: afkd.Run, card: kanban.Card) {
     $ echo "#{run.id} 日本語"
   }
-  on_done short // error: on_done under service(kanban) is proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome), found proc(run: afkd.Run, card: kanban.Card) // note: short is declared here (daemon.afk:14) // hint: write on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+  on_done short // error: on_done under service(kanban) is proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome), found proc(run: afkd.Run, card: kanban.Card) // note: short is declared here (daemon.afk:14) // hint: write on_done proc(run, card, outcome)
 }
 
 Target :: schema {
@@ -51,5 +51,5 @@ Target :: schema {
 
 staging :: Target {
   host "staging.example.com"
-  pick first_len // error: pick is proc(xs: list[str]) -> str, found proc(hosts: list[str]) -> int // note: first_len is declared here (daemon.afk:22) // hint: write pick proc(xs: list[str])
+  pick first_len // error: pick is proc(xs: list[str]) -> str, found proc(hosts: list[str]) -> int // note: first_len is declared here (daemon.afk:22) // hint: write pick proc(xs)
 }

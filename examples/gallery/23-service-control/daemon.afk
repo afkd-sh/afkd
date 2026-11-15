@@ -49,7 +49,7 @@ api_server :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ curl -fsS http://localhost:8080/health
   }
 }
@@ -60,7 +60,7 @@ background_worker :: service(interval) {
   work_dir "/path/to/repo"
   queue    build // a member of the lane the release narrows
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     // A drain can outlast a `$` line's 10m, so it writes its own bound.
     match sh("./scripts/drain-queue.sh", timeout=1h) {
       .ok(_) => { }
@@ -73,7 +73,7 @@ background_worker :: service(interval) {
 release :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     // Each call returns a result; a refused one is matched, so it stops the release there.
     // Drain in-flight jobs first: one can outlast the 10m default, so wait up to an hour.
     match afkd.stop("background_worker", wait=true, timeout=1h) {

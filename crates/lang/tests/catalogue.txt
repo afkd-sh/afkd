@@ -275,6 +275,7 @@ import "#{X}"
 daemon.afk:1:12: error: parameter `path` needs a type or a default
 go :: proc(path) {
            ^^^^
+  note: only a slot written in place takes its parameters' types from its kind or its schema
   hint: write `path: T`, `path := default` or `path: T = default`
 == parser/struct_without_fields ==
 daemon.afk:1:9: error: a struct declares at least one field
@@ -300,7 +301,7 @@ Target :: schema { on_done: proc()? }
 daemon.afk:1:47: error: a slot field has no default
 Target :: schema { on_done: proc(note: str) = "./notify.sh ✓" }
                                               ^^^^^^^^^^^^^^^
-  hint: leave it out of an instance to do nothing, or write it there: `on_done proc(note: str) { … }`
+  hint: leave it out of an instance to do nothing, or write it there: `on_done proc(note) { … }`
 == parser/slot_type_parameter_without_type ==
 daemon.afk:1:31: error: parameter `xs` of a slot type needs a type
 Target :: schema { pick: proc(xs) -> str }
@@ -1083,7 +1084,7 @@ X :: Repo
 daemon.afk:2:12: error: unknown name "run"
   $ echo #{run.id}
            ^^^
-  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run
 == resolve/run_at_load ==
 daemon.afk:1:6: error: unknown name "run"
 X :: run.id
@@ -2566,18 +2567,18 @@ writer :: scribe.deep_agent(allow=[ "Read", "Bash(make *)" ])
 daemon.afk:3:3: error: slot "on_run" needs proc and its parameters
   on_run {
   ^^^^^^
-  hint: write on_run proc(run: afkd.Run) { … }
+  hint: write on_run proc(run) { … }
 == settings/value_for_a_slot ==
 daemon.afk:3:10: error: on_run is a code slot
   on_run "make"
          ^^^^^^
-  hint: write on_run proc(run: afkd.Run) { statements }
+  hint: write on_run proc(run) { statements }
 == settings/named_proc_of_another_type ==
 daemon.afk:8:10: error: on_run under service(manual) is proc(run: afkd.Run), found proc(run: afkd.Run, dry: bool)
   on_run build
          ^^^^^
   note: build is declared here (daemon.afk:3)
-  hint: write on_run proc(run: afkd.Run)
+  hint: write on_run proc(run)
 == settings/parameters_on_a_value ==
 daemon.afk:3:7: error: "env" is not a code slot: only a slot takes a proc
   env proc(run) {
@@ -2844,27 +2845,22 @@ daemon.afk:3:17: error: too many parameters: on_start gives none
 daemon.afk:3:30: error: too many parameters: on_run under service(manual) gives (run: afkd.Run)
   on_run proc(run: afkd.Run, item: str) {
                              ^^^^^^^^^
-  hint: write on_run proc(run: afkd.Run)
-== settings/slot_parameter_without_a_type ==
-daemon.afk:3:15: error: parameter "run" of on_run under service(manual) has no type
-  on_run proc(run) {
-              ^^^
-  hint: write on_run proc(run: afkd.Run)
+  hint: write on_run proc(run)
 == settings/slot_parameter_type ==
 daemon.afk:3:20: error: parameter "run" of on_run is afkd.Run under service(manual), not str
   on_run proc(run: str) {
                    ^^^
-  hint: write on_run proc(run: afkd.Run)
+  hint: write on_run proc(run)
 == settings/slot_missing_parameters ==
 daemon.afk:8:14: error: on_run under service(kanban) is missing parameter "card"
   on_run proc(run: afkd.Run) {
              ^^^^^^^^^^^^^^^
-  hint: write on_run proc(run: afkd.Run, card: kanban.Card)
+  hint: write on_run proc(run, card)
 == settings/slot_run_before_the_run ==
 daemon.afk:8:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
   on_claim proc(run: afkd.Run, card: kanban.Card) {
                 ^^^^^^^^^^^^^
-  hint: write on_claim proc(card: kanban.Card)
+  hint: write on_claim proc(card)
 == settings/session_per_item ==
 daemon.afk:3:11: error: session=.per_item needs a trigger that claims work
   session=.per_item,

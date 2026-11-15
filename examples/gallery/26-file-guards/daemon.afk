@@ -12,7 +12,6 @@
 // unless its inputs are in place (a directory of inputs AND a config file) rather
 // than failing deep inside the ingest.
 
-import "afkd"
 import "std:fs"
 import "svc:interval"
 
@@ -32,7 +31,7 @@ ingest :: service(interval) {
 
   // Gates the run on its preconditions: the inputs dir must exist AND be a directory,
   // and the config file must be present, before the ingest runs.
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     if fs.is_dir("inputs") && fs.exists("config/ingest.toml") {
       $ ./scripts/ingest.sh inputs var/cache
     } else {

@@ -33,7 +33,7 @@ shard_worker :: service(interval) {
 
   // Each copy processes only its own shard, chosen by AFKD_INSTANCE out of
   // AFKD_INSTANCE_COUNT, so the three run concurrently over disjoint work.
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./scripts/process-shard.sh --shard $AFKD_INSTANCE --of $AFKD_INSTANCE_COUNT
   }
 }
@@ -60,7 +60,7 @@ shard_worker :: service(interval) {
 //     work_dir  "/path/to/repo"
 //     instances auto                    // -> card_worker.0, then .1, .2, … on demand
 //
-//     on_run proc(run: afkd.Run, item: <the plugin's handle type>) {
+//     on_run proc(run, item) {
 //       $ ./scripts/handle-item.sh --worker $AFKD_INSTANCE
 //     }
 //   }

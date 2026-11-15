@@ -6,12 +6,12 @@ import "@test/kanban"
 nightly :: service(daily) {
   at [ "09:00" ]
   on_start proc(run: afkd.Run) { } // error: too many parameters: on_start gives none // note: on_start and on_stop are not part of a run // hint: write on_start proc()
-  on_run proc(run: afkd.Run, card: kanban.Card) { } // error: too many parameters: on_run under service(daily) gives (run: afkd.Run) // hint: write on_run proc(run: afkd.Run)
+  on_run proc(run: afkd.Run, card: kanban.Card) { } // error: too many parameters: on_run under service(daily) gives (run: afkd.Run) // hint: write on_run proc(run)
 }
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome, extra: str, more: int) { } // error: too many parameters: on_done under service(kanban) gives (run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) // hint: write on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome, extra: str, more: int) { } // error: too many parameters: on_done under service(kanban) gives (run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) // hint: write on_done proc(run, card, outcome)
   on_fail proc(_: afkd.Run, _: kanban.Card, outcome: afkd.Outcome) {
     if outcome.error != nil {
       $ echo "#{outcome.error.message}"

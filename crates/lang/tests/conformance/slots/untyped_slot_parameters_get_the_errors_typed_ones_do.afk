@@ -1,0 +1,66 @@
+// case: fail
+// spec: 12.6, 5.11
+// A slot parameter whose type is left out is checked as the kind's type written out: each
+// misuse below is written once under a typed head and once under an untyped one, and raises
+// the same error both times.
+import "afkd"; import "svc:fswatch"; import "svc:manual"
+import "@test/kanban"
+
+typed :: service(fswatch) {
+  paths [ "src" ]
+  on_run proc(run: afkd.Run, changes: list[str]) {
+    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id and scratch_dir
+    more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats, two durations, two strings or two lists
+    shout(run) // error: expected str, found afkd.Run // note: parameter text of shout is declared here (daemon.afk:52)
+  }
+}
+
+untyped :: service(fswatch) {
+  paths [ "src" ]
+  on_run proc(run, changes) {
+    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id and scratch_dir
+    more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats, two durations, two strings or two lists
+    shout(run) // error: expected str, found afkd.Run // note: parameter text of shout is declared here (daemon.afk:52)
+  }
+}
+
+typed_cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    $ echo #{card.titel} // error: kanban.Card has no field "titel" // hint: did you mean "title"?
+  }
+  on_done proc(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    why := outcome.eror // error: afkd.Outcome has no field "eror" // hint: did you mean "error"?
+  }
+}
+
+untyped_cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_run proc(run, card) {
+    $ echo #{card.titel} // error: kanban.Card has no field "titel" // hint: did you mean "title"?
+  }
+  on_done proc(run, card, outcome) {
+    why := outcome.eror // error: afkd.Outcome has no field "eror" // hint: did you mean "error"?
+  }
+}
+
+Target :: schema {
+  pick: proc(hosts: list[str]) -> str,
+}
+
+/// Prints `text`.
+shout :: proc(text: str) {
+  $ echo #{text}
+}
+
+typed_target :: Target {
+  pick proc(hosts: list[str]) {
+    return len(hosts) // error: expected str, found int
+  }
+}
+
+untyped_target :: Target {
+  pick proc(hosts) {
+    return len(hosts) // error: expected str, found int
+  }
+}

@@ -32,7 +32,7 @@ gated_release :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     // A dirty tree means uncommitted work: refuse rather than release it.
     match sh("git diff --quiet") {
       .ok(_) => { }

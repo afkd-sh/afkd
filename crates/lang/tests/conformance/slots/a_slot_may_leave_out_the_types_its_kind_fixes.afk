@@ -1,0 +1,96 @@
+// case: check
+// spec: 12.6, 5.11
+// A slot written in place may leave out its parameters' types: each takes the type its kind,
+// a plugin's hook or a schema passes in its place, and is checked as if it were written. A
+// head may mix written and left-out types, and `_` skips one either way.
+import "afkd"; import "svc:daily"; import "svc:fswatch"; import "svc:interval"; import "svc:manual"; import "svc:webhook"
+import "@test/kanban"
+
+by_hand :: service(manual) {
+  on_start proc() {
+    $ echo starting
+  }
+  on_run proc(run) {
+    report(run)
+    $ echo #{run.id} → 本番 ✓ in #{run.scratch_dir}
+  }
+  on_stop proc() {
+    $ echo stopped
+  }
+}
+
+nightly :: service(daily) {
+  at [ "02:30" ]
+  on_run proc(r) {
+    report(r)
+  }
+}
+
+tick :: service(interval) {
+  every 1h
+  on_run proc(_) {
+    $ echo tick
+  }
+}
+
+watch :: service(fswatch) {
+  paths [ "src", "docs/日本 ノート" ]
+  on_run proc(run, changes) {
+    for c in changes {
+      $ echo #{run.id} changed #{c}
+    }
+    n := len(changes) + 1
+    $ echo #{n}
+  }
+}
+
+hook :: service(webhook) {
+  secret "0123456789abcdef0123456789abcdef"
+  on_run proc(_, request) {
+    sig := request.headers["X-Hub ✓"] ?? ""
+    if request.method == "POST" && sig != "" {
+      $ deploy #{request.path} #{request.body}
+    }
+  }
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_claim proc(card) {
+    _ = kanban.move_to(card, "進行中 🚧", at=.top)
+  }
+  on_run proc(run, card: kanban.Card) {
+    $ echo #{run.id} #{card.title}
+  }
+  on_done proc(run, card, outcome) {
+    _ = kanban.comment(card, "landed in #{outcome.duration}: #{outcome.error == nil}")
+    report(run)
+  }
+  on_park proc(_, card, _) {
+    $ echo parked #{card.url}
+  }
+  on_fail proc(run: afkd.Run, card, outcome) {
+    if outcome.error != nil {
+      $ echo #{run.id} #{card.title} failed – 失敗
+    }
+  }
+}
+
+/// Writes the run's id to the log.
+report :: proc(run: afkd.Run) {
+  $ echo report #{run.id}
+}
+
+Target :: schema {
+  pick: proc(hosts: list[str]) -> str,
+  label: proc(n: int, name: str),
+}
+
+staging :: Target {
+  pick proc(hosts) {
+    return hosts[0]
+  }
+  label proc(n, name) {
+    $ echo #{n + 1} #{name}
+  }
+}

@@ -38,11 +38,10 @@ A service is the unit afkd supervises: a name, the trigger that starts its runs,
 afkd reads its config from one entry file, `~/.config/afkd/daemon.afk`. If afkd has already seeded a `welcome` service there on its first run, replace the file. Save this as the whole file:
 
 ```afk
-import "afkd"
 import "svc:manual"
 
 hello :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ echo hello from afkd
   }
 }
@@ -50,9 +49,9 @@ hello :: service(manual) {
 
 Line by line:
 
-- `import "svc:manual"` brings in the `manual` trigger kind, and `import "afkd"` the runtime's types, such as `afkd.Run`. Nothing outside the keywords is available without an import, and each file imports what it uses.
+- `import "svc:manual"` brings in the `manual` trigger kind. Nothing outside the keywords is available without an import, and each file imports what it uses.
 - `hello :: service(manual) { … }` declares a service named `hello`. The word in the parentheses is its trigger kind. A `manual` service runs only when you ask it to.
-- `on_run proc(run: afkd.Run) { … }` is a slot: the code that runs once per run. A slot is a setting whose value is a proc, and it writes its whole parameter list, here the run itself.
+- `on_run proc(run) { … }` is a slot: the code that runs once per run. A slot is a setting whose value is a proc, and it names every parameter its kind passes, here the run itself. The kind gives each its type, here an `afkd.Run`, so the slot need not write it.
 - `$ echo hello from afkd` is a shell line. The rest of the line goes to the shell, and a failing command fails the run.
 
 Full rules: [declaring a service](reference.md#101-declaring-a-service), [slots](reference.md#103-slots), [std imports](reference.md#125-std-imports).
@@ -148,7 +147,7 @@ hello :: service(manual) {
     $ echo hello is armed
   }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ echo hello from afkd
   }
 }
@@ -174,7 +173,6 @@ Full rules: [service settings](reference.md#102-service-settings), [lifecycle](r
 ### 1.5 The whole config
 
 ```afk
-import "afkd"
 import "svc:manual"
 
 hello :: service(manual) {
@@ -184,7 +182,7 @@ hello :: service(manual) {
     $ echo hello is armed
   }
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ echo hello from run #{run.id}
     $ date > #{run.scratch_dir}/when.txt
   }
@@ -213,7 +211,7 @@ backup :: service(interval) {
 
   work_dir "/home/you/notes"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     message := "backup #{run.id}"
     $ git add -A
     $ git diff --cached --quiet || git commit --quiet -m #{message}
@@ -240,7 +238,7 @@ digest :: service(daily) {
 
   work_dir "/home/you/notes"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git log --since=yesterday --oneline > #{run.scratch_dir}/digest.txt
   }
 }
@@ -265,7 +263,7 @@ render :: service(fswatch) {
 
   work_dir "/home/you/notes"
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run, changes) {
     for path in changes {
       $ pandoc #{path} -o site/#{path}.html
     }
@@ -290,7 +288,7 @@ publish :: service(webhook) {
 
   work_dir "/home/you/notes"
 
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(run, request) {
     if request.method != "POST" {
       return
     }
@@ -324,7 +322,7 @@ To tidy the repository only when you decide to, use `manual`. It takes no settin
 tidy :: service(manual) {
   work_dir "/home/you/notes"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git gc --quiet
   }
 }
@@ -339,7 +337,6 @@ Full rules: [`manual`](reference.md#118-manual).
 The five services in one file. A constant, `NOTES`, holds the path they share. A constant is named in `UPPER_SNAKE` and fixed when the config loads. It may call a proc or a std function that computes, such as `str.lower(…)`, which runs at load.
 
 ```afk
-import "afkd"
 import "std:env"
 import "svc:daily"
 import "svc:fswatch"
@@ -355,7 +352,7 @@ backup :: service(interval) {
 
   work_dir NOTES
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     message := "backup #{run.id}"
     $ git add -A
     $ git diff --cached --quiet || git commit --quiet -m #{message}
@@ -369,7 +366,7 @@ digest :: service(daily) {
 
   work_dir NOTES
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git log --since=yesterday --oneline > #{run.scratch_dir}/digest.txt
   }
 }
@@ -383,7 +380,7 @@ render :: service(fswatch) {
 
   work_dir NOTES
 
-  on_run proc(run: afkd.Run, changes: list[str]) {
+  on_run proc(run, changes) {
     for path in changes {
       $ pandoc #{path} -o site/#{path}.html
     }
@@ -395,7 +392,7 @@ publish :: service(webhook) {
 
   work_dir NOTES
 
-  on_run proc(run: afkd.Run, request: webhook.Request) {
+  on_run proc(run, request) {
     if request.method != "POST" {
       return
     }
@@ -406,7 +403,7 @@ publish :: service(webhook) {
 tidy :: service(manual) {
   work_dir NOTES
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git gc --quiet
   }
 }
@@ -534,7 +531,6 @@ Full rules: [runtime and agent types](reference.md#28-runtime-and-agent-types), 
 ### 3.6 The whole config
 
 ```afk
-import "afkd"
 import "svc:daily"
 
 REPO :: "/home/you/src/app"
@@ -544,7 +540,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git pull --ff-only
     $ cargo build --release --locked
     status := $ git status --porcelain
@@ -715,7 +711,6 @@ Full rules: [results and spend](reference.md#74-results-and-spend), [sessions](r
 The nightly build from chapter 3, cut down to its tests. When they fail, `fixer` gets their output, and the run matches the result, logs what the agent cost, and runs the tests again, failing the run if they still fail.
 
 ```afk
-import "afkd"
 import "ai:claude"
 import "svc:daily"
 
@@ -733,7 +728,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     tests := $(timeout=30m) cargo test --workspace
     output := match tests {
       .ok(_) => return
@@ -779,7 +774,7 @@ note :: proc(text: str) {
 nightly :: service(daily) {
   at "02:00"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     if !run_tests("/home/you/src/app") {
       note("the tests fail — テストが失敗")
       fail("the tests fail")
@@ -831,7 +826,7 @@ nightly :: service(daily) {
 
   work_dir "/home/you/src/app"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     if !retry("cargo test --workspace") {
       fail("the tests failed three times")
     }
@@ -920,7 +915,7 @@ nightly :: service(daily) {
 
   work_dir "/home/you/src/app"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     failed, first := count_failures(COMMANDS)
     if failed > 0 {
       fail("#{failed} of #{len(COMMANDS)} checks fail, the first: #{first}")
@@ -948,7 +943,7 @@ lane_of :: proc(name: str) -> result[int, str] {
 }
 
 route :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match lane_of("web") {
       .ok(lane) => $ echo routing to lane #{lane}
       .err(e) => fail("routing: #{e}")
@@ -989,7 +984,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     if !run_tests(run) {
       fail("the tests fail; their output is in tests.log")
     }
@@ -1036,7 +1031,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     step := fn.partial(check, run=run)
     if !twice(step, "tests", [ "test", "--workspace" ]) {
       fail("the tests failed twice; their output is in tests.log")
@@ -1074,7 +1069,7 @@ fixer :: claude.agent(timeout=1h, model="sonnet", allow=[ "Edit", "Read" ], tool
 repair :: service(manual) {
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     match fixer("Make cargo test and cargo clippy pass. Run each check with run_check.") {
       .ok(_) => { }
       .err(e) => fail("fixer: #{e.message}")
@@ -1110,7 +1105,7 @@ none[T] :: proc() -> T? {
 }
 
 report :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     names := [ "夜間", "Zoë" ]
     rows := [ Row{ name: "日本 ✓", seats: 3 } ]
     name := first(names) ?? "-"
@@ -1178,7 +1173,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     if run_tests(run) {
       return
     }
@@ -1192,7 +1187,7 @@ nightly :: service(daily) {
 verify :: service(manual) {
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     if !run_tests(run) {
       fail("the tests fail")
     }
@@ -1254,7 +1249,7 @@ nightly :: service(daily) {
 
   work_dir "/home/you/src/app"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     if !run_check(TESTS) && !run_check(with_more_time(TESTS, 15m)) {
       fail("#{TESTS.name} fails, with #{TESTS.timeout} and with 15m more")
     }
@@ -1414,7 +1409,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     for check in CHECKS {
       if !run_check(check, run) {
         fix(check, run)
@@ -1429,7 +1424,7 @@ nightly :: service(daily) {
 verify :: service(manual) {
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     for check in CHECKS {
       if !run_check(check, run) {
         fail("#{check.name} fails")
@@ -1536,7 +1531,7 @@ verify :: service(manual) {
   work_dir REPO
   sandbox  build_jail
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ cargo clippy --workspace -- -D warnings
     $ cargo test --workspace
   }
@@ -1648,7 +1643,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git pull --ff-only
     with sandbox(build_jail) {
       for check in CHECKS {
@@ -1669,7 +1664,7 @@ verify :: service(manual) {
   work_dir REPO
   sandbox  build_jail
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     for check in CHECKS {
       if !run_check(check, run) {
         fail("#{check.name} fails")
@@ -1823,7 +1818,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git pull --ff-only
     with sandbox(build_jail) {
       for check in CHECKS {
@@ -1855,7 +1850,7 @@ verify :: service(manual) {
   work_dir REPO
   sandbox  build_jail
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     for check in CHECKS {
       if !run_check(check, run) {
         fail("#{check.name} fails")
@@ -2059,7 +2054,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git pull --ff-only
     with sandbox(build_jail) {
       parallel(max=2) for check in CHECKS {
@@ -2093,7 +2088,7 @@ verify :: service(manual) {
   work_dir REPO
   sandbox  build_jail
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     for check in CHECKS {
       if !run_check(check, run) {
         fail("#{check.name} fails")
@@ -2129,7 +2124,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git pull --ff-only
     build()
     status := $ git status --porcelain
@@ -2358,7 +2353,7 @@ nightly :: service(daily) {
 
   work_dir REPO
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git pull --ff-only
     with sandbox(build_jail) {
       parallel(max=2) for check in CHECKS {
@@ -2392,7 +2387,7 @@ verify :: service(manual) {
   work_dir REPO
   sandbox  build_jail
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     for check in CHECKS {
       if !run_check(check, run) {
         fail("#{check.name} fails")
@@ -2483,7 +2478,6 @@ build/services.afk:44:19: error: package shared has no name "hevy"
 A run that needs the lane for one step, a build or a GPU job, need not put the whole run on it. `with queue(heavy) { … }` takes one place for one block: the block waits for a place, holds it while it runs, and gives it back when it ends, whatever ended it. The steps around the block stay off the lane:
 
 ```afk
-import "afkd"
 import "svc:daily"
 
 heavy :: queue { capacity 2 }
@@ -2491,7 +2485,7 @@ heavy :: queue { capacity 2 }
 nightly :: service(daily) {
   at "03:00"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ ./fetch.sh
     with queue(heavy) {
       $ ./build.sh
@@ -2619,7 +2613,7 @@ nightly :: service(daily) {
   work_dir REPO
   queue    shared.heavy
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     $ git pull --ff-only
     with sandbox(build_jail) {
       parallel(max=2) for check in CHECKS {
@@ -2653,7 +2647,7 @@ verify :: service(manual) {
   work_dir REPO
   sandbox  build_jail
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     for check in CHECKS {
       if !run_check(check, run) {
         fail("#{check.name} fails")
@@ -2692,7 +2686,7 @@ triage :: service(trello) {
   token     "REPLACE_ME"
   pick_from "Inbox"
 
-  on_run proc(run: afkd.Run, card: trello.Card) {
+  on_run proc(run, card) {
     $ echo #{card.title} >> #{run.scratch_dir}/seen.txt
   }
 }
@@ -2721,7 +2715,7 @@ develop :: service(trello) {
 
   work_dir "/home/you/src/app"
 
-  on_run proc(run: afkd.Run, card: trello.Card) {
+  on_run proc(run, card) {
     $ cat $AFKD_SCRATCH_DIR/task.md
   }
 }
@@ -2748,22 +2742,22 @@ develop :: service(trello) {
   token     env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_claim proc(card: trello.Card) {
+  on_claim proc(card) {
     match trello.move_to(card, "In Progress", at=.top) {
       .ok(_) => { }
       .err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
 
-  on_run proc(run: afkd.Run, card: trello.Card) {
+  on_run proc(run, card) {
     $ ./build-card.sh #{card.key}
   }
 
-  on_done proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
+  on_done proc(run, card, outcome) {
     _ = trello.move_to(card, "Review", at=.top)
   }
 
-  on_fail proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
+  on_fail proc(run, card, outcome) {
     if outcome.error == nil { return }
     match trello.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
       .ok(_) => { }
@@ -2940,27 +2934,27 @@ develop :: service(trello) {
   work_dir REPO
   sandbox  agent_jail
 
-  on_claim proc(card: trello.Card) {
+  on_claim proc(card) {
     match trello.move_to(card, "In Progress", at=.top) {
       .ok(_) => { }
       .err(moved) => fail("trello.move_to: #{moved.message}")
     }
   }
 
-  on_run proc(run: afkd.Run, card: trello.Card) {
+  on_run proc(run, card) {
     build_and_review(run, card)
   }
 
-  on_done proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
+  on_done proc(run, card, outcome) {
     _ = trello.move_to(card, "Review", at=.top)
     _ = trello.comment(card, "Built and reviewed in #{outcome.duration} — レビュー待ち")
   }
 
-  on_park proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
+  on_park proc(run, card, outcome) {
     _ = trello.add_label(card, "waiting on a reply")
   }
 
-  on_fail proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
+  on_fail proc(run, card, outcome) {
     _ = trello.move_to(card, "Backlog", at=.bottom)
     if outcome.error == nil { return }
     match trello.comment(card, "Failed in #{run.id}: #{outcome.error.message}") {
@@ -3081,7 +3075,7 @@ Full rules: [declaring a proc](reference.md#61-declaring-a-proc), [actions](refe
 
 ### 13.3 Naming slots' parameters
 
-A slot writes its kind's whole parameter list, but the names are yours. Name each for what it holds:
+A slot names every parameter its kind passes, but the names are yours. Name each for what it holds:
 
 <!-- validate: decl -->
 ```afk
@@ -3099,20 +3093,20 @@ develop :: service(trello) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_run proc(run: afkd.Run, card: trello.Card) {
+  on_run proc(run, card) {
     $ ./build-card.sh #{card.key} #{run.scratch_dir}
   }
 
-  on_fail proc(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
+  on_fail proc(run, card, outcome) {
     notify(self, card, outcome)
   }
 }
 ```
 
 - The run is `run`, a tracker's item is named for what it is, `card` or `issue`, a webhook's request is `request` and an `fswatch` service's list is `changes`. A post-run hook's last parameter is `outcome`.
-- A parameter that a slot does not read keeps its name, or takes `_`: `on_fail proc(_: afkd.Run, card: trello.Card, outcome: afkd.Outcome)`.
+- A parameter that a slot does not read keeps its name, or takes `_`: `on_fail proc(_, card, outcome)`.
 - `self` is the service whose slot is running, an `afkd.Service`. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. The definition kinds, `agent`, `sandbox`, `queue` and `service`, are reserved words, so that parameter is `s`, not `service`.
-- A schema's slot (section 13.5) is the same: the instance writes the schema's signature, and the names are its own.
+- A schema's slot (section 13.5) is the same: the instance names the schema's parameters, their types left to the schema, and the names are its own.
 
 Full rules: [slots](reference.md#103-slots), [`self` and service values](reference.md#107-self-and-service-values).
 
@@ -3179,7 +3173,6 @@ Full rules: [structs](reference.md#25-structs), [lists and maps](reference.md#23
 `afkd fmt` rewrites `.afk` files in the language's one layout, so a diff only ever shows a change in meaning. Given this file:
 
 ```text
-import "afkd"
 import "svc:manual"
 import "ai:claude"
 reviewer :: claude.agent(
@@ -3190,7 +3183,7 @@ reviewer :: claude.agent(
 CHANNELS :: { "ops": "#ops", "web-ui": "#web — ウェブ" }
 publish :: service(manual) {
   work_dir "/home/you/src/app"
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     status := sh("git status --porcelain")
     match status { .ok(s) => { if s.stdout != "" { fail("the tree is dirty") } }; .err(e) => fail(e.message) }
     match reviewer("Review the last commit and post a summary to #{CHANNELS["ops"]}.") {
@@ -3204,7 +3197,6 @@ publish :: service(manual) {
 it writes:
 
 ```afk
-import "afkd"
 import "ai:claude"
 import "svc:manual"
 
@@ -3220,7 +3212,7 @@ CHANNELS :: { ops: "#ops", "web-ui": "#web — ウェブ" }
 publish :: service(manual) {
   work_dir "/home/you/src/app"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     status := $ git status --porcelain
     match status {
       .ok(s) => {
@@ -3353,7 +3345,7 @@ uptime :: service(interval) {
 
   work_dir "/home/you/ops"
 
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     down := find_down_sites()
     if len(down) > 0 {
       time.sleep(30s)
@@ -3565,7 +3557,6 @@ A file can hold a job you run by hand and the services that run it for you. Save
 
 ```afk
 #!/usr/bin/env afkd
-import "afkd"
 import "svc:manual"
 
 pull :: proc() {
@@ -3573,7 +3564,7 @@ pull :: proc() {
 }
 
 update :: service(manual) {
-  on_run proc(run: afkd.Run) {
+  on_run proc(run) {
     pull()
   }
 }
