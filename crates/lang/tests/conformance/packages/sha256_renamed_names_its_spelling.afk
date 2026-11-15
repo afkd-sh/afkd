@@ -2,7 +2,7 @@
 // spec: 3.4, 14.13
 // Under `as`, the std hint for a bare `sha256` names the file's own spelling of `std:str`,
 // though `std:fs` holds a `sha256` too, and the default name is no longer bound.
-import "afkd"; import "service:manual"; import "std:fs"; import "std:str" as text
+import "afkd"; import "svc:manual"; import "std:fs"; import "std:str" as text
 
 fingerprint :: service(manual) {
   on_run proc(run: afkd.Run) {

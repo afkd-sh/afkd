@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.3, 14.4, 19.6
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 daemon {
   runs_dir "/srv/afkd/runs"

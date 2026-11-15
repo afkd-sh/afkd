@@ -4,7 +4,7 @@
 // it is a type, a member it lacks is named as any namespace's is, and the namespace itself
 // is not a value.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 DEFAULT_RUN :: afkd.Run // error: afkd.Run is a type, not a value // hint: write it where a type goes, as in p: afkd.Run
 

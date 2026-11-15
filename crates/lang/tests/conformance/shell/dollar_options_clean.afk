@@ -3,7 +3,7 @@
 // A `$` line takes `sh`'s named options in a `$(…)` right after its `$`: as a statement, as a
 // value after `:=`, `=`, `_ =` and `return`, and as a match arm's statement. Each value is any
 // expression of its parameter's type, and the command keeps its quoted `#{…}`.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 LONG :: 1h
 DIR :: "web"

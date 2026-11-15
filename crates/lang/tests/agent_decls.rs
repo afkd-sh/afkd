@@ -163,7 +163,7 @@ fn errors_in(schemas: &dyn Schemas, src: &str) -> Vec<String> {
 /// holds `steps`.
 fn config(decls: &str, steps: &str) -> String {
     format!(
-        "import \"afkd\"\nimport \"service:manual\"\nimport \"ai:mock\"\nimport \"ai:stub\"\n\n\
+        "import \"afkd\"\nimport \"svc:manual\"\nimport \"ai:mock\"\nimport \"ai:stub\"\n\n\
          {decls}\n\
          go :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n{steps}  }}\n}}\n"
     )

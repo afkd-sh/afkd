@@ -4,7 +4,7 @@
 // holds, or the bare reason an `.err`'s `message` gives. Only real numbers read: `nan`, an
 // infinity and hex are not numbers, in any case and with any sign. `int.to_str` and
 // `float.to_str` write a number as `#{…}` does.
-import "afkd"; import "service:manual"; import "std:float"; import "std:int"; import "std:io"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:float"; import "std:int"; import "std:io"; import "std:json"
 
 show_int :: proc(text: str) -> str {
   match int.from_str(text) {

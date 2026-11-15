@@ -2,7 +2,7 @@
 // spec: 7.11, 14.1
 // A `$` line's options bind as `sh`'s named options do, under `sh`'s rules, and `$()` names
 // none.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 s :: service(manual) {
   on_run proc(run: afkd.Run) {

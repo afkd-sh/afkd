@@ -2069,7 +2069,7 @@ mod tests {
     #[test]
     fn a_pool_service_names_every_copys_segment() {
         let config = crate::testconfig::load_src(
-            "import \"afkd\"; import \"service:manual\"\n\n\
+            "import \"afkd\"; import \"svc:manual\"\n\n\
              develop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         let segments = service_segments(&config);

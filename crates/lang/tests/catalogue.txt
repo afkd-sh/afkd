@@ -550,7 +550,7 @@ X :: "#{A B}"
 daemon.afk:1:8: error: unknown collection "acme"
 import "acme:claude"
        ^^^^^^^^^^^^^
-  hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"
+  hint: the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"
 == package/unknown_std_package ==
 daemon.afk:1:8: error: unknown std package "std:filesystem"
 import "std:filesystem"
@@ -561,7 +561,7 @@ import "std:filesystem"
 daemon.afk:1:8: error: unknown collection "core"
 import "core:daemn"
        ^^^^^^^^^^^^
-  hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"
+  hint: the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"
 == package/core_is_afkd_now ==
 daemon.afk:1:1: error: "core" is "afkd" now
 import "core" as rt
@@ -579,16 +579,16 @@ import "ai:gemini"
   hint: import one of the packages the note lists
   note: the agent packages are ai:claude, ai:codex
 == package/unknown_service_package ==
-daemon.afk:1:8: error: unknown service package "service:dialy"
-import "service:dialy"
-       ^^^^^^^^^^^^^^^
-  hint: did you mean import "service:daily"?
-  note: the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook
+daemon.afk:1:8: error: unknown service package "svc:dialy"
+import "svc:dialy"
+       ^^^^^^^^^^^
+  hint: did you mean import "svc:daily"?
+  note: the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook
 == package/std_service_kind_from_core ==
-daemon.afk:2:1: error: "core:daily" is not a core package: service kind daily is in the service collection
+daemon.afk:2:1: error: "core:daily" is not a core package: service kind daily is in the svc collection
 import "core:daily" as clock
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write import "service:daily" as clock
+  hint: write import "svc:daily" as clock
 == package/agent_kind_from_vendor ==
 daemon.afk:1:1: error: "vendor:claude" is "ai:claude" now
 import "vendor:claude" as cl
@@ -821,8 +821,8 @@ import "std:fs"
 daemon.afk:2:1: error: "core:schedule" was split so that each schedule kind is its own package
 import "core:schedule"
 ^^^^^^^^^^^^^^^^^^^^^^
-  hint: write import "service:daily"; import "service:manual"
-  note: the schedule kinds' packages are service:interval, service:daily, service:hourly, service:monthly, service:manual
+  hint: write import "svc:daily"; import "svc:manual"
+  note: the schedule kinds' packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual
 == resolve/std_gone ==
 daemon.afk:1:1: error: "std:strconv" is gone
 import "std:strconv"

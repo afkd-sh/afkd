@@ -3,7 +3,7 @@
 // Constants infer their type; a local infers its or carries an annotation its value
 // fits; a parameter has a type, a default or both, an enum or optional one annotated;
 // a proc that returns declares it. Conditions are bools, written out.
-import "afkd"; import "service:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"
 
 TRIES :: 3
 

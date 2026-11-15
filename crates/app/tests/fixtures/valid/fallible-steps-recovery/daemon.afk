@@ -6,8 +6,8 @@
 //@ triggers: interval
 
 import "afkd"
-import "service:interval"
 import "std:fs"
+import "svc:interval"
 
 nightly_job :: service(interval) {
   every 12h

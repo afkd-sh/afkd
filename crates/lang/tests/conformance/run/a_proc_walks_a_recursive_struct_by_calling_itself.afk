@@ -2,7 +2,7 @@
 // spec: 8.2, 14.10
 // A proc may call itself: here two walk a recursive struct that `json.decode` fills, as a typed
 // reply would, one counting its nodes and one writing them out, a call for each level.
-import "afkd"; import "service:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"
 
 Tree :: struct {
   name: str,

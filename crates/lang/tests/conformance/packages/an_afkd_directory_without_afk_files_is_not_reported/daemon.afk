@@ -3,7 +3,7 @@
 // An `afkd/` directory directly under the root that holds no .afk file is no package, so
 // nothing in it would be lost and nothing is reported.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -3,7 +3,7 @@
 // `memory` and `swap` take a whole number with an optional K, M, G or T, uppercase:
 // not a spaced, lowercase or fractional size. `memory "0"` would leave a step no memory
 // to start in, while `swap "0"` means no swap.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 spaced :: sandbox {
   network [ ]

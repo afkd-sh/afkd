@@ -1,6 +1,6 @@
 // case: fail
 // spec: 12.2
-import "afkd"; import "service:daily"
+import "afkd"; import "svc:daily"
 
 task :: proc(run: afkd.Run) { }
 

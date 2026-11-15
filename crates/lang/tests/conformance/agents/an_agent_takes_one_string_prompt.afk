@@ -3,7 +3,7 @@
 // An agent or a session is called with one prompt, a string, passed by position: no
 // prompt, a named one or one of another type is an argument error naming the callee as
 // written, and a second positional argument is one for a setting the call takes by name.
-import "afkd"; import "service:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"
 
 critic :: claude.agent(model="opus")
 

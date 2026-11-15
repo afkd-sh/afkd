@@ -1,7 +1,7 @@
 // case: fail
 // spec: 7.11, 5.4
 // A `$` value is the result of a process, wherever it goes.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 Repo :: struct { path: str }
 
 names :: proc() -> str {

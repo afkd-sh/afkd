@@ -4,7 +4,7 @@
 // its plugin does not declare is the error a parameter's is, nested ones too, and
 // `afkd.Scope` is valid only after `with`. An alias is a type, so it is written in
 // `Ada_Case` and takes no global type's name.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "@test/kanban"
 
 Nope :: kanban.Nope // error: plugin kanban has no handle type "Nope" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent

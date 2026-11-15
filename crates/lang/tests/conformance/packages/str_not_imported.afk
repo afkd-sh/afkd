@@ -4,7 +4,7 @@
 // namespace's, and a bare `split`, `trim` or another of its calls is an unknown name whose
 // hint is the std one. A bare `join` or `replace` names both packages that hold one. A bare
 // `contains` over a string keeps the prelude's error, and its hint adds the import.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 tidy :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 12.6
-import "afkd"; import "std:git"; import "service:daily"
+import "afkd"; import "std:git"; import "svc:daily"
 import "@test/kanban"
 
 plan :: proc(run: afkd.Run, phase: str) {

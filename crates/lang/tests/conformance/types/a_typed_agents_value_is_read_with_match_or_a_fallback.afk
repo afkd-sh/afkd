@@ -3,7 +3,7 @@
 // A typed agent's value is read off its call's result with `match` or `??`, and once read
 // it is an ordinary value: a list iterates and indexes, a struct's fields read, and an
 // optional one in a local narrows on its own nil check.
-import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 Bad_File :: struct { path: str, reason: str, lines: map[int] }
 

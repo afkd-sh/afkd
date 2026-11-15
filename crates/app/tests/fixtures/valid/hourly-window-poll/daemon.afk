@@ -5,7 +5,7 @@
 //@ triggers: hourly
 
 import "afkd"
-import "service:hourly"
+import "svc:hourly"
 
 window_poll :: service(hourly) {
   at       ":15", ":45"

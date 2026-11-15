@@ -224,7 +224,7 @@ fn services(repo: &Path, markers: &Path, every: &str) -> String {
         )
     };
     format!(
-        "import \"afkd\"; import \"std:git\"; import \"service:interval\"\nimport \"@local/notes\"\n\n{}\n{}",
+        "import \"afkd\"; import \"std:git\"; import \"svc:interval\"\nimport \"@local/notes\"\n\n{}\n{}",
         service("alpha", ""),
         service("beta", "\n  keep_runs on_fail")
     )

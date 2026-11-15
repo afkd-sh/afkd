@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.4, 12.6
-import "afkd"; import "service:daily"; import "service:hourly"; import "ai:claude"
+import "afkd"; import "svc:daily"; import "svc:hourly"; import "ai:claude"
 import "@test/kanban"
 
 groomer :: claude.agent(

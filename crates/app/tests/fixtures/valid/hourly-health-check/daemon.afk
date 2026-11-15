@@ -5,7 +5,7 @@
 //@ triggers: hourly
 
 import "afkd"
-import "service:hourly"
+import "svc:hourly"
 
 health_check :: service(hourly) {
   at       ":00"

@@ -2,7 +2,7 @@
 // spec: 14.11
 // `io.read_line` takes an optional string prompt and returns a `str?`, which reads as
 // a `str` only through `??`; a misspelt member is the std namespace's no-member error.
-import "afkd"; import "service:manual"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:io"
 
 asker :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -4,7 +4,7 @@
 // field of none of the JSON types, or an enum with a member carrying one, is refused at
 // the type, naming where it sits. A plugin worker kind's agent replies with text and
 // declares no other type.
-import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 import "@test/scribe"
 
 Bad_File :: struct { path: str, when: duration }

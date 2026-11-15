@@ -2,7 +2,7 @@
 // spec: 9.5
 // A session does not interpolate, has only the fields its kind spends, and one opened and left
 // unused warns.
-import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 coder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")

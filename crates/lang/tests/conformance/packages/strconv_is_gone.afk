@@ -4,7 +4,7 @@
 // import is one error at the whole import, whose hint writes the imports of what replaces the
 // calls the file makes, and each call is an error whose hint writes its replacement. Nothing
 // else read off the gone import is reported.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "std:strconv" // error: "std:strconv" is gone // hint: write import "std:int"; import "std:float"
 
 tally :: service(manual) {

@@ -36,7 +36,7 @@ A program is a service: a name, the kind of trigger that runs it, and an `on_run
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 hello :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -55,7 +55,7 @@ The smallest scheduled service is the same shape with a different trigger. The d
 
 ```afk
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 heartbeat :: service(interval) {
   every 30m
@@ -71,7 +71,7 @@ Most services mix shell lines, agents and code. This one runs the tests at 02:30
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:daily"
+import "svc:daily"
 
 fixer :: claude.agent(timeout=1h)
 
@@ -108,13 +108,13 @@ A config is a tree of `.afk` files. The entry file is `daemon.afk`; its director
 
 `import "shared"` loads the package in `shared/`, by its path from the config root, and its names are then read as `shared.name`. Every top-level name in a package is visible to all of its files and to every file that imports it. `import "@scope/name"` imports an installed plugin instead.
 
-`import "std:fs"` imports a package of the library, afkd's `std` collection, and `import "afkd"` the runtime's own package. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without an import: `afkd` holds the runtime's types, such as `afkd.Run`, and the calls that steer the daemon, such as `afkd.start`; `std:fs`, `std:git`, `std:env`, `std:time`, `std:int`, `std:float`, `std:bool`, `std:json`, `std:io`, `std:os`, `std:re`, `std:math`, `std:csv`, `std:http`, `std:path`, `std:str`, `std:rnd` and `std:fn` hold `fs.read_file`, `git.fetch`, `env.get`, `time.sleep`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.string`, `io.read_line`, `os.which`, `re.match`, `math.round`, `csv.decode`, `http.get`, `path.join`, `str.split`, `rnd.uuid_v4` and `fn.map`; and each service kind comes from its own package of the `service` collection: `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch` and `service:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "std:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
+`import "std:fs"` imports a package of the library, afkd's `std` collection, and `import "afkd"` the runtime's own package. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without an import: `afkd` holds the runtime's types, such as `afkd.Run`, and the calls that steer the daemon, such as `afkd.start`; `std:fs`, `std:git`, `std:env`, `std:time`, `std:int`, `std:float`, `std:bool`, `std:json`, `std:io`, `std:os`, `std:re`, `std:math`, `std:csv`, `std:http`, `std:path`, `std:str`, `std:rnd` and `std:fn` hold `fs.read_file`, `git.fetch`, `env.get`, `time.sleep`, `int.from_str`, `float.from_str`, `bool.from_str`, `json.string`, `io.read_line`, `os.which`, `re.match`, `math.round`, `csv.decode`, `http.get`, `path.join`, `str.split`, `rnd.uuid_v4` and `fn.map`; and each service kind comes from its own package of the `svc` collection: `svc:interval`, `svc:daily`, `svc:hourly`, `svc:monthly`, `svc:manual`, `svc:fswatch` and `svc:webhook`. Each file imports what it uses, and `as` renames any import, a package's or a plugin's as well as a std one's, so a package of your own named `fs` sits beside `import "std:fs" as std_fs`. None of these names is reserved. A std name used without its import is an error naming the import to add.
 
 <!-- validate: file daemon.afk -->
 ```afk
 // daemon.afk
 import "afkd"
-import "service:daily"
+import "svc:daily"
 import "shared"
 
 nightly :: service(daily) {
@@ -147,7 +147,7 @@ Full rules: [packages](../lang-v2.md#31-packages), [`import`](../lang-v2.md#34-i
 // The nightly build. A line comment runs to the end of the line.
 
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 /* A block comment spans lines,
    /* nests, */
@@ -177,7 +177,7 @@ A string is `"..."` on one line, with the escapes `\"`, `\\`, `\n` and `\t`. `#{
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 CITY     :: "Zürich"
 TRIES    :: 3
@@ -207,7 +207,7 @@ A run of backticks on its own line opens a multi-line string, and the same run o
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
+import "svc:manual"
 
 TRIES :: 3
 
@@ -245,7 +245,7 @@ Integers are decimal, with `_` allowed between digits; negative ones use `-`. A 
 
 ```afk
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 MAX_LINES :: 1_000
 OFFSET    :: -5
@@ -269,7 +269,7 @@ Full rules: [literals](../lang-v2.md#26-literals).
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 VERBOSE :: true
 DRY_RUN :: false
@@ -293,7 +293,7 @@ A list is `[ a, b, c ]` and a map is `{ key: value }`, with commas between items
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
 
@@ -320,7 +320,7 @@ A top-level `NAME :: value` is a constant: worked out once, at load, and never c
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 REPO   :: "/srv/app"
 TARGET :: "staging"
@@ -353,8 +353,8 @@ Constants take their type from the value and are never annotated. A local takes 
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:time"
+import "svc:manual"
 
 RETRIES :: 3
 
@@ -387,7 +387,7 @@ Every value is copied when it is assigned and when it is passed, so nothing is s
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 note :: proc(steps: list[str]) {
   steps += [ "bench" ]
@@ -434,7 +434,7 @@ Every expression has a type, known at load. Six are built in:
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 OWNERS :: { blog: "ada", shop: "grace" }
 
@@ -466,7 +466,7 @@ An enum is a closed set of names, declared with `Name :: enum { ... }`. A value 
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 Target :: enum { staging, production }
 Verdict :: enum { approved, rejected }
@@ -508,7 +508,7 @@ A struct is a named record, declared with `Name :: struct { ... }`. A literal na
 
 ```afk
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 Repo :: struct {
   path: str,
@@ -554,7 +554,7 @@ A schema is a settings type you declare yourself, with `Name :: schema { ... }`,
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 Target :: schema {
   host: str,
@@ -602,8 +602,8 @@ Reading a map key gives a `T?`, since the key may be missing, and so does `env.g
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:env"
+import "svc:manual"
 
 HOOK  :: env.get("HOOK_URL") ?? "http://localhost:8788"
 PORTS :: { web: 8080, api: 9090 }
@@ -664,7 +664,7 @@ Full rules: [handle types](../lang-v2.md#59-handle-types).
 
 ### The runtime types
 
-What the runtime itself hands you has a type in `import "afkd"`, a webhook's request in `import "service:webhook"`, and each agent kind's types in its `ai` package, `import "ai:claude"` and `import "ai:codex"`:
+What the runtime itself hands you has a type in `import "afkd"`, a webhook's request in `import "svc:webhook"`, and each agent kind's types in its `ai` package, `import "ai:claude"` and `import "ai:codex"`:
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -704,7 +704,7 @@ What a call returns is a type of its own: every call that can fail returns a `re
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
+import "svc:manual"
 
 reviewer :: claude.agent(timeout=20m, model="opus")
 
@@ -736,8 +736,8 @@ Braces are required and parentheses are not. `else` and `else if` go on the same
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:fs"
+import "svc:manual"
 
 TARGET :: "staging"
 
@@ -764,8 +764,8 @@ Full rules: [`if`](../lang-v2.md#74-if), [conditions](../lang-v2.md#55-condition
 
 ```afk
 import "afkd"
-import "service:daily"
 import "std:time"
+import "svc:daily"
 
 CHECKS :: [ "build", "clippy", "test" ]
 SITES  :: { blog: "/srv/blog", shop: "/srv/shop" }
@@ -809,7 +809,7 @@ Full rules: [`for`](../lang-v2.md#75-for).
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 MIRRORS :: [ "https://a.example", "https://b.example", "https://c.example" ]
 
@@ -841,8 +841,8 @@ Full rules: [`for`](../lang-v2.md#75-for).
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:str"
+import "svc:manual"
 
 REPOS :: [ "api", "", "# web — retired", "日本語-docs" ]
 
@@ -866,8 +866,8 @@ A bare `return` ends a slot early, and the run succeeds. In a proc that returns 
 
 ```afk
 import "afkd"
-import "service:daily"
 import "std:fs"
+import "svc:daily"
 
 LOGS :: [ "/var/log/app/web.log", "/var/log/app/worker.log" ]
 
@@ -900,7 +900,7 @@ Full rules: [`return`](../lang-v2.md#76-return).
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 Level :: enum { low, medium, high }
 
@@ -942,7 +942,7 @@ Every parameter has a type, a default, or both, and the ones with defaults come 
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 notify :: proc(channel: str, text: str, urgent := false) {
   $ ./notify --urgent=#{urgent} #{channel} #{text}
@@ -970,7 +970,7 @@ A `~` before a parameter makes it named-only, so the caller names it, `via="slac
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 notify :: proc(channel: str, text: str, urgent := false, ~via: str, ~retries := 2) {
   $ ./notify --via #{via} --retries #{retries} --urgent=#{urgent} #{channel} #{text}
@@ -998,7 +998,7 @@ Full rules: [signature](../lang-v2.md#81-signature), [calls](../lang-v2.md#66-ca
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
 
@@ -1041,7 +1041,7 @@ A proc that may find nothing returns a `T?` and lets its caller check it. One th
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 OWNERS :: { blog: "ada", shop: "grace" }
 
@@ -1069,7 +1069,7 @@ A proc whose work can fail returns a `result[T, E]`: `.ok(value)` when it worked
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 PORTS :: { blog: 8789, shop: 8790 }
 
@@ -1101,7 +1101,7 @@ A proc's name is also a value, of a type written like its signature: `proc(dir: 
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 Check :: struct {
   name: str,
@@ -1164,8 +1164,8 @@ A type written out in full, such as a proc type, gets a second name with `Name :
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:time"
+import "svc:manual"
 
 /// One step of a check: a command, tried until it passes.
 Step  :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
@@ -1207,8 +1207,8 @@ A run that fails stops where it failed, and the run tree marks it failed.
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:fs"
+import "svc:manual"
 
 REPOS    :: [ "/srv/web", "/srv/api" ]
 BRANCHES :: { "/srv/web": "main", "/srv/api": "release" }
@@ -1240,9 +1240,9 @@ A call whose value is never used, standing alone as a statement, is a warning, w
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:fs"
 import "std:git"
+import "svc:manual"
 
 check :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) -> bool {
   match r {
@@ -1294,8 +1294,8 @@ Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results an
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:fs"
+import "svc:manual"
 
 NOTES :: "/srv/app/RELEASE_NOTES.md"
 
@@ -1326,7 +1326,7 @@ A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`,
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 REPO :: "/srv/app"
 
@@ -1354,7 +1354,7 @@ On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value ma
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 NOTES   :: "/srv/Release Notes/日本語.md"
 MESSAGE :: "ship it; then rest"
@@ -1379,7 +1379,7 @@ Full rules: [`$` commands](../lang-v2.md#711--commands).
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 CHECKS :: [ "cargo fmt --check", "cargo clippy -- -D warnings", "cargo test --workspace" ]
 
@@ -1410,7 +1410,7 @@ Full rules: [prelude](../lang-v2.md#141-prelude).
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 tidy_check :: service(manual) {
   work_dir "/srv/app"
@@ -1445,7 +1445,7 @@ An agent is a named, pre-tuned worker with a deadline: a coding agent you call w
 import "afkd"
 import "ai:claude"
 import "ai:codex"
-import "service:manual"
+import "svc:manual"
 
 builder :: claude.agent(
   timeout=4h,
@@ -1495,8 +1495,8 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
 import "std:fs"
+import "svc:manual"
 
 PROMPTS :: "/srv/prompts"
 
@@ -1543,7 +1543,7 @@ A call's `.ok` holds the agent's final message, and its `.err` why it did not fi
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
+import "svc:manual"
 
 critic :: claude.agent(timeout=15m, model="sonnet")
 
@@ -1573,7 +1573,7 @@ An agent may declare the type of its answer in brackets after the call's name, `
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
+import "svc:manual"
 
 /// How much the finding matters: high for a crash waiting to happen.
 Severity :: enum { low, high }
@@ -1618,7 +1618,7 @@ Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
+import "svc:manual"
 import "@acme/kanban"
 
 worker :: claude.agent(timeout=2h, session=.per_item)
@@ -1652,7 +1652,7 @@ The setting governs every call to the agent. Code that picks which calls share a
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
+import "svc:manual"
 
 pairing :: claude.agent(timeout=30m)
 
@@ -1692,9 +1692,9 @@ Full rules: [sessions](../lang-v2.md#94-sessions) and [session values](../lang-v
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
 import "std:fn"
 import "std:io"
+import "svc:manual"
 
 /// Runs one make target and says whether it passed.
 /// @param target The make target, such as lint or test.
@@ -1741,7 +1741,7 @@ A sandbox confines what commands and agents can reach. `with` runs a block insid
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:daily"
+import "svc:daily"
 
 REPO :: "/srv/app"
 
@@ -1781,7 +1781,7 @@ Full rules: [sandboxes](../lang-v2.md#10-sandboxes), [settings](../lang-v2.md#10
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 offline :: sandbox {
   network    [ ]
@@ -1814,8 +1814,8 @@ Full rules: [`with`](../lang-v2.md#78-with), [`with` and withables](../lang-v2.m
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
 import "std:git"
+import "svc:manual"
 
 REPO :: "/srv/app"
 
@@ -1851,8 +1851,8 @@ Full rules: [`git`](../lang-v2.md#145-git), [withables](../lang-v2.md#152-withab
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:env"
+import "svc:manual"
 
 deploy :: service(manual) {
   work_dir "/srv/app"
@@ -1880,10 +1880,10 @@ A scope's teardown runs whenever its block ends: on success, `return`, `break`, 
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:env"
 import "std:fs"
 import "std:git"
+import "svc:manual"
 
 REPO :: "/srv/app"
 
@@ -1934,7 +1934,7 @@ In `parallel { ... }` each statement is a branch, and a bare `{ ... }` groups se
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 ci :: service(manual) {
   work_dir "/srv/app"
@@ -1968,7 +1968,7 @@ Full rules: [`parallel`](../lang-v2.md#77-parallel).
 
 ```afk
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 SITES :: { blog: "/srv/blog", shop: "/srv/shop", "web-ui": "/srv/web-ui" }
 
@@ -1998,7 +1998,7 @@ A branch fails only when something in it fails the run: a `$` line, `fail`, a pr
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 HOSTS :: [ "web-1", "web-2", "web-3", "web-4" ]
 
@@ -2034,8 +2034,8 @@ A service is a supervised unit: one trigger, named in its header, and up to thre
 
 ```afk
 import "afkd"
-import "service:interval"
 import "std:fs"
+import "svc:interval"
 
 CACHE :: "/srv/app/.cache/preview"
 
@@ -2075,7 +2075,7 @@ Full rules: [lifecycle](../lang-v2.md#123-lifecycle), [slots and payloads](../la
 
 ```afk
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 collect :: proc(run: afkd.Run, title: str) {
   $ ./collect-metrics --title #{title} > #{run.scratch_dir}/metrics.txt
@@ -2102,9 +2102,9 @@ The trigger kind supplies the parameters after `run`: an `fswatch` run gets `cha
 
 ```afk
 import "afkd"
-import "service:fswatch"
-import "service:webhook"
 import "std:env"
+import "svc:fswatch"
+import "svc:webhook"
 
 push_hook :: service(webhook) {
   secret env.get("PUSH_HOOK_SECRET") ?? "8d1f4c2e9b7a4e05a3c6d2f1b0e9c8a7"
@@ -2143,8 +2143,8 @@ The trigger kind is the argument of `service(...)`, and its settings sit flat in
 
 ```afk
 import "afkd"
-import "service:interval"
 import "std:git"
+import "svc:interval"
 
 mirror :: service(interval) {
   every    4m~6m
@@ -2170,7 +2170,7 @@ Full rules: [`interval`](../lang-v2.md#131-interval).
 
 ```afk
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 standup :: service(daily) {
   at       "09:00", "16:30"
@@ -2194,7 +2194,7 @@ Full rules: [`daily`](../lang-v2.md#132-daily).
 
 ```afk
 import "afkd"
-import "service:hourly"
+import "svc:hourly"
 
 sweep :: service(hourly) {
   at      ":15", ":45"
@@ -2219,7 +2219,7 @@ Full rules: [`hourly`](../lang-v2.md#133-hourly).
 
 ```afk
 import "afkd"
-import "service:monthly"
+import "svc:monthly"
 
 invoices :: service(monthly) {
   day      1, 15, last_weekday
@@ -2243,7 +2243,7 @@ Full rules: [`monthly`](../lang-v2.md#134-monthly).
 
 ```afk
 import "afkd"
-import "service:fswatch"
+import "svc:fswatch"
 
 render :: service(fswatch) {
   paths    "src", "docs"
@@ -2274,8 +2274,8 @@ A request to `/hook/<secret>` on the `listen` address, `127.0.0.1:8787` by defau
 
 ```afk
 import "afkd"
-import "service:webhook"
 import "std:env"
+import "svc:webhook"
 
 HOOKS :: "127.0.0.1:9000"
 
@@ -2314,7 +2314,7 @@ Full rules: [`webhook`](../lang-v2.md#136-webhook).
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 release :: service(manual) {
   work_dir "/srv/app"
@@ -2515,8 +2515,8 @@ A queue is a named lane that services take turns on, so heavy work never runs mo
 
 ```afk
 import "afkd"
-import "service:fswatch"
-import "service:interval"
+import "svc:fswatch"
+import "svc:interval"
 
 heavy :: queue { capacity 2 }
 light :: queue
@@ -2563,8 +2563,8 @@ Full rules: [queues](../lang-v2.md#11-queues), [declaration](../lang-v2.md#111-d
 
 ```afk
 import "afkd"
-import "service:daily"
-import "service:manual"
+import "svc:daily"
+import "svc:manual"
 
 deploys :: queue
 
@@ -2603,9 +2603,9 @@ Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority)
 
 ```afk
 import "afkd"
-import "service:interval"
-import "service:manual"
 import "std:fs"
+import "svc:interval"
+import "svc:manual"
 
 web :: service(manual) {
   work_dir "/srv/app"
@@ -2674,8 +2674,8 @@ Full rules: [`afkd`: services](../lang-v2.md#143-afkd-services), [deferred actio
 
 ```afk
 import "afkd"
-import "service:daily"
-import "service:interval"
+import "svc:daily"
+import "svc:interval"
 
 heavy :: queue { capacity 4 }
 
@@ -2717,9 +2717,9 @@ Full rules: [runtime capacity](../lang-v2.md#113-runtime-capacity), [`afkd`: rel
 
 ```afk
 import "afkd"
-import "service:fswatch"
-import "service:manual"
 import "std:env"
+import "svc:fswatch"
+import "svc:manual"
 
 HOME :: env.get("HOME") ?? "/root"
 
@@ -2764,8 +2764,8 @@ refuses the password is the call's error, naming the endpoint, and a call never 
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:env"
+import "svc:manual"
 
 release :: service(manual) {
   on_run proc(run: afkd.Run) {

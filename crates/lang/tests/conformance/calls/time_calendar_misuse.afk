@@ -4,7 +4,7 @@
 // a wrong type is a type error, and `time.today` takes none. `time.parse` returns a result,
 // which a time cannot stand for and `== nil` cannot compare; `??` reads its time. A misspelt member is the no-member error, near a member or not, a
 // function is called, not read, and `today` is no prelude function.
-import "afkd"; import "service:manual"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:time"
 
 stamp :: service(manual) {
   on_run proc(run: afkd.Run) {

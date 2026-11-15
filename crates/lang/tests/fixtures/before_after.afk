@@ -1,7 +1,7 @@
 import "afkd"
 import "ai:claude"
-import "service:interval"
 import "std:fs"
+import "svc:interval"
 
 REPO :: "/srv/widgets"
 

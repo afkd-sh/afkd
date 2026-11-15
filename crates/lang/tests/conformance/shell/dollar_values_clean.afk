@@ -1,7 +1,7 @@
 // case: check
 // spec: 7.11
 // The `// …` after each command is the shell's text.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
   status := $ git status --porcelain
   match status {

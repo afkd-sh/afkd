@@ -7,8 +7,8 @@
 //@ env: DEPLOY_ENV API_BASE
 
 import "afkd"
-import "service:interval"
 import "std:env"
+import "svc:interval"
 
 deploy :: service(interval) {
   every 4h

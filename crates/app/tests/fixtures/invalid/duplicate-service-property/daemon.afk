@@ -5,7 +5,7 @@
 //@ span: 15:3-15:6
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 media_ingest :: service(interval) {
   every 1h

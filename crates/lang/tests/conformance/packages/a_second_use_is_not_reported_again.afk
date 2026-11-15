@@ -6,7 +6,7 @@ check :: proc(run: afkd.Run, path: str) -> bool { // error: afkd is not imported
   fs.exists("#{run.scratch_dir}/#{path}") && fs.is_file(path) // error: fs is not imported in this file // hint: add import "std:fs" at the top of the file // note: a name from a std collection needs its import in each file that uses it
 }
 
-nightly :: service(daily) { // error: service kind daily is not imported in this file // hint: add import "service:daily" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+nightly :: service(daily) { // error: service kind daily is not imported in this file // hint: add import "svc:daily" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   at [ "02:00" ]
 
   on_run proc(run: afkd.Run) {
@@ -14,7 +14,7 @@ nightly :: service(daily) { // error: service kind daily is not imported in this
   }
 }
 
-weekly :: service(hourly) { // error: service kind hourly is not imported in this file // hint: add import "service:hourly" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+weekly :: service(hourly) { // error: service kind hourly is not imported in this file // hint: add import "svc:hourly" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   at [ ":15" ]
 
   on_run proc(run: afkd.Run) {

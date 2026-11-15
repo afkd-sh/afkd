@@ -4,7 +4,7 @@
 // in names: anywhere else nothing is sent, and the error names the sandbox whose list does
 // not name it, an inner one that tightens a wider outer list included. The loopback is
 // reached only by a localhost entry for its port. The call is an `.err`, and the run goes on.
-import "afkd"; import "service:manual"; import "std:http"
+import "afkd"; import "svc:manual"; import "std:http"
 
 offline :: sandbox {
   network [ ]

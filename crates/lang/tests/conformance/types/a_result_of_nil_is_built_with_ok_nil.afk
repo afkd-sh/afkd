@@ -3,7 +3,7 @@
 // A result that gives nothing is a `result[nil, E]`: `.ok(nil)` builds one wherever its type is
 // known, a return, a typed local, an argument, a field and the right of `??`, and `.ok(_)`
 // reads it.
-import "afkd"; import "std:fs"; import "service:manual"
+import "afkd"; import "std:fs"; import "svc:manual"
 
 Step :: struct {
   done: result[nil, str],

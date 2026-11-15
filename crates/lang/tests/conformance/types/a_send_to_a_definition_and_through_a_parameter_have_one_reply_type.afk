@@ -2,7 +2,7 @@
 // spec: 9.2
 // Parity: a call straight to the definition and one through a `claude.Agent`
 // parameter read the same type, as the checker reports each.
-import "afkd"; import "service:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"
 
 builder :: claude.agent(model="opus")
 

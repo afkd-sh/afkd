@@ -5,7 +5,7 @@
 // either side of a result, a proc type, a typed agent's reply and its fields, a written
 // typed agent and json.decode's type. `string` is an ordinary name, free for a local and a
 // field.
-import "afkd"; import "service:manual"; import "ai:claude"; import "std:fs"; import "std:json"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:fs"; import "std:json"
 
 Report :: struct { summary: str, files: list[str], owner: str? }
 Note :: struct { title: str, string: int, tags: map[str] }

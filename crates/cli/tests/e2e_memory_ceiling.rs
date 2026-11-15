@@ -33,7 +33,7 @@ const UNIT_SWAP: u64 = 512 << 20;
 fn config(work: &Path) -> String {
     let work = work.display();
     format!(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 tight :: sandbox {{
   network    []

@@ -3,7 +3,7 @@
 // A block on a lane the run already holds takes no second place: a block inside a block on
 // the same lane, and `parallel` branches inside it, all run on the one place the outer
 // block took, so a lane of one never waits on itself.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 heavy :: queue
 

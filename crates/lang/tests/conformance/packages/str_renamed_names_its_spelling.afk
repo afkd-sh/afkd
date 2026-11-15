@@ -4,7 +4,7 @@
 // name is no longer bound. The file imports `std:str` and not `std:path`, so a bare `join`
 // names only the imported package's, and a bare `contains` given a string names
 // `text.contains()` too.
-import "afkd"; import "service:manual"; import "std:str" as text
+import "afkd"; import "svc:manual"; import "std:str" as text
 
 tidy :: service(manual) {
   on_run proc(run: afkd.Run) {

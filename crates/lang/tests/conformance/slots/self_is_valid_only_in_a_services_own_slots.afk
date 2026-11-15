@@ -1,6 +1,6 @@
 // case: fail
 // spec: 8.4, 12.6
-import "afkd"; import "service:daily"
+import "afkd"; import "svc:daily"
 
 ME :: self // error: self is valid only in a service's own slots // hint: name the service instead
 

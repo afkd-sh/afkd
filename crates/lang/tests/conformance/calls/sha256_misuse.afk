@@ -4,7 +4,7 @@
 // a result, which a string cannot stand for and `== nil` cannot compare, and `??` reads the
 // digest. A misspelt member is the std namespace's no-member error, a function is called,
 // not read, and a bare `sha256` means the text's, though both namespaces are imported.
-import "afkd"; import "service:manual"; import "std:fs"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:fs"; import "std:str"
 
 fingerprint :: service(manual) {
   on_run proc(run: afkd.Run) {

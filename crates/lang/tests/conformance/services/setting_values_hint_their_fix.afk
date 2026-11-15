@@ -3,7 +3,7 @@
 // A setting's value that does not fit says what fits: a quoted number, a constant of
 // another type, a missing required setting, a priority that is not a bare word, and a
 // queue or sandbox name nothing declares each hint their fix.
-import "afkd"; import "service:interval"; import "service:manual"
+import "afkd"; import "svc:interval"; import "svc:manual"
 
 heavy :: queue { capacity "4"; size 2 } // error: expected int, found str // note: setting "capacity" takes an int // hint: write 4 without quotes // error: unknown setting "size" for queue // hint: its settings are capacity
 

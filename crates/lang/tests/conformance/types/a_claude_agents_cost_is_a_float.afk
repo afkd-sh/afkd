@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.10, 9.3
 // A claude agent's cost, what its sends have spent this run, is a float.
-import "afkd"; import "service:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"
 
 coder :: claude.agent(model="opus")
 

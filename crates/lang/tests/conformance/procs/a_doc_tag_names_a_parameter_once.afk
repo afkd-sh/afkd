@@ -4,7 +4,7 @@
 // returns a value, once, and each tag carries its text. Any other tag is an error whose
 // hint writes the nearest one. Each is an error at the tag's line, whatever else the proc
 // is used for.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 /// Runs one make target — 日本 ✓.
 /// @param nmae The target. // error: @param "nmae" names no parameter of run_check // hint: did you mean "name"?

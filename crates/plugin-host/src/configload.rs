@@ -275,7 +275,7 @@ mod tests {
             ("daemon.afk", "\n\nimport \"tools\"\n"),
             (
                 "tools/tools.afk",
-                "import \"afkd\"; import \"service:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    sya()\n  }\n}\n",
+                "import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    sya()\n  }\n}\n",
             ),
         ]);
         let outcome = collecting(&broken, &plugins, agents());
@@ -297,7 +297,7 @@ mod tests {
                 ("tools/tools.afk".to_owned(), tools.to_owned()),
             ])
         };
-        let good = tree("import \"afkd\"; import \"service:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n");
+        let good = tree("import \"afkd\"; import \"svc:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n");
         let config = strict_memory(&good, &plugins, agents()).expect("the tree loads");
         assert_eq!(
             config
@@ -308,7 +308,7 @@ mod tests {
             ["tools.beat"]
         );
 
-        let broken = tree("import \"afkd\"; import \"service:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    sya()\n  }\n}\n");
+        let broken = tree("import \"afkd\"; import \"svc:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    sya()\n  }\n}\n");
         let first = strict_memory(&broken, &plugins, agents()).expect_err("the tree is broken");
         assert_eq!(
             first.to_string(),
@@ -333,7 +333,7 @@ mod tests {
         ]);
         let (plugins, faults) = Plugins::load_from(machine.path());
         assert!(faults.is_empty(), "{faults:?}");
-        let daemon = "import \"afkd\"; import \"service:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n";
+        let daemon = "import \"afkd\"; import \"svc:interval\"\n\n// 監視\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n";
         let mut files = BTreeMap::from([
             ("daemon.afk".to_owned(), daemon.to_owned()),
             (
@@ -361,7 +361,7 @@ mod tests {
         };
         assert_eq!(
             rendered,
-            "daemon.afk:1:1: error: missing required setting \"token\" for plugin @acme/kanban, which has no config file\nimport \"afkd\"; import \"service:interval\"\n^\n  hint: create plugins/@acme/kanban.afk and set token there\n"
+            "daemon.afk:1:1: error: missing required setting \"token\" for plugin @acme/kanban, which has no config file\nimport \"afkd\"; import \"svc:interval\"\n^\n  hint: create plugins/@acme/kanban.afk and set token there\n"
         );
     }
 
@@ -378,11 +378,11 @@ mod tests {
         let files = tree(&[
             (
                 "daemon.afk",
-                "import \"afkd\"; import \"service:manual\"\nimport \"@acme/jobs\"\nimport \"@acme/kanban\"\nimport \"jobs\"\n\n// 監視 — the configuration\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
+                "import \"afkd\"; import \"svc:manual\"\nimport \"@acme/jobs\"\nimport \"@acme/kanban\"\nimport \"jobs\"\n\n// 監視 — the configuration\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo ジョブ\n  }\n}\n",
             ),
             (
                 "jobs/jobs.afk",
-                "import \"afkd\"; import \"service:manual\"\nimport \"@acme/jobs\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
+                "import \"afkd\"; import \"svc:manual\"\nimport \"@acme/jobs\"\n\nnightly :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
             ),
         ]);
         assert_eq!(missing_plugins(&files, &plugins, agents()), ["@acme/jobs"]);

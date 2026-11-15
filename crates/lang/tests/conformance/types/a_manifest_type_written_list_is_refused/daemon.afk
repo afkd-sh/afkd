@@ -4,7 +4,7 @@
 // A plugin manifest writes its types as a config does, `list[str]` among them: one that
 // writes `List`, `Map` or `Result` is refused at install and at load, naming the plugin and
 // the field, with the fix that writes the type anew.
-import "afkd"; import "service:interval"
+import "afkd"; import "svc:interval"
 import "@test/shelf"
 
 nightly :: service(interval) {

@@ -69,7 +69,7 @@ fn dir_for_pipeline() -> tempfile::TempDir {
     let dir = dir_with_config("");
     plant_telegram_plugin(dir.path());
     let config = format!(
-        r#"import "afkd"; import "service:interval"; import "ai:codex"
+        r#"import "afkd"; import "svc:interval"; import "ai:codex"
 
 codexer :: codex.agent(
   timeout=5m,

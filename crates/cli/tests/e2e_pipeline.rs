@@ -58,7 +58,7 @@ fn bot() -> Loopback {
 /// stands in for, which names the `@afkd/telegram` plugin's skill.
 fn pipeline_config(dir: &Path, body: &str) -> String {
     format!(
-        r#"import "afkd"; import "service:interval"; import "ai:claude"
+        r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
 poster :: claude.agent(timeout=5m, skills=[ "@afkd/telegram/telegram" ])
 

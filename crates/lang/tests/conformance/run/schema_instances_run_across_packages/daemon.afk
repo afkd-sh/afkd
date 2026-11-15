@@ -3,7 +3,7 @@
 // An instance and its schema are exported as any definition is: a slot of another
 // package's instance is called by its qualified name, and a local instance of that
 // package's schema passes as its type.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 import "deploy"
 

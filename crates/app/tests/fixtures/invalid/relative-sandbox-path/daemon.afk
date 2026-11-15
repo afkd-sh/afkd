@@ -4,7 +4,7 @@
 //@ span: 11:14-11:27
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 repo_only :: sandbox {
   network    [ ]

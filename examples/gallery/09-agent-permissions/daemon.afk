@@ -18,8 +18,8 @@
 
 import "afkd"
 import "ai:claude"
-import "service:interval"
 import "std:fs"
+import "svc:interval"
 
 coder :: claude.agent(
   timeout=30m,

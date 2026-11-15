@@ -23,7 +23,7 @@
 // instance number, on the same interval: three services from one block.
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 shard_worker :: service(interval) {
   every 1m

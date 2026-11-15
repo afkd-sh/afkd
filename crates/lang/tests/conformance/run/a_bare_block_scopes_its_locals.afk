@@ -1,7 +1,7 @@
 // case: run
 // spec: 7.1, 7.2
 // A local declared in a bare block is gone at its end, so the outer `x` is a new one.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

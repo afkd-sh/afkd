@@ -35,9 +35,9 @@
 // restarts it without waiting for a lane-mate.
 
 import "afkd"
-import "service:fswatch"
-import "service:interval"
-import "service:manual"
+import "svc:fswatch"
+import "svc:interval"
+import "svc:manual"
 
 // The lane, capacity 1: the default, and what these three want. A per-lane default
 // LEVEL would only say "everyone here is important", so the level belongs to each

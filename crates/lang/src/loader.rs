@@ -77,7 +77,7 @@ impl std::fmt::Debug for V2Options<'_> {
 ///
 /// let dir = tempfile::tempdir()?;
 /// let entry = dir.path().join("daemon.afk");
-/// std::fs::write(&entry, r#"import "afkd"; import "service:manual"
+/// std::fs::write(&entry, r#"import "afkd"; import "svc:manual"
 ///
 /// hello :: service(manual) {
 ///   on_run proc(run: afkd.Run) {

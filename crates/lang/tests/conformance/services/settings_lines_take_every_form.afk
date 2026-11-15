@@ -5,7 +5,7 @@
 // over lines by a trailing `,` past a comment and a blank line, the empty list in its
 // brackets, brackets kept, a map's bracket read, `env.get(…) ?? …` for a string, and an
 // `env { … }` map.
-import "afkd"; import "std:env"; import "service:fswatch"
+import "afkd"; import "std:env"; import "svc:fswatch"
 
 REPO      :: "/srv/afkd"
 DOC_PATHS :: [ "docs", "README.md" ]

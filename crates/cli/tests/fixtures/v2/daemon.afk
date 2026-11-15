@@ -4,7 +4,7 @@
 // observable work.
 
 import "afkd"
-import "service:manual"
+import "svc:manual"
 import "tools"
 
 hello :: service(manual) {

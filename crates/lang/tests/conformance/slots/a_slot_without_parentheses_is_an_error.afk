@@ -1,6 +1,6 @@
 // case: fail
 // spec: 12.6
-import "afkd"; import "service:daily"; import "service:manual"
+import "afkd"; import "svc:daily"; import "svc:manual"
 import "@test/kanban"
 
 nightly :: service(daily) {

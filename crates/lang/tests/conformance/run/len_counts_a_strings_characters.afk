@@ -1,7 +1,7 @@
 // case: run
 // spec: 6.7
 // `len` of a string counts its Unicode scalar values, not its bytes.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -3,7 +3,7 @@
 // The getters read the catalog an `sh` call printed: each type's value, a list in
 // document order, `nil` where the path reaches nothing or meets a `null`, and the error
 // of a value of another type, which names where it stands and both types.
-import "afkd"; import "service:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

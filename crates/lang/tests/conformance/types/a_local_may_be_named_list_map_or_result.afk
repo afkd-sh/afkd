@@ -4,7 +4,7 @@
 // typed `result[…]` among them, and is a value wherever it is written, before brackets
 // too, as an index or as json.decode's text. A type written while a local takes the
 // word's name reads as the local, so json.decode's type comes before it.
-import "afkd"; import "service:manual"; import "std:json"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:json"; import "std:io"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

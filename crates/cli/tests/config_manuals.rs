@@ -504,8 +504,9 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
 /// word the live schemas accept as a value (`effort high`, `network []`, a monthly `day`
 /// token — sixty-odd of those in prose would be noise, not a reference), the fields every
 /// handle carries, the parameters the compiled-in kinds pass their slots (`run`,
-/// `changes`, `request`, `outcome`), and the case everything but a type or a constant is
-/// written in. All read live, so a renamed word reddens the manual that kept the old one.
+/// `changes`, `request`, `outcome`), the std collections (`std`, `svc`, `ai`), and the case
+/// everything but a type or a constant is written in. All read live, so a renamed word
+/// reddens the manual that kept the old one.
 fn language_words() -> BTreeSet<String> {
     fn walk(ty: &ValueType, into: &mut BTreeSet<String>) {
         match ty {
@@ -545,6 +546,7 @@ fn language_words() -> BTreeSet<String> {
         .flat_map(|kind| kind.on_run)
         .chain(schema::hook_params(schema::Timing::PostRun, None));
     words.extend(slot_params.map(|param| param.name));
+    words.extend(afkd_lang::collection::COLLECTIONS.map(String::from));
     words.insert(afkd_lang::Case::Lower.label().to_owned());
     words
 }
@@ -1823,12 +1825,12 @@ fn no_repo_afk_file_or_fence_lacks_a_std_import() {
 
 #[test]
 fn no_repo_afk_file_or_fence_imports_a_service_kind_from_core() {
-    // The service kinds are the `service` collection (lang-v2 §3.4): no fence of a snippet
+    // The service kinds are the `svc` collection (lang-v2 §3.4): no fence of a snippet
     // page and no package file the repo ships or tests with imports one from `core`.
     let moved = found_in_repo(afkd_lang::imports_a_service_kind_from_core);
     assert!(
         moved.is_empty(),
-        "{} service kind import(s) name core: write import \"service:<kind>\":\n\n{}",
+        "{} service kind import(s) name core: write import \"svc:<kind>\":\n\n{}",
         moved.len(),
         moved.join("\n")
     );
@@ -2380,7 +2382,7 @@ const DEFINE_BEFORE_USE_FIXTURE: &str = r#"// Adversarial fixture for the define
 // api_server and nightwatch, both declared below, is not a use of either.
 import "afkd"
 import "std:fs"
-import "service:interval"
+import "svc:interval"
 import "ai:claude"
 
 REPO     :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
@@ -2608,7 +2610,7 @@ Prose above the fence, mentioning `service` so a token scan has something to che
 ```conf
 // a complete file: unicode, a wide line, and a blank line in the middle
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 GREETING :: "héllo — 世界 ✓"
 
@@ -2960,7 +2962,7 @@ The `tools` package is a directory of its own:
 ```conf
 // ツール: a nightly job in its own package.
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 nightly :: service(interval) {
   every 24h
@@ -5343,7 +5345,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
 
     // 0 — a valid config validates, and says so on stdout.
     let good = dir_with_config(
-        "import \"afkd\"\nimport \"service:interval\"\n\n\
+        "import \"afkd\"\nimport \"svc:interval\"\n\n\
          nightly :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
     );
@@ -5395,7 +5397,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
-        "import \"afkd\"\nimport \"service:interval\"\nimport \"ai:claude\"\n\n\
+        "import \"afkd\"\nimport \"svc:interval\"\nimport \"ai:claude\"\n\n\
          reviewer :: claude.agent(model=\"opus\")\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run proc(run: afkd.Run) {\n    reviewer(\"review\")\n  }\n}\n",
@@ -5420,7 +5422,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // inside its sleep.
     let wedged = dir_with_config(
         r#"import "afkd"
-import "service:interval"
+import "svc:interval"
 
 worker :: service(interval) {
   every 100ms

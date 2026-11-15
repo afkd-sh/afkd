@@ -4,7 +4,7 @@
 // takes no argument and returns a `str?`, which reads as a `str` only through `??`. A
 // misspelt member is the std namespace's no-member error, near a member or not, and a
 // function is called, not read.
-import "afkd"; import "service:manual"; import "std:path"
+import "afkd"; import "svc:manual"; import "std:path"
 
 archive :: service(manual) {
   on_run proc(run: afkd.Run) {

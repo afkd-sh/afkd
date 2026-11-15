@@ -1,7 +1,7 @@
 // case: run
 // spec: 6.7
 // `int` of 2^63, the first float past the greatest int, fails the run.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

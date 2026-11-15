@@ -2,7 +2,7 @@
 // spec: 2.6
 // `"#{x}"` is `x`'s text whatever the type: a string is itself, a quote and a `$(…)`
 // included, and an enum is still its member's name.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

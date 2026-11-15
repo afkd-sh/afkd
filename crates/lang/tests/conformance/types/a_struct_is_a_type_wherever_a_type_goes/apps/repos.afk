@@ -1,4 +1,4 @@
-import "afkd"; import "service:daily"
+import "afkd"; import "svc:daily"
 import "shared"
 
 MASTER :: "master"

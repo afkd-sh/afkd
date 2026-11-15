@@ -3,7 +3,7 @@
 // `&&` and `||` evaluate their right side only when the left does not decide: an index
 // past the end on the right is never read after a deciding left, and fails the run after
 // one that does not decide.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

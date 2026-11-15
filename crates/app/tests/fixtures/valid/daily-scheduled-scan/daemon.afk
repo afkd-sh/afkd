@@ -7,7 +7,7 @@
 
 import "afkd"
 import "ai:claude"
-import "service:daily"
+import "svc:daily"
 
 scanner :: claude.agent(timeout=30m, model="sonnet", effort=.high)
 

@@ -1,7 +1,7 @@
 // case: fail
 // spec: 9.2
 // A `scribe.Deep_Agent` does not fit a `scribe.Agent` parameter.
-import "afkd"; import "service:manual"; import "@test/scribe"
+import "afkd"; import "svc:manual"; import "@test/scribe"
 
 writer :: scribe.agent(model="scribe-2")
 thinker :: scribe.deep_agent(tier=.large)

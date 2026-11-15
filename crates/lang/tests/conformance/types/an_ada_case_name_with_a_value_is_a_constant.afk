@@ -4,7 +4,7 @@
 // of case, whose note says the value is no type and whose hint writes the constant, a short
 // value of one line as written and any other as `…`. An alias is a type: read as a value,
 // called or assigned to, it is an error.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 retry :: proc(cmd: str) -> bool {
   match sh(cmd) {

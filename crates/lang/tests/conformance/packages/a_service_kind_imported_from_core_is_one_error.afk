@@ -1,16 +1,16 @@
 // case: fail
 // spec: 3.4, 13
 // A service kind imported from `core` is one error at the whole import, whose hint is
-// the `service` import to write in its place, `as` and all. The import still binds the
+// the `svc` import to write in its place, `as` and all. The import still binds the
 // kind's package, so the services of every kind, and `hook.Request`, report nothing more.
 import "afkd"
-import "core:interval" // error: "core:interval" is not a core package: service kind interval is in the service collection // hint: write import "service:interval"
-import "core:daily" as clock // error: "core:daily" is not a core package: service kind daily is in the service collection // hint: write import "service:daily" as clock
-import "core:hourly" // error: "core:hourly" is not a core package: service kind hourly is in the service collection // hint: write import "service:hourly"
-import "core:monthly" // error: "core:monthly" is not a core package: service kind monthly is in the service collection // hint: write import "service:monthly"
-import "core:manual" // error: "core:manual" is not a core package: service kind manual is in the service collection // hint: write import "service:manual"
-import "core:fswatch" // error: "core:fswatch" is not a core package: service kind fswatch is in the service collection // hint: write import "service:fswatch"
-import "core:webhook" as hook // error: "core:webhook" is not a core package: service kind webhook is in the service collection // hint: write import "service:webhook" as hook
+import "core:interval" // error: "core:interval" is not a core package: service kind interval is in the svc collection // hint: write import "svc:interval"
+import "core:daily" as clock // error: "core:daily" is not a core package: service kind daily is in the svc collection // hint: write import "svc:daily" as clock
+import "core:hourly" // error: "core:hourly" is not a core package: service kind hourly is in the svc collection // hint: write import "svc:hourly"
+import "core:monthly" // error: "core:monthly" is not a core package: service kind monthly is in the svc collection // hint: write import "svc:monthly"
+import "core:manual" // error: "core:manual" is not a core package: service kind manual is in the svc collection // hint: write import "svc:manual"
+import "core:fswatch" // error: "core:fswatch" is not a core package: service kind fswatch is in the svc collection // hint: write import "svc:fswatch"
+import "core:webhook" as hook // error: "core:webhook" is not a core package: service kind webhook is in the svc collection // hint: write import "svc:webhook" as hook
 
 beat :: service(interval) {
   every 30m

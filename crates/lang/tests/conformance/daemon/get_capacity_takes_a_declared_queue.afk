@@ -3,7 +3,7 @@
 // afkd.get_capacity reads a declared lane by its name, so a sandbox is the ordinary type
 // error, a literal that names no queue of the config is an error, and a misspelt name gets
 // the nearest afkd member.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 jail :: sandbox {
   read_write "/srv/afkd"

@@ -1,4 +1,4 @@
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ make

@@ -1,4 +1,4 @@
-import "afkd"; import "std:env"; import "service:manual"
+import "afkd"; import "std:env"; import "svc:manual"
 
 HOME_DIR :: env.HOME // error: env.HOME is now env.get("HOME") // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 CARGO    :: "#{env.HOME}/.cargo/ — 日本 ✓" // error: env.HOME is now env.get("HOME") // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset

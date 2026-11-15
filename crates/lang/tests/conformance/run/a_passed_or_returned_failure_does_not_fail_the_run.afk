@@ -2,7 +2,7 @@
 // spec: 7.9
 // Passing a result on, or returning it, is a use: the receiver decides what its failure
 // means.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -4,7 +4,7 @@
 // the call, its settings as named arguments, an enum's word as its member, a list as a list
 // and the reply type in brackets, a `tools` in `allow` with the rules an `allow` gives. The
 // agent is still declared, so what uses it reports nothing more.
-import "afkd"; import "service:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"
 
 import "@test/kanban"
 

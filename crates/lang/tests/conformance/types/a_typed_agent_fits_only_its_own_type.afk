@@ -3,7 +3,7 @@
 // A written `claude.Agent` or `claude.Session` replies with text, so an agent made with
 // another reply type, a session made on it and its call's result do not fit one. An agent
 // without the brackets still does.
-import "afkd"; import "service:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"
 
 Bad_File :: struct { path: str, reason: str }
 

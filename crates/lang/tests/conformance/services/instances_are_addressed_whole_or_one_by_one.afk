@@ -2,7 +2,7 @@
 // spec: 12.5
 // A service of several instances is addressed whole by its name, one copy as
 // `develop.1`, and a computed copy as `develop[i]`.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 develop :: service(manual) {
   instances 3

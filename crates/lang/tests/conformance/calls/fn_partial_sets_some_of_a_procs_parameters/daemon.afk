@@ -5,7 +5,7 @@
 // returned, and in a constant when every value is known at load. `card=card` passes the
 // local of that name. It may set positional and named-only parameters, a proc with a
 // named-only one included once that one is set, a local proc's and another package's.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "deploy"
 import "std:fn"
 

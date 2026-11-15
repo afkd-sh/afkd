@@ -3,7 +3,7 @@
 // A program with `@test/kanban` standing in for the tracker: each call that can fail and gives
 // nothing returns a result of `nil` and its package's error, which a proc may return and a struct
 // may hold, `match` reads and `_ =` drops on purpose.
-import "afkd"; import "std:fs"; import "std:git"; import "service:manual"
+import "afkd"; import "std:fs"; import "std:git"; import "svc:manual"
 import "@test/kanban"
 
 NOTES :: "notes/今日 — draft.md"

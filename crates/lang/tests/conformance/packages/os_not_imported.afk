@@ -3,7 +3,7 @@
 // `os` is `std:os`'s (§14.12): without the import it is an error like every std
 // namespace's, and a bare `hostname` or `which` is an unknown name whose hint is the std
 // one.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 finder :: service(manual) {
   on_run proc(run: afkd.Run) {

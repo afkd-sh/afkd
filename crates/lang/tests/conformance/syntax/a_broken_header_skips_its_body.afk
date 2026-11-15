@@ -1,5 +1,5 @@
 // case: fail
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 // The body's lines are never read as declarations of their own, so the service has
 // no slot.
 x :: service(manual) z { // error: missing `;` between two declarations on one line // error: missing required setting "on_run" for service(manual)

@@ -2,7 +2,7 @@
 // spec: 5.4, 14.13
 // `fs.sha256`'s error is the `fs.Error` every `fs` read gives: the `message` and the `path`
 // the call was given.
-import "afkd"; import "service:manual"; import "std:fs"
+import "afkd"; import "svc:manual"; import "std:fs"
 
 fingerprint :: service(manual) {
   on_run proc(run: afkd.Run) {

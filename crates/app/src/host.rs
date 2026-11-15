@@ -3478,7 +3478,7 @@ mod tests {
     /// packaged identities (`gamla.清理`) are names this config does not spell.
     fn stop_edge(stashed: &[&str]) -> StopEdge {
         let config = crate::testconfig::load_src(
-            "import \"afkd\"; import \"service:interval\"\n\nrutin :: service(interval) {\n  \
+            "import \"afkd\"; import \"svc:interval\"\n\nrutin :: service(interval) {\n  \
              every 1h\n\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         let def = crate::reconcile::effective_def(&config, &config.services[0]);
@@ -5454,7 +5454,7 @@ mod tests {
     fn probeless_config() -> (tempfile::TempDir, PathBuf) {
         crate::testconfig::write_tree(&[(
             "daemon.afk",
-            "import \"afkd\"; import \"service:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         )])
     }
 

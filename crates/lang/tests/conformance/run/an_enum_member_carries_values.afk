@@ -4,7 +4,7 @@
 // match binds its values by position, `_` binding nothing. `==` and `!=` compare member
 // and values both, and a member that carries nothing never equals one that carries
 // values, whichever side holds it, in code, in a constant and inside `contains`.
-import "afkd"; import "service:manual"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:io"
 
 Ran :: struct { sha: str, took: duration }
 

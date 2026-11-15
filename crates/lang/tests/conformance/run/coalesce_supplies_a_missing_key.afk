@@ -2,7 +2,7 @@
 // spec: 6.4
 // `??` gives a missing key its fallback, and leaves the right side unevaluated when the
 // key is there: the `sh` never runs, so `never` is never printed.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -2,7 +2,7 @@
 // spec: 12.6, 5.11
 // `_` skips a parameter of a schema's slot: the arguments after it keep their places, and
 // nothing is bound under `_`.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

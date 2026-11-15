@@ -1,6 +1,6 @@
 // case: fail
 // spec: 3.2
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 // A statement line: the statement after it still parses.
 p :: proc() {

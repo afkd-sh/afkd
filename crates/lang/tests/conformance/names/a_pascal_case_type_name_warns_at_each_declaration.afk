@@ -4,7 +4,7 @@
 // whose hint writes the name in Ada_Case, and its uses report nothing more. A name that is
 // neither, an acronym in capitals or a lower-case first word, is still an error, and a
 // PascalCase name with a value after `::` is a constant out of case whose note says so.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 DeployTarget :: struct { host: str, port: int } // warning: struct "DeployTarget" is PascalCase, not Ada_Case // hint: rename it to "Deploy_Target"
 BuildPhase :: enum { draft, live } // warning: enum "BuildPhase" is PascalCase, not Ada_Case // hint: rename it to "Build_Phase"

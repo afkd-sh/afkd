@@ -5,7 +5,7 @@
 // with its index, or a computed copy with its index interpolated. Any other service or queue
 // value is the ordinary mismatch, and a bare word that names nothing is a string missing its
 // quotes.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "lunchbox"
 
 daemon {

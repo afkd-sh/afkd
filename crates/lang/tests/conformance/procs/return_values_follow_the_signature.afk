@@ -1,6 +1,6 @@
 // case: fail
 // spec: 8
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 notify :: proc(msg: str) {
   $ echo #{msg}

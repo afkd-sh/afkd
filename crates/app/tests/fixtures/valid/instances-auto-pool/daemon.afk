@@ -9,7 +9,7 @@
 //@ triggers: fswatch
 
 import "afkd"
-import "service:fswatch"
+import "svc:fswatch"
 
 docs_intake :: service(fswatch) {
   paths    "src"

@@ -3,7 +3,7 @@
 // Each call takes its URL first, `http.post` its body and `http.request` its method; headers,
 // a timeout and `http.request`'s body are named-only. A misspelt member is the std namespace's
 // no-member error, near a member or not, and a function is called, not read.
-import "afkd"; import "service:manual"; import "std:http"
+import "afkd"; import "svc:manual"; import "std:http"
 
 pinger :: service(manual) {
   on_run proc(run: afkd.Run) {

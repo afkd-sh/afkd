@@ -27,11 +27,11 @@
 import "afkd"
 import "ai:claude"
 import "ai:codex"
-import "service:daily"
-import "service:hourly"
-import "service:interval"
-import "service:manual"
-import "service:monthly"
+import "svc:daily"
+import "svc:hourly"
+import "svc:interval"
+import "svc:manual"
+import "svc:monthly"
 
 // ===========================================================================
 // WELCOME - the one active service. Harmless, file-free, runs with zero edits.

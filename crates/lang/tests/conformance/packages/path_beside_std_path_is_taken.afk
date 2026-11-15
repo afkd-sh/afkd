@@ -3,7 +3,7 @@
 // Where a file imports `std:path`, `path` is the std package's, as `time` is beside
 // `std:time`: a local or a parameter named so is the shadowing error. The file imports it
 // `as` another name to free the name (`path_under_as_frees_the_name`).
-import "afkd"; import "service:manual"; import "std:path"
+import "afkd"; import "svc:manual"; import "std:path"
 
 copy :: proc(path: str) { // error: "path" is already declared // note: the imported std package path is here (daemon.afk:6) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
   $ cp #{path} /srv/site/

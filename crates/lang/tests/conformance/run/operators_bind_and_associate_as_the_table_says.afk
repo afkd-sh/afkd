@@ -2,7 +2,7 @@
 // spec: 6.1
 // One level's operators associate left to right, `+` binds tighter than `??`, and `??`
 // binds tighter than a comparison.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -6,7 +6,7 @@
 //@ triggers: interval
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 nightly_pipeline :: service(interval) {
   every 1h

@@ -2,7 +2,7 @@
 // spec: 5.2
 // A `.member` argument and return, a typed local compared with `==` and `!=`, interpolated, a map
 // key read, tested with `has_key` and deleted. Each is its member's name at run time.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

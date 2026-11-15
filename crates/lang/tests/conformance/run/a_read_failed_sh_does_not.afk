@@ -1,7 +1,7 @@
 // case: run
 // spec: 7.9
 // A failed `sh` read with `match` is used, so the run goes on.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

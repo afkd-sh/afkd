@@ -2,7 +2,7 @@
 // spec: 6.7
 // `int` drops a float's fraction toward zero, down to the least int, and `float` gives an
 // int's float.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

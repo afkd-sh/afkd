@@ -1,7 +1,7 @@
 // case: check
 // spec: 5.11, 9.4
 // Under a claiming trigger only, an agent a schema slot calls is clean (§9.4).
-import "afkd"; import "service:daily"; import "ai:claude"
+import "afkd"; import "svc:daily"; import "ai:claude"
 import "@test/kanban"
 
 groomer :: claude.agent(

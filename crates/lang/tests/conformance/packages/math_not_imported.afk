@@ -2,7 +2,7 @@
 // spec: 3.4, 14.15
 // `math` is `std:math`'s (§14.15): without the import it is an error like every std
 // namespace's, and a bare `round` or `sum` is an unknown name whose hint is the std one.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 ledger :: service(manual) {
   on_run proc(run: afkd.Run) {

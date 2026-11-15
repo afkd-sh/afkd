@@ -551,7 +551,7 @@ mod tests {
     /// absolute one stays.
     #[test]
     fn a_config_under_a_configuration_names_each_definition_under_it() {
-        let src = r#"import "afkd"; import "service:interval"; import "ai:claude"
+        let src = r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
 // 監視 — the lane both builders share
 heavy :: queue { capacity 2 }

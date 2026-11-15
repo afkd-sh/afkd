@@ -3,7 +3,7 @@
 // A parameter's default may name a proc or a schema instance, written with its type or
 // with `:=`: a call that leaves it out gets the default, and one that passes it gets its
 // own.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 lint :: proc(dir: str) -> bool { dir != "" }
 

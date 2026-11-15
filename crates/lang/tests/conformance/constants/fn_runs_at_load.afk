@@ -5,7 +5,7 @@
 // called at load that calls one. A constant may hold a composed proc that runs a `$` line,
 // since holding it runs nothing; the run calls it through `fn.map` and directly, and passes
 // a std value, which only a run knows.
-import "afkd"; import "service:manual"; import "std:fn"; import "std:int"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "std:str"
 
 Card :: struct { title: str, labels: list[str], age: int }
 

@@ -2,7 +2,7 @@
 // spec: 3.4, 13
 // A second import of it is the duplicate import, and only the first is the split.
 import "afkd"
-import "core:schedule" // error: "core:schedule" was split so that each schedule kind is its own package // hint: write import "service:daily"; import "service:manual" // note: the schedule kinds' packages are service:interval, service:daily, service:hourly, service:monthly, service:manual
+import "core:schedule" // error: "core:schedule" was split so that each schedule kind is its own package // hint: write import "svc:daily"; import "svc:manual" // note: the schedule kinds' packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual
 import "core:schedule" // error: "core:schedule" is imported twice in this file // note: the first is here (daemon.afk:5) // hint: delete this import
 
 nightly :: service(daily) {

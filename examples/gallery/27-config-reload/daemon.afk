@@ -16,8 +16,8 @@
 // a fresh write of a file that was not there is a `create`.
 
 import "afkd"
-import "service:fswatch"
 import "std:env"
+import "svc:fswatch"
 
 // afkd expands no `~`: CONFIG is the daemon's own config directory, read from its
 // environment when the config loads: `$XDG_CONFIG_HOME/afkd` when that is set, and

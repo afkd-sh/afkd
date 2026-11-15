@@ -2,7 +2,7 @@
 // spec: 6.7, 5.2, 4.4
 // `len`, `contains` and `has_key` give a constant, top-level or local, at load what they give
 // a run: each line prints the value worked out at load, then the same call made in the run.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 Target :: enum { staging, production }
 

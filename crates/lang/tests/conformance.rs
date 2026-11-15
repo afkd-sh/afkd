@@ -496,7 +496,7 @@ fn next_markers_hints_and_two_markers_on_a_line_claim_their_diagnostics() {
     // line, each with its hint; and an `error-next` on the last line, claiming the line
     // past it, where an expression cut off by the end of the file is reported.
     let clean = "// case: fail
-import \"afkd\"; import \"service:manual\"
+import \"afkd\"; import \"svc:manual\"
 
 s :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -722,7 +722,7 @@ fn a_golden_sits_beside_its_run_case_and_nowhere_else() {
 fn a_run_case_takes_warnings_but_no_error_and_no_env_line() {
     let site = |body: &str| {
         format!(
-            "import \"afkd\"; import \"service:manual\"\n\nsite :: service(manual) {{\n  \
+            "import \"afkd\"; import \"svc:manual\"\n\nsite :: service(manual) {{\n  \
              on_run proc(run: afkd.Run) {{\n    {body}\n  }}\n}}\n"
         )
     };

@@ -2,7 +2,7 @@
 // spec: 7.12, 2.5, 13.5
 // `match` starts a match where a statement starts, and is still fswatch's setting and a
 // member after a dot, as `re.match` is.
-import "afkd"; import "std:re"; import "service:fswatch"
+import "afkd"; import "std:re"; import "svc:fswatch"
 
 Level :: enum { low, high }
 

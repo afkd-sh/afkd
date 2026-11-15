@@ -2,7 +2,7 @@
 // spec: 8.3, 15.1
 // A proc has no context of its own: it runs in the scopes its caller set up, through
 // every call between, and outside them it sees none.
-import "afkd"; import "service:manual"; import "std:env"
+import "afkd"; import "svc:manual"; import "std:env"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

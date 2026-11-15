@@ -5,7 +5,7 @@
 // broken line and all. A nested `lib/afkd/` is a package, here imported under another name
 // beside the runtime's `afkd`.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 import "lib/afkd" as lib_afkd
 
 site :: service(manual) {

@@ -3,7 +3,7 @@
 import "afkd"
 import "std:env"
 import "std:json"
-import "service:manual"
+import "svc:manual"
 import "ai:claude"
 
 BASE :: "https://catalog.example.com/api/rows"

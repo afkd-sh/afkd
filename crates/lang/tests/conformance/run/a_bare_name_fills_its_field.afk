@@ -2,7 +2,7 @@
 // spec: 5.8
 // A field written alone takes the value of the local or parameter of its own name, never a
 // neighbour's, whatever order the fields are written in.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 Check :: struct { name: str, ok: bool, log: str }
 

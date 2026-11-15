@@ -3,7 +3,7 @@
 // Each call takes its paths by position; a read returns a result, which its value cannot
 // stand for, and `??` reads the value. A misspelt member is the std namespace's
 // no-member error, near a member or not. The withables are valid only directly after `with`.
-import "afkd"; import "service:manual"; import "std:fs"
+import "afkd"; import "svc:manual"; import "std:fs"
 
 packer :: service(manual) {
   on_run proc(run: afkd.Run) {

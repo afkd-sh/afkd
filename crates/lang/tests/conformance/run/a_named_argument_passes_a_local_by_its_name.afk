@@ -2,7 +2,7 @@
 // spec: 6.6, 8.1
 // `sep=sep` passes the local of that name to the named-only parameter of that name, as
 // `tail="…"` passes a literal; a named-only parameter left out takes its default.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

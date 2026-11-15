@@ -3,7 +3,7 @@
 // A call's answer is its result's value; neither the result nor a plugin kind's reply has a
 // `text`. A typed agent's call gives a result, so it does not stand where the type is
 // wanted.
-import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 import "@test/scribe"
 
 Bad_File :: struct { path: str, reason: str }

@@ -4,7 +4,7 @@
 // names, rules in Claude's grammar, or both. A rule in `deny` takes a part of a tool `allow`
 // gives, in every mode, `.bypass_permissions` included; a rule in `allow` bounds its tool
 // under a mode that refuses a call no rule allows.
-import "afkd"; import "service:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"
 
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git commit *)" ]
 

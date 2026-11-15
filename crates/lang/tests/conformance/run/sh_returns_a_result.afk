@@ -3,7 +3,7 @@
 // `sh` hands back what the command did: on a non-zero exit, `.err` of an error naming the
 // status, with its exit code and its stdout and stderr verbatim; a command killed by a signal
 // reads code -1 and the signal's name. Its stdout is printed as it runs, its stderr is not.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

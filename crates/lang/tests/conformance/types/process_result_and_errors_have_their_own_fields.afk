@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.10
-import "afkd"; import "std:fs"; import "std:git"; import "service:manual"
+import "afkd"; import "std:fs"; import "std:git"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

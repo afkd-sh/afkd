@@ -6,7 +6,7 @@
 // a constant's entries are judged as the list's own. `env` is one list, so a second `env`
 // line is set twice, and it does not count as one of network, read_only and read_write, so
 // a sandbox setting only `env` sets none of them.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 BAD_ENV :: [ "HOME", "LC-ALL" ]
 

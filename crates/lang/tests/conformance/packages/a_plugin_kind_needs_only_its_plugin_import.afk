@@ -1,9 +1,9 @@
 // case: check
 // spec: 3.4, 13, 16
 // A plugin's service kind comes from importing the plugin, beside a std kind from its
-// `service` import: no `service:` import names the plugin's kind.
+// `svc` import: no `svc:` import names the plugin's kind.
 import "afkd"
-import "service:daily"
+import "svc:daily"
 import "@test/kanban"
 
 develop :: service(kanban) {

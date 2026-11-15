@@ -3,7 +3,7 @@
 // A setting calls a proc at load as a constant does: the dirs a sandbox binds, a service's
 // work_dir under them, a queue's capacity and an interval's gap are worked out on this
 // machine before the settings are read, and checked as any value is.
-import "afkd"; import "service:interval"; import "service:manual"
+import "afkd"; import "svc:interval"; import "svc:manual"
 import "std:env"
 import "std:os"
 

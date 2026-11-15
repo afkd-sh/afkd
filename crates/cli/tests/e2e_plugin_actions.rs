@@ -168,7 +168,7 @@ done
 /// the card it is handed.
 fn config(home: &Path) -> String {
     format!(
-        r#"import "afkd"; import "std:fs"; import "service:interval"
+        r#"import "afkd"; import "std:fs"; import "svc:interval"
 
 import "@test/kanban"
 
@@ -469,7 +469,7 @@ done
 /// message it was handed and the one it sent.
 fn chat_config(home: &Path) -> String {
     format!(
-        r##"import "afkd"; import "std:fs"; import "service:interval"
+        r##"import "afkd"; import "std:fs"; import "svc:interval"
 
 import "@test/chat"
 

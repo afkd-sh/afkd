@@ -57,7 +57,7 @@ pub fn write_tree<S: AsRef<str>>(files: &[(&str, S)]) -> (tempfile::TempDir, Pat
 
 /// A `daemon.afk` with one manual service and no `daemon` block, for a test that writes
 /// it as is or appends the block it reads.
-pub const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"afkd\"\nimport \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
+pub const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"afkd\"\nimport \"svc:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
 /// A config tree with the `@acme/kanban` provider and the `@examples/web_ui` companion
 /// installed under its `plugins/`, and the plugins discovery loads over them — the path

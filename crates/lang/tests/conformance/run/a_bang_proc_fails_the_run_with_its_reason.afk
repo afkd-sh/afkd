@@ -3,7 +3,7 @@
 // A call of a `-> !` proc ends the run with the fault its own `fail(…)` raises, reached
 // through another `-> !` proc and naming that `fail`'s line, and the caller stops there.
 // Where a value stands, it runs only when it is reached.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

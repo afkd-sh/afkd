@@ -3,7 +3,7 @@
 // A `timezone` the zone database does not know is an error, with the nearest known zone
 // as its hint where one is close. Case does not matter, and no `timezone` is the
 // system's zone.
-import "afkd"; import "service:daily"; import "service:hourly"; import "service:monthly"
+import "afkd"; import "svc:daily"; import "svc:hourly"; import "svc:monthly"
 
 typo :: service(daily) {
   at       "02:30"

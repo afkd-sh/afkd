@@ -100,7 +100,7 @@ fn run_confined_lifecycle() -> (tempfile::TempDir, std::path::PathBuf, std::path
     // isolating the assertion to the on-disk effect). The `on_run` once-guard keeps the
     // marker set idempotent across however many times the 200ms interval runs.
     let config = format!(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 confined :: sandbox {{
   network    []
@@ -190,7 +190,7 @@ fn a_sandbox_passes_only_the_variables_it_names() {
     // `inner` binds the paths `outer` does: every sandbox also binds the run's scratch dir,
     // so one that named no path would meet the outer's down to that dir alone.
     let config = format!(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 JAIL_RO :: [ "/usr", "/etc/ssl" ]
 WORK    :: "{work}"
@@ -366,7 +366,7 @@ fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
     }
 
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:interval"; import "service:manual"
+        r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
 locked :: sandbox {
   network []
@@ -464,7 +464,7 @@ fn a_memory_sandbox_refuses_its_step_on_an_unmanaged_daemon() {
         return;
     }
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 capped :: sandbox {
   network []

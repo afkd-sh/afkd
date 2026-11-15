@@ -3,7 +3,7 @@
 // `io` is `std:io`'s (§14.11): without the import it is an error like every std
 // namespace's, and a bare `read_line` or `println` is an unknown name whose hint is the
 // std one.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 asker :: service(manual) {
   on_run proc(run: afkd.Run) {

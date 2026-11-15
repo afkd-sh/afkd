@@ -2,7 +2,7 @@
 //! package-tree listing names every file checked, `validate` stays static (no run
 //! artifacts), and `none` is no setting's word while `password nil` stays valid, and `daily`
 //! and `hourly` take `day`, with `days` an unknown setting, and a service kind
-//! imported from `core` is one error whose hint is its `service` import. An empty webhook
+//! imported from `core` is one error whose hint is its `svc` import. An empty webhook
 //! `secret` is one error, the checker's, with no warning beside it. A sandbox's `env` entry
 //! that is not a variable's name is one error whose hint writes the name. An `effort` or a
 //! `permission_mode` the claude CLI refuses is still an error. A trigger's bad time, minute,
@@ -416,8 +416,8 @@ fn continue_outside_a_for_is_a_load_error_and_inside_one_validates() {
 
 #[test]
 fn a_service_kind_from_core_is_one_error_naming_its_service_import() {
-    // lang-v2 §3.4: the service kinds are the `service` collection, so `import
-    // "core:daily"` is one error at the import whose hint is the `service` import, and the
+    // lang-v2 §3.4: the service kinds are the `svc` collection, so `import
+    // "core:daily"` is one error at the import whose hint is the `svc` import, and the
     // file's `service(daily)` still resolves through it, with no missing-import error.
     // Rewritten as the hint says, the same tree validates.
     let nightly = service(
@@ -435,20 +435,20 @@ fn a_service_kind_from_core_is_one_error_naming_its_service_import() {
         stderr
             .matches(
                 "error: \"core:daily\" is not a core package: service kind daily is in the \
-                 service collection"
+                 svc collection"
             )
             .count(),
         1,
         "{stderr}"
     );
     assert!(
-        stderr.contains("hint: write import \"service:daily\""),
+        stderr.contains("hint: write import \"svc:daily\""),
         "{stderr}"
     );
     assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
     assert!(!stderr.contains("not imported"), "{stderr}");
 
-    let dir = dir_with_config(&config("import \"service:daily\""));
+    let dir = dir_with_config(&config("import \"svc:daily\""));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");

@@ -3,7 +3,7 @@
 // `git` is `std:git`'s (§14.5): without the import it is an error like every std
 // namespace's, and a bare `checkout` or `rev_parse` is an unknown name whose hint is the std
 // one, which names `time.add` too for an `add` when neither package is imported.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 ship :: service(manual) {
   on_run proc(run: afkd.Run) {

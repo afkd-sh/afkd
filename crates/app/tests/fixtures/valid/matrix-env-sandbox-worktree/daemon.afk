@@ -11,9 +11,9 @@
 //@ env: CARGO_TERM_COLOR RUSTFLAGS
 
 import "afkd"
-import "service:interval"
 import "std:env"
 import "std:git"
+import "svc:interval"
 
 build_box :: sandbox {
   network    [ ]

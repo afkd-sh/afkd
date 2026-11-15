@@ -4,9 +4,9 @@
 // another name, so its kind and request type are written by that name; and §13.7's
 // manual deploy, beside a daily service taking two times and a few days.
 import "afkd"
-import "service:daily"
-import "service:manual"
-import "service:webhook" as hook
+import "svc:daily"
+import "svc:manual"
+import "svc:webhook" as hook
 
 nightly :: service(daily) {
   at "02:00"

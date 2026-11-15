@@ -1,7 +1,7 @@
 // case: run
 // spec: 4.1, 8.2
 // A constant may call a proc that calls itself: it runs at load, under the load's own limit.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 fact :: proc(n: int) -> int {
   if n <= 1 {

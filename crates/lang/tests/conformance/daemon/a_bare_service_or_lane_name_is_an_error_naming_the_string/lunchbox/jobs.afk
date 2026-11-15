@@ -1,4 +1,4 @@
-import "afkd" as rt; import "service:manual"
+import "afkd" as rt; import "svc:manual"
 
 light :: queue { capacity 1 }
 

@@ -4,7 +4,7 @@
 // ~mode: shared|exclusive = exclusive)`: its call is bound as an action's is, so a
 // required parameter left out is reported.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 import "@test/locker"
 
 deploy :: service(manual) {

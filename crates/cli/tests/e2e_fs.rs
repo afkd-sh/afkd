@@ -59,7 +59,7 @@ fn read(dir: &Path, name: &str) -> String {
 #[test]
 fn a_service_lists_copies_moves_links_and_locks_with_fs() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:interval"; import "std:fs"; import "std:path"
+        r#"import "afkd"; import "svc:interval"; import "std:fs"; import "std:path"
 
 keeper :: service(interval) {
   every     100ms

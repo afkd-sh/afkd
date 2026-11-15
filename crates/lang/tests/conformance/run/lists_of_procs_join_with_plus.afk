@@ -4,7 +4,7 @@
 // proc field, in code, with a constant on one side or both, nested, and through `+=`.
 // `ALL` and `ALL_JOBS` are joined at load, and code calls each of their items. Every
 // item of a joined list keeps its order and is still the proc it was.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "std:fn"
 
 Check :: struct { name: str, step: proc(cmd: str) -> str }

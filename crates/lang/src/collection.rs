@@ -1,4 +1,4 @@
-//! The std collections (lang-v2 §3.4, §14): `std`, the library, `service`, its compiled-in
+//! The std collections (lang-v2 §3.4, §14): `std`, the library, `svc`, its compiled-in
 //! service kinds, and `ai`, the agent kinds the load declares, beside `afkd`, the
 //! runtime's own package, each imported by path as any package is. Nothing
 //! beyond the keywords and the prelude is ambient. The resolver and the checker read every
@@ -14,9 +14,9 @@ use crate::stdlib;
 use crate::suggest::nearest;
 use crate::types::{AgentKind, ErrorOf, Type, EFFORT_TYPE};
 
-/// The std collections, by the name an import path starts with: `std:fs`, `service:daily`,
+/// The std collections, by the name an import path starts with: `std:fs`, `svc:daily`,
 /// `ai:claude`.
-pub const COLLECTIONS: [&str; 3] = ["std", "service", "ai"];
+pub const COLLECTIONS: [&str; 3] = ["std", "svc", "ai"];
 
 /// The import path of the runtime's own package, which is in no collection: `afkd`.
 pub(crate) const RUNTIME: &str = "afkd";
@@ -24,7 +24,7 @@ pub(crate) const RUNTIME: &str = "afkd";
 /// The retired import paths of the runtime's own package, each the [`runtime_moved`] error.
 const RETIRED_RUNTIME: [&str; 2] = ["core", "core:daemon"];
 
-/// One package of `afkd`, `std` or `service`; an `ai` package is its kind's
+/// One package of `afkd`, `std` or `svc`; an `ai` package is its kind's
 /// [`AgentDecl`].
 #[derive(Debug, PartialEq, Eq)]
 pub struct StdPackage {
@@ -32,7 +32,7 @@ pub struct StdPackage {
     pub path: &'static str,
     /// The name its import binds when it has no `as`.
     pub binds: &'static str,
-    /// The service kind it provides (§13), which is that name: a `service` package's.
+    /// The service kind it provides (§13), which is that name: a `svc` package's.
     pub kind: Option<&'static str>,
     /// The types it declares, written `<name>.<Type>`.
     pub types: &'static [&'static str],
@@ -45,7 +45,7 @@ pub struct StdPackage {
 /// the load declares, which binds the kind's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageRef {
-    /// A package of `afkd`, `std` or `service`.
+    /// A package of `afkd`, `std` or `svc`.
     Std(&'static StdPackage),
     /// The `ai` package of a declared kind.
     Agent(&'static AgentDecl),
@@ -70,7 +70,7 @@ impl PackageRef {
         }
     }
 
-    /// The service kind it provides (§13): a `service` package's.
+    /// The service kind it provides (§13): a `svc` package's.
     #[must_use]
     pub fn kind(self) -> Option<&'static str> {
         match self {
@@ -123,7 +123,7 @@ const fn std_package(
     }
 }
 
-/// A `service` package, whose one service kind is the name it binds.
+/// A `svc` package, whose one service kind is the name it binds.
 const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
     StdPackage {
         kind: Some(binds),
@@ -131,7 +131,7 @@ const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
     }
 }
 
-/// The packages of `afkd`, `std` and `service`, in that order; the `ai` packages, which
+/// The packages of `afkd`, `std` and `svc`, in that order; the `ai` packages, which
 /// come after them, are the load's declared kinds'.
 pub const PACKAGES: [StdPackage; 26] = [
     std_package(RUNTIME, "afkd", &crate::types::AFKD_TYPES, true),
@@ -153,25 +153,25 @@ pub const PACKAGES: [StdPackage; 26] = [
     std_package("std:str", "str", &[], true),
     std_package("std:rnd", "rnd", &[], true),
     std_package("std:fn", "fn", &[], true),
-    kind("service:interval", "interval"),
-    kind("service:daily", "daily"),
-    kind("service:hourly", "hourly"),
-    kind("service:monthly", "monthly"),
-    kind("service:manual", "manual"),
-    kind("service:fswatch", "fswatch"),
+    kind("svc:interval", "interval"),
+    kind("svc:daily", "daily"),
+    kind("svc:hourly", "hourly"),
+    kind("svc:monthly", "monthly"),
+    kind("svc:manual", "manual"),
+    kind("svc:fswatch", "fswatch"),
     StdPackage {
         types: &["Request"],
-        ..kind("service:webhook", "webhook")
+        ..kind("svc:webhook", "webhook")
     },
 ];
 
 /// The packages of the schedule kinds, in the collection's order (§13).
 const SCHEDULE_PACKAGES: [&str; 5] = [
-    "service:interval",
-    "service:daily",
-    "service:hourly",
-    "service:monthly",
-    "service:manual",
+    "svc:interval",
+    "svc:daily",
+    "svc:hourly",
+    "svc:monthly",
+    "svc:manual",
 ];
 
 /// The retired import path whose five kinds live in [`SCHEDULE_PACKAGES`]; importing it
@@ -252,7 +252,7 @@ pub(crate) fn find(
         return Err(
             Diagnostic::error(span, format!("unknown collection \"{collection}\"")).hint(format!(
                 "the library comes from std, as in import \"std:fs\", service kinds from \
-                 service, as in import \"service:daily\", and agent kinds from ai{agent}; \
+                 svc, as in import \"svc:daily\", and agent kinds from ai{agent}; \
                  the runtime's own package is import \"afkd\""
             )),
         );
@@ -262,7 +262,7 @@ pub(crate) fn find(
         .filter(|p| p.split(':').next() == Some(collection))
         .collect();
     let (what, listed) = match collection {
-        "service" => ("service package", "the service packages are"),
+        "svc" => ("service package", "the service packages are"),
         "ai" => ("agent package", "the agent packages are"),
         _ => ("std package", "the std packages are"),
     };
@@ -353,8 +353,8 @@ pub(crate) fn shares_prelude_name(name: &str) -> bool {
     PACKAGES.iter().any(|p| p.binds == name) && crate::resolve::PRELUDE.contains(&name)
 }
 
-/// The `service` package a `core:<kind>` import path means: the package of service kind
-/// `<kind>`, which is in the `service` collection; `None` for any other path.
+/// The `svc` package a `core:<kind>` import path means: the package of service kind
+/// `<kind>`, which is in the `svc` collection; `None` for any other path.
 pub(crate) fn moved_kind(path: &str) -> Option<&'static StdPackage> {
     path.strip_prefix("core:").and_then(of_kind)
 }
@@ -369,9 +369,7 @@ pub(crate) fn kind_moved(span: Span, package: &StdPackage, alias: Option<&str>) 
 
 /// The message of [`kind_moved`] for service kind `kind`.
 fn kind_moved_message(kind: &str) -> String {
-    format!(
-        "\"core:{kind}\" is not a core package: service kind {kind} is in the service collection"
-    )
+    format!("\"core:{kind}\" is not a core package: service kind {kind} is in the svc collection")
 }
 
 /// Whether `diagnostic` is the error for a service kind imported from `core`. The repo's
@@ -780,7 +778,7 @@ impl StdBindings {
 
     /// The import path and bound name of the std package providing service or agent
     /// kind `kind`, when the file imports it under another name: `service(webhook)`
-    /// beside `import "service:webhook" as hook`, `claude.agent(…)` beside
+    /// beside `import "svc:webhook" as hook`, `claude.agent(…)` beside
     /// `import "ai:claude" as claude_agent`.
     pub(crate) fn renamed_kind(&self, kind: &str) -> Option<(&'static str, &str)> {
         let package = of_kind(kind)
@@ -916,7 +914,7 @@ fn type_of(package: PackageRef, ty: &str) -> Option<Type> {
     };
     match package.path {
         RUNTIME => Type::afkd(ty),
-        "service:webhook" => Some(Type::WebhookRequest),
+        "svc:webhook" => Some(Type::WebhookRequest),
         "std:time" if ty == "Time" => Some(Type::Time),
         "std:http" if ty == "Response" => Some(Type::HttpResponse),
         "std:fs" if ty == "Stat" => Some(Type::FsStat),
@@ -990,8 +988,8 @@ pub(crate) enum StdFixKey {
 }
 
 /// What every missing-import or old-spelling error notes, and [`needs_std_import`] looks
-/// for: of the runtime's own package `afkd` or of any collection, `std`, `service` or
-/// `agent`.
+/// for: of the runtime's own package `afkd` or of any collection, `std`, `svc` or
+/// `ai`.
 const IMPORT_NOTE: &str = "a name from a std collection needs its import in each file that uses it";
 
 /// The error for `fix`, a missing import or an old spelling, first used at `span`.
@@ -1079,13 +1077,13 @@ mod tests {
                 "std:str",
                 "std:rnd",
                 "std:fn",
-                "service:interval",
-                "service:daily",
-                "service:hourly",
-                "service:monthly",
-                "service:manual",
-                "service:fswatch",
-                "service:webhook",
+                "svc:interval",
+                "svc:daily",
+                "svc:hourly",
+                "svc:monthly",
+                "svc:manual",
+                "svc:fswatch",
+                "svc:webhook",
                 "ai:claude",
                 "ai:codex"
             ]
@@ -1129,7 +1127,7 @@ mod tests {
             assert_eq!(
                 (package.kind, package.namespace),
                 (Some(package.binds), false),
-                "{path} is service:fswatch's shape"
+                "{path} is svc:fswatch's shape"
             );
         }
         assert_eq!(
@@ -1141,7 +1139,7 @@ mod tests {
             let collection = package.path().split(':').next();
             assert_eq!(
                 package.kind().is_some(),
-                collection == Some("service"),
+                collection == Some("svc"),
                 "{} is a service package exactly when it provides a service kind",
                 package.path()
             );
@@ -1166,7 +1164,7 @@ mod tests {
             );
         }
         assert_eq!(
-            type_of(pkg("service:webhook"), "Request").map(|t| t.to_string()),
+            type_of(pkg("svc:webhook"), "Request").map(|t| t.to_string()),
             Some("webhook.Request".into())
         );
         assert_eq!(
@@ -1252,18 +1250,15 @@ mod tests {
             fs.labels[0].message,
             "import one of the packages the note lists"
         );
-        let near = find("service:dialy", Span::default(), agents()).unwrap_err();
-        assert_eq!(near.message, "unknown service package \"service:dialy\"");
-        assert_eq!(
-            near.labels[0].message,
-            "did you mean import \"service:daily\"?"
-        );
+        let near = find("svc:dialy", Span::default(), agents()).unwrap_err();
+        assert_eq!(near.message, "unknown service package \"svc:dialy\"");
+        assert_eq!(near.labels[0].message, "did you mean import \"svc:daily\"?");
         assert_eq!(
             near.labels[1].message,
-            "the service packages are service:interval, service:daily, service:hourly, \
-             service:monthly, service:manual, service:fswatch, service:webhook"
+            "the service packages are svc:interval, svc:daily, svc:hourly, \
+             svc:monthly, svc:manual, svc:fswatch, svc:webhook"
         );
-        let cron = find("service:cron", Span::default(), agents()).unwrap_err();
+        let cron = find("svc:cron", Span::default(), agents()).unwrap_err();
         assert_eq!(
             cron.labels[0].message,
             "import one of the packages the note lists"
@@ -1272,14 +1267,14 @@ mod tests {
         assert_eq!(acme.message, "unknown collection \"acme\"");
         assert_eq!(
             acme.labels[0].message,
-            "the library comes from std, as in import \"std:fs\", service kinds from service, \
-             as in import \"service:daily\", and agent kinds from ai, as in import \
+            "the library comes from std, as in import \"std:fs\", service kinds from svc, \
+             as in import \"svc:daily\", and agent kinds from ai, as in import \
              \"ai:claude\"; the runtime's own package is import \"afkd\""
         );
         assert_eq!(core.labels[0].message, acme.labels[0].message);
         assert_eq!(alias_for(pkg("ai:claude")), "claude_agent");
         assert_eq!(alias_for(pkg("std:fs")), "std_fs");
-        assert_eq!(alias_for(pkg("service:daily")), "std_daily");
+        assert_eq!(alias_for(pkg("svc:daily")), "std_daily");
     }
 
     #[test]
@@ -1288,18 +1283,18 @@ mod tests {
             "interval", "daily", "hourly", "monthly", "manual", "fswatch", "webhook",
         ] {
             let package = moved_kind(&format!("core:{kind}")).unwrap();
-            assert_eq!(package.path, format!("service:{kind}"));
+            assert_eq!(package.path, format!("svc:{kind}"));
             let error = kind_moved(Span::default(), package, None);
             assert_eq!(
                 error.message,
                 format!(
                     "\"core:{kind}\" is not a core package: service kind {kind} is in the \
-                     service collection"
+                     svc collection"
                 )
             );
             assert_eq!(
                 error.labels[0].message,
-                format!("write import \"service:{kind}\"")
+                format!("write import \"svc:{kind}\"")
             );
             assert!(imports_a_service_kind_from_core(&error));
             assert!(!needs_std_import(&error));
@@ -1309,16 +1304,16 @@ mod tests {
             "std:fs",
             "core:schedule",
             "core:io",
-            "service:daily",
+            "svc:daily",
             "daily",
             "core:",
         ] {
             assert_eq!(moved_kind(path), None, "{path} is no moved kind");
         }
-        let aliased = kind_moved(Span::default(), known("service:daily"), Some("clock"));
+        let aliased = kind_moved(Span::default(), known("svc:daily"), Some("clock"));
         assert_eq!(
             aliased.labels[0].message,
-            "write import \"service:daily\" as clock"
+            "write import \"svc:daily\" as clock"
         );
         let unknown = find("core:dialy", Span::default(), agents()).unwrap_err();
         assert!(!imports_a_service_kind_from_core(&unknown));
@@ -1369,7 +1364,7 @@ mod tests {
         ] {
             assert_eq!(moved_std(path), None, "{path} is no moved library package");
         }
-        let kind = kind_moved(Span::default(), known("service:daily"), None);
+        let kind = kind_moved(Span::default(), known("svc:daily"), None);
         assert!(!imports_the_library_from_core(&kind));
         let unknown = find("std:gti", Span::default(), agents()).unwrap_err();
         assert!(!imports_the_library_from_core(&unknown));
@@ -1581,9 +1576,9 @@ mod tests {
         );
 
         let kinds = bindings(&[
-            ("service:daily", "daily"),
-            ("service:interval", "every"),
-            ("service:webhook", "hook"),
+            ("svc:daily", "daily"),
+            ("svc:interval", "every"),
+            ("svc:webhook", "hook"),
         ]);
         assert_eq!(kinds.service_kind("daily", false), Some(("daily", None)));
         assert_eq!(kinds.service_kind("every", false), Some(("interval", None)));
@@ -1599,7 +1594,7 @@ mod tests {
             Some((
                 "hourly",
                 Some(StdFix::Import {
-                    path: "service:hourly",
+                    path: "svc:hourly",
                     ..
                 })
             ))
@@ -1611,13 +1606,10 @@ mod tests {
         assert_eq!(none.service_kind("fswatch", true), None, "a plugin wins");
         assert_eq!(none.service_kind("daily", true), None, "a plugin wins");
         assert_eq!(kinds.service_kind("daily", true), Some(("daily", None)));
-        assert_eq!(
-            kinds.renamed_kind("webhook"),
-            Some(("service:webhook", "hook"))
-        );
+        assert_eq!(kinds.renamed_kind("webhook"), Some(("svc:webhook", "hook")));
         assert_eq!(
             kinds.renamed_kind("interval"),
-            Some(("service:interval", "every"))
+            Some(("svc:interval", "every"))
         );
         assert_eq!(kinds.renamed_kind("daily"), None);
     }
@@ -1732,7 +1724,7 @@ mod tests {
 
     #[test]
     fn the_retired_schedule_import_stands_for_the_kinds_written_bare() {
-        let mut retired = bindings(&[("service:manual", "manual"), ("service:interval", "every")]);
+        let mut retired = bindings(&[("svc:manual", "manual"), ("svc:interval", "every")]);
         retired.import_retired();
         assert_eq!(retired.service_kind("daily", false), Some(("daily", None)));
         assert_eq!(retired.service_kind("daily", true), Some(("daily", None)));
@@ -1751,25 +1743,25 @@ mod tests {
         ));
         assert_eq!(
             retired.retired_imports(["manual", "monthly", "daily", "daily", "fswatch", "interval"]),
-            ["service:daily", "service:monthly"]
+            ["svc:daily", "svc:monthly"]
         );
         assert_eq!(
             retired.retired_imports(["fswatch", "every"]),
             [] as [&str; 0]
         );
-        let split = schedule_split(Span::default(), &["service:daily", "service:monthly"]);
+        let split = schedule_split(Span::default(), &["svc:daily", "svc:monthly"]);
         assert_eq!(
             split.message,
             "\"core:schedule\" was split so that each schedule kind is its own package"
         );
         assert_eq!(
             split.labels[0].message,
-            "write import \"service:daily\"; import \"service:monthly\""
+            "write import \"svc:daily\"; import \"svc:monthly\""
         );
         assert_eq!(
             split.labels[1].message,
-            "the schedule kinds' packages are service:interval, service:daily, service:hourly, \
-             service:monthly, service:manual"
+            "the schedule kinds' packages are svc:interval, svc:daily, svc:hourly, \
+             svc:monthly, svc:manual"
         );
         assert_eq!(
             schedule_split(Span::default(), &[]).labels[0].message,
@@ -1780,7 +1772,7 @@ mod tests {
     #[test]
     fn types_resolve_through_their_import_or_need_it() {
         let none = bindings(&[]);
-        let runtime = bindings(&[("afkd", "rt"), ("service:webhook", "webhook")]);
+        let runtime = bindings(&[("afkd", "rt"), ("svc:webhook", "webhook")]);
         assert_eq!(
             runtime.std_type(&["rt", "Run"]),
             StdType::Found(Type::Run, None)
@@ -1877,7 +1869,7 @@ mod tests {
     #[test]
     fn a_missing_import_is_an_error_carrying_the_note_the_gate_reads() {
         let fix = StdFix::Import {
-            path: "service:daily",
+            path: "svc:daily",
             what: "service kind daily".into(),
         };
         let error = std_fix_error(Span::default(), &fix);

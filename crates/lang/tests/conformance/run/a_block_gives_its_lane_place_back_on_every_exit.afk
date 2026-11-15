@@ -3,7 +3,7 @@
 // A `with queue(…)` block gives its place back however it ends: at its end, by a
 // `return` from the proc around it, and by a `break` from the `for` around it. The lane
 // has one place, so a block after one that kept its place would wait for ever.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 heavy :: queue
 

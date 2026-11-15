@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.1
-import "afkd"; import "service:monthly"; import "ai:claude"
+import "afkd"; import "svc:monthly"; import "ai:claude"
 
 REPOS :: [ "blog", "api" ]
 

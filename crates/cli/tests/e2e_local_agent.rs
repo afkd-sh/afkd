@@ -29,7 +29,7 @@ const MODEL: &str = "claude-sonnet-5\n";
 /// sends it one prompt.
 fn config(work: &Path) -> String {
     format!(
-        r#"import "afkd"; import "service:interval"; import "ai:claude"
+        r#"import "afkd"; import "svc:interval"; import "ai:claude"
 import "std:fs"; import "std:str"
 
 worker :: service(interval) {{

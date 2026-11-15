@@ -1,6 +1,6 @@
 // case: fail
 // spec: 6.6, 19.6
-import "afkd"; import "std:fs"; import "service:manual"
+import "afkd"; import "std:fs"; import "svc:manual"
 import "@test/kanban"
 
 MAX  :: 40

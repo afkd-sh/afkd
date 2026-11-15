@@ -35,7 +35,7 @@ fn a_habit_word_gets_one_hint_in_code_in_a_setting_and_as_a_bare_word() {
     };
     let setting = |key: &str, word: &str| {
         hint_of(&format!(
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {{\n  {key} {word}\n  on_run proc(run: afkd.Run) {{\n    $ make\n  }}\n}}\n"
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {{\n  {key} {word}\n  on_run proc(run: afkd.Run) {{\n    $ make\n  }}\n}}\n"
         ))
     };
     let bare = |word: &str| {

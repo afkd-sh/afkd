@@ -3,7 +3,7 @@
 // Procs call each other in cycles of every kind, and run: a proc that calls itself, two that
 // call each other, a call through a value in a list, through `fn.partial`, through a schema's
 // slot, and a cycle through another package that calls a proc value back.
-import "afkd"; import "service:manual"; import "std:fn"
+import "afkd"; import "svc:manual"; import "std:fn"
 
 import "shared"
 

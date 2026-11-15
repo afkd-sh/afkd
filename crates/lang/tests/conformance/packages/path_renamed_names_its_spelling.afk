@@ -2,7 +2,7 @@
 // spec: 3.4, 14.18
 // Under `as`, the std hint for a bare `dir` names the file's own spelling, and the default
 // name is no longer bound.
-import "afkd"; import "service:manual"; import "std:path" as paths
+import "afkd"; import "svc:manual"; import "std:path" as paths
 
 archive :: service(manual) {
   on_run proc(run: afkd.Run) {

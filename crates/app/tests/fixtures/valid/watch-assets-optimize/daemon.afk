@@ -5,7 +5,7 @@
 //@ triggers: fswatch
 
 import "afkd"
-import "service:fswatch"
+import "svc:fswatch"
 
 optimize_assets :: service(fswatch) {
   paths    "assets/images"

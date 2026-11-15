@@ -5,7 +5,7 @@
 // of each that fits its manifest is valid, a withable's directly after `with`.
 import "afkd"
 import "std:git"
-import "service:manual"
+import "svc:manual"
 import "@test/locker"
 
 deploy :: service(manual) {

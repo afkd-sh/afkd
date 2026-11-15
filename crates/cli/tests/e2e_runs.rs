@@ -141,7 +141,7 @@ fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
         &[(
             "lunchbox",
             &format!(
-                r#"import "afkd"; import "service:interval"
+                r#"import "afkd"; import "svc:interval"
 develop :: service(interval) {{
   every     1h
   keep_runs always
@@ -169,7 +169,7 @@ fn failing_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
         &[(
             "lunchbox",
             &format!(
-                r#"import "afkd"; import "service:interval"
+                r#"import "afkd"; import "svc:interval"
 develop :: service(interval) {{
   every     1h
   keep_runs on_fail
@@ -440,7 +440,7 @@ fn a_panicking_run_lists_failed_with_its_trace_and_run_log() {
         "",
         &[(
             "lunchbox",
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 develop :: service(interval) {
   every 1h
 

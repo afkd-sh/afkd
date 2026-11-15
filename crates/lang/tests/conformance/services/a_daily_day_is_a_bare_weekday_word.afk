@@ -3,7 +3,7 @@
 // `day` takes the weekday words, bare: a misspelt one is told the words, and a quoted
 // one to drop its quotes.
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 standup :: service(daily) {
   at  "09:00"

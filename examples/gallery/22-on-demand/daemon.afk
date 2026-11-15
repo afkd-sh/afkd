@@ -12,7 +12,7 @@
 
 import "afkd"
 import "ai:claude"
-import "service:manual"
+import "svc:manual"
 
 // The agent the service below calls. Minimal, so this file validates on its own.
 maintainer :: claude.agent(model="sonnet")

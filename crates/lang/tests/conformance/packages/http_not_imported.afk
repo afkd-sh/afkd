@@ -3,7 +3,7 @@
 // `http` is `std:http`'s (§14.17): without the import it is an error like every std
 // namespace's, and a bare `post` or `request` is an unknown name whose hint is the std one,
 // which names `env.get` too for a `get` when neither package is imported.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 pinger :: service(manual) {
   on_run proc(run: afkd.Run) {

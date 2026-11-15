@@ -3,7 +3,7 @@
 // Where a file imports `std:bool`, `bool` in an expression is the std package's, as `str` is
 // beside `std:str`: a local or a parameter named so is the shadowing error, while `bool`
 // where a type is written stays the type.
-import "afkd"; import "service:manual"; import "std:bool"
+import "afkd"; import "svc:manual"; import "std:bool"
 
 shout :: proc(bool: str, flag: bool) { // error: "bool" is already declared // note: the imported std package bool is here (daemon.afk:6) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
   $ echo #{bool} #{flag}

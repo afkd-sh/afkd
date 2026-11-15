@@ -7,8 +7,8 @@
 //@ span: 14:10-14:45
 
 import "afkd"
-import "service:webhook"
 import "std:env"
+import "svc:webhook"
 
 acme :: service(webhook) {
   secret env.get("AFKD_FIXTURE_UNSET_TOKEN")

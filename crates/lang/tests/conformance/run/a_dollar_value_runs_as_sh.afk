@@ -3,7 +3,7 @@
 // A `$` value is `sh`'s captured call, each `#{…}` one quoted word and a `//` the shell's;
 // assigned, discarded or returned, its failure is used rather than failing the run. Its
 // stdout is printed as it runs and kept in the result too.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

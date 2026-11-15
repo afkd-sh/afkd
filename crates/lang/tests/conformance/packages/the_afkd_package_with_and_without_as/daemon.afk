@@ -6,7 +6,7 @@
 // it and still reads the values that reach it: sh's result, and a slot's run handed over in
 // a struct of ops/.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 import "ops"
 import "plain"

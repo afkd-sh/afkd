@@ -3,7 +3,7 @@
 // §10's sandbox, applied to a whole service by its setting, with a `work_dir` under a
 // bound path, and to one block by `with`, beside a plain statement; a `/dev` path is
 // bound read-write as a device.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 REPO :: "/home/user/Projects/webshop"
 

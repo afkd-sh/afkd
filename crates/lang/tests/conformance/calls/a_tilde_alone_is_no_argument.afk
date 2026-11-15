@@ -7,7 +7,7 @@
 // `effort=effort` would, on an agent made at load and a plugin action; `~f()` has no name to
 // bind and is dropped.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 import "ai:claude"
 import "@test/kanban"
 

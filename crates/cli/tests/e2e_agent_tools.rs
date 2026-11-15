@@ -21,7 +21,7 @@ const DONE: &str = "done.marker";
 /// fails on any call's `.err`.
 fn config(work: &Path) -> String {
     format!(
-        r#"import "afkd"; import "service:interval"; import "ai:claude"
+        r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
 named :: claude.agent(allow=[ "Read", "Grep", "Edit" ], timeout=5m)
 ruled :: claude.agent(allow=[ "Read", "Bash(make — 日本 *)" ], timeout=5m)

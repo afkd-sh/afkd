@@ -3,7 +3,7 @@
 // `re` is `std:re`'s (§14.14): without the import it is an error like every std
 // namespace's, and a bare `match` or `find_all` is an unknown name whose hint is the std
 // one. A bare `replace` names both packages that hold one.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 scanner :: service(manual) {
   on_run proc(run: afkd.Run) {

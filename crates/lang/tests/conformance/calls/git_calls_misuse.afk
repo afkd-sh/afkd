@@ -3,7 +3,7 @@
 // Each git call names the argument it is missing, takes `hard`, `force` and `to` by name only,
 // and `add` a list of paths; a misspelt member is the std namespace's no-member error, near a
 // member or not, a function is called, not read, and an unused result warns.
-import "afkd"; import "service:manual"; import "std:git"
+import "afkd"; import "svc:manual"; import "std:git"
 
 ship :: service(manual) {
   on_run proc(run: afkd.Run) {

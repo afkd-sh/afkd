@@ -3,7 +3,7 @@
 // A `::` with a proc type declares a proc when a block opens on its line, and a type when the
 // line ends first, so a proc with no block is told it needs one, or an `Ada_Case` name to
 // be a type alias, top-level or in a block.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 step :: proc(cmd: str, tries: int = _) -> bool // error: proc "step" has no block // hint: a proc needs a block, and a type alias is Ada_Case: Step :: proc(…)
 ONE :: proc() -> int // error: proc "ONE" has no block // hint: a proc needs a block, and a type alias is Ada_Case: One :: proc(…)

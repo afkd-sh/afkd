@@ -2,7 +2,7 @@
 // spec: 3.4, 14.8
 // Without the import a `std:time` call is an error like every std namespace's
 // (§14.8), and a bare `today` is an unknown name whose hint is the std one.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 poll :: service(manual) {
   on_run proc(run: afkd.Run) {

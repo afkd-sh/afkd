@@ -1,6 +1,6 @@
 // case: fail
 // spec: 10.1
-import "afkd"; import "service:daily"
+import "afkd"; import "svc:daily"
 
 jail :: sandbox {
   network    "localhost:*"

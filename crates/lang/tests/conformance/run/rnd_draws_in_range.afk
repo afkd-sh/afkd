@@ -5,7 +5,7 @@
 // number, 2000 `rnd.float()` stay in `0.0` up to but not including `1.0`, and two
 // `rnd.uuid_v4()` are well-formed version 4 UUIDs that differ. A `to` at or below `from` fails
 // the run.
-import "afkd"; import "service:manual"; import "std:re"; import "std:rnd"
+import "afkd"; import "svc:manual"; import "std:re"; import "std:rnd"
 
 draw :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -1,7 +1,7 @@
 // case: run
 // spec: 7.9, 5.4
 // An assigned `sh` is used: its failure is the result's to read.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

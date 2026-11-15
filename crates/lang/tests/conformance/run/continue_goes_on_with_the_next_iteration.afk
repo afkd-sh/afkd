@@ -4,7 +4,7 @@
 // skips the rest of its body and runs on, the outer loop is untouched. One in a match arm
 // skips as well, and one inside a `with` ends the scope first, so its variables are gone
 // and its lane place is given back to the next block that waits for it.
-import "afkd"; import "service:manual"; import "std:env"
+import "afkd"; import "svc:manual"; import "std:env"
 
 heavy :: queue
 

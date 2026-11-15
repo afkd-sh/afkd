@@ -4,7 +4,7 @@
 // another, is one error at the call; a fail at load fails the load there; and a proc that
 // reads back the definition whose setting calls it is that definition's cycle, its chain
 // naming each proc the read goes through.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "std:env"
 
 probe :: proc() -> str {

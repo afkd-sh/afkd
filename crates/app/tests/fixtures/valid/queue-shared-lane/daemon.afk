@@ -8,8 +8,8 @@
 //@ triggers: interval fswatch
 
 import "afkd"
-import "service:fswatch"
-import "service:interval"
+import "svc:fswatch"
+import "svc:interval"
 
 heavy :: queue
 

@@ -5,7 +5,7 @@
 // conf pack, a std package that provides no agent kind, a parameter or a local, the call is a
 // call like any other, so the declaration is a constant: a top-level one runs the proc it
 // calls at load, and any other call is not known at load.
-import "afkd"; import "std:fs"; import "service:manual"
+import "afkd"; import "std:fs"; import "svc:manual"
 import "team"
 import "@local/notes"
 

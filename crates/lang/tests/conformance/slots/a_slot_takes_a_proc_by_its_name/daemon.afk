@@ -3,7 +3,7 @@
 // A slot takes the name of a proc of its type, its package's own or an imported one,
 // beside a proc written in place: a service's on_start, on_run and on_stop, a plugin
 // kind's hooks, and a schema instance's slot. The parameters' names are free.
-import "afkd"; import "service:manual"; import "service:fswatch"
+import "afkd"; import "svc:manual"; import "svc:fswatch"
 import "@test/kanban"; import "deploy"
 
 /// Builds the release and runs the tests.

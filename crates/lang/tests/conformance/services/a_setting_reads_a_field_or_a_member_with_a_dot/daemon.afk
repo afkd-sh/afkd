@@ -3,7 +3,7 @@
 // A setting reads with a dot what code does: a struct constant's field, a schema
 // instance's field and a package's member, a package constant's field among them, in
 // an interpolation too, beside a map key read with brackets.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "shared"
 
 Checkout :: struct { path: str, labels: map[str] }

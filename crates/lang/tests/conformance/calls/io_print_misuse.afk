@@ -3,7 +3,7 @@
 // `io.print` needs one string, `io.println` and `io.eprintln` take one or none, and none
 // returns a value, so each is a statement; a misspelt member is the std namespace's
 // no-member error.
-import "afkd"; import "service:manual"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:io"
 
 asker :: service(manual) {
   on_run proc(run: afkd.Run) {

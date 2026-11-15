@@ -3,7 +3,7 @@
 // A plugin's main worker kind is made by `<leaf>.agent(…)` and its other kinds by
 // `<leaf>.<kind>_agent(…)`, typed `<leaf>.Agent` and `<leaf>.<Kind>_Agent`, each taking its
 // manifest's settings and afkd's own as named arguments: an enum's member with a dot.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 import "@test/scribe"
 

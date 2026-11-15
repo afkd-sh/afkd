@@ -4,7 +4,7 @@
 // an error like every std namespace's, once, at the file's first use. A bare `int` or
 // `float` is the prelude's conversion, which needs no import, and so is the name a
 // misspelt bare one is offered.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 tally :: service(manual) {
   on_run proc(run: afkd.Run) {

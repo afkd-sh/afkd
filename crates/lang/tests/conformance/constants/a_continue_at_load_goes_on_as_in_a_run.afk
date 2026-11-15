@@ -3,7 +3,7 @@
 // A proc called at load runs `continue` as a run does: the constant it builds and the same
 // call made in the run print the same list, the skipped items left out of both, and a
 // `continue` in an inner loop leaves the outer loop running.
-import "afkd"; import "service:manual"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:str"
 
 LABELS :: [ "bug", "", "docs", "wip — 作業中", "", "日本語" ]
 

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 7.5, 4
-import "afkd"; import "service:webhook"
+import "afkd"; import "svc:webhook"
 
 REPOS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
 

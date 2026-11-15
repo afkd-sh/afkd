@@ -3,7 +3,7 @@
 // Each file of package main may declare its own `main`, local to that file: another
 // file of main that names it is told where it is.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

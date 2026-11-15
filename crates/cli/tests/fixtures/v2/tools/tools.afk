@@ -3,8 +3,8 @@
 // `v2.flag` first and `done.marker` on the next run, so both arms run before it stops.
 
 import "afkd"
-import "service:interval"
 import "std:env"
+import "svc:interval"
 
 say :: proc(line: str) {
   $ echo say: #{line}

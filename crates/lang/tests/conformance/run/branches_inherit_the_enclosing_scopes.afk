@@ -2,7 +2,7 @@
 // spec: 7.7, 15.1
 // Every branch runs inside the scopes around the `parallel`, so both print the value,
 // and the scope is gone after it.
-import "afkd"; import "service:manual"; import "std:env"
+import "afkd"; import "svc:manual"; import "std:env"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

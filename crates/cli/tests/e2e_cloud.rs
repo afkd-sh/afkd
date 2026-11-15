@@ -52,7 +52,7 @@ const QUIET: Duration = Duration::from_secs(3);
 
 /// A machine's own files: `ticker` starts with the daemon and appends a line to `ticks` in the
 /// home on every run; `spare`, `autostart false`, stays stopped. `@HOME@` is the home.
-const FILES: &str = r#"import "afkd"; import "service:interval"; import "service:manual"
+const FILES: &str = r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
 ticker :: service(interval) {
   every    300ms

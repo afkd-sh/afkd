@@ -5,7 +5,7 @@
 //@ triggers: interval
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 poll_digest :: service(interval) {
   every 30m

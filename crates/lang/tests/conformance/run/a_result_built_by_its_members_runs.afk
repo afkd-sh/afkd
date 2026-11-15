@@ -4,7 +4,7 @@
 // a list's item, runs as the result it builds: each match arm binds its value, `.ok(_)`
 // and `_` take theirs, `??` falls back on `.err`, and an enum's plain `ok` member is its
 // own.
-import "afkd"; import "service:manual"; import "std:io"
+import "afkd"; import "svc:manual"; import "std:io"
 
 Lookup :: struct {
   name: str,

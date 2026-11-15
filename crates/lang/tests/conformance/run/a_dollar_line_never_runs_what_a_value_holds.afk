@@ -3,7 +3,7 @@
 // A value that holds shell syntax reaches the command as one literal word: a command
 // substitution, backticks, a variable, a glob and a quote that tries to close the
 // quoting around it are each printed, and none of them runs.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

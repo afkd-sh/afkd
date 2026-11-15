@@ -2,7 +2,7 @@
 // spec: 6.4, 5.4
 // `??` on a `result[T, E]?` gives its right side on `nil` alone: an `.err` and an `.ok` are
 // kept whole, for a `match` or a second `??` to read, a map read's result too.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 lane_of :: proc(name: str) -> result[int, str]? {
   if name == "ops" {

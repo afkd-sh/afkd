@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.4, 14.8
 // A `time.Error` has one field, its `message`, as an `int.Error` has.
-import "afkd"; import "service:manual"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:time"
 
 stamp :: service(manual) {
   on_run proc(run: afkd.Run) {

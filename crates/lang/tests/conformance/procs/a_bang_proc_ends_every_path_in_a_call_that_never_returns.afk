@@ -4,7 +4,7 @@
 // that is a call typed `!`, `fail(…)` or a call of another `-> !` proc, by its name or
 // through a proc value, or in an `if`/`else`, a `match` or a `with` each of whose blocks
 // ends so.
-import "afkd"; import "std:env"; import "service:manual"
+import "afkd"; import "std:env"; import "svc:manual"
 
 Verdict :: enum { blocked, approved, rejected }
 

@@ -4,7 +4,7 @@
 // namespace's, and a bare `decode`, `decode_rows` or `encode` is an unknown name whose hint is
 // the std one, which names `json.decode` or `json.encode` too for a `decode` or an `encode`
 // when neither package is imported.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 prices :: service(manual) {
   on_run proc(run: afkd.Run) {

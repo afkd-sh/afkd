@@ -4,7 +4,7 @@
 // directly, through a proc parameter, from a constant, from a constant a proc built at
 // load, and from a struct field. The values are copied when `fn.partial` runs, so a change to
 // the local after it does not reach the proc.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "std:fn"
 
 Card :: struct { id: str, title: str }

@@ -4,7 +4,7 @@
 // brackets: a std type, a struct, an error type and a plugin worker kind's agent type do
 // not, in a written type or an agent's own reply type. A written reply type is JSON
 // data. A fault inside an agent's reply type is reported alone, at the fault.
-import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 import "@test/scribe"
 
 Repo :: struct { path: str }

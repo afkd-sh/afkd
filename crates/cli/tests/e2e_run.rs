@@ -25,7 +25,7 @@ use crate::common::*;
 #[test]
 fn daily_trigger_runs_on_the_scheduled_day_boundary() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:daily"
+        r#"import "afkd"; import "svc:daily"
 
 worker :: service(daily) {
   at       [ "13:00" ]
@@ -59,7 +59,7 @@ worker :: service(daily) {
 #[test]
 fn a_daily_target_after_a_spring_forward_runs_at_its_real_instant() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:daily"
+        r#"import "afkd"; import "svc:daily"
 
 nightly :: service(daily) {
   at "03:00"
@@ -98,7 +98,7 @@ nightly :: service(daily) {
 #[test]
 fn daily_and_hourly_run_only_on_their_day() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:daily"; import "service:hourly"
+        r#"import "afkd"; import "svc:daily"; import "svc:hourly"
 
 daily_wed :: service(daily) {
   at       "13:00"
@@ -204,7 +204,7 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
     }
 
     let dir = dir_with_config(
-        r#"import "afkd"; import "std:env"; import "std:git"; import "service:interval"
+        r#"import "afkd"; import "std:env"; import "std:git"; import "svc:interval"
 
 locked :: sandbox {
   network   []
@@ -317,7 +317,7 @@ fn with_sandbox_confines_commands_two_proc_levels_deep() {
     // The `on_run` once-guard keeps the marker set idempotent across however many
     // times the 200ms interval runs: only the first run enters the sandbox nest.
     let config = format!(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 locked :: sandbox {{
   network   []
@@ -441,7 +441,7 @@ fn for_wraps_sandbox_each_iteration() {
     // The `on_run` once-guard keeps the count stable across however many times the
     // 200ms interval runs: only the first run enters the `for`-wrapped sandbox nest.
     let config = format!(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 locked :: sandbox {{
   network   []
@@ -555,7 +555,7 @@ fn parallel_branches_are_sandboxes_two_distinct_policies() {
     // The `on_run` once-guard keeps the marker set idempotent across however many
     // times the 200ms interval runs: only the first run enters the parallel sandbox nest.
     let config = format!(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 pol_a :: sandbox {{
   network    []

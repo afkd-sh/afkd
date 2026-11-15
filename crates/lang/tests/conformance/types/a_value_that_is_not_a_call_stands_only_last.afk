@@ -4,7 +4,7 @@
 // line of a block whose value is used (§7.1); anywhere else it is §7.9's error. A proc
 // with no return type and a slot end on a statement, so a call there keeps its
 // unused-value warning.
-import "afkd"; import "std:str"; import "service:manual"
+import "afkd"; import "std:str"; import "svc:manual"
 
 double :: proc(n: int, urgent: bool) -> int {
   x := if urgent {

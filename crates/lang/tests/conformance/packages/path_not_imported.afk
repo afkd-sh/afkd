@@ -3,7 +3,7 @@
 // `path` is `std:path`'s (§14.18): without the import it is an error like every std
 // namespace's, and a bare `home` is an unknown name whose hint is the std one. A bare `abs`
 // or `join` names both packages that hold one.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 archive :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -3,7 +3,7 @@
 // Every definition form of §4.2's table, each used, with a struct type beside them:
 // a queue bare and with a body, a sandbox, an agent, a proc, a service, a schema and
 // an instance of it.
-import "afkd"; import "service:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"
 
 light :: queue
 heavy :: queue {

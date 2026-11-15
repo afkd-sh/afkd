@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.3
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {

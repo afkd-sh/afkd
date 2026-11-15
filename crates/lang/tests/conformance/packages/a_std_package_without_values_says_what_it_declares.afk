@@ -1,12 +1,12 @@
 // case: fail
 // spec: 3.4, 14
-// `service:webhook`, `service:fswatch` and `service:daily` declare types and kinds, no
+// `svc:webhook`, `svc:fswatch` and `svc:daily` declare types and kinds, no
 // values: a type written as a value, a member read off one, and the package itself as a
 // value each say what the package declares instead, under the name the file binds.
 import "afkd"
-import "service:fswatch"
-import "service:daily"
-import "service:webhook" as hook
+import "svc:fswatch"
+import "svc:daily"
+import "svc:webhook" as hook
 
 nightly :: service(daily) {
   at [ "02:00" ]

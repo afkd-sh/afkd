@@ -2,7 +2,7 @@
 // spec: 14.4
 // A lane named in a daemon config that declares no queue says so, and its hint declares
 // one by the name written.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 probe :: service(manual) {
   on_run proc(run: afkd.Run) {

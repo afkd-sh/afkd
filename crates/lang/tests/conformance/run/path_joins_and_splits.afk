@@ -4,7 +4,7 @@
 // empty parts, `base`, `dir` and `ext` take a path apart, and every character of a name is
 // kept. `abs` joins onto the directory a `$` line starts in, and `home` is the daemon's
 // `HOME`.
-import "afkd"; import "service:manual"; import "std:path"
+import "afkd"; import "svc:manual"; import "std:path"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

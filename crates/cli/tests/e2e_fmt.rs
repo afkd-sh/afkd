@@ -273,7 +273,7 @@ fn fmt_refuses_an_old_form_slot_and_leaves_the_file() {
     // that writes the proc in, rather than rewrite the file: every byte stays as written.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let old = "import \"afkd\"; import \"service:manual\"\n\n// 毎晩 ✓ 夜間ビルド\ngo :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ echo 日本 🚀\n  }\n}\n";
+    let old = "import \"afkd\"; import \"svc:manual\"\n\n// 毎晩 ✓ 夜間ビルド\ngo :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ echo 日本 🚀\n  }\n}\n";
     write(root, "d/old.afk", old);
     let (code, out, err) = afkd(root, &["fmt", "d/old.afk"]);
     assert_eq!((code, out.as_str()), (Some(1), ""), "stderr=\n{err}");
@@ -310,7 +310,7 @@ fn fmt_keeps_comments_inside_an_empty_list() {
 /// list laid out two to a line, and slot statements the printer would otherwise rewrite,
 /// an `sh("…")` call among them.
 const KEPT: &str = r#"// 夜間ビルド — the nightly build for 媒体 ✓
-import "service:interval"
+import "svc:interval"
 
 RETRIES :: 3 // tries before giving up
 

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 15.1
-import "afkd"; import "std:env"; import "service:manual"
+import "afkd"; import "std:env"; import "svc:manual"
 import "@test/kanban"
 
 jail  :: sandbox { network [ ] }

@@ -398,7 +398,7 @@ fn site(body: &str, rest: &str) -> String {
         out
     });
     format!(
-        "// case: run\nimport \"afkd\"; import \"service:manual\"\n\nsite :: service(manual) {{\n  \
+        "// case: run\nimport \"afkd\"; import \"svc:manual\"\n\nsite :: service(manual) {{\n  \
          on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n{rest}"
     )
 }
@@ -453,7 +453,7 @@ fn a_run_case_that_cannot_run_is_reported() {
     );
     assert_eq!(
         failures(
-            "// case: run\nimport \"afkd\"; import \"service:interval\"\n\nsite :: \
+            "// case: run\nimport \"afkd\"; import \"svc:interval\"\n\nsite :: \
                   service(interval) {\n  every 1h\n  on_run proc(run: afkd.Run) {\n    $ true\n  \
                   }\n}\n"
         ),
@@ -467,8 +467,8 @@ fn a_run_case_that_cannot_run_is_reported() {
         ]
     );
     let agent = site("$ true", "\nbuilder :: claude.agent(timeout=20m)\n").replace(
-        "import \"service:manual\"",
-        "import \"service:manual\"; import \"ai:claude\"",
+        "import \"svc:manual\"",
+        "import \"svc:manual\"; import \"ai:claude\"",
     );
     assert_eq!(
         failures(&agent),

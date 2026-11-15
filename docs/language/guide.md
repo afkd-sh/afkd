@@ -39,7 +39,7 @@ afkd reads its config from one entry file, `~/.config/afkd/daemon.afk`. If afkd 
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 hello :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -50,7 +50,7 @@ hello :: service(manual) {
 
 Line by line:
 
-- `import "service:manual"` brings in the `manual` trigger kind, and `import "afkd"` the runtime's types, such as `afkd.Run`. Nothing outside the keywords is available without an import, and each file imports what it uses.
+- `import "svc:manual"` brings in the `manual` trigger kind, and `import "afkd"` the runtime's types, such as `afkd.Run`. Nothing outside the keywords is available without an import, and each file imports what it uses.
 - `hello :: service(manual) { … }` declares a service named `hello`. The word in the parentheses is its trigger kind. A `manual` service runs only when you ask it to.
 - `on_run proc(run: afkd.Run) { … }` is a slot: the code that runs once per run. A slot is a setting whose value is a proc, and it writes its whole parameter list, here the run itself.
 - `$ echo hello from afkd` is a shell line. The rest of the line goes to the shell, and a failing command fails the run.
@@ -175,7 +175,7 @@ Full rules: [service settings](reference.md#102-service-settings), [lifecycle](r
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 hello :: service(manual) {
   work_dir "/tmp"
@@ -195,7 +195,7 @@ Run `afkd validate`, restart the daemon, and `afkd run hello` again. The startup
 
 ## 2. Triggers
 
-A service's trigger kind decides when it runs. The kind is the argument of `service(…)`, its settings sit flat in the body beside the service's own, and each kind is imported from its own package: `service(daily)` needs `import "service:daily"`.
+A service's trigger kind decides when it runs. The kind is the argument of `service(…)`, its settings sit flat in the body beside the service's own, and each kind is imported from its own package: `service(daily)` needs `import "svc:daily"`.
 
 afkd has seven trigger kinds built in: `interval`, `daily`, `hourly`, `monthly`, `fswatch`, `webhook` and `manual`. This chapter uses five of them on one task, a folder of notes kept in git at `/home/you/notes`. `hourly` and `monthly` work like `daily`, and the reference covers them.
 
@@ -340,12 +340,12 @@ The five services in one file. A constant, `NOTES`, holds the path they share. A
 
 ```afk
 import "afkd"
-import "service:daily"
-import "service:fswatch"
-import "service:interval"
-import "service:manual"
-import "service:webhook"
 import "std:env"
+import "svc:daily"
+import "svc:fswatch"
+import "svc:interval"
+import "svc:manual"
+import "svc:webhook"
 
 NOTES :: "/home/you/notes"
 
@@ -535,7 +535,7 @@ Full rules: [runtime and agent types](reference.md#28-runtime-and-agent-types), 
 
 ```afk
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 REPO :: "/home/you/src/app"
 
@@ -717,7 +717,7 @@ The nightly build from chapter 3, cut down to its tests. When they fail, `fixer`
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:daily"
+import "svc:daily"
 
 REPO :: "/home/you/src/app"
 
@@ -1099,9 +1099,9 @@ Chapter 4's config with its steps in procs. A second service, `verify`, runs the
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:daily"
-import "service:manual"
 import "std:fs"
+import "svc:daily"
+import "svc:manual"
 
 REPO :: "/home/you/src/app"
 
@@ -1317,9 +1317,9 @@ Full rules: [lists and maps](reference.md#23-lists-and-maps), [`for`](reference.
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:daily"
-import "service:manual"
 import "std:fs"
+import "svc:daily"
+import "svc:manual"
 
 REPO :: "/home/you/src/app"
 
@@ -1544,9 +1544,9 @@ Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [`with`](r
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:daily"
-import "service:manual"
 import "std:fs"
+import "svc:daily"
+import "svc:manual"
 
 REPO :: "/home/you/src/app"
 
@@ -1716,11 +1716,11 @@ For each check that failed, the fixer now works in a worktree. The check runs ag
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:daily"
-import "service:manual"
 import "std:env"
 import "std:fs"
 import "std:git"
+import "svc:daily"
+import "svc:manual"
 
 REPO :: "/home/you/src/app"
 
@@ -1952,11 +1952,11 @@ The checks run two at a time inside `build_jail`, each with colour codes off. Th
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:daily"
-import "service:manual"
 import "std:env"
 import "std:fs"
 import "std:git"
+import "svc:daily"
+import "svc:manual"
 
 REPO :: "/home/you/src/app"
 
@@ -2244,11 +2244,11 @@ The finished nightly build. `fix` now quotes the failing check's output to the f
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:daily"
-import "service:manual"
 import "std:env"
 import "std:fs"
 import "std:git"
+import "svc:daily"
+import "svc:manual"
 
 REPO :: "/home/you/src/app"
 
@@ -2445,7 +2445,7 @@ A run that needs the lane for one step, a build or a GPU job, need not put the w
 
 ```afk
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 heavy :: queue { capacity 2 }
 
@@ -2540,11 +2540,11 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 // build/services.afk: the fixer, nightly and verify
 import "afkd"
 import "ai:claude"
-import "service:daily"
-import "service:manual"
 import "std:env"
 import "std:fs"
 import "std:git"
+import "svc:daily"
+import "svc:manual"
 import "shared"
 
 fixer :: claude.agent(
@@ -3141,7 +3141,7 @@ Full rules: [structs](reference.md#25-structs), [lists and maps](reference.md#23
 
 ```text
 import "afkd"
-import "service:manual"
+import "svc:manual"
 import "ai:claude"
 reviewer :: claude.agent(
   timeout=20m, model="opus",
@@ -3167,7 +3167,7 @@ it writes:
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
+import "svc:manual"
 
 reviewer :: claude.agent(
   timeout=20m,
@@ -3240,9 +3240,9 @@ An uptime check. Every ten minutes it checks each site that is not muted, checks
 
 ```afk
 import "afkd"
-import "service:interval"
 import "std:fs"
 import "std:time"
+import "svc:interval"
 
 Tier :: enum { critical, best_effort }
 
@@ -3527,7 +3527,7 @@ A file can hold a job you run by hand and the services that run it for you. Save
 ```afk
 #!/usr/bin/env afkd
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 pull :: proc() {
   $ git -C ~/src/afkd pull --ff-only

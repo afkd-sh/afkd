@@ -3,7 +3,7 @@
 // `bool.` is `std:bool`'s (§14.9): without the import it is an error like every std
 // namespace's, once, at the file's first use. `bool` where a type is written is the type,
 // which needs no import.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 flags :: service(manual) {
   on_run proc(run: afkd.Run) {

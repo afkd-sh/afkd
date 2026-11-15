@@ -3,7 +3,7 @@
 // A proc returns its body's last expression: a `return` above it leaves early with its own
 // value, and a last `if`/`else`, `match` or `with` returns the value of the block that
 // runs, the `with`'s once its scope is torn down.
-import "afkd"; import "std:fs"; import "std:path"; import "service:manual"
+import "afkd"; import "std:fs"; import "std:path"; import "svc:manual"
 
 first_big :: proc(xs: list[int]) -> int {
   for x in xs {

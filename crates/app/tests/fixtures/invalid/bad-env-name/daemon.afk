@@ -4,7 +4,7 @@
 //@ span: 13:14-13:20
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 acme :: service(interval) {
   every 1h

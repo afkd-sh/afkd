@@ -2,7 +2,7 @@
 // spec: 14.10
 import "afkd"
 import "std:json"
-import "service:manual"
+import "svc:manual"
 import "ai:claude"
 
 Level :: enum { low, high }

@@ -2,7 +2,7 @@
 // spec: 12.6, 5.11
 // A slot written as a proc's name runs that proc as its code, and the proc's return
 // ends the slot. An instance's slot written as a proc's name calls that proc.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run build

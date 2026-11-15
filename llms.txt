@@ -485,7 +485,7 @@ service.
 import "afkd"
 import "ai:claude"
 import "ai:codex"
-import "service:daily"
+import "svc:daily"
 
 reviewer :: claude.agent(
   timeout=15m,
@@ -609,7 +609,7 @@ called inside.
 ```conf
 import "afkd"
 import "ai:claude"
-import "service:interval"
+import "svc:interval"
 
 REPO  :: "/srv/widgets"
 TRUST :: [ "/usr/", "/etc/ssl/" ]
@@ -726,10 +726,10 @@ not run.
 
 ```conf
 import "afkd"
-import "service:daily"
-import "service:fswatch"
-import "service:interval"
-import "service:manual"
+import "svc:daily"
+import "svc:fswatch"
+import "svc:interval"
+import "svc:manual"
 
 heavy :: queue { capacity 2 }
 light :: queue
@@ -900,9 +900,9 @@ in code and `$AFKD_SCRATCH_DIR` in a command or a prompt.
 ```conf
 import "afkd"
 import "ai:claude"
-import "service:daily"
 import "std:env"
 import "std:fs"
+import "svc:daily"
 
 REPO :: "/home/user/Projects/widgets"
 
@@ -961,10 +961,10 @@ nightly :: service(daily) {
 ## 8. Triggers
 
 The trigger kind is the argument of `service(…)`; its settings sit flat in the service
-block. Seven kinds are compiled in, each imported from its own package of the `service`
-collection — `interval` from `service:interval`, `hourly` from `service:hourly`, `daily`
-from `service:daily`, `monthly` from `service:monthly`, `manual` from `service:manual`,
-`fswatch` from `service:fswatch` and `webhook` from `service:webhook` — and an imported
+block. Seven kinds are compiled in, each imported from its own package of the `svc`
+collection — `interval` from `svc:interval`, `hourly` from `svc:hourly`, `daily`
+from `svc:daily`, `monthly` from `svc:monthly`, `manual` from `svc:manual`,
+`fswatch` from `svc:fswatch` and `webhook` from `svc:webhook` — and an imported
 plugin adds its own (issue trackers, below); any other is an error with a did-you-mean. A
 setting that takes one or more values is a `list`, written as its items with commas between
 them: `at "09:00", "17:30"`. One item needs nothing more (`at "09:00"`), a line ending in `,`
@@ -1056,14 +1056,14 @@ a scheduled run.
 
 ```conf
 import "afkd"
-import "service:daily"
-import "service:fswatch"
-import "service:hourly"
-import "service:interval"
-import "service:manual"
-import "service:monthly"
-import "service:webhook"
 import "std:env"
+import "svc:daily"
+import "svc:fswatch"
+import "svc:hourly"
+import "svc:interval"
+import "svc:manual"
+import "svc:monthly"
+import "svc:webhook"
 
 HOOK_SECRET :: env.get("DEPLOY_HOOK_SECRET") ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
 
@@ -1435,7 +1435,7 @@ value is never used, an `as` that renames nothing, and a service a script skips.
 
 ```conf
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 hello :: service(interval) {
   every 1h
@@ -1450,8 +1450,8 @@ hello :: service(interval) {
 
 ```conf
 import "afkd"
-import "service:daily"
 import "std:fs"
+import "svc:daily"
 
 backup :: service(daily) {
   at       "03:30"
@@ -1475,9 +1475,9 @@ backup :: service(daily) {
 
 ```conf
 import "afkd"
-import "service:interval"
 import "std:fs"
 import "std:time"
+import "svc:interval"
 
 vite :: service(interval) {
   every 5m
@@ -1568,8 +1568,8 @@ critic :: claude.agent(
 <!-- validate: file selfdev/pipeline.afk -->
 ```conf
 import "afkd"
-import "service:interval"
 import "std:fs"
+import "svc:interval"
 
 // Builds, then critiques, up to three times.
 task :: proc(run: afkd.Run) {

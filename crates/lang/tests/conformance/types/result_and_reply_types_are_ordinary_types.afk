@@ -1,6 +1,6 @@
 // case: check
 // spec: 5.10
-import "afkd"; import "std:fs"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "std:fs"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 builder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")

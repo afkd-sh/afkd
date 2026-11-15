@@ -3,7 +3,7 @@
 // A type named in PascalCase runs as the same type in Ada_Case would: another package's
 // struct, enum and alias are built, matched and walked under their qualified names, and a
 // local PascalCase struct is built and read, each declaration warned at once and nothing more.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 import "shared"
 

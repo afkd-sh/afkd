@@ -6,8 +6,8 @@
 // filesystem change, with no duplication.
 
 import "afkd"
-import "service:daily"
-import "service:fswatch"
+import "svc:daily"
+import "svc:fswatch"
 
 lint_and_test :: proc() {
   $ cargo fmt --check

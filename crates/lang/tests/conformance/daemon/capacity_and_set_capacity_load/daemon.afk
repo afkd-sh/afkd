@@ -1,6 +1,6 @@
 // case: check
 // spec: 11.1, 11.3
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 // 共有: the lane every card's run takes — two at once
 heavy :: queue { capacity 2 }

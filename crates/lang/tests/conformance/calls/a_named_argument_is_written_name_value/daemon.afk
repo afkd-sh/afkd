@@ -6,7 +6,7 @@
 // plugin action, a withable, the call that makes an agent or a session, and a call to either.
 import "afkd"
 import "std:json"
-import "service:manual"
+import "svc:manual"
 import "ai:claude"
 import "apps"
 import "@test/kanban"

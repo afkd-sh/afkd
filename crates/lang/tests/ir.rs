@@ -281,7 +281,7 @@ b :: claude.agent(
     );
 
     let program = ir_of(
-        r#"import "afkd"; import "service:monthly"
+        r#"import "afkd"; import "svc:monthly"
 
 m :: service(monthly) {
   day [ 1, first_mon, last ]
@@ -341,7 +341,7 @@ fn code_resolves_words_absence_and_instance_copies() {
     let installed = [provider(&root, "@test/kanban")];
     let dir = config_dir(&[(
         "daemon.afk",
-        r#"import "afkd"; import "std:env"; import "service:manual"
+        r#"import "afkd"; import "std:env"; import "svc:manual"
 
 import "@test/kanban"
 
@@ -569,7 +569,7 @@ fn a_package_imported_under_as_keeps_its_identity() {
     let dir = config_dir(&[
         (
             "daemon.afk",
-            r#"import "afkd"; import "service:manual"
+            r#"import "afkd"; import "svc:manual"
 import "clients/acme" as acme_client
 
 hello :: service(manual) {
@@ -582,7 +582,7 @@ hello :: service(manual) {
         ),
         (
             "clients/acme/acme.afk",
-            r#"import "afkd"; import "service:manual"
+            r#"import "afkd"; import "svc:manual"
 
 REGION :: "東京"
 
@@ -1077,7 +1077,7 @@ write :: proc(row: Row) {{
 fn env_get_folds_in_a_setting_and_stays_a_read_in_code() {
     // A setting and a parameter default are evaluated at load, so `env.get` reads then;
     // in code it is read when the line runs.
-    let src = r#"import "afkd"; import "std:env"; import "service:manual"
+    let src = r#"import "afkd"; import "std:env"; import "svc:manual"
 
 notify :: proc(repo: str, p := env.get("AFKD_U") ?? "x") {
   h := env.get("HOOK_#{repo}")
@@ -1176,7 +1176,7 @@ fn a_setting_reads_a_constant_key_with_brackets() {
     // A settings line reads a constant's key with brackets (§4.3), in an interpolation
     // too.
     let program = ir_of(
-        r##"import "afkd"; import "service:manual"
+        r##"import "afkd"; import "svc:manual"
 
 SITES :: { blog: { dir: "/srv/ブログ 📝 — 日本" }, "web-ui": { dir: "/srv/ui" } }
 
@@ -1203,7 +1203,7 @@ interpolated :: service(manual) {
 #[test]
 fn slot_parameters_are_locals_and_a_listed_scratch_dir_is_dropped() {
     let program = ir_of(
-        r##"import "afkd"; import "service:fswatch"
+        r##"import "afkd"; import "svc:fswatch"
 
 BASE :: "/srv/ünïcödé"
 
@@ -1272,7 +1272,7 @@ w :: service(fswatch) {
 #[test]
 fn a_slot_naming_a_proc_holds_the_procs_code() {
     let program = ir_of(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 ship :: service(manual) {
   work_dir "/srv/アプリ"
@@ -1372,7 +1372,7 @@ t :: proc() {
 #[test]
 fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
-        r#"import "afkd"; import "std:env"; import "service:manual"; import "ai:claude"
+        r#"import "afkd"; import "std:env"; import "svc:manual"; import "ai:claude"
 
 big :: queue { capacity 9223372036854775807 + 1 }
 
@@ -1403,7 +1403,7 @@ site :: service(manual) {
 #[test]
 fn a_struct_is_a_value_at_load_and_a_map_in_code() {
     let program = ir_of(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 Repo :: struct { path: str, branch: str }
 
@@ -1440,7 +1440,7 @@ site :: service(manual) {
 #[test]
 fn a_destructuring_and_a_discard_lower_with_none_for_each_underscore() {
     let program = ir_of(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 split :: proc(s: str) -> (str, str) {
   return s, "日本 x"
@@ -1503,7 +1503,7 @@ site :: service(manual) {
 fn compound_durations_build_in_settings_calls_and_jitter() {
     // Wherever a duration goes, a compound builds to the milliseconds its parts add up to.
     let program = ir_of(
-        r#"import "afkd"; import "service:interval"; import "ai:claude"
+        r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
 brownout :: service(interval) {
   every 4m30s~7m
@@ -1614,7 +1614,7 @@ fn constant_reads_fold_and_optional_reads_do_not() {
     // constant is its value, and every read the checker types `V?` stays a read for the
     // run, `nil` when missing.
     let program = ir_of(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
@@ -1679,7 +1679,7 @@ fn a_parenthesized_package_constant_read_folds() {
     let dir = config_dir(&[
         (
             "daemon.afk",
-            r#"import "afkd"; import "service:manual"; import "apps"
+            r#"import "afkd"; import "svc:manual"; import "apps"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -1739,7 +1739,7 @@ daemon.afk:10:21: error: constant map apps.SITES has no key "shop"
 #[test]
 fn a_dollar_value_lowers_to_a_shell_expression() {
     let program = ir_of(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 tests :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test \
@@ -1788,7 +1788,7 @@ fn a_dollar_lines_options_lower_to_named_arguments() {
     // As a statement and as a value, each option is the named argument it sets, in the order
     // written, beside the command's own parts.
     let program = ir_of(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 LONG :: 1h
 
@@ -1837,7 +1837,7 @@ fn a_fail_in_an_expression_lowers_to_a_fail_expression() {
     // Inside an expression `fail(…)` is its own form (lang-v2 §7.10); on a line of its
     // own, parenthesized or not, it stays the statement.
     let program = ir_of(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -1906,7 +1906,7 @@ fn bare_and_bracketed_settings_lists_build_the_same() {
 #[test]
 fn a_lone_value_of_a_list_key_is_a_list_of_one_and_a_list_stays_one() {
     let program = ir_of(
-        r#"import "afkd"; import "service:fswatch"; import "service:monthly"
+        r#"import "afkd"; import "svc:fswatch"; import "svc:monthly"
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
 

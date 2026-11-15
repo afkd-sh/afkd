@@ -3,7 +3,7 @@
 // A sandbox's `memory` and `swap` are size strings counted in 1024s, a constant's too.
 // Each is a ceiling: an inner `with sandbox(…)` can only lower the service's, and `swap
 // "0"` allows no swap at all.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 TIGHT :: "512M"
 

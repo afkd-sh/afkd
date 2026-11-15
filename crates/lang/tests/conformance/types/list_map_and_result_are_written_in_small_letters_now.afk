@@ -4,7 +4,7 @@
 // field, an item, a return, a typed agent's reply, an alias or json.decode's type, each is
 // the one error at its word, and the file is checked on as if it said `list`, `map` or
 // `result`. As names `list`, `map` and `result` stay free, for a local as for anything else.
-import "afkd"; import "service:manual"; import "ai:claude"; import "std:json"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:json"
 
 Card :: struct {
   labels: List[str], // error: List is list now // hint: write list

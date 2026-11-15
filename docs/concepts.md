@@ -23,7 +23,7 @@ A config with no service loads fine and supervises nothing.
 
 ```conf
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 nightly_report :: service(daily) {
   at "02:00"
@@ -212,8 +212,8 @@ Here is all of that in one config: a **service**, the **trigger** that runs it, 
 ```conf
 import "afkd"
 import "ai:claude"
-import "service:daily"
 import "std:git"
+import "svc:daily"
 
 upgrader :: claude.agent(permission_mode=.auto)
 

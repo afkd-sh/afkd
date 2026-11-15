@@ -1,7 +1,7 @@
 // case: run
 // spec: 6.2
 // A duration sum past the 64-bit range of milliseconds fails the run.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

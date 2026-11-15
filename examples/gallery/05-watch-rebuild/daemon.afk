@@ -11,7 +11,7 @@
 // once the tree falls quiet. The run slot receives the paths that changed.
 
 import "afkd"
-import "service:fswatch"
+import "svc:fswatch"
 
 rebuild_docs :: service(fswatch) {
   // An entry may name a single FILE as well as a directory: `README.md` here is

@@ -3,7 +3,7 @@
 // `!` is a return type only: it stands alone after the `->` of a proc or a proc type, and
 // anywhere else a type is written it is one error, a slot's type and a reply type's
 // included. It is never optional, and neither `!` nor `never` is a reserved word.
-import "afkd"; import "service:manual"; import "ai:claude"
+import "afkd"; import "svc:manual"; import "ai:claude"
 
 Job :: struct {
   name: str,

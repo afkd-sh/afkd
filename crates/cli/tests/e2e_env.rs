@@ -16,7 +16,7 @@ use crate::common::*;
 #[test]
 fn env_get_reads_the_daemons_environment_in_a_constant_a_setting_and_code() {
     let dir = dir_with_config(
-        r##"import "afkd"; import "std:env"; import "service:interval"
+        r##"import "afkd"; import "std:env"; import "svc:interval"
 
 C :: env.get("AFKD_E2E_SET") ?? "-"
 
@@ -71,7 +71,7 @@ fn os_which_searches_the_path_the_service_env_sets() {
     let deploy = bin.join("deploy-tool");
     write_executable(&deploy, "#!/bin/sh\n");
     let dir = dir_with_config(&format!(
-        r#"import "afkd"; import "std:os"; import "service:interval"
+        r#"import "afkd"; import "std:os"; import "svc:interval"
 
 worker :: service(interval) {{
   every 100ms

@@ -11,7 +11,7 @@
 // branch when the command failed.
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 // Runs `cmd` bounded by `limit`, and fails when it does not succeed.
 check :: proc(cmd: str, limit: duration) {

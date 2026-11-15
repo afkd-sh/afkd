@@ -6,7 +6,7 @@
 // whether some or every item does. On an empty list none calls its proc. A composed proc runs
 // its first proc, then its second on what the first gave, through `fn.map` and directly, and a
 // std value is a proc too.
-import "afkd"; import "service:manual"; import "std:fn"; import "std:int"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "std:str"
 
 Card :: struct { title: str, age: int, rank: float }
 

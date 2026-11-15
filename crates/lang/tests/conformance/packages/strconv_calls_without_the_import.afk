@@ -2,7 +2,7 @@
 // spec: 3.4, 14.9
 // Without an import, `strconv.parse_int(…)` and `strconv.parse_float(…)` are still the
 // calls' errors, whose hints write their replacements.
-import "afkd"; import "service:manual"; import "std:int"
+import "afkd"; import "svc:manual"; import "std:int"
 
 tally :: service(manual) {
   on_run proc(run: afkd.Run) {

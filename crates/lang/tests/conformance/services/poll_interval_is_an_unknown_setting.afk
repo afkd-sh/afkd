@@ -5,7 +5,7 @@
 // `every`, where the schema has it. On `interval` the written key stands for the
 // required `every`, so the block gets the one error, not a second one for the missing key.
 import "afkd"
-import "service:interval"
+import "svc:interval"
 import "@test/kanban"
 
 KANBAN_BOARD   :: "b0ard1d"

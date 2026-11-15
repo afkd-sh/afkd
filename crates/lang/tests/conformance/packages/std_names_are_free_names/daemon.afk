@@ -4,7 +4,7 @@
 // and kinds, in files that do not import those packages, and `afkd`, in a file that does
 // not import it: all clean.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 import "git"
 
 daemon_of :: proc(fs: str, env: map[str], time: int) -> str {

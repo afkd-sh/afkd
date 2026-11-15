@@ -3,7 +3,7 @@
 // A named-only parameter `fn.partial` leaves unset stays in the partial's type as the proc
 // writes it, its default included: a call through the partial that leaves it out takes the
 // default, and one may set it by name, an enum's member by its shorthand.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "std:fn"
 
 Effort :: enum { low, high }

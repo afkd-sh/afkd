@@ -1,7 +1,7 @@
 // case: fail
 // spec: 15.2
 // Each withable takes its own argument: a sandbox, a revision, a map of variables, a lane.
-import "afkd"; import "std:env"; import "std:git"; import "service:manual"
+import "afkd"; import "std:env"; import "std:git"; import "svc:manual"
 
 REPO :: "/srv/afkd"
 

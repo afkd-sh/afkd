@@ -1,7 +1,7 @@
 // case: run
 // spec: 7.5
 // `break` leaves the innermost `for` alone.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -5,7 +5,7 @@
 // the name its hint writes, so the file's other uses report their own fixes. Both in one
 // file are also one package imported twice.
 import "core" // error: "core" is "afkd" now // hint: write import "afkd"
-import "service:manual"
+import "svc:manual"
 
 import "apps"
 import "both"

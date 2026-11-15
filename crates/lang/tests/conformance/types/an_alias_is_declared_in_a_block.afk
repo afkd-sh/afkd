@@ -2,7 +2,7 @@
 // spec: 5.12, 4.4
 // An alias declared in a block is a local definition: it names its type in that block and
 // the blocks inside it, a proc type's as well as a list's, and its values are the type's.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 positive :: proc(n: int) -> bool {
   n > 0

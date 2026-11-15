@@ -4,7 +4,7 @@
 // import, whose hint is the `ai` import to write in its place, `as` and all. The import
 // still binds the kind's package, so the agents of both kinds, a typed one, its session and
 // its call's result report nothing more.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "vendor:claude" // error: "vendor:claude" is "ai:claude" now // hint: write import "ai:claude"
 import "vendor:codex" as cx // error: "vendor:codex" is "ai:codex" now // hint: write import "ai:codex" as cx
 

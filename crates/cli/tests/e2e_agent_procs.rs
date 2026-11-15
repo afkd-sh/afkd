@@ -361,7 +361,7 @@ fn service(name: &str, settings: &str, body: &str) -> String {
 
 /// The imports a daemon config of services and agents takes.
 const DAEMON_IMPORTS: &str =
-    "import \"afkd\"; import \"service:interval\"; import \"ai:claude\"; import \"std:io\"; \
+    "import \"afkd\"; import \"svc:interval\"; import \"ai:claude\"; import \"std:io\"; \
      import \"std:fn\"\n";
 
 /// Asserts what the served agent's `calls NAME` got back: each tool's description, its

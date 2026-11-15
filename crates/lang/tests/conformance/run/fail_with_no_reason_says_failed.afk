@@ -1,7 +1,7 @@
 // case: run
 // spec: 7.10
 // `fail()` with no reason fails the run as `failed`.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

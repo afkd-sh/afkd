@@ -4,7 +4,7 @@
 // name is an argument error, a plugin kind's `effort` noted as claude's and codex's, and an
 // effort word the kind has not, the other kind's effort, a timeout of no time and a second
 // positional argument are each an error.
-import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/scribe"
 

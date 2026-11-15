@@ -1,4 +1,4 @@
-import "service:daily" // error: "daily" is both a top-level name of package jobs and a name imported in this file // note: the declaration is here (jobs/jobs.afk:3) // hint: rename the declaration, or import the std package under another name: import "service:daily" as std_daily
+import "svc:daily" // error: "daily" is both a top-level name of package jobs and a name imported in this file // note: the declaration is here (jobs/jobs.afk:3) // hint: rename the declaration, or import the std package under another name: import "svc:daily" as std_daily
 
 daily :: proc() {
   $ echo 毎日

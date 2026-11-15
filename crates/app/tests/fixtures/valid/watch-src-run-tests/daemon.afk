@@ -5,7 +5,7 @@
 //@ triggers: fswatch
 
 import "afkd"
-import "service:fswatch"
+import "svc:fswatch"
 
 test_on_change :: service(fswatch) {
   paths    "src"

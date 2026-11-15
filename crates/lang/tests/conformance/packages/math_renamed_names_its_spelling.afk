@@ -2,7 +2,7 @@
 // spec: 3.4, 14.15
 // Under `as`, the std hint for a bare `abs` names the file's own spelling, and the default
 // name is no longer bound.
-import "afkd"; import "service:manual"; import "std:math" as numbers
+import "afkd"; import "svc:manual"; import "std:math" as numbers
 
 ledger :: service(manual) {
   on_run proc(run: afkd.Run) {

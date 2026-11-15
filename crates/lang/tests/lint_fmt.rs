@@ -41,7 +41,7 @@ fn lint_tree_lints_an_in_memory_tree() {
     // order puts the type's finding, two lines up, after the others in its file.
     let long = format!("// 夜間ビルド {}", "日".repeat(92));
     let daemon = format!(
-        "import \"afkd\"; import \"service:manual\"\nimport \"jobs\"\n\n{long}\n\n\
+        "import \"afkd\"; import \"svc:manual\"\nimport \"jobs\"\n\n{long}\n\n\
          DeployTarget :: struct {{\n  path: str,\n}}\n\nnotes :: service(manual) {{\n  \
          on_run proc(run: afkd.Run) {{\n    // fmt: on\n    sh(\"echo 媒体 ✓\")\n    \
          target := DeployTarget{{ path: \"/srv/リポ\" }}\n    jobs.ship(target.path)\n  }}\n}}\n"
@@ -81,7 +81,7 @@ fn lint_tree_takes_skipped_service_from_the_by_hand_pass() {
     // hand skips the service once.
     let found = lint(&[(
         "daemon.afk",
-        "import \"afkd\"; import \"service:manual\"\n\nmain :: proc() {\n  $ echo 日本\n}\n\n\
+        "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc() {\n  $ echo 日本\n}\n\n\
          tick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 工作\n  }\n}\n",
     )]);
     assert_eq!(

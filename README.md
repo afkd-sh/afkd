@@ -67,8 +67,8 @@ tests and opens a pull request once they pass; a week with nothing to bump ends 
 ```conf
 import "afkd"
 import "ai:claude"
-import "service:daily"
 import "std:git"
+import "svc:daily"
 
 upgrader :: claude.agent(permission_mode=.auto)
 
@@ -134,7 +134,7 @@ needs no credentials and cannot fail:
 
 ```conf
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 welcome :: service(interval) {
   every 1h

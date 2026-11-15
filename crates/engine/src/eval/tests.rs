@@ -318,12 +318,12 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
 /// `daemon.afk` holding service `site`, whose `on_run` is `body`, then `rest`, with
 /// the std imports they use on its first line.
 fn service(body: &str, rest: &str) -> String {
-    let mut imports = vec!["afkd", "service:manual"];
+    let mut imports = vec!["afkd", "svc:manual"];
     for (path, uses) in [
-        ("service:interval", ["service(interval)"].as_slice()),
-        ("service:daily", &["service(daily)"]),
-        ("service:hourly", &["service(hourly)"]),
-        ("service:monthly", &["service(monthly)"]),
+        ("svc:interval", ["service(interval)"].as_slice()),
+        ("svc:daily", &["service(daily)"]),
+        ("svc:hourly", &["service(hourly)"]),
+        ("svc:monthly", &["service(monthly)"]),
         ("std:fs", &["fs."]),
         ("std:git", &["git."]),
         ("std:env", &["env."]),
@@ -4046,7 +4046,7 @@ fn a_slot_naming_a_proc_runs_it_in_the_services_sandbox_and_work_dir() {
     // ends the slot.
     let h = Harness::files(&[(
         "daemon.afk",
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 jail :: sandbox {
   network    []
@@ -4095,7 +4095,7 @@ fn a_sandboxed_command_reaches_the_dirs_a_setting_computes_at_load() {
     // scratch dir.
     let h = Harness::files(&[(
         "daemon.afk",
-        r##"import "afkd"; import "service:manual"
+        r##"import "afkd"; import "svc:manual"
 import "std:env"
 import "std:os"
 
@@ -4168,7 +4168,7 @@ site :: service(manual) {
 fn changes_reach_an_fswatch_slot() {
     let h = Harness::files(&[(
         "daemon.afk",
-        r#"import "afkd"; import "service:fswatch"
+        r#"import "afkd"; import "svc:fswatch"
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
@@ -4239,7 +4239,7 @@ fn a_scripts_arguments_reach_its_main() {
 fn the_request_reaches_a_webhook_slot() {
     let h = Harness::files(&[(
         "daemon.afk",
-        r#"import "afkd"; import "service:webhook"
+        r#"import "afkd"; import "svc:webhook"
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
@@ -5756,7 +5756,7 @@ fn a_plugin_reply_holds_its_value_and_declared_fields() {
 /// runs it.
 const STD_IMPORTS_EXAMPLE: &str = r##"import "afkd"
 import "std:fs"
-import "service:daily"
+import "svc:daily"
 
 site :: service(daily) {
   at [ "02:00" ]
@@ -9644,7 +9644,7 @@ impl Harness {
 
 /// `daemon.afk` importing `@test/kanban`, with proc `ping` calling `kanban.note` and
 /// service `digest`, of no plugin's kind, calling it from `on_run` and then `ping()`.
-const DIGEST: &str = r#"import "afkd"; import "service:manual"
+const DIGEST: &str = r#"import "afkd"; import "svc:manual"
 
 import "@test/kanban"
 
@@ -9697,7 +9697,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
 fn a_failed_per_call_action_is_an_error_and_unused_is_dropped() {
     let h = Harness::files(&[(
         "daemon.afk",
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 import "@test/kanban"
 
@@ -9815,7 +9815,7 @@ fn a_returning_actions_handle_reads_as_a_received_one() {
 fn a_returning_action_is_ok_of_its_handle_or_err_of_its_error() {
     // Over the per-call seam: an ok call reads through `match` and `??`; a refused one is
     // `.err` with the plugin's text, and `??` takes its fallback.
-    let program = r#"import "afkd"; import "service:manual"
+    let program = r#"import "afkd"; import "svc:manual"
 
 import "@test/kanban"
 

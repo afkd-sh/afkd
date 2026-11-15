@@ -3,7 +3,7 @@
 // `any` stops at the first item that passes, `all` at the first that does not, and `find` at
 // the first that passes: the proc is never called on the items after it, so its `fail` on
 // them never happens and the run goes on.
-import "afkd"; import "service:manual"; import "std:fn"
+import "afkd"; import "svc:manual"; import "std:fn"
 
 /// Whether `n` is above 1, said as it is checked; past 3 it fails.
 check :: proc(n: int) -> bool {

@@ -1,6 +1,6 @@
 import "afkd"
 import "ai:claude"
-import "service:interval"
+import "svc:interval"
 
 reviewer :: claude.agent(model="sonnet")
 

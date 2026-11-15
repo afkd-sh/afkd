@@ -2,7 +2,7 @@
 // spec: 3.4, 14.19
 // Under `import "std:str" as text`, the name `str` is free again: a local, a parameter and
 // a struct's field all read as written.
-import "afkd"; import "service:manual"; import "std:str" as text
+import "afkd"; import "svc:manual"; import "std:str" as text
 
 Label :: struct {
   str: str,

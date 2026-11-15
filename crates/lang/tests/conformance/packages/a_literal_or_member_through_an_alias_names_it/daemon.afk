@@ -4,7 +4,7 @@
 // wrote it, with a note that writes out the type it stands for and where it is declared: a
 // missing field, an unknown field, a member that is not one, through a package too, and an
 // alias of an alias. A literal or a member written with no alias reads as before.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "shared"
 
 Verdict :: enum { yes, no, failed(int) }

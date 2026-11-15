@@ -5,7 +5,7 @@
 // declared, in a proc and in a constant's value, where only constants are. A bare name that
 // is no field of the struct is the error a written one gets, and its value is typed as any
 // field value is.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 Check :: struct { name: str, ok: bool, log: str }
 

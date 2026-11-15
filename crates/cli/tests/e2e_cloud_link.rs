@@ -25,7 +25,7 @@ const MARKER: &str = "cloud-marker-7f3a-監視";
 
 /// The machine's own files: `ticker` writes `ticks`, and its `jobs` package writes
 /// `disk-jobs`. A joined daemon runs neither.
-const OWN_DAEMON: &str = r#"import "afkd"; import "service:interval"
+const OWN_DAEMON: &str = r#"import "afkd"; import "svc:interval"
 import "jobs"
 
 ticker :: service(interval) {
@@ -39,7 +39,7 @@ ticker :: service(interval) {
 "#;
 
 /// The machine's own `jobs` package.
-const OWN_JOBS: &str = r#"import "afkd"; import "service:interval"
+const OWN_JOBS: &str = r#"import "afkd"; import "svc:interval"
 
 writer :: service(interval) {
   every    300ms
@@ -53,7 +53,7 @@ writer :: service(interval) {
 
 /// A configuration's `daemon.afk`, importing the configuration's own `jobs`: `cloud_ticker` writes
 /// `cloud-ticks`, and keeps every run.
-const CLOUD_DAEMON: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_DAEMON: &str = r#"import "afkd"; import "svc:interval"
 import "jobs"
 
 // @MARKER@ — the configuration's own config
@@ -69,7 +69,7 @@ cloud_ticker :: service(interval) {
 "#;
 
 /// The configuration's `jobs` package: its `writer` writes `cloud-jobs`.
-const CLOUD_JOBS: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_JOBS: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — ジョブ
 writer :: service(interval) {
@@ -84,7 +84,7 @@ writer :: service(interval) {
 
 /// A configuration whose `long` service runs one build at a time: it writes `started`, waits for
 /// the file `gate`, then writes `@END@`. `@EXTRA@` is more of the file.
-const CLOUD_LONG: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_LONG: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@
 long :: service(interval) {
@@ -111,7 +111,7 @@ added :: service(interval) {
 
 /// Two services on the lane `pair`, two places wide, due together: each run writes its name to
 /// `started`, then waits for the file `gate`.
-const CLOUD_PAIR: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_PAIR: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — two at once
 pair :: queue { capacity 2 }
@@ -687,7 +687,7 @@ fn a_machine_runs_both_services_due_together_on_lanes_that_allow_both() {
 /// there, and whose `triage`, an `@local/inbox` poller on the same lane, beats every second and
 /// works on each issue dropped in `inbox`: its run deletes the issue's file and writes its name to
 /// `triaged`.
-const CLOUD_TRIAGE: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_TRIAGE: &str = r#"import "afkd"; import "svc:interval"
 import "@local/inbox"
 
 // @MARKER@ — 仕分け, one lane for the holder and the poller
@@ -892,7 +892,7 @@ fn a_runs_queue_wait_start_and_end_each_send_its_line_and_its_trace_follows() {
 }
 
 /// A configuration whose `broken`, run by hand, fails until the file `cloud-fixed` is there.
-const CLOUD_BROKEN: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_BROKEN: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 失败 until cloud-fixed is there
 broken :: service(interval) {
@@ -1013,7 +1013,7 @@ fn a_failing_services_line_tells_its_failures_and_next_try_until_a_run_ends_ok()
 
 /// A configuration whose `stepper` builds in the proc `build_step`, whose `$` line writes
 /// `stepping` and waits for the file `gate`.
-const CLOUD_STEPS: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_STEPS: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 段階
 build_step :: proc() {
@@ -1128,7 +1128,7 @@ fn a_link_opened_again_mid_run_is_sent_the_steps_still_open_right_after_the_line
 /// A configuration's `daemon.afk` as `@NAME@`: its `builder`, on its own lane `heavy` of one and
 /// in the working dir its configuration gives it, writes `@NAME@/builder` to `started` and its
 /// working dir to `@NAME@-pwd`, then waits for the file `gate`. `@EXTRA@` is more of the file.
-const CLOUD_LANED: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_LANED: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 重い, the lane @NAME@'s builds take turns on
 heavy :: queue { capacity 1 }
@@ -1363,7 +1363,7 @@ required = true
 "#;
 
 /// A configuration's `daemon.afk`: its `poster` notes the configuration's name on the board.
-const CLOUD_POSTER: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_POSTER: &str = r#"import "afkd"; import "svc:interval"
 import "@acme/kanban"
 
 // @MARKER@ — @NAME@
@@ -1543,8 +1543,8 @@ poster :: service(interval) {
 fn apart(name: &str, every: &str) -> [(&'static str, String); 2] {
     let daemon = CLOUD_LANED
         .replacen(
-            "import \"service:interval\"",
-            "import \"service:interval\"\nimport \"@acme/kanban\"",
+            "import \"svc:interval\"",
+            "import \"svc:interval\"\nimport \"@acme/kanban\"",
             1,
         )
         .replace("every     200ms", &format!("every     {every}"))
@@ -1741,7 +1741,7 @@ fn a_machine_in_two_configurations_runs_each_apart_and_reloads_and_drops_each_al
 
 /// A configuration of two `builder` copies: each run writes `builder.<copy>` to `started`, then
 /// waits for the file `gate-<copy>`.
-const CLOUD_COPIES: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_COPIES: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 二つの写し
 builder :: service(interval) {
@@ -1756,7 +1756,7 @@ builder :: service(interval) {
 "#;
 
 /// A configuration whose `ticker` writes `ops-ticks`.
-const CLOUD_OPS: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_OPS: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 運用
 ticker :: service(interval) {
@@ -1862,7 +1862,7 @@ fn a_share_change_lets_the_leaving_copys_run_finish_and_keeps_the_rest_running()
 
 /// A configuration of two `builder` copies, each run writing `builder.<copy>` to `copies`, and
 /// a one-instance `triage` writing `triage-ticks`.
-const CLOUD_SPREAD: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_SPREAD: &str = r#"import "afkd"; import "svc:interval"
 
 // @MARKER@ — 二台に分ける
 builder :: service(interval) {
@@ -1964,7 +1964,7 @@ fn two_machines_in_one_configuration_each_run_their_own_copies() {
 // --- a joined machine installs the plugins its configuration imports ---
 
 /// A conf pack's `jobs.afk`: its `packer` writes `@TICKS@`.
-const PACK_JOBS: &str = r#"import "afkd"; import "service:interval"
+const PACK_JOBS: &str = r#"import "afkd"; import "svc:interval"
 
 // ジョブ — the pack's own service
 packer :: service(interval) {
@@ -1979,7 +1979,7 @@ packer :: service(interval) {
 
 /// A configuration's `daemon.afk` importing the plugin `@PLUGIN@`, beside a `cloud_ticker`
 /// writing `@TICKS@`.
-const CLOUD_IMPORTING: &str = r#"import "afkd"; import "service:interval"
+const CLOUD_IMPORTING: &str = r#"import "afkd"; import "svc:interval"
 import "@PLUGIN@"
 
 // @MARKER@ — a configuration importing a plugin

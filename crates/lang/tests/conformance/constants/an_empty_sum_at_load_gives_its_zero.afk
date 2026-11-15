@@ -5,7 +5,7 @@
 // call gives the list, followed through untyped locals, constants and type aliases. T, F, S
 // and D are summed at load and total(), added([ ]), sums() and math.sum(none()) in the run,
 // so the two lines agree.
-import "afkd"; import "service:manual"; import "std:math"
+import "afkd"; import "svc:manual"; import "std:math"
 
 Cents :: int
 Costs :: list[float]

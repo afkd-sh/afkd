@@ -2,7 +2,7 @@
 // spec: 14.1
 // `exec` passes each item as one argument, byte for byte: a space, a `$`, a `;`, nothing
 // at all; none of it is the shell's.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

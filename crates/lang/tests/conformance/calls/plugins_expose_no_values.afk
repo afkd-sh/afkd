@@ -4,7 +4,7 @@
 // service of the plugin's own kind or not. Passed for an action parameter with a
 // manifest default, it names the default to fall back on; anywhere else it says to
 // pass the data in. A plugin that declares nothing has no values either.
-import "afkd"; import "service:interval"
+import "afkd"; import "svc:interval"
 import "@test/kanban"
 import "@acme/ghost"
 

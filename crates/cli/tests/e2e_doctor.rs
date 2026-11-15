@@ -39,7 +39,7 @@ const PASSWORD: &str = "s3cret";
 /// kinds means the compared bytes carry the renderer's aligned label/target/detail columns —
 /// rows of unequal label width, one with a `→` target and two without — rather than one
 /// trivial line.
-const LUNCHBOX: &str = r#"import "afkd"; import "service:interval"
+const LUNCHBOX: &str = r#"import "afkd"; import "svc:interval"
 poster :: claude.agent(
   model="opus",
   skills=[ "@afkd/telegram/telegram" ],
@@ -268,7 +268,7 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
 #[test]
 fn doctor_flags_a_memory_sandbox_it_cannot_vouch_for() {
     let bin = stub_bin_dir();
-    let main = r#"import "afkd"; import "service:manual"
+    let main = r#"import "afkd"; import "svc:manual"
 
 tight :: sandbox {
   network   []

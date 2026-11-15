@@ -289,7 +289,7 @@ heavy :: queue {
 
 #[test]
 fn a_slot_naming_a_proc_stays_on_one_line_lined_up() {
-    let before = r#"import "afkd"; import "service:manual"; import "deploy"
+    let before = r#"import "afkd"; import "svc:manual"; import "deploy"
 
 ship :: service(manual) {
   work_dir "/srv/app"
@@ -307,7 +307,7 @@ site :: service(manual) {
 }
 "#;
     let after = r#"import "afkd"
-import "service:manual"
+import "svc:manual"
 import "deploy"
 
 ship :: service(manual) {
@@ -503,18 +503,18 @@ RELEASE :: "v1.2.0"
 
 #[test]
 fn std_imports_sort_first_then_packages_then_plugins() {
-    // A std import keeps its `as`; `core` sorts before `service:webhook` and that before
-    // `std:fs`, as their paths do, and two imports on one line split onto their own.
+    // A std import keeps its `as`; `afkd` sorts before `std:fs` and that before
+    // `svc:webhook`, as their paths do, and two imports on one line split onto their own.
     let before = r#"import "@acme/kanban"; import "shared"
-import "service:webhook" as hook
+import "svc:webhook" as hook
 import "lib/日本" // vendored
 import "std:fs" as std_fs
 import "afkd"
 RELEASE :: "v1.2.0"
 "#;
     let after = r#"import "afkd"
-import "service:webhook" as hook
 import "std:fs" as std_fs
+import "svc:webhook" as hook
 import "lib/日本" // vendored
 import "shared"
 import "@acme/kanban"
@@ -546,14 +546,14 @@ fn settings_values_align_in_a_run() {
 #[test]
 fn a_jitter_range_prints_lo_tilde_hi() {
     // §2.6: the spaces around `~` drop, and the aligned run keeps its column.
-    let before = "import \"service:interval\"
+    let before = "import \"svc:interval\"
 
 brownout :: service(interval) {
   every 4m ~ 7m
   catch_up true
 }
 ";
-    let after = "import \"service:interval\"
+    let after = "import \"svc:interval\"
 
 brownout :: service(interval) {
   every    4m~7m
@@ -570,7 +570,7 @@ brownout :: service(interval) {
 #[test]
 fn compound_durations_print_as_written() {
     // §2.6: a part may exceed the next unit up, and fmt leaves each literal as written.
-    let before = "import \"service:interval\"
+    let before = "import \"svc:interval\"
 
 X :: 1h90m + 1h30m + 90m
 
@@ -579,7 +579,7 @@ brownout :: service(interval) {
   timeout 2d12h
 }
 ";
-    let after = "import \"service:interval\"
+    let after = "import \"svc:interval\"
 
 X :: 1h90m + 1h30m + 90m
 
@@ -762,8 +762,7 @@ review :: proc(
 #[test]
 fn a_jitter_range_written_with_to_is_refused() {
     // The old spelling is an error on the range itself, whose hint writes it the new way.
-    let src =
-        "import \"service:interval\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";
+    let src = "import \"svc:interval\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";
     let Err(FormatError::Syntax(diagnostics)) = format(src, support::agents()) else {
         panic!("a `to` range formats");
     };
@@ -1456,7 +1455,7 @@ f :: proc() {
 fn an_empty_settings_list_holding_a_comment_keeps_it_inside() {
     // The list breaks its setting over lines, so the next setting is not padded into a run
     // with it.
-    let text = r#"import "service:manual"
+    let text = r#"import "svc:manual"
 
 top :: service(manual) {
   ignore [
@@ -2107,7 +2106,7 @@ fn a_comment_beside_a_dropped_annotation_survives() {
 fn dropping_an_annotation_keeps_the_program_checking_clean() {
     let retry = r#"import "afkd"
 import "std:env"
-import "service:manual"
+import "svc:manual"
 import "std:time"
 
 TRIES :: 3

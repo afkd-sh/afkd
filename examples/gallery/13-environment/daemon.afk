@@ -11,8 +11,8 @@
 // DEPLOY_ENV to production just around the deploy, so only that command sees it.
 
 import "afkd"
-import "service:interval"
 import "std:env"
+import "svc:interval"
 
 deploy :: service(interval) {
   every 30m

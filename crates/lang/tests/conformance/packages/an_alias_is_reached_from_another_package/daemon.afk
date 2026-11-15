@@ -3,7 +3,7 @@
 // An alias is a top-level name of its package, reached from another as `shared.Step`, as a
 // struct is: a parameter's, a return's, a field's and a list item's type, the type of another
 // alias, and the name of a struct literal through an alias of `shared.Check`. A proc of this package fits the other's proc type.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 import "shared"
 

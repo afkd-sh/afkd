@@ -4,7 +4,7 @@
 // doubled quotes decodes by its header into maps, and row by row; written back with another
 // separator it decodes to the same rows. A text that is not CSV is an `.err` of an error whose
 // `line` and `column` are where the fault starts, and the run goes on.
-import "afkd"; import "service:manual"; import "std:csv"; import "std:fs"
+import "afkd"; import "svc:manual"; import "std:csv"; import "std:fs"
 
 prices :: service(manual) {
   on_run proc(run: afkd.Run) {

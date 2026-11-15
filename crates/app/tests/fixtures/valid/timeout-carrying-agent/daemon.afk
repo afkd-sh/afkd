@@ -7,7 +7,7 @@
 
 import "afkd"
 import "ai:claude"
-import "service:interval"
+import "svc:interval"
 
 slow_worker :: claude.agent(timeout=45m, model="opus", effort=.high)
 

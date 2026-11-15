@@ -4,7 +4,7 @@
 // was written, in a proc type or a list too, with a note for each alias it names that
 // writes out the type it stands for and where it is declared: a parameter's, a field's, a
 // local's, a return's and a default's. A place written with no alias reads as before.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
 Paths :: list[str]

@@ -152,7 +152,7 @@ fn a_tree_without_package_lines_loads() {
     let dir = tree(&[
         (
             "daemon.afk",
-            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"afkd\"; import \"service:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
+            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"afkd\"; import \"svc:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
         ),
         ("extra.afk", "REPO :: \"/srv/afkd\"\n"),
         (
@@ -163,7 +163,7 @@ fn a_tree_without_package_lines_loads() {
         ("shared/drafts/wip.afk", BROKEN),
         (
             "clients/acme/請求.afk",
-            "import \"shared\"; import \"afkd\"; import \"service:manual\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run proc(run: afkd.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
+            "import \"shared\"; import \"afkd\"; import \"svc:manual\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run proc(run: afkd.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
         ),
     ]);
     let program = load_tree(&dir, &[]);
@@ -885,7 +885,7 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
 fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     // §3.7: the entry file's own top-level declarations decide, read from the file alone.
     let script = "import \"afkd\"\n\nmain :: proc(args: list[str]) {\n}\n";
-    let service = "import \"afkd\"; import \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
+    let service = "import \"afkd\"; import \"svc:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
     let both = format!("{script}\n{}", service.replace("import \"afkd\"; ", ""));
     let dir = tree(&[
         ("s.afk", script),
@@ -963,7 +963,7 @@ fn an_afkd_directory_under_the_root_is_reported_at_its_first_package_file() {
     // alone. One with no `.afk` file is no package, and a script never lists its directory.
     // The error and its hint are the case `packages/an_afkd_directory_under_the_root_is_not_read`.
     const BROKEN: &str = "this is not afkd {\n";
-    let service = "import \"afkd\"; import \"service:manual\"\n\nhello :: service(manual) {\n  \
+    let service = "import \"afkd\"; import \"svc:manual\"\n\nhello :: service(manual) {\n  \
                    on_run proc(run: afkd.Run) {\n    $ echo 夜 — #{run.id}\n  }\n}\n";
     let opts = LoadOptions {
         installed: &[],

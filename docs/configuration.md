@@ -382,7 +382,7 @@ confinement carries into every proc called and every agent called inside.
 ```conf
 import "afkd"
 import "ai:claude"
-import "service:interval"
+import "svc:interval"
 
 REPO :: "/path/to/repo"
 
@@ -422,8 +422,8 @@ thing". Declare it at the top level, and join it with the service setting of the
 
 ```conf
 import "afkd"
-import "service:fswatch"
-import "service:interval"
+import "svc:fswatch"
+import "svc:interval"
 
 heavy :: queue
 
@@ -520,8 +520,8 @@ setting `priority` — `high`, `normal` or `low`, default `normal`. `priority` w
 
 ```conf
 import "afkd"
-import "service:interval"
-import "service:manual"
+import "svc:interval"
+import "svc:manual"
 
 heavy :: queue
 
@@ -657,9 +657,9 @@ trigger's first, a blank line, the service's, then the slots.
 
 ```conf
 import "afkd"
-import "service:daily"
 import "std:env"
 import "std:fs"
+import "svc:daily"
 
 REPO :: "/home/user/Projects/widgets"
 
@@ -947,11 +947,11 @@ deploy :: service(interval) {
 ## Triggers
 
 The trigger kind is the argument of `service(…)`, and its settings sit flat in the service
-block. Seven kinds are compiled in, each imported from its own package of the `service`
-collection: `interval` from `import "service:interval"`, `hourly` from
-`import "service:hourly"`, `daily` from `import "service:daily"`, `monthly` from
-`import "service:monthly"`, `manual` from `import "service:manual"`, `fswatch` from
-`import "service:fswatch"` and `webhook` from `import "service:webhook"`
+block. Seven kinds are compiled in, each imported from its own package of the `svc`
+collection: `interval` from `import "svc:interval"`, `hourly` from
+`import "svc:hourly"`, `daily` from `import "svc:daily"`, `monthly` from
+`import "svc:monthly"`, `manual` from `import "svc:manual"`, `fswatch` from
+`import "svc:fswatch"` and `webhook` from `import "svc:webhook"`
 ([Std imports](language/reference.md#125-std-imports)). Issue trackers are **plugins** you install
 ([Issue trackers](#issue-trackers)). Each compiled-in kind and the gallery lesson to copy
 from:

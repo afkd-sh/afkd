@@ -3,7 +3,7 @@
 // A failure's error types, `afkd.Process_Error`, `afkd.Error`, `claude.Error` and
 // `codex.Error`, are ordinary types: a parameter's, a return's, a struct field's and a
 // list item's, each `T?` where it may be nil.
-import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 writer :: claude.agent()
 reviewer :: codex.agent()

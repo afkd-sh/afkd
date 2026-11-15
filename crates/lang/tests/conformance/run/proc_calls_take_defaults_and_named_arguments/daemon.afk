@@ -2,7 +2,7 @@
 // spec: 8.1, 8.2
 // A proc call binds its arguments by position, then by name, a default filling what is
 // not passed; another package's proc is called by its qualified name.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 import "lib"
 

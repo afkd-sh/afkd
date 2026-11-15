@@ -2,7 +2,7 @@
 // spec: 4.4
 // The §4.4 example, verbatim, with a service that calls it.
 import "afkd"
-import "service:interval"
+import "svc:interval"
 import "ai:claude"
 
 review :: proc(run: afkd.Run, diff: str) -> bool {

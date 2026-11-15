@@ -1514,7 +1514,7 @@ fn every_code_and_setting_read_of_a_constant_counts() {
     // default or a setting. Each form comes after `before` has read `P`, 100,000 values,
     // four times, the bound; a local constant's value and an instance's field read `P`
     // or `H` once more at load, so `before` reads `P` three times there.
-    let services = "import \"afkd\"\nimport \"service:fswatch\"\nimport \"service:interval\"\n";
+    let services = "import \"afkd\"\nimport \"svc:fswatch\"\nimport \"svc:interval\"\n";
     let box_of_h = format!(
         "Box :: schema {{\n  items: list[str],\n}}\n\n{}b :: Box {{\n  items H\n}}\n",
         list_of_strings("H", "h", 99_999),

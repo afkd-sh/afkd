@@ -327,7 +327,7 @@ fn a_setting_binds_what_a_proc_gives_on_each_load() {
     // lang-v2 §5.3: a setting calls a proc as a constant does, and it runs again on each
     // load, on the machine that loads the config. Two loads of one tree on two hosts bind
     // two answers: the sandbox's dirs, the service's work_dir and the queue's capacity.
-    let src = r##"import "afkd"; import "service:manual"
+    let src = r##"import "afkd"; import "svc:manual"
 import "std:env"
 import "std:os"
 
@@ -423,7 +423,7 @@ fn settings_and_defaults_bind_what_std_calls_give_at_load() {
     // compute as a constant does, at each load. Two loads under two environments bind two
     // answers: the sandbox's dirs and the queue's capacity, a result's `.ok` value or, for
     // its `.err`, the right of its `??`. The work_dir and the default are the same in both.
-    let src = r#"import "afkd"; import "service:manual"
+    let src = r#"import "afkd"; import "svc:manual"
 import "std:env"
 import "std:int"
 import "std:math"
@@ -725,7 +725,7 @@ fn package_identities_name_the_model() {
     write("shared/queues.afk", "\n\ndevelop :: queue { capacity 3 }\n");
     write(
         "apps/develop.afk",
-        "import \"afkd\"; import \"service:manual\"\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
+        "import \"afkd\"; import \"svc:manual\"\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
     let config =
         lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
@@ -757,7 +757,7 @@ fn local_definitions_lower_under_their_hidden_identities() {
     write("daemon.afk", "\n\nimport \"apps\"\n");
     write(
         "apps/review.afk",
-        r#"import "afkd"; import "service:interval"; import "ai:claude"
+        r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: claude.agent(
@@ -944,7 +944,7 @@ fn a_jitter_range_lowers_the_same_with_or_without_spaces() {
     // alike.
     let src = |every: &str| {
         format!(
-            "import \"afkd\"; import \"service:interval\"\n\nbrownout :: service(interval) {{\n  every {every}\n  on_run proc(run: afkd.Run) {{\n    $ echo \"降格 — #{{run.id}}\"\n  }}\n}}\n"
+            "import \"afkd\"; import \"svc:interval\"\n\nbrownout :: service(interval) {{\n  every {every}\n  on_run proc(run: afkd.Run) {{\n    $ echo \"降格 — #{{run.id}}\"\n  }}\n}}\n"
         )
     };
     let tilde = v2(&src("4m~7m"), &[]);
@@ -964,7 +964,7 @@ fn keep_runs_lowers_to_whether_a_clean_run_is_kept() {
     // declares is the one lowering seeds, so the metadata cannot drift from what runs.
     let persists = |keep_runs: &str| {
         let src = format!(
-            "import \"afkd\"; import \"service:interval\"\n\nnightly :: service(interval) {{\n  every 1h\n{keep_runs}  on_run proc(run: afkd.Run) {{\n    $ echo \"夜間 — #{{run.id}}\"\n  }}\n}}\n"
+            "import \"afkd\"; import \"svc:interval\"\n\nnightly :: service(interval) {{\n  every 1h\n{keep_runs}  on_run proc(run: afkd.Run) {{\n    $ echo \"夜間 — #{{run.id}}\"\n  }}\n}}\n"
         );
         v2(&src, &[]).services[0].persist_runs
     };
@@ -1145,7 +1145,7 @@ fn text_the_late_binder_would_misread_is_an_error() {
     // An operator over `run.*` would be one too, but the checker admits none in a
     // setting: `lower.rs`'s unit tests hold that half over hand-built IR.
     let errors = try_v2(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 odd :: service(manual) {
   env { NOTE: "keep @{run:name} literal" }
@@ -1165,7 +1165,7 @@ odd :: service(manual) {
 
 #[test]
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
-    let body = "import \"afkd\"; import \"std:fs\"; import \"service:manual\"\n\ns :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let body = "import \"afkd\"; import \"std:fs\"; import \"svc:manual\"\n\ns :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");
@@ -1177,7 +1177,7 @@ fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
 
 #[test]
 fn a_comment_or_reflow_inside_a_value_branch_does_not_restart_a_service() {
-    let body = "import \"afkd\"; import \"std:fs\"; import \"service:manual\"\n\ns :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    word := if fs.exists(\"Makefile\") {\n      $ make all\n      \"built — 日本\"\n    } else {\n      \"skipped\"\n    }\n    $ echo #{word}\n  }\n}\n";
+    let body = "import \"afkd\"; import \"std:fs\"; import \"svc:manual\"\n\ns :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    word := if fs.exists(\"Makefile\") {\n      $ make all\n      \"built — 日本\"\n    } else {\n      \"skipped\"\n    }\n    $ echo #{word}\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");
@@ -1346,7 +1346,7 @@ fn a_scripts_main_lowers_as_a_run_slot() {
 
     // A daemon config has no `main` slot, even beside a proc of another name.
     let config = v2(
-        "import \"afkd\"; import \"service:manual\"\n\nhelper :: proc(args: list[str]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    helper([\"a\"])\n  }\n}\n",
+        "import \"afkd\"; import \"svc:manual\"\n\nhelper :: proc(args: list[str]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    helper([\"a\"])\n  }\n}\n",
         &[],
     );
     assert_eq!(config.main, None);

@@ -87,7 +87,7 @@ fn skill_field_tables() -> Vec<Vec<String>> {
 /// running only when something asks. `cron` is the other shape the board has to render: a
 /// service with a **schedule**, so the page has a countdown to show. Without it every
 /// `next_ms` on the board is `null` and the cadence column is untested.
-const SERVICES: &str = r#"import "afkd"; import "service:interval"; import "service:manual"
+const SERVICES: &str = r#"import "afkd"; import "svc:interval"; import "svc:manual"
 never :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ touch never.txt
@@ -108,7 +108,7 @@ cron :: service(interval) {
 /// daemon's own `[name]`-prefixed log lines, its description and output carry wide text,
 /// and its `group` is a prefix of its own qualified name — the shape that makes a naive page
 /// print the package twice.
-const OPS: &str = r#"import "afkd"; import "service:manual"
+const OPS: &str = r#"import "afkd"; import "svc:manual"
 monitor :: service(manual) {
   description "ウェブ — the wide one"
 

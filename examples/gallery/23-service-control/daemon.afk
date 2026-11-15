@@ -34,8 +34,8 @@
 // between the two leaves the narrow lane behind until the next reload.
 
 import "afkd"
-import "service:interval"
-import "service:manual"
+import "svc:interval"
+import "svc:manual"
 
 // The shared lane, declared before the services that join it: up to two runs from
 // this lane's members may go at once.

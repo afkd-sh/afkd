@@ -5,7 +5,7 @@
 //@ span: 20:5-20:19
 
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 nightly_deploy :: proc() {
   $ ./deploy.sh --nightly

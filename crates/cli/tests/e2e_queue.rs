@@ -40,7 +40,7 @@ fn ops(capacity: u32) -> String {
 /// boundary as the operator writes it.
 fn holder(body: &str) -> String {
     format!(
-        "import \"ops\"; import \"afkd\"; import \"service:manual\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
+        "import \"ops\"; import \"afkd\"; import \"svc:manual\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
          on_run proc(run: afkd.Run) {{\n{body}  }}\n}}\n"
     )
 }
@@ -141,7 +141,7 @@ fn free_loopback_port() -> u16 {
 #[test]
 fn queue_widen_admits_the_waiting_run_and_records_the_change() {
     let (dir, daemon) = daemon_with(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 waiter :: service(manual) {
   queue ops.heavy
 
@@ -331,7 +331,7 @@ fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_run() {
         &[
             (
                 "lun",
-                r#"import "ops"; import "afkd"; import "service:interval"
+                r#"import "ops"; import "afkd"; import "svc:interval"
 
 media_ingest :: service(interval) {
   every       1s
@@ -395,7 +395,7 @@ media_ingest :: service(interval) {
 /// The no-lane service whose run takes [`LANE`] for its one middle block, between markers. It
 /// keeps only a failed run, the default, so its run in flight lives in the live base under
 /// `TMPDIR`.
-const BLOCKER: &str = r#"import "afkd"; import "service:manual"
+const BLOCKER: &str = r#"import "afkd"; import "svc:manual"
 blocker :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ touch before.marker
@@ -695,7 +695,7 @@ fn a_with_queue_block_on_the_services_own_lane_takes_no_second_place() {
 /// The card's config: two lanes declared in the main package, `heavy` held by a member's run
 /// and `gpu` reached by nothing but a `with queue(gpu)` block, and a run on no lane whose
 /// block waits on `heavy`.
-const TWO_LANES: &str = r#"import "afkd"; import "service:manual"
+const TWO_LANES: &str = r#"import "afkd"; import "svc:manual"
 
 heavy :: queue
 gpu :: queue
@@ -847,7 +847,7 @@ fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
 /// restores the declared one and reads it again, then writes the three reads, each `-1` where
 /// it came back an `.err`, to `capacity.marker`. The set and the restore name the lane in
 /// another case, which finds it as `afkd queue` does.
-const PROBE: &str = r#"import "afkd"; import "service:manual"
+const PROBE: &str = r#"import "afkd"; import "svc:manual"
 
 probe :: service(manual) {
   on_run proc(run: afkd.Run) {

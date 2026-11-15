@@ -5,7 +5,7 @@
 // a return, a local, a struct field, a list's item, and an optional in parentheses, and a
 // call through one returns a result of its type. `claude.Agent[str]` is the text agent,
 // and a typed one fits the same type with an optional reply type.
-import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 Bad_File :: struct { path: str, reason: str, lines: map[int] }
 Crew :: struct { finder: claude.Agent[list[Bad_File]], count: codex.Agent[int] }

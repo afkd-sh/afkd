@@ -1796,7 +1796,7 @@ const RENAMED: &[(&str, &str, &str)] = &[
 ];
 
 /// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`, of
-/// `afkd`'s, `std`'s and `service`'s packages; [`find`] reads the agent packages' too.
+/// `afkd`'s, `std`'s and `svc`'s packages; [`find`] reads the agent packages' too.
 pub(crate) fn lookup(ns: Option<&str>, name: &str) -> Option<&'static StdFn> {
     FUNCTIONS.iter().find(|f| f.ns == ns && f.name == name)
 }

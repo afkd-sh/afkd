@@ -9,7 +9,7 @@
 
 import "afkd"
 import "ai:claude"
-import "service:interval"
+import "svc:interval"
 
 builder :: claude.agent(
   timeout=30m,

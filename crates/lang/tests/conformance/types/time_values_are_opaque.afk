@@ -5,7 +5,7 @@
 // exactly what their signatures write, so an argument to `time.now` or a number or a string
 // in place of a time is a type error. As with `int.Error`, the type read as a value is
 // no member of the namespace, and there is no `time.unix`: `time.from_unix` makes a time.
-import "afkd"; import "service:manual"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:time"
 
 clock :: service(manual) {
   on_run proc(run: afkd.Run) {

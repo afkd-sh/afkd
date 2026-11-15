@@ -3,7 +3,7 @@
 // One sandbox serves many services, and each service's work_dir is judged against its
 // binds alone: a work_dir that is a bound path or under one is covered, trailing slashes
 // aside, and any other warns at that service's work_dir, wherever it sits among them.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 ROOTS :: [ "/srv/ブログ/", "/home/ci" ]
 DATA  :: "/var/データ"

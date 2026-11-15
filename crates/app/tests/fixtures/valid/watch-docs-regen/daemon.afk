@@ -5,7 +5,7 @@
 //@ triggers: fswatch
 
 import "afkd"
-import "service:fswatch"
+import "svc:fswatch"
 
 regen_docs :: service(fswatch) {
   paths    "docs", "README.md"

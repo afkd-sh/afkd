@@ -1,7 +1,7 @@
 // case: run
 // spec: 14.1
 // A detached `sh` worked once it is launched: its result is `.ok`, with no output.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

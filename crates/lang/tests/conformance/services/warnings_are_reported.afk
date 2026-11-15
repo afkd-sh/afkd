@@ -1,6 +1,6 @@
 // case: fail
 // spec: 18.3, 9.6, 10.1, 12.5, 13.4
-import "afkd"; import "std:env"; import "service:interval"; import "service:monthly"; import "service:manual"; import "service:webhook"; import "ai:claude"
+import "afkd"; import "std:env"; import "svc:interval"; import "svc:monthly"; import "svc:manual"; import "svc:webhook"; import "ai:claude"
 
 import "@test/kanban"
 

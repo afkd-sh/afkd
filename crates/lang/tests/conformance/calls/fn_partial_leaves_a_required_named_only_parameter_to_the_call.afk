@@ -3,7 +3,7 @@
 // A named-only parameter without a default that `fn.partial` leaves unset stays required in
 // the partial's type, so a call through the partial that leaves it out is the error a direct
 // call that leaves it out is.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "std:fn"
 
 notify :: proc(text: str, ~via: str, ~loud := false) -> str {

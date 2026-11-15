@@ -138,7 +138,7 @@ done
 /// `note` of its own, once, behind a sentinel.
 fn config(home: &Path) -> String {
     format!(
-        r#"import "afkd"; import "std:fs"; import "service:interval"
+        r#"import "afkd"; import "std:fs"; import "svc:interval"
 
 import "@test/kanban"
 

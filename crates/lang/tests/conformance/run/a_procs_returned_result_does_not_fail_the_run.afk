@@ -2,7 +2,7 @@
 // spec: 7.9
 // A proc that returns a result is a call as `sh` is: on its own line, with a warning, or
 // dropped with `_ =`, its returned failure does not fail the run.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

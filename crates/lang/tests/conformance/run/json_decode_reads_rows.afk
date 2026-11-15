@@ -3,7 +3,7 @@
 // json.decode reads a whole text as a type: a list of structs looped over, a map, an enum, an
 // optional at the root and in a field, and, for a text that falls short, an `.err` of an error
 // whose path says where and whose message says why.
-import "afkd"; import "service:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"
 
 Level :: enum { low, high }
 Row :: struct { name: str, level: Level, seats: int, note: str?, tags: map[int] }

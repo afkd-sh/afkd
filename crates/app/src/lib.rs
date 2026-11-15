@@ -1973,7 +1973,7 @@ mod tests {
     /// The config of one `s :: service(interval)` whose `work_dir` is `work_dir`.
     fn interval_at(work_dir: &str) -> Config {
         load_src(&format!(
-            "import \"afkd\"; import \"service:interval\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
+            "import \"afkd\"; import \"svc:interval\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
              on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
         ))
     }
@@ -1992,11 +1992,11 @@ mod tests {
         //     parents — the isolation that keeps an identical run id from colliding;
         //   - a package's service lands on the literal `pkg.name` segment.
         let manual = load_src(
-            "import \"afkd\"; import \"service:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
+            "import \"afkd\"; import \"svc:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
              on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         let central = load_src(
-            r#"import "afkd"; import "service:manual"
+            r#"import "afkd"; import "svc:manual"
 
             daemon {
               runs_dir "/central"
@@ -2071,7 +2071,7 @@ mod tests {
                 ("daemon.afk", format!("\n\nimport \"selfdev\"\n{daemon}")),
                 (
                     "selfdev/selfdev.afk",
-                    "import \"afkd\"; import \"service:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
+                    "import \"afkd\"; import \"svc:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
                      on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n".to_owned(),
                 ),
             ])
@@ -2138,7 +2138,7 @@ mod tests {
             ("daemon.afk", "\n\nimport \"selfdev\"\n"),
             (
                 "selfdev/selfdev.afk",
-                r#"import "afkd"; import "service:manual"
+                r#"import "afkd"; import "svc:manual"
 
                 develop :: service(manual) {
                   instances 3
@@ -2201,7 +2201,7 @@ mod tests {
             (
                 "deploy/deploy.afk",
                 format!(
-                    "import \"afkd\"; import \"service:interval\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
+                    "import \"afkd\"; import \"svc:interval\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
                      on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
                 ),
             ),
@@ -2216,7 +2216,7 @@ mod tests {
         assert_eq!(plan_run(&none), RunPlan::NoService);
 
         let cfg = load_src(
-            r#"import "afkd"; import "service:interval"; import "service:manual"
+            r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
             work :: service(manual) {
               work_dir "/repo"
@@ -2626,7 +2626,7 @@ mod tests {
         // for` branch. Every one applies a sandbox, so every one must read as confined —
         // an under-report runs it unconfined (ADR-0011 §5).
         let cfg = load_src(
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 
             jail :: sandbox { network []; read_write [ "/tmp" ]; read_only [ "/usr" ] }
             other :: sandbox { network "*:443" }
@@ -2791,7 +2791,7 @@ mod tests {
         type Names = &'static [&'static str];
         let sandboxed = |setting: &str, body: &str| {
             format!(
-                "import \"afkd\"; import \"service:interval\"\n\n\
+                "import \"afkd\"; import \"svc:interval\"\n\n\
                  repo_only :: sandbox {{ network []; read_write [ \"/repo\" ] }}\n\n\
                  a :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  {setting}\n  \
                  on_run proc(run: afkd.Run) {{\n    {body}\n  }}\n}}\n"
@@ -2799,7 +2799,7 @@ mod tests {
         };
         let agent = |kind: &str, settings: &str| {
             format!(
-                "import \"afkd\"; import \"service:interval\"; import \"ai:{kind}\"\n\n\
+                "import \"afkd\"; import \"svc:interval\"; import \"ai:{kind}\"\n\n\
                  coder :: {kind}.agent({settings})\n\n\
                  tick :: service(interval) {{\n  every 1s\n  on_run proc(run: afkd.Run) {{\n    \
                  coder(\"hi\")\n  }}\n}}\n"
@@ -2920,7 +2920,7 @@ mod tests {
             .expect("write SKILL.md");
         }
         let src = format!(
-            r#"import "afkd"; import "service:interval"; import "ai:claude"
+            r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
             a :: claude.agent(skills=[ "forge", "other" ])
 
@@ -2955,7 +2955,7 @@ mod tests {
     /// given `work_dir`.
     fn unresolved_skill_src(work_dir: &Path) -> String {
         format!(
-            "import \"afkd\"; import \"service:interval\"; import \"ai:claude\"\n\n\
+            "import \"afkd\"; import \"svc:interval\"; import \"ai:claude\"\n\n\
              bot :: claude.agent(skills=[ \"kanban/commenting\" ])\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
@@ -3052,7 +3052,7 @@ mod tests {
         )
         .expect("write SKILL.md");
         let src = format!(
-            r#"import "afkd"; import "service:interval"; import "ai:claude"
+            r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
             a :: claude.agent(skills=[ "broken" ])
 
@@ -3535,7 +3535,7 @@ mod tests {
             (
                 "daemon.afk",
                 format!(
-                    r#"import "afkd"; import "service:interval"
+                    r#"import "afkd"; import "svc:interval"
 
                     import "ops"
 
@@ -3563,7 +3563,7 @@ mod tests {
             (
                 "ops/ops.afk",
                 format!(
-                    r#"import "afkd"; import "service:interval"
+                    r#"import "afkd"; import "svc:interval"
 
                     {declaration}
 
@@ -3783,7 +3783,7 @@ mod tests {
         // is untouched. An unconfined reload on a confiner chokepoint is honourable (the empty
         // policy composes to identity), and a sandboxed one builds exactly when a backend is
         // available on this host, since selection probes it.
-        let sandboxed = r#"import "afkd"; import "service:interval"
+        let sandboxed = r#"import "afkd"; import "svc:interval"
 
             repo_only :: sandbox { network []; read_write [ "/repo" ] }
 

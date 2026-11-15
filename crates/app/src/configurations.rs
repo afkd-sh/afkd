@@ -279,7 +279,7 @@ mod tests {
     /// each writing `<configuration>/<service>` to `@WORK@/started` and holding its run until
     /// `@WORK@/release` exists; `kick`, run by hand, starts `builder` and widens `heavy`.
     /// `@AUTO@` says whether the two arm at start.
-    const CONFIGURATION: &str = r#"import "afkd"; import "service:interval"; import "service:manual"
+    const CONFIGURATION: &str = r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
 // 重い — the lane this configuration's builds take turns on
 heavy :: queue { capacity 1 }
@@ -333,7 +333,7 @@ kick :: service(manual) {
     /// `secret` on `listen`.
     fn webhook(secret: &str, listen: &str) -> BTreeMap<String, String> {
         let text = format!(
-            "import \"afkd\"; import \"service:webhook\"\n\n\
+            "import \"afkd\"; import \"svc:webhook\"\n\n\
              // 配備 — deploys on a signed push\n\
              deploy :: service(webhook) {{\n  secret \"{secret}\"\n  listen \"{listen}\"\n  \
              on_run proc(run: afkd.Run, request: webhook.Request) {{\n    $ echo \"配備\"\n  \
@@ -554,7 +554,7 @@ kick :: service(manual) {
     /// A configuration of three `builder` copies, the one-instance `triage`, an `instances auto`
     /// `pool` and its `jobs` package's `writer`.
     fn spread() -> BTreeMap<String, String> {
-        let daemon = r#"import "afkd"; import "service:interval"
+        let daemon = r#"import "afkd"; import "svc:interval"
 import "jobs"
 
 // 分散 — builds spread over the configuration's machines
@@ -581,7 +581,7 @@ pool :: service(interval) {
   }
 }
 "#;
-        let jobs = r#"import "afkd"; import "service:interval"
+        let jobs = r#"import "afkd"; import "svc:interval"
 
 writer :: service(interval) {
   every 1h

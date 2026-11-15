@@ -12,9 +12,9 @@
 //@ procs: verify
 
 import "afkd"
-import "service:fswatch"
-import "service:hourly"
-import "service:webhook"
+import "svc:fswatch"
+import "svc:hourly"
+import "svc:webhook"
 
 scan_box :: sandbox {
   network    [ ]

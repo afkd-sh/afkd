@@ -1168,7 +1168,7 @@ mod tests {
     }
 
     /// A single-service `instances auto` config whose trigger claims work.
-    const POOLED: &str = r#"import "afkd"; import "service:interval"
+    const POOLED: &str = r#"import "afkd"; import "svc:interval"
 
         bosse :: service(interval) {
           every     50ms
@@ -1181,7 +1181,7 @@ mod tests {
 
     /// The config at fault: the same `instances auto` pool, on a **paused** lane. The
     /// lane admits nothing, so every run parks at its door.
-    const HELD: &str = r#"import "afkd"; import "service:interval"
+    const HELD: &str = r#"import "afkd"; import "svc:interval"
 
         hold :: queue { capacity 0 }
 
@@ -2042,7 +2042,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 
             bosse :: service(interval) {
               every     5m
@@ -2404,7 +2404,7 @@ mod tests {
         // last — one unrelated reload would then sweep the whole pool to the bottom of
         // the dashboard.
         let config = load_src(
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 
             alpha :: service(interval) {
               every 1h
@@ -2500,7 +2500,7 @@ mod tests {
         ("daemon.afk", "\n\nimport \"selfdev\"\nimport \"ship\"\n"),
         (
             "selfdev/board.afk",
-            r#"import "afkd"; import "service:interval"; import "service:manual"
+            r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
             discuss :: service(manual) {
               instances auto
@@ -2519,7 +2519,7 @@ mod tests {
         ),
         (
             "ship/board.afk",
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 
             nightly_release :: service(interval) {
               every 1h
@@ -2738,7 +2738,7 @@ mod tests {
         // since it drains the pool whatever the copies are doing.
         reload_onto(
             &h,
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 
             bosse :: service(interval) {
               every     5m
@@ -2790,7 +2790,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 
             bosse :: service(interval) {
               every     50ms
@@ -2823,7 +2823,7 @@ mod tests {
         let h = grown();
         let new = reload_onto(
             &h,
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 
             bosse :: service(interval) {
               every     50ms
@@ -2853,7 +2853,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 
             bosse :: service(interval) {
               every     5m
@@ -2902,7 +2902,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            "import \"afkd\"; import \"service:interval\"\n\nother :: service(interval) {\n  every 9m\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"afkd\"; import \"svc:interval\"\n\nother :: service(interval) {\n  every 9m\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         h.autoscale.tick();
         assert_eq!(h.drain(), vec!["Stop:bosse.1".to_owned()]);
@@ -2923,7 +2923,7 @@ mod tests {
         // no-op on a live name — so a mint onto one would silently wedge the pool.
         // The fresh pool's `taken` is pre-loaded from the running set and the new config.
         let h = Harness::new(
-            "import \"afkd\"; import \"service:interval\"\n\nbosse :: service(interval) {\n  every 50ms\n  instances 2\n  \
+            "import \"afkd\"; import \"svc:interval\"\n\nbosse :: service(interval) {\n  every 50ms\n  instances 2\n  \
              on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         assert!(h.autoscale.pools().is_empty(), "a fixed count is no pool");
@@ -3154,7 +3154,7 @@ mod tests {
         let work = home.path().to_path_buf();
         let run = PoolRun::start(
             &load_src(&format!(
-                r#"import "afkd"; import "service:interval"
+                r#"import "afkd"; import "svc:interval"
 
                 daemon {{
                   runs_dir "{work}/runs"

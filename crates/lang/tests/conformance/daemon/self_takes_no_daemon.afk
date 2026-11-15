@@ -4,7 +4,7 @@
 // name it by self: the service is named by its string. A written nil daemon is the local
 // one, and on another daemon a literal of the running service's name is not the running
 // service, so it waits.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {

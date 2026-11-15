@@ -4,7 +4,7 @@
 // whose hint writes the `match`. An outcome has none either: its failure is its `error`, nil
 // when the run worked, and the hint writes the test, the value's own text in it. A manifest
 // can never give a reply one.
-import "afkd"; import "std:git"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "std:git"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/kanban"
 

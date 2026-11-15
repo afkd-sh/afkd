@@ -565,7 +565,7 @@ struct Pos {
     /// an error.
     enum_word: bool,
     /// A setting's bare word, which its schema reads before a std package of that name:
-    /// `permission_mode manual` beside `import "service:manual"`.
+    /// `permission_mode manual` beside `import "svc:manual"`.
     setting: bool,
 }
 
@@ -3159,7 +3159,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Checks the kind of an agent's call, `K.agent(…)`, or a `service(K)` (§4.2, §9.1, §13,
-    /// §16.3): an agent kind of an `ai` package or a service kind of a `service` one (an
+    /// §16.3): an agent kind of an `ai` package or a service kind of a `svc` one (an
     /// error when the file does not import it), or a provider plugin this file imports,
     /// whose kinds the checker looks up in the plugin's schema.
     fn check_kind(&mut self, file: FileId, def: DefKind, kind: &QName) {

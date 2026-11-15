@@ -7,7 +7,7 @@
 // is one more, one error at that read, and the reads after it, in over and in tick's
 // instances setting, fail without a message.
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 A1  :: [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
 A2  :: [ A1, A1, A1, A1, A1, A1, A1, A1, A1, A1 ]

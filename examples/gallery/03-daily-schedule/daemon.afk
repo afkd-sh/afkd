@@ -10,7 +10,7 @@
 
 import "afkd"
 import "ai:claude"
-import "service:daily"
+import "svc:daily"
 
 // The agent the service below calls. Minimal, so this file validates on its own.
 reviewer :: claude.agent(model="opus", effort=.high)

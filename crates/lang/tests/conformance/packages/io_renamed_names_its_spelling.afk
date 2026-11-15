@@ -2,7 +2,7 @@
 // spec: 3.4, 14.11
 // Under `as`, the std hint for a bare `read_line` or `eprintln` names the file's own
 // spelling.
-import "afkd"; import "service:manual"; import "std:io" as term
+import "afkd"; import "svc:manual"; import "std:io" as term
 
 asker :: service(manual) {
   on_run proc(run: afkd.Run) {

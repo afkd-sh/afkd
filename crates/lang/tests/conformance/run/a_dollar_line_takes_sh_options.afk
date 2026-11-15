@@ -2,7 +2,7 @@
 // spec: 7.11, 14.1
 // A `$` line runs under the options in its `$(…)` as `sh` runs under its own, as a statement
 // and as a value, each `#{…}` still one quoted word.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

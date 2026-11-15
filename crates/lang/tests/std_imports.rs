@@ -20,7 +20,7 @@ use crate::support::{
 /// the slot.
 const EXAMPLE: &str = r##"import "afkd"
 import "std:fs"
-import "service:daily"
+import "svc:daily"
 
 nightly :: service(daily) {
   at [ "02:00" ]
@@ -62,12 +62,12 @@ fn the_example_without_its_imports_does_not_lower() {
 
 #[test]
 fn a_renamed_kind_lowers_as_its_own() {
-    // A renamed `service:webhook` names its kind by the `as` name, and the semantic kind
+    // A renamed `svc:webhook` names its kind by the `as` name, and the semantic kind
     // stays `webhook`. What the file reports is `packages/kinds_come_from_their_imports`.
     let dir = config_dir(&[(
         "daemon.afk",
         r#"import "afkd"
-import "service:webhook" as hook
+import "svc:webhook" as hook
 
 deploy :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
@@ -85,11 +85,11 @@ deploy :: service(hook) {
 /// One service of each schedule kind, `service(<kind>)` written under the name each
 /// import binds: `interval` as `every`, `monthly` as `mo`, the rest by their own.
 const SCHEDULE_KINDS: &str = r#"import "afkd"
-import "service:daily"
-import "service:hourly"
-import "service:interval" as every
-import "service:manual"
-import "service:monthly" as mo
+import "svc:daily"
+import "svc:hourly"
+import "svc:interval" as every
+import "svc:manual"
+import "svc:monthly" as mo
 
 beat :: service(every) {
   every 30m
@@ -134,7 +134,7 @@ deploy :: service(manual) {
 #[test]
 fn each_schedule_kind_is_its_own_package() {
     // Each schedule kind comes from its own package, which binds its name as
-    // `service:fswatch` does: the kind is that name, or the import's `as` name. Beside a
+    // `svc:fswatch` does: the kind is that name, or the import's `as` name. Beside a
     // renamed import the kind's own name is unknown, the case
     // `packages/a_schedule_kind_beside_its_renamed_import`.
     let dir = config_dir(&[("daemon.afk", SCHEDULE_KINDS)]);
@@ -198,16 +198,16 @@ deploy :: service(manual) {
     assert_text(&diagnostics_of(&fixed), "");
 }
 
-/// One service of each of the seven kinds, each from its `service` package: `interval` as
+/// One service of each of the seven kinds, each from its `svc` package: `interval` as
 /// `every` and `webhook` as `hook`, whose slot takes a `hook.Request`.
 const SERVICE_KINDS: &str = r#"import "afkd"
-import "service:daily"
-import "service:fswatch"
-import "service:hourly"
-import "service:interval" as every
-import "service:manual"
-import "service:monthly"
-import "service:webhook" as hook
+import "svc:daily"
+import "svc:fswatch"
+import "svc:hourly"
+import "svc:interval" as every
+import "svc:manual"
+import "svc:monthly"
+import "svc:webhook" as hook
 
 beat :: service(every) {
   every 30m
@@ -266,9 +266,9 @@ doorbell :: service(hook) {
 "#;
 
 #[test]
-fn the_service_collection_gives_every_service_kind() {
+fn the_svc_collection_gives_every_service_kind() {
     // Each of the seven compiled-in service kinds comes from its own package of the
-    // `service` collection, under its own name or an `as` name, and lowers as that kind.
+    // `svc` collection, under its own name or an `as` name, and lowers as that kind.
     let dir = config_dir(&[("daemon.afk", SERVICE_KINDS)]);
     assert_typecheck(dir.path(), &[], &[], "");
     let program = build_ir(dir.path(), &[], &[]).expect("the service kinds lower");
@@ -308,7 +308,7 @@ fn one_service(import: &str, kind: &str, name: &str) -> String {
 #[test]
 fn a_core_kind_import_s_hint_checks_clean_written_over_it() {
     // `import "core:<kind>"` is one error at the whole import, the import still binding the
-    // kind, and its hint is the `service` import to write in its place, `as` and all:
+    // kind, and its hint is the `svc` import to write in its place, `as` and all:
     // written over the import, the file checks clean. Every kind's error is the case
     // `packages/a_service_kind_imported_from_core_is_one_error`.
     for (kind, alias) in [
@@ -349,7 +349,7 @@ fn a_core_kind_import_s_hint_checks_clean_written_over_it() {
         );
         assert_eq!(
             fixed,
-            one_service(&format!("import \"service:{kind}\"{as_alias}"), kind, name)
+            one_service(&format!("import \"svc:{kind}\"{as_alias}"), kind, name)
         );
         assert_text(&diagnostics_of(&fixed), "");
     }
@@ -359,7 +359,7 @@ fn a_core_kind_import_s_hint_checks_clean_written_over_it() {
 /// run's type `<ty>.Run` and calls `<call>.reload()`.
 fn runtime_user(import: &str, ty: &str, call: &str) -> String {
     format!(
-        "{import}\nimport \"service:manual\"\n\nnightly :: service(manual) {{\n  on_run \
+        "{import}\nimport \"svc:manual\"\n\nnightly :: service(manual) {{\n  on_run \
          proc(run: {ty}.Run) {{\n    match {call}.reload() {{\n      .ok(_) => {{ }}\n      \
          .err(err) => {{\n        $ echo \"再読込 #{{run.id}}: #{{err.message}}\"\n      }}\n    \
          }}\n  }}\n}}\n"
@@ -425,7 +425,7 @@ fn a_core_import_s_hints_check_clean_written_over_it() {
 fn a_bare_hourly_service_does_not_lower() {
     // A schedule kind written with no import is one error, at its first use, and the
     // load fails on it alone. The error is the case
-    // `packages/a_bare_hourly_service_is_an_error_naming_service_hourly`.
+    // `packages/a_bare_hourly_service_is_an_error_naming_svc_hourly`.
     let dir = config_dir(&[(
         "daemon.afk",
         r#"import "afkd"
@@ -455,7 +455,7 @@ again :: service(hourly) {
 /// `imports` and its wait written `wait(…)`.
 fn poller(imports: &str, wait: &str) -> String {
     format!(
-        r##"import "afkd"; import "service:manual"{imports}
+        r##"import "afkd"; import "svc:manual"{imports}
 
 poll :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -508,7 +508,7 @@ fn time_sleep_is_std_time() {
 /// `ns`.
 fn stopwatch(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "afkd"; import "service:manual"{imports}
+        r##"import "afkd"; import "svc:manual"{imports}
 
 later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
   return a < b
@@ -615,7 +615,7 @@ fn the_spec_s_std_examples_are_conformance_cases() {
 /// `std:float`, the file's std imports `imports` and the packages read off `int` and `float`.
 fn tally(imports: &str, int: &str, float: &str) -> String {
     format!(
-        r##"import "afkd"; import "service:manual"{imports}
+        r##"import "afkd"; import "svc:manual"{imports}
 
 tally :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -713,7 +713,7 @@ fn bool_is_std_bool() {
 /// `imports` and the package read off `ns`.
 fn flags(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "afkd"; import "service:manual"{imports}
+        r##"import "afkd"; import "svc:manual"{imports}
 
 flags :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -731,7 +731,7 @@ flags :: service(manual) {{
 /// `imports` and the package read off `ns`.
 fn catalog(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "afkd"; import "service:manual"{imports}
+        r##"import "afkd"; import "svc:manual"{imports}
 
 catalog :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -774,7 +774,7 @@ fn json_is_std_json() {
 /// `imports` and the package read off `ns`.
 fn asker(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "afkd"; import "service:manual"{imports}
+        r##"import "afkd"; import "svc:manual"{imports}
 
 asker :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -814,7 +814,7 @@ fn io_is_std_io() {
 /// `imports` and the package read off `ns`.
 fn deployer(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "service:manual"{imports}
+        r#"import "afkd"; import "svc:manual"{imports}
 
 deployer :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -855,7 +855,7 @@ fn os_is_std_os() {
 /// std imports `imports` and the packages read off `text_ns` and `fs_ns`.
 fn fingerprinter(imports: &str, text_ns: &str, fs_ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "service:manual"{imports}
+        r#"import "afkd"; import "svc:manual"{imports}
 
 fingerprint :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -902,7 +902,7 @@ fn sha256_is_str_and_fs() {
 /// and the package read off `ns`.
 fn subjects(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "service:manual"{imports}
+        r#"import "afkd"; import "svc:manual"{imports}
 
 subjects :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -944,7 +944,7 @@ fn re_is_std_re() {
 /// `imports` and the package read off `ns`.
 fn ledger(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "service:manual"{imports}
+        r#"import "afkd"; import "svc:manual"{imports}
 
 ledger :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -1010,7 +1010,7 @@ fn csv_is_std_csv() {
 /// imports `imports` and the package read off `ns`.
 fn price_list(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "service:manual"{imports}
+        r#"import "afkd"; import "svc:manual"{imports}
 
 prices :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -1050,7 +1050,7 @@ fn http_is_std_http() {
 /// `imports` and the package read off `ns`.
 fn api_caller(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "service:manual"{imports}
+        r#"import "afkd"; import "svc:manual"{imports}
 
 pinger :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -1103,7 +1103,7 @@ fn path_is_std_path() {
 /// imports `imports` and the package read off `ns`.
 fn archiver(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "service:manual"{imports}
+        r#"import "afkd"; import "svc:manual"{imports}
 
 archive :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -1153,7 +1153,7 @@ fn str_is_std_str() {
 /// `imports` and the package read off `ns`.
 fn tidier(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "service:manual"{imports}
+        r#"import "afkd"; import "svc:manual"{imports}
 
 tidy :: service(manual) {{
   on_run proc(run: afkd.Run) {{
@@ -1200,7 +1200,7 @@ fn rnd_is_std_rnd() {
 /// imports `imports` and the package read off `ns`.
 fn sampler(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "afkd"; import "service:manual"{imports}
+        r#"import "afkd"; import "svc:manual"{imports}
 
 sample :: service(manual) {{
   on_run proc(run: afkd.Run) {{

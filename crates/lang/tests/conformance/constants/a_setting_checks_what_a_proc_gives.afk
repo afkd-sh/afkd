@@ -4,7 +4,7 @@
 // value: a relative path, a capacity out of range and a value of the wrong type are each
 // one error at the call, and a work_dir the sandbox does not bind warns with the dir the
 // proc worked out. An argument that is no value at load is one error, the checker's.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "std:env"
 
 /// A path relative to wherever the daemon starts.

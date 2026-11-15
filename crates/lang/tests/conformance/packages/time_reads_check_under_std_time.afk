@@ -4,7 +4,7 @@
 // reading is a value like any other: a parameter, a struct field, an optional, a list's
 // item. It compares and orders against another reading and interpolates, and what
 // `time.since` and `time.to_unix` give is a plain duration and int.
-import "afkd"; import "service:manual"; import "std:time"
+import "afkd"; import "svc:manual"; import "std:time"
 
 Stamp :: struct {
   began: time.Time,

@@ -2530,7 +2530,7 @@ mod tests {
         vec![
             (
                 "daemon.afk",
-                r#"import "afkd"; import "service:interval"
+                r#"import "afkd"; import "svc:interval"
 
                 import "lun"
 
@@ -2548,7 +2548,7 @@ mod tests {
             (
                 "lun/lun.afk",
                 format!(
-                    r#"import "afkd"; import "service:interval"; import "service:daily"
+                    r#"import "afkd"; import "svc:interval"; import "svc:daily"
 
                     import "ops"
 
@@ -2645,7 +2645,7 @@ mod tests {
     /// fixture rather than two hand-written ones.
     fn lane_src(declaration: &str) -> String {
         format!(
-            "import \"afkd\"; import \"service:interval\"\n\n{declaration}\n\n\
+            "import \"afkd\"; import \"svc:interval\"\n\n{declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\
              \x20 queue    heavy\n\
@@ -2693,7 +2693,7 @@ mod tests {
         let config = load_tree(&[
             (
                 "daemon.afk",
-                r#"import "afkd"; import "service:interval"
+                r#"import "afkd"; import "svc:interval"
 
                 import "ops"
 
@@ -2717,7 +2717,7 @@ mod tests {
             ),
             (
                 "ops/ops.afk",
-                r#"import "afkd"; import "service:interval"
+                r#"import "afkd"; import "svc:interval"
 
                 heavy :: queue
 
@@ -2888,7 +2888,7 @@ mod tests {
             ("daemon.afk", "\n\nimport \"lun\"\n".to_owned()),
             (
                 "lun/lun.afk",
-                r#"import "afkd"; import "service:interval"
+                r#"import "afkd"; import "svc:interval"
 
                 refine :: service(interval) {
                   every    1m~3m
@@ -3050,7 +3050,7 @@ mod tests {
             (
                 "infra/infra.afk",
                 format!(
-                    r#"import "afkd"; import "service:interval"
+                    r#"import "afkd"; import "svc:interval"
 
                     keeper :: service(interval) {{
                       every    1m~3m
@@ -3212,7 +3212,7 @@ mod tests {
             ("", "")
         };
         format!(
-            "import \"afkd\"; import \"service:interval\"\n\n{policy}\
+            "import \"afkd\"; import \"svc:interval\"\n\n{policy}\
              // 監視 — the configuration's builder\n\
              builder :: service(interval) {{\n\
              \x20 every 1h\n{confined}\
@@ -3535,7 +3535,7 @@ mod tests {
     /// **refuses**, keeping last-good.
     fn confined_lane_src(declaration: &str) -> String {
         format!(
-            "import \"afkd\"; import \"service:interval\"\n\n\
+            "import \"afkd\"; import \"svc:interval\"\n\n\
              jail :: sandbox {{ network []; read_write [ \"/repo\" ] }}\n\n\
              {declaration}\n\n\
              builder :: service(interval) {{\n\
@@ -3585,7 +3585,7 @@ mod tests {
             &queues,
             &mut cor,
             &format!(
-                "import \"service:interval\"\n{}\nbroken :: service(interval) {{",
+                "import \"svc:interval\"\n{}\nbroken :: service(interval) {{",
                 lane_src("heavy :: queue { capacity 5 }")
             ),
         );
@@ -3929,7 +3929,7 @@ mod tests {
     /// are different answers.
     fn pooled_pair(every: &str) -> String {
         format!(
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 
             bosse :: service(interval) {{
               every     {every}
@@ -4469,7 +4469,7 @@ mod tests {
             ("daemon.afk", "\n\nimport \"lun\"\n".to_owned()),
             (
                 "lun/lun.afk",
-                r#"import "afkd"; import "service:interval"
+                r#"import "afkd"; import "svc:interval"
 
                 refine :: service(interval) {
                   every    1m~3m

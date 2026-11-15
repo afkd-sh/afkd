@@ -311,7 +311,7 @@ mod tests {
         );
         assert!(
             page.contains(
-                "## `service:daily`\n\n`import \"service:daily\"` binds `daily`. Provides the \
+                "## `svc:daily`\n\n`import \"svc:daily\"` binds `daily`. Provides the \
                  service kind `daily`.\n\nNo functions.\n"
             ),
             "{page}"

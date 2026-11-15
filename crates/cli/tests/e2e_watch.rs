@@ -23,7 +23,7 @@ use crate::common::*;
 #[test]
 fn watch_trigger_runs_when_a_watched_path_changes() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:fswatch"
+        r#"import "afkd"; import "svc:fswatch"
 
 worker :: service(fswatch) {
   paths    [ "watched" ]

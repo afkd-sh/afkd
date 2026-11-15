@@ -1,6 +1,6 @@
 // case: fail
 // spec: 7.11
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 // The command takes the slot's `}`, so the service's goes to the slot and the service
 // is left open.

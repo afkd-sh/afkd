@@ -14,8 +14,8 @@
 // absent, so `on_stop` is safe even if `on_start` never finished.
 
 import "afkd"
-import "service:interval"
 import "std:fs"
+import "svc:interval"
 
 report_builder :: service(interval) {
   every 1h

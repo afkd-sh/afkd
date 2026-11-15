@@ -54,7 +54,7 @@ fn a_package_local_sandbox_resolves_to_its_packages_sandbox() {
     }
 
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 import "foo"
 
@@ -75,7 +75,7 @@ ticker :: service(interval) {
     write_sibling(
         dir.path(),
         "foo/foo.afk",
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 jail :: sandbox {
   network    []
@@ -146,7 +146,7 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
     }
 
     let dir = dir_with_config(
-        r#"import "afkd"; import "std:env"; import "service:interval"
+        r#"import "afkd"; import "std:env"; import "svc:interval"
 
 locked :: sandbox {
   network   []

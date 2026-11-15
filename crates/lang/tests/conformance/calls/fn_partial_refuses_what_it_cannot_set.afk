@@ -3,7 +3,7 @@
 // `fn.partial`'s first argument names a proc, positionally: not a value of a proc type, whose
 // type keeps no positional parameter names, nor anything else. Every other argument sets a
 // parameter of the proc by name, `name=value`, once, to a value of its type.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "std:fn"
 
 comment :: proc(card: str, text: str) -> str { "#{card}: #{text}" }

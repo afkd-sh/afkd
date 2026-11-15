@@ -18,7 +18,7 @@
 // usage; there is no `needs`/`requires` keyword to declare it.
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 repo_only :: sandbox {
   network    [ ]                // no network: maximum defense-in-depth

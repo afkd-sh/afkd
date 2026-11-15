@@ -223,14 +223,14 @@ mod tests {
             (
                 "daemon.afk",
                 format!(
-                    "import \"afkd\"; import \"service:manual\"\nimport \"lun\"\n\n{}",
+                    "import \"afkd\"; import \"svc:manual\"\nimport \"lun\"\n\n{}",
                     service("notes", "true")
                 ),
             ),
             (
                 "lun/lun.afk",
                 format!(
-                    "import \"afkd\"; import \"service:manual\"\n\n{}",
+                    "import \"afkd\"; import \"svc:manual\"\n\n{}",
                     service("media", "echo 日本")
                 ),
             ),
@@ -271,7 +271,7 @@ mod tests {
         // so the unused value in `tick` is reported once too.
         let (_home, root) = write_tree(&[(
             "daemon.afk",
-            "import \"afkd\"; import \"service:manual\"\n\nmain :: proc() {\n  $ echo 日本\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    sh(\"true\")\n  }\n}\n\npool :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 工作\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc() {\n  $ echo 日本\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    sh(\"true\")\n  }\n}\n\npool :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 工作\n  }\n}\n",
         )]);
         let found = lint(&root);
         assert_eq!(
@@ -301,7 +301,7 @@ mod tests {
         // defaulted or not, and so is a proc type's; a hook afkd sets is not counted.
         let (_home, root) = write_tree(&[(
             "daemon.afk",
-            r#"import "afkd"; import "service:fswatch"
+            r#"import "afkd"; import "svc:fswatch"
 
 sync_dir :: proc(from: str, to: str, mode: str) {
   $ cp -#{mode} #{from} #{to}
@@ -362,7 +362,7 @@ docs :: service(fswatch) {
         let (home, root) = write_tree(&[
             (
                 "daemon.afk",
-                r#"import "afkd"; import "service:interval"; import "agents"
+                r#"import "afkd"; import "svc:interval"; import "agents"
 
 // Line 6 of this file is a comment, so a finding placed here would point at it.
 //
@@ -443,7 +443,7 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
             (
                 "daemon.afk",
                 format!(
-                    "import \"afkd\"; import \"service:manual\"\nimport \"jobs\"\n\n{wide}\n\n\
+                    "import \"afkd\"; import \"svc:manual\"\nimport \"jobs\"\n\n{wide}\n\n\
                      DeployTarget :: struct {{\n  path: str,\n}}\n\nmain :: proc() {{\n  \
                      $ echo 日本\n}}\n\nnotes :: service(manual) {{\n  on_run proc(run: afkd.Run) \
                      {{\n    // fmt: on\n    sh(\"echo 媒体 ✓\")\n    jobs.ship(\"/srv/リポ\")\n  \

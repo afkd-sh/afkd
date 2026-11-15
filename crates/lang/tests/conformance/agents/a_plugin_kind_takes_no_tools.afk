@@ -2,7 +2,7 @@
 // spec: 9.8
 // Only a claude or codex agent calls procs as tools: a plugin kind's agent given `tools`,
 // and a call to one, are refused at the name, whatever the list holds, an empty one too.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "@test/scribe"
 
 /// Runs one make target.

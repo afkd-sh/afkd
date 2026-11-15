@@ -2,7 +2,7 @@
 // spec: 14.10, 3.5
 // A package's constant or proc passed for json.decode's type is a value, which is
 // reported as one; a name the package does not declare is an unknown type near its types.
-import "afkd"; import "service:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"
 import "shared"
 
 stars :: service(manual) {

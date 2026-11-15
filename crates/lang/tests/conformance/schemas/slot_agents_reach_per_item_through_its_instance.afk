@@ -2,7 +2,7 @@
 // spec: 5.11, 9.4
 // An agent a schema slot calls is used by every service that reaches the slot
 // (§9.4): here through its instance.
-import "afkd"; import "service:daily"; import "ai:claude"
+import "afkd"; import "svc:daily"; import "ai:claude"
 import "@test/kanban"
 
 groomer :: claude.agent(

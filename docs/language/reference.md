@@ -77,7 +77,7 @@ A config is a tree of `.afk` files rooted at one entry file, `daemon.afk`. How t
 #!/usr/bin/env afkd
 // ~/.config/afkd/daemon.afk: the entry file of package main.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 greet :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -120,7 +120,7 @@ block_comment = '/*' { block_comment | any character } '*/'
 ```afk
 // The nightly build. A line comment runs to the end of the line.
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 /* A block comment spans lines,
    /* nests, */
@@ -176,7 +176,7 @@ run_check :: proc(name: str, dir := ".") -> bool {
 
 ```afk
 import "afkd"
-import "service:fswatch"
+import "svc:fswatch"
 
 CHECKS :: [ "cargo fmt --check", "cargo clippy -- -D warnings" ]
 
@@ -372,7 +372,7 @@ A jitter range in its one place, a setting's value:
 
 ```afk
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 poll :: service(interval) {
   every 4m30s~7m
@@ -910,7 +910,7 @@ run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
 
 ### 2.8 Runtime and agent types
 
-The runtime's own values have types in `import "afkd"`, a webhook's request in `import "service:webhook"`, a moment in time in `import "std:time"`, an answer to a request in `import "std:http"`, and each compiled-in agent kind's in its agent package, `import "ai:claude"` and `import "ai:codex"`.
+The runtime's own values have types in `import "afkd"`, a webhook's request in `import "svc:webhook"`, a moment in time in `import "std:time"`, an answer to a request in `import "std:http"`, and each compiled-in agent kind's in its agent package, `import "ai:claude"` and `import "ai:codex"`.
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -2010,7 +2010,7 @@ A line that starts with `$` runs the rest of the line as a shell command. It is 
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 ship :: proc(name: str) -> result[afkd.Process_Result, afkd.Process_Error] {
   status := $ git status --porcelain
@@ -2115,9 +2115,9 @@ with_stmt = 'with' expr block
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:env"
 import "std:git"
+import "svc:manual"
 
 repo_jail :: sandbox {
   read_write "/srv/app"
@@ -2337,7 +2337,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:daily"
+import "svc:daily"
 
 REPO :: "/srv/afkd"
 
@@ -2503,8 +2503,8 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
 
 ```afk
 import "afkd"
-import "service:fswatch"
 import "std:env"
+import "svc:fswatch"
 
 TOKEN     :: env.get("GH_TOKEN") ?? ""
 DOC_PATHS :: [ "docs", "README.md" ]
@@ -2652,7 +2652,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 Stage :: enum { canary, stable }
 
@@ -2742,7 +2742,7 @@ A constant, struct, enum, type alias, agent, sandbox or proc may be declared ins
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
+import "svc:manual"
 
 ship :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -3584,8 +3584,8 @@ An agent calls the procs it is given: `tools` hands a claude or codex agent a li
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
 import "std:io"
+import "svc:manual"
 
 Check :: struct { name: str, ok: bool, log: str }
 
@@ -3783,7 +3783,7 @@ build_jail :: sandbox {
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 repo_jail :: sandbox {
   network    "static.crates.io:443", "index.crates.io:443"
@@ -3865,8 +3865,8 @@ frozen :: queue { capacity 0 }
 
 ```afk
 import "afkd"
-import "service:fswatch"
-import "service:interval"
+import "svc:fswatch"
+import "svc:interval"
 
 heavy :: queue { capacity 2 }
 
@@ -3933,7 +3933,7 @@ _ = afkd.reset_capacity("heavy")
 
 ```afk
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 heavy :: queue { capacity 2 }
 
@@ -3977,8 +3977,8 @@ A service is a supervised unit of work: one trigger kind, named in its header, d
 
 ```afk
 import "afkd"
-import "service:daily"
 import "std:fs"
+import "svc:daily"
 
 REPO :: "/srv/afkd"
 
@@ -4100,7 +4100,7 @@ Two services that run the same steps name one proc:
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 /// Builds the release and runs the tests.
 build :: proc(run: afkd.Run) {
@@ -4156,9 +4156,9 @@ daemon.afk:7:39: error: parameter "changes" of on_run is list[str] under service
 
 ```afk
 import "afkd"
-import "service:interval"
 import "std:fs"
 import "std:time"
+import "svc:interval"
 
 preview :: service(interval) {
   every 5m
@@ -4273,16 +4273,16 @@ A service's kind is its trigger: what starts its runs. Its settings sit flat in 
 
 | Kind | Package | Runs | Section |
 | --- | --- | --- | --- |
-| `interval` | `service:interval` | every so often | §11.2 |
-| `daily` | `service:daily` | at times of day | §11.3 |
-| `hourly` | `service:hourly` | at minutes past each hour | §11.4 |
-| `monthly` | `service:monthly` | on days of the month | §11.5 |
-| `fswatch` | `service:fswatch` | when files change | §11.6 |
-| `webhook` | `service:webhook` | when an HTTP request arrives | §11.7 |
-| `manual` | `service:manual` | only when asked | §11.8 |
+| `interval` | `svc:interval` | every so often | §11.2 |
+| `daily` | `svc:daily` | at times of day | §11.3 |
+| `hourly` | `svc:hourly` | at minutes past each hour | §11.4 |
+| `monthly` | `svc:monthly` | on days of the month | §11.5 |
+| `fswatch` | `svc:fswatch` | when files change | §11.6 |
+| `webhook` | `svc:webhook` | when an HTTP request arrives | §11.7 |
+| `manual` | `svc:manual` | only when asked | §11.8 |
 | a plugin's | its install name | as the plugin decides, one claimed item per run | §11.9 |
 
-- **Each kind is imported.** A file that writes `service(daily)` imports `"service:daily"`, and one that imports it `as nightly_kind` writes `service(nightly_kind)`. A plugin the file imports under a kind's name wins over that kind.
+- **Each kind is imported.** A file that writes `service(daily)` imports `"svc:daily"`, and one that imports it `as nightly_kind` writes `service(nightly_kind)`. A plugin the file imports under a kind's name wins over that kind.
 - **Lists.** A key that takes several values is a `list`, written as its items with commas between them (§5.3): `at "09:00", "17:30"`, and `at "09:00"` for one.
 - **Formats.**
 - **Coalescing.** Whatever the kind, a run never overlaps another run of its service, and an event that arrives during a run waits as one pending run (§10.4). A run started by hand, from the dashboard, `afkd run` or `afkd.run(…)`, runs any kind.
@@ -4300,10 +4300,10 @@ A compiled-in kind claims nothing, so none of them takes `session=.per_item` age
 
 **Errors**
 
-- `service kind hourly is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "service:hourly" at the top of the file`.
+- `service kind hourly is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "svc:hourly" at the top of the file`.
 - `unknown service kind "<kind>"` (§10.1).
-- `"core:daily" is not a core package: service kind daily is in the service collection`, for any kind imported from `core` (§12.5). Hint: `write import "service:daily"`.
-- `"core:schedule" was split so that each schedule kind is its own package`. Hint: `write import "service:daily"; import "service:manual"`, the file's own kinds, with the note `the schedule kinds' packages are service:interval, service:daily, service:hourly, service:monthly, service:manual`.
+- `"core:daily" is not a core package: service kind daily is in the svc collection`, for any kind imported from `core` (§12.5). Hint: `write import "svc:daily"`.
+- `"core:schedule" was split so that each schedule kind is its own package`. Hint: `write import "svc:daily"; import "svc:manual"`, the file's own kinds, with the note `the schedule kinds' packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual`.
 - `missing required setting "<key>" for service(<kind>)` (§5.3).
 
 ### 11.2 `interval`
@@ -4320,7 +4320,7 @@ A compiled-in kind claims nothing, so none of them takes `session=.per_item` age
 
 ```afk
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 heartbeat :: service(interval) {
   every    30m
@@ -4363,7 +4363,7 @@ inbox_sync :: service(interval) {
 
 ```afk
 import "afkd"
-import "service:daily"
+import "svc:daily"
 
 standup :: service(daily) {
   at       "09:00", "13:30"
@@ -4396,7 +4396,7 @@ standup :: service(daily) {
 
 ```afk
 import "afkd"
-import "service:hourly"
+import "svc:hourly"
 
 office_sync :: service(hourly) {
   at       ":00", ":30"
@@ -4437,7 +4437,7 @@ A month without the day is skipped, never moved to its last day: day `31` skips 
 
 ```afk
 import "afkd"
-import "service:monthly"
+import "svc:monthly"
 
 reconcile :: service(monthly) {
   day      1, 15, last, last_weekday
@@ -4476,8 +4476,8 @@ reconcile :: service(monthly) {
 
 ```afk
 import "afkd"
-import "service:fswatch"
 import "std:env"
+import "svc:fswatch"
 
 HOME :: env.get("HOME") ?? "/root"
 
@@ -4530,8 +4530,8 @@ notes :: service(fswatch) {
 
 ```afk
 import "afkd"
-import "service:webhook"
 import "std:env"
+import "svc:webhook"
 
 deploy :: service(webhook) {
   secret env.get("DEPLOY_HOOK_SECRET") ?? "0123456789abcdef0123456789abcdef"
@@ -4559,7 +4559,7 @@ deploy :: service(webhook) {
 
 ```afk
 import "afkd"
-import "service:manual"
+import "svc:manual"
 
 release :: service(manual) {
   work_dir "/srv/app"
@@ -4708,7 +4708,7 @@ A tree of three packages, each file a fence of its own:
 ```afk
 // daemon.afk: package main
 import "afkd"
-import "service:daily"
+import "svc:daily"
 import "clients/acme" as acme_client
 import "shared"
 
@@ -4741,7 +4741,7 @@ heavy :: queue { capacity 2 }
 ```afk
 // clients/acme/deploy.afk: package acme, which imports shared too
 import "afkd"
-import "service:manual"
+import "svc:manual"
 import "shared"
 
 REGION :: "東京 — Tokyo"
@@ -4788,7 +4788,7 @@ An import names a package directory, an installed plugin or a std package:
 | `import "@acme/kanban"` | an installed plugin (chapter 13) | its leaf, `kanban` |
 | `import "afkd"` | the runtime's own std package, in no collection (§12.5) | `afkd` |
 | `import "std:fs"` | a std package of its `std` collection, the library | `fs` |
-| `import "service:daily"` | a std package of its `service` collection | `daily` |
+| `import "svc:daily"` | a std package of its `svc` collection | `daily` |
 | `import "ai:claude"` | a std package of its `ai` collection | `claude` |
 
 - **Paths start at the config root.** A package's path is its directory's `/`-separated path from the root, whichever file imports it, so moving a file never changes its imports.
@@ -4825,7 +4825,7 @@ An import names a package directory, an installed plugin or a std package:
 
 ### 12.5 Std imports
 
-Everything the language provides beyond its keywords and the prelude comes from afkd's own package, `afkd`, the runtime's, and from its three collections, `std`, the library, `service`, the compiled-in service kinds, and `ai`, the compiled-in agent kinds, imported per file as a package is:
+Everything the language provides beyond its keywords and the prelude comes from afkd's own package, `afkd`, the runtime's, and from its three collections, `std`, the library, `svc`, the compiled-in service kinds, and `ai`, the compiled-in agent kinds, imported per file as a package is:
 
 | Import | Binds | Provides | Section |
 | --- | --- | --- | --- |
@@ -4848,17 +4848,17 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.sha256` | §14.19, §14.13 |
 | `import "std:rnd"` | `rnd` | `rnd.int`, `rnd.float`, `rnd.uuid_v4` | §14.20 |
 | `import "std:fn"` | `fn` | `fn.map`, `fn.filter`, `fn.any`, `fn.all`, `fn.find`, `fn.sort_by`, `fn.compose`, `fn.partial` | §14.21 |
-| `import "service:interval"` | `interval` | the service kind `interval` | §11.2 |
-| `import "service:daily"` | `daily` | the service kind `daily` | §11.3 |
-| `import "service:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
-| `import "service:monthly"` | `monthly` | the service kind `monthly` | §11.5 |
-| `import "service:manual"` | `manual` | the service kind `manual` | §11.8 |
-| `import "service:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
-| `import "service:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
+| `import "svc:interval"` | `interval` | the service kind `interval` | §11.2 |
+| `import "svc:daily"` | `daily` | the service kind `daily` | §11.3 |
+| `import "svc:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
+| `import "svc:monthly"` | `monthly` | the service kind `monthly` | §11.5 |
+| `import "svc:manual"` | `manual` | the service kind `manual` | §11.8 |
+| `import "svc:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
+| `import "svc:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
 | `import "ai:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Session`, `claude.Error`, `claude.session` | §7, §14.23 |
 | `import "ai:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Session`, `codex.Error`, `codex.session` | §7, §14.23 |
 
-- **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "std:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "ai:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Agent`.
+- **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "std:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "svc:interval" as periodic` gives `service(periodic)`, `import "svc:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "ai:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Agent`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, a proc named `fs` beside `import "std:fs" as std_fs`, or a parameter named `afkd` in a file that does not import `afkd`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
 - **Built in.** The keywords and the prelude (§14.2) need no import. A value of an `afkd` type that arrives without the import, such as a slot's `run` or `sh`'s result, is usable: only writing the type's name, `afkd.Run`, needs `import "afkd"`.
 - **Settings files.** A plugin's config file takes no imports, and reads `env.get(…)` without one (§13.9).
@@ -4867,14 +4867,14 @@ Everything the language provides beyond its keywords and the prelude comes from 
 - **`core` is `afkd`.** `import "core"` and `import "core:daemon"`, with or without `as`, are each an error at the whole import whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other old spellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is a retired spelling whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type.
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is an error whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
 - **The library is the `std` collection.** `import "core:fs"`, or any other of the eighteen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
-- **A service kind is not a `core` package.** `import "core:daily"`, or any other of the seven kinds imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `service` import in its place, `as` and all: `write import "service:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
+- **A service kind is not a `core` package.** `import "core:daily"`, or any other of the seven kinds imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `svc` import in its place, `as` and all: `write import "svc:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afk
 import "afkd" as rt
 import "ai:claude" as claude_agent
-import "service:webhook" as hook
 import "std:fs" as std_fs
 import "std:int"
+import "svc:webhook" as hook
 
 reviewer :: claude_agent.agent(model="opus")
 
@@ -4901,16 +4901,16 @@ triage :: service(hook) {
 
 **Errors**
 
-- `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path but those below. Hint: `the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
-- `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
+- `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path but those below. Hint: `the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "svc:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `core.Run is now afkd.Run`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the error is `core.Run is now rt.Run`, hint `write rt.Run`.
 - `"core" is "afkd" now`, and `"core:daemon" is "afkd" now`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
 - `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
 - `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`.
 - `"core:fs" is "std:fs" now`, and the same for each of the eighteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
-- `"core:daily" is not a core package: service kind daily is in the service collection`, for any of the seven kinds imported from `core`. Hint: `write import "service:daily"`, with the import's `as` when it has one.
+- `"core:daily" is not a core package: service kind daily is in the svc collection`, for any of the seven kinds imported from `core`. Hint: `write import "svc:daily"`, with the import's `as` when it has one.
 - `"vendor:claude" is "ai:claude" now`, and the same for `codex`, at the whole import, a retired spelling of the `ai` import. Hint: `write import "ai:claude"`, with the import's `as` when it has one, as in `write import "ai:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `"core:schedule" was split so that each schedule kind is its own package` (§11.1).
 
@@ -5082,8 +5082,8 @@ An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progre
 
 ```afk
 import "afkd"
-import "service:interval"
 import "std:env"
+import "svc:interval"
 import "@local/inbox"
 
 QUEUE :: "#{env.get("HOME") ?? "/root"}/inbox/queue"
@@ -5108,7 +5108,7 @@ The plugin guide's `@local/telegram` returns the message `send` sent, which `edi
 
 ```afk
 import "afkd"
-import "service:interval"
+import "svc:interval"
 import "@local/telegram"
 
 nightly :: service(interval) {
@@ -5254,7 +5254,7 @@ import "@local/notes"   in a file of the config: notes.triage is the pack's agen
 
 ## 14. Standard library
 
-The prelude is built in. Everything else is the runtime's own package, `afkd`, or a std package of the `std`, `service` or `ai` collection, imported in each file that uses it under its default or `as` name (§12.5). In every signature here, `~` marks a named-only parameter (§6.2), and a default is written as a parameter's is.
+The prelude is built in. Everything else is the runtime's own package, `afkd`, or a std package of the `std`, `svc` or `ai` collection, imported in each file that uses it under its default or `as` name (§12.5). In every signature here, `~` marks a named-only parameter (§6.2), and a default is written as a parameter's is.
 
 ### 14.1 The std packages
 
@@ -5280,7 +5280,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:str` | `str` | text: splitting, joining, trimming, replacing, searching, changing case and hashing | §14.19, §14.13 |
 | `std:rnd` | `rnd` | randomness: a whole number in a range, a fraction and a version 4 UUID | §14.20 |
 | `std:fn` | `fn` | procs over lists: mapping, filtering, testing, finding and sorting by a key, and composing two procs | §14.21 |
-| `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.22 |
+| `svc:interval`, `svc:daily`, `svc:hourly`, `svc:monthly`, `svc:manual`, `svc:fswatch`, `svc:webhook` | the kind's name | a service kind each | §14.22 |
 | `ai:claude`, `ai:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.23 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
@@ -5557,9 +5557,9 @@ main :: proc(args: list[str]) {
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:fs"
 import "std:git"
+import "svc:manual"
 
 release_notes :: service(manual) {
   work_dir "/srv/afkd"
@@ -5585,9 +5585,9 @@ A build that commits and pushes with no `$ git`:
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:fs"
 import "std:git"
+import "svc:manual"
 
 changelog :: service(manual) {
   work_dir "/srv/afkd"
@@ -5674,8 +5674,8 @@ changelog :: service(manual) {
 
 ```afk
 import "afkd"
-import "service:interval"
 import "std:env"
+import "svc:interval"
 
 HOME  :: env.get("HOME") ?? "/root"
 TOKEN :: env.get("GH_TOKEN")
@@ -6172,8 +6172,8 @@ A row read whole, its optional seats `nil` where the answer leaves them out:
 ```afk
 import "afkd"
 import "ai:claude"
-import "service:manual"
 import "std:json"
+import "svc:manual"
 
 Level :: enum { low, high }
 
@@ -6209,8 +6209,8 @@ A row posted as JSON, its unset seats written `null`; the body is one argument o
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:json"
+import "svc:manual"
 
 Level :: enum { low, high }
 
@@ -6869,15 +6869,15 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 
 | Package | Kind | Types | Section |
 | --- | --- | --- | --- |
-| `service:interval` | `interval` | none | §11.2 |
-| `service:daily` | `daily` | none | §11.3 |
-| `service:hourly` | `hourly` | none | §11.4 |
-| `service:monthly` | `monthly` | none | §11.5 |
-| `service:manual` | `manual` | none | §11.8 |
-| `service:fswatch` | `fswatch` | none | §11.6 |
-| `service:webhook` | `webhook` | `webhook.Request` | §11.7 |
+| `svc:interval` | `interval` | none | §11.2 |
+| `svc:daily` | `daily` | none | §11.3 |
+| `svc:hourly` | `hourly` | none | §11.4 |
+| `svc:monthly` | `monthly` | none | §11.5 |
+| `svc:manual` | `manual` | none | §11.8 |
+| `svc:fswatch` | `fswatch` | none | §11.6 |
+| `svc:webhook` | `webhook` | `webhook.Request` | §11.7 |
 
-- A kind is written under the name the file binds its package as: `service(periodic)` beside `import "service:interval" as periodic`.
+- A kind is written under the name the file binds its package as: `service(periodic)` beside `import "svc:interval" as periodic`.
 - These packages hold no functions and no values, so reading a member of one as a value is an error that says what it declares.
 
 **Errors**
@@ -7108,9 +7108,9 @@ A command or an agent gets the daemon's environment with layers on top, a later 
 
 ```afk
 import "afkd"
-import "service:manual"
 import "std:env"
 import "std:git"
+import "svc:manual"
 
 deploy :: service(manual) {
   work_dir "/srv/app"
@@ -7149,8 +7149,8 @@ deploy :: service(manual) {
 
 ```afk
 import "afkd"
-import "service:interval"
 import "std:time"
+import "svc:interval"
 
 watcher :: service(interval) {
   every 1m

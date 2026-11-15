@@ -394,17 +394,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/jitter_written_with_to",
             "written lo~hi",
-            "import \"afkd\"; import \"service:interval\"\nbrownout :: service(interval) {\n  every 4m to 7m\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:interval\"\nbrownout :: service(interval) {\n  every 4m to 7m\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "parser/slot_without_proc",
             "needs proc before its parameters",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "parser/slot_proc_without_parentheses",
             "needs parentheses after proc",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_start proc {\n    $ make\n  }\n  on_run proc(run: afkd.Run) {\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  on_start proc {\n    $ make\n  }\n  on_run proc(run: afkd.Run) {\n  }\n}\n",
         ),
         main_case(
             "parser/single_pipe",
@@ -599,7 +599,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/dangling_list_comma",
             "the list after `paths` ends in `,`, but no item follows",
-            "import \"afkd\"; import \"service:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/設計\",\n  debounce 500ms\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ make docs\n  }\n}\n",
+            "import \"afkd\"; import \"svc:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/設計\",\n  debounce 500ms\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ make docs\n  }\n}\n",
         ),
         main_case(
             "parser/typed_local_without_value",
@@ -765,7 +765,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "package/unknown_service_package",
             "unknown service package",
-            "import \"service:dialy\"\n",
+            "import \"svc:dialy\"\n",
         ),
         main_case(
             "package/std_service_kind_from_core",
@@ -1312,7 +1312,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/local_service",
             "a service is declared at the top level",
-            "import \"service:interval\"\n\ngo :: proc() {\n  nightly :: service(interval) {\n    every 1h\n  }\n}\n",
+            "import \"svc:interval\"\n\ngo :: proc() {\n  nightly :: service(interval) {\n    every 1h\n  }\n}\n",
         ),
         main_case(
             "resolve/local_queue",
@@ -1577,12 +1577,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/every_slot_in_one_scope",
             "runs inside the same",
-            "import \"afkd\"; import \"service:manual\"\njail :: sandbox { network [] }\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\njail :: sandbox { network [] }\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
         ),
         main_case(
             "check/whole_run_in_one_queue",
             "every run of service \"nightly\" runs inside queue(heavy)",
-            "import \"afkd\"; import \"service:daily\"\nheavy :: queue { capacity 2 }\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    with queue(heavy) {\n      $ ./build.sh --tag \"重い ✓\"\n    }\n  }\n}\n",
+            "import \"afkd\"; import \"svc:daily\"\nheavy :: queue { capacity 2 }\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    with queue(heavy) {\n      $ ./build.sh --tag \"重い ✓\"\n    }\n  }\n}\n",
         ),
         main_case(
             "check/proc_without_a_default_its_type_marks",
@@ -1767,7 +1767,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/slot_returns_no_value",
             "a slot returns no value",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    return 1\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    return 1\n  }\n}\n",
         ),
         main_case(
             "check/condition_not_a_bool",
@@ -2050,7 +2050,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/std_package_not_a_value",
             "std package hook is not a value",
-            "import \"service:webhook\" as hook\ngo :: proc() {\n  c := hook[\"Request\"]\n}\n",
+            "import \"svc:webhook\" as hook\ngo :: proc() {\n  c := hook[\"Request\"]\n}\n",
         ),
         main_case(
             "check/std_type_not_a_value",
@@ -2060,7 +2060,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/std_package_has_no_value",
             "std package webhook has no value",
-            "import \"service:webhook\"\ngo :: proc() {\n  secret := webhook.secret\n}\n",
+            "import \"svc:webhook\"\ngo :: proc() {\n  secret := webhook.secret\n}\n",
         ),
         main_case(
             "check/cannot_index",
@@ -2081,7 +2081,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/run_outside_a_run",
             "takes an afkd.Run, and on_start has no run",
-            "import \"afkd\"; import \"service:manual\"\nLABEL :: \"日本\"\n\nkeep :: proc(run: afkd.Run, label: str) {\n}\n\nsite :: service(manual) {\n  on_start proc() {\n    keep(LABEL, LABEL)\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nLABEL :: \"日本\"\n\nkeep :: proc(run: afkd.Run, label: str) {\n}\n\nsite :: service(manual) {\n  on_start proc() {\n    keep(LABEL, LABEL)\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "check/not_callable",
@@ -2284,32 +2284,32 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/service_starts_itself",
             "a service cannot start itself",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.start(self)\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.start(self)\n  }\n}\n",
         ),
         main_case(
             "check/service_waits_on_itself",
             "a service cannot wait on itself",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(self, wait=true)\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(self, wait=true)\n  }\n}\n",
         ),
         main_case(
             "check/timeout_without_a_wait",
             "timeout bounds a wait",
-            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"other\", wait=false, timeout=1m)\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"other\", wait=false, timeout=1m)\n  }\n}\n",
         ),
         main_case(
             "check/a_daemon_call_takes_a_name_as_a_string",
             "afkd.stop takes the service's name as a string",
-            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(other, wait=true, timeout=1m)\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(other, wait=true, timeout=1m)\n  }\n}\n",
         ),
         main_case(
             "check/a_daemon_call_names_a_declared_service",
             "no service is named \"othr\"",
-            "import \"afkd\"; import \"service:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make 日本\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"othr\")\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nother :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make 日本\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.stop(\"othr\")\n  }\n}\n",
         ),
         main_case(
             "check/self_takes_no_daemon",
             "self is a service of this daemon, so it takes no daemon",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.restart(self, daemon=afkd.connect(\"orion\"))\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    _ = afkd.restart(self, daemon=afkd.connect(\"orion\"))\n  }\n}\n",
         ),
         main_case(
             "check/a_literal_endpoint_is_a_host_and_port",
@@ -2481,7 +2481,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/a_script_names_no_skipped_service",
             "a script cannot name the service tick, which it skips",
-            "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[str]) {\n  _ = afkd.run(tick)\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc(args: list[str]) {\n  _ = afkd.run(tick)\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n",
         )
         .by_hand(),
         main_case(
@@ -2573,12 +2573,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/missing_required",
             "missing required setting \"at\" for service(daily)",
-            "import \"afkd\"; import \"service:daily\"\nnightly :: service(daily) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:daily\"\nnightly :: service(daily) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/interval_needs_every",
             "missing required setting \"every\" for service(interval)",
-            "import \"afkd\"; import \"service:interval\"\nheartbeat :: service(interval) {\n  on_run proc(run: afkd.Run) {\n    $ echo still alive\n  }\n}\n",
+            "import \"afkd\"; import \"svc:interval\"\nheartbeat :: service(interval) {\n  on_run proc(run: afkd.Run) {\n    $ echo still alive\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_setting",
@@ -2619,72 +2619,72 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/slot_needs_proc",
             "needs proc and its parameters",
-            "import \"service:manual\"\nsite :: service(manual) {\n  on_run {\n    $ make\n  }\n}\n",
+            "import \"svc:manual\"\nsite :: service(manual) {\n  on_run {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/value_for_a_slot",
             "on_run is a code slot",
-            "import \"service:manual\"\nsite :: service(manual) {\n  on_run \"make\"\n}\n",
+            "import \"svc:manual\"\nsite :: service(manual) {\n  on_run \"make\"\n}\n",
         ),
         main_case(
             "settings/named_proc_of_another_type",
             "is proc(run: afkd.Run), found",
-            "import \"afkd\"; import \"service:manual\"\n\nbuild :: proc(run: afkd.Run, dry: bool) {\n  $ make #{dry}\n}\n\nsite :: service(manual) {\n  on_run build\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\n\nbuild :: proc(run: afkd.Run, dry: bool) {\n  $ make #{dry}\n}\n\nsite :: service(manual) {\n  on_run build\n}\n",
         ),
         main_case(
             "settings/parameters_on_a_value",
             "is not a code slot",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  env proc(run) {\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  env proc(run) {\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/block_for_a_value",
             "takes a value, not a { … } block",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  autostart {\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  autostart {\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/no_jitter_range",
             "takes no jitter range",
-            "import \"afkd\"; import \"service:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/日本\"\n  debounce 1s~2s\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ make docs\n  }\n}\n",
+            "import \"afkd\"; import \"svc:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/日本\"\n  debounce 1s~2s\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ make docs\n  }\n}\n",
         ),
         main_case(
             "settings/jitter_end_not_a_duration",
             "expected duration, found int",
-            "import \"afkd\"; import \"service:interval\"\npoll :: service(interval) {\n  every 1m~5\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:interval\"\npoll :: service(interval) {\n  every 1m~5\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/jitter_of_one_duration",
             "needs two different durations",
-            "import \"afkd\"; import \"service:interval\"\npoll :: service(interval) {\n  every 2m~2m\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:interval\"\npoll :: service(interval) {\n  every 2m~2m\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/jitter_runs_backwards",
             "runs from low to high",
-            "import \"afkd\"; import \"service:interval\"\npoll :: service(interval) {\n  every 5m~1m\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:interval\"\npoll :: service(interval) {\n  every 5m~1m\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/enum_has_no_value",
             "priority has no value \"urgent\"",
-            "import \"afkd\"; import \"service:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority urgent\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority urgent\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/dotted_enum_word",
             ".high is written bare in a setting",
-            "import \"afkd\"; import \"service:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority .high\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority .high\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_enum_word",
             "high is a bare word here",
-            "import \"afkd\"; import \"service:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority \"high\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority \"high\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_word_of_a_value",
             "auto is a bare word here",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  instances \"auto\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances \"auto\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/env_name",
             "is not an environment variable name",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  env {\n    \"GH-TOKEN\": \"ghp_日本\",\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  env {\n    \"GH-TOKEN\": \"ghp_日本\",\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/env_list_name",
@@ -2699,7 +2699,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/list_mismatch",
             "expected list[str], found int",
-            "import \"afkd\"; import \"service:daily\"\nPORT :: 8787\n\nnightly :: service(daily) {\n  at PORT\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:daily\"\nPORT :: 8787\n\nnightly :: service(daily) {\n  at PORT\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names both types; no one change turns one into the other"),
         main_case(
@@ -2711,7 +2711,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/relative_path",
             "takes an absolute path",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  work_dir \"srv/リポ\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  work_dir \"srv/リポ\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/size_not_a_size",
@@ -2741,17 +2741,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/home_path",
             "cannot start with ~",
-            "import \"afkd\"; import \"service:fswatch\"\ndocs :: service(fswatch) {\n  paths \"~/src/日本\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ make docs\n  }\n}\n",
+            "import \"afkd\"; import \"svc:fswatch\"\ndocs :: service(fswatch) {\n  paths \"~/src/日本\"\n  on_run proc(run: afkd.Run, changes: list[str]) {\n    $ make docs\n  }\n}\n",
         ),
         main_case(
             "settings/takes_a_bare_word",
             "priority takes a bare word",
-            "import \"afkd\"; import \"service:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority 3\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority 3\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_bare_word",
             "unknown name \"hevy\"",
-            "import \"afkd\"; import \"service:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue hevy\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue hevy\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_word_near_a_constant",
@@ -2777,49 +2777,49 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/interval_every",
             "every must be longer than 0s",
-            "import \"afkd\"; import \"service:interval\"\nbusy :: service(interval) {\n  every 0s\n  on_run proc(run: afkd.Run) {\n    $ echo tick\n  }\n}\n",
+            "import \"afkd\"; import \"svc:interval\"\nbusy :: service(interval) {\n  every 0s\n  on_run proc(run: afkd.Run) {\n    $ echo tick\n  }\n}\n",
         ),
         main_case(
             "settings/interval_every_jitter",
             "every must be longer than 0s",
-            "import \"afkd\"; import \"service:interval\"\nbusy :: service(interval) {\n  every 0s~1s\n  on_run proc(run: afkd.Run) {\n    $ echo tick\n  }\n}\n",
+            "import \"afkd\"; import \"svc:interval\"\nbusy :: service(interval) {\n  every 0s~1s\n  on_run proc(run: afkd.Run) {\n    $ echo tick\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_timezone",
             "unknown timezone \"Europe/Olso\"",
-            "import \"afkd\"; import \"service:daily\"\nnightly :: service(daily) {\n  at       \"02:30\"\n  timezone \"Europe/Olso\"\n  on_run proc(run: afkd.Run) {\n    $ echo 夜\n  }\n}\n",
+            "import \"afkd\"; import \"svc:daily\"\nnightly :: service(daily) {\n  at       \"02:30\"\n  timezone \"Europe/Olso\"\n  on_run proc(run: afkd.Run) {\n    $ echo 夜\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_timezone_far",
             "unknown timezone \"Mars/Olympus\"",
-            "import \"afkd\"; import \"service:daily\"\nnightly :: service(daily) {\n  at       \"02:30\"\n  timezone \"Mars/Olympus\"\n  on_run proc(run: afkd.Run) {\n    $ echo 夜\n  }\n}\n",
+            "import \"afkd\"; import \"svc:daily\"\nnightly :: service(daily) {\n  at       \"02:30\"\n  timezone \"Mars/Olympus\"\n  on_run proc(run: afkd.Run) {\n    $ echo 夜\n  }\n}\n",
         ),
         main_case(
             "settings/trigger_format",
             "Invalid daily setting `at`: `25:00` is not a `HH:MM` time",
-            "import \"afkd\"; import \"service:daily\"\nnightly :: service(daily) {\n  at \"25:00\"\n  on_run proc(run: afkd.Run) {\n    $ echo 夜\n  }\n}\n",
+            "import \"afkd\"; import \"svc:daily\"\nnightly :: service(daily) {\n  at \"25:00\"\n  on_run proc(run: afkd.Run) {\n    $ echo 夜\n  }\n}\n",
         )
         .bare("the message names the format the value must take"),
         main_case(
             "settings/priority_needs_a_queue",
             "priority needs a queue",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  priority high\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  priority high\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/description_empty",
             "description is empty",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  description \"\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  description \"\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/webhook_secret_empty",
             "setting `secret` must not be empty",
-            "import \"afkd\"; import \"service:webhook\"\nhook :: service(webhook) {\n  secret \"\"\n  on_run proc(run: afkd.Run, request: webhook.Request) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:webhook\"\nhook :: service(webhook) {\n  secret \"\"\n  on_run proc(run: afkd.Run, request: webhook.Request) {\n    $ make\n  }\n}\n",
         ),
         case(
             "settings/description_too_long",
             "characters long, over the 200 allowed",
             &[(D, &format!(
-                "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {{\n  description \"{}\"\n  on_run proc(run: afkd.Run) {{\n    $ make\n  }}\n}}\n",
+                "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {{\n  description \"{}\"\n  on_run proc(run: afkd.Run) {{\n    $ make\n  }}\n}}\n",
                 "日本".repeat(101)
             ))],
         )
@@ -2827,23 +2827,23 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/description_control_character",
             "description holds the control character",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  description \"builds\\tand ships ✓\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  description \"builds\\tand ships ✓\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/icon_empty",
             "icon is empty",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  icon \"\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  icon \"\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/icon_control_character",
             "icon holds the control character",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  icon \"\\t🚀\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  icon \"\\t🚀\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names the character to remove"),
         main_case(
             "settings/icon_too_wide",
             "cells wide, over the 8 allowed",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  icon \"🚀🚀🚀🚀🚀\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  icon \"🚀🚀🚀🚀🚀\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         )
         .bare("the message names the limit"),
         main_case(
@@ -2898,22 +2898,22 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/slot_gives_no_parameters",
             "too many parameters: on_start gives none",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_start proc(run: afkd.Run) {\n    $ make\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  on_start proc(run: afkd.Run) {\n    $ make\n  }\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/slot_too_many_parameters",
             "too many parameters: on_run under service(manual)",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run, item: str) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run: afkd.Run, item: str) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/slot_parameter_without_a_type",
             "has no type",
-            "import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run) {\n    $ make\n  }\n}\n",
+            "import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/slot_parameter_type",
             "is afkd.Run under service(manual), not str",
-            "import \"service:manual\"\nsite :: service(manual) {\n  on_run proc(run: str) {\n    $ make\n  }\n}\n",
+            "import \"svc:manual\"\nsite :: service(manual) {\n  on_run proc(run: str) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/slot_missing_parameters",
@@ -2930,7 +2930,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/session_per_item",
             "session=.per_item needs a trigger that claims work",
-            "import \"afkd\"; import \"service:daily\"; import \"ai:claude\"\ngroomer :: claude.agent(\n  session=.per_item,\n)\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
+            "import \"afkd\"; import \"svc:daily\"; import \"ai:claude\"\ngroomer :: claude.agent(\n  session=.per_item,\n)\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: afkd.Run) {\n    _ = groomer(\"groom the backlog — 整理\")\n  }\n}\n",
         ),
         main_case(
             "settings/session_per_item_in_a_script",
@@ -2995,12 +2995,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/weak_webhook_secret",
             "webhook secret is shorter than 32 characters",
-            "import \"afkd\"; import \"service:webhook\"\nhook :: service(webhook) {\n  secret \"短い\"\n  on_run proc(run: afkd.Run, request: webhook.Request) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:webhook\"\nhook :: service(webhook) {\n  secret \"短い\"\n  on_run proc(run: afkd.Run, request: webhook.Request) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "warn/auto_instances_without_claims",
             "adds runs, not capacity",
-            "import \"afkd\"; import \"service:manual\"\nsite :: service(manual) {\n  instances auto\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  instances auto\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "warn/auto_instances_on_a_lane_of_capacity_one",
@@ -3011,12 +3011,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/monthly_day",
             "never runs in a month shorter than 31 days",
-            "import \"afkd\"; import \"service:monthly\"\nreport :: service(monthly) {\n  day 31\n  at  \"09:00\"\n  on_run proc(run: afkd.Run) {\n    $ make report\n  }\n}\n",
+            "import \"afkd\"; import \"svc:monthly\"\nreport :: service(monthly) {\n  day 31\n  at  \"09:00\"\n  on_run proc(run: afkd.Run) {\n    $ make report\n  }\n}\n",
         ),
         main_case(
             "warn/work_dir_not_bound",
             "is not under a path the sandbox binds",
-            "import \"afkd\"; import \"service:manual\"\njail :: sandbox {\n  read_write \"/srv/ブログ\"\n}\n\nsite :: service(manual) {\n  work_dir \"/srv/api\"\n  sandbox  jail\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\njail :: sandbox {\n  read_write \"/srv/ブログ\"\n}\n\nsite :: service(manual) {\n  work_dir \"/srv/api\"\n  sandbox  jail\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "warn/password_nil",
@@ -3059,7 +3059,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/a_scripts_service_is_skipped",
             "tick is a service and is skipped when the file runs as a script",
-            "import \"afkd\"; import \"service:manual\"\n\nmain :: proc(args: list[str]) {\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n",
+            "import \"afkd\"; import \"svc:manual\"\n\nmain :: proc(args: list[str]) {\n}\n\ntick :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n",
         )
         .by_hand(),
         case(

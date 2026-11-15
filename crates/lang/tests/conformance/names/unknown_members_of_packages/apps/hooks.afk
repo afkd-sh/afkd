@@ -1,4 +1,4 @@
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "shared"
 
 develop :: service(manual) {

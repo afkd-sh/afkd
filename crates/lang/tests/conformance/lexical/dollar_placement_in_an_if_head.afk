@@ -1,6 +1,6 @@
 // case: fail
 // spec: 7.11
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 // A `$` inside a condition takes the rest of the line, `{` too, so the `}` that closed
 // the `if` closes the slot, and the last one opens nothing.

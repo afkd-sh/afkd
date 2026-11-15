@@ -1,6 +1,6 @@
 // case: fail
 // spec: 4.3, 10.1, 11.1, 12.1, 13.1, 13.2, 13.3, 13.5
-import "afkd"; import "service:fswatch"; import "service:interval"; import "service:daily"; import "service:hourly"; import "service:manual"; import "ai:claude"
+import "afkd"; import "svc:fswatch"; import "svc:interval"; import "svc:daily"; import "svc:hourly"; import "svc:manual"; import "ai:claude"
 
 REPO    :: "/srv/afkd"
 SCRATCH :: "/srv/afkd/cache"

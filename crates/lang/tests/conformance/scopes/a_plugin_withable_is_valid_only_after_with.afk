@@ -3,7 +3,7 @@
 // A plugin withable's call returns an afkd.Scope, as `git.worktree(…)` does, so it stands
 // only directly after `with`; parentheses around the operand are transparent.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 import "@test/locker"
 
 deploy :: service(manual) {

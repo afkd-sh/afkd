@@ -4,7 +4,7 @@
 // script's. A daemon is a value afkd.connect names, with or without a password, kept in a
 // local, a list, a struct field or a parameter, and two compare. A name sent to another
 // daemon is that daemon's to judge, so a literal this config does not declare loads.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "std:env"
 
 heavy :: queue {

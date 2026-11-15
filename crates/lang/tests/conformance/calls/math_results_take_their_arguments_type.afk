@@ -3,7 +3,7 @@
 // `round`, `floor`, `ceil` and `pow` give a float; `abs` gives the type it takes, and
 // `min`, `max` and `sum` their list's item type, so each result is assigned where that type
 // is wanted.
-import "afkd"; import "service:manual"; import "std:math"
+import "afkd"; import "svc:manual"; import "std:math"
 
 ledger :: service(manual) {
   on_run proc(run: afkd.Run) {

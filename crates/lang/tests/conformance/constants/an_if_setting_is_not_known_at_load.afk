@@ -2,7 +2,7 @@
 // spec: 4.3, 7.4
 // A setting's value is known at load (§4.3), so an `if`, `match` or `with` value, which is
 // code, cannot be one.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 URGENT :: true
 

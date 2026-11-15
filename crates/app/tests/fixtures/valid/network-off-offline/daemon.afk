@@ -10,7 +10,7 @@
 //@ sandbox-ro: offline /usr /etc/ssl
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 offline :: sandbox {
   network    [ ]

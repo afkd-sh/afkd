@@ -2,7 +2,7 @@
 // spec: 2.6
 // A range is `lo~hi`, and the spaces around its `~` are allowed. The spelling `lo to hi`
 // is an error whose hint writes the range.
-import "afkd"; import "service:interval"
+import "afkd"; import "svc:interval"
 
 spaced :: service(interval) {
   every 1m ~ 3m

@@ -5,7 +5,7 @@
 //@ triggers: interval
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 smoke :: service(interval) {
   every 15m

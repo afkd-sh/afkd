@@ -3,7 +3,7 @@
 // `str.sha256` is `printf %s <text> | sha256sum`; `fs.sha256` hashes a file's bytes, empty,
 // binary or a million long, by a path relative to the current directory, and a file it
 // cannot read is an `.err` of the reason and the path as given.
-import "afkd"; import "service:manual"; import "std:fs"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:fs"; import "std:str"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

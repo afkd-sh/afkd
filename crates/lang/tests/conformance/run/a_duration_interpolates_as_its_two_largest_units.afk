@@ -3,7 +3,7 @@
 // A duration reads as its two largest units, rounded to the nearest of the smaller, in a
 // string and as a `$` line's word alike: a day past 23h59m30s, `0ms` for none, a minus
 // sign for a negative one.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

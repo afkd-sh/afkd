@@ -1,6 +1,6 @@
 // case: fail
 // spec: 12.6
-import "afkd"; import "service:fswatch"; import "service:webhook"
+import "afkd"; import "svc:fswatch"; import "svc:webhook"
 import "@test/kanban"
 
 watch :: service(fswatch) {

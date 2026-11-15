@@ -155,7 +155,7 @@ cards :: service(kanban) {
 #[test]
 fn a_per_item_agent_main_and_a_claimless_service_reach_is_reported_once_for_main() {
     let (dir, installed) = tree(
-        r#"import "afkd"; import "service:daily"; import "ai:claude"
+        r#"import "afkd"; import "svc:daily"; import "ai:claude"
 
 coder :: claude.agent(
   session=.per_item,

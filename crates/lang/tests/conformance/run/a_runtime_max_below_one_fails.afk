@@ -1,7 +1,7 @@
 // case: run
 // spec: 7.7
 // A `max` below one, known only at run time, fails the run before any branch starts.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

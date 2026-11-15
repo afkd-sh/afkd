@@ -6,8 +6,8 @@
 //@ triggers: interval
 
 import "afkd"
-import "service:interval"
 import "std:git"
+import "svc:interval"
 
 parallel_builds :: service(interval) {
   every 3h

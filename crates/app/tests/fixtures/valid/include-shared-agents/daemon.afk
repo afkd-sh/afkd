@@ -7,7 +7,7 @@
 //@ agents: shared.planner shared.builder
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 import "shared"
 
 build_pipeline :: service(interval) {

@@ -339,7 +339,7 @@ pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
 }
 
 /// The std imports `src` uses and does not write itself, on one line, `;`-separated: each
-/// std package, `afkd` or of the std, service and ai collections, whose names it spells.
+/// std package, `afkd` or of the std, svc and ai collections, whose names it spells.
 /// A fixture writer puts them on the file's first line, which every fixture leaves blank, so
 /// line numbers stay put.
 pub(crate) fn std_imports(src: &str) -> String {
@@ -352,14 +352,14 @@ pub(crate) fn std_imports(src: &str) -> String {
         ("std:fs", vec!["fs.".into()]),
         ("std:git", vec!["git.".into()]),
         ("std:time", vec!["time.".into()]),
-        ("service:daily", vec!["service(daily)".into()]),
-        ("service:fswatch", vec!["service(fswatch)".into()]),
-        ("service:hourly", vec!["service(hourly)".into()]),
-        ("service:interval", vec!["service(interval)".into()]),
-        ("service:manual", vec!["service(manual)".into()]),
-        ("service:monthly", vec!["service(monthly)".into()]),
+        ("svc:daily", vec!["service(daily)".into()]),
+        ("svc:fswatch", vec!["service(fswatch)".into()]),
+        ("svc:hourly", vec!["service(hourly)".into()]),
+        ("svc:interval", vec!["service(interval)".into()]),
+        ("svc:manual", vec!["service(manual)".into()]),
+        ("svc:monthly", vec!["service(monthly)".into()]),
         (
-            "service:webhook",
+            "svc:webhook",
             vec!["service(webhook)".into(), "webhook.Request".into()],
         ),
         ("ai:claude", agent("claude").to_vec()),
@@ -403,7 +403,7 @@ pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
 /// for the tests whose subject is the plugins tree rather than a config's use of it, and the
 /// placeholder entry a client or probe home needs only so it loads.
 pub(crate) const NEUTRAL: &str =
-    "import \"afkd\"; import \"service:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
+    "import \"afkd\"; import \"svc:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
 /// A **client** home: [`NEUTRAL`] as its `daemon.afk`, which names nothing a remote reply
 /// could be confused with. A client reads no file of its own, so a gated daemon's password is
@@ -1625,7 +1625,7 @@ pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     ),
     (
         "services.afk",
-        "import \"afkd\"; import \"service:manual\"\n\nmeeting_notes :: service(manual) {\n  \
+        "import \"afkd\"; import \"svc:manual\"\n\nmeeting_notes :: service(manual) {\n  \
          description \"会議ノート — minutes\"\n\n  on_run proc(run: afkd.Run) {\n    scribe(\"記録: note it\")\n  }\n}\n",
     ),
 ];
@@ -1936,7 +1936,7 @@ pub(crate) fn sandbox_confinement_usable() -> bool {
 pub(crate) fn confinement_probe_config(home: &Path) -> String {
     let home = home.display();
     format!(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 locked :: sandbox {{
   network    []

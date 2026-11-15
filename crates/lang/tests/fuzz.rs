@@ -853,7 +853,7 @@ impl<'a> Writer<'a> {
             slip: program.slip,
             locals: 0,
             out: String::from(
-                "import \"afkd\"; import \"service:interval\"; import \"service:manual\"; import \"ai:claude\"\n\n",
+                "import \"afkd\"; import \"svc:interval\"; import \"svc:manual\"; import \"ai:claude\"\n\n",
             ),
         };
         writer.write();
@@ -1271,7 +1271,7 @@ const PIECES: &[&str] = &[
     "\r\n",
     "\t",
     "import \"afkd\"",
-    "\"service:manual\"",
+    "\"svc:manual\"",
     "\"ai:claude\"",
 ];
 

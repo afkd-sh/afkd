@@ -3,7 +3,7 @@
 // `afkd.get_capacity` returns one result (§14.4): where the capacity is expected it is a
 // mismatch, it does not destructure into the capacity and an error, `== nil` cannot compare
 // it, and one never used is a warning; `??` reads the capacity.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 heavy :: queue {
   capacity 2

@@ -6,8 +6,8 @@
 //@ triggers: daily
 
 import "afkd"
-import "service:daily"
 import "std:fs"
+import "svc:daily"
 
 changelog_tag :: service(daily) {
   at       "18:00"

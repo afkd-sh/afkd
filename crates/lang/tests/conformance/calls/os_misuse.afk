@@ -3,7 +3,7 @@
 // `os.which` takes one string name and returns a `str?`, which reads as a `str` only
 // through `??`; `os.platform` and `os.hostname` take no argument, a misspelt member is the std
 // namespace's no-member error, near a member or not, and a function is called, not read.
-import "afkd"; import "service:manual"; import "std:os"
+import "afkd"; import "svc:manual"; import "std:os"
 
 finder :: service(manual) {
   on_run proc(run: afkd.Run) {

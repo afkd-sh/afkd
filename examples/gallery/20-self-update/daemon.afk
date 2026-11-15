@@ -19,9 +19,9 @@
 // self-hosting clone+toolchain audience.
 
 import "afkd"
-import "service:fswatch"
-import "service:interval"
 import "std:env"
+import "svc:fswatch"
+import "svc:interval"
 
 // afkd expands no `~`: HOME names your home, read from the daemon's environment when
 // the config loads, and "/root" when HOME is unset.

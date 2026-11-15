@@ -20,7 +20,7 @@ pub(crate) use afkd_plugin_host::testutil::write_tree;
 pub(crate) fn kind_imports(kind: &str) -> String {
     match kind {
         "interval" | "daily" | "hourly" | "monthly" | "manual" | "fswatch" | "webhook" => {
-            format!("import \"afkd\"; import \"service:{kind}\"")
+            format!("import \"afkd\"; import \"svc:{kind}\"")
         }
         _ => "import \"afkd\"".to_owned(),
     }

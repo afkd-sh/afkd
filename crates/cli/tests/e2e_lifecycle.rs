@@ -26,7 +26,7 @@ use crate::common::*;
 #[test]
 fn one_interrupt_runs_every_services_on_stop_once() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 alpha :: service(interval) {
   every     100ms
@@ -131,7 +131,7 @@ beta :: service(interval) {
 #[test]
 fn a_waiting_stop_orders_the_targets_on_stop_before_the_next_step() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:interval"; import "service:manual"
+        r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
 db :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -205,7 +205,7 @@ driver :: service(interval) {
 #[test]
 fn a_stop_without_wait_returns_before_the_targets_on_stop() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:interval"; import "service:manual"
+        r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
 db :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -282,7 +282,7 @@ driver :: service(interval) {
 #[test]
 fn daemon_stop_of_a_base_parks_every_instance_copy() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 bosse :: service(interval) {
   every 100ms
@@ -367,7 +367,7 @@ deploy :: service(interval) {
 #[test]
 fn a_checked_wait_that_times_out_faults_the_run_and_the_daemon_survives() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:interval"; import "service:manual"
+        r#"import "afkd"; import "svc:interval"; import "svc:manual"
 
 db :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -433,7 +433,7 @@ driver :: service(interval) {
 #[test]
 fn a_service_with_no_keep_runs_keeps_only_its_failed_run() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:interval"
+        r#"import "afkd"; import "svc:interval"
 
 probe :: service(interval) {
   every 100ms
@@ -587,7 +587,7 @@ fn snapshot_history(home: &std::path::Path, service: &str) -> (u64, u64, u64, u6
 #[test]
 fn a_restarted_daemon_does_not_count_kept_failures_as_every_run() {
     let dir = dir_with_config(
-        r#"import "afkd"; import "service:manual"
+        r#"import "afkd"; import "svc:manual"
 
 flaky :: service(manual) {
   on_run proc(run: afkd.Run) {

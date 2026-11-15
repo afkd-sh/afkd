@@ -440,7 +440,7 @@ mod tests {
         let long = "w".repeat(90);
         let sum = vec!["1"; 50].join(" + ");
         let text = [
-            "import \"afkd\"; import \"service:manual\"",
+            "import \"afkd\"; import \"svc:manual\"",
             "",
             &format!("// A comment that runs past the margin {long}"),
             "notes :: service(manual) {",

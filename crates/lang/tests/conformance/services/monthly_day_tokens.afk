@@ -2,7 +2,7 @@
 // spec: 13.4
 // A day token is 1 to 31, `last`, or `<ordinal>_<weekday>`: no day 0, and no weekday
 // but `mon` to `sun` and `weekday`.
-import "afkd"; import "service:monthly"
+import "afkd"; import "svc:monthly"
 
 zero :: service(monthly) {
   day 0 // error: day must be 1 to 31 or last, first_mon

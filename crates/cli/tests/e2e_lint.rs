@@ -445,7 +445,7 @@ fn lines_of_exactly_100_characters_are_clean() {
 fn a_config_validate_refuses_gets_its_card_and_no_rule_runs() {
     let long = format!("// {}", "x".repeat(117));
     let dir = dir_with_config(&format!(
-        "import \"afkd\"; import \"service:interval\"\n\n{long}\n\
+        "import \"afkd\"; import \"svc:interval\"\n\n{long}\n\
          broken :: service(interval) {{\n  every     1h\n  autostart mabye\n\n  \
          on_run proc(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
     ));

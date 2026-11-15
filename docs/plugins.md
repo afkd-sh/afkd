@@ -973,8 +973,8 @@ the reply's `value` and the `words` your manifest declares:
 <!-- example: worker-config -->
 ```conf
 import "afkd"
-import "service:interval"
 import "std:env"
+import "svc:interval"
 import "@local/echoer"
 
 reviewer :: echoer.agent(model="fast")
@@ -1122,8 +1122,8 @@ its slots, `on_run` included — here a nightly digest with no item to act on:
 <!-- example: command-config -->
 ```conf
 import "afkd"
-import "service:interval"
 import "std:env"
+import "svc:interval"
 import "@local/inbox"
 
 QUEUE :: "#{env.get("HOME") ?? "/root"}/inbox/queue"
@@ -1253,8 +1253,8 @@ The config sends the message before the build and edits it once the build is don
 <!-- example: returns-config -->
 ```conf
 import "afkd"
-import "service:interval"
 import "std:env"
+import "svc:interval"
 import "@local/telegram"
 
 HOME :: env.get("HOME") ?? "/root"

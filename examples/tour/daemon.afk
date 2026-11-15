@@ -7,12 +7,12 @@
 // in, and `afkd @host top` names a daemon on another machine.
 
 import "afkd"
-import "service:daily"
-import "service:fswatch"
-import "service:hourly"
-import "service:interval"
 import "std:fs"
 import "std:git"
+import "svc:daily"
+import "svc:fswatch"
+import "svc:hourly"
+import "svc:interval"
 import "agents"
 
 // ---- The daemon itself --------------------------------------------------------

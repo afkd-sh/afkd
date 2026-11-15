@@ -4,7 +4,7 @@
 // of a proc type is called with its own defaults filled, a struct built through an alias is
 // the struct, an enum's members named through an alias match the enum's, and a local
 // alias's value is read as its type's.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
 Job :: Check

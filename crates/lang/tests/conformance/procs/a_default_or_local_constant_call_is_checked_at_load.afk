@@ -5,7 +5,7 @@
 // that calls its own proc back nests without end, past the load's limit, and what the proc
 // gives is checked against the parameter's type. A default still calls no std function that
 // does not run at load, and a local constant no local proc.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "std:env"
 
 probe :: proc() -> str {

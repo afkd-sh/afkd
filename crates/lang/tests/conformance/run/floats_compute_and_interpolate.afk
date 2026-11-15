@@ -2,7 +2,7 @@
 // spec: 5.10, 6.2
 // A quota check: ratios as floats, converted to and from ints explicitly, and each float read as
 // its shortest text, `.0` kept on a whole one.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

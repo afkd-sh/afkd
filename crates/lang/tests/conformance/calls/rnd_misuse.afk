@@ -3,7 +3,7 @@
 // `rnd.int` takes its range as two ints, and `rnd.float` and `rnd.uuid_v4` take nothing; a
 // missing argument is named, a misspelt member is the std namespace's no-member error, near a
 // member or not, and a function is called, not read.
-import "afkd"; import "service:manual"; import "std:rnd"
+import "afkd"; import "svc:manual"; import "std:rnd"
 
 draw :: service(manual) {
   on_run proc(run: afkd.Run) {

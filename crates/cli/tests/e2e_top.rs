@@ -435,7 +435,7 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
         "",
         &[(
             "grp",
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 svc :: service(interval) {
   every 1h
 
@@ -512,7 +512,7 @@ svc :: service(interval) {
 
 /// A service whose forced run holds `▶ Busy` for a catchable window: a `service(manual)` with
 /// a slow `on_run` (`sleep 4`).
-const SLOW_MANUAL: &str = "import \"afkd\"; import \"service:manual\"\nsvc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n";
+const SLOW_MANUAL: &str = "import \"afkd\"; import \"svc:manual\"\nsvc :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n";
 
 /// A daemon running [`SLOW_MANUAL`], and an `afkd top` attached to it under `env` whose `t` has
 /// forced the run, so the `svc` row reads `▶ Busy`; with the `(row, column)` of the badge's `▶`
@@ -1112,7 +1112,7 @@ fn top_wears_the_day_palette_on_a_light_terminal() {
 
 /// Two services whose forced runs each hold `▶ Busy` for a catchable window, as
 /// [`SLOW_MANUAL`] does: `grp.alpha` first, `grp.beta` second.
-const TWO_SLOW_MANUAL: &str = "import \"afkd\"; import \"service:manual\"\nalpha :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\nbeta :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n";
+const TWO_SLOW_MANUAL: &str = "import \"afkd\"; import \"svc:manual\"\nalpha :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\nbeta :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n";
 
 /// A background reply that comes late, end to end: a 24-bit `afkd top` whose terminal holds its
 /// answer to the start-up queries past the 100 ms wait, whole or after its first nine bytes,
@@ -1222,7 +1222,7 @@ fn top_drops_a_background_reply_that_comes_late() {
 }
 
 /// A service whose every run fails: a `service(manual)` whose `on_run` is `$ false`.
-const FAILING_MANUAL: &str = "import \"afkd\"; import \"service:manual\"\nbroken :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ false\n  }\n}\n";
+const FAILING_MANUAL: &str = "import \"afkd\"; import \"svc:manual\"\nbroken :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ false\n  }\n}\n";
 
 /// The troubled mark on a client that attached **after** the failure: a run of
 /// [`FAILING_MANUAL`] fails before any `afkd top` attaches, so no client folds its live
@@ -1364,7 +1364,7 @@ fn top_shows_a_poller_beats_lane_wait_as_queued_then_checking_then_a_live_countd
     std::fs::write(
         daemon_afk(dir.path()),
         format!(
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 
 import "@local/inbox"
 
@@ -1613,7 +1613,7 @@ fn wedged_busy_daemon_with(
         &[(
             "grp",
             &format!(
-                "import \"afkd\"; import \"service:manual\"\n{grp_extra}\nbusy :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n{run_body}  }}\n}}\n"
+                "import \"afkd\"; import \"svc:manual\"\n{grp_extra}\nbusy :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n{run_body}  }}\n}}\n"
             ),
         )],
     );
@@ -2019,7 +2019,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         "",
         &[(
             "grp",
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 a :: service(interval) {
   every 1h
 
@@ -2055,7 +2055,7 @@ a :: service(interval) {
         "",
         &[(
             "grp",
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 a :: service(interval) {
   every 1h
 
@@ -2264,7 +2264,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
         "",
         &[(
             "grp",
-            r#"import "afkd"; import "service:manual"
+            r#"import "afkd"; import "svc:manual"
 wedged :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ cat wedge.fifo
@@ -2439,7 +2439,7 @@ fn top_reattach_mid_drain_still_reads_quitting() {
         "",
         &[(
             "grp",
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 svc :: service(interval) {
   every 100ms
 
@@ -2527,7 +2527,7 @@ fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
         "",
         &[(
             "grp",
-            r#"import "afkd"; import "service:manual"
+            r#"import "afkd"; import "svc:manual"
 wedged :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ cat wedge.fifo
@@ -2646,7 +2646,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
         "",
         &[(
             "grp",
-            r#"import "afkd"; import "service:interval"
+            r#"import "afkd"; import "svc:interval"
 svc :: service(interval) {
   every 1h
 
@@ -2784,7 +2784,7 @@ svc :: service(interval) {
 
 /// The shared-lane fixture of the `ops.heavy` test below, package main's half: `b` joins
 /// the lane qualified as `queue ops.heavy` at `priority high`, and `loner` joins no lane.
-const QUEUE_MAIN: &str = r#"import "afkd"; import "service:interval"
+const QUEUE_MAIN: &str = r#"import "afkd"; import "svc:interval"
 b :: service(interval) {
   every 1h
 
@@ -2807,7 +2807,7 @@ loner :: service(interval) {
 
 /// …and package `ops`'s half: the `heavy` lane, joined by `a` with the bare in-package
 /// spelling `queue heavy` at the default level.
-const QUEUE_OPS: &str = r#"import "afkd"; import "service:interval"
+const QUEUE_OPS: &str = r#"import "afkd"; import "svc:interval"
 heavy :: queue
 
 a :: service(interval) {

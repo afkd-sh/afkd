@@ -7,7 +7,7 @@
 // them is JSON data, and two tools share no name.
 import "afkd"; import "std:int"
 import "ai:claude"; import "ai:codex"
-import "service:manual"
+import "svc:manual"
 
 /// A row of the report.
 Row :: struct { name: str, when: duration }

@@ -4,7 +4,7 @@
 // worker kind's agent, named by its definition, a local definition or a package's, or
 // held in a parameter, a local, a loop variable or a struct's field. A session is called
 // the same way, and continues its conversation. A typed agent's result keeps its type.
-import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 import "@test/scribe"; import "review"
 
 coder :: claude.agent(model="opus")

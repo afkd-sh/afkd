@@ -6,8 +6,8 @@
 //@ triggers: interval
 
 import "afkd"
-import "service:interval"
 import "std:fs"
+import "svc:interval"
 
 retry_until_green :: service(interval) {
   every 2h

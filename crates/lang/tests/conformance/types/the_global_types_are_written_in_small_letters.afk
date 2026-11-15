@@ -4,7 +4,7 @@
 // take every place a type goes: a parameter, a return, a struct's and a schema's field, a
 // typed local, an optional, nested in one another, an alias, a typed agent's reply as its
 // declaration and as a parameter, and json.decode's type.
-import "afkd"; import "service:manual"; import "ai:claude"; import "std:fs"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:fs"
 import "std:json"; import "std:io"
 
 Bad_File :: struct { path: str, reason: str }

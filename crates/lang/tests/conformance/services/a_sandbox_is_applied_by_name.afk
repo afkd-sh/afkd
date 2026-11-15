@@ -2,7 +2,7 @@
 // spec: 10, 10.2
 // A sandbox is applied by its name, as a service setting or with `with sandbox(…)`:
 // a queue is not one, nor is an undeclared name.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 lane :: queue
 

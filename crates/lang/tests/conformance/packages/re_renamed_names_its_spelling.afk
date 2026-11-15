@@ -2,7 +2,7 @@
 // spec: 3.4, 14.14
 // Under `as`, the std hint for a bare `find_all` names the file's own spelling, and the
 // default name is no longer bound.
-import "afkd"; import "service:manual"; import "std:re" as regex
+import "afkd"; import "svc:manual"; import "std:re" as regex
 
 scanner :: service(manual) {
   on_run proc(run: afkd.Run) {

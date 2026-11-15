@@ -3,7 +3,7 @@
 // Objects nested 200 deep, on the text's second line, are an error at the 129th `{`,
 // never a crash. The column counts bytes, as the parser's own errors do: each level
 // before it is `{"名前":`, 10 bytes.
-import "afkd"; import "service:manual"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:json"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

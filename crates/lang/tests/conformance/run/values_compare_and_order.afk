@@ -2,7 +2,7 @@
 // spec: 6.3
 // `==` compares lists and maps item by item and structs field by field, `-0.0` equals
 // `0.0`, a duration is its length however it is written, and strings order byte-wise.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 Repo :: struct { path: str, checks: list[str] }
 

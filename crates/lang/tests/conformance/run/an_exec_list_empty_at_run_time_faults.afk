@@ -1,7 +1,7 @@
 // case: run
 // spec: 14.1
 // An `exec` list that is empty when it runs has no command to run: the run fails.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

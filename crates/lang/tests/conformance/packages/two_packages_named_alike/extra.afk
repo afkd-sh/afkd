@@ -1,6 +1,6 @@
 // `util.LIMIT` below is not `a/util`'s, and reports nothing more.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 import "b/util" // error: two packages named "util": a/util/ and b/util/ // note: a/util/ is loaded first (daemon.afk:5) // hint: identities are package.name, so no two loaded packages may share a name: rename one directory
 
 beat :: service(manual) {

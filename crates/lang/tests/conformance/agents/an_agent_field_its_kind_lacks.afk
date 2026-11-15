@@ -2,7 +2,7 @@
 // spec: 9.3, 9.5
 // An agent or a session has only the fields its kind spends: no `cost` on a codex one, and no
 // `turns` on an agent of a plugin's worker kind. The hint names the fields the kind has.
-import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
+import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/scribe"
 

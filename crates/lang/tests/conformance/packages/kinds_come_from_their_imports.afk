@@ -1,11 +1,11 @@
 // case: fail
 // spec: 3.4, 13
-// A renamed `service:webhook` names its kind and its request type by the `as` name, and
+// A renamed `svc:webhook` names its kind and its request type by the `as` name, and
 // the semantic kind stays `webhook`: a short secret still warns. The kind's own name
 // is unknown there, with a hint naming the import's.
 import "afkd"
-import "service:daily"
-import "service:webhook" as hook
+import "svc:daily"
+import "svc:webhook" as hook
 
 nightly :: service(daily) {
   at [ "02:00" ]
@@ -23,7 +23,7 @@ deploy :: service(hook) {
   }
 }
 
-stale :: service(webhook) { // error: unknown service kind "webhook" // hint: this file imports "service:webhook" as hook: write service(hook)
+stale :: service(webhook) { // error: unknown service kind "webhook" // hint: this file imports "svc:webhook" as hook: write service(hook)
   secret "0123456789abcdef0123456789abcdef"
 
   on_run proc(run: afkd.Run) {

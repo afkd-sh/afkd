@@ -107,7 +107,7 @@ fn free_loopback_port() -> u16 {
 /// manual service. The 50ms sleep in `develop`'s `on_run` is load-bearing for one column —
 /// `run …` only prints when the folded busy time is non-zero, and a bare `$ true` can fold a
 /// 0ms run.
-const LUNCHBOX: &str = r#"import "afkd"; import "service:interval"; import "service:manual"
+const LUNCHBOX: &str = r#"import "afkd"; import "svc:interval"; import "svc:manual"
 develop :: service(interval) {
   every 1h
 
@@ -267,7 +267,7 @@ fn a_busy_service_reports_its_run_in_flight_and_drops_it_once_idle() {
         "mkfifo failed"
     );
     let package = format!(
-        "import \"afkd\"; import \"service:manual\"\ndevelop :: service(manual) {{\n  on_run \
+        "import \"afkd\"; import \"svc:manual\"\ndevelop :: service(manual) {{\n  on_run \
          proc(run: afkd.Run) {{\n    $ cat {}\n  }}\n}}\n",
         fifo.display()
     );
@@ -330,7 +330,7 @@ fn a_busy_service_reports_its_run_in_flight_and_drops_it_once_idle() {
 /// A run's four lifecycle calls on a computed name the daemon has no service by. Each returns
 /// `nil` once, guarded by a marker so later runs return at once, and each waits, so its
 /// verdict is in before the run writes its line.
-const PROBER: &str = r##"import "afkd"; import "service:interval"; import "std:fs"
+const PROBER: &str = r##"import "afkd"; import "svc:interval"; import "std:fs"
 
 prober :: service(interval) {
   every 200ms

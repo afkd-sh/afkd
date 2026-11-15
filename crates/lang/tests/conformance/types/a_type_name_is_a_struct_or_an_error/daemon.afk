@@ -2,7 +2,7 @@
 // spec: 5.8
 // Unknown bare and qualified type names, afkd.Scope as a field's type, and
 // literals of what is not a struct.
-import "afkd"; import "std:fs"; import "service:daily"
+import "afkd"; import "std:fs"; import "svc:daily"
 import "shared"
 
 Repo :: struct { path: str }

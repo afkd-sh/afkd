@@ -2,7 +2,7 @@
 // spec: 3.4, 14.18
 // Under `import "std:path" as paths`, the name `path` is free again: a local, a parameter,
 // a struct's field and a webhook request's `path` all read as written.
-import "afkd"; import "service:webhook"; import "std:path" as paths
+import "afkd"; import "svc:webhook"; import "std:path" as paths
 
 Upload :: struct {
   path: str,

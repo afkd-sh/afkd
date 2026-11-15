@@ -183,9 +183,9 @@ mod tests {
     /// skills, a proc, services behind three trigger kinds with `instances`, `env` and
     /// every code slot, and an imported package's service.
     const KITCHEN_SINK: &str = r#"import "afkd"
-import "service:daily"
-import "service:fswatch"
-import "service:interval"
+import "svc:daily"
+import "svc:fswatch"
+import "svc:interval"
 import "ai:claude"
 import "workers"
 
@@ -259,7 +259,7 @@ watch :: service(fswatch) {
 "#;
 
     /// The imported package of [`KITCHEN_SINK`]: a service whose group is its package.
-    const WORKERS: &str = "import \"afkd\"\nimport \"service:interval\"\n\nbeat :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    $ echo 監視\n  }\n}\n";
+    const WORKERS: &str = "import \"afkd\"\nimport \"svc:interval\"\n\nbeat :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    $ echo 監視\n  }\n}\n";
 
     fn kitchen_sink() -> Config {
         testload::v2(&[
@@ -340,7 +340,7 @@ watch :: service(fswatch) {
         assert_eq!(once, twice);
     }
 
-    const ONE_SERVICE: &str = "import \"afkd\"\nimport \"service:interval\"\n\na :: service(interval) {\n  every 1m\n\n  on_run proc(run: afkd.Run) {\n    $ echo x\n  }\n}\n";
+    const ONE_SERVICE: &str = "import \"afkd\"\nimport \"svc:interval\"\n\na :: service(interval) {\n  every 1m\n\n  on_run proc(run: afkd.Run) {\n    $ echo x\n  }\n}\n";
 
     /// The whole point: a comment inserted above a definition moves every line below
     /// it, so the derived `PartialEq` says "different" while `semantically_eq` says

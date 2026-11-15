@@ -1,7 +1,7 @@
 // case: run
 // spec: 7.9
 // Storing a result in a list, a struct or a map is a use.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -2,7 +2,7 @@
 // spec: 14.1
 // `exec` hands `a; echo b` to `echo` as one argument, so it prints one line; `sh` gives the
 // same text to the shell, which runs two commands.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

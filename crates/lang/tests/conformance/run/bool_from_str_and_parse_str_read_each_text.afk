@@ -4,7 +4,7 @@
 // text is an `.err` whose `message` is `not a bool`. `bool.parse_str` reads every flag word
 // in lower, upper and mixed case, trimmed, under `??` and compared with `nil`; any other text,
 // a full-width lookalike among them, is `nil`.
-import "afkd"; import "service:manual"; import "std:bool"; import "std:io"; import "std:json"
+import "afkd"; import "svc:manual"; import "std:bool"; import "std:io"; import "std:json"
 
 strict :: proc(text: str) -> str {
   match bool.from_str(text) {

@@ -4,7 +4,7 @@
 // so `== nil` and `!= nil` cannot compare it, and it is not the message it holds until it
 // is read with `match` or `??`. An action that names no `returns` gives a result of `nil`,
 // read the same way.
-import "afkd"; import "service:interval"
+import "afkd"; import "svc:interval"
 import "@test/chat"
 
 nightly :: service(interval) {

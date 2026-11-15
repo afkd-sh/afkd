@@ -2,7 +2,7 @@
 // spec: 7.6
 // `return` ends a proc with its value, from inside a `for` and an `if` too; a bare one
 // ends a proc that returns nothing.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

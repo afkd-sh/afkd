@@ -4,11 +4,11 @@
 import "afkd"
 import "ai:claude"
 import "ai:codex"
-import "service:fswatch"
-import "service:interval"
-import "service:manual"
-import "service:monthly"
-import "service:webhook"
+import "svc:fswatch"
+import "svc:interval"
+import "svc:manual"
+import "svc:monthly"
+import "svc:webhook"
 
 NIGHTLY_LABEL :: "nightly · 夜"
 

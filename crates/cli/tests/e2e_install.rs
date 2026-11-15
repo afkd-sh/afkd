@@ -49,7 +49,7 @@ fn run_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, String, 
 /// A config that imports no plugin — the neutral background most of these tests want,
 /// since the in-use refusal is a separate leg with its own config.
 const NEUTRAL_CONFIG: &str =
-    "import \"afkd\"; import \"service:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
+    "import \"afkd\"; import \"svc:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
 /// The shared `linear` manifest, re-badged for a second or third plugin.
 ///
@@ -807,7 +807,7 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
             "a package one level down",
             NEUTRAL_CONFIG.replacen("\n\n", "\n\nimport \"ops\"\n\n", 1),
             Some(
-                "import \"afkd\"; import \"service:manual\"\n\nimport \"@local/notes\"\n\n\
+                "import \"afkd\"; import \"svc:manual\"\n\nimport \"@local/notes\"\n\n\
                  standup :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    \
                  notes.scribe(\"write up the standup\")\n  }\n}\n",
             ),

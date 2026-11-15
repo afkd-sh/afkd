@@ -13,8 +13,8 @@
 // than failing deep inside the ingest.
 
 import "afkd"
-import "service:interval"
 import "std:fs"
+import "svc:interval"
 
 ingest :: service(interval) {
   every 15m

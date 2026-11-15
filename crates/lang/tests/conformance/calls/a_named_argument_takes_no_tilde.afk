@@ -6,7 +6,7 @@
 // value over lines is `…` in the hint. The argument is bound as the hint writes it, so nothing
 // more is reported.
 import "afkd"
-import "service:manual"
+import "svc:manual"
 import "ai:claude"
 import "@test/kanban"
 

@@ -3,7 +3,7 @@
 // Where a file imports `std:str`, `str` is the std package's, as `path` is beside
 // `std:path`: a local or a parameter named so is the shadowing error. The file imports it
 // `as` another name to free the name (`str_under_as_frees_the_name`).
-import "afkd"; import "service:manual"; import "std:str"
+import "afkd"; import "svc:manual"; import "std:str"
 
 shout :: proc(str: str) { // error: "str" is already declared // note: the imported std package str is here (daemon.afk:6) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
   $ echo #{str}

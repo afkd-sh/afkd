@@ -25,9 +25,9 @@
 
 import "afkd"
 import "ai:claude"
-import "service:manual"
 import "std:fn"
 import "std:io"
+import "svc:manual"
 
 Check :: struct { name: str, ok: bool, log: str }
 

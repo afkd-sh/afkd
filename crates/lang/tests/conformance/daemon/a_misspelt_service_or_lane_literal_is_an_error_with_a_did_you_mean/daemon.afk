@@ -4,7 +4,7 @@
 // load against the config's own services and queues, by identity, with the did-you-mean an
 // unknown name gets: the declaration's file and line, in this package or another. A copy
 // names a declared service, whatever its index. A computed name is judged when the call runs.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 import "lunchbox"
 
 heavy :: queue { capacity 2 }

@@ -2,7 +2,7 @@
 // spec: 12.6
 // No run before the run: a proc taking an afkd.Run named in on_start, on_stop or a hook
 // run before the run, such as on_claim, is the error its call there would be.
-import "afkd"; import "service:daily"; import "@test/kanban"
+import "afkd"; import "svc:daily"; import "@test/kanban"
 
 plan :: proc(run: afkd.Run) {
   $ echo "#{run.id} 計画 ✓"

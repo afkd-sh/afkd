@@ -2,7 +2,7 @@
 // spec: 13.1
 // `every` is a duration: a bare number is an error whose hint gives it a unit.
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 heartbeat :: service(interval) {
   every 5 // error: expected duration, found int // note: setting "every" takes a duration // hint: a duration has a unit: write 5s or 5m

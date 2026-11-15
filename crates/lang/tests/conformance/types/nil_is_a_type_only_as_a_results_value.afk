@@ -3,7 +3,7 @@
 // `nil` is a type only as a result's value type, so a result that gives nothing is written
 // `result[nil, E]`; anywhere else it is an error whose hint writes one. Such a result carries
 // `nil`, so it is built with `.ok(nil)`, not `.ok` alone.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 Kept :: struct {
   last: nil, // error: `nil` is a type only as a result's value type // hint: a call that gives nothing returns result[nil, E], as in result[nil, fs.Error]

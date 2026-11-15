@@ -3,7 +3,7 @@
 // The decoders take their text and `encode` its rows, each with a named-only separator; a
 // misspelt member is the std namespace's no-member error, near a member or not, and a function
 // is called, not read.
-import "afkd"; import "service:manual"; import "std:csv"
+import "afkd"; import "svc:manual"; import "std:csv"
 
 prices :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -6,7 +6,7 @@
 //@ triggers: interval
 
 import "afkd"
-import "service:interval"
+import "svc:interval"
 
 publish_or_fail :: service(interval) {
   every 3h

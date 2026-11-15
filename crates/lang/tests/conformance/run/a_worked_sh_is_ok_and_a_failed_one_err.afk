@@ -3,7 +3,7 @@
 // A command that worked is `.ok` of its result. One that failed is `.err` of an
 // `afkd.Process_Error` whose message names the status and whose code is the exit status,
 // read in the `.err` arm.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

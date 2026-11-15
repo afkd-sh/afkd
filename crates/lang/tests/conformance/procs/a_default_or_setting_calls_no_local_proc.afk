@@ -3,7 +3,7 @@
 // A parameter's default and a setting run their calls at load, where a local proc is not
 // bound: a call of one, written directly or inside another call or a string, is one error
 // whose hint moves the proc to the top level.
-import "afkd"; import "service:manual"
+import "afkd"; import "svc:manual"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

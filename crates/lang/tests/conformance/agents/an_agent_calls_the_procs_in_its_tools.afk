@@ -9,7 +9,7 @@
 // An empty `tools` gives no tools, and takes the agent's away for a call.
 import "afkd"; import "std:io"
 import "ai:claude"; import "ai:codex"
-import "service:manual"
+import "svc:manual"
 import "@test/kanban"
 import "std:fn"
 
