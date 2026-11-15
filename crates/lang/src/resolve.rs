@@ -1803,14 +1803,14 @@ impl<'p> Resolver<'p, '_> {
         found
     }
 
-    /// Checks a named type (§5.1, §5.2, §5.4, §5.8), written for `used`: a struct or enum
-    /// of the file's package or of a package it imports; a handle type of a plugin the
-    /// file imports, whose names the plugin's manifest gives, its `<leaf>.Error`, or a worker
-    /// kind's agent or reply type, which the checker judges; or a std package's type,
-    /// `afkd.Run`, `fs.Error` or `claude.Session`, refused as a signature or field type
-    /// only when it is `afkd.Scope`. A std type the file does not import, and the old
-    /// spellings `core.Run` and `Process_Result`, are errors; the retired `afkd.Result`
-    /// names its replacement.
+    /// Checks a named type (§5.1, §5.2, §5.4, §5.8), written for `used`: a struct, enum,
+    /// schema or type alias of the file's package or of a package it imports; a handle
+    /// type of a plugin the file imports, whose names the plugin's manifest gives, its
+    /// `<leaf>.Error`, or a worker kind's agent or reply type, which the checker judges;
+    /// or a std package's type, `afkd.Run`, `fs.Error` or `claude.Session`, refused as a
+    /// signature or field type only when it is `afkd.Scope`. A std type the file does not
+    /// import, and the old spellings `core.Run` and `Process_Result`, are errors; the
+    /// retired `afkd.Result` names its replacement.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
         if let [ty, ..] = name.segments.as_slice() {
             self.record_use(file, &ty.name, ty.span);
@@ -1920,9 +1920,10 @@ impl<'p> Resolver<'p, '_> {
                             .map_or_else(String::new, |d| format!("{}.Agent and ", d.kind));
                         format!(
                             "the types are int, float, bool, str, duration, list[T], map[T], \
-                             result[T, E], an enum or struct of this package or an imported \
-                             one, and qualified types: a std package's types such as \
-                             {agent}fs.Error, and a plugin's handle types such as kanban.Card"
+                             result[T, E], an enum, struct, schema or type alias of this \
+                             package or an imported one, and qualified types: a std \
+                             package's types such as {agent}fs.Error, and a plugin's \
+                             handle types such as kanban.Card"
                         )
                     }
                 }
