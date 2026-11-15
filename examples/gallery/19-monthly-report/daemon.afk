@@ -12,7 +12,7 @@
 // system zone.
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:monthly"
 
 // The agent the services below call. Minimal, so this file validates on its own.

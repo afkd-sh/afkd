@@ -4,7 +4,7 @@
 // package, whose hint writes the call with the key named, `key=key` as written. A value
 // over several lines is `…` in the hint. The call is typed as `session`'s, so its uses
 // report nothing more.
-import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex" as cx
+import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex" as cx
 
 Bad_File :: struct { path: str, reason: str }
 

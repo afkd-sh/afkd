@@ -73,7 +73,7 @@ mod tests {
         // positional one is, a named-only one required without a default and optional with
         // one; each `@param` text on its property, joined with a described enum's or
         // struct's own as a struct field's is, continuation lines and unicode kept.
-        let src = r#"import "agent:claude"
+        let src = r#"import "ai:claude"
 
 /// How sure a finding is.
 Level :: enum { low, high }
@@ -198,7 +198,7 @@ finder :: claude.agent(tools=[ file_finding ])
         // A constant agent's tool of an `fn.partial`: the parameter it sets is left out of the
         // input, and the value it is bound to rides with the proc; a proc that returns
         // nothing has no `@return` text and no shape to write a value in.
-        let src = r#"import "agent:codex"
+        let src = r#"import "ai:codex"
 import "std:fn"
 
 GREETING :: "hello — こんにちは"

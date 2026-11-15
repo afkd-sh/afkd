@@ -1,9 +1,9 @@
 // case: fail
 // spec: 3.4, 3.5
-import "agent:claude" as claude_agent
+import "ai:claude" as claude_agent
 import "claude"
 
-reviewer :: claude.agent( // error: unknown agent kind "claude.agent" // hint: this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)
+reviewer :: claude.agent( // error: unknown agent kind "claude.agent" // hint: this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)
   model="opus",
   allow=[ "Read" ],
 )

@@ -4,7 +4,7 @@
 // `turns` and `duration`, a codex one its `turns` and `duration`, and an agent of a plugin's
 // worker kind its `duration`. A typed agent, a local one and a copy of a session read them
 // alike.
-import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/scribe"
 

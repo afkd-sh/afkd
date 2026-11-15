@@ -1,6 +1,6 @@
 // case: fail
 // spec: 4.3, 22.16
-import "afkd"; import "service:fswatch"; import "service:monthly"; import "agent:claude"
+import "afkd"; import "service:fswatch"; import "service:monthly"; import "ai:claude"
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
 EVENTS    :: [ "create" ]

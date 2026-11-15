@@ -1801,7 +1801,7 @@ pub(crate) fn lookup(ns: Option<&str>, name: &str) -> Option<&'static StdFn> {
     FUNCTIONS.iter().find(|f| f.ns == ns && f.name == name)
 }
 
-/// Function `name` of the `agent` package of `decl` (§9.5).
+/// Function `name` of the `ai` package of `decl` (§9.5).
 pub(crate) fn agent_fn(decl: &'static AgentDecl, name: &str) -> Option<StdFn> {
     (decl.session && name == SESSION).then_some(StdFn {
         ns: Some(&decl.kind),
@@ -1810,7 +1810,7 @@ pub(crate) fn agent_fn(decl: &'static AgentDecl, name: &str) -> Option<StdFn> {
     })
 }
 
-/// The functions of the `agent` package of `decl`, in the order its section lists them.
+/// The functions of the `ai` package of `decl`, in the order its section lists them.
 pub(crate) fn agent_fns(decl: &'static AgentDecl) -> Vec<StdFn> {
     agent_fn(decl, SESSION).into_iter().collect()
 }

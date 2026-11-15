@@ -6,7 +6,7 @@
 //@ agents: slow_worker
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:interval"
 
 slow_worker :: claude.agent(timeout=45m, model="opus", effort=.high)

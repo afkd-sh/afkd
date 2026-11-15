@@ -2,8 +2,8 @@
 // each construct landed in the model under the names §20.2 gives it.
 
 import "afkd"
-import "agent:claude"
-import "agent:codex"
+import "ai:claude"
+import "ai:codex"
 import "service:fswatch"
 import "service:interval"
 import "service:manual"

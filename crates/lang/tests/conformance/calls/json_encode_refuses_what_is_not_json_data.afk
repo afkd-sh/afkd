@@ -6,7 +6,7 @@
 import "afkd"
 import "std:json"
 import "std:time"
-import "agent:claude"
+import "ai:claude"
 import "@test/kanban"
 
 Row :: struct { name: str, when: duration }

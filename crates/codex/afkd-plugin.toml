@@ -1,10 +1,10 @@
 # The `codex` agent kind's declaration, in a plugin manifest's shape: everything afkd's
-# language reads about the kind and its `agent:codex` package. afkd-lang's
+# language reads about the kind and its `ai:codex` package. afkd-lang's
 # `manifest::read_agent` reads it, for afkd's loads and for the site's checker, which reads
 # this file from the afkd revision it builds against. No `version`, `source` or `exec`: the
 # kind is versioned with afkd, nothing fetches it, and its worker is compiled in.
 
-name = "agent:codex"
+name = "ai:codex"
 proto = 2
 shape = "provider"
 

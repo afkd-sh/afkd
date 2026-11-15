@@ -5,7 +5,7 @@
 // depth, recursive structs included. Without the brackets, and with `[str]`, the reply
 // is text. A call returns a result of the reply type, through a local or a loop variable,
 // and on a session opened on a typed agent too.
-import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 Level :: enum { low, high }
 Bad_File :: struct { path: str, reason: str, level: Level, lines: map[int] }

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 4.1, 5.7, 19.2, 19.1
-import "std:env"; import "std:fs"; import "std:time"; import "agent:claude"
+import "std:env"; import "std:fs"; import "std:time"; import "ai:claude"
 import "@test/kanban"
 
 builder :: claude.agent()

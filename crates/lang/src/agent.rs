@@ -1,5 +1,5 @@
 //! The agent kinds a load knows (lang-v2 §9.2), each an [`AgentDecl`]: everything lang reads
-//! about the kind and its `agent` package. A load reads its set from
+//! about the kind and its `ai` package. A load reads its set from
 //! [`Schemas::agents`](crate::schema::Schemas::agents) and nowhere else, so the package
 //! table, the session procs, the settings checks and lowering all agree on it.
 
@@ -7,14 +7,14 @@ use std::collections::BTreeMap;
 
 use crate::schema::{worker_common, Key, Schema, ValueType};
 
-/// A declared agent kind (§9.2): everything lang reads about it and its `agent` package.
+/// A declared agent kind (§9.2): everything lang reads about it and its `ai` package.
 #[derive(Debug, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag is a fact of its own the kind declares, as a plugin's manifest writes it"
 )]
 pub struct AgentDecl {
-    /// Its package's import path: `agent:claude`.
+    /// Its package's import path: `ai:claude`.
     pub path: String,
     /// The kind's name, which its package's import binds when it has no `as`: `claude`.
     pub kind: String,

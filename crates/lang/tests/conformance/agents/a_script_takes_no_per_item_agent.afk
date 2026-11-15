@@ -1,6 +1,6 @@
 // case: fail
 // spec: 3.7, 9.4
-import "agent:claude"
+import "ai:claude"
 import "std:io"
 
 coder :: claude.agent(

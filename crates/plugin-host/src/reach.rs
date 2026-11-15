@@ -584,7 +584,7 @@ mod tests {
     use crate::plugins::Plugins;
 
     /// A proc that sends to an agent inside a sandbox, called from a service's run.
-    const HELPER: &str = r#"import "afkd"; import "service:interval"; import "agent:claude"
+    const HELPER: &str = r#"import "afkd"; import "service:interval"; import "ai:claude"
 
 strict :: sandbox { network [] }
 reviewer :: claude.agent(model="opus")

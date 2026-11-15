@@ -6,7 +6,7 @@
 //@ agents: scanner
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 
 scanner :: claude.agent(timeout=30m, model="sonnet", effort=.high)

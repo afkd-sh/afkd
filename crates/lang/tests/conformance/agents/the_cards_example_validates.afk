@@ -3,7 +3,7 @@
 // The §9.5 example over the tracker `@test/kanban`, with the settings and `on_run` its service
 // needs, and `fail` given a string, as §7.3 has it.
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "@test/kanban"
 
 coder :: claude.agent(

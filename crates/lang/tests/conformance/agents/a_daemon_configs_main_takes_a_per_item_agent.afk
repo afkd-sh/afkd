@@ -2,7 +2,7 @@
 // spec: 3.7, 9.4
 // A main beside a service is a proc nobody calls in a daemon config, so a per_item agent
 // it calls is judged by the services alone, here one that claims work.
-import "afkd"; import "agent:claude"
+import "afkd"; import "ai:claude"
 import "@test/kanban"
 
 coder :: claude.agent(

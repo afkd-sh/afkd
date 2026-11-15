@@ -2,7 +2,7 @@
 // spec: 5.4, 9.3
 // A call's result has no reply fields: its value is read with `??` or `match`, its error
 // with `match`, and what the call spent off the agent.
-import "afkd"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "ai:claude"
 
 critic :: claude.agent(model="opus")
 

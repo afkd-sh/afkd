@@ -6,7 +6,7 @@
 // nil when the run worked: tested against nil, never interpolated, never compared, and
 // narrowed read off a local or parameter, never off an item. A failed agent call's error is
 // its result's `.err`, of its kind's domain.
-import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/kanban"
 

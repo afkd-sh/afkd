@@ -99,7 +99,7 @@ a list as a list. `tools` hands the agent procs it may call, each a described pr
 data whose `///` lines say what it does and what its parameters are (see [procs as
 tools](language/reference.md#76-procs-as-tools)). An argument not valid for the agent's kind
 is an error with a did-you-mean. `claude` and `codex` are compiled in, each imported from
-its agent package, `import "agent:claude"` and `import "agent:codex"`; a plugin providing a
+its agent package, `import "ai:claude"` and `import "ai:codex"`; a plugin providing a
 worker kind makes agents of it in the files that import it, as `leaf.agent(…)` for the
 plugin's main kind or `leaf.kind_agent(…)` for another, with the settings its manifest
 declares beside afkd's three.
@@ -381,7 +381,7 @@ confinement carries into every proc called and every agent called inside.
 
 ```conf
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:interval"
 
 REPO :: "/path/to/repo"
@@ -1332,7 +1332,7 @@ parked, waiting for a human's reply.
 
 ```conf
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"

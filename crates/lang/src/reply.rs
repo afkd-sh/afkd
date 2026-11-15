@@ -589,7 +589,7 @@ mod tests {
         // `///` lines describe a struct, an enum and a field, in both forms; a `//`
         // comment describes nothing. A field of a described enum's type carries both
         // texts, a field's beside a `$ref` or around an optional, list or map its own.
-        let src = "import \"agent:claude\"
+        let src = "import \"ai:claude\"
 
 /// A file the review found wrong — パス, ünï and all.
 ///   Each one is reported once.
@@ -701,7 +701,7 @@ finder :: claude.agent[list[Bad_File]](
         // a described enum or of a map. A field's text comes first, then the alias's, then
         // the enum's. An alias with no `///` lines adds nothing, and an alias of an alias
         // carries both texts, the outer one first.
-        let src = "import \"agent:claude\"
+        let src = "import \"ai:claude\"
 
 /// Files the review found wrong — パス, ünï and all.
 Findings :: list[Bad_File]
@@ -828,7 +828,7 @@ finder :: claude.agent[Findings](
         // object of its one key: one value as its own schema, several keyed by position.
         // The enum's description is on its `$defs` entry, a member's on its case, and the
         // plain members' as `name: text` lines on theirs.
-        let src = "import \"agent:claude\"
+        let src = "import \"ai:claude\"
 
 /// What the reviewer decided.
 Verdict :: enum {
@@ -946,7 +946,7 @@ review :: proc(diff: str) -> int {
 
     #[test]
     fn a_plain_enums_member_descriptions_follow_its_own() {
-        let src = "import \"agent:claude\"
+        let src = "import \"ai:claude\"
 
 /// How bad a finding is.
 Level :: enum {
@@ -994,7 +994,7 @@ mooder :: claude.agent[Mood]()
 
     #[test]
     fn an_enum_that_carries_itself_refers_to_its_own_def() {
-        let src = "import \"agent:codex\"
+        let src = "import \"ai:codex\"
 
 Expr :: enum { lit(int), add(list[Expr]), neg(Expr?, str) }
 

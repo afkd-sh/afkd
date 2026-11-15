@@ -66,7 +66,7 @@ tests and opens a pull request once they pass; a week with nothing to bump ends 
 
 ```conf
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 import "std:git"
 

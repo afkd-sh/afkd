@@ -17,7 +17,7 @@
 // with those settings, so each agent's permissions read in one place.
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:interval"
 import "std:fs"
 

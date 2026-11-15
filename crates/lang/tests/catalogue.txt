@@ -550,7 +550,7 @@ X :: "#{A B}"
 daemon.afk:1:8: error: unknown collection "acme"
 import "acme:claude"
        ^^^^^^^^^^^^^
-  hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"
+  hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"
 == package/unknown_std_package ==
 daemon.afk:1:8: error: unknown std package "std:filesystem"
 import "std:filesystem"
@@ -561,7 +561,7 @@ import "std:filesystem"
 daemon.afk:1:8: error: unknown collection "core"
 import "core:daemn"
        ^^^^^^^^^^^^
-  hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"
+  hint: the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"
 == package/core_is_afkd_now ==
 daemon.afk:1:1: error: "core" is "afkd" now
 import "core" as rt
@@ -573,11 +573,11 @@ nightly :: proc() { }
 ^
   hint: rename the directory, and import it by its new name
 == package/unknown_agent_package ==
-daemon.afk:1:8: error: unknown agent package "agent:gemini"
-import "agent:gemini"
-       ^^^^^^^^^^^^^^
+daemon.afk:1:8: error: unknown agent package "ai:gemini"
+import "ai:gemini"
+       ^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the agent packages are agent:claude, agent:codex
+  note: the agent packages are ai:claude, ai:codex
 == package/unknown_service_package ==
 daemon.afk:1:8: error: unknown service package "service:dialy"
 import "service:dialy"
@@ -590,10 +590,10 @@ import "core:daily" as clock
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "service:daily" as clock
 == package/agent_kind_from_vendor ==
-daemon.afk:1:1: error: "vendor:claude" is "agent:claude" now
+daemon.afk:1:1: error: "vendor:claude" is "ai:claude" now
 import "vendor:claude" as cl
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write import "agent:claude" as cl
+  hint: write import "ai:claude" as cl
 == package/library_package_from_core ==
 daemon.afk:1:1: error: "core:fs" is "std:fs" now
 import "core:fs" as files
@@ -849,13 +849,13 @@ go :: proc(run: core.Run) { }
 daemon.afk:1:13: error: agent kind claude is not imported in this file
 reviewer :: claude.agent(
             ^^^^^^^^^^^^
-  hint: add import "agent:claude" at the top of the file
+  hint: add import "ai:claude" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 == resolve/agent_kind_imported_as ==
 daemon.afk:3:13: error: unknown agent kind "claude.agent"
 reviewer :: claude.agent()
             ^^^^^^^^^^^^
-  hint: this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)
+  hint: this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)
 == resolve/kind_neutral_agent_type ==
 daemon.afk:3:16: error: unknown type "afkd.Agent"
 ask :: proc(a: afkd.Agent) { }

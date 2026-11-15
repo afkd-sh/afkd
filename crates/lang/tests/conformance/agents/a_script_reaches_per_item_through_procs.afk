@@ -2,7 +2,7 @@
 // spec: 3.7, 9.4
 // A script claims nothing, so an agent its main reaches, through a proc or a local proc,
 // takes no per_item. An agent nothing calls, or a shared one, stays clean.
-import "agent:claude"; import "agent:codex"
+import "ai:claude"; import "ai:codex"
 
 reviewer :: claude.agent(
   session=.per_item, // error: session=.per_item needs a trigger that claims work // note: agent "reviewer" is used by the script's main (daemon.afk:31), and a script claims nothing // hint: write session=.shared, or make a session with claude.session(…)

@@ -1,6 +1,6 @@
 // case: check
 // spec: 2.3
-import "afkd"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "ai:claude"
 
 reviewer :: claude.agent(model="opus", effort=.high)
 

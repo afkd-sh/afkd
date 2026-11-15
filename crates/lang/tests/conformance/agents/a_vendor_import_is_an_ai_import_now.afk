@@ -1,12 +1,12 @@
 // case: fail
 // spec: 3.4, 9.2
 // An agent kind imported from the retired `vendor` collection is one error at the whole
-// import, whose hint is the `agent` import to write in its place, `as` and all. The import
+// import, whose hint is the `ai` import to write in its place, `as` and all. The import
 // still binds the kind's package, so the agents of both kinds, a typed one, its session and
 // its call's result report nothing more.
 import "afkd"; import "service:manual"
-import "vendor:claude" // error: "vendor:claude" is "agent:claude" now // hint: write import "agent:claude"
-import "vendor:codex" as cx // error: "vendor:codex" is "agent:codex" now // hint: write import "agent:codex" as cx
+import "vendor:claude" // error: "vendor:claude" is "ai:claude" now // hint: write import "ai:claude"
+import "vendor:codex" as cx // error: "vendor:codex" is "ai:codex" now // hint: write import "ai:codex" as cx
 
 Bad_File :: struct { path: str, reason: str }
 

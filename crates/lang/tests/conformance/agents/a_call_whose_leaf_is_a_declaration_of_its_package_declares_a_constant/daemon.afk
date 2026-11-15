@@ -4,7 +4,7 @@
 // declaration of the file's package, in this file or another of the package: a constant, a proc
 // or any other declaration is no agent kind, so the declaration is a constant, and a call is not
 // known at load. A leaf nothing binds is still an agent whose kind is unknown.
-import "agent:claude"
+import "ai:claude"
 
 TEAM :: "t"
 K :: TEAM.agent() // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load

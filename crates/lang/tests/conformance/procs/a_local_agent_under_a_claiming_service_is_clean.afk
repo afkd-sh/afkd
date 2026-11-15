@@ -1,7 +1,7 @@
 // case: check
 // spec: 4.4
 // A local `session=.per_item` agent under a claiming trigger is clean.
-import "afkd"; import "agent:claude"
+import "afkd"; import "ai:claude"
 import "@test/kanban"
 
 cards :: service(kanban) {

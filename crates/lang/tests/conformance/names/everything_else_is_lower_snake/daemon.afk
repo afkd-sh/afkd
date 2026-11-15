@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.4
-import "afkd"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "ai:claude"
 import "Tools" // error: directory "Tools/" cannot be a package: "Tools" is not a lower_snake name // hint: rename the directory to "tools"
 import "@test/kanban"
 import "@acme/kanban" as acmeKanban // error: plugin name "acmeKanban" is not lower_snake // hint: rename it to "acme_kanban"

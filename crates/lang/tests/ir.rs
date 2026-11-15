@@ -232,7 +232,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
 fn a_lone_interpolation_in_a_setting_is_its_constants_text() {
     // `model "#{MODEL}"` folds at load to the constant's text, as `model MODEL` does.
     let program = ir_of(
-        r##"import "agent:claude"
+        r##"import "ai:claude"
 
 MODEL :: "opus — 日本 ✓"
 
@@ -253,7 +253,7 @@ fn enum_words_stay_words_and_strings_stay_strings() {
     // A queue named `high` does not turn `effort high` into a reference to it, and a
     // constant is read where it is named.
     let program = ir_of(
-        r#"import "agent:claude"
+        r#"import "ai:claude"
 
 high :: queue
 WORD :: "not the word"
@@ -1372,7 +1372,7 @@ t :: proc() {
 #[test]
 fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
-        r#"import "afkd"; import "std:env"; import "service:manual"; import "agent:claude"
+        r#"import "afkd"; import "std:env"; import "service:manual"; import "ai:claude"
 
 big :: queue { capacity 9223372036854775807 + 1 }
 
@@ -1503,7 +1503,7 @@ site :: service(manual) {
 fn compound_durations_build_in_settings_calls_and_jitter() {
     // Wherever a duration goes, a compound builds to the milliseconds its parts add up to.
     let program = ir_of(
-        r#"import "afkd"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "service:interval"; import "ai:claude"
 
 brownout :: service(interval) {
   every 4m30s~7m

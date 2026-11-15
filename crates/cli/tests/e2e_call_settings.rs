@@ -27,7 +27,7 @@ const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 /// without, and fails on any call's `.err`.
 fn config(work: &Path) -> String {
     format!(
-        r#"import "afkd"; import "service:interval"; import "agent:claude"; import "agent:codex"
+        r#"import "afkd"; import "service:interval"; import "ai:claude"; import "ai:codex"
 
 coder :: claude.agent(model="sonnet", effort=.medium, timeout=5m)
 reviewer :: codex.agent(model="gpt-5.1-codex", effort=.low, timeout=5m)

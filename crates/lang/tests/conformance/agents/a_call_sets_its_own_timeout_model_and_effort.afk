@@ -4,7 +4,7 @@
 // for itself for that call alone: `timeout` on every kind, and `model` and `effort` on
 // claude and codex, each of the type the call that makes the agent gives it. An effort is
 // written as an expression writes the kind's words: a member, a constant, a parameter.
-import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/scribe"
 

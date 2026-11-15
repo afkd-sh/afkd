@@ -374,7 +374,7 @@ fn a_word_before_a_dot_paints_as_a_package() {
     // in its position tells apart. A word right after a `.` is a member, and a word before
     // `..<` none; a word with a role of its own keeps it.
     use Role::*;
-    let src = "import \"agent:mock\"\n\nreviewer :: mock.agent(model=\"m — 日本\")\n\n\
+    let src = "import \"ai:mock\"\n\nreviewer :: mock.agent(model=\"m — 日本\")\n\n\
                ship :: service(manual) {\n  on_run proc() {\n    sess := mock.session(reviewer)\n    \
                reply := sess.ask(\"日本 ✓ — review\")\n    tracker.move_to(card, \"Done\")\n    \
                _ = deploy.claim\n    port := svc.0.port\n    why := reply.error.message\n    \
@@ -384,7 +384,7 @@ fn a_word_before_a_dot_paints_as_a_package() {
         src,
         &[
             ("mock", 1, Identity),
-            ("agent", 1, Plain),
+            ("agent", 0, Plain),
             ("mock", 2, Identity),
             ("session", 0, Plain),
             ("sess", 2, Identity),

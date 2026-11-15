@@ -1,7 +1,7 @@
 // Shared agent definitions, imported by the case's `daemon.afk`. The corpus walk reads
 // only each case's entry file, so this package file is never a case of its own.
 
-import "agent:claude"
+import "ai:claude"
 
 planner :: claude.agent(timeout=15m, model="opus", effort=.high, permission_mode=.plan)
 

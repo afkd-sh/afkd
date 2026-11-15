@@ -663,7 +663,7 @@ fn an_agents_reply_type_prints_in_its_calls_brackets() {
     // The brackets hug the member and the reply type, as a list's do, with a redundant pair
     // of parentheses dropped; a call short enough for one line joins it.
     assert_format_keeps_values(
-        r#"import "agent:claude"
+        r#"import "ai:claude"
 
 Bad_File :: struct { path: str, reason: str, lines: map[int] }
 
@@ -673,7 +673,7 @@ finder :: claude.agent[list[Bad_File]](
 worst :: claude.agent[ (Bad_File?) ]()
 plain :: claude.agent(model="opus — 日本")
 "#,
-        r#"import "agent:claude"
+        r#"import "ai:claude"
 
 Bad_File :: struct { path: str, reason: str, lines: map[int] }
 
@@ -689,7 +689,7 @@ fn an_agents_call_prints_as_any_call_does() {
     // A call that makes an agent prints as a call: on one line while it fits, else one
     // argument a line with a trailing comma, a comment above an argument kept above it.
     assert_format_keeps_values(
-        r#"import "agent:claude"
+        r#"import "ai:claude"
 
 quick :: claude.agent(
   model="haiku",
@@ -701,7 +701,7 @@ critic :: claude.agent(
   allow=[ "Read" ], effort=.max,
 )
 "#,
-        r#"import "agent:claude"
+        r#"import "ai:claude"
 
 quick :: claude.agent(model="haiku")
 reviewer :: claude.agent(
@@ -726,7 +726,7 @@ fn a_written_agent_types_reply_type_prints_in_brackets() {
     // The brackets hug the name and the reply type, as a list's do, and a redundant pair
     // of parentheses is dropped; a `?` after the brackets needs none.
     assert_format_keeps_values(
-        r#"import "agent:claude"; import "agent:codex"
+        r#"import "ai:claude"; import "ai:codex"
 
 Bad_File :: struct { path: str, reason: str, lines: map[int] }
 Crew :: struct { finder: claude.Agent[ list[Bad_File] ], counts: list[codex.Reply[map[int]]] }
@@ -738,8 +738,8 @@ review :: proc(a:claude.Agent [list[Bad_File]], b: claude.Agent[(list[Bad_File])
   finder
 }
 "#,
-        r#"import "agent:claude"
-import "agent:codex"
+        r#"import "ai:claude"
+import "ai:codex"
 
 Bad_File :: struct { path: str, reason: str, lines: map[int] }
 Crew :: struct { finder: claude.Agent[list[Bad_File]], counts: list[codex.Reply[map[int]]] }
@@ -928,7 +928,7 @@ fn local_definitions_print_as_top_level_ones() {
     // Comments before, after and inside a local agent's body stay put; consecutive local
     // constants align their `::`; a local proc's `_ = sh(…)` is a `$` value and its block
     // breaks; a block holding only a constant may stay on one line (§4.4).
-    let before = r#"import "agent:claude"
+    let before = r#"import "ai:claude"
 
 review :: proc(diff: str) -> bool {
   // the critic, local to review
@@ -951,7 +951,7 @@ review :: proc(diff: str) -> bool {
   false
 }
 "#;
-    let after = r#"import "agent:claude"
+    let after = r#"import "ai:claude"
 
 review :: proc(diff: str) -> bool {
   // the critic, local to review
@@ -2903,7 +2903,7 @@ fn backtick_strings_reindent_with_their_block() {
 fn an_agent_call_keeps_its_backtick_prompt_inside_the_parentheses() {
     // A backtick string's closing fence ends its line, so the call's `)` goes on the line
     // after it, at the statement's indent, as for `sh(```…```)`.
-    let before = r#"import "agent:claude"
+    let before = r#"import "ai:claude"
 
 critic :: claude.agent(model="opus")
 
@@ -2916,7 +2916,7 @@ review :: proc(diff: str) -> str {
   reply ?? fail("critic: no reply")
 }
 "#;
-    let after = r#"import "agent:claude"
+    let after = r#"import "ai:claude"
 
 critic :: claude.agent(model="opus")
 
@@ -3362,7 +3362,7 @@ fn a_lone_interpolation_stays_as_written() {
     // fmt never rewrites `"#{s}"` to `s`: it cannot tell a string from an int in
     // general, and the spelling means `x`'s text whatever the type (§2.6).
     assert_format_keeps_values(
-        r##"import "agent:claude"
+        r##"import "ai:claude"
 
 MODEL :: "opus"
 
@@ -3376,7 +3376,7 @@ go :: proc(name: str, t: Target) {
   $ echo #{label} #{member}
 }
 "##,
-        r##"import "agent:claude"
+        r##"import "ai:claude"
 
 MODEL :: "opus"
 
@@ -3397,7 +3397,7 @@ go :: proc(name: str, t: Target) {
 fn a_typed_local_keeps_its_annotation() {
     // Unlike a parameter's default, a local's type is the author's: fmt never drops it.
     assert_format_keeps_values(
-        r#"import "agent:claude"
+        r#"import "ai:claude"
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
   reply:str=a(task)??""
@@ -3410,7 +3410,7 @@ implement :: proc(a: claude.Agent, task: str) -> bool {
   reply != "" && len(notes) > 0 && prompt != ""
 }
 "#,
-        r#"import "agent:claude"
+        r#"import "ai:claude"
 
 implement :: proc(a: claude.Agent, task: str) -> bool {
   reply: str = a(task) ?? ""

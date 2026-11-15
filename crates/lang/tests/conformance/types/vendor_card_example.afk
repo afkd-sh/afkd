@@ -1,6 +1,6 @@
 // case: check
 // spec: 9.2
-import "agent:claude"
+import "ai:claude"
 
 coder :: claude.agent(model="opus", effort=.high)
 

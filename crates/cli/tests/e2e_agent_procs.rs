@@ -344,7 +344,7 @@ fn indented(body: &str, depth: usize) -> String {
 /// A script whose `main` runs `body`, with `decls` beside it.
 fn script(decls: &str, body: &str) -> String {
     format!(
-        "import \"afkd\"; import \"agent:claude\"; import \"std:io\"; import \"std:env\"; \
+        "import \"afkd\"; import \"ai:claude\"; import \"std:io\"; import \"std:env\"; \
          import \"std:fn\"\n{decls}\nmain :: proc() {{\n{}}}\n",
         indented(body, 1)
     )
@@ -361,7 +361,7 @@ fn service(name: &str, settings: &str, body: &str) -> String {
 
 /// The imports a daemon config of services and agents takes.
 const DAEMON_IMPORTS: &str =
-    "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"; import \"std:io\"; \
+    "import \"afkd\"; import \"service:interval\"; import \"ai:claude\"; import \"std:io\"; \
      import \"std:fn\"\n";
 
 /// Asserts what the served agent's `calls NAME` got back: each tool's description, its
@@ -896,7 +896,7 @@ hold :: proc() -> str {
         "hold.afk",
         &script(
             procs,
-            "waiter := claude.agent[str](timeout=3s, tools=[ hold ])\nmatch waiter(\"calls hold\") {\n  .ok(v) => io.println(v)\n  .err(e) => io.println(\"agent: #{e.message}\")\n}",
+            "waiter := claude.agent[str](timeout=3s, tools=[ hold ])\nmatch waiter(\"calls hold\") {\n  .ok(v) => io.println(v)\n  .err(e) => io.println(\"failed: #{e.message}\")\n}",
         ),
     );
     let started = Instant::now();
@@ -913,7 +913,7 @@ hold :: proc() -> str {
         took < Duration::from_secs(20),
         "the script ends on the agent's deadline, not the tool's: {took:?}"
     );
-    assert!(stdout.contains("agent: timed out after 3s"), "{stdout}");
+    assert!(stdout.contains("failed: timed out after 3s"), "{stdout}");
     let pid: i32 = std::fs::read_to_string(place.work.join("hold.pid"))
         .expect("the tool's command started")
         .trim()

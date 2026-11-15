@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.10
-import "afkd"; import "std:fs"; import "std:git"; import "service:manual"; import "agent:claude"
+import "afkd"; import "std:fs"; import "std:git"; import "service:manual"; import "ai:claude"
 
 builder :: claude.agent(model="opus")
 

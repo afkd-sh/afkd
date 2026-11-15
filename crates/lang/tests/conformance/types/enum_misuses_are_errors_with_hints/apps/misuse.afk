@@ -1,4 +1,4 @@
-import "afkd"; import "agent:claude"
+import "afkd"; import "ai:claude"
 import "shared"
 import "@test/kanban"
 

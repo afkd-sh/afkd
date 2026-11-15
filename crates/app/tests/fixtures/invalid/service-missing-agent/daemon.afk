@@ -6,7 +6,7 @@
 //@ span: 13:5-13:10
 //@ file: ops/ops.afk
 
-import "agent:claude"
+import "ai:claude"
 import "ops"
 
 coder :: claude.agent(model="sonnet")

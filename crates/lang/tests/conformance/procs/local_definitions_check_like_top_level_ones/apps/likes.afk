@@ -1,4 +1,4 @@
-import "afkd"; import "service:daily"; import "agent:claude"
+import "afkd"; import "service:daily"; import "ai:claude"
 
 likes :: proc() {
   max_tries :: 3 // error: constant "max_tries" is not UPPER_SNAKE // hint: rename it to "MAX_TRIES"

@@ -3,7 +3,7 @@
 // A reply type after an arrow is an error from the arrow to the type's end, whose hint
 // writes the brackets: the name and the reply type as written, an optional one included.
 // It still reads as the brackets would, so the uses report nothing more.
-import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 Bad_File :: struct { path: str, reason: str }
 

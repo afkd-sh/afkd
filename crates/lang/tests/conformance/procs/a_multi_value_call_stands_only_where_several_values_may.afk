@@ -1,6 +1,6 @@
 // case: fail
 // spec: 8.1
-import "agent:claude"
+import "ai:claude"
 critic :: claude.agent()
 
 Pair :: struct { head: str }

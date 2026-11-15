@@ -2,7 +2,7 @@
 // spec: 3.7, 9.4, 9.5
 // Opening a session is no use of the agent, but a call to the agent beside it is, and so is the
 // agent passed to a proc, beside the open or inside its argument.
-import "agent:claude"
+import "ai:claude"
 
 talker :: claude.agent(
   session=.per_item, // error: session=.per_item needs a trigger that claims work // note: agent "talker" is used by the script's main (daemon.afk:27), and a script claims nothing // hint: write session=.shared, or make a session with claude.session(…)

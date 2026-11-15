@@ -236,7 +236,7 @@ impl Schemas for Kanban {
 
 /// The manifest of `quill`, an agent kind with sessions that no worker of afkd's is for.
 const QUILL: &str = r#"
-name = "agent:quill"
+name = "ai:quill"
 proto = 2
 shape = "provider"
 
@@ -342,9 +342,9 @@ fn service(body: &str, rest: &str) -> String {
         ("std:str", &["str."]),
         ("std:rnd", &["rnd."]),
         ("std:fn", &["fn."]),
-        ("agent:claude", &["claude."]),
-        ("agent:codex", &["codex."]),
-        ("agent:quill", &["quill."]),
+        ("ai:claude", &["claude."]),
+        ("ai:codex", &["codex."]),
+        ("ai:quill", &["quill."]),
     ] {
         if uses.iter().any(|u| body.contains(u) || rest.contains(u)) {
             imports.push(path);
@@ -4964,7 +4964,7 @@ fn session_fresh_per_item_and_shared_key_by_service_and_agent() {
     )
     .replacen(
         '\n',
-        "\n\nimport \"@test/kanban\"\nimport \"agent:claude\"\nimport \"agent:codex\"\n",
+        "\n\nimport \"@test/kanban\"\nimport \"ai:claude\"\nimport \"ai:codex\"\n",
         1,
     )
     .replacen("service(manual)", "service(kanban)", 1)
@@ -5038,7 +5038,7 @@ fn run_ctx(run: &str) -> RunContext {
 #[test]
 fn a_session_continues_its_conversation_and_a_plain_send_is_unaffected() {
     let src = r#"import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "@test/kanban"
 
 coder :: claude.agent(

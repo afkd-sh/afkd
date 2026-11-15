@@ -6,7 +6,7 @@
 // each parameter the agent sets has an `@param`, a value returned has an `@return`, each of
 // them is JSON data, and two tools share no name.
 import "afkd"; import "std:int"
-import "agent:claude"; import "agent:codex"
+import "ai:claude"; import "ai:codex"
 import "service:manual"
 
 /// A row of the report.

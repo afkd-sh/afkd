@@ -6,7 +6,7 @@
 //@ agents: summarizer
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:fswatch"
 
 summarizer :: claude.agent(timeout=10m, model="sonnet")

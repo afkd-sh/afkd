@@ -5,7 +5,7 @@
 // of it. It is one value, so a destructuring and a two-value `return` are count errors, and
 // a bare statement is the unused-value warning. A destructuring by assignment is hinted with
 // arms that assign its targets, which are declared already.
-import "std:fs"; import "agent:claude"
+import "std:fs"; import "ai:claude"
 NOTES :: "/srv/notes ünï"
 
 builder :: claude.agent()

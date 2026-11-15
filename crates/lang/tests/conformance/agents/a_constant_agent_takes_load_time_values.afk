@@ -2,7 +2,7 @@
 // spec: 4.1, 4.4, 9.1
 // An agent declared with `::` is a constant: its arguments are known at load, at the top
 // level and in a block alike, so a command's output or a parameter is no argument.
-import "agent:claude"; import "std:fs"
+import "ai:claude"; import "std:fs"
 
 picked :: claude.agent(model=fs.read_file("model.txt") ?? "opus") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 

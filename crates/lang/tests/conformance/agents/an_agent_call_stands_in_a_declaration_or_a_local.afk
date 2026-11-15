@@ -3,7 +3,7 @@
 // An agent is known by its name, so the call that makes one stands only as the value of a
 // declaration or a local: passed, returned, assigned or listed it is an error, and nothing
 // more is reported of it.
-import "agent:claude"
+import "ai:claude"
 
 count :: proc(a: claude.Agent) -> int {
   len(a("count the files") ?? "")

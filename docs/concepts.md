@@ -138,7 +138,7 @@ interprets them, so the vocabulary of a vendor lives entirely in the arguments o
 `<kind>.agent(…)` call. Swapping the vendor does not change the language.
 
 ```conf
-import "agent:claude"
+import "ai:claude"
 
 reviewer :: claude.agent(timeout=15m, model="opus", effort=.high)
 ```
@@ -211,7 +211,7 @@ Here is all of that in one config: a **service**, the **trigger** that runs it, 
 
 ```conf
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 import "std:git"
 

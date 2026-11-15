@@ -5,7 +5,7 @@
 // struct or enum is described as a top-level one is. A `//` comment describes nothing,
 // `///` above a proc describes the proc and no schema, and `///` above a constant or an
 // enum member is a plain comment.
-import "afkd"; import "std:json"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "std:json"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 /// How bad a finding is.
 Severity :: enum {

@@ -4,7 +4,7 @@
 // named-only parameter that takes a list or a map, and is typed against it; when none
 // does, the error counts the positional parameters and the hint lists the named-only
 // ones, writing no fix. Neither adds an error for the literal's own type.
-import "afkd"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "ai:claude"
 
 reviewer :: claude.agent(model="sonnet")
 listed :: claude.agent([ ]) // error: skills is named-only // hint: pass it by name: skills=[ ]

@@ -7,7 +7,7 @@
 // anything else are a parameter the call has not. An allow rule under `.bypass_permissions`
 // refuses nothing, a bare name in `deny` takes away a tool `allow` gives, and a kind whose
 // own tools take no rules refuses one in either list.
-import "afkd"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "ai:claude"
 
 import "@test/scribe"
 

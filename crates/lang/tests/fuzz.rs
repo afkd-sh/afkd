@@ -853,7 +853,7 @@ impl<'a> Writer<'a> {
             slip: program.slip,
             locals: 0,
             out: String::from(
-                "import \"afkd\"; import \"service:interval\"; import \"service:manual\"; import \"agent:claude\"\n\n",
+                "import \"afkd\"; import \"service:interval\"; import \"service:manual\"; import \"ai:claude\"\n\n",
             ),
         };
         writer.write();
@@ -1272,7 +1272,7 @@ const PIECES: &[&str] = &[
     "\t",
     "import \"afkd\"",
     "\"service:manual\"",
-    "\"agent:claude\"",
+    "\"ai:claude\"",
 ];
 
 /// Random keywords and pieces, each followed by nothing, a space or a line break.

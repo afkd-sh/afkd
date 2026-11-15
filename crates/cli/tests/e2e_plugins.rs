@@ -170,7 +170,7 @@ fn poll_interval_is_unknown_on_a_claiming_kind_and_every_validates() {
 /// action-call cases place one call into. `hook` is the hook's whole body.
 fn hook_config(hook: &str) -> String {
     format!(
-        "import \"afkd\"; import \"agent:claude\"\n\nimport \"@local/linear\"\n\n\
+        "import \"afkd\"; import \"ai:claude\"\n\nimport \"@local/linear\"\n\n\
          coder :: claude.agent()\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
          on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    coder(\"triage #{{issue.key}}\")\n  }}\n\n  \

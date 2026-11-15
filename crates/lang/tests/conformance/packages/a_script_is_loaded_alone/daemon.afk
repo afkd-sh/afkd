@@ -6,7 +6,7 @@
 // installed, nor the `shared/` package, touches it. It imports std packages, a vendor
 // kind and an installed plugin as usual.
 import "std:git"
-import "agent:claude"
+import "ai:claude"
 import "@test/kanban"
 
 reviewer :: claude.agent(

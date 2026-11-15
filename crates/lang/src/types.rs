@@ -560,7 +560,7 @@ impl fmt::Display for ProcParam {
 /// The kind an agent or reply type names (§9.2, §9.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentKind {
-    /// A kind the load declares, of the agent collection: `claude`, `codex`.
+    /// A kind the load declares, of the ai collection: `claude`, `codex`.
     Declared(&'static AgentDecl),
     /// A worker kind of a provider plugin.
     Plugin {

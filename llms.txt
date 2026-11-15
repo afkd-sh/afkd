@@ -326,7 +326,7 @@ has torn down.
 
 ```conf
 #!/usr/bin/env afkd
-import "agent:claude"
+import "ai:claude"
 import "std:git"
 import "@afkd/trello"
 
@@ -356,7 +356,7 @@ queues, services, triggers, plugins, the daemon and validation, each with comple
 
 An **agent** is a named, pre-tuned worker with a deadline, made by a call that names its
 kind — `claude` and `codex` are compiled in, each imported from its agent package,
-`import "agent:claude"`, and a plugin can add more (§9) — whose named arguments are its
+`import "ai:claude"`, and a plugin can add more (§9) — whose named arguments are its
 settings: `reviewer :: claude.agent(model="opus", effort=.high)`. A word is written as an
 enum's member, `.high`, and a list as a list, `allow=[ "Bash", "Read" ]`.
 
@@ -483,8 +483,8 @@ service.
 
 ```conf
 import "afkd"
-import "agent:claude"
-import "agent:codex"
+import "ai:claude"
+import "ai:codex"
 import "service:daily"
 
 reviewer :: claude.agent(
@@ -608,7 +608,7 @@ called inside.
 
 ```conf
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:interval"
 
 REPO  :: "/srv/widgets"
@@ -899,7 +899,7 @@ in code and `$AFKD_SCRATCH_DIR` in a command or a prompt.
 
 ```conf
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 import "std:env"
 import "std:fs"
@@ -1186,7 +1186,7 @@ its runs tree has less than 2 GiB free.
 
 ```conf
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
@@ -1533,7 +1533,7 @@ daemon {
 
 <!-- validate: file selfdev/agents.afk -->
 ```conf
-import "agent:claude"
+import "ai:claude"
 
 REPO :: "/srv/widgets"
 

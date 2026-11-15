@@ -7,7 +7,7 @@
 // signature writes, a missing argument is named, a misspelt member is the namespace's
 // no-member error, a function is called and not read, an empty `[ ]` gives no `T`, an agent is
 // no proc, and a composed value is no tool.
-import "afkd"; import "agent:claude"; import "service:manual"; import "std:fn"
+import "afkd"; import "ai:claude"; import "service:manual"; import "std:fn"
 
 Card :: struct { title: str, labels: list[str], age: int }
 

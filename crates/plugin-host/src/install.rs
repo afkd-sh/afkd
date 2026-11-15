@@ -1703,7 +1703,7 @@ role = "worker"
     /// A v2 config that holds `@acme/kanban` twice over: `cards` runs on its main trigger
     /// kind, and reaches an agent on its worker kind only through a proc its slot calls.
     /// Beside it, `quiet` sends to a `claude` agent and holds nothing — the control.
-    const KANBAN_HOLDING_CONFIG: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
+    const KANBAN_HOLDING_CONFIG: &str = r#"import "afkd"; import "service:manual"; import "ai:claude"
 
 import "@acme/kanban"
 
@@ -1737,7 +1737,7 @@ quiet :: service(manual) {
 "#;
 
     /// [`KANBAN_HOLDING_CONFIG`]'s control alone: nothing on the plugin's kinds.
-    const QUIET_CONFIG: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
+    const QUIET_CONFIG: &str = r#"import "afkd"; import "service:manual"; import "ai:claude"
 
 scribe :: claude.agent(
   timeout=5m,
@@ -1802,7 +1802,7 @@ quiet :: service(manual) {
         ),
         (
             "plugins/@local/notes/agents.afk",
-            "import \"agent:claude\"\n\nscribe :: claude.agent(timeout=5m, model=\"haiku\")\n",
+            "import \"ai:claude\"\n\nscribe :: claude.agent(timeout=5m, model=\"haiku\")\n",
         ),
     ];
 

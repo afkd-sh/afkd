@@ -3,7 +3,7 @@
 // A constant, top-level or local, calls `len`, `contains` and `has_key` at load. A schema
 // field's default, an instance's field and the arguments of an agent declared with `::`,
 // top-level or in a block, call nothing but env.get(…), so each such call is an error.
-import "afkd"; import "agent:claude"; import "service:manual"
+import "afkd"; import "ai:claude"; import "service:manual"
 
 SITES :: { blog: 1, "web-ui": 2, "日本": 3 }
 

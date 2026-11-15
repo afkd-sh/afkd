@@ -3,7 +3,7 @@
 import "afkd"
 import "std:time"
 import "service:manual"
-import "agent:claude"
+import "ai:claude"
 
 NEXT_ROW_PROMPT :: "Research the next row of the catalogue, or answer done when every row is done."
 

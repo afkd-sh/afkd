@@ -757,7 +757,7 @@ fn local_definitions_lower_under_their_hidden_identities() {
     write("daemon.afk", "\n\nimport \"apps\"\n");
     write(
         "apps/review.afk",
-        r#"import "afkd"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "service:interval"; import "ai:claude"
 
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: claude.agent(
@@ -867,7 +867,7 @@ fn an_agent_a_call_makes_lowers_to_the_model_its_arguments_write() {
     // list its items, a constant's value read at load; the bracketed reply type is the
     // shape the reply decodes into. The model is written out by hand.
     let config = v2(
-        r#"import "agent:claude"
+        r#"import "ai:claude"
 
 GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
 

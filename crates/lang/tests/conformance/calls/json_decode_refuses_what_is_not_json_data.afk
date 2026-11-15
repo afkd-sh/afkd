@@ -4,7 +4,7 @@
 // that is not data, a schema, an afkd type and an agent type are each refused at the type.
 import "afkd"
 import "std:json"
-import "agent:claude"
+import "ai:claude"
 
 Row :: struct { name: str, when: duration }
 Repo :: schema { url: str }

@@ -1864,7 +1864,7 @@ fn no_repo_afk_file_or_fence_writes_core() {
 
 #[test]
 fn no_repo_afk_file_or_fence_writes_a_retired_agent_spelling() {
-    // The agent kinds are the `agent` collection, a reply type is written in brackets and a
+    // The agent kinds are the `ai` collection, a reply type is written in brackets and a
     // conversation is made by `claude.session` (lang-v2 §3.4, §9.3, §9.5): no fence of a
     // snippet page and no package file the repo ships or tests with writes the old way.
     let retired = found_in_repo(|diagnostic| {
@@ -1872,7 +1872,7 @@ fn no_repo_afk_file_or_fence_writes_a_retired_agent_spelling() {
     });
     assert!(
         retired.is_empty(),
-        "{} retired agent spelling(s): write import \"agent:<kind>\", claude.Agent[T] and \
+        "{} retired agent spelling(s): write import \"ai:<kind>\", claude.Agent[T] and \
          claude.session(…), as each hint says:\n\n{}",
         retired.len(),
         retired.join("\n")
@@ -2381,7 +2381,7 @@ const DEFINE_BEFORE_USE_FIXTURE: &str = r#"// Adversarial fixture for the define
 import "afkd"
 import "std:fs"
 import "service:interval"
-import "agent:claude"
+import "ai:claude"
 
 REPO     :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
 CAPACITY :: { heavy: 2 }                // a map key spelled like the lane below
@@ -5395,7 +5395,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
-        "import \"afkd\"\nimport \"service:interval\"\nimport \"agent:claude\"\n\n\
+        "import \"afkd\"\nimport \"service:interval\"\nimport \"ai:claude\"\n\n\
          reviewer :: claude.agent(model=\"opus\")\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run proc(run: afkd.Run) {\n    reviewer(\"review\")\n  }\n}\n",

@@ -339,7 +339,7 @@ pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
 }
 
 /// The std imports `src` uses and does not write itself, on one line, `;`-separated: each
-/// std package, `afkd` or of the std, service and agent collections, whose names it spells.
+/// std package, `afkd` or of the std, service and ai collections, whose names it spells.
 /// A fixture writer puts them on the file's first line, which every fixture leaves blank, so
 /// line numbers stay put.
 pub(crate) fn std_imports(src: &str) -> String {
@@ -362,8 +362,8 @@ pub(crate) fn std_imports(src: &str) -> String {
             "service:webhook",
             vec!["service(webhook)".into(), "webhook.Request".into()],
         ),
-        ("agent:claude", agent("claude").to_vec()),
-        ("agent:codex", agent("codex").to_vec()),
+        ("ai:claude", agent("claude").to_vec()),
+        ("ai:codex", agent("codex").to_vec()),
     ];
     let imports: Vec<String> = packages
         .iter()
@@ -1621,7 +1621,7 @@ source = "https://github.com/example/afkd-notes"
 pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     (
         "agents.afk",
-        "import \"agent:claude\"\n\nscribe :: claude.agent(\n  timeout=5m,\n  model=\"haiku\",\n)\n",
+        "import \"ai:claude\"\n\nscribe :: claude.agent(\n  timeout=5m,\n  model=\"haiku\",\n)\n",
     ),
     (
         "services.afk",

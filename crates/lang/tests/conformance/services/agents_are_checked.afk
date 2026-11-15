@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.1, 9.2, 9
-import "afkd"; import "service:interval"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:interval"; import "ai:claude"; import "ai:codex"
 
 import "@test/kanban"
 

@@ -2235,7 +2235,7 @@ pub(crate) enum KindFault {
 }
 
 /// Kind `kind` of a call that makes an agent (`role` [`DefKind::Agent`]) or a `service(…)` in
-/// `file`: an agent kind of an `agent` package or a service kind of a `service` one (§9.2,
+/// `file`: an agent kind of an `ai` package or a service kind of a `service` one (§9.2,
 /// §13), by its canonical name whatever the file imports the package as, or a kind of a
 /// provider plugin the file imports (§16.3), with its schema. The checker reports a fault; the
 /// IR builder only runs on a program with none.

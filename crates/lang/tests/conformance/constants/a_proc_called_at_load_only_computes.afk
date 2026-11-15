@@ -6,7 +6,7 @@
 // at the call, naming what it reaches, where, and through which procs; a branch the load
 // would not take counts too.
 import "afkd"; import "std:env"; import "std:fs"; import "std:path"; import "std:time"
-import "agent:claude"
+import "ai:claude"
 
 builder :: claude.agent()
 

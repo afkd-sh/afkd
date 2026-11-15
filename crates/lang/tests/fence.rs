@@ -62,8 +62,8 @@ const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:gi
                              import \"service:interval\"\nimport \"service:daily\"\n\
                              import \"service:hourly\"\nimport \"service:monthly\"\n\
                              import \"service:manual\"\nimport \"service:fswatch\"\n\
-                             import \"service:webhook\"\nimport \"agent:claude\"\n\
-                             import \"agent:codex\"\n";
+                             import \"service:webhook\"\nimport \"ai:claude\"\n\
+                             import \"ai:codex\"\n";
 
 /// A `steps` block a reader would write: a backtick prompt with wide glyphs, a `$` line, a
 /// comment, and the use of a name the frame brings.
@@ -249,7 +249,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
                 env := 1\ncodex := 2\nhourly := 3\nimport \"@acme/fs\"\nimport \"service:webhook\" as hook\n\
                 import \"shared\" as time\n";
     let imports = frame_imports(decl, support::agents());
-    for kept in ["\"afkd\"", "\"service:daily\"", "\"agent:claude\""] {
+    for kept in ["\"afkd\"", "\"service:daily\"", "\"ai:claude\""] {
         assert!(imports.contains(kept), "{kept} in {imports}");
     }
     for dropped in [
@@ -259,7 +259,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
         "service:webhook",
         "std:time",
         "service:hourly",
-        "agent:codex",
+        "ai:codex",
     ] {
         assert!(!imports.contains(dropped), "{dropped} in {imports}");
     }

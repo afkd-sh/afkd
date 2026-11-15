@@ -614,7 +614,7 @@ fn doctor_prints_no_lint_finding() {
     // `/bin/sh -c '<bin> doctor 2>&1'` to fold stderr into stdout; the child inherits the
     // empty PATH (the shell is found by its absolute path, not PATH).
     let home = home_with_config(
-        r#"import "afkd"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "service:interval"; import "ai:claude"
 
 bot :: claude.agent(
   model="gpt-5",
@@ -930,7 +930,7 @@ fn skills_config(root: &Path, skills: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        r#"import "afkd"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "service:interval"; import "ai:claude"
 
 bot :: claude.agent(skills=[ {skills} ])
 

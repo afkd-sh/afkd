@@ -2797,7 +2797,7 @@ mod tests {
         };
         let agent = |kind: &str, settings: &str| {
             format!(
-                "import \"afkd\"; import \"service:interval\"; import \"agent:{kind}\"\n\n\
+                "import \"afkd\"; import \"service:interval\"; import \"ai:{kind}\"\n\n\
                  coder :: {kind}.agent({settings})\n\n\
                  tick :: service(interval) {{\n  every 1s\n  on_run proc(run: afkd.Run) {{\n    \
                  coder(\"hi\")\n  }}\n}}\n"
@@ -2918,7 +2918,7 @@ mod tests {
             .expect("write SKILL.md");
         }
         let src = format!(
-            r#"import "afkd"; import "service:interval"; import "agent:claude"
+            r#"import "afkd"; import "service:interval"; import "ai:claude"
 
             a :: claude.agent(skills=[ "forge", "other" ])
 
@@ -2953,7 +2953,7 @@ mod tests {
     /// given `work_dir`.
     fn unresolved_skill_src(work_dir: &Path) -> String {
         format!(
-            "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"\n\n\
+            "import \"afkd\"; import \"service:interval\"; import \"ai:claude\"\n\n\
              bot :: claude.agent(skills=[ \"kanban/commenting\" ])\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
@@ -3006,7 +3006,7 @@ mod tests {
         let codex = gather_for(
             &unresolved_skill_src(elsewhere.path())
                 .replace("claude.agent(", "codex.agent(")
-                .replace("agent:claude", "agent:codex"),
+                .replace("ai:claude", "ai:codex"),
         );
         let coincident = gather_for(&unresolved_skill_src(work.path()));
         restore_home(prior);
@@ -3050,7 +3050,7 @@ mod tests {
         )
         .expect("write SKILL.md");
         let src = format!(
-            r#"import "afkd"; import "service:interval"; import "agent:claude"
+            r#"import "afkd"; import "service:interval"; import "ai:claude"
 
             a :: claude.agent(skills=[ "broken" ])
 
@@ -4033,7 +4033,7 @@ role = "worker"
     #[test]
     fn a_claimless_service_that_only_opens_a_per_item_agents_session_validates() {
         let src = format!(
-            "{}; import \"agent:claude\"\n\n\
+            "{}; import \"ai:claude\"\n\n\
              groomer :: claude.agent(session=.per_item)\n\n\
              nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
              on_run proc(run: afkd.Run) {{\n    \

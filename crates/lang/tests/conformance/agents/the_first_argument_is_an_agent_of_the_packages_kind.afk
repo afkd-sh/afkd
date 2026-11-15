@@ -2,7 +2,7 @@
 // spec: 9.5
 // `session`'s first argument is an agent of its own package's kind, and its key a
 // `str?`.
-import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 coder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")

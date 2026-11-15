@@ -1,7 +1,7 @@
 // case: fail
 // spec: 9.5
 // No plugin worker kind has sessions, and a plugin has no `session` action.
-import "afkd"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "ai:claude"
 import "@test/scribe"; import "@test/kanban"; import "@test/plain"
 
 writer :: scribe.agent(model="scribe-2")

@@ -186,7 +186,7 @@ mod tests {
 import "service:daily"
 import "service:fswatch"
 import "service:interval"
-import "agent:claude"
+import "ai:claude"
 import "workers"
 
 daemon {
@@ -402,7 +402,7 @@ watch :: service(fswatch) {
     fn a_reordered_definition_skill_list_is_semantically_equal() {
         let agent = |skills: &str| {
             load_src(&format!(
-                "import \"agent:claude\"\n\ncoder :: claude.agent(skills=[ {skills} ])\n"
+                "import \"ai:claude\"\n\ncoder :: claude.agent(skills=[ {skills} ])\n"
             ))
         };
         let one_two = agent("\"one\", \"二\"");

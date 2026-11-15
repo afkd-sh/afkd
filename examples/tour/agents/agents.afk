@@ -9,8 +9,8 @@
 // `.high`, and a list a list. Every setting is optional; the defaults are shown in
 // comments.
 
-import "agent:claude"
-import "agent:codex"
+import "ai:claude"
+import "ai:codex"
 
 planner :: claude.agent(
   timeout=15m, // wall-clock cap (default: 1h)

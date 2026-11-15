@@ -4,7 +4,7 @@
 // own, and a call through it returns a result of that type. Another reply type, a text one
 // and another kind are refused, naming both types; so is a typed one where a written text
 // codex type is wanted, and a call's result where its type's is.
-import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 Bad_File :: struct { path: str, reason: str }
 

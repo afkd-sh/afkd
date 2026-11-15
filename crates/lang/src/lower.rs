@@ -1462,12 +1462,12 @@ mod tests {
             )
         };
         let root = format!(
-            "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"; import \"workers\"\n\n\
+            "import \"afkd\"; import \"service:interval\"; import \"ai:claude\"; import \"workers\"\n\n\
              lead :: claude.agent(model=\"opus\")\n\n{}",
             service_src("watch")
         );
         let package = format!(
-            "import \"afkd\"; import \"service:interval\"; import \"agent:claude\"\n\n\
+            "import \"afkd\"; import \"service:interval\"; import \"ai:claude\"\n\n\
              helper :: claude.agent(model=\"sonnet\")\n\n{}",
             service_src("batch")
         );

@@ -80,9 +80,9 @@ struct BypassDecl {
 /// is not an agent kind's, or an `[agent]` table whose facts do not agree.
 pub fn read_agent(text: &str) -> Result<AgentDecl, String> {
     let manifest: AgentManifest = toml::from_str(text).map_err(|err| one_line(&err.to_string()))?;
-    let Some(kind) = manifest.name.strip_prefix("agent:") else {
+    let Some(kind) = manifest.name.strip_prefix("ai:") else {
         return Err(format!(
-            "declares name `{}`; an agent kind's manifest is named `agent:<kind>`",
+            "declares name `{}`; an agent kind's manifest is named `ai:<kind>`",
             manifest.name
         ));
     };
@@ -283,11 +283,11 @@ mod tests {
     use super::*;
 
     /// A header of an agent kind `mock`.
-    const HEADER: &str = "name = \"agent:mock\"\nproto = 2\nshape = \"provider\"\n";
+    const HEADER: &str = "name = \"ai:mock\"\nproto = 2\nshape = \"provider\"\n";
 
     /// A kind that declares every fact a kind may.
     const MOCK: &str = r#"
-name = "agent:mock"
+name = "ai:mock"
 proto = 2
 shape = "provider"
 
@@ -337,7 +337,7 @@ type = "list[str]"
         assert_eq!(
             read_agent(MOCK).unwrap(),
             AgentDecl {
-                path: "agent:mock".to_owned(),
+                path: "ai:mock".to_owned(),
                 kind: "mock".to_owned(),
                 types: words(&["Agent", "Session", "Error", "Effort"]),
                 settings: vec![
@@ -392,24 +392,24 @@ type = "list[str]"
         let with = |header: &str| read_agent(&format!("{header}[agent]\n")).unwrap_err();
         assert_eq!(
             with("name = \"@acme/kanban\"\nproto = 2\nshape = \"provider\"\n"),
-            "declares name `@acme/kanban`; an agent kind's manifest is named `agent:<kind>`"
+            "declares name `@acme/kanban`; an agent kind's manifest is named `ai:<kind>`"
         );
         assert_eq!(
-            with("name = \"agent:my-kind\"\nproto = 2\nshape = \"provider\"\n"),
-            "declares name `agent:my-kind`, whose kind is not an identifier \
+            with("name = \"ai:my-kind\"\nproto = 2\nshape = \"provider\"\n"),
+            "declares name `ai:my-kind`, whose kind is not an identifier \
              ([A-Za-z_][A-Za-z0-9_]*)"
         );
         assert_eq!(
-            with("name = \"agent:proc\"\nproto = 2\nshape = \"provider\"\n"),
-            "declares name `agent:proc`, whose kind is a reserved word; a config binds the \
+            with("name = \"ai:proc\"\nproto = 2\nshape = \"provider\"\n"),
+            "declares name `ai:proc`, whose kind is a reserved word; a config binds the \
              kind's name, so it cannot be one"
         );
         assert_eq!(
-            with("name = \"agent:mock\"\nproto = 1\nshape = \"provider\"\n"),
+            with("name = \"ai:mock\"\nproto = 1\nshape = \"provider\"\n"),
             "declares plugin protocol 1; an agent kind's manifest is proto 2"
         );
         assert_eq!(
-            with("name = \"agent:mock\"\nproto = 2\nshape = \"companion\"\n"),
+            with("name = \"ai:mock\"\nproto = 2\nshape = \"companion\"\n"),
             "declares shape `companion`; an agent kind's manifest is a `provider`"
         );
     }

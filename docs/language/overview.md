@@ -70,7 +70,7 @@ Most services mix shell lines, agents and code. This one runs the tests at 02:30
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 
 fixer :: claude.agent(timeout=1h)
@@ -206,7 +206,7 @@ A run of backticks on its own line opens a multi-line string, and the same run o
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 
 TRIES :: 3
@@ -664,7 +664,7 @@ Full rules: [handle types](../lang-v2.md#59-handle-types).
 
 ### The runtime types
 
-What the runtime itself hands you has a type in `import "afkd"`, a webhook's request in `import "service:webhook"`, and each agent kind's types in its `agent` package, `import "agent:claude"` and `import "agent:codex"`:
+What the runtime itself hands you has a type in `import "afkd"`, a webhook's request in `import "service:webhook"`, and each agent kind's types in its `ai` package, `import "ai:claude"` and `import "ai:codex"`:
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -703,7 +703,7 @@ What a call returns is a type of its own: every call that can fail returns a `re
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 
 reviewer :: claude.agent(timeout=20m, model="opus")
@@ -1439,12 +1439,12 @@ An agent is a named, pre-tuned worker with a deadline: a coding agent you call w
 
 ### Making an agent
 
-`name :: claude.agent(...)` makes one. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "agent:claude"` gives `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a named argument: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `allow` and `deny` for claude. A word is an enum's member, `effort=.high`, and a list is a list, `allow=[ "Bash", "Read" ]`. An agent's own tools are what `allow` gives and `deny` takes away, each item a tool's name, `"Edit"`, or a rule, `"Bash(git push *)"`, that gives or takes the part of a tool it matches. With no `allow` the agent has every tool. `allow` bounds the built-in tools alone: an MCP tool stays loaded whatever it names, and `deny=[ "mcp__*" ]` takes them away. An argument the kind does not take is a load error.
+`name :: claude.agent(...)` makes one. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "ai:claude"` gives `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a named argument: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `allow` and `deny` for claude. A word is an enum's member, `effort=.high`, and a list is a list, `allow=[ "Bash", "Read" ]`. An agent's own tools are what `allow` gives and `deny` takes away, each item a tool's name, `"Edit"`, or a rule, `"Bash(git push *)"`, that gives or takes the part of a tool it matches. With no `allow` the agent has every tool. `allow` bounds the built-in tools alone: an MCP tool stays loaded whatever it names, and `deny=[ "mcp__*" ]` takes them away. An argument the kind does not take is a load error.
 
 ```afk
 import "afkd"
-import "agent:claude"
-import "agent:codex"
+import "ai:claude"
+import "ai:codex"
 import "service:manual"
 
 builder :: claude.agent(
@@ -1477,7 +1477,7 @@ develop :: service(manual) {
 Declared with `:=` instead, an agent is a local, made each time its code runs with the values it is given, so its model can be one the code picked. A local keeps no conversation of its own: its `session` stays `.fresh`, and a session made on it takes no key.
 
 ```afk
-import "agent:claude"
+import "ai:claude"
 
 pick :: proc(model: str) -> str {
   writer := claude.agent(model=model)
@@ -1494,7 +1494,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 import "std:fs"
 
@@ -1542,7 +1542,7 @@ A call's `.ok` holds the agent's final message, and its `.err` why it did not fi
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 
 critic :: claude.agent(timeout=15m, model="sonnet")
@@ -1572,7 +1572,7 @@ An agent may declare the type of its answer in brackets after the call's name, `
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 
 /// How much the finding matters: high for a crash waiting to happen.
@@ -1617,7 +1617,7 @@ Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 import "@acme/kanban"
 
@@ -1651,7 +1651,7 @@ The setting governs every call to the agent. Code that picks which calls share a
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 
 pairing :: claude.agent(timeout=30m)
@@ -1691,7 +1691,7 @@ Full rules: [sessions](../lang-v2.md#94-sessions) and [session values](../lang-v
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 import "std:fn"
 import "std:io"
@@ -1740,7 +1740,7 @@ A sandbox confines what commands and agents can reach. `with` runs a block insid
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 
 REPO :: "/srv/app"
@@ -1813,7 +1813,7 @@ Full rules: [`with`](../lang-v2.md#78-with), [`with` and withables](../lang-v2.m
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 import "std:git"
 
@@ -2366,7 +2366,7 @@ The plugin checks the tracker when the service starts and then once per `every`,
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "std:fs"
 import "@acme/kanban"
 

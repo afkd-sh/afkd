@@ -1,6 +1,6 @@
 // case: fail
 // spec: 7.2
-import "agent:claude"
+import "ai:claude"
 Repo :: struct { url: str }
 p :: proc() {
   reply: claude.Reply // error: expected `=` and the local's value, found a line break // hint: a local needs a value: write `name: T = value`

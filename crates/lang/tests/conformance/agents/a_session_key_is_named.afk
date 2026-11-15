@@ -2,7 +2,7 @@
 // spec: 9.5, 3.7
 // `claude.session`'s key is named-only: a second positional argument is the argument error
 // every named-only parameter gives.
-import "afkd"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "ai:claude"
 
 coder :: claude.agent(model="opus")
 

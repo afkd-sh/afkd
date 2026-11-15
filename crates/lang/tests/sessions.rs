@@ -78,7 +78,7 @@ fn a_send_on_a_session_lowers_to_a_send() {
 fn session_lowers_to_the_agent_packages_proc_under_any_import_name() {
     for (import, name) in [("", "claude"), (" as claude_agent", "claude_agent")] {
         let src = format!(
-            r#"import "agent:claude"{import}
+            r#"import "ai:claude"{import}
 
 coder :: claude_agent.agent(model="opus")
 
@@ -120,7 +120,7 @@ notes :: proc() -> {name}.Session {{
 #[test]
 fn a_script_run_by_hand_takes_a_per_item_agent_only_its_services_use() {
     let (dir, installed) = tree(
-        r#"import "afkd"; import "agent:claude"
+        r#"import "afkd"; import "ai:claude"
 import "@test/kanban"
 
 coder :: claude.agent(
@@ -155,7 +155,7 @@ cards :: service(kanban) {
 #[test]
 fn a_per_item_agent_main_and_a_claimless_service_reach_is_reported_once_for_main() {
     let (dir, installed) = tree(
-        r#"import "afkd"; import "service:daily"; import "agent:claude"
+        r#"import "afkd"; import "service:daily"; import "ai:claude"
 
 coder :: claude.agent(
   session=.per_item,

@@ -4,7 +4,7 @@ import "afkd"
 import "std:env"
 import "std:json"
 import "service:manual"
-import "agent:claude"
+import "ai:claude"
 
 BASE :: "https://catalog.example.com/api/rows"
 KEY :: env.get("CATALOG_KEY") ?? ""

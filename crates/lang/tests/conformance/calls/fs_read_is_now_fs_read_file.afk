@@ -3,7 +3,7 @@
 // `fs.read` was renamed `fs.read_file`: each call is an error whose hint writes the new
 // name under the file's own binding, rather than a "has no member" did-you-mean, and the
 // program does not lower.
-import "afkd"; import "service:daily"; import "agent:claude"; import "std:fs"
+import "afkd"; import "service:daily"; import "ai:claude"; import "std:fs"
 
 builder :: claude.agent()
 

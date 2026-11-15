@@ -38,6 +38,6 @@ mod tests {
         let kinds: Vec<&str> = agents().iter().map(|decl| decl.kind.as_str()).collect();
         assert_eq!(kinds, [afkd_claude::WORKER_KIND, afkd_codex::WORKER_KIND]);
         let paths: Vec<&str> = agents().iter().map(|decl| decl.path.as_str()).collect();
-        assert_eq!(paths, ["agent:claude", "agent:codex"]);
+        assert_eq!(paths, ["ai:claude", "ai:codex"]);
     }
 }

@@ -512,7 +512,7 @@ base           = 'int' | 'float' | 'bool' | 'str' | 'duration'
 qualified_name = identifier [ '.' identifier ]
 ```
 
-- Only the primitives, `list`, `map` and `result` are global, and all eight are written in small letters (§1.5). Every other type lives in a namespace: the runtime's in `afkd`, an agent kind's in its `agent` package (`claude.Agent`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums, schemas and type aliases in the package that declares them, read from another package as `shared.Repo`.
+- Only the primitives, `list`, `map` and `result` are global, and all eight are written in small letters (§1.5). Every other type lives in a namespace: the runtime's in `afkd`, an agent kind's in its `ai` package (`claude.Agent`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums, schemas and type aliases in the package that declares them, read from another package as `shared.Repo`.
 - A std type is written under the name the file imports its package as, so a file that writes `afkd.Run` imports `"afkd"`.
 - There is no subtyping between any two types, and nothing converts implicitly.
 - A claude or codex agent or session type names its reply's type in brackets, `claude.Agent[list[Bad_File]]` (§2.8), as a list names its item's. A `?` inside the brackets is the reply type's, `claude.Agent[Report?]`, and one after them makes the agent optional, `claude.Agent[list[Bad_File]]?`.
@@ -910,7 +910,7 @@ run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
 
 ### 2.8 Runtime and agent types
 
-The runtime's own values have types in `import "afkd"`, a webhook's request in `import "service:webhook"`, a moment in time in `import "std:time"`, an answer to a request in `import "std:http"`, and each compiled-in agent kind's in its agent package, `import "agent:claude"` and `import "agent:codex"`.
+The runtime's own values have types in `import "afkd"`, a webhook's request in `import "service:webhook"`, a moment in time in `import "std:time"`, an answer to a request in `import "std:http"`, and each compiled-in agent kind's in its agent package, `import "ai:claude"` and `import "ai:codex"`.
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -1009,7 +1009,7 @@ spent :: proc(a: claude.Agent) -> float {
 - `a reply type is written in brackets`, from the `->` to the type's end, for a reply type after an arrow, such as `claude.Agent -> list[Bad_File]`. Hint, with the name and the type as written: `write claude.Agent[list[Bad_File]]`.
 - `only a claude or codex agent or session type has a reply type`, for brackets after any other type, such as `afkd.Run[int]`; for a plugin worker kind's agent or reply type with the note `an agent of a plugin's worker kind replies with text`. Hint: `drop the brackets and their type`.
 - `a reply is JSON data, not a duration`, for `claude.Agent[duration]`, as for an agent's own reply type (§7.4).
-- `unknown type "claude.Reply"`, as a call's reply is its result's `T` (§7.3). Hint: `the agent:claude types are claude.Agent, claude.Session, claude.Error, claude.Effort`.
+- `unknown type "claude.Reply"`, as a call's reply is its result's `T` (§7.3). Hint: `the ai:claude types are claude.Agent, claude.Session, claude.Error, claude.Effort`.
 
 - `afkd.Process_Result values cannot be compared`. Hint: `compare their fields one by one`.
 
@@ -2336,7 +2336,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 
 REPO :: "/srv/afkd"
@@ -2741,7 +2741,7 @@ A constant, struct, enum, type alias, agent, sandbox or proc may be declared ins
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 
 ship :: service(manual) {
@@ -3187,15 +3187,15 @@ An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a p
 - **A constant.** Declared with `::`, an agent is a constant (§5.2), at the top level or in a block (§5.6). Its arguments are known at load, and it keeps its identity, such as `review::critic`, that the run tree and its conversations are keyed by (§5.6, §7.5).
 - **A local.** Declared with `:=`, an agent is a local (§4.3) whose arguments may be any values of their types, such as a model the code picked: `writer := claude.agent(model=model)`. The call makes the agent each time it runs, and a value §7.2 refuses fails the run then with §7.2's message, as a `timeout` of `0s` does. The agent's identity is the one a local definition of its name would have (§5.6), `pick::writer` in a proc `pick`, which the run tree names its calls by. A local keeps no conversation: its `session` is `.fresh`, and a session made on it takes no key (§7.5).
 - **Only as a value it names.** The call stands only as the whole value of a declaration or a local, since an agent is known by its name: passed, returned, assigned or listed, it is an error.
-- **Compiled-in kinds.** `claude.agent(…)` comes from `import "agent:claude"` and `codex.agent(…)` from `import "agent:codex"`. A file writes the call under the name its import binds, so one that imports `"agent:claude" as claude_agent` writes `claude_agent.agent(…)`. Neither name is reserved.
+- **Compiled-in kinds.** `claude.agent(…)` comes from `import "ai:claude"` and `codex.agent(…)` from `import "ai:codex"`. A file writes the call under the name its import binds, so one that imports `"ai:claude" as claude_agent` writes `claude_agent.agent(…)`. Neither name is reserved.
 - **Plugin kinds.** A plugin that provides worker kinds makes agents of them in the files that import it: `echoer.agent(…)` for the kind its manifest marks main, and `echoer.deep_agent(…)` for any other. How a manifest declares a kind is §13.4's.
 - **What makes an agent.** `claude.agent(…)` and `codex.agent(…)` make one, and so does a call of that shape whose leaf is an agent package or a plugin the file imports, or a name nothing binds, which is an unknown kind. Where the leaf is a declaration of the file's package, a package, a conf pack, a std package that provides no agent kind, a parameter or a local, the call is a call like any other: declared with `::`, it is a constant (§5.2), so `K :: team.new_agent()` is an error, since a constant cannot hold a call, and so is `K :: TEAM.agent()` where the package declares a constant `TEAM`.
 - An agent's name is `lower_snake`.
 - An agent is a value of its kind's agent type: `claude.Agent`, `codex.Agent`, `echoer.Agent` for a plugin's main kind and `echoer.Deep_Agent` for its kind `deep` (§2.8). There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
 
 ```afk
-import "agent:claude"
-import "agent:codex"
+import "ai:claude"
+import "ai:codex"
 import "@local/echoer"
 
 builder :: claude.agent(
@@ -3221,8 +3221,8 @@ pick :: proc(model: str) -> str {
 
 **Errors**
 
-- `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "agent:claude" at the top of the file`.
-- `unknown agent kind "<callee>"`, as in `unknown agent kind "clade.agent"`. Hint: `did you mean "claude.agent"?`. For a kind imported under another name it is `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
+- `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "ai:claude" at the top of the file`.
+- `unknown agent kind "<callee>"`, as in `unknown agent kind "clade.agent"`. Hint: `did you mean "claude.agent"?`. For a kind imported under another name it is `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `plugin kanban marks no main agent kind`, for `kanban.agent(…)`. Hint: `name one of its kinds: kanban.fast_agent(…)`.
 - `kanban.pr_agent is a service kind, not an agent kind`. Hint: `declare a service of it: service(kanban.pr)`.
 - `an agent is made by a call: claude.agent(…)`, for the retired form `finder :: agent(claude) -> list[Bad_File] { … }`. Hint: `write finder :: claude.agent[list[Bad_File]](model="sonnet", effort=.high)`, the call with each setting an argument: a word as its member, a list in brackets, and a value over several lines as `…`.
@@ -3264,7 +3264,7 @@ The call's arguments are the agent's settings, each named-only:
 - **Permissions are not the boundary.** `allow` and `deny` shape what the agent intends; the sandbox it runs in bounds what it can reach (§8.2). `.bypass_permissions` widens nothing about a sandbox.
 
 ```afk
-import "agent:claude"
+import "ai:claude"
 
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
 
@@ -3519,7 +3519,7 @@ The `session` setting says which conversation a call to the agent continues:
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "@acme/kanban"
 
 coder :: claude.agent(model="opus", session=.per_item)
@@ -3583,7 +3583,7 @@ An agent calls the procs it is given: `tools` hands a claude or codex agent a li
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 import "std:io"
 
@@ -3622,7 +3622,7 @@ fix_ci :: service(manual) {
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "std:fn"
 import "@acme/kanban"
 
@@ -4789,7 +4789,7 @@ An import names a package directory, an installed plugin or a std package:
 | `import "afkd"` | the runtime's own std package, in no collection (§12.5) | `afkd` |
 | `import "std:fs"` | a std package of its `std` collection, the library | `fs` |
 | `import "service:daily"` | a std package of its `service` collection | `daily` |
-| `import "agent:claude"` | a std package of its `agent` collection | `claude` |
+| `import "ai:claude"` | a std package of its `ai` collection | `claude` |
 
 - **Paths start at the config root.** A package's path is its directory's `/`-separated path from the root, whichever file imports it, so moving a file never changes its imports.
 - **A path is plain.** It is a string with no `#{…}`, it is not empty, and it is relative: no leading `/`, no `..`, no empty or `.` segment, and no trailing `/`. It does not start with `plugins`. A directory that does not exist, or holds no `.afk` file, is an error whose note lists the importable directories directly under the root.
@@ -4825,7 +4825,7 @@ An import names a package directory, an installed plugin or a std package:
 
 ### 12.5 Std imports
 
-Everything the language provides beyond its keywords and the prelude comes from afkd's own package, `afkd`, the runtime's, and from its three collections, `std`, the library, `service`, the compiled-in service kinds, and `agent`, the compiled-in agent kinds, imported per file as a package is:
+Everything the language provides beyond its keywords and the prelude comes from afkd's own package, `afkd`, the runtime's, and from its three collections, `std`, the library, `service`, the compiled-in service kinds, and `ai`, the compiled-in agent kinds, imported per file as a package is:
 
 | Import | Binds | Provides | Section |
 | --- | --- | --- | --- |
@@ -4855,14 +4855,14 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "service:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "service:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "service:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "agent:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Session`, `claude.Error`, `claude.session` | §7, §14.23 |
-| `import "agent:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Session`, `codex.Error`, `codex.session` | §7, §14.23 |
+| `import "ai:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Session`, `claude.Error`, `claude.session` | §7, §14.23 |
+| `import "ai:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Session`, `codex.Error`, `codex.session` | §7, §14.23 |
 
-- **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "std:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "agent:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Agent`.
+- **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "std:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "service:interval" as periodic` gives `service(periodic)`, `import "service:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "ai:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Agent`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, a proc named `fs` beside `import "std:fs" as std_fs`, or a parameter named `afkd` in a file that does not import `afkd`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
 - **Built in.** The keywords and the prelude (§14.2) need no import. A value of an `afkd` type that arrives without the import, such as a slot's `run` or `sh`'s result, is usable: only writing the type's name, `afkd.Run`, needs `import "afkd"`.
 - **Settings files.** A plugin's config file takes no imports, and reads `env.get(…)` without one (§13.9).
-- **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "std:fs"`, and `claude.agent(…)` without `import "agent:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "std:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
+- **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "std:fs"`, and `claude.agent(…)` without `import "ai:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "std:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
 - **Retired spellings** are errors of the same kind, each naming the spelling to write and the import it needs: the bare `Process_Result` is `afkd.Process_Result`.
 - **`core` is `afkd`.** `import "core"` and `import "core:daemon"`, with or without `as`, are each an error at the whole import whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other old spellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is a retired spelling whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type.
 - **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is an error whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
@@ -4871,7 +4871,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 
 ```afk
 import "afkd" as rt
-import "agent:claude" as claude_agent
+import "ai:claude" as claude_agent
 import "service:webhook" as hook
 import "std:fs" as std_fs
 import "std:int"
@@ -4901,17 +4901,17 @@ triage :: service(hook) {
 
 **Errors**
 
-- `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path but those below. Hint: `the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from agent, as in import "agent:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are agent:claude, agent:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path but those below. Hint: `the library comes from std, as in import "std:fs", service kinds from service, as in import "service:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn`, `the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "service:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `core.Run is now afkd.Run`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the error is `core.Run is now rt.Run`, hint `write rt.Run`.
 - `"core" is "afkd" now`, and `"core:daemon" is "afkd" now`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
 - `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
-- `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "agent:claude" as claude_agent: write claude_agent.agent(…)`.
+- `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`.
 - `"core:fs" is "std:fs" now`, and the same for each of the eighteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
 - `"core:daily" is not a core package: service kind daily is in the service collection`, for any of the seven kinds imported from `core`. Hint: `write import "service:daily"`, with the import's `as` when it has one.
-- `"vendor:claude" is "agent:claude" now`, and the same for `codex`, at the whole import, a retired spelling of the `agent` import. Hint: `write import "agent:claude"`, with the import's `as` when it has one, as in `write import "agent:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
+- `"vendor:claude" is "ai:claude" now`, and the same for `codex`, at the whole import, a retired spelling of the `ai` import. Hint: `write import "ai:claude"`, with the import's `as` when it has one, as in `write import "ai:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
 - `"core:schedule" was split so that each schedule kind is its own package` (§11.1).
 
 ### 12.6 Name resolution
@@ -5254,7 +5254,7 @@ import "@local/notes"   in a file of the config: notes.triage is the pack's agen
 
 ## 14. Standard library
 
-The prelude is built in. Everything else is the runtime's own package, `afkd`, or a std package of the `std`, `service` or `agent` collection, imported in each file that uses it under its default or `as` name (§12.5). In every signature here, `~` marks a named-only parameter (§6.2), and a default is written as a parameter's is.
+The prelude is built in. Everything else is the runtime's own package, `afkd`, or a std package of the `std`, `service` or `ai` collection, imported in each file that uses it under its default or `as` name (§12.5). In every signature here, `~` marks a named-only parameter (§6.2), and a default is written as a parameter's is.
 
 ### 14.1 The std packages
 
@@ -5281,7 +5281,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:rnd` | `rnd` | randomness: a whole number in a range, a fraction and a version 4 UUID | §14.20 |
 | `std:fn` | `fn` | procs over lists: mapping, filtering, testing, finding and sorting by a key, and composing two procs | §14.21 |
 | `service:interval`, `service:daily`, `service:hourly`, `service:monthly`, `service:manual`, `service:fswatch`, `service:webhook` | the kind's name | a service kind each | §14.22 |
-| `agent:claude`, `agent:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.23 |
+| `ai:claude`, `ai:codex` | `claude`, `codex` | an agent kind each, its types and `session` | §14.23 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns a result of its package's error, `.ok` when it worked, and one that runs a program a `result[afkd.Process_Result, afkd.Process_Error]`. The few faults that do fail the run are listed with their functions.
@@ -6171,7 +6171,7 @@ A row read whole, its optional seats `nil` where the answer leaves them out:
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 import "std:json"
 
@@ -6888,22 +6888,22 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 
 ### 14.23 Agent packages
 
-`agent:claude` and `agent:codex` are afkd's compiled-in agent kinds, a package each of the `agent` collection.
+`ai:claude` and `ai:codex` are afkd's compiled-in agent kinds, a package each of the `ai` collection.
 
 | Package | Kind | Types | Function | At load |
 | --- | --- | --- | --- | --- |
-| `agent:claude` | `claude` | `claude.Agent`, `claude.Session`, `claude.Error`, `claude.Effort` | `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]` | no |
-| `agent:codex` | `codex` | `codex.Agent`, `codex.Session`, `codex.Error`, `codex.Effort` | `codex.session(agent: codex.Agent[T], ~key: str? = nil) -> codex.Session[T]` | no |
+| `ai:claude` | `claude` | `claude.Agent`, `claude.Session`, `claude.Error`, `claude.Effort` | `claude.session(agent: claude.Agent[T], ~key: str? = nil) -> claude.Session[T]` | no |
+| `ai:codex` | `codex` | `codex.Agent`, `codex.Session`, `codex.Error`, `codex.Effort` | `codex.session(agent: codex.Agent[T], ~key: str? = nil) -> codex.Session[T]` | no |
 
 - An agent of the kind is made by the call `claude.agent(…)`, under the name the file binds the package as (§7.1). Its arguments are §7.2's settings, and a call to it returns §7.4's result. An agent and a session read their spend as fields, `cost`, `turns` and `duration` on claude and `turns` and `duration` on codex (§7.4).
 - `claude.Effort` is the enum of the kind's `effort` words, `claude.Effort.high` (§2.8).
 - `session` makes or resumes a conversation with an agent of the package's kind (§7.5), which replies as the agent does. With no key, or a `nil` one, it makes a conversation that lasts the run, and an empty key fails the run.
-- `import "vendor:claude"` and `import "vendor:codex"` are a retired spelling of these imports, an error at the import whose hint writes the `agent` one (§12.5).
+- `import "vendor:claude"` and `import "vendor:codex"` are a retired spelling of these imports, an error at the import whose hint writes the `ai` one (§12.5).
 
 **Errors**
 
 - `agent kind claude is not imported in this file` (§7.1).
-- `"vendor:claude" is "agent:claude" now`. Hint: `write import "agent:claude"` (§12.5).
+- `"vendor:claude" is "ai:claude" now`. Hint: `write import "ai:claude"` (§12.5).
 - `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session takes a claude.Agent` (§7.5).
 - `claude.session_open is now claude.session`. Hint: `write claude.session(coder, key="notes")` (§7.5).
 - `std package claude has no value "<name>"`, with a hint naming what it declares, or `did you mean "claude.session"?`.
@@ -7220,7 +7220,7 @@ A script is a `.afk` file run once in the terminal, with no daemon and no config
 
 ```afk
 #!/usr/bin/env afkd
-import "agent:claude"
+import "ai:claude"
 import "std:git"
 import "@afkd/trello"
 

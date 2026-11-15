@@ -39,7 +39,7 @@ pub mod worker;
 pub const WORKER_KIND: &str = "codex";
 
 /// The kind's declaration, its `afkd-plugin.toml`: what the language reads about the kind and
-/// its `agent:codex` package, read by `afkd_lang::manifest::read_agent`.
+/// its `ai:codex` package, read by `afkd_lang::manifest::read_agent`.
 pub const MANIFEST: &str = include_str!("../afkd-plugin.toml");
 
 /// The subdirectory, beneath the run's scratch, where afkd stages this provider's skills,

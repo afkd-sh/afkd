@@ -5,7 +5,7 @@
 // run included, an error checked against `nil`, several values are destructured, anything
 // else is used. A call of no value, of an unknown one, and a withable (the
 // scope error's) do not warn; an expression that is not a call is an error.
-import "afkd"; import "std:fs"; import "std:git"; import "std:time"; import "agent:claude"
+import "afkd"; import "std:fs"; import "std:git"; import "std:time"; import "ai:claude"
 import "@test/kanban"
 
 critic :: claude.agent(model="opus")

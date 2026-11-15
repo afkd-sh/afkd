@@ -2,7 +2,7 @@
 // spec: 2.4
 // Map keys, enum words, kinds, a plugin's handle types, named arguments and struct
 // literal fields are data or someone else's vocabulary.
-import "afkd"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "ai:claude"
 import "@test/kanban"
 
 KEYS :: { myKey: "/srv/a", "Web-UI": "/srv/ui", Blog: "/srv/blog" }

@@ -21,7 +21,7 @@ const DONE: &str = "done.marker";
 /// the agent has spent after each.
 fn config(work: &Path) -> String {
     format!(
-        r#"import "afkd"; import "std:io"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "std:io"; import "service:interval"; import "ai:claude"
 
 adder :: claude.agent[int](timeout=5m)
 

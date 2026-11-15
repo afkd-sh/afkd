@@ -65,7 +65,7 @@ pub enum ImportKind {
     Package,
     /// An installed plugin: `import "@scope/name"`.
     Plugin,
-    /// A std package: `import "afkd"`, `import "std:fs"`, `import "agent:claude"`.
+    /// A std package: `import "afkd"`, `import "std:fs"`, `import "ai:claude"`.
     Std,
 }
 

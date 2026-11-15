@@ -2,7 +2,7 @@
 // spec: 8.2, 9.4, 5.11
 // A slot that names a proc calls it, so the agents the proc reaches are the slot's, and a
 // cycle through it loads.
-import "afkd"; import "service:daily"; import "agent:claude"
+import "afkd"; import "service:daily"; import "ai:claude"
 
 ship_it :: proc() {
   staging.on_done()

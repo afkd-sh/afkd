@@ -128,7 +128,7 @@ fn names(v: &[&str]) -> Vec<String> {
 /// the proc `wa`, `al` through a local and `ap` as an argument to `ask`; `bystander`
 /// reaches `sb` by its `sandbox` key, `ab` by a send and `wb` by a call; nothing reaches
 /// `au`.
-const A3_V2: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
+const A3_V2: &str = r#"import "afkd"; import "service:manual"; import "ai:claude"
 
 sa :: sandbox { network [] }
 sb :: sandbox { network "*:443" }
@@ -189,7 +189,7 @@ fn drifts(src: &str, edit: &str, replacement: &str, expected: &[&str]) {
 }
 
 /// A proc held in a constant, called through a loop variable — a reach edge of its own.
-const PROC_VALUE: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
+const PROC_VALUE: &str = r#"import "afkd"; import "service:manual"; import "ai:claude"
 
 g :: claude.agent(model="opus")
 o :: claude.agent(model="opus")
@@ -216,7 +216,7 @@ other :: service(manual) {
 "#;
 
 /// A schema instance's slot, called through the instance.
-const INSTANCE_SLOT: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
+const INSTANCE_SLOT: &str = r#"import "afkd"; import "service:manual"; import "ai:claude"
 
 s :: claude.agent(model="opus")
 o :: claude.agent(model="opus")
@@ -320,7 +320,7 @@ fn a_v2_edit_drifts_exactly_the_services_whose_code_reaches_it() {
 
 /// Slots written as a proc's name: two services' `on_run`, another's, and a schema
 /// instance's slot called through the instance.
-const NAMED_SLOT: &str = r#"import "afkd"; import "service:manual"; import "agent:claude"
+const NAMED_SLOT: &str = r#"import "afkd"; import "service:manual"; import "ai:claude"
 
 g :: claude.agent(model="opus")
 
@@ -407,7 +407,7 @@ fn a_v2_edit_to_a_proc_a_slot_names_drifts_every_service_naming_it() {
 fn a_v2_proc_cycle_terminates_and_still_drifts() {
     // A proc may call itself, directly and through others (§8.2): the walk of what a service
     // reaches takes each proc once, so `q`'s calls of `p` and of itself end it.
-    let src = r#"import "afkd"; import "service:manual"; import "agent:claude"
+    let src = r#"import "afkd"; import "service:manual"; import "ai:claude"
 
 c :: claude.agent(model="opus")
 

@@ -629,7 +629,7 @@ fn a_script_that_breaks_lint_rules_runs_with_no_warning() {
     let place = Place::new();
     let script = place.write(
         "s.afk",
-        "import \"agent:claude\"\nimport \"std:fs\" as fs\n\n\
+        "import \"ai:claude\"\nimport \"std:fs\" as fs\n\n\
          critic :: claude.agent(model=\"claude-sonnet-6\")\n\n\
          main :: proc() {\n  if fs.exists(\"/\") {\n    $ echo ran 日本\n  }\n}\n",
     );
@@ -715,7 +715,7 @@ fn an_agent_reply_streams_to_stderr_not_stdout() {
     );
     let script = place.write(
         "review.afk",
-        "import \"agent:claude\"\n\nreviewer :: claude.agent()\n\nmain :: proc(args: list[str]) {\n  r := reviewer(\"go\")\n  $ echo said #{r ?? \"nothing\"}\n}\n",
+        "import \"ai:claude\"\n\nreviewer :: claude.agent()\n\nmain :: proc(args: list[str]) {\n  r := reviewer(\"go\")\n  $ echo said #{r ?? \"nothing\"}\n}\n",
     );
     let path = format!(
         "{}:{}",
@@ -754,7 +754,7 @@ fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     let script = place.write(
         "ask.afk",
         &format!(
-            "import \"agent:{kind}\"\n\nbot :: {kind}.agent()\n\nmain :: proc(args: list[str]) {{\n  match bot(\"List the first three primes.\") {{\n    .ok(_) => $ echo finished\n    .err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
+            "import \"ai:{kind}\"\n\nbot :: {kind}.agent()\n\nmain :: proc(args: list[str]) {{\n  match bot(\"List the first three primes.\") {{\n    .ok(_) => $ echo finished\n    .err(e) => $ echo #{{e.message}}\n  }}\n}}\n"
         ),
     );
     let path = format!(
@@ -2709,7 +2709,7 @@ fn a_scripts_per_item_agent_is_refused_before_it_runs() {
     let place = Place::new();
     let file = place.write(
         "kiwi.afk",
-        "import \"agent:claude\"\nimport \"std:io\"\n\ncoder :: claude.agent(\n  model=\"haiku\",\n  session=.per_item,\n)\n\nmain :: proc(args: list[str]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
+        "import \"ai:claude\"\nimport \"std:io\"\n\ncoder :: claude.agent(\n  model=\"haiku\",\n  session=.per_item,\n)\n\nmain :: proc(args: list[str]) {\n  a := coder(\"remember the word kiwi and answer only ok\")\n  io.println(\"1: #{a ?? \"\"}\")\n  b := coder(\"what word did i ask you to remember? answer with the word only, or none\")\n  io.println(\"2: #{b ?? \"\"}\")\n}\n",
     );
     let path = file.to_str().unwrap();
     for argv in [vec![path], vec!["validate", path]] {

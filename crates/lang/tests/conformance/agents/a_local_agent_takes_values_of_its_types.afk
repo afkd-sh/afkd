@@ -4,7 +4,7 @@
 // any values of their types: a model the code picked, a `claude.Effort` a local or a field
 // holds, a duration a parameter passed, a plugin kind's settings alike. It is passed as a
 // `claude.Agent[T]`, called with its reply type, and given to `claude.session` with no key.
-import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/scribe"
 

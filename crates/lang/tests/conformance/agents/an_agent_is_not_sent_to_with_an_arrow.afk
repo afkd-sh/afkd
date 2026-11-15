@@ -2,7 +2,7 @@
 // spec: 6.1, 9.3
 // An agent is called with its prompt: an arrow from a prompt to an agent or a session is
 // an error whose hint writes the call, one error a line.
-import "afkd"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "ai:claude"
 
 critic :: claude.agent(model="opus")
 

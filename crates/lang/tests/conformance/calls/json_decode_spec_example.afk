@@ -3,7 +3,7 @@
 import "afkd"
 import "std:json"
 import "service:manual"
-import "agent:claude"
+import "ai:claude"
 
 Level :: enum { low, high }
 

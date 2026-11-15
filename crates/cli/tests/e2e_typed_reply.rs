@@ -66,7 +66,7 @@ const BAD_FILE_DESCRIPTION: &str =
 fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
     let prompts: Vec<String> = prompts.iter().map(|p| format!("\"{p}\"")).collect();
     format!(
-        r#"import "afkd"; import "service:interval"; import "agent:{kind}"
+        r#"import "afkd"; import "service:interval"; import "ai:{kind}"
 
 {BAD_FILE}
 
@@ -272,7 +272,7 @@ fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
     let dir = dir_with_config("");
     let stub = claude_stub(dir.path());
     let config = format!(
-        r#"import "afkd"; import "service:interval"; import "agent:claude"
+        r#"import "afkd"; import "service:interval"; import "ai:claude"
 
 {BAD_FILE}
 

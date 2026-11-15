@@ -2421,7 +2421,7 @@ fn package_leaves(scope: &[(usize, String)]) -> BTreeMap<String, Option<String>>
                     .next()?,
                 None => name,
             };
-            let std = path == "afkd" || ["std:", "agent:"].iter().any(|at| path.starts_with(at));
+            let std = path == "afkd" || ["std:", "ai:"].iter().any(|at| path.starts_with(at));
             Some((leaf.to_owned(), std.then(|| name.to_owned())))
         })
         .collect()

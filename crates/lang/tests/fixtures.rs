@@ -101,7 +101,7 @@ fn the_complete_example_parses_clean() {
         imports,
         [
             ("afkd", ImportKind::Std, false),
-            ("agent:claude", ImportKind::Std, false),
+            ("ai:claude", ImportKind::Std, false),
             ("std:env", ImportKind::Std, false),
             ("std:fs", ImportKind::Std, false),
             ("std:git", ImportKind::Std, false),

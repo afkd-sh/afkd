@@ -8,7 +8,7 @@
 // bind and is dropped.
 import "afkd"
 import "service:manual"
-import "agent:claude"
+import "ai:claude"
 import "@test/kanban"
 
 Config :: struct { pause: duration, tries: int }

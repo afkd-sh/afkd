@@ -24,7 +24,7 @@
 // its own: `ask_explorer` starts a read-only subagent.
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 import "std:fn"
 import "std:io"

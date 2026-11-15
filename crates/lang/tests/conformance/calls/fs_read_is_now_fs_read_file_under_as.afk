@@ -2,7 +2,7 @@
 // spec: 14, 14.2
 // Under `as`, the hint writes the new name under the file's own binding, and nothing
 // warns.
-import "afkd"; import "service:daily"; import "agent:claude"; import "std:fs" as std_fs
+import "afkd"; import "service:daily"; import "ai:claude"; import "std:fs" as std_fs
 
 builder :: claude.agent()
 

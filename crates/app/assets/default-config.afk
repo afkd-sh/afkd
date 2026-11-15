@@ -25,8 +25,8 @@
 // directory: `import "shared"`, `import "clients/acme"`.
 
 import "afkd"
-import "agent:claude"
-import "agent:codex"
+import "ai:claude"
+import "ai:codex"
 import "service:daily"
 import "service:hourly"
 import "service:interval"
@@ -75,7 +75,7 @@ welcome :: service(interval) {
 // AGENTS - named, pre-tuned workers that code calls with a prompt: `planner(prompt)`.
 // ===========================================================================
 // A call makes one, `claude.agent(…)` or `codex.agent(…)`, its kind imported from
-// "agent:claude" or "agent:codex", and every setting is a named argument. Every setting
+// "ai:claude" or "ai:codex", and every setting is a named argument. Every setting
 // is optional; the defaults are shown in comments.
 //
 // planner :: claude.agent(

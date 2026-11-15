@@ -1,4 +1,4 @@
-import "afkd"; import "std:env"; import "agent:claude"
+import "afkd"; import "std:env"; import "ai:claude"
 
 ship :: proc(model: str, paths: list[str]) {
   tag := "v1 — ünï"

@@ -7,7 +7,7 @@
 // more is reported.
 import "afkd"
 import "service:manual"
-import "agent:claude"
+import "ai:claude"
 import "@test/kanban"
 
 writer :: claude.agent(

@@ -1,6 +1,6 @@
 // case: check
 // spec: 9.4, 12.6
-import "afkd"; import "agent:claude"
+import "afkd"; import "ai:claude"
 import "@test/kanban"
 
 groomer :: claude.agent(

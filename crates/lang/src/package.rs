@@ -89,7 +89,7 @@ pub struct LoadOptions<'a> {
     /// The entry file is run by hand (`afkd FILE`): a `main` proc makes it a script even
     /// beside services (§3.7). Every daemon-side load leaves it false.
     pub by_hand: bool,
-    /// The agent kinds the load knows (§9.2), each with its `agent` package: what the
+    /// The agent kinds the load knows (§9.2), each with its `ai` package: what the
     /// host's [`Schemas::agents`](crate::schema::Schemas::agents) declares.
     pub agents: &'static [AgentDecl],
 }

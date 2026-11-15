@@ -2,7 +2,7 @@
 // spec: 2.5
 // `agent` is no reserved word: a call makes an agent, so a parameter, a local or a field
 // may take the name.
-import "agent:claude"
+import "ai:claude"
 
 Job :: struct { agent: str, prompt: str }
 

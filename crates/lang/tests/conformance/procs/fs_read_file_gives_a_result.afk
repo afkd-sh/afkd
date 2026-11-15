@@ -1,6 +1,6 @@
 // case: check
 // spec: 8.1
-import "std:fs"; import "agent:claude"
+import "std:fs"; import "ai:claude"
 NOTES :: "/srv/notes ünï"
 
 builder :: claude.agent()

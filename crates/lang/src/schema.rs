@@ -448,7 +448,7 @@ pub trait Schemas {
         None
     }
 
-    /// The agent kinds a load knows (§9.2), each with its `agent` package. Every host
+    /// The agent kinds a load knows (§9.2), each with its `ai` package. Every host
     /// declares its own: lang compiles in none.
     fn agents(&self) -> &'static [AgentDecl];
 }

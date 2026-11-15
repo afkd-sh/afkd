@@ -3,7 +3,7 @@
 // `claude.Effort` is the enum of claude's `effort` words: `.high` alone names no enum, so a
 // local of it is written with its type, and a member it has not is an error. A plugin's worker
 // kind has no `Effort`.
-import "agent:claude"
+import "ai:claude"
 import "@test/scribe"
 
 pick :: proc() -> claude.Effort {

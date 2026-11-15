@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.2
-import "afkd"; import "service:manual"; import "agent:claude"
+import "afkd"; import "service:manual"; import "ai:claude"
 
 builder :: claude.agent(model="opus")
 

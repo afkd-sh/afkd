@@ -15,7 +15,7 @@
 // when the config loads; `env.get("NAME")` reads the daemon's environment there.
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:interval"
 
 ROOT  :: "/home/user/Projects/acme"

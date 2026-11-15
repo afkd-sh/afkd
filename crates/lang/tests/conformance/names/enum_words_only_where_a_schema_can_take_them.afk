@@ -4,7 +4,7 @@
 // or an entry value of a map that is one, where the schema names the words it takes;
 // elsewhere it is an unknown name, and a call's argument writes its enum value with a
 // leading dot.
-import "afkd"; import "service:daily"; import "@test/kanban"; import "agent:claude"
+import "afkd"; import "service:daily"; import "@test/kanban"; import "ai:claude"
 
 gate :: proc(level: str) { }
 

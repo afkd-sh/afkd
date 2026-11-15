@@ -6,7 +6,7 @@
 //@ agents: translator
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:fswatch"
 
 translator :: claude.agent(timeout=20m, model="sonnet", effort=.medium)

@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.9
-import "agent:claude"
+import "ai:claude"
 import "std:float"
 import "std:int"
 

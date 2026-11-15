@@ -139,7 +139,7 @@ lock and no config tree: the folder around the script is never read.
 
 ```afk
 #!/usr/bin/env afkd
-import "agent:claude"
+import "ai:claude"
 import "std:git"
 import "@afkd/trello"
 

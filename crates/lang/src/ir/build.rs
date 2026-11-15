@@ -2263,7 +2263,7 @@ mod tests {
         // The checker marks each call of an agent or a session; the builder lowers exactly
         // those to a send, and a proc's call or a call through a proc value beside them
         // stays a call.
-        let src = r##"import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+        let src = r##"import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 coder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")

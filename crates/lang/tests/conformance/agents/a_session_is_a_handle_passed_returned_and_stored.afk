@@ -2,7 +2,7 @@
 // spec: 9.5
 // A session is a handle: passed, returned, and stored in a list, a map, a struct and a
 // `T?`, called through each, and compared with `==`.
-import "afkd"; import "service:manual"; import "agent:claude"; import "agent:codex"
+import "afkd"; import "service:manual"; import "ai:claude"; import "ai:codex"
 
 coder :: claude.agent(model="opus")
 reviewer :: codex.agent(model="gpt-5.1-codex")

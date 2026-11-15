@@ -8,7 +8,7 @@
 // sets a parameter the agent never sees, which needs neither an `@param` nor a JSON form.
 // An empty `tools` gives no tools, and takes the agent's away for a call.
 import "afkd"; import "std:io"
-import "agent:claude"; import "agent:codex"
+import "ai:claude"; import "ai:codex"
 import "service:manual"
 import "@test/kanban"
 import "std:fn"

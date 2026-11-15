@@ -586,7 +586,7 @@ fixer :: claude.agent(
 )
 ```
 
-`name :: claude.agent(…)` makes one, and the kind comes from an import, `import "agent:claude"`. `codex` works the same way, `codex.agent(…)` from `agent:codex`. Every setting is a named argument: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the built-in tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A word is written as an enum's member, `.accept_edits`, and a list as a list. An argument the kind does not take is a load error.
+`name :: claude.agent(…)` makes one, and the kind comes from an import, `import "ai:claude"`. `codex` works the same way, `codex.agent(…)` from `ai:codex`. Every setting is a named argument: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the built-in tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A word is written as an enum's member, `.accept_edits`, and a list as a list. An argument the kind does not take is a load error.
 
 Made with `:=` inside code instead, an agent is a local, made each time that code runs, so its settings can be values the run picked:
 
@@ -716,7 +716,7 @@ The nightly build from chapter 3, cut down to its tests. When they fail, `fixer`
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 
 REPO :: "/home/you/src/app"
@@ -1098,7 +1098,7 @@ Chapter 4's config with its steps in procs. A second service, `verify`, runs the
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 import "service:manual"
 import "std:fs"
@@ -1316,7 +1316,7 @@ Full rules: [lists and maps](reference.md#23-lists-and-maps), [`for`](reference.
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 import "service:manual"
 import "std:fs"
@@ -1543,7 +1543,7 @@ Full rules: [applying a sandbox](reference.md#82-applying-a-sandbox), [`with`](r
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 import "service:manual"
 import "std:fs"
@@ -1715,7 +1715,7 @@ For each check that failed, the fixer now works in a worktree. The check runs ag
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 import "service:manual"
 import "std:env"
@@ -1951,7 +1951,7 @@ The checks run two at a time inside `build_jail`, each with colour codes off. Th
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 import "service:manual"
 import "std:env"
@@ -2243,7 +2243,7 @@ The finished nightly build. `fix` now quotes the failing check's output to the f
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 import "service:manual"
 import "std:env"
@@ -2539,7 +2539,7 @@ run_check :: proc(check: Check, run: afkd.Run) -> bool {
 ```afk
 // build/services.afk: the fixer, nightly and verify
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:daily"
 import "service:manual"
 import "std:env"
@@ -2814,7 +2814,7 @@ import "pipeline"
 <!-- validate: file pipeline/agents.afk -->
 ```afk
 // pipeline/agents.afk: the sandbox and the two agents
-import "agent:claude"
+import "ai:claude"
 
 REPO :: "/home/you/src/app"
 
@@ -3142,7 +3142,7 @@ Full rules: [structs](reference.md#25-structs), [lists and maps](reference.md#23
 ```text
 import "afkd"
 import "service:manual"
-import "agent:claude"
+import "ai:claude"
 reviewer :: claude.agent(
   timeout=20m, model="opus",
   allow=[ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ],
@@ -3166,7 +3166,7 @@ it writes:
 
 ```afk
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:manual"
 
 reviewer :: claude.agent(
@@ -3362,7 +3362,7 @@ A script that takes arguments names them as `main`'s one parameter. Save this as
 
 ```afk
 #!/usr/bin/env afkd
-import "agent:claude"
+import "ai:claude"
 import "std:git"
 import "@afkd/trello"
 

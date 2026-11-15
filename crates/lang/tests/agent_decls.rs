@@ -14,7 +14,7 @@ use afkd_lang::{load_v2, ConfigError, LoadOutcome, PluginSchema, Schemas, V2Opti
 /// A kind with a session, a reply, rules, a bypass word, tools and a word its worker spells
 /// otherwise.
 const MOCK: &str = r#"
-name = "agent:mock"
+name = "ai:mock"
 proto = 2
 shape = "provider"
 
@@ -55,7 +55,7 @@ type = "list[str]"
 
 /// A kind with no session, no reply, no rules, no bypass and no tools.
 const STUB: &str = r#"
-name = "agent:stub"
+name = "ai:stub"
 proto = 2
 shape = "provider"
 
@@ -163,7 +163,7 @@ fn errors_in(schemas: &dyn Schemas, src: &str) -> Vec<String> {
 /// holds `steps`.
 fn config(decls: &str, steps: &str) -> String {
     format!(
-        "import \"afkd\"\nimport \"service:manual\"\nimport \"agent:mock\"\nimport \"agent:stub\"\n\n\
+        "import \"afkd\"\nimport \"service:manual\"\nimport \"ai:mock\"\nimport \"ai:stub\"\n\n\
          {decls}\n\
          go :: service(manual) {{\n  on_run proc(run: afkd.Run) {{\n{steps}  }}\n}}\n"
     )
@@ -212,12 +212,12 @@ fn a_declared_kind_loads_from_the_seam() {
 #[test]
 fn a_kind_the_seam_does_not_declare_is_unknown() {
     assert_eq!(
-        error("import \"agent:claude\"\n"),
-        "daemon.afk:1:8: error: unknown agent package \"agent:claude\"\n\
-         import \"agent:claude\"\n       \
-         ^^^^^^^^^^^^^^\n  \
+        error("import \"ai:claude\"\n"),
+        "daemon.afk:1:8: error: unknown agent package \"ai:claude\"\n\
+         import \"ai:claude\"\n       \
+         ^^^^^^^^^^^\n  \
          hint: import one of the packages the note lists\n  \
-         note: the agent packages are agent:mock, agent:stub\n"
+         note: the agent packages are ai:mock, ai:stub\n"
     );
 }
 
@@ -431,7 +431,7 @@ fn the_collection_hint_names_the_first_declared_package() {
     let error = error("import \"nope:x\"\n");
     assert!(
         error.contains(
-            "and agent kinds from agent, as in import \"agent:mock\"; the runtime's own \
+            "and agent kinds from ai, as in import \"ai:mock\"; the runtime's own \
              package is import \"afkd\""
         ),
         "{error}"
@@ -440,7 +440,7 @@ fn the_collection_hint_names_the_first_declared_package() {
 
 #[test]
 fn the_unknown_type_hint_names_a_declared_kind() {
-    let error = error("import \"agent:stub\"\n\nf :: proc(x: Qzxwv) { }\n");
+    let error = error("import \"ai:stub\"\n\nf :: proc(x: Qzxwv) { }\n");
     assert!(
         error.contains("a std package's types such as mock.Agent and fs.Error,"),
         "{error}"
@@ -459,7 +459,7 @@ fn an_empty_set_drops_the_kinds_clause() {
     );
     let errors = errors_in(&NoKinds, "import \"nope:x\"\n");
     assert!(
-        errors[0].contains("and agent kinds from agent; the runtime's own package"),
+        errors[0].contains("and agent kinds from ai; the runtime's own package"),
         "{errors:#?}"
     );
     let errors = errors_in(&NoKinds, "f :: proc(x: Qzxwv) { }\n");

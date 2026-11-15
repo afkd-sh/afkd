@@ -8,7 +8,7 @@
 //@ agent-allow: builder Read Edit Grep Glob Bash(git:*) Bash(cargo:*)
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:interval"
 
 builder :: claude.agent(

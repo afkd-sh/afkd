@@ -552,7 +552,7 @@ nothing nested under `skills/<name>/` is a second skill.
 An operator names it with **your plugin's install name, then the skill's**:
 
 ```conf
-import "agent:claude"
+import "ai:claude"
 
 sorter :: claude.agent(model="sonnet", skills=[ "@local/inbox/triage" ])
 ```

@@ -11,7 +11,7 @@
 // writes a `timeout`, as the suite here does.
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:interval"
 import "std:git"
 

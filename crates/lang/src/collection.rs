@@ -1,5 +1,5 @@
 //! The std collections (lang-v2 §3.4, §14): `std`, the library, `service`, its compiled-in
-//! service kinds, and `agent`, the agent kinds the load declares, beside `afkd`, the
+//! service kinds, and `ai`, the agent kinds the load declares, beside `afkd`, the
 //! runtime's own package, each imported by path as any package is. Nothing
 //! beyond the keywords and the prelude is ambient. The resolver and the checker read every
 //! std name through the four lookups of [`StdBindings`], so the two cannot disagree. A std
@@ -15,8 +15,8 @@ use crate::suggest::nearest;
 use crate::types::{AgentKind, ErrorOf, Type, EFFORT_TYPE};
 
 /// The std collections, by the name an import path starts with: `std:fs`, `service:daily`,
-/// `agent:claude`.
-pub const COLLECTIONS: [&str; 3] = ["std", "service", "agent"];
+/// `ai:claude`.
+pub const COLLECTIONS: [&str; 3] = ["std", "service", "ai"];
 
 /// The import path of the runtime's own package, which is in no collection: `afkd`.
 pub(crate) const RUNTIME: &str = "afkd";
@@ -24,7 +24,7 @@ pub(crate) const RUNTIME: &str = "afkd";
 /// The retired import paths of the runtime's own package, each the [`runtime_moved`] error.
 const RETIRED_RUNTIME: [&str; 2] = ["core", "core:daemon"];
 
-/// One package of `afkd`, `std` or `service`; an `agent` package is its kind's
+/// One package of `afkd`, `std` or `service`; an `ai` package is its kind's
 /// [`AgentDecl`].
 #[derive(Debug, PartialEq, Eq)]
 pub struct StdPackage {
@@ -41,18 +41,18 @@ pub struct StdPackage {
     namespace: bool,
 }
 
-/// A std package of any collection: one of [`PACKAGES`], or the `agent` package of a kind
+/// A std package of any collection: one of [`PACKAGES`], or the `ai` package of a kind
 /// the load declares, which binds the kind's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageRef {
     /// A package of `afkd`, `std` or `service`.
     Std(&'static StdPackage),
-    /// The `agent` package of a declared kind.
+    /// The `ai` package of a declared kind.
     Agent(&'static AgentDecl),
 }
 
 impl PackageRef {
-    /// Its import path: `afkd`, `std:fs`, `agent:claude`.
+    /// Its import path: `afkd`, `std:fs`, `ai:claude`.
     #[must_use]
     pub fn path(self) -> &'static str {
         match self {
@@ -79,7 +79,7 @@ impl PackageRef {
         }
     }
 
-    /// The agent kind it provides (§9.2): an `agent` package's.
+    /// The agent kind it provides (§9.2): an `ai` package's.
     #[must_use]
     pub fn agent(self) -> Option<&'static AgentDecl> {
         match self {
@@ -131,7 +131,7 @@ const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
     }
 }
 
-/// The packages of `afkd`, `std` and `service`, in that order; the `agent` packages, which
+/// The packages of `afkd`, `std` and `service`, in that order; the `ai` packages, which
 /// come after them, are the load's declared kinds'.
 pub const PACKAGES: [StdPackage; 26] = [
     std_package(RUNTIME, "afkd", &crate::types::AFKD_TYPES, true),
@@ -252,7 +252,7 @@ pub(crate) fn find(
         return Err(
             Diagnostic::error(span, format!("unknown collection \"{collection}\"")).hint(format!(
                 "the library comes from std, as in import \"std:fs\", service kinds from \
-                 service, as in import \"service:daily\", and agent kinds from agent{agent}; \
+                 service, as in import \"service:daily\", and agent kinds from ai{agent}; \
                  the runtime's own package is import \"afkd\""
             )),
         );
@@ -263,7 +263,7 @@ pub(crate) fn find(
         .collect();
     let (what, listed) = match collection {
         "service" => ("service package", "the service packages are"),
-        "agent" => ("agent package", "the agent packages are"),
+        "ai" => ("agent package", "the agent packages are"),
         _ => ("std package", "the std packages are"),
     };
     let diagnostic = Diagnostic::error(span, format!("unknown {what} \"{path}\""));
@@ -385,7 +385,7 @@ pub fn imports_a_service_kind_from_core(diagnostic: &Diagnostic) -> bool {
             .any(|kind| diagnostic.message == kind_moved_message(kind))
 }
 
-/// The `agent` package a `vendor:<kind>` import path means: the package of agent kind
+/// The `ai` package a `vendor:<kind>` import path means: the package of agent kind
 /// `<kind>` of `agents`; `None` for any other path.
 pub(crate) fn moved_agent(path: &str, agents: &'static [AgentDecl]) -> Option<&'static AgentDecl> {
     path.strip_prefix("vendor:")
@@ -596,7 +596,7 @@ fn declares_only(package: PackageRef, name: &str, agents: &'static [AgentDecl]) 
 /// The std imports of one file (§3.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StdBindings {
-    /// The agent kinds the load declares, each with its `agent` package.
+    /// The agent kinds the load declares, each with its `ai` package.
     agents: &'static [AgentDecl],
     /// Each name a std import binds, with that package's path and the span of the name:
     /// the `as` name, or the path.
@@ -759,7 +759,7 @@ impl StdBindings {
     }
 
     /// The declared agent kind `agent(name)` names in the file, and its fix when the file
-    /// does not import it: an `agent` import bound to `name`, or the kind of that default
+    /// does not import it: an `ai` import bound to `name`, or the kind of that default
     /// name when the file imports its package under no name and imports no plugin as `name`
     /// (`plugin`), which wins over it.
     pub(crate) fn agent_kind(
@@ -781,7 +781,7 @@ impl StdBindings {
     /// The import path and bound name of the std package providing service or agent
     /// kind `kind`, when the file imports it under another name: `service(webhook)`
     /// beside `import "service:webhook" as hook`, `claude.agent(…)` beside
-    /// `import "agent:claude" as claude_agent`.
+    /// `import "ai:claude" as claude_agent`.
     pub(crate) fn renamed_kind(&self, kind: &str) -> Option<(&'static str, &str)> {
         let package = of_kind(kind)
             .map(PackageRef::Std)
@@ -1086,8 +1086,8 @@ mod tests {
                 "service:manual",
                 "service:fswatch",
                 "service:webhook",
-                "agent:claude",
-                "agent:codex"
+                "ai:claude",
+                "ai:codex"
             ]
         );
         assert_eq!(
@@ -1108,7 +1108,7 @@ mod tests {
             .collect();
         assert_eq!(
             (kinds, paths),
-            (vec!["claude", "codex"], vec!["agent:claude", "agent:codex"]),
+            (vec!["claude", "codex"], vec!["ai:claude", "ai:codex"]),
             "every declared agent kind has one agent package, last"
         );
         assert!(
@@ -1147,7 +1147,7 @@ mod tests {
             );
             assert_eq!(
                 package.agent().is_some(),
-                collection == Some("agent"),
+                collection == Some("ai"),
                 "{} is an agent package exactly when it provides an agent kind",
                 package.path()
             );
@@ -1186,9 +1186,9 @@ mod tests {
             Some("time.Error".into())
         );
         for (path, ty, shown) in [
-            ("agent:claude", "Agent", "claude.Agent"),
-            ("agent:claude", "Session", "claude.Session"),
-            ("agent:codex", "Error", "codex.Error"),
+            ("ai:claude", "Agent", "claude.Agent"),
+            ("ai:claude", "Session", "claude.Session"),
+            ("ai:codex", "Error", "codex.Error"),
         ] {
             assert_eq!(
                 type_of(pkg(path), ty).map(|t| t.to_string()),
@@ -1196,13 +1196,13 @@ mod tests {
             );
         }
         // A call's reply is its result's value, so no agent package has a reply type.
-        assert_eq!(type_of(pkg("agent:claude"), "Reply"), None);
-        assert_eq!(type_of(pkg("agent:codex"), "Reply"), None);
+        assert_eq!(type_of(pkg("ai:claude"), "Reply"), None);
+        assert_eq!(type_of(pkg("ai:codex"), "Reply"), None);
     }
 
     #[test]
     fn a_path_names_a_package_or_says_why_not() {
-        assert!(is_std_path("afkd") && is_std_path("core") && is_std_path("agent:claude"));
+        assert!(is_std_path("afkd") && is_std_path("core") && is_std_path("ai:claude"));
         assert!(!is_std_path("lib/core") && !is_std_path("lib/afkd") && !is_std_path("daemon"));
         assert_eq!(
             find("afkd", Span::default(), agents()).unwrap().binds(),
@@ -1231,23 +1231,20 @@ mod tests {
             hash.labels[1].message
         );
         assert_eq!(
-            find("agent:codex", Span::default(), agents())
+            find("ai:codex", Span::default(), agents())
                 .unwrap()
                 .agent()
                 .map(|d| d.kind.as_str()),
             Some("codex")
         );
-        let gemini = find("agent:gemini", Span::default(), agents()).unwrap_err();
-        assert_eq!(gemini.message, "unknown agent package \"agent:gemini\"");
+        let gemini = find("ai:gemini", Span::default(), agents()).unwrap_err();
+        assert_eq!(gemini.message, "unknown agent package \"ai:gemini\"");
         assert_eq!(
             gemini.labels[1].message,
-            "the agent packages are agent:claude, agent:codex"
+            "the agent packages are ai:claude, ai:codex"
         );
-        let near = find("agent:claud", Span::default(), agents()).unwrap_err();
-        assert_eq!(
-            near.labels[0].message,
-            "did you mean import \"agent:claude\"?"
-        );
+        let near = find("ai:claud", Span::default(), agents()).unwrap_err();
+        assert_eq!(near.labels[0].message, "did you mean import \"ai:claude\"?");
         let core = find("core:daemn", Span::default(), agents()).unwrap_err();
         assert_eq!(core.message, "unknown collection \"core\"");
         let fs = find("std:filesystem", Span::default(), agents()).unwrap_err();
@@ -1276,11 +1273,11 @@ mod tests {
         assert_eq!(
             acme.labels[0].message,
             "the library comes from std, as in import \"std:fs\", service kinds from service, \
-             as in import \"service:daily\", and agent kinds from agent, as in import \
-             \"agent:claude\"; the runtime's own package is import \"afkd\""
+             as in import \"service:daily\", and agent kinds from ai, as in import \
+             \"ai:claude\"; the runtime's own package is import \"afkd\""
         );
         assert_eq!(core.labels[0].message, acme.labels[0].message);
-        assert_eq!(alias_for(pkg("agent:claude")), "claude_agent");
+        assert_eq!(alias_for(pkg("ai:claude")), "claude_agent");
         assert_eq!(alias_for(pkg("std:fs")), "std_fs");
         assert_eq!(alias_for(pkg("service:daily")), "std_daily");
     }
@@ -1431,15 +1428,15 @@ mod tests {
     fn an_agent_kind_imported_from_vendor_means_its_agent_package() {
         for kind in ["claude", "codex"] {
             let package = moved_agent(&format!("vendor:{kind}"), agents()).unwrap();
-            assert_eq!(package.path, format!("agent:{kind}"));
+            assert_eq!(package.path, format!("ai:{kind}"));
             let error = agent_moved(Span::default(), package, None);
             assert_eq!(
                 error.message,
-                format!("\"vendor:{kind}\" is \"agent:{kind}\" now")
+                format!("\"vendor:{kind}\" is \"ai:{kind}\" now")
             );
             assert_eq!(
                 error.labels[0].message,
-                format!("write import \"agent:{kind}\"")
+                format!("write import \"ai:{kind}\"")
             );
             assert!(writes_a_retired_agent_spelling(&error, agents()));
             assert!(!imports_a_service_kind_from_core(&error));
@@ -1447,7 +1444,7 @@ mod tests {
         }
         for path in [
             "vendor:gemini",
-            "agent:claude",
+            "ai:claude",
             "core:claude",
             "vendor:",
             "claude",
@@ -1460,10 +1457,7 @@ mod tests {
         }
         let codex = agent::find(agents(), "codex").unwrap();
         let aliased = agent_moved(Span::default(), codex, Some("cx"));
-        assert_eq!(
-            aliased.labels[0].message,
-            "write import \"agent:codex\" as cx"
-        );
+        assert_eq!(aliased.labels[0].message, "write import \"ai:codex\" as cx");
         // The collection is gone: a path in it that names no kind is an unknown collection.
         let gemini = find("vendor:gemini", Span::default(), agents()).unwrap_err();
         assert_eq!(gemini.message, "unknown collection \"vendor\"");
@@ -1477,7 +1471,7 @@ mod tests {
             ("an agent is made by a call: claude.agent(…)", true),
             ("an agent is made by a call: kanban.fast_agent(…)", true),
             ("fs.read is now fs.read_file", false),
-            ("unknown agent package \"agent:gemini\"", false),
+            ("unknown agent package \"ai:gemini\"", false),
         ] {
             let diagnostic = error(Span::default(), message);
             assert_eq!(
@@ -1502,7 +1496,7 @@ mod tests {
         assert_eq!(
             fix.unwrap(),
             StdFix::Import {
-                path: "agent:claude",
+                path: "ai:claude",
                 what: "agent kind claude".into()
             }
         );
@@ -1510,7 +1504,7 @@ mod tests {
         assert_eq!(none.agent_kind("gemini", false), None);
         assert_eq!(none.agent_kind("fs", false), None, "fs is no agent kind");
 
-        let aliased = bindings(&[("agent:claude", "claude_agent"), ("agent:codex", "codex")]);
+        let aliased = bindings(&[("ai:claude", "claude_agent"), ("ai:codex", "codex")]);
         let kind = |name, plugin| {
             aliased
                 .agent_kind(name, plugin)
@@ -1525,7 +1519,7 @@ mod tests {
         );
         assert_eq!(
             aliased.renamed_kind("claude"),
-            Some(("agent:claude", "claude_agent"))
+            Some(("ai:claude", "claude_agent"))
         );
         assert_eq!(aliased.renamed_kind("codex"), None);
         let session = Type::session(AgentKind::Declared(
@@ -1538,7 +1532,7 @@ mod tests {
         assert_eq!(
             aliased.std_type(&["claude_agent", "Reply"]),
             StdType::Unknown(
-                "the agent:claude types are claude_agent.Agent, claude_agent.Session, \
+                "the ai:claude types are claude_agent.Agent, claude_agent.Session, \
                  claude_agent.Error, claude_agent.Effort"
                     .into()
             )
@@ -1548,7 +1542,7 @@ mod tests {
             StdType::Found(
                 _,
                 Some(StdFix::Import {
-                    path: "agent:claude",
+                    path: "ai:claude",
                     ..
                 })
             )

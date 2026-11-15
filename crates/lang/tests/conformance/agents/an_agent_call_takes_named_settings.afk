@@ -4,7 +4,7 @@
 // argument, a setting the kind has not, the other compiled-in kind's, an unquoted string, a
 // string where a list goes, a timeout of no time, a member the enum has not and the other
 // kind's effort are each an error.
-import "agent:claude"; import "agent:codex"
+import "ai:claude"; import "ai:codex"
 
 positional :: claude.agent("sonnet") // error: model is named-only // hint: pass it by name: model="sonnet"
 misspelt :: claude.agent(modle="sonnet") // error: claude.agent has no parameter "modle" // hint: did you mean "model"?

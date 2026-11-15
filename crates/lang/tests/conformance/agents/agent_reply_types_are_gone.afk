@@ -2,15 +2,15 @@
 // spec: 9.3, 16.3
 // A call's reply is its result's value, so `claude.Reply` and `codex.Reply` are no types,
 // and neither is the reply type of a plugin's worker kind that declares no reply fields.
-import "agent:claude"; import "agent:codex"
+import "ai:claude"; import "ai:codex"
 
 import "@test/scribe"
 
 Kept :: struct {
-  last: codex.Reply, // error: unknown type "codex.Reply" // hint: the agent:codex types are codex.Agent, codex.Session, codex.Error, codex.Effort
+  last: codex.Reply, // error: unknown type "codex.Reply" // hint: the ai:codex types are codex.Agent, codex.Session, codex.Error, codex.Effort
 }
 
-said :: proc(r: claude.Reply) -> str { // error: unknown type "claude.Reply" // hint: the agent:claude types are claude.Agent, claude.Session, claude.Error, claude.Effort
+said :: proc(r: claude.Reply) -> str { // error: unknown type "claude.Reply" // hint: the ai:claude types are claude.Agent, claude.Session, claude.Error, claude.Effort
   "said — 日本"
 }
 

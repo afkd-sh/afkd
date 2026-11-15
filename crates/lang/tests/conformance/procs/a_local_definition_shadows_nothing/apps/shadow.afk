@@ -1,4 +1,4 @@
-import "afkd"; import "std:fs"; import "agent:claude"
+import "afkd"; import "std:fs"; import "ai:claude"
 
 GLOBAL :: 1
 

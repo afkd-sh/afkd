@@ -5,7 +5,7 @@
 // `manual` is the std package, which is no value, wherever it stands.
 import "afkd"
 import "service:manual"
-import "agent:claude"
+import "ai:claude"
 
 careful :: claude.agent(
   permission_mode=.manual,

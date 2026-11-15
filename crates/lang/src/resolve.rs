@@ -2671,7 +2671,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// The parts of `call` when it makes an agent of a declared kind whose package the
-    /// file does not import, `claude.agent(…)` with no `import "agent:claude"`, and the
+    /// file does not import, `claude.agent(…)` with no `import "ai:claude"`, and the
     /// import it needs: the error a declared agent's call gets, in place of an unknown
     /// leaf (§9.1).
     fn unimported_agent(&self, w: &Walk<'p>, call: &'p Expr) -> Option<(AgentCallee<'p>, StdFix)> {
@@ -3159,7 +3159,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Checks the kind of an agent's call, `K.agent(…)`, or a `service(K)` (§4.2, §9.1, §13,
-    /// §16.3): an agent kind of an `agent` package or a service kind of a `service` one (an
+    /// §16.3): an agent kind of an `ai` package or a service kind of a `service` one (an
     /// error when the file does not import it), or a provider plugin this file imports,
     /// whose kinds the checker looks up in the plugin's schema.
     fn check_kind(&mut self, file: FileId, def: DefKind, kind: &QName) {

@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn an_agent_only_opened_a_session_with_is_reached_but_not_used() {
         let config = load_src(&format!(
-            "{}; import \"agent:claude\"\n\n\
+            "{}; import \"ai:claude\"\n\n\
              opened :: claude.agent(model=\"haiku\")\n\
              sent :: claude.agent(model=\"haiku\")\n\
              passed :: claude.agent(model=\"haiku\")\n\
@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn a_local_agent_is_reached_and_used_under_its_identity() {
         let config = load_src(&format!(
-            "{}; import \"agent:claude\"\n\n\
+            "{}; import \"ai:claude\"\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: afkd.Run) {{\n    \
              model := \"claude-sonnet-5 — 日本\"\n    \
@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn a_proc_an_agent_calls_as_a_tool_is_reached() {
         let config = load_src(&format!(
-            "{}; import \"agent:claude\"; import \"std:io\"; import \"std:fn\"\n\n\
+            "{}; import \"ai:claude\"; import \"std:io\"; import \"std:fn\"\n\n\
              /// Lints.\n/// @return Whether it passed.\n\
              lint :: proc() -> bool {{\n  return deep()\n}}\n\n\
              deep :: proc() -> bool {{\n  return true\n}}\n\n\
@@ -442,7 +442,7 @@ mod tests {
     #[test]
     fn a_proc_a_call_sets_a_setting_with_is_reached() {
         let config = load_src(&format!(
-            "{}; import \"agent:claude\"\n\n\
+            "{}; import \"ai:claude\"\n\n\
              coder :: claude.agent(model=\"haiku\")\n\n\
              pick :: proc() -> str {{\n  return \"claude-sonnet-5 — 日本\"\n}}\n\n\
              slow :: proc() -> duration {{\n  return 2h\n}}\n\n\

@@ -2,7 +2,7 @@
 // spec: 9.3
 // A call's result never compares, whatever its kind, and neither does a plugin kind's reply:
 // compare their values.
-import "agent:claude"
+import "ai:claude"
 
 import "@test/scribe"
 

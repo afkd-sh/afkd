@@ -462,10 +462,9 @@ mod tests {
             tokens: Option<u64>,
             cost: Option<f64>,
         ) {
-            self.0
-                .lock()
-                .unwrap()
-                .push(format!("agent:{service}:{turns:?}:{tokens:?}:{cost:?}"));
+            self.0.lock().unwrap().push(format!(
+                "agent_finished:{service}:{turns:?}:{tokens:?}:{cost:?}"
+            ));
         }
         fn service_error(&self, service: &str, reason: &str) {
             self.0
@@ -557,7 +556,7 @@ mod tests {
                 "ok:svc:29",
                 "failed:svc:boom:7",
                 // The per-run usage forwards verbatim through the handle.
-                "agent:svc:Some(3):Some(20078):Some(0.05)",
+                "agent_finished:svc:Some(3):Some(20078):Some(0.05)",
                 "service_error:svc:board unreachable",
                 "abandoned:svc:force-stopped; thread abandoned",
                 // The next-run countdown forwards through the handle, `Some` and `None`.

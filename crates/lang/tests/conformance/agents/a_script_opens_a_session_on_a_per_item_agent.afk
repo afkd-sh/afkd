@@ -3,7 +3,7 @@
 // A call on a session continues the session it was opened as, which the agent's session
 // setting does not govern, so a script that only opens a session with a per_item agent
 // does not use it.
-import "agent:claude"
+import "ai:claude"
 import "std:io"
 
 coder :: claude.agent(

@@ -6,7 +6,7 @@
 //@ agents: reporter
 
 import "afkd"
-import "agent:claude"
+import "ai:claude"
 import "service:interval"
 
 reporter :: claude.agent(timeout=20m, model="sonnet", effort=.medium)

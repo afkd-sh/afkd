@@ -3,7 +3,7 @@
 // The §4.4 example, verbatim, with a service that calls it.
 import "afkd"
 import "service:interval"
-import "agent:claude"
+import "ai:claude"
 
 review :: proc(run: afkd.Run, diff: str) -> bool {
   critic :: claude.agent(model="opus", effort=.high)

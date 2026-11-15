@@ -1,6 +1,6 @@
 // case: check
 // spec: 3.4, 3.5
-import "agent:claude" as claude_agent
+import "ai:claude" as claude_agent
 import "claude"
 
 reviewer :: claude_agent.agent(

@@ -7,7 +7,7 @@
 // proc type's parameter, a schema field and a type argument, and a value of the one is a value
 // of the other in both directions, so `retry` fits a `Step` and a `list[str]` a `Paths`. An
 // alias of a struct builds it and one of an enum names its members, in code and constants.
-import "afkd"; import "service:manual"; import "agent:claude"; import "std:json"
+import "afkd"; import "service:manual"; import "ai:claude"; import "std:json"
 import "std:time"
 import "@test/kanban"
 

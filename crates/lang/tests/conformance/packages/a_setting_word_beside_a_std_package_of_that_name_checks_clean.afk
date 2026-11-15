@@ -4,7 +4,7 @@
 // the program lowers.
 import "afkd"
 import "service:manual"
-import "agent:claude"
+import "ai:claude"
 
 careful :: claude.agent(
   permission_mode=.manual,
