@@ -1669,6 +1669,8 @@ needs the checkout — there is no public copy of it to fetch.
   summary. Web: `https://afkd.sh/docs/cli`.
 - `docs/plugins.md` — how to write a plugin: the manifest, the trigger and worker
   protocols, and the control wire. Web: `https://afkd.sh/docs/plugins`.
+- `docs/ai-clients.md` — connecting your own AI to a configuration on app.afkd.sh over MCP:
+  the URL to add, and what read and write allow. Web: `https://afkd.sh/docs/ai`.
 - `docs/glossary.md` — the one canonical word per concept, and the pairs it is worth not
   confusing. Web: `https://afkd.sh/docs/glossary`.
 - `examples/gallery/` — 26 focused lessons, each isolating one feature. Web: an index at

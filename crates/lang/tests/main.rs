@@ -16,6 +16,7 @@ mod fuzz;
 mod habits;
 mod highlight;
 mod ir;
+mod lint_fmt;
 mod load_v2;
 mod local_defs;
 mod lower_v2;

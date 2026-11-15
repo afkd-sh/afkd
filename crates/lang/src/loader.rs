@@ -274,27 +274,19 @@ impl Paths<'_> {
             .find(|file| file.path == path)
     }
 
-    /// The loaded files: `main`'s first, the entry file leading, then the other packages'
-    /// by package name.
-    fn loaded(&self) -> impl Iterator<Item = &LoadedFile> {
-        let packages = &self.program.packages;
-        let main = packages.get("main").into_iter();
-        let others = packages
-            .iter()
-            .filter(|(name, _)| *name != "main")
-            .map(|(_, package)| package);
-        main.chain(others).flat_map(|package| &package.files)
-    }
-
-    /// The loaded packages' files, in [`Self::loaded`]'s order.
+    /// The loaded packages' files, in [`Program::loaded_files`]'s order.
     fn files(&self) -> Vec<PathBuf> {
-        self.loaded().map(|file| self.path(file.id)).collect()
+        self.program
+            .loaded_files()
+            .map(|file| self.path(file.id))
+            .collect()
     }
 
-    /// Every plugin import the loaded files write, in [`Self::loaded`]'s order and then
+    /// Every plugin import the loaded files write, in [`Program::loaded_files`]'s order and then
     /// source order, each at the file and line it is written on.
     fn imports(&self) -> Vec<ImportEdge> {
-        self.loaded()
+        self.program
+            .loaded_files()
             .flat_map(|file| {
                 let source = self.program.source(file.id);
                 file.imports.plugins.iter().map(move |import| ImportEdge {

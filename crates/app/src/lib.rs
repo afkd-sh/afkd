@@ -54,6 +54,8 @@ use afkd_system::{
 use afkd_wire::card::ValidationReport;
 use afkd_wire::paths::{ephemeral_runs_base, read_lock_pid};
 
+pub use afkd_lang::fmt::{FmtFault, FmtFile, FmtOutcome, FmtReport};
+pub use afkd_lang::lint::{lint_verdict, LintRule, LINT_RULES, MAX_LINE_CHARS};
 pub use afkd_lang::{declares_main, is_script, service_names, Lint, LintFinding};
 pub use agents::agents;
 pub use bootstrap::{bootstrap_home, BootstrapError};
@@ -69,9 +71,9 @@ pub(crate) use due::{current_due_journal, set_due_journal};
 pub use factories::ProviderRegistry;
 use factories::{build_worker_router, BuiltTrigger, ServiceCtx, TriggerProvision};
 pub use fileinstall::{install_file, InstallFileError, InstalledFile};
-pub use fmt::{format_paths, format_text, FmtFault, FmtFile, FmtOutcome, FmtReport, STDIN_NAME};
+pub use fmt::{format_paths, format_text, STDIN_NAME};
 pub use headless::run_headless;
-pub use lint::{lint_files, lint_verdict, LintRule, LINT_RULES, MAX_LINE_CHARS};
+pub use lint::lint_files;
 pub use script::{run_script, ScriptEnd};
 pub use selfuninstall::{
     remove_item, stop_daemon, survey_self_uninstall, sweep_state_dir, Item, ItemKind, Removal,

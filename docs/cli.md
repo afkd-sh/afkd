@@ -370,7 +370,7 @@ by hand, and `unknown-model` reads each agent of the loaded config.
 | `unknown-skill` | Every skill an agent names is provided by an installed plugin. |
 | `unread-file` | Every plugin config file is read by an installed plugin with a config schema. |
 | `skipped-service` | A file with a `main` proc declares no service, which running it by hand skips. |
-| `unknown-model` | Every claude agent's `model` is one afkd's claude worker knows. |
+| `unknown-model` | Every agent's `model` is one its worker knows, for a worker whose models afkd lists. |
 
 A line is counted in characters, not bytes, and without its line ending, so a line
 of 100 `å` passes and a CRLF file counts as an LF one. Code, strings, prose blocks

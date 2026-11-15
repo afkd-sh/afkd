@@ -57,7 +57,7 @@ const STEPS_CLOSE: &str = "\n  }\n}\n";
 const STEPS_INDENT: &str = "    ";
 
 /// The directory under the config root that holds installed plugins.
-const PLUGINS_DIR: &str = "plugins";
+pub(crate) const PLUGINS_DIR: &str = "plugins";
 
 /// Where a `companion` block is checked: the [`COMPANION`]'s config file (lang-v2 §16.4).
 #[must_use]
@@ -372,7 +372,7 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
             (path, files, Frame::new(shape, source, plugins.agents()))
         }
     };
-    let (program, diagnostics, _) = run(&files, plugins, &doc_env);
+    let (program, diagnostics, _) = run(&files, plugins, &doc_env, false);
     let block = Arc::new(SourceFile::new(path.as_str(), source));
     let mut found: Vec<Found> = diagnostics
         .iter()
@@ -425,7 +425,7 @@ pub fn build_tree(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> (Vec<Found>, Option<ir::Program>) {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
-    let (program, diagnostics, built) = run(&files, plugins, env);
+    let (program, diagnostics, built) = run(&files, plugins, env, false);
     let mut shared: BTreeMap<FileId, Arc<SourceFile>> = BTreeMap::new();
     let found = diagnostics
         .into_iter()
@@ -445,10 +445,12 @@ pub fn build_tree(
 /// Loads, resolves and checks the tree `files` with `plugins` installed and `env` the
 /// environment, and builds it when that is clean, as `afkd validate` does: the program,
 /// every diagnostic, ordered by file, then by where it starts, and the IR when it built.
-fn run(
+/// `by_hand` loads the entry file as `afkd FILE` runs it (lang-v2 §3.7).
+pub(crate) fn run(
     files: &BTreeMap<String, String>,
     plugins: &Plugins,
     env: &dyn Fn(&str) -> Option<String>,
+    by_hand: bool,
 ) -> (Program, Vec<FileDiagnostic>, Option<ir::Program>) {
     let installed = plugins.installed();
     let program = load_from(
@@ -456,7 +458,7 @@ fn run(
         Path::new(ENTRY_FILE),
         &LoadOptions {
             installed,
-            by_hand: false,
+            by_hand,
             agents: plugins.agents(),
         },
     );

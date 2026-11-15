@@ -132,6 +132,7 @@ const PAGES: &[&str] = &[
     "docs/configuration.md",
     "docs/cli.md",
     "docs/plugins.md",
+    "docs/ai-clients.md",
     "docs/glossary.md",
     "llms.txt",
     "README.md",

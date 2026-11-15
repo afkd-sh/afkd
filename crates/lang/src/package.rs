@@ -166,6 +166,18 @@ impl Program {
             .iter()
             .any(|d| d.diagnostic.severity == Severity::Error)
     }
+
+    /// The loaded packages' files: `main`'s first, the entry file leading, then the other
+    /// packages' by package name.
+    pub fn loaded_files(&self) -> impl Iterator<Item = &LoadedFile> {
+        let main = self.packages.get("main").into_iter();
+        let others = self
+            .packages
+            .iter()
+            .filter(|(name, _)| *name != "main")
+            .map(|(_, package)| package);
+        main.chain(others).flat_map(|package| &package.files)
+    }
 }
 
 /// One loaded package: the `.afk` files directly in its directory.
