@@ -1020,8 +1020,6 @@ pub(crate) enum ParamTy {
     Number,
     /// A `list[int]` or a `list[float]`: `math.min`'s, `math.max`'s and `math.sum`'s.
     Numbers,
-    /// A type, written as the argument (§3.7): `json.decode`'s `T`.
-    Type,
     /// A value that is JSON data (§7.4): `json.encode`'s `value`.
     JsonData,
     /// A daemon call's service, named by its identity as a string, or `self` (§14.3).
@@ -1063,7 +1061,6 @@ impl ParamTy {
             | Self::Sliceable
             | Self::Number
             | Self::Numbers
-            | Self::Type
             | Self::JsonData
             | Self::Tools
             | Self::Higher => Type::Unknown,

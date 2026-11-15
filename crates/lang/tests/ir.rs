@@ -873,8 +873,8 @@ Level :: enum {{ low, high }}
 Row :: struct {{ name: str, level: Level, note: str?, tags: map[int] }}
 
 read :: proc(text: str) {{
-  rows := {ns}.decode(text, list[Row])
-  maybe := {ns}.decode("null — 日本 ✓", Row?)
+  rows := {ns}.decode[list[Row]](text)
+  maybe := {ns}.decode[Row?]("null — 日本 ✓")
 }}
 "#
         );
@@ -928,6 +928,41 @@ read :: proc(text: str) {{
 }
 
 #[test]
+fn json_decode_without_brackets_lowers_to_the_declared_locals_shape() {
+    // A `json.decode` without brackets reads the type the local it goes to through `??`
+    // declares (§14.10), so it lowers to that type's shape, as the bracket form does: the
+    // IR builder has no types, so the shape is what decodes the text.
+    let src = r#"import "std:json"
+
+read :: proc(text: str) {
+  rows: list[str] = json.decode(text) ?? [ ]
+  same := json.decode[list[str]]("[\"夜間\", \"Zoë 🦀\"]") ?? [ ]
+}
+"#;
+    let program = ir_of(src, &[]);
+    let shapes: Vec<&ReplyShape> = program.procs[0].code.body.stmts[..2]
+        .iter()
+        .map(|stmt| match &stmt.kind {
+            StmtKind::Let {
+                value: Expr::UnwrapOr { result, .. },
+                ..
+            } => match &**result {
+                Expr::JsonDecode { shape, .. } => &**shape,
+                other => panic!("a decode on the left of ??: {other:?}"),
+            },
+            other => panic!("a ?? bound to a local: {other:?}"),
+        })
+        .collect();
+    let list = ReplyShape {
+        shown: "list[str]".into(),
+        root: Shape::List(Box::new(Shape::String)),
+        structs: Vec::new(),
+        enums: Vec::new(),
+    };
+    assert_eq!(shapes, [&list, &list], "{src}");
+}
+
+#[test]
 fn a_local_described_struct_lowers_with_its_descriptions() {
     // A struct and an enum declared in a proc's body (§4.4) are described by the `///`
     // lines above them as a top-level one is, and the shape a `json.decode` lowers to
@@ -946,7 +981,7 @@ read :: proc(text: str) {
     // A note, if any.
     note: str?,
   }
-  rows := json.decode(text, list[Row])
+  rows := json.decode[list[Row]](text)
 }
 "#;
     let program = ir_of(src, &[]);

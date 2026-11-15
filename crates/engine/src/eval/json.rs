@@ -283,7 +283,7 @@ pub(super) struct Misfit {
     pub(super) message: String,
 }
 
-/// `json.decode(text, T)` (§14.10): the whole of `text` read as `shape`, as a typed reply's
+/// `json.decode[T](text)` (§14.10): the whole of `text` read as `shape`, as a typed reply's
 /// value is, with no object around it: all or nothing, an extra key on a struct a misfit,
 /// and a missing or `null` optional `nil`, at the root too. Within the getters' limits.
 pub(super) fn decode(text: &str, shape: &ReplyShape) -> Result<Val, Misfit> {
@@ -1475,7 +1475,7 @@ mod tests {
         }
     }
 
-    /// `shape`'s structs with `root` as the value: what `json.decode(text, T)` reads.
+    /// `shape`'s structs with `root` as the value: what `json.decode[T](text)` reads.
     fn decoding(root: Shape) -> ReplyShape {
         ReplyShape {
             shown: String::new(),

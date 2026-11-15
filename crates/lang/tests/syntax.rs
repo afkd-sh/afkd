@@ -55,42 +55,19 @@ fn imports() {
 fn a_call_argument_that_is_only_a_type_parses_as_one() {
     // Tokens that read as a type up to the argument's end, and not as a whole expression,
     // are a type (§3.7), positional or named; the checker says where one may stand.
-    assert_expr(
-        "json.decode(t, list[Row?])",
-        "json.decode(t, <type list[Row?]>)",
-    );
-    assert_expr("json.decode(t, Row?)", "json.decode(t, <type Row?>)");
-    assert_expr("json.decode(t, (Row)?)", "json.decode(t, <type Row?>)");
-    assert_expr(
-        "json.decode(t, map[list[shared.Repo?]]?)",
-        "json.decode(t, <type map[list[shared.Repo?]]?>)",
-    );
+    assert_expr("f(t, list[Row?])", "f(t, <type list[Row?]>)");
+    assert_expr("f(t, (Row)?)", "f(t, <type Row?>)");
     assert_expr(
         "f(claude.Agent[Row]?, 1)",
         "f(<type claude.Agent[Row]?>, 1)",
     );
-    assert_expr(
-        "json.decode(t, T=list[Row?])",
-        "json.decode(t, T=<type list[Row?]>)",
-    );
+    assert_expr("f(t, T=list[Row?])", "f(t, T=<type list[Row?]>)");
     assert_expr("len(list[int]?)", "len(<type list[int]?>)");
-    // An expression that also spells a type stays an expression, as today: the resolver
-    // reads what it names.
-    assert_expr("json.decode(t, list[Row])", "json.decode(t, list[Row])");
-    assert_expr("json.decode(t, Row)", "json.decode(t, Row)");
+    // An expression that also spells a type stays an expression: the resolver reads what
+    // it names.
+    assert_expr("f(t, list[Row])", "f(t, list[Row])");
     assert_expr("f(claude.Agent[Row], 1)", "f(claude.Agent[Row], 1)");
-    assert_expr("json.decode(t, shared.Repo)", "json.decode(t, shared.Repo)");
     assert_expr("f(x + 1, (y))", "f((x + 1), (y))");
-    // A `T??` is a type whose extra mark is reported once.
-    assert_eq!(
-        support::tree("X :: json.decode(t, Row??)\n"),
-        "X :: json.decode(t, <type Row?>)\n"
-    );
-    assert!(
-        support::parse_diagnostics("X :: json.decode(t, Row??)\n")
-            .contains("error: a type is optional once"),
-        "the extra mark is reported"
-    );
     // What reads as neither keeps the expression's own error.
     for (src, error) in [
         ("X :: f(x[0]?)\n", "error: unexpected `?`"),
@@ -101,6 +78,48 @@ fn a_call_argument_that_is_only_a_type_parses_as_one() {
         assert!(found.contains(error), "{src:?}: {found}");
         assert!(!found.contains("a type"), "{src:?}: {found}");
     }
+}
+
+#[test]
+fn the_brackets_before_a_call_hold_a_type_where_they_read_as_one() {
+    // A bracket between a name and its call's arguments that reads as a type up to its `]`,
+    // and not as a whole expression, is a type (§3.7): `json.decode[T](text)`.
+    assert_expr(
+        "json.decode[list[Row?]](t)",
+        "json.decode[<type list[Row?]>](t)",
+    );
+    assert_expr("json.decode[Row?](t)", "json.decode[<type Row?>](t)");
+    assert_expr("json.decode[(Row)?](t)", "json.decode[<type Row?>](t)");
+    assert_expr(
+        "j.decode[map[list[shared.Repo?]]?](t)",
+        "j.decode[<type map[list[shared.Repo?]]?>](t)",
+    );
+    // An expression that also spells a type stays an expression, which the resolver reads
+    // as a type after json.decode.
+    assert_expr("json.decode[list[Row]](t)", "json.decode[list[Row]](t)");
+    assert_expr("json.decode[Row](t)", "json.decode[Row](t)");
+    assert_expr("json.decode[shared.Repo](t)", "json.decode[shared.Repo](t)");
+    // So an index called at once stays an index of its expression.
+    assert_expr("job.steps[i](x)", "job.steps[i](x)");
+    assert_expr("shared.STEPS[i + 1](x)", "shared.STEPS[(i + 1)](x)");
+    // A `T??` is a type whose extra mark is reported once.
+    assert_eq!(
+        support::tree("X :: json.decode[Row??](t)\n"),
+        "X :: json.decode[<type Row?>](t)\n"
+    );
+    assert!(
+        support::parse_diagnostics("X :: json.decode[Row??](t)\n")
+            .contains("error: a type is optional once"),
+        "the extra mark is reported"
+    );
+    // Brackets no call follows are an index's, which a type cannot be.
+    for src in ["X :: xs[Row?]\n", "X :: json.decode[Row?]\n"] {
+        let found = support::parse_diagnostics(src);
+        assert!(found.contains("error: unexpected `?`"), "{src:?}: {found}");
+    }
+    // What reads as neither keeps the expression's own error.
+    let found = support::parse_diagnostics("X :: json.decode[x[0]?](t)\n");
+    assert!(found.contains("error: unexpected `?`"), "{found}");
 }
 
 #[test]

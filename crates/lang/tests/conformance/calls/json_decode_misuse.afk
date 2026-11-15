@@ -1,9 +1,11 @@
 // case: fail
 // spec: 14.10, 6.6
-// json.decode's second argument is a type: a local, a parameter, a constant, a proc, a
-// function or a namespace there is a value, reported beside its own error where it has
-// one; a missing one is named; and the call returns a result, as every getter does. A type
-// anywhere else is no value.
+// json.decode's brackets hold a type, read as a parameter's type is: a local, a parameter,
+// a constant, a proc, a function or a namespace named there is no type, reported as a
+// parameter typed so is. Brackets that spell no type are named, and so is a call with no
+// type to read, without brackets and not on the left of a `??` that gives a declared local
+// its value; json.decode takes the text alone; and the call returns a result, as every
+// getter does. A type anywhere else is no value.
 import "std:env"
 import "std:io"
 import "std:json"
@@ -18,23 +20,30 @@ helper :: proc() -> int {
 main :: proc(args: list[str]) {
   t := args[0]
   n := 1
-  _ = json.decode(t, n) // error: json.decode's second argument is a type, as in json.decode(text, list[Row]) // hint: write a type, as a parameter's is written: str, Row, list[Row], map[int] or Row?
-  _ = json.decode(t, args) // error: json.decode's second argument is a type
-  _ = json.decode(t, LIMIT) // error: json.decode's second argument is a type
-  _ = json.decode(t, helper) // error: json.decode's second argument is a type
-  _ = json.decode(t, len) // error: prelude function "len" is not a value // error: json.decode's second argument is a type
-  _ = json.decode(t, list[n]) // error: json.decode's second argument is a type
-  _ = json.decode(t, json.string) // error: json.string is a function // error: json.decode's second argument is a type
-  _ = json.decode(t, json) // error: json.decode's second argument is a type
-  _ = json.decode(t, run.id) // error: unknown name "run" // error: json.decode's second argument is a type
-  _ = json.decode(t, env.HOME) // error: env.HOME is now env.get("HOME") // error: json.decode's second argument is a type
-  _ = json.decode(t) // error: missing argument T of json.decode
+  _ = json.decode[n](t) // error: unknown type "n"
+  _ = json.decode[args](t) // error: unknown type "args"
+  _ = json.decode[LIMIT](t) // error: unknown type "LIMIT"
+  _ = json.decode[helper](t) // error: unknown type "helper"
+  _ = json.decode[len](t) // error: unknown type "len"
+  _ = json.decode[list[n]](t) // error: unknown type "n"
+  _ = json.decode[json.string](t) // error: unknown type "json.string"
+  _ = json.decode[json](t) // error: unknown type "json"
+  _ = json.decode[run.id](t) // error: unknown type "run.id"
+  _ = json.decode[env.HOME](t) // error: unknown type "env.HOME"
+  _ = json.decode[1](t) // error: the brackets after json.decode hold the type it reads // hint: write a type, as in json.decode[list[Row]](text)
+  _ = json.decode["Zoë 🦀"](t) // error: the brackets after json.decode hold the type it reads
+  _ = json.decode(t) // error: json.decode has no type to read the text as // hint: write it in brackets, json.decode[list[Row]](text), or give the local it goes to a type: rows: list[Row] = json.decode(text) ?? [ ]
+  rows := json.decode(t) ?? [ ] // error: json.decode has no type to read the text as
+  r: result[Row, json.Error] = json.decode(t) // error: json.decode has no type to read the text as
+  kept: list[str] = [ "日本 ✓" ]
+  kept = json.decode(t) ?? [ ] // error: json.decode has no type to read the text as
+  d: duration = json.decode(t) ?? 0s // error: json.decode reads JSON data, not a duration
+  _ = json.decode(t, Row) // error: json.decode has no type to read the text as // error: struct "Row" is a type, not a value // error: json.decode takes 1 positional argument
   _ = json.decod(t, "日本 ✓") // error: std namespace json has no member "decod" // hint: did you mean "decode"?
-  x: Row = json.decode(t, Row) // error: expected Row, found result[Row, json.Error] // note: local x is declared here (daemon.afk:33)
-  y := json.decode(t, Row) ?? fail("no row")
-  _ = json.decode(t, Rwo) // error: unknown type "Rwo" // hint: did you mean "Row"?
-  _ = json.decode(t, T=list[Row?]) // error: T is positional // hint: pass it in its place
-  _ = json.decode(t, Row??) // error: a type is optional once // hint: write `Row?`
-  _ = len(list[int]?) // error: a type is not a value // hint: ?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes
-  io.println(list[Row?]) // error: a type is not a value // hint: only json.decode takes a type, as its second argument: json.decode(text, list[Row])
+  x: Row = json.decode[Row](t) // error: expected Row, found result[Row, json.Error] // note: local x is declared here (daemon.afk:43)
+  y := json.decode[Row](t) ?? fail("no row")
+  _ = json.decode[Rwo](t) // error: unknown type "Rwo" // hint: did you mean "Row"?
+  _ = json.decode[Row??](t) // error: a type is optional once // hint: write `Row?`
+  _ = len(list[int]?) // error: a type is not a value // hint: ?? gives a fallback for nil; `T?` is an optional type, which only json.decode's brackets take
+  io.println(list[Row?]) // error: a type is not a value // hint: only json.decode takes a type, in brackets: json.decode[list[Row]](text)
 }

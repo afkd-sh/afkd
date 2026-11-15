@@ -1,14 +1,14 @@
 // case: check
 // spec: 14.10, 3.4
-// Under `as`, json.decode is called by the file's own name for its package, and its type
-// argument names a struct of another package as a parameter's type does.
+// Under `as`, json.decode is called by the file's own name for its package, and the type in
+// its brackets names a struct of another package as a parameter's type does.
 import "afkd"; import "svc:manual"; import "std:json" as j
 import "shared"
 
 stars :: service(manual) {
   on_run proc(run: afkd.Run) {
     page := sh("printf '[]'") ?? fail("no page")
-    match j.decode(page.stdout, list[shared.Repo]) {
+    match j.decode[list[shared.Repo]](page.stdout) {
       .ok(repos) => {
         for repo in repos {
           $ echo #{repo.url} #{repo.stars}
@@ -16,7 +16,7 @@ stars :: service(manual) {
       }
       .err(err) => fail("#{err.path}: #{err.message}")
     }
-    first: shared.Repo? = j.decode(page.stdout, shared.Repo?) ?? nil
+    first: shared.Repo? = j.decode[shared.Repo?](page.stdout) ?? nil
     $ echo #{first == nil}
   }
 }

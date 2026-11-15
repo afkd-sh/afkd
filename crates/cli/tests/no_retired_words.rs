@@ -1553,7 +1553,8 @@ fn no_manual_page_afk_file_or_manifest_writes_a_capitalised_container_type() {
         manifests >= 10,
         "only {manifests} afkd-plugin.toml files read — the walk is not reaching them"
     );
-    // Two fields, an alias, a typed agent, a parameter, a return and json.decode's type.
+    // Two fields, an alias, a typed agent, a parameter, a return and json.decode's type in
+    // brackets.
     assert!(
         pinned.is_some_and(|n| n >= 7),
         "{CONTAINER_WORD_CASE} was not read with its seven marked lines: {pinned:?}"

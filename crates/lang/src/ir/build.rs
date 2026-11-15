@@ -1714,7 +1714,7 @@ impl<'a> Builder<'a> {
             ExprKind::If(stmt) => Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value))),
             ExprKind::Match(stmt) => self.match_value(cx, stmt),
             ExprKind::With(with) => self.with_value(cx, &with.scope, &with.body),
-            // A type outside json.decode's second argument is a checker error.
+            // A type outside json.decode's brackets is a checker error.
             ExprKind::Type(_) | ExprKind::Error => {
                 self.not_known(cx.file, expr.span);
                 Expr::Value(poisoned())
@@ -2043,8 +2043,7 @@ impl<'a> Builder<'a> {
             }
         }
         if let Some(shape) = self.decode_shapes.get(&(cx.file, callee.span)) {
-            // The type argument is in the shape; the text is the one positional argument
-            // left.
+            // The type in the brackets is in the shape; the text is the call's one argument.
             if let Some(text) = args.iter().find(|arg| arg.name.is_none()) {
                 return Expr::JsonDecode {
                     text: Box::new(self.expr(cx, &text.value, VALUE)),

@@ -3,7 +3,8 @@
 // json.decode reads every type a typed reply takes: a primitive, read as a type even where
 // the prelude converts by its name, an enum, a struct, and a list, map or optional of them,
 // nested and recursive. It returns a result holding the type as written, read with `match`
-// or `??`.
+// or `??`. Without brackets it reads the type the local it goes to through `??` declares,
+// whichever way a chain of `??` nests.
 import "std:json"
 
 Level :: enum { low, high }
@@ -12,23 +13,34 @@ Tree :: struct { name: str, kids: list[Tree] }
 
 main :: proc(args: list[str]) {
   t := args[0]
-  text: result[str, json.Error] = json.decode(t, str)
-  n: result[int, json.Error] = json.decode(t, int)
-  x: result[float, json.Error] = json.decode(t, float)
-  ok: result[bool, json.Error] = json.decode(t, bool)
-  lv: result[Level, json.Error] = json.decode(t, Level)
-  all: result[list[Row], json.Error] = json.decode(t, list[Row])
-  some: result[list[Row?], json.Error] = json.decode(t, list[Row?])
-  one: result[Row?, json.Error] = json.decode(t, Row?)
-  by_key: result[map[list[Row]], json.Error] = json.decode(t, map[list[Row]])
-  per_key: result[map[int], json.Error] = json.decode(t, map[int])
-  match json.decode(t, Row) {
+  text: result[str, json.Error] = json.decode[str](t)
+  n: result[int, json.Error] = json.decode[int](t)
+  x: result[float, json.Error] = json.decode[float](t)
+  ok: result[bool, json.Error] = json.decode[bool](t)
+  lv: result[Level, json.Error] = json.decode[Level](t)
+  all: result[list[Row], json.Error] = json.decode[list[Row]](t)
+  some: result[list[Row?], json.Error] = json.decode[list[Row?]](t)
+  one: result[Row?, json.Error] = json.decode[Row?](t)
+  by_key: result[map[list[Row]], json.Error] = json.decode[map[list[Row]]](t)
+  per_key: result[map[int], json.Error] = json.decode[map[int]](t)
+  match json.decode[Row](t) {
     .ok(row) => {
       name := row.name
       seats := row.seats ?? 0
     }
     .err(e) => fail("#{e.path}: #{e.message}")
   }
-  tree := json.decode(t, (Tree)) ?? fail("no tree")
+  tree := json.decode[(Tree)](t) ?? fail("no tree")
   kids := len(tree.kids)
+  rows: list[str] = json.decode(t) ?? [ ]
+  first: str = rows[0]
+  row: Row? = json.decode(t) ?? nil
+  if row != nil {
+    seats: int = row.seats ?? 0
+  }
+  count: int = (json.decode(t)) ?? 0
+  cached: list[Row]? = nil
+  left: list[Row] = json.decode(t) ?? cached ?? [ ]
+  right: list[Row] = json.decode(t) ?? (cached ?? [ ])
+  names: list[str] = [ left[0].name, right[0].name, "夜間", "Zoë 🦀" ]
 }

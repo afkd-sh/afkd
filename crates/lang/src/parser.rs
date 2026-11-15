@@ -3527,6 +3527,12 @@ impl<'s> Parser<'s> {
                     base: Box::new(expr),
                     index: Box::new(self.reply_index(token.span)),
                 },
+                TokenKind::LBracket if qname_len(&expr).is_some() && self.call_follows() => {
+                    ExprKind::Index {
+                        base: Box::new(expr),
+                        index: Box::new(self.call_index(token.span)),
+                    }
+                }
                 TokenKind::LBracket => ExprKind::Index {
                     base: Box::new(expr),
                     index: Box::new(self.bracketed(token.span, &TokenKind::RBracket, "[", "]")),
@@ -3791,7 +3797,22 @@ impl<'s> Parser<'s> {
     /// and its closer. On an error it skips to the closer and stands in an `Error`.
     fn bracketed(&mut self, open: Span, close: &TokenKind, opener: &str, closer: &str) -> Expr {
         let start = self.peek().span.start;
-        if let Ok(expr) = self.expr() {
+        let expr = self.expr();
+        self.close_bracket(open, start, expr, close, opener, closer)
+    }
+
+    /// `expr`, read from `start` inside the `( )` or `[ ]` whose opener (at `open`) is
+    /// consumed, and its closer, as [`bracketed`](Self::bracketed) ends one.
+    fn close_bracket(
+        &mut self,
+        open: Span,
+        start: usize,
+        expr: PResult<Expr>,
+        close: &TokenKind,
+        opener: &str,
+        closer: &str,
+    ) -> Expr {
+        if let Ok(expr) = expr {
             if self.eat(close).is_none() {
                 if matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
                     self.unclosed(open, opener, closer);
@@ -4076,6 +4097,47 @@ impl<'s> Parser<'s> {
         }
         self.rewind(&before);
         self.bracketed(open, &TokenKind::RBracket, "[", "]")
+    }
+
+    /// Whether the `[` just consumed closes on a `]` that a `(` directly follows, so the
+    /// bracket stands between a name and its call's arguments: `json.decode[T](text)`.
+    fn call_follows(&self) -> bool {
+        let close = self.closers[self.pos - 1];
+        close != usize::MAX
+            && self.tokens[close].kind == TokenKind::RBracket
+            && self
+                .tokens
+                .get(close + 1)
+                .is_some_and(|next| next.kind == TokenKind::LParen)
+    }
+
+    /// The bracket between a name and its call's arguments, `[` at `open` consumed, and
+    /// the `]`: `json.decode[list[Row?]](text)` (§14.10). Its tokens are read as an
+    /// expression, so `steps[i](x)` indexes by `i`, or as a type where they read as one up
+    /// to the `]` and not as a whole expression, as [`arg_value`](Self::arg_value) reads an
+    /// argument; the resolver says which the call takes.
+    fn call_index(&mut self, open: Span) -> Expr {
+        let start = self.peek().span.start;
+        let before = self.mark();
+        let expr = self.expr();
+        if expr.is_ok() && self.diags.len() == before.diags && self.at(&TokenKind::RBracket) {
+            return self.close_bracket(open, start, expr, &TokenKind::RBracket, "[", "]");
+        }
+        // Read the same tokens as a type, and keep the expression's reading to go back to.
+        let after = self.mark();
+        let expr_diags = self.diags.split_off(before.diags);
+        self.rewind(&before);
+        if let Ok(ty) = self.ty(None) {
+            if ty.kind != TypeKind::Error && self.at(&TokenKind::RBracket) {
+                let ty = Expr::new(ExprKind::Type(Box::new(ty)), self.since(start));
+                self.bump();
+                return ty;
+            }
+        }
+        self.rewind(&before);
+        self.diags.extend(expr_diags);
+        self.rewind(&after);
+        self.close_bracket(open, start, expr, &TokenKind::RBracket, "[", "]")
     }
 
     /// Whether the next token ends a call's argument: its `,`, the `)` that closes the

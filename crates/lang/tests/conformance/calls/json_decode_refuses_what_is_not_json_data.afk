@@ -11,9 +11,9 @@ Repo :: schema { url: str }
 
 main :: proc(args: list[str]) {
   t := args[0]
-  _ = json.decode(t, duration) // error: json.decode reads JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-  _ = json.decode(t, list[Row]) // error: json.decode reads JSON data, and Row.when is a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-  _ = json.decode(t, Repo) // error: json.decode reads JSON data, not a Repo
-  _ = json.decode(t, afkd.Run) // error: json.decode reads JSON data, not an afkd.Run
-  _ = json.decode(t, claude.Agent?) // error: json.decode reads JSON data, not a claude.Agent?
+  _ = json.decode[duration](t) // error: json.decode reads JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = json.decode[list[Row]](t) // error: json.decode reads JSON data, and Row.when is a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+  _ = json.decode[Repo](t) // error: json.decode reads JSON data, not a Repo
+  _ = json.decode[afkd.Run](t) // error: json.decode reads JSON data, not an afkd.Run
+  _ = json.decode[claude.Agent?](t) // error: json.decode reads JSON data, not a claude.Agent?
 }

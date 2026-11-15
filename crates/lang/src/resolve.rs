@@ -107,13 +107,6 @@ fn is_primitive(word: &str) -> bool {
         .any(|(primitive, _)| *primitive == word)
 }
 
-/// Whether a word before brackets in a type position names an item type (§5.1), `list` or
-/// `map`, or a retired spelling of one, which is read as it.
-fn is_item_type(word: &str) -> bool {
-    let word = parser::retired_type(word).unwrap_or(word);
-    ITEM_TYPES.iter().any(|(item, _)| *item == word)
-}
-
 /// What an instance's header names, for a hint where it names something else (§5.11).
 const SCHEMA_HINT: &str =
     "an instance fills in a schema, declared with Name :: schema { field: type, … }";
@@ -182,24 +175,15 @@ pub struct Resolved<'p> {
     /// What the constants read in all (§4.1), which code's and settings' reads count on
     /// from.
     pub(crate) reads: ReadBudget,
-    /// What each type argument's value is read as (§3.7), by file and the value's span.
-    pub(crate) type_args: HashMap<(FileId, Span), TypeArg>,
+    /// The type each type argument spells (§3.7), `json.decode[T]`'s `T` or an agent's reply
+    /// type, by file and the brackets' contents' span.
+    pub(crate) type_args: HashMap<(FileId, Span), ast::Type>,
     /// The value each call a setting or a parameter's default makes at load gave (§5.3,
     /// §6.2), by file and the call's span.
     pub(crate) load_calls: HashMap<(FileId, Span), Value>,
     /// What each name the prelude shares, `int` or `float`, names where a `.` follows it
     /// (§3.4), by file and the name's start: its std namespace, or nothing.
     namespace_roots: HashMap<(FileId, usize), Option<&'static str>>,
-}
-
-/// What a type argument (§3.7), `json.decode`'s `T`, is read as.
-#[derive(Debug)]
-pub(crate) enum TypeArg {
-    /// A type: written as one, `list[Row?]`, or an expression that spells one and names
-    /// nothing but types, `list[Row]`.
-    Type(ast::Type),
-    /// A value, which the checker reports where a type goes.
-    Value,
 }
 
 /// Every local definition (§4.4), and where each is used: what the checker and the IR
@@ -444,13 +428,6 @@ pub(crate) enum TypeUse {
     Alias,
 }
 
-/// What a type argument's expression, or one name in it, is read as.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ArgKind {
-    Type,
-    Value,
-}
-
 /// A local, parameter or loop variable in the code walk.
 struct Local<'p> {
     name: &'p str,
@@ -619,8 +596,8 @@ pub(crate) struct Resolver<'p, 'o> {
     captured: HashSet<(FileId, usize)>,
     /// The locals set aside by the local definitions being walked, innermost last.
     hidden: Vec<Hidden<'p>>,
-    /// What each type argument's value is read as, by file and the value's span.
-    type_args: HashMap<(FileId, Span), TypeArg>,
+    /// The type each type argument spells, by file and the brackets' contents' span.
+    type_args: HashMap<(FileId, Span), ast::Type>,
     /// The value each call a setting or a parameter's default makes at load gave, by file
     /// and the call's span.
     pub(crate) load_calls: HashMap<(FileId, Span), Value>,
@@ -2486,7 +2463,10 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Call { callee, args } => {
                 let enums = self.takes_enums(w, callee);
-                if let Some(made) = self.makes_agent(w, expr) {
+                if let Some((base, index)) = self.type_bracket(w, callee) {
+                    self.walk_expr(w, base, VALUE);
+                    self.type_argument(w, base, index);
+                } else if let Some(made) = self.makes_agent(w, expr) {
                     self.walk_made_agent(w, callee, made);
                 } else if let Some((made, fix)) = self.unimported_agent(w, expr) {
                     self.std_fix(w.file, made.callee, fix);
@@ -2502,20 +2482,8 @@ impl<'p> Resolver<'p, '_> {
                 } else {
                     self.walk_expr(w, callee, VALUE);
                 }
-                let type_param = self.type_param(w, callee);
-                let mut positional = 0;
+                let pos = if enums { ENUM } else { VALUE };
                 for arg in args {
-                    let at = if let Some(name) = &arg.name {
-                        type_param.is_some_and(|(_, param)| name.name == param)
-                    } else {
-                        positional += 1;
-                        type_param.is_some_and(|(index, _)| positional == index + 1)
-                    };
-                    if at {
-                        self.type_argument(w, &arg.value);
-                        continue;
-                    }
-                    let pos = if enums { ENUM } else { VALUE };
                     self.walk_expr(w, &arg.value, pos);
                 }
             }
@@ -2705,61 +2673,59 @@ impl<'p> Resolver<'p, '_> {
         if let Some(ty) = parser::expr_type(reply) {
             self.retired_types(w.file, reply);
             self.walk_type(w.file, &ty, TypeUse::Signature);
-            self.type_args
-                .insert((w.file, reply.span), TypeArg::Type(ty));
+            self.type_args.insert((w.file, reply.span), ty);
         }
     }
 
-    /// The type parameter of the std function `callee` names (§3.7), as its place among the
-    /// positional parameters and its name: `json.decode`'s `T`.
-    fn type_param(&self, w: &Walk<'p>, callee: &Expr) -> Option<(usize, &'static str)> {
+    /// The base and the brackets of `callee` when it is a std function that takes a type in
+    /// brackets (§3.7), `json.decode[T]`, under any name its import gives the namespace.
+    fn type_bracket<'e>(&self, w: &Walk<'p>, callee: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
+        let ExprKind::Index { base, index } = &callee.kind else {
+            return None;
+        };
+        self.takes_a_type(w, base).then_some((&**base, &**index))
+    }
+
+    /// Whether `callee` names a std function that takes a type in brackets (§3.7):
+    /// `json.decode`.
+    fn takes_a_type(&self, w: &Walk<'p>, callee: &Expr) -> bool {
         let ExprKind::Field {
             base,
             member: Member::Name(member),
         } = &callee.kind
         else {
-            return None;
+            return false;
         };
         let ExprKind::Name(name) = &base.kind else {
-            return None;
+            return false;
         };
         if w.local(name).is_some() {
-            return None;
+            return false;
         }
         let Some(Target::Std(ns)) = self.lookup_root(w.file, name) else {
-            return None;
+            return false;
         };
-        stdlib::find(Some(ns), &member.name, self.program.agents)?.type_param()
+        stdlib::find(Some(ns), &member.name, self.program.agents).is_some_and(|f| f.takes_a_type())
     }
 
-    /// Resolves `value`, passed for a type parameter (§3.7), and records what it is read
-    /// as: a type, whose names are checked as a written type's, or a value, which is walked
-    /// as one. A failed import is reported already, and records nothing.
-    fn type_argument(&mut self, w: &mut Walk<'p>, value: &'p Expr) {
-        let kind = match &value.kind {
-            ExprKind::Type(_) => Some(ArgKind::Type),
-            _ => self.arg_kind(w, value),
+    /// Resolves `index`, the brackets after `base`, a function that takes a type (§3.7), as
+    /// a type, whatever local, parameter or proc a word in it names, and records it: its names
+    /// are checked as a parameter's type's are. Brackets that spell no type are reported.
+    fn type_argument(&mut self, w: &Walk<'p>, base: &Expr, index: &Expr) {
+        let Some(ty) = parser::expr_type(index) else {
+            let shown = self.text(w.file, base.span).to_owned();
+            self.push(w.file, type_bracket_not_a_type(index.span, &shown));
+            return;
         };
-        match kind {
-            Some(ArgKind::Type) => {
-                let ty = parser::expr_type(value).expect("an expression read as a type spells one");
-                self.retired_types(w.file, value);
-                self.walk_type(w.file, &ty, TypeUse::Argument);
-                self.type_args
-                    .insert((w.file, value.span), TypeArg::Type(ty));
-            }
-            Some(ArgKind::Value) => {
-                self.type_args.insert((w.file, value.span), TypeArg::Value);
-                self.walk_value_arg(w, value);
-            }
-            None => self.walk_expr(w, value, VALUE),
-        }
+        self.retired_types(w.file, index);
+        self.walk_type(w.file, &ty, TypeUse::Argument);
+        self.type_args.insert((w.file, index.span), ty);
     }
 
     /// Reports each retired type word in `expr`, an expression read as a type, which
     /// [`parser::expr_type`] reads as its new word: a bare [`parser::RETIRED_STR`], read as
-    /// `str` in `json.decode(text, list[string])`, and a retired item type before its
-    /// brackets, read as `list` in `json.decode(text, List[str])`. A type the parser read as
+    /// `str` in `json.decode[list[string]](text)`, and a retired item type before its
+    /// brackets, read as `list` in `json.decode[List[str]](text)`. A type the parser read as
     /// one reported its own already.
     fn retired_types(&mut self, file: FileId, expr: &Expr) {
         match &expr.kind {
@@ -2776,110 +2742,6 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Paren(inner) => self.retired_types(file, inner),
             _ => {}
-        }
-    }
-
-    /// Walks `value`, passed for a type parameter and read as a value, but for what the
-    /// checker's one error says already: the `list` or `map` of a `list[n]`, and a
-    /// package's, plugin's or namespace's bare name.
-    fn walk_value_arg(&mut self, w: &mut Walk<'p>, value: &'p Expr) {
-        match &value.kind {
-            ExprKind::Paren(inner) => self.walk_value_arg(w, inner),
-            ExprKind::Index { base, index }
-                if matches!(&base.kind, ExprKind::Name(word)
-                    if w.local(word).is_none() && is_item_type(word)) =>
-            {
-                self.walk_value_arg(w, index);
-            }
-            ExprKind::Name(name)
-                if w.local(name).is_none()
-                    && matches!(
-                        self.lookup(w.file, name),
-                        Some(Target::Package(_) | Target::Plugin | Target::Std(_))
-                    ) => {}
-            _ => self.walk_expr(w, value, VALUE),
-        }
-    }
-
-    /// What `expr`, passed for a type parameter, is read as (§3.7): a type when each name
-    /// it spells names a type or nothing, else a value; `None` where a name's import
-    /// failed, which is reported already.
-    fn arg_kind(&self, w: &Walk<'p>, expr: &Expr) -> Option<ArgKind> {
-        match &expr.kind {
-            ExprKind::Paren(inner) => self.arg_kind(w, inner),
-            ExprKind::Name(word) => self.word_kind(w, word),
-            ExprKind::Field {
-                base,
-                member: Member::Name(member),
-            } => match &base.kind {
-                ExprKind::Name(first) => self.member_kind(w, first, &member.name),
-                _ => Some(ArgKind::Value),
-            },
-            ExprKind::Index { base, index } => match &base.kind {
-                ExprKind::Name(word) if w.local(word).is_none() && is_item_type(word) => {
-                    self.arg_kind(w, index)
-                }
-                _ => Some(ArgKind::Value),
-            },
-            _ => Some(ArgKind::Value),
-        }
-    }
-
-    /// What the bare word `word`, in a type argument, is read as: a primitive type word, a
-    /// struct, enum or schema, or a name that names nothing is a type; a local, `_`, `run`
-    /// and anything else a name binds is a value.
-    fn word_kind(&self, w: &Walk<'p>, word: &str) -> Option<ArgKind> {
-        if word == "_" || word == "run" || w.local(word).is_some() {
-            return Some(ArgKind::Value);
-        }
-        // A primitive type word before the prelude's `int` and `float`, which convert.
-        if is_primitive(word) {
-            return Some(ArgKind::Type);
-        }
-        match self.lookup(w.file, word) {
-            None => Some(ArgKind::Type),
-            Some(Target::Decl { decl, .. }) => Some(decl_kind(&decl.value)),
-            Some(Target::Unknown) => None,
-            Some(Target::Package(_) | Target::Plugin | Target::Std(_) | Target::Prelude(_)) => {
-                Some(ArgKind::Value)
-            }
-        }
-    }
-
-    /// What `first.member`, in a type argument, is read as: a package's struct, enum or
-    /// schema, a std package's type, a plugin's member, which the checker judges by its
-    /// manifest, or a member that names nothing is a type; a member of a local, `_` or
-    /// `run`, a package's other declarations and a std namespace's functions are values.
-    fn member_kind(&self, w: &Walk<'p>, first: &str, member: &str) -> Option<ArgKind> {
-        if first == "_" || first == "run" || w.local(first).is_some() {
-            return Some(ArgKind::Value);
-        }
-        match self.lookup_root(w.file, first) {
-            None | Some(Target::Plugin) => Some(ArgKind::Type),
-            Some(Target::Unknown) => None,
-            Some(Target::Decl { .. } | Target::Prelude(_)) => Some(ArgKind::Value),
-            Some(Target::Package(pkg)) => Some(
-                self.tables[pkg]
-                    .get(member)
-                    .map_or(ArgKind::Type, |top| decl_kind(&top.decl.value)),
-            ),
-            Some(Target::Std(ns)) => {
-                let std = &self.names[&w.file].std;
-                if let StdType::Found(..) = std.std_type(&[first, member]) {
-                    return Some(ArgKind::Type);
-                }
-                // A namespace whose package declares no types has values only, whose own
-                // error says more than an unknown type's would.
-                let agents = self.program.agents;
-                let typeless = collection::all(agents)
-                    .find(|p| p.binds() == ns)
-                    .is_some_and(|p| p.types().is_empty());
-                if typeless || stdlib::find(Some(ns), member, agents).is_some() {
-                    Some(ArgKind::Value)
-                } else {
-                    Some(ArgKind::Type)
-                }
-            }
         }
     }
 
@@ -3346,15 +3208,14 @@ impl<'p> Resolver<'p, '_> {
     }
 }
 
-/// What a type argument naming the declaration `value` is read as: a type for a struct,
-/// enum, schema or type alias, a value for a constant, proc or definition.
-fn decl_kind(value: &DeclValue) -> ArgKind {
-    match value {
-        DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) | DeclValue::Alias(_) => {
-            ArgKind::Type
-        }
-        _ => ArgKind::Value,
-    }
+/// The error for the brackets after `shown`, a function that takes a type (§3.7), at
+/// `span`, when they hold no type: `json.decode[1](text)`.
+fn type_bracket_not_a_type(span: Span, shown: &str) -> Diagnostic {
+    Diagnostic::error(
+        span,
+        format!("the brackets after {shown} hold the type it reads"),
+    )
+    .hint(format!("write a type, as in {shown}[list[Row]](text)"))
 }
 
 /// `struct "Repo" is a type, not a value`, at `span` where `shown`, declared as `decl`,

@@ -1722,7 +1722,7 @@ Row :: struct { name: str, level: Level, seats: int?, tags: map[int] }
 
 main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
-  match json.decode(text, list[Row]) {
+  match json.decode[list[Row]](text) {
     .ok(rows) => {
       for row in rows {
         io.println("#{row.name} | #{row.level} | #{row.seats ?? 0} | #{len(row.tags)}")
@@ -1771,6 +1771,39 @@ main :: proc(args: list[str]) {
 }
 
 #[test]
+fn json_decode_reads_its_type_from_brackets_or_the_local() {
+    // The type a `json.decode` reads is in its brackets, a type word there being the type
+    // beside a local of that name, or without brackets the type the local it goes to
+    // through `??` declares; `afkd validate` finds the file valid and the run decodes both.
+    let place = Place::new();
+    let script = place.write(
+        "s.afk",
+        r##"import "std:json"
+import "std:io"
+
+main :: proc() {
+  list := [ "夜間", "Zoë 🦀" ]
+  raw := "[\"a\", \"b\"]"
+  got := json.decode[list[str]](raw) ?? [ ]
+  also: list[str] = json.decode(raw) ?? [ ]
+  io.println("#{len(got)} #{len(also)} #{list[0]}")
+}
+"##,
+    );
+    let script = script.to_str().unwrap();
+
+    let out = place.run(&["validate", script]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    assert!(report.contains("valid"), "{report}");
+    assert!(!report.contains("warning"), "{report}");
+
+    let out = place.run(&[script]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "2 2 夜間\n");
+}
+
+#[test]
 fn json_encode_writes_rows_through_a_script() {
     // Rows decoded from an API answer saved to a file are changed and written back as JSON
     // text, compact and indented: fields in declaration order, map keys byte-wise, a nil
@@ -1790,7 +1823,7 @@ Row :: struct { name: str, level: Level, seats: int?, tags: map[int], price: flo
 main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
   rows: list[Row] = [ ]
-  match json.decode(text, list[Row]) {
+  match json.decode[list[Row]](text) {
     .ok(decoded) => rows = decoded
     .err(bad) => fail("#{bad.path}: #{bad.message}")
   }
@@ -1802,7 +1835,7 @@ main :: proc(args: list[str]) {
   }
   io.println(json.encode(raised))
   io.println(json.encode(raised[0], indent=true))
-  back := json.decode(json.encode(raised), list[Row]) ?? [ ]
+  back := json.decode[list[Row]](json.encode(raised)) ?? [ ]
   io.println("#{back == raised}")
 }
 "##,

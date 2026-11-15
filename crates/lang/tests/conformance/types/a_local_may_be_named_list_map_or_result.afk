@@ -1,21 +1,25 @@
 // case: check
-// spec: 5.1, 5.4
+// spec: 5.1, 5.4, 14.10
 // `list`, `map` and `result` are free names: a local may take one, a local named `result`
 // typed `result[…]` among them, and is a value wherever it is written, before brackets
-// too, as an index or as json.decode's text. A type written while a local takes the
-// word's name reads as the local, so json.decode's type comes before it.
+// too, as an index, as an argument or as json.decode's text. In json.decode's brackets a
+// word is a type whatever local of that name is in scope, so the decodes below read
+// `list[…]` and `map[…]` with the locals `list` and `map` declared before them.
 import "afkd"; import "svc:manual"; import "std:json"; import "std:io"
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    rows := json.decode("[\"日本\", \"Zoë 🦀\"]", list[str]) ?? [ ]
     list := [ "\"夜間\"", "Zoë 🦀" ]
     map := { a: 1, b: 2 }
     result: result[int, str] = .ok(len(list))
-    night := json.decode(list[0], str) ?? ""
+    rows := json.decode[list[str]]("[\"日本\", \"Zoë 🦀\"]") ?? [ ]
+    counts := json.decode[map[int]]("{\"夜間\": 1, \"ünï\": 2}") ?? { }
+    nested := json.decode[list[map[int]]]("[{\"🦀\": 3}]") ?? [ ]
+    night := json.decode[str](list[0]) ?? ""
     total := map["a"] ?? 0
+    sizes := len(list) + len(map) + len(rows) + len(counts) + len(nested)
     match result {
-      .ok(n) => io.println("#{n + total} — #{len(rows)} #{night}")
+      .ok(n) => io.println("#{n + total} — #{sizes} #{night}")
       .err(e) => io.println("✗ #{e}")
     }
   }

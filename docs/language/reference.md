@@ -516,7 +516,7 @@ qualified_name = identifier [ '.' identifier ]
 - A std type is written under the name the file imports its package as, so a file that writes `afkd.Run` imports `"afkd"`.
 - There is no subtyping between any two types, and nothing converts implicitly.
 - A claude or codex agent or session type names its reply's type in brackets, `claude.Agent[list[Bad_File]]` (§2.8), as a list names its item's. A `?` inside the brackets is the reply type's, `claude.Agent[Report?]`, and one after them makes the agent optional, `claude.Agent[list[Bad_File]]?`.
-- A type is written as a parameter's, a return's, a field's or a local's type, and as the one argument that takes a type, `json.decode`'s second: `json.decode(text, list[Row])` (§3.7, §14.10).
+- A type is written as a parameter's, a return's, a field's or a local's type, and in the brackets of the one call that takes a type: `json.decode[list[Row]](text)` (§3.7, §14.10).
 
 **Errors**
 
@@ -1276,7 +1276,7 @@ CHECKS :: [ Check{ name: "lint", step: retry } ]
 - **Which `::` declares one.** An `Ada_Case` or `PascalCase` name (§1.5) with a type after `::` declares an alias, at the top level or in a block as a local definition (§5.6). What follows `::` is told by its spelling: a type that ends the line and whose name, if it is one, reads as a type's, a capital first and a lower-case letter in it. So `Step :: shared.Step` and `Paths :: list[str]` name types, while `Step :: retry`, `Step :: MAX` and `Step :: Verdict.approved` are values, constants out of case. A name a constant may have too, a lone capital such as `A`, names a type only where no value is written so: `A :: list[A]` and `A :: B?` are aliases, and `A :: B` is a constant.
 - **A proc type with no block.** After `::`, `proc(…)` declares a proc when its block opens on the header's line (§6.1), and a type when the line ends first, whatever the name's case.
 - **What it names.** Any type a parameter takes: a primitive, a `list`, `map` or `result`, a `T?`, a proc type, a struct, an enum, a schema, an `afkd` or agent type such as `afkd.Run` or `claude.Agent[Verdict]`, a plugin's handle type, another package's type, `shared.Step`, or another alias. It is judged as the type written out: a handle type its plugin does not declare is the error a parameter's would be (§2.10), and `afkd.Scope`, valid only after `with`, cannot be aliased.
-- **The same type.** An alias is the type it names: a value of the one is a value of the other everywhere, in both directions. `retry` fits `Step` as it fits the type written out, and a `list[str]` fits `Paths`, a `Paths` a `list[str]`. An alias goes wherever a type is written: a parameter, a return, an annotated local, a struct or schema field, a list or map item, a `T?`, a proc type, `json.decode`'s type argument (§14.10) and an agent's reply type, `claude.agent[Verdict](…)` (§7.4).
+- **The same type.** An alias is the type it names: a value of the one is a value of the other everywhere, in both directions. `retry` fits `Step` as it fits the type written out, and a `list[str]` fits `Paths`, a `Paths` a `list[str]`. An alias goes wherever a type is written: a parameter, a return, an annotated local, a struct or schema field, a list or map item, a `T?`, a proc type, `json.decode`'s type, `json.decode[Paths](text)` (§14.10), and an agent's reply type, `claude.agent[Verdict](…)` (§7.4).
 - **Structs and enums.** An alias of a struct or an enum builds and names it as the type does: with `Job :: Check`, `Job{ name: "lint", step: retry }` builds a `Check`, and with `Mood :: Verdict`, `Mood.approved` is `Verdict.approved`.
 - **A schema field.** A schema field typed by an alias of a proc type holds a proc value, as a struct field does. A code slot is written `name: proc(…)` (§5.4).
 - **Not a value.** An alias is a type, so it is never read as a value, called or assigned.
@@ -1527,7 +1527,7 @@ arg  = [ identifier '=' ] ( expr | type )
 - Procs, values of a proc type, agents, sessions, the prelude's functions, the std packages' functions and plugins' actions are callable. An agent or a session is called with its prompt, `critic(prompt)` (§7.3).
 - Arguments bind positionally, in order. A parameter declared with `~` is named-only, and a call passes it as `name=value`, without the `~`: `sh("make", timeout=5m)`. The `~` is the signature's; the `=` already says the argument is named. A named argument follows every positional one.
 - **No short form.** A local passed to the parameter of its own name is written whole, `timeout=timeout`, and `afkd fmt` keeps it so.
-- **A type argument.** One call takes a type as an argument: `json.decode(text, T)`, whose `T` is written as §2.1 writes a type, `Row`, `list[Row]`, `map[int]`, `list[Row?]` or `shared.Repo` (§14.10). It is positional, as every std parameter without `~` is. Tokens that read as a type to the argument's end and not as an expression, such as `list[Row?]` and `Row?`, are a type wherever they stand, and only `json.decode`'s second argument takes one. A name, a `list[…]` or `map[…]` of one, or one in parentheses reads as both, and there it is read by what each name names: a primitive type word, a struct, enum, schema or type alias (§2.14), a std or plugin type, or a name that names nothing is a type, the last an unknown one; a local, a parameter, `run`, a constant, a proc, a function, a package or a namespace is a value. So `json.decode(text, int)` decodes an int, and `json.decode(text, n)` is an error. `afkd fmt` prints a type argument as the type it is.
+- **A type argument.** One call takes a type, in brackets before its arguments, as an agent's reply type is written (§7.4): `json.decode[T](text)`, whose `T` is written as §2.1 writes a type, `Row`, `list[Row]`, `map[int]`, `list[Row?]` or `shared.Repo` (§14.10). A type is not a value, so no call takes one among its arguments: tokens there that read as a type and not as an expression, such as `list[Row?]` and `Row?`, are `a type is not a value`. Inside `json.decode`'s brackets every word is read as a parameter's type is, whatever local, parameter, constant or proc of that name is in scope, so `json.decode[list[str]](raw)` decodes a `list[str]` beside a local named `list`, and `json.decode[n](text)` is `unknown type "n"`. `afkd fmt` prints the brackets as the type they hold.
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as the proc it holds is, `step(dir)` or `c.run(dir)`: its positional arguments in order, its `~` ones by name, and a parameter its type marks `= _` left out at will, the proc filling it with its own default when the call runs (§2.7). A positional parameter's name is the type's own, `t` in `proc(c: str, t: int = _)`, and a call that fails through a value fails with a direct call's message, the callee named as written.
 - A call is an expression. A call that returns nothing stands only as a statement.
@@ -1573,8 +1573,9 @@ nightly :: proc() {
 - `expected str, found int`, for an argument of the wrong type, with a note at the parameter.
 - `<kind> "<name>" is not callable`, as in `constant "LIMIT" is not callable`, with the note `only procs, agents, sessions, prelude functions, std functions and plugin actions are called`. Hint: `remove the ( ) to read it: LIMIT`.
 - `<callee> returns 2 values, where one value is expected`. Hint: `destructure them first, one name per value: a, b := split(…)`.
-- `json.decode's second argument is a type, as in json.decode(text, list[Row])`, for a value there, the callee written as the file calls it, `j.decode` under `import "std:json" as j`. It stands beside the value's own error where it has one, such as `prelude function "len" is not a value`. Hint: `write a type, as a parameter's is written: str, Row, list[Row], map[int] or Row?`.
-- `a type is not a value`, for a type where a value goes, as in `len(list[int]?)`. Hint: `only json.decode takes a type, as its second argument: json.decode(text, list[Row])`, and for a `T?` ``?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes``.
+- `the brackets after json.decode hold the type it reads`, for brackets that spell no type, as in `json.decode[1](text)`, the callee written as the file calls it, `j.decode` under `import "std:json" as j`. Hint: `write a type, as in json.decode[list[Row]](text)`.
+- `json.decode has no type to read the text as`, for a call without brackets that is not the left side of a `??` giving a typed local its value, as in `rows := json.decode(text) ?? [ ]`, at the callee. Hint: `write it in brackets, json.decode[list[Row]](text), or give the local it goes to a type: rows: list[Row] = json.decode(text) ?? [ ]`.
+- `a type is not a value`, for a type where a value goes, as in `len(list[int]?)`. Hint: `only json.decode takes a type, in brackets: json.decode[list[Row]](text)`, and for a `T?` ``?? gives a fallback for nil; `T?` is an optional type, which only json.decode's brackets take``.
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
 - `plugin kanban has no action "<name>"`. Hint: `its actions are add_label, add_member, comment or move_to`, or the nearest.
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`, for a function read without a call. Hint: `call it: sh(…)`.
@@ -1667,7 +1668,7 @@ name   = identifier | '_'
 value  = expr | shell_value                                (§4.10)
 ```
 
-- `name := value` declares a local, typed by its value (§2.11). A local may hold an agent its value's call makes, `writer := claude.agent(model=model)` (§7.1). `name: T = value` declares one of type `T`, which the value must fit; `T` may be a `T?`, so `hint: str? = nil` is a local where `hint := nil` is an error. Either may take a `$` command as its value (§4.10).
+- `name := value` declares a local, typed by its value (§2.11). A local may hold an agent its value's call makes, `writer := claude.agent(model=model)` (§7.1). `name: T = value` declares one of type `T`, which the value must fit; `T` may be a `T?`, so `hint: str? = nil` is a local where `hint := nil` is an error. A `json.decode` without brackets on the left of a `??` in the value reads `T`, so `rows: list[Row] = json.decode(raw) ?? [ ]` decodes a `list[Row]` (§14.10). Either may take a `$` command as its value (§4.10).
 - `name: T` with no value is an error: a local needs a value. Only a plain name takes a type, so there is no typed destructuring.
 - Inside braces, `name :` on a line that reaches an `=` outside brackets is a typed local, so the braces are a block: `if ok { said: str = critic(task) ?? "" }`.
 - A local's name is new in its proc or slot: not declared earlier in the same block or an enclosing one, not a parameter, a loop variable, a declaration in scope or a top-level name of the package, and not a name the file imports.
@@ -2177,7 +2178,7 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 | `afkd.get_capacity` | `result[int, afkd.Daemon_Error]` |
 | `time.parse` | `result[time.Time, time.Error]` |
 | `int.from_str`, `float.from_str`, `bool.from_str` | `result[int, int.Error]`, `result[float, float.Error]`, `result[bool, bool.Error]` |
-| the `json` getters, `json.decode` | `result[str?, json.Error]` and the like (`nil` where the path reaches nothing), `result[list[str], json.Error]` for the list getters, `result[T, json.Error]` for `json.decode(text, T)` |
+| the `json` getters, `json.decode` | `result[str?, json.Error]` and the like (`nil` where the path reaches nothing), `result[list[str], json.Error]` for the list getters, `result[T, json.Error]` for `json.decode[T](text)` |
 | `re.match`, `re.find_all`, `re.replace` | `result[bool, re.Error]`, `result[list[str], re.Error]`, `result[str, re.Error]` |
 | `csv.decode`, `csv.decode_rows` | `result[list[map[str]], csv.Error]`, `result[list[list[str]], csv.Error]` |
 | `http.get`, `http.post`, `http.request` | `result[http.Response, http.Error]` |
@@ -6048,7 +6049,7 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 | `json.bool(text: str, path: str) -> result[bool?, json.Error]` | the same for a `bool` | no |
 | `json.strings(text: str, path: str) -> result[list[str], json.Error]` | the strings `path` reaches, in document order; or the error of why they cannot be read | no |
 | `json.ints(text: str, path: str) -> result[list[int], json.Error]` | the same for `int`s | no |
-| `json.decode(text: str, T) -> result[T, json.Error]` | the whole of `text` as a value of type `T`; or the error of where it falls short of `T` | no |
+| `json.decode[T](text: str) -> result[T, json.Error]` | the whole of `text` as a value of type `T`; or the error of where it falls short of `T` | no |
 | `json.encode(value, ~indent := false) -> str` | the JSON text of `value`, with no whitespace, or with `indent` two spaces per level and one member or item per line | no |
 
 - **Parsed on every call.** `text` is one JSON value (RFC 8259) with only whitespace around it. Each call parses it again, and nothing is kept between calls. Where an object repeats a key, the last one wins.
@@ -6062,9 +6063,10 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - **The error's `message`** says what went wrong, and its `path` is the path as the call was given it. The call gives it as its `.err`.
 - Each returns a result, read with `match` or `??` (§4.13).
 
-**Decoding.** `json.decode(text, T)` reads the whole of `text` as a value of `T`, so a loop over an array of objects reads each row whole rather than each field by its own path.
+**Decoding.** `json.decode[T](text)` reads the whole of `text` as a value of `T`, so a loop over an array of objects reads each row whole rather than each field by its own path.
 
-- **`T` is a type**, written as §2.1 writes one, as the call's second argument (§3.7): `Row`, `list[Row]`, `map[int]`, `list[Row?]`, `shared.Repo`. A value there is an error.
+- **`T` is a type**, written as §2.1 writes one, in brackets before the call's one argument, the text (§3.7): `Row`, `list[Row]`, `map[int]`, `list[Row?]`, `shared.Repo`. A word there is a type whatever local of that name is in scope, and brackets that spell no type are an error.
+- **Without brackets, `T` is the local's type.** A call that is the left side of a `??` in a typed local's value reads that local's type (§4.3), so `rows: list[Row] = json.decode(raw) ?? [ ]` decodes a `list[Row]` and `row: Row? = json.decode(raw) ?? nil` a `Row?`; in a chain `a ?? b ?? c` every operand but the last does, however it is parenthesized. A call with neither is an error: one assigned to a local already declared, returned, passed, or bound by `:=` or with no `??`.
 - **`T` is JSON data**, the set a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, a struct holding a list of itself included. Anything else is a load error. A schema (§5.4) is a settings type, so it is not one.
 - **The value is a `T`**, the `.ok` of a `result[T, json.Error]`, and where it falls short of `T` the call is an `.err`. For a `T` that is optional, as `Row?`, `null` gives `.ok(nil)`.
 - **All or nothing.** The first place the text falls short of `T` is the error, and no part of the value is kept. An object read as a struct holds each of its fields and no other key. A field of a `T?` type that is missing or `null` is `nil`. An `int` is a number written as an integer that fits in 64 bits, as `json.int` reads it, and an enum is a string that names one of its members. A member that carries values is read as a typed reply's is (§7.4): an object of its one key, holding its one value, or an object keyed `"0"`, `"1"` and on for several.
@@ -6081,7 +6083,7 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - **An `int`** is written whole. **A `float`** is written in the shortest form that reads back as the same number, always with a fraction or an exponent: `690.0`, `0.1`, `1e+21`.
 - **A string** is escaped as RFC 8259 asks and no further: `"` as `\"`, `\` as `\\`, the control characters as `\n`, `\t`, `\r`, `\b`, `\f` or `\u001f`. `/` and every character past ASCII, emoji included, stay as UTF-8.
 - **`indent`** is a `bool`. Left out or `false`, the text holds no whitespace at all. `indent=true` writes two spaces per level, one member or item per line, and `": "` after a key; an empty list or object stays `[]` or `{}`. Neither ends the text with a newline.
-- **It round-trips.** For every JSON data type `T` and value `v` of it, `json.decode(json.encode(v), T)` gives `v` back, floats included, bit for bit.
+- **It round-trips.** For every JSON data type `T` and value `v` of it, `json.decode[T](json.encode(v))` gives `v` back, floats included, bit for bit.
 - A call opens no node in the run tree.
 
 Over the text `t` of `{"items":[{"id":"6ac7…","seats":5},{"id":"b2","seats":null}],"total":690,"a.b":true}`:
@@ -6106,19 +6108,19 @@ With `Level :: enum { low, high }` and `Row :: struct { name: str, level: Level,
 
 | Call | Gives |
 | --- | --- |
-| `json.decode(r, list[Row])` | `.ok([ Row{ name: "Kia — 日本", level: .high, seats: 5 }, Row{ name: "VW", level: .low, seats: nil } ])` |
-| `json.decode(r, list[map[str]])` | `.err`: `[0]["seats"]`: `[0]["seats"] is a number, not a string` |
-| `json.decode("null", Row?)` | `.ok(nil)` |
-| `json.decode("null", Row)` | `.err`: `""`: `the document is null, not an object` |
-| `json.decode("{\"name\":\"a\",\"level\":\"low\"}", Row)` | `.ok(Row{ name: "a", level: .low, seats: nil })` |
-| `json.decode("{\"name\":\"a\",\"level\":\"low\",\"size\":3}", Row)` | `.err`: `size`: `size is not a field of Row` |
-| `json.decode("[{\"level\":\"low\"}]", list[Row])` | `.err`: `[0].name`: `[0].name is missing, not a string` |
-| `json.decode("[{\"name\":\"a\",\"level\":\"low\",\"seats\":1.5}]", list[Row])` | `.err`: `[0].seats`: `[0].seats is 1.5, not an int` |
-| `json.decode("\"urgent\"", Level)` | `.err`: `""`: `the document is "urgent", not one of "low", "high"` |
-| `json.decode("{\"failed\":{\"0\":\"red\",\"1\":101}}", Build)` | `.ok(Build.failed("red", 101))`, with `Build :: enum { queued, running(int), failed(str, int) }` |
-| `json.decode("{\"failed\":{\"0\":\"red\"}}", Build)` | `.err`: `failed.1`: `failed.1 is missing, not an int` |
-| `json.decode("\"merge\"", Build)` | `.err`: `""`: `the document is "merge", not "queued", or an object keyed by "running" or "failed"` |
-| `json.decode("[1, 2", list[int])` | `.err`: `""`: `invalid JSON: EOF while parsing a list at line 1 column 5` |
+| `json.decode[list[Row]](r)` | `.ok([ Row{ name: "Kia — 日本", level: .high, seats: 5 }, Row{ name: "VW", level: .low, seats: nil } ])` |
+| `json.decode[list[map[str]]](r)` | `.err`: `[0]["seats"]`: `[0]["seats"] is a number, not a string` |
+| `json.decode[Row?]("null")` | `.ok(nil)` |
+| `json.decode[Row]("null")` | `.err`: `""`: `the document is null, not an object` |
+| `json.decode[Row]("{\"name\":\"a\",\"level\":\"low\"}")` | `.ok(Row{ name: "a", level: .low, seats: nil })` |
+| `json.decode[Row]("{\"name\":\"a\",\"level\":\"low\",\"size\":3}")` | `.err`: `size`: `size is not a field of Row` |
+| `json.decode[list[Row]]("[{\"level\":\"low\"}]")` | `.err`: `[0].name`: `[0].name is missing, not a string` |
+| `json.decode[list[Row]]("[{\"name\":\"a\",\"level\":\"low\",\"seats\":1.5}]")` | `.err`: `[0].seats`: `[0].seats is 1.5, not an int` |
+| `json.decode[Level]("\"urgent\"")` | `.err`: `""`: `the document is "urgent", not one of "low", "high"` |
+| `json.decode[Build]("{\"failed\":{\"0\":\"red\",\"1\":101}}")` | `.ok(Build.failed("red", 101))`, with `Build :: enum { queued, running(int), failed(str, int) }` |
+| `json.decode[Build]("{\"failed\":{\"0\":\"red\"}}")` | `.err`: `failed.1`: `failed.1 is missing, not an int` |
+| `json.decode[Build]("\"merge\"")` | `.err`: `""`: `the document is "merge", not "queued", or an object keyed by "running" or "failed"` |
+| `json.decode[list[int]]("[1, 2")` | `.err`: `""`: `invalid JSON: EOF while parsing a list at line 1 column 5` |
 
 With the same `Level`, `Row` and `Build`, and `row := Row{ name: "Kia — 日本", level: .high, seats: nil }`:
 
@@ -6189,7 +6191,7 @@ catalog :: service(manual) {
       .err(e) => fail("catalog: #{e.message}")
     }
     rows: list[Row] = [ ]
-    match json.decode(page.stdout, list[Row]) {
+    match json.decode[list[Row]](page.stdout) {
       .ok(decoded) => rows = decoded
       .err(err) => fail("catalog: #{err.path}: #{err.message}")
     }
@@ -6243,10 +6245,10 @@ catalog :: service(manual) {
 - `std namespace json has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `json.decod`, or else `its members are string, int, float, bool, strings, ints, decode and encode`.
 - `json is not imported in this file` (§12.5).
 - `json.decode reads JSON data, not a duration`, and for a struct's field `json.decode reads JSON data, and Row.when is a duration`, at the type. Hint: `declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
-- `json.decode's second argument is a type, as in json.decode(text, list[Row])`, for a value there (§3.7). Hint: `write a type, as a parameter's is written: str, Row, list[Row], map[int] or Row?`.
-- `missing argument T of json.decode`, for `json.decode(text)`.
-- `unknown type "Rwo"`, for a type argument that names nothing. Hint: `did you mean "Row"?`, as for any written type (§2.1).
-- `T is positional`, for `json.decode(text, T=list[Row])`. Hint: `pass it without the name: list[Row]`.
+- `the brackets after json.decode hold the type it reads`, for brackets that spell no type, as in `json.decode[1](text)` (§3.7). Hint: `write a type, as in json.decode[list[Row]](text)`.
+- `json.decode has no type to read the text as`, for a call without brackets whose value goes to no typed local through `??`, as in `rows := json.decode(text) ?? [ ]` or `r: result[Row, json.Error] = json.decode(text)`, at the callee. Hint: `write it in brackets, json.decode[list[Row]](text), or give the local it goes to a type: rows: list[Row] = json.decode(text) ?? [ ]`.
+- `unknown type "Rwo"`, for a type in the brackets that names nothing, and `unknown type "n"` for a local's name there. Hint: `did you mean "Row"?`, as for any written type (§2.1).
+- `json.decode takes 1 positional argument`, for a second argument, as in `json.decode(text, list[Row])`. Hint: `remove the extra argument`.
 - `json.encode writes JSON data, not a duration`, and for a struct's field `json.encode writes JSON data, and Row.when is a duration`, at the value. Hint: `declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `fail never returns, so it has no value to bind`, for `json.encode(fail("…"))`. Hint: `call it on a line of its own: fail("…")`.
 - `2 names, but json.encode(row) gives 1 value`, for `text, err := json.encode(row)`. Hint: `give one name per value; _ drops one`.

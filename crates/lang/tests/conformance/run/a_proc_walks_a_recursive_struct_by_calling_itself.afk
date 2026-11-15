@@ -34,7 +34,7 @@ render :: proc(tree: Tree, depth: int) -> str {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    match json.decode(DOC, Tree) {
+    match json.decode[Tree](DOC) {
       .ok(tree) => {
         $ echo #{count(tree)}
         $ echo #{render(tree, 0)}

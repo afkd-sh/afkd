@@ -190,27 +190,21 @@ fn no_case_or_spec_fence_ends_a_proc_on_a_return_fmt_drops() {
 
 #[test]
 fn fmt_keeps_a_type_argument_as_written() {
-    // A type passed as an argument (§3.7) prints as the type it is, and an expression that
+    // A type in a call's brackets (§3.7) prints as the type it is, and an expression that
     // spells one prints as the expression, either way a type once more when read again.
     let before = "import \"std:json\" as j\n\nmain :: proc(args: list[str]) {\n  \
-                  a := j.decode(args[0],list[ Row? ])\n  \
-                  b := j.decode(args[0], map[ int ])\n  \
-                  c := j.decode(args[0], shared.Repo)\n  \
-                  d := j.decode(args[0], ( Row )?)\n  \
-                  e := j.decode(args[0], T = map[list[Row]]?)\n}\n";
+                  a := j.decode[ list[ Row? ] ](args[0])\n  \
+                  b := j.decode[map[ int ]](args[0])\n  \
+                  c := j.decode[shared.Repo](args[0])\n  \
+                  d := j.decode[( Row )?](args[0])\n}\n";
     let after = "import \"std:json\" as j\n\nmain :: proc(args: list[str]) {\n  \
-                 a := j.decode(args[0], list[Row?])\n  \
-                 b := j.decode(args[0], map[int])\n  \
-                 c := j.decode(args[0], shared.Repo)\n  \
-                 d := j.decode(args[0], Row?)\n  \
-                 e := j.decode(args[0], T=map[list[Row]]?)\n}\n";
+                 a := j.decode[list[Row?]](args[0])\n  \
+                 b := j.decode[map[int]](args[0])\n  \
+                 c := j.decode[shared.Repo](args[0])\n  \
+                 d := j.decode[Row?](args[0])\n}\n";
     assert_format(before, after);
     let tree = tree(after);
-    for ty in [
-        "<type list[Row?]>",
-        "<type Row?>",
-        "T=<type map[list[Row]]?>",
-    ] {
+    for ty in ["[<type list[Row?]>]", "[<type Row?>]"] {
         assert!(tree.contains(ty), "{ty} in {tree}");
     }
 }

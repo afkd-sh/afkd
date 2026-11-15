@@ -162,7 +162,7 @@ site :: service(manual) {
     mood := Mood.yes
     picked := steps(CHECKS + [ job ], MOODS, [ ], places={ staging: staging })
     ok := maybe(retry, nil) && maybe(nil, [ "a" ]) && apply(try_step)
-    decoded := json.decode("[\"a\"]", Paths) ?? [ ]
+    decoded := json.decode[Paths]("[\"a\"]") ?? [ ]
     verdict := asked(judge)
     $ echo "#{n} #{first} #{job.name} #{mood == Verdict.yes} #{len(picked)} #{ok}"
     $ echo "#{each_dir(count_dirs)} #{len(decoded)} #{verdict == mood} #{run_id(run)}"

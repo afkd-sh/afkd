@@ -9176,7 +9176,7 @@ Level :: enum { low, high }
 Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[int] }
 
 show_rows :: proc(text: str) -> str {
-  match json.decode(text, list[Seat_Row]) {
+  match json.decode[list[Seat_Row]](text) {
     .ok(rows) => {
       out := "#{len(rows)}:"
       for row in rows {
@@ -9269,14 +9269,14 @@ fn json_encode_writes_text_and_round_trips() {
     // the language makes it, over a value only a process hands a run.
     let h = Harness::new(
         r#"rows: list[Seat_Row] = [ ]
-match json.decode((sh("cat rows.json") ?? fail("no output")).stdout, list[Seat_Row]) {
+match json.decode[list[Seat_Row]]((sh("cat rows.json") ?? fail("no output")).stdout) {
   .ok(decoded) => rows = decoded
   .err(err) => fail(err.message)
 }
 row := rows[0]
 $ echo #{json.encode(row)}
 $ echo #{json.encode(row, indent=true)}
-back := json.decode(json.encode(rows), list[Seat_Row]) ?? [ ]
+back := json.decode[list[Seat_Row]](json.encode(rows)) ?? [ ]
 $ echo #{back == rows} #{json.encode([1.5, 690.0])}"#,
         SHOW_ENCODED,
     );

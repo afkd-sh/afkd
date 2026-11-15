@@ -11,6 +11,6 @@ shout :: proc(words: list[str], sep: str) -> str {
 
 main :: proc(args: list[str]) {
   name: str? = str.trim("  Zoë — 日本 ✓  ")
-  title := json.decode(args[0], str) ?? shout([ "夜間", name ?? "" ], " · ")
+  title := json.decode[str](args[0]) ?? shout([ "夜間", name ?? "" ], " · ")
   _ = str.contains(title, "日本")
 }

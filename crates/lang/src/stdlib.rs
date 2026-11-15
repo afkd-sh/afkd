@@ -95,9 +95,7 @@ enum StdTy {
     Number,
     /// A `list[int]` or a `list[float]`.
     Numbers,
-    /// A type written as the argument (§3.7): `json.decode`'s `T`.
-    TypeArg,
-    /// A value of the type the call's `TypeArg` argument names.
+    /// A value of the type the call's brackets name (§3.7): `json.decode[T]`'s `T`.
     Decoded,
     /// A value that is JSON data (§7.4): `json.encode`'s `value`.
     JsonData,
@@ -136,7 +134,6 @@ impl StdTy {
             Self::Argv => ParamTy::Argv,
             Self::Number => ParamTy::Number,
             Self::Numbers => ParamTy::Numbers,
-            Self::TypeArg => ParamTy::Type,
             Self::JsonData => ParamTy::JsonData,
             Self::ServiceName => ParamTy::ServiceName,
             Self::LaneName => ParamTy::LaneName,
@@ -195,7 +192,6 @@ impl StdTy {
             | Self::Argv
             | Self::Number
             | Self::Numbers
-            | Self::TypeArg
             | Self::Decoded
             | Self::JsonData
             | Self::Proc
@@ -374,19 +370,8 @@ impl StdFn {
         }
     }
 
-    /// Its type parameter (§3.7), as its place among the positional parameters and its
-    /// name: `json.decode`'s `T`.
-    pub(crate) fn type_param(&self) -> Option<(usize, &'static str)> {
-        self.params
-            .iter()
-            .filter(|p| !p.named_only)
-            .enumerate()
-            .find(|(_, p)| matches!(p.ty, StdTy::TypeArg))
-            .map(|(index, p)| (index, p.name))
-    }
-
-    /// Whether it takes a type as an argument (§3.7) and returns a value of it:
-    /// `json.decode` (§14.10).
+    /// Whether it takes a type in brackets before its arguments (§3.7) and returns a value
+    /// of it: `json.decode[T](text)` (§14.10).
     pub(crate) fn takes_a_type(&self) -> bool {
         matches!(self.ret, Some(StdTy::Decoded))
     }
@@ -1328,7 +1313,7 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("json"),
             "decode",
-            &[pos("text", StdTy::Str), pos("T", StdTy::TypeArg)],
+            &[pos("text", StdTy::Str)],
             Some(StdTy::Decoded),
             "the whole of `text` as a value of type `T`; or the error of where it falls short \
              of `T`",
@@ -2663,25 +2648,20 @@ mod tests {
     }
 
     #[test]
-    fn json_decode_takes_text_and_a_type() {
+    fn json_decode_takes_a_type_and_its_text() {
         let decode = lookup(Some("json"), "decode").unwrap();
         assert!(decode.takes_a_type());
-        assert_eq!(decode.type_param(), Some((1, "T")));
         let sig = decode.signature();
         assert_eq!(sig.rets, [result(Type::Unknown, "json")]);
         let shapes: Vec<_> = sig.params.iter().map(shape).collect();
         assert_eq!(
             shapes,
-            [
-                ("text", Some(&Type::String), false, Presence::Required),
-                ("T", None, false, Presence::Required),
-            ]
+            [("text", Some(&Type::String), false, Presence::Required),]
         );
-        assert!(matches!(sig.params[1].ty, ParamTy::Type));
         // No other function takes a type.
         let typed: Vec<_> = FUNCTIONS
             .iter()
-            .filter(|f| f.takes_a_type() || f.type_param().is_some())
+            .filter(|f| f.takes_a_type())
             .map(|f| (f.ns, f.name))
             .collect();
         assert_eq!(typed, [(Some("json"), "decode")]);

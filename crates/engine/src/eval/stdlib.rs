@@ -364,7 +364,7 @@ impl Evaluator<'_, '_> {
         })))
     }
 
-    /// `json.decode(text, T)`'s result (§14.10): `.ok` of the text as a value of `shape`, the
+    /// `json.decode[T](text)`'s result (§14.10): `.ok` of the text as a value of `shape`, the
     /// shape of `T`; or `.err` of the `json.Error` of where it falls short, whose `path` is that
     /// place, `""` for the root and the text itself.
     pub(super) fn json_decode(

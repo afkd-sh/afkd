@@ -607,7 +607,7 @@ pub enum Expr {
     Agent(Box<MadeAgent>),
     /// `env.get(name)`, read when evaluated (§14.6): `nil` when the variable is unset.
     EnvGet(Box<Self>),
-    /// `json.decode(text, T)` (§14.10): the whole text decoded into `T`'s shape, which the
+    /// `json.decode[T](text)` (§14.10): the whole text decoded into `T`'s shape, which the
     /// checker took from the type the call names, so no expression stands for a type.
     JsonDecode {
         /// The JSON text.

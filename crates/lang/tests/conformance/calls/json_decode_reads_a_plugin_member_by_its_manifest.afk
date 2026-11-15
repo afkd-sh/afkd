@@ -1,14 +1,14 @@
 // case: fail
 // spec: 14.10, 16.3
-// A plugin's member passed for json.decode's type is read by the plugin's manifest: an
-// action is a value, a handle type is a type that is not JSON data, and a name the
-// manifest does not declare is its undeclared handle type.
+// A plugin's member in json.decode's brackets is read by the plugin's manifest, as a
+// parameter's type is: an action is no handle type, a handle type is a type that is not
+// JSON data, and a name the manifest does not declare is its undeclared handle type.
 import "std:json"
 import "@test/kanban"
 
 main :: proc(args: list[str]) {
   t := args[0]
-  _ = json.decode(t, kanban.move_to) // error: kanban.move_to is an action of plugin kanban, not a value // hint: call it: kanban.move_to(…) // error: json.decode's second argument is a type, as in json.decode(text, list[Row])
-  _ = json.decode(t, kanban.Card) // error: json.decode reads JSON data, not a kanban.Card
-  _ = json.decode(t, kanban.Crad) // error: plugin kanban has no handle type "Crad" // hint: did you mean "kanban.Card"?
+  _ = json.decode[kanban.move_to](t) // error: plugin kanban has no handle type "move_to" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
+  _ = json.decode[kanban.Card](t) // error: json.decode reads JSON data, not a kanban.Card
+  _ = json.decode[kanban.Crad](t) // error: plugin kanban has no handle type "Crad" // hint: did you mean "kanban.Card"?
 }

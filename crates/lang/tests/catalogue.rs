@@ -2354,16 +2354,15 @@ fn cases() -> Vec<Case> {
             "invalid separator \";;\": the separator is one character other than a quote or a line break",
             "import \"std:csv\"\n\ngo :: proc(text: str) -> int {\n  return len(csv.decode_rows(text, sep=\";;\") ?? [ ])\n}\n",
         ),
-        case(
-            "check/type_argument_is_a_value",
-            "json.decode's second argument is a type, as in json.decode(text, list[Row])",
-            &[
-                (
-                    D,
-                    "import \"std:json\"\nimport \"shared\"\n\ngo :: proc(text: str, n: int) {\n  a := json.decode(text, n)\n  b := json.decode(text, len)\n  c := json.decode(text, shared.LIMIT)\n}\n",
-                ),
-                ("shared/shared.afk", "LIMIT :: 50\n"),
-            ],
+        main_case(
+            "check/decode_brackets_not_a_type",
+            "the brackets after json.decode hold the type it reads",
+            "import \"std:json\"\n\ngo :: proc(text: str) {\n  rows := json.decode[1](text)\n}\n",
+        ),
+        main_case(
+            "check/decode_has_no_type",
+            "json.decode has no type to read the text as",
+            "import \"std:json\"\n\ngo :: proc(text: str) {\n  rows := json.decode(text) ?? [ ]\n}\n",
         ),
         main_case(
             "check/type_is_not_a_value",
@@ -2373,7 +2372,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/decode_not_json_data",
             "json.decode reads JSON data, and Row.when is a duration",
-            "import \"std:json\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(text: str) {\n  rows := json.decode(text, list[Row])\n  d := json.decode(text, duration)\n}\n",
+            "import \"std:json\"\n\nRow :: struct { name: str, when: duration }\n\ngo :: proc(text: str) {\n  rows := json.decode[list[Row]](text)\n  d := json.decode[duration](text)\n}\n",
         ),
         main_case(
             "check/encode_not_json_data",
@@ -3236,7 +3235,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 436;
+const SITES: usize = 437;
 
 #[test]
 fn the_catalogue_covers_every_site() {

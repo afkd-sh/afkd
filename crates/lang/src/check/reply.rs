@@ -2,19 +2,18 @@
 //! `claude.agent[T](…)` names JSON data, on a kind whose CLI takes a schema, and its shape
 //! is what the IR hands the engine to decode a reply with. The `[T]` of a written agent,
 //! session or reply type, `claude.Agent[T]`, is judged here too, and so are the type
-//! `json.decode(text, T)` reads its text as and the type of the value `json.encode(value)`
+//! `json.decode[T](text)` reads its text as and the type of the value `json.encode(value)`
 //! writes (§14.10), whose shapes are a reply's.
 
-use super::{key, worker_types, Checker, PluginOf, Scope, VALUE};
+use super::{key, Checker, Scope};
 use crate::agent;
-use crate::ast::{self, AgentCallee, Arg, DeclValue, Definition, Expr, QName};
+use crate::ast::{self, AgentCallee, DeclValue, Definition, Expr, QName};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
 use crate::parser::reply_not_a_type;
 use crate::reply::{
     member_lines, ReplyEnum, ReplyShape, ReplyStruct, Shape, ShapeField, ShapeMember,
 };
-use crate::resolve::TypeArg;
 use crate::types::{article, show_types, with_article as a, AgentKind, EnumType, Type};
 
 /// How a reply's error names what must be JSON data.
@@ -109,7 +108,7 @@ impl<'a> Checker<'a> {
             return Type::String;
         };
         let resolved = self.resolved;
-        let Some(TypeArg::Type(ret)) = resolved.type_args.get(&(file, reply.span)) else {
+        let Some(ret) = resolved.type_args.get(&(file, reply.span)) else {
             if !matches!(reply.kind, ast::ExprKind::Error) {
                 let shown = self.text(file, made.callee);
                 self.push(file, reply_not_a_type(reply.span, shown));
@@ -172,95 +171,64 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The type `arg`, passed for a type parameter of the call written `shown` (§3.7),
-    /// names, as the resolver read it; `Unknown` for a value, which is reported, and for a
-    /// failed import, which is reported already.
-    pub(super) fn type_argument(&mut self, sc: &mut Scope<'a>, arg: &'a Arg, shown: &str) -> Type {
-        let read = self.resolved.type_args.get(&(sc.file, arg.value.span));
-        match read {
-            Some(TypeArg::Type(ty)) if !self.plugin_member_value(sc.file, ty) => {
-                // A fault inside the type is the one to fix first, so the whole type is
-                // judged only once nothing in it is reported.
-                let before = self.diags.len();
-                self.written_type_faults(sc.file, ty);
-                if self.diags.len() > before {
-                    return Type::Unknown;
-                }
-                return self.written_type(sc.file, ty);
-            }
-            Some(_) => {
-                self.expr(sc, &arg.value, None, VALUE);
-                self.push(
-                    sc.file,
-                    Diagnostic::error(
-                        arg.value.span,
-                        format!(
-                            "{shown}'s second argument is a type, as in {shown}(text, list[Row])"
-                        ),
-                    )
-                    .hint(
-                        "write a type, as a parameter's is written: str, Row, list[Row], \
-                         map[int] or Row?",
-                    ),
-                );
-            }
-            None => {
-                self.expr(sc, &arg.value, None, VALUE);
-            }
-        }
-        Type::Unknown
-    }
-
-    /// Whether `ty`, written in `file`, is a member of a provider plugin that its manifest
-    /// declares as an action, withable, trigger kind or worker kind, and not as a type: a
-    /// value, which the resolver cannot tell without the manifest.
-    fn plugin_member_value(&self, file: FileId, ty: &ast::Type) -> bool {
-        let ast::TypeKind::Named(QName { segments, .. }) = &ty.kind else {
-            return false;
-        };
-        let [plugin, member] = segments.as_slice() else {
-            return false;
-        };
-        let Some(PluginOf {
-            install, schema, ..
-        }) = self.plugin_of(file, &plugin.name)
-        else {
-            return false;
-        };
-        let name = &member.name;
-        let typed = name == "Error"
-            || schema.handles.contains_key(name)
-            || worker_types(install, schema).iter().any(|(n, _)| n == name);
-        let valued = schema.actions.contains_key(name)
-            || schema.withables.contains_key(name)
-            || schema.triggers.contains_key(name)
-            || schema.workers.contains_key(name);
-        valued && !typed
-    }
-
-    /// Checks `ty`, the type the call written `shown`, its callee at `callee` of `file`,
-    /// decodes into (§14.10): JSON data, as a reply's type is, whose shape is kept for the
-    /// IR by the callee. A misfit is reported at `arg`, the type's argument.
-    pub(super) fn decode_target(
+    /// The type the call written `shown`, its callee at `callee` and the whole of it with its
+    /// brackets at `whole`, reads its text as (§14.10): the type in `bracket`, or without
+    /// brackets the declared type of the local it goes to through `??`, checked and its shape
+    /// kept for the IR by `whole`; with neither an error, and `Unknown`.
+    pub(super) fn decode_type(
         &mut self,
         file: FileId,
+        whole: Span,
         callee: Span,
-        arg: &Expr,
+        bracket: Option<&Expr>,
         shown: &str,
-        ty: &Type,
-    ) {
+    ) -> Type {
+        let (ty, at) = if let Some(index) = bracket {
+            (self.type_argument(file, index), index.span)
+        } else if let Some(declared) = self.decode_into.get(&(file, whole)) {
+            (declared.clone(), callee)
+        } else {
+            self.push(
+                file,
+                Diagnostic::error(callee, format!("{shown} has no type to read the text as")).hint(
+                    format!(
+                        "write it in brackets, {shown}[list[Row]](text), or give the local it \
+                         goes to a type: rows: list[Row] = {shown}(text) ?? [ ]"
+                    ),
+                ),
+            );
+            return Type::Unknown;
+        };
         let mut defs = Defs::default();
-        match self.shape(ty, &mut defs) {
+        match self.shape(&ty, &mut defs) {
             Ok(root) => {
-                let shape = defs.into_reply(ty, root);
-                self.decode_shapes.insert((file, callee), shape);
+                let shape = defs.into_reply(&ty, root);
+                self.decode_shapes.insert((file, whole), shape);
             }
-            Err(Misfit::Data(at)) => {
+            Err(Misfit::Data(misfit)) => {
                 let lead = format!("{shown} reads");
-                self.push(file, not_data(&lead, arg.span, at, ty));
+                self.push(file, not_data(&lead, at, misfit, &ty));
             }
             Err(Misfit::Unknown) => {}
         }
+        ty
+    }
+
+    /// The type `index`, the brackets of a call that takes a type (§3.7), names, as the
+    /// resolver read it; `Unknown` for brackets that spell no type and for a failed import,
+    /// each reported already, and for a type with a fault inside it, which is reported.
+    fn type_argument(&mut self, file: FileId, index: &Expr) -> Type {
+        let Some(ty) = self.resolved.type_args.get(&(file, index.span)) else {
+            return Type::Unknown;
+        };
+        // A fault inside the type is the one to fix first, so the whole type is judged only
+        // once nothing in it is reported.
+        let before = self.diags.len();
+        self.written_type_faults(file, ty);
+        if self.diags.len() > before {
+            return Type::Unknown;
+        }
+        self.written_type(file, ty)
     }
 
     /// Checks `ty`, the type of `arg`, the value the call written `shown`, its callee at

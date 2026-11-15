@@ -2139,40 +2139,33 @@ daemon.afk:4:40: error: invalid separator ";;": the separator is one character o
   return len(csv.decode_rows(text, sep=";;") ?? [ ])
                                        ^^^^
   hint: write one character, such as ";" or "\t"
-== check/type_argument_is_a_value ==
-daemon.afk:5:26: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
-  a := json.decode(text, n)
-                         ^
-  hint: write a type, as a parameter's is written: str, Row, list[Row], map[int] or Row?
-daemon.afk:6:26: error: prelude function "len" is not a value
-  b := json.decode(text, len)
-                         ^^^
-  hint: call it: len(…)
-daemon.afk:6:26: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
-  b := json.decode(text, len)
-                         ^^^
-  hint: write a type, as a parameter's is written: str, Row, list[Row], map[int] or Row?
-daemon.afk:7:26: error: json.decode's second argument is a type, as in json.decode(text, list[Row])
-  c := json.decode(text, shared.LIMIT)
-                         ^^^^^^^^^^^^
-  hint: write a type, as a parameter's is written: str, Row, list[Row], map[int] or Row?
+== check/decode_brackets_not_a_type ==
+daemon.afk:4:23: error: the brackets after json.decode hold the type it reads
+  rows := json.decode[1](text)
+                      ^
+  hint: write a type, as in json.decode[list[Row]](text)
+== check/decode_has_no_type ==
+daemon.afk:4:11: error: json.decode has no type to read the text as
+  rows := json.decode(text) ?? [ ]
+          ^^^^^^^^^^^
+  hint: write it in brackets, json.decode[list[Row]](text), or give the local it goes to a type: rows: list[Row] = json.decode(text) ?? [ ]
 == check/type_is_not_a_value ==
 daemon.afk:4:14: error: a type is not a value
   return len(list[Row]?) + len(list[Row?])
              ^^^^^^^^^^
-  hint: ?? gives a fallback for nil; `T?` is an optional type, which only json.decode's second argument takes
+  hint: ?? gives a fallback for nil; `T?` is an optional type, which only json.decode's brackets take
 daemon.afk:4:32: error: a type is not a value
   return len(list[Row]?) + len(list[Row?])
                                ^^^^^^^^^^
-  hint: only json.decode takes a type, as its second argument: json.decode(text, list[Row])
+  hint: only json.decode takes a type, in brackets: json.decode[list[Row]](text)
 == check/decode_not_json_data ==
-daemon.afk:6:29: error: json.decode reads JSON data, and Row.when is a duration
-  rows := json.decode(text, list[Row])
-                            ^^^^^^^^^
+daemon.afk:6:23: error: json.decode reads JSON data, and Row.when is a duration
+  rows := json.decode[list[Row]](text)
+                      ^^^^^^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-daemon.afk:7:26: error: json.decode reads JSON data, not a duration
-  d := json.decode(text, duration)
-                         ^^^^^^^^
+daemon.afk:7:20: error: json.decode reads JSON data, not a duration
+  d := json.decode[duration](text)
+                   ^^^^^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/encode_not_json_data ==
 daemon.afk:6:22: error: json.encode writes JSON data, and Row.when is a duration

@@ -68,7 +68,7 @@ site :: service(manual) {
     names: list[str] = owners_of(repo)
     lane: result[int, str] = lane_of(names[0])
     raw := "[{\"path\": \"a.rs\", \"reason\": \"🦀\"}]"
-    rows := json.decode(raw, list[Bad_File]) ?? [ ]
+    rows := json.decode[list[Bad_File]](raw) ?? [ ]
     match lane {
       .ok(n) => io.println("lane #{n}, #{len(rows)} rows, #{count(finder)} files")
       .err(e) => io.println("✗ #{e}")

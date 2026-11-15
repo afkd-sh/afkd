@@ -158,18 +158,19 @@ fn section<'a>(
 /// `fs.read_file(path: str) -> result[str, fs.Error]`. A function that returns nothing
 /// writes no arrow, and one that never returns `-> !`; one whose type is taken from its
 /// collection writes `list[T]`, one that returns the number it was given writes `int or
-/// float`, one that returns a value of the type it was given writes `T`, an agent's session,
-/// which replies as the agent it was given does, writes `[T]` on both, `fn.partial`, which
-/// sets parameters of its proc by name, writes `param=value, …` and a `proc(…)`, and an `fn`
-/// function writes its list, procs and return in their letters, `list[T]`, `proc(x: T) ->
-/// U`, `T?`.
+/// float`, one that takes a type in brackets writes `[T]` after its name and returns `T`, an
+/// agent's session, which replies as the agent it was given does, writes `[T]` on both,
+/// `fn.partial`, which sets parameters of its proc by name, writes `param=value, …` and a
+/// `proc(…)`, and an `fn` function writes its list, procs and return in their letters,
+/// `list[T]`, `proc(x: T) -> U`, `T?`.
 fn written(f: &StdFn) -> String {
     // `fn.partial` sets any of its proc's parameters by name.
     if f.binds_a_proc() {
         return format!("{}(p, param=value, …) -> proc(…)", qualified(f));
     }
     let params: Vec<String> = f.params.iter().map(|p| written_param(f, p)).collect();
-    let mut text = format!("{}({})", qualified(f), params.join(", "));
+    let brackets = if f.takes_a_type() { "[T]" } else { "" };
+    let mut text = format!("{}{brackets}({})", qualified(f), params.join(", "));
     if let Some(ret) = f.ret.and_then(StdTy::higher_written) {
         let _ = write!(text, " -> {ret}");
         return text;
@@ -277,7 +278,8 @@ mod tests {
                 heading = h;
             } else if let Some(row) = line.strip_prefix("| `") {
                 rows += 1;
-                let name = row.split('(').next().unwrap();
+                // A name ends at its call's `(`, or at the `[T]` of one that takes a type.
+                let name = row.split(['(', '[']).next().unwrap();
                 let f = match name.split_once('.') {
                     Some((ns, name)) => find(Some(ns), name, crate::agent::fixture()),
                     None => find(None, name, crate::agent::fixture()),
@@ -382,7 +384,7 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("json"), "decode"),
-            "json.decode(text: str, T) -> result[T, json.Error]"
+            "json.decode[T](text: str) -> result[T, json.Error]"
         );
         assert_eq!(
             written_as(Some("json"), "encode"),

@@ -30,7 +30,7 @@ first :: proc(names: List) -> str { // error: List is list now // hint: write li
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     raw := "[\"夜間\", \"Zoë 🦀\"]"
-    all := json.decode(raw, List[str]) ?? [ ] // error: List is list now // hint: write list
+    all := json.decode[List[str]](raw) ?? [ ] // error: List is list now // hint: write list
     every: Paths = all
     list := every
     map := { "夜間": count(list) }

@@ -352,6 +352,9 @@ struct Checker<'a> {
     made_agents: HashMap<(FileId, Span), Span>,
     /// The shape of the type each `json.decode` call names, by the callee's file and span.
     decode_shapes: HashMap<(FileId, Span), ReplyShape>,
+    /// The type each `json.decode` written without brackets reads, the declared type of the
+    /// local it goes to through `??` (§14.10), by the callee's file and span.
+    decode_into: HashMap<(FileId, Span), Type>,
     /// The shape of the value each `json.encode` call writes, by the callee's file and span.
     encode_shapes: HashMap<(FileId, Span), ReplyShape>,
     /// The callee of each member build, by file and span, with the member's name.
@@ -799,6 +802,7 @@ impl<'a> Checker<'a> {
             agent_replies: HashMap::new(),
             made_agents: HashMap::new(),
             decode_shapes: HashMap::new(),
+            decode_into: HashMap::new(),
             encode_shapes: HashMap::new(),
             member_calls: HashMap::new(),
             tools: HashMap::new(),
@@ -2540,6 +2544,7 @@ impl<'a> Checker<'a> {
             } => {
                 self.written_type_faults(sc.file, ty);
                 let declared = self.written_type(sc.file, ty);
+                self.decodes_into(sc, value, &declared, true);
                 let why = Why::Declared {
                     what: format!("local {}", name.name),
                     at: (sc.file, ty.span),
@@ -3692,12 +3697,9 @@ impl<'a> Checker<'a> {
                 let hint = match ty.kind {
                     ast::TypeKind::Optional(_) => {
                         "?? gives a fallback for nil; `T?` is an optional type, which only \
-                         json.decode's second argument takes"
+                         json.decode's brackets take"
                     }
-                    _ => {
-                        "only json.decode takes a type, as its second argument: \
-                         json.decode(text, list[Row])"
-                    }
+                    _ => "only json.decode takes a type, in brackets: json.decode[list[Row]](text)",
                 };
                 self.push(
                     sc.file,
@@ -4723,8 +4725,9 @@ impl<'a> Checker<'a> {
             self.expect(sc, rhs, &base, VALUE, Why::Plain);
             base
         } else if base == Type::Unknown {
-            // A `fail(…)` fallback still gives nothing to type what is already reported.
-            match self.expr(sc, rhs, expected, VALUE) {
+            // A `fail(…)` fallback still gives nothing to type what is already reported, and
+            // an empty `[ ]` or `{ }` takes no type from it to report as missing.
+            match self.expr(sc, rhs, expected.or(Some(&Type::Unknown)), VALUE) {
                 Type::Never => Type::Unknown,
                 r => r,
             }
@@ -5702,6 +5705,18 @@ impl<'a> Checker<'a> {
         args: &'a [Arg],
         pos: Pos,
     ) -> Vec<Type> {
+        // The brackets of a function that takes a type, `json.decode[T](text)`, hold its type
+        // (§3.7): the call is checked against the function, and its decode kept by the whole
+        // callee, which the IR builder looks it up by.
+        let whole = callee.span;
+        let (callee, bracket) = match &callee.kind {
+            ExprKind::Index { base, index }
+                if self.std_callee(sc, base).is_some_and(|f| f.takes_a_type()) =>
+            {
+                (&**base, Some(&**index))
+            }
+            _ => (callee, None),
+        };
         if let Some(built) = self.member_callee(sc, callee) {
             return vec![self.member_build(sc, expr, callee, built, args, None)];
         }
@@ -5832,16 +5847,9 @@ impl<'a> Checker<'a> {
                 rets = vec![self.higher_call(sc, f, &sig, &bound, shown)];
             }
         }
-        // `json.decode` gives a result holding a value of the type it is passed (§14.10).
+        // `json.decode` gives a result holding a value of the type its brackets name (§14.10).
         if std.as_ref().is_some_and(StdFn::takes_a_type) {
-            let target = bound.follows.unwrap_or(Type::Unknown);
-            let at = sig
-                .params
-                .iter()
-                .position(|p| matches!(p.ty, ParamTy::Type));
-            if let Some(arg) = at.and_then(|i| bound.args[i]) {
-                self.decode_target(sc.file, callee.span, &arg.value, shown, &target);
-            }
+            let target = self.decode_type(sc.file, whole, callee.span, bracket, shown);
             if let Type::Result(value, _) = &mut rets[0] {
                 **value = target;
             }
@@ -5878,6 +5886,35 @@ impl<'a> Checker<'a> {
             );
         }
         rets
+    }
+
+    /// Records `declared` as the type each `json.decode` without brackets in `value`, the value
+    /// of a local declared so, reads (§14.10): a call that is an operand of the `??` chain
+    /// `value` is, the last aside, parentheses stripped, however the chain nests. `last` is
+    /// whether `value` ends the chain.
+    fn decodes_into(&mut self, sc: &Scope<'a>, value: &Expr, declared: &Type, last: bool) {
+        let value = strip_parens(value);
+        match &value.kind {
+            ExprKind::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+                ..
+            } => {
+                self.decodes_into(sc, lhs, declared, false);
+                self.decodes_into(sc, rhs, declared, last);
+            }
+            ExprKind::Call { callee, .. }
+                if !last
+                    && self
+                        .std_callee(sc, callee)
+                        .is_some_and(|f| f.takes_a_type()) =>
+            {
+                self.decode_into
+                    .insert((sc.file, callee.span), declared.clone());
+            }
+            _ => {}
+        }
     }
 
     /// Whether `callee` is `env.get`, through whatever name the file binds `std:env` as.
@@ -6810,7 +6847,6 @@ impl<'a> Checker<'a> {
                     };
                     self.daemon_name_arg(sc, call, arg, param, pos);
                 }
-                ParamTy::Type => follows = Some(self.type_argument(sc, arg, shown)),
                 ParamTy::JsonData => follows = Some(self.expr(sc, &arg.value, None, pos)),
                 ParamTy::Tools => {
                     let allow = spellings.contains(&"allow");

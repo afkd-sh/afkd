@@ -67,7 +67,7 @@ site :: service(manual) {
     note := Note{ title: "夜間 ✓", string, tags: labels }
     lane: result[int, str] = lane_of("ops 🚦")
     text: result[str, fs.Error] = notes("notes ünï.md")
-    names: result[list[str], json.Error] = json.decode(text ?? "[]", list[str])
+    names: result[list[str], json.Error] = json.decode[list[str]](text ?? "[]")
     check: proc(dir: str) -> bool = named
     kept := keep(names ?? [], check)
     match reviewer("review the café diff — 差分") {

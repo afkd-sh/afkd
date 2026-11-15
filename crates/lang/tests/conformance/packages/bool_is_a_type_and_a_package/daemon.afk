@@ -21,7 +21,7 @@ read :: proc(dry: str, loud: str) -> result[bool, bool.Error] {
 gather :: proc(dry: str, loud: str, page: str) -> Switches {
   on: bool = bool.from_str(dry) ?? false
   maybe: bool? = bool.parse_str(loud)
-  each: list[bool] = json.decode(page, list[bool]) ?? []
+  each: list[bool] = json.decode[list[bool]](page) ?? []
   named: map[bool] = { "dry — 日本": on }
   e: bool.Error? = nil
   match read(dry, loud) {

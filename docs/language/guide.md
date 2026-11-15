@@ -2206,7 +2206,7 @@ for id in ids {
 
 - `"items[].id"` reads the `id` of every item of `items`, in order. A path that reaches nothing gives `.ok([ ])`, so an answer with no rows sends nothing.
 - The `.err` arm runs when the answer cannot be read as asked: text that is not JSON, or an item whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. The single getters, such as `json.string`, give `.ok(nil)` for a value that is not there.
-- To read each row whole rather than field by field, declare its struct and decode the answer into a list of it: `match json.decode(page.stdout, list[Row]) { … }`. The error's `path` says where the answer falls short of the type, as in `[1].id`.
+- To read each row whole rather than field by field, declare its struct and decode the answer into a list of it, the type in brackets after `json.decode`: `match json.decode[list[Row]](page.stdout) { … }`. A typed local gives the type too, when the decode is the left side of its `??`: `rows: list[Row] = json.decode(page.stdout) ?? [ ]`. The error's `path` says where the answer falls short of the type, as in `[1].id`.
 
 Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).
 
