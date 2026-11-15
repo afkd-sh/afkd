@@ -978,3 +978,56 @@ fn the_help_screen_lists_self_update_and_its_flags() {
         "the plugin update row points at self-update"
     );
 }
+
+#[test]
+fn the_manual_says_where_self_update_downloads_from() {
+    let read = |path: &str| {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(path),
+        )
+        .unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
+    };
+    let manual = read("docs/cli.md");
+    let section: Vec<&str> = manual
+        .lines()
+        .skip_while(|line| !line.starts_with("### `afkd self-update`"))
+        .enumerate()
+        .take_while(|(i, line)| *i == 0 || !line.starts_with("### "))
+        .map(|(_, line)| line)
+        .collect();
+    assert!(
+        !section.is_empty(),
+        "docs/cli.md has an `afkd self-update` section"
+    );
+    let section = section.join("\n");
+    // The URLs the cases above serve, relative to the base the manual names.
+    for dir in [STABLE, NIGHTLY] {
+        for file in ["SHA256SUMS", "afkd-<arch>-linux"] {
+            let url = format!("<base>{dir}/{file}");
+            assert!(
+                section.contains(&url),
+                "the self-update section names {url}:\n{section}"
+            );
+        }
+    }
+    assert!(
+        section.contains("`AFKD_RELEASES_URL` replaces it"),
+        "the self-update section says AFKD_RELEASES_URL replaces the base:\n{section}"
+    );
+
+    let commands = read("llms.txt");
+    let entry: Vec<&str> = commands
+        .lines()
+        .skip_while(|line| !line.starts_with("afkd self-update"))
+        .enumerate()
+        .take_while(|(i, line)| *i == 0 || line.starts_with(' '))
+        .map(|(_, line)| line.trim())
+        .collect();
+    let entry = entry.join(" ");
+    assert!(
+        entry.contains("AFKD_RELEASES_URL replaces"),
+        "llms.txt's self-update entry says AFKD_RELEASES_URL replaces the base: {entry:?}"
+    );
+}

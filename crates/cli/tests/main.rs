@@ -63,6 +63,7 @@ mod no_card_names_in_comments;
 mod no_co_author_hook;
 mod no_moved_plugin_names;
 mod no_pgrep_wait_hook;
+mod no_private_repo_links;
 mod no_retired_words;
 mod release_tool;
 mod security_ledger_surfaces;

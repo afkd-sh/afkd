@@ -1241,15 +1241,15 @@ binary itself was built for. Naming both is a usage error.
 
 ```text
 $ afkd self-update
-Downloading https://github.com/afkd-sh/afkd/releases/latest/download/afkd-x86_64-linux
+Downloading <base>/latest/download/afkd-x86_64-linux
 Updated /home/you/.local/bin/afkd: afkd 0.2.600 → 0.2.612 (stable).
 pid 41207 (afkd) runs the old afkd until it is restarted.
 $ afkd self-update
 afkd 0.2.612 is the newest stable release: nothing to update.
 ```
 
-**Where it downloads from.** The same anonymous URLs as the install script, under the
-base `https://github.com/afkd-sh/afkd/releases`:
+**Where it downloads from.** The same anonymous URLs as the install script, under a base
+`<base>` that is afkd's releases on GitHub unless `AFKD_RELEASES_URL` replaces it:
 
 | Channel | `SHA256SUMS` | Binary |
 |---|---|---|

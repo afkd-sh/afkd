@@ -102,7 +102,7 @@ afkd self-update [--nightly | --stable]   replace a release binary with the newe
                                           channel, checked against SHA256SUMS; a flag moves it
                                           to the other channel; refuses a source build or a
                                           package manager's binary; AFKD_RELEASES_URL replaces
-                                          https://github.com/afkd-sh/afkd/releases
+                                          afkd's GitHub releases as the base it fetches from
 afkd cloud [join [--key KEY]|leave]       join this host to an organization on app.afkd.sh,
                                           by a link a person opens or with a join key, leave
                                           it, or show which it is in; the credential is kept
