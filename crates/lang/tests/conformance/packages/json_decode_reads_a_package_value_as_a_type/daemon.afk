@@ -9,8 +9,8 @@ import "shared"
 stars :: service(manual) {
   on_run proc(run: afkd.Run) {
     t := (sh("printf '[]'") ?? fail("no page")).stdout
-    _ = json.decode[shared.LIMIT](t) // error: unknown type "shared.LIMIT" // hint: package shared declares no struct or enum named LIMIT
-    _ = json.decode[shared.load](t) // error: unknown type "shared.load" // hint: package shared declares no struct or enum named load
+    _ = json.decode[shared.LIMIT](t) // error: unknown type "shared.LIMIT" // hint: package shared declares no enum, struct, schema or type alias named LIMIT
+    _ = json.decode[shared.load](t) // error: unknown type "shared.load" // hint: package shared declares no enum, struct, schema or type alias named load
     _ = json.decode[shared.Rpeo](t) // error: unknown type "shared.Rpeo" // hint: did you mean "shared.Repo"?
     _ = json.decode[list[shared]](t) // error: unknown type "shared"
   }

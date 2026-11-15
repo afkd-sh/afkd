@@ -2194,10 +2194,11 @@ impl<'a> Checker<'a> {
         Type::from_ast(ty, &|name| self.named_type(file, name))
     }
 
-    /// The type `name` names in `file`: a struct or enum of the file's package or of a
-    /// package it imports, the type an alias names, a handle or error type of a provider
-    /// plugin the file imports, or a std package's type, as [`StdBindings::std_type`] reads
-    /// it, staged spellings included; anything else is the resolver's, and `Unknown` here.
+    /// The type `name` names in `file`: a struct, enum, schema or type alias of the file's
+    /// package or of a package it imports, an alias as the type it names; a handle or error
+    /// type, or a worker kind's agent or reply type, of a provider plugin the file imports;
+    /// or a std package's type, as [`StdBindings::std_type`] reads it, staged spellings
+    /// included. Anything else is the resolver's, and `Unknown` here.
     ///
     /// [`StdBindings::std_type`]: crate::collection::StdBindings::std_type
     fn named_type(&self, file: FileId, name: &QName) -> Type {

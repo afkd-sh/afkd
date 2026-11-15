@@ -1884,7 +1884,9 @@ impl<'p> Resolver<'p, '_> {
             (StdType::Unknown(hint), ..) => hint,
             (StdType::NotStd, [_, ty], Some(pkg)) => match nearest(ty, &self.type_names(pkg)) {
                 Some(near) => format!("did you mean \"{pkg}.{near}\"?"),
-                None => format!("package {pkg} declares no struct or enum named {ty}"),
+                None => format!(
+                    "package {pkg} declares no enum, struct, schema or type alias named {ty}"
+                ),
             },
             (_, [plugin, _], _) if self.names[&file].plugins.contains_key(plugin) => {
                 if used == TypeUse::Instance {
@@ -1939,7 +1941,11 @@ impl<'p> Resolver<'p, '_> {
                     .map(|p| p.name.as_str())
                     .collect();
                 if installs.is_empty() {
-                    "a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo".to_owned()
+                    "a qualified type is a std package's type such as afkd.Run or fs.Error, a \
+                     handle type of a plugin this file imports, such as kanban.Card, or an \
+                     enum, struct, schema or type alias of a package it imports, such as \
+                     shared.Repo"
+                        .to_owned()
                 } else {
                     import_hint(first, &installs)
                 }

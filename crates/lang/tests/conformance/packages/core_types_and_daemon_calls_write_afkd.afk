@@ -15,7 +15,7 @@ again :: proc(run: core.Run, failed: core.Process_Error) -> str { // error: core
 
 keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: write result[T, E], as in result[str, fs.Error]
 
-ask :: proc(a: core.Agent) { } // error: unknown type "core.Agent" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo
+ask :: proc(a: core.Agent) { } // error: unknown type "core.Agent" // hint: a qualified type is a std package's type such as afkd.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or an enum, struct, schema or type alias of a package it imports, such as shared.Repo
 
 hook :: proc(request: afkd.Webhook_Request) { } // error: unknown type "afkd.Webhook_Request" // hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Daemon, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error
 
