@@ -1,0 +1,48 @@
+// case: run
+// spec: 8.7, 8.5, 14.10
+// A proc with type parameters decodes JSON as each type its calls give it, one proc built for
+// each list of types: a list of ints read from the local through `??`, a list of structs with
+// an enum and an optional field written in brackets, a map of ints through a second such proc
+// that passes its type on in brackets, and a text that falls short taking `.err` with its path
+// and message. A call of one is named by its instance, so a recursion past the call limit
+// names count_down[int].
+import "afkd"; import "svc:manual"; import "std:json"
+
+Level :: enum { low, high }
+
+Row :: struct { name: str, level: Level, note: str? }
+
+parse[T] :: proc(text: str) -> result[T, json.Error] {
+  json.decode[T](text)
+}
+
+again[T] :: proc(text: str) -> result[T, json.Error] {
+  parse[T](text)
+}
+
+count_down[T] :: proc(n: int, x: T) -> T {
+  if n == 0 {
+    return x
+  }
+  count_down(n - 1, x)
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    nums: list[int] = parse("[1, 2, 3]") ?? [ ]
+    $ echo #{len(nums)} #{nums[2]}
+    rows := parse[list[Row]](
+      "[{\"name\":\"夜間 ✓\",\"level\":\"high\"},{\"name\":\"Zoë 🦀\",\"level\":\"low\",\"note\":\"日本\"}]",
+    ) ?? [ ]
+    for row in rows {
+      $ echo #{row.name} / #{row.level} / #{row.note ?? "no note"}
+    }
+    seats: map[int] = again("{\"ünï\": 7, \"\": -1}") ?? { }
+    $ echo #{seats["ünï"] ?? 0} #{seats[""] ?? 0}
+    match parse[list[Row]]("[{\"name\":\"a\",\"level\":\"huge\"}]") {
+      .ok(got) => $ echo #{len(got)}
+      .err(why) => $ echo path=#{why.path} #{why.message}
+    }
+    _ = count_down(300, 7)
+  }
+}

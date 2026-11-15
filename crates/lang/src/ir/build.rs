@@ -4,8 +4,9 @@
 //! checked it against and evaluated at load, a literal key path off a constant folded and
 //! a call of a proc read off what the resolver ran (§5.3); code is built with the checker's
 //! name resolution and never evaluated. Local definitions are hoisted under the hidden
-//! identity `<owner>::<name>`. A fault the checker should have caught is an error, never a
-//! panic.
+//! identity `<owner>::<name>`. A proc that takes type parameters is built once for each
+//! instance the checker made of it (§8.7), its calls, values and decodes named by that
+//! instance. A fault the checker should have caught is an error, never a panic.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -21,7 +22,9 @@ use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
     StrPart,
 };
-use crate::check::{built_result, find_kind, CheckOptions, Checked, FoundKind};
+use crate::check::{
+    built_result, find_kind, names_proc, CheckOptions, Checked, FoundKind, ProcInstances,
+};
 use crate::consts::{
     self, apply_binary, apply_unary, coalesced, BoundProc, Composed, Entries, OpFault, ProcRef,
     Value,
@@ -63,13 +66,19 @@ pub fn build<'p>(
     if !errors.is_empty() {
         return Err(errors);
     }
-    let taken = resolved
+    let mut taken: HashSet<String> = resolved
         .packages
         .values()
         .flat_map(|package| package.names.values())
         .chain(resolved.mains.values())
         .map(|declared| declared.identity.clone())
         .collect();
+    let instances = &checked.proc_instances;
+    let mut generic: HashMap<(FileId, usize), Vec<usize>> = HashMap::new();
+    for (index, instance) in instances.built.iter().enumerate() {
+        generic.entry(instance.proc).or_default().push(index);
+        taken.insert(instance.identity.clone());
+    }
     let mut builder = Builder {
         program,
         resolved,
@@ -85,6 +94,9 @@ pub fn build<'p>(
         member_calls: &checked.member_calls,
         tools: &checked.tools,
         tool_lists: &checked.tool_lists,
+        instances,
+        generic,
+        built_locals: HashMap::new(),
         diags: Vec::new(),
         out: Program {
             script: program.script,
@@ -139,6 +151,15 @@ struct Builder<'a> {
     tools: &'a HashMap<(FileId, Span), ToolDef>,
     /// Each `~tools` argument taken as an agent's procs, by its file and name's span.
     tool_lists: &'a HashSet<(FileId, Span)>,
+    /// The instances of each proc that takes type parameters, and what names each.
+    instances: &'a ProcInstances,
+    /// The instances of each proc that takes type parameters, by its file and the start of
+    /// its name, in the order made.
+    generic: HashMap<(FileId, usize), Vec<usize>>,
+    /// The hidden identity of each local definition and made agent in a proc that takes type
+    /// parameters, by file and where its name starts: built with the first instance, and
+    /// named by every later one.
+    built_locals: HashMap<(FileId, usize), String>,
     diags: Vec<FileDiagnostic>,
     out: Program,
     /// Every identity given out: the top level's, and each hoisted one's (§4.4).
@@ -246,6 +267,8 @@ struct Cx<'b> {
     /// What a local definition's hidden identity starts with: the owner's, or a hoisted
     /// local proc's.
     parent: String,
+    /// The instance of a proc that takes type parameters whose body this is (§8.7).
+    instance: Option<usize>,
 }
 
 impl Cx<'_> {
@@ -274,6 +297,7 @@ impl Cx<'_> {
             pkg: self.pkg,
             locals: Locals::default(),
             parent,
+            instance: None,
         }
     }
 }
@@ -418,6 +442,7 @@ impl<'a> Builder<'a> {
                     pkg,
                     locals: Locals::default(),
                     parent: String::new(),
+                    instance: None,
                 };
                 let settings = self.settings(&mut cx, Some(&daemon.body), &schema::daemon());
                 self.out.daemon = Some(Daemon {
@@ -477,6 +502,7 @@ impl<'a> Builder<'a> {
             pkg,
             locals: Locals::default(),
             parent: declared.identity.clone(),
+            instance: None,
         };
         let origin = Origin {
             identity: declared.identity.clone(),
@@ -490,12 +516,48 @@ impl<'a> Builder<'a> {
             | DeclValue::Enum(_)
             | DeclValue::Schema(_)
             | DeclValue::Alias(_) => {}
+            DeclValue::Proc(proc) if !decl.type_params().is_empty() => {
+                self.instances_of(file, decl, proc, &origin);
+            }
             DeclValue::Proc(proc) => {
                 let code = self.proc_code(&mut cx, proc, origin.line);
                 self.out.procs.push(Proc { origin, code });
             }
             DeclValue::Def(def) => self.definition(&mut cx, decl, def, origin),
             DeclValue::Instance(instance) => self.instance_slots(&cx, instance, &origin),
+        }
+    }
+
+    /// Proc `decl`, which takes type parameters, declared as `origin` in `file`: one proc for
+    /// each instance the checker made of it, under the instance's identity, its local
+    /// definitions hoisted under the proc's own (§8.7). One with no instance builds none.
+    fn instances_of(
+        &mut self,
+        file: &LoadedFile,
+        decl: &ast::Decl,
+        proc: &ast::Proc,
+        origin: &Origin,
+    ) {
+        let made = self
+            .generic
+            .get(&(file.id, decl.name.span.start))
+            .cloned()
+            .unwrap_or_default();
+        for index in made {
+            let mut cx = Cx {
+                file: file.id,
+                path: &file.path,
+                pkg: &origin.package,
+                locals: Locals::default(),
+                parent: origin.identity.clone(),
+                instance: Some(index),
+            };
+            let code = self.proc_code(&mut cx, proc, origin.line);
+            let origin = Origin {
+                identity: self.instances.built[index].identity.clone(),
+                ..origin.clone()
+            };
+            self.out.procs.push(Proc { origin, code });
         }
     }
 
@@ -1041,7 +1103,7 @@ impl<'a> Builder<'a> {
             }
             // A call the resolver ran at load gave this.
             ExprKind::Call { .. } if self.resolved.load_calls.contains_key(&(file, expr.span)) => {
-                self.resolved.load_calls[&(file, expr.span)].clone()
+                self.load_call(cx, expr.span)?
             }
             // An `fn.partial` of load-time values is one (§8.6), as an agent's `~tools`
             // holds it.
@@ -1287,18 +1349,23 @@ impl<'a> Builder<'a> {
             .filter(|decl| resolved.local(cx.file, decl).is_some())
             .filter(|decl| matches!(decl.value, DeclValue::Def(_) | DeclValue::Proc(_)))
             .collect();
-        for decl in &decls {
-            let base = format!("{}::{}", cx.parent, decl.name.name);
-            let mut identity = base.clone();
-            let mut n = 1;
-            while self.taken.contains(&identity) {
-                n += 1;
-                identity = format!("{base}#{n}");
-            }
-            self.taken.insert(identity.clone());
-            self.hoisted.push(cx.file, decl.name.span.start, identity);
-        }
+        // In a later instance of a proc that takes type parameters, each was built with the
+        // first under the same identity (§8.7), and is only named here.
+        let mut fresh = Vec::with_capacity(decls.len());
         for &decl in &decls {
+            let at = (cx.file, decl.name.span.start);
+            if let Some(identity) = self.built_locals.get(&at) {
+                self.hoisted.push(cx.file, at.1, identity.clone());
+                continue;
+            }
+            let identity = self.local_identity(cx, &decl.name.name);
+            if cx.instance.is_some() {
+                self.built_locals.insert(at, identity.clone());
+            }
+            self.hoisted.push(cx.file, at.1, identity);
+            fresh.push(decl);
+        }
+        for decl in fresh {
             let identity = self.hoisted(cx, decl).unwrap_or_default().to_owned();
             let origin = Origin {
                 identity: identity.clone(),
@@ -1347,14 +1414,19 @@ impl<'a> Builder<'a> {
             self.fault(file, name.span, "agent has no kind afkd knows");
             return Expr::Value(Value::Nil);
         };
-        let base = format!("{}::{}", cx.parent, name.name);
-        let mut identity = base.clone();
-        let mut n = 1;
-        while self.taken.contains(&identity) {
-            n += 1;
-            identity = format!("{base}#{n}");
-        }
-        self.taken.insert(identity.clone());
+        // A later instance of a proc that takes type parameters makes the agent the first
+        // made, under its identity (§8.7).
+        let at = (file, name.span.start);
+        let built = self.built_locals.get(&at).cloned();
+        let identity = if let Some(identity) = &built {
+            identity.clone()
+        } else {
+            let identity = self.local_identity(cx, &name.name);
+            if cx.instance.is_some() {
+                self.built_locals.insert(at, identity.clone());
+            }
+            identity
+        };
         let mut entries = Vec::new();
         let mut args = Vec::new();
         let mut tools = None;
@@ -1399,7 +1471,9 @@ impl<'a> Builder<'a> {
             reply: self.agent_replies.get(&(file, name.span)).cloned(),
             tools: Vec::new(),
         };
-        self.out.agents.push(agent.clone());
+        if built.is_none() {
+            self.out.agents.push(agent.clone());
+        }
         if args.is_empty() && tools.is_none() {
             Expr::Def(DefRef {
                 kind: DefKind::Agent,
@@ -1412,6 +1486,20 @@ impl<'a> Builder<'a> {
                 tools,
             }))
         }
+    }
+
+    /// A new hidden identity for local definition `name` where `cx` is (§4.4):
+    /// `<parent>::<name>`, then `#2`, `#3`… after one already given out.
+    fn local_identity(&mut self, cx: &Cx<'_>, name: &str) -> String {
+        let base = format!("{}::{name}", cx.parent);
+        let mut identity = base.clone();
+        let mut n = 1;
+        while self.taken.contains(&identity) {
+            n += 1;
+            identity = format!("{base}#{n}");
+        }
+        self.taken.insert(identity.clone());
+        identity
     }
 
     /// The hidden identity of local definition `decl`, when it is hoisted where `cx` is.
@@ -1686,7 +1774,7 @@ impl<'a> Builder<'a> {
             ExprKind::Call { .. }
                 if self.resolved.load_calls.contains_key(&(cx.file, expr.span)) =>
             {
-                Expr::Value(self.resolved.load_calls[&(cx.file, expr.span)].clone())
+                Expr::Value(self.load_call(cx, expr.span).unwrap_or_else(poisoned))
             }
             ExprKind::Call { callee, args } => match (expr.fail_call(), built_result(expr)) {
                 (Some(reason), _) => {
@@ -1770,7 +1858,7 @@ impl<'a> Builder<'a> {
                 self.local(cx, span, local)
             }
             Some(Target::Decl { pkg, .. }) => match resolved.declared(cx.file, pkg, name) {
-                Some(declared) => self.declared(cx.file, span, declared),
+                Some(declared) => self.declared(cx, span, declared),
                 None => self.not_a_value(cx.file, span),
             },
             _ => self.not_a_value(cx.file, span),
@@ -1783,23 +1871,38 @@ impl<'a> Builder<'a> {
         Expr::Value(poisoned())
     }
 
-    /// What `declared`, read as the text at `span`, is as a value: a constant's or an
-    /// instance's value, or a definition or proc by identity. A value is copied whole,
-    /// a read the checker counted against the load's read bound (§4.1).
-    fn declared(&mut self, file: FileId, span: Span, declared: &Declared<'_>) -> Expr {
+    /// What `declared`, read as the text at `span` where `cx` is, is as a value: a
+    /// constant's or an instance's value, its procs with type parameters named by their
+    /// instances, or a definition or proc by identity, one with type parameters by the
+    /// instance the checker read there (§8.7). A value is copied whole, a read the checker
+    /// counted against the load's read bound (§4.1).
+    fn declared(&mut self, cx: &Cx<'_>, span: Span, declared: &Declared<'_>) -> Expr {
+        let file = cx.file;
         match &declared.decl.value {
             DeclValue::Const(_) | DeclValue::Instance(_) => {
-                if let Some(value) = &declared.value {
-                    Expr::Value(value.clone())
-                } else {
-                    self.not_known(file, span);
-                    Expr::Value(poisoned())
+                let instances = self.instances;
+                let at = (declared.file, declared.decl.name.span.start);
+                match instances.values.get(&at).or(declared.value.as_ref()) {
+                    Some(value) if !self.unbuilt(file, span, value) => Expr::Value(value.clone()),
+                    Some(_) => Expr::Value(poisoned()),
+                    None => {
+                        self.not_known(file, span);
+                        Expr::Value(poisoned())
+                    }
                 }
             }
             DeclValue::Def(def) => Expr::Def(DefRef {
                 kind: def.kind,
                 identity: declared.identity.clone(),
             }),
+            DeclValue::Proc(_) if !declared.decl.type_params().is_empty() => {
+                if let Some(identity) = self.instance_at(cx, span) {
+                    Expr::Value(Value::Proc(ProcRef::Named(identity)))
+                } else {
+                    self.no_instance(file, span);
+                    Expr::Value(poisoned())
+                }
+            }
             DeclValue::Proc(_) => {
                 Expr::Value(Value::Proc(ProcRef::Named(declared.identity.clone())))
             }
@@ -1810,6 +1913,53 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The identity of the instance the checker read at `span` where `cx` is (§8.7): in the
+    /// body of the instance `cx` builds, else outside every one.
+    fn instance_at(&self, cx: &Cx<'_>, span: Span) -> Option<String> {
+        let uses = &self.instances.uses;
+        let found = cx
+            .instance
+            .and_then(|instance| uses.get(&(Some(instance), cx.file, span)))
+            .or_else(|| uses.get(&(None, cx.file, span)))?;
+        Some(self.instances.built[*found].identity.clone())
+    }
+
+    /// Reports the proc with type parameters named at `span` of `file` as built for no type
+    /// there, which the checker should have kept from happening.
+    fn no_instance(&mut self, file: FileId, span: Span) {
+        let text = self.text(file, span);
+        self.fault(file, span, format!("{text} is built for no type here"));
+    }
+
+    /// Whether `value`, read as the text at `span` of `file`, still names a proc with type
+    /// parameters by its own identity, which no built proc has; reported when it does.
+    fn unbuilt(&mut self, file: FileId, span: Span, value: &Value) -> bool {
+        let generic = &self.instances.generic;
+        if !names_proc(value, &|identity| generic.contains(identity)) {
+            return false;
+        }
+        let text = self.text(file, span);
+        self.fault(
+            file,
+            span,
+            format!("{text} holds a proc with type parameters built for no type it is read as"),
+        );
+        true
+    }
+
+    /// The value the call at `span` where `cx` is gave at load, its procs with type
+    /// parameters named by their instances (§8.7); `None` for one that still names such a
+    /// proc by its own identity, reported.
+    fn load_call(&mut self, cx: &Cx<'_>, span: Span) -> Option<Value> {
+        let (instances, resolved) = (self.instances, self.resolved);
+        let value = cx
+            .instance
+            .and_then(|instance| instances.load_calls.get(&(Some(instance), cx.file, span)))
+            .or_else(|| instances.load_calls.get(&(None, cx.file, span)))
+            .or_else(|| resolved.load_calls.get(&(cx.file, span)))?;
+        (!self.unbuilt(cx.file, span, value)).then(|| value.clone())
+    }
+
     /// What local definition `local` (§4.4), read as the text at `span`, is as a value:
     /// a constant's value, its local procs named, or a hoisted definition or proc. A
     /// value is copied whole, a read the checker counted against the load's read bound
@@ -1818,13 +1968,16 @@ impl<'a> Builder<'a> {
         let decl = local.decl;
         match &decl.value {
             DeclValue::Const(_) => {
-                if let Some(value) = local.value.clone() {
-                    if let Some(value) = name_local_procs(&self.hoisted, cx.file, value) {
-                        Expr::Value(value)
-                    } else {
-                        self.not_known(cx.file, span);
-                        Expr::Value(poisoned())
-                    }
+                let instances = self.instances;
+                let held = instances
+                    .values
+                    .get(&(local.file, decl.name.span.start))
+                    .or(local.value.as_ref());
+                let named = held
+                    .filter(|value| !self.unbuilt(cx.file, span, value))
+                    .and_then(|value| name_local_procs(&self.hoisted, cx.file, value.clone()));
+                if let Some(value) = named {
+                    Expr::Value(value)
                 } else {
                     self.not_known(cx.file, span);
                     Expr::Value(poisoned())
@@ -1873,10 +2026,10 @@ impl<'a> Builder<'a> {
                             let decl = enum_of(pkg, declared.decl);
                             match consts::enum_member(decl, members[1].0).map(Expr::Value) {
                                 Some(member) => (member, 2),
-                                None => (self.declared(file, span, declared), 1),
+                                None => (self.declared(cx, span, declared), 1),
                             }
                         }
-                        Some(declared) => (self.declared(file, span, declared), 1),
+                        Some(declared) => (self.declared(cx, span, declared), 1),
                         None => (self.not_a_value(file, span), members.len()),
                     }
                 }
@@ -2044,7 +2197,12 @@ impl<'a> Builder<'a> {
                 return Expr::EnvGet(Box::new(self.expr(cx, &arg.value, VALUE)));
             }
         }
-        if let Some(shape) = self.decode_shapes.get(&(cx.file, callee.span)) {
+        let (instances, decode_shapes) = (self.instances, self.decode_shapes);
+        let shape = cx
+            .instance
+            .and_then(|instance| instances.decodes.get(&(instance, cx.file, callee.span)))
+            .or_else(|| decode_shapes.get(&(cx.file, callee.span)));
+        if let Some(shape) = shape {
             // The type in the brackets is in the shape; the text is the call's one argument.
             if let Some(text) = args.iter().find(|arg| arg.name.is_none()) {
                 return Expr::JsonDecode {
@@ -2052,6 +2210,14 @@ impl<'a> Builder<'a> {
                     shape: Box::new(shape.clone()),
                 };
             }
+        } else if self.is_decode(cx, callee) {
+            let text = self.text(cx.file, callee.span);
+            self.fault(
+                cx.file,
+                callee.span,
+                format!("{text} has no type to read here"),
+            );
+            return Expr::Value(poisoned());
         }
         if let Some(shape) = self.encode_shapes.get(&(cx.file, callee.span)) {
             // The value is the one positional argument; `indent` is passed by name.
@@ -2094,6 +2260,15 @@ impl<'a> Builder<'a> {
         Expr::Call { callee, args }
     }
 
+    /// Whether `callee` is `json.decode`, with its brackets or without (§14.10).
+    fn is_decode(&self, cx: &Cx<'_>, callee: &ast::Expr) -> bool {
+        let base = match &callee.kind {
+            ExprKind::Index { base, .. } => base,
+            _ => callee,
+        };
+        self.is_std(cx, base, "json", "decode")
+    }
+
     /// Whether `callee` is function `name` of std package `ns`, `env.get` or `fn.partial`,
     /// through whatever name the file binds the package as.
     fn is_std(&self, cx: &Cx<'_>, callee: &ast::Expr, ns: &str, name: &str) -> bool {
@@ -2118,19 +2293,18 @@ impl<'a> Builder<'a> {
         if self.value_calls.contains(&(cx.file, callee.span)) {
             return Callee::Value(Box::new(self.expr(cx, callee, VALUE)));
         }
-        // The brackets of a proc's call hold its types (§8.7), which the checker read: the
-        // proc is called as it is declared.
-        if let ExprKind::Index { base, .. } = &callee.kind {
-            let (root, members) = flatten(base);
-            if let ExprKind::Name(name) = &root.kind {
-                if cx.is_top(name) {
-                    if let Some(found @ Callee::Proc(_)) =
-                        self.static_callee(cx, name, root.span, &members)
-                    {
-                        return found;
-                    }
-                }
-            }
+        // A proc that takes type parameters is called as the instance the checker read its
+        // types for (§8.7), whether its brackets hold them or not.
+        if let Some(identity) = self.instance_at(cx, callee.span) {
+            return Callee::Proc(identity);
+        }
+        let named = match &callee.kind {
+            ExprKind::Index { base, .. } => base,
+            _ => callee,
+        };
+        if self.names_generic(cx, named) {
+            self.no_instance(cx.file, callee.span);
+            return Callee::Value(Box::new(Expr::Value(poisoned())));
         }
         let (root, members) = flatten(callee);
         if let ExprKind::Name(name) = &root.kind {
@@ -2152,6 +2326,30 @@ impl<'a> Builder<'a> {
             };
         }
         Callee::Value(Box::new(self.expr(cx, callee, VALUE)))
+    }
+
+    /// Whether `callee` names a proc that takes type parameters, by its name or through its
+    /// package (§8.7).
+    fn names_generic(&self, cx: &Cx<'_>, callee: &ast::Expr) -> bool {
+        let (root, members) = flatten(callee);
+        let ExprKind::Name(name) = &root.kind else {
+            return false;
+        };
+        if !cx.is_top(name) {
+            return false;
+        }
+        let resolved = self.resolved;
+        let declared = match (self.lookup(cx.file, name, root.span), members.as_slice()) {
+            (Some(Target::Decl { pkg, .. }), []) => resolved.declared(cx.file, pkg, name),
+            (Some(Target::Package(pkg)), [(member, _)]) => {
+                resolved.packages[pkg].names.get(&member_key(member))
+            }
+            _ => None,
+        };
+        declared.is_some_and(|declared| {
+            matches!(declared.decl.value, DeclValue::Proc(_))
+                && !declared.decl.type_params().is_empty()
+        })
     }
 
     /// A callee named outright at `span`: a proc, a local one by its hidden identity
@@ -2207,8 +2405,13 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::consts::{ProcRef, Value};
+    use crate::diag::Severity;
+    use crate::ir::Program;
     use crate::schema::PluginSchema;
-    use crate::{check, load, resolve, CheckOptions, LoadOptions, ResolveOptions, Schemas};
+    use crate::{
+        check, load, resolve, CheckOptions, Checked, LoadOptions, ResolveOptions, Schemas,
+    };
 
     /// No plugin is installed.
     struct NoPlugins;
@@ -2227,6 +2430,240 @@ mod tests {
         }
     }
 
+    /// The tree `files`, each a path under a temporary directory and its text, its entry
+    /// `daemon.afk`, checked and built with no plugin installed.
+    fn checked_and_built(files: &[(&str, &str)]) -> (Checked, Program) {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let program = load(
+            &dir.path().join("daemon.afk"),
+            &LoadOptions {
+                installed: &[],
+                by_hand: false,
+                agents: crate::agent::fixture(),
+            },
+        );
+        let env = |_: &str| None;
+        let resolved = resolve(
+            &program,
+            &ResolveOptions {
+                installed: &[],
+                env: &env,
+                hostname: &|| "build-01".to_owned(),
+            },
+        );
+        let opts = CheckOptions {
+            installed: &[],
+            schemas: &NoPlugins,
+            env: &env,
+        };
+        let checked = check(&program, &resolved, &opts);
+        let errors: Vec<_> = checked
+            .diagnostics
+            .iter()
+            .filter(|d| d.diagnostic.severity == Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        let built = super::build(&program, &resolved, &checked, &opts).expect("it builds");
+        (checked, built)
+    }
+
+    /// The identities of `built`'s procs, in order.
+    fn proc_identities(built: &Program) -> Vec<&str> {
+        built
+            .procs
+            .iter()
+            .map(|proc| proc.origin.identity.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_generic_proc_is_built_once_per_type_list() {
+        // lang-v2 §8.7, §8.5: one proc for each list of types the uses give a proc that takes
+        // type parameters, named by its types, a package's by its package, two whose types
+        // print alike told apart by `#2`; none under the proc's own name, none for a proc no
+        // use names, and one for a call of itself with the same types.
+        let daemon = r##"import "shared"; import "std:json"
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+swap[A, B] :: proc(a: A, b: B) -> (B, A) {
+  return b, a
+}
+
+parse[T] :: proc(text: str) -> result[T, json.Error] {
+  json.decode[T](text)
+}
+
+unused[T] :: proc(x: T) -> T {
+  x
+}
+
+spin[T] :: proc(x: T, n: int) -> T {
+  if n > 0 {
+    return spin(x, n - 1)
+  }
+  x
+}
+
+one :: proc() -> str {
+  Row :: struct { name: str }
+  row := first([ Row{ name: "夜間" } ]) ?? Row{ name: "-" }
+  row.name
+}
+
+two :: proc() -> int {
+  Row :: struct { seats: int }
+  row := first([ Row{ seats: 1 } ]) ?? Row{ seats: 0 }
+  row.seats
+}
+
+report :: proc() -> str {
+  a := first([ "Zoë 🦀" ]) ?? ""
+  b := first[int]([ 1 ]) ?? 0
+  c := shared.first([ 2 ]) ?? 0
+  d: list[int] = parse("[1]") ?? [ ]
+  e, f := swap[str, int]("x", 1)
+  g := spin(3, 2)
+  "#{a} #{b} #{c} #{len(d)} #{e} #{f} #{g}"
+}
+"##;
+        let shared =
+            "first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  nil\n}\n";
+        let (_, built) =
+            checked_and_built(&[("daemon.afk", daemon), ("shared/shared.afk", shared)]);
+        let procs = proc_identities(&built);
+        for want in [
+            "first[Row]",
+            "first[Row]#2",
+            "first[str]",
+            "first[int]",
+            "shared.first[int]",
+            "parse[list[int]]",
+            "swap[str, int]",
+            "spin[int]",
+        ] {
+            assert_eq!(
+                procs.iter().filter(|&&identity| identity == want).count(),
+                1,
+                "{want} in {procs:?}"
+            );
+        }
+        for bare in ["first", "shared.first", "swap", "parse", "spin"] {
+            assert!(!procs.contains(&bare), "{bare} in {procs:?}");
+        }
+        assert!(
+            !procs.iter().any(|identity| identity.starts_with("unused")),
+            "{procs:?}"
+        );
+        assert_eq!(procs.iter().filter(|p| p.starts_with("spin")).count(), 1);
+        // Every call names an instance, so no call names the proc it was built from.
+        let lowered = format!("{built:?}");
+        assert!(lowered.contains("callee: Proc(\"spin[int]\")"), "{lowered}");
+        assert!(!lowered.contains("callee: Proc(\"first\")"), "{lowered}");
+    }
+
+    #[test]
+    fn a_generic_procs_local_definitions_are_built_once() {
+        // lang-v2 §8.7, §4.4: a proc that takes type parameters, built for two types, builds
+        // its local proc, its local agent and the agent a local makes once, under its own
+        // identity, so no `#2` copy is made.
+        let daemon = r#"import "ai:claude"; import "std:json"
+
+parse[T] :: proc(text: str) -> result[T, json.Error] {
+  helper :: proc(s: str) -> str {
+    s
+  }
+  writer :: claude.agent(model="haiku")
+  made := claude.agent(model="haiku")
+  said := writer("read — 日本") ?? ""
+  again := made(said) ?? ""
+  json.decode[T](helper(text + again))
+}
+
+report :: proc() -> int {
+  a: list[int] = parse("[1]") ?? [ ]
+  b: list[str] = parse("[\"x\"]") ?? [ ]
+  len(a) + len(b)
+}
+"#;
+        let (_, built) = checked_and_built(&[("daemon.afk", daemon)]);
+        let procs = proc_identities(&built);
+        assert!(procs.contains(&"parse[list[int]]"), "{procs:?}");
+        assert!(procs.contains(&"parse[list[str]]"), "{procs:?}");
+        assert_eq!(
+            procs
+                .iter()
+                .filter(|p| p.starts_with("parse::"))
+                .collect::<Vec<_>>(),
+            [&"parse::helper"]
+        );
+        let agents: Vec<&str> = built
+            .agents
+            .iter()
+            .map(|agent| agent.origin.identity.as_str())
+            .collect();
+        assert_eq!(agents, ["parse::writer", "parse::made"]);
+    }
+
+    #[test]
+    fn a_generic_procs_default_names_its_instance_per_enclosing_instance() {
+        // lang-v2 §8.7: a default whose proc type names the enclosing proc's own type
+        // parameter names the instance that type gives in each instance of the enclosing
+        // proc, a proc named there and one a call gives at load alike.
+        let daemon = r##"first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+pick[U] :: proc() -> proc(xs: list[U]) -> U? {
+  first
+}
+
+apply[T] :: proc(
+  xs: list[T],
+  by: proc(xs: list[T]) -> T? = first,
+  made: proc(xs: list[T]) -> T? = pick[T](),
+) -> T? {
+  by(xs) ?? made(xs)
+}
+
+report :: proc() -> str {
+  n := apply([ 1 ]) ?? 0
+  s := apply([ "夜" ]) ?? ""
+  "#{n} #{s}"
+}
+"##;
+        let (_, built) = checked_and_built(&[("daemon.afk", daemon)]);
+        for (instance, want) in [("apply[int]", "first[int]"), ("apply[str]", "first[str]")] {
+            let proc = built
+                .procs
+                .iter()
+                .find(|proc| proc.origin.identity == instance)
+                .unwrap_or_else(|| panic!("{instance} in {:?}", proc_identities(&built)));
+            let defaults: Vec<&Option<Value>> = proc
+                .code
+                .params
+                .iter()
+                .skip(1)
+                .map(|param| &param.default)
+                .collect();
+            let named = Some(Value::Proc(ProcRef::Named(want.to_owned())));
+            assert_eq!(defaults, [&named, &named], "{instance}");
+        }
+    }
+
     #[test]
     fn value_calls_are_exactly_the_value_callees() {
         // The checker marks each call through a value of a proc type; the builder, which
@@ -2236,32 +2673,7 @@ mod tests {
             include_str!("../../tests/fixtures/proc_values/checks.afk"),
             include_str!("../../tests/fixtures/proc_values/positions.afk"),
         ] {
-            let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("daemon.afk"), src).unwrap();
-            let program = load(
-                &dir.path().join("daemon.afk"),
-                &LoadOptions {
-                    installed: &[],
-                    by_hand: false,
-                    agents: crate::agent::fixture(),
-                },
-            );
-            let env = |_: &str| None;
-            let resolved = resolve(
-                &program,
-                &ResolveOptions {
-                    installed: &[],
-                    env: &env,
-                    hostname: &|| "build-01".to_owned(),
-                },
-            );
-            let opts = CheckOptions {
-                installed: &[],
-                schemas: &NoPlugins,
-                env: &env,
-            };
-            let checked = check(&program, &resolved, &opts);
-            let built = super::build(&program, &resolved, &checked, &opts).expect("it builds");
+            let (checked, built) = checked_and_built(&[("daemon.afk", src)]);
             // The IR keeps no spans, so its callees are counted through its debug form.
             let lowered = format!("{built:?}");
             assert!(!checked.value_calls.is_empty());
@@ -2318,33 +2730,8 @@ site :: service(manual) {
   }
 }
 "##;
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("daemon.afk"), src).unwrap();
-        let program = load(
-            &dir.path().join("daemon.afk"),
-            &LoadOptions {
-                installed: &[],
-                by_hand: false,
-                agents: crate::agent::fixture(),
-            },
-        );
-        let env = |_: &str| None;
-        let resolved = resolve(
-            &program,
-            &ResolveOptions {
-                installed: &[],
-                env: &env,
-                hostname: &|| "build-01".to_owned(),
-            },
-        );
-        let opts = CheckOptions {
-            installed: &[],
-            schemas: &NoPlugins,
-            env: &env,
-        };
-        let checked = check(&program, &resolved, &opts);
+        let (checked, built) = checked_and_built(&[("daemon.afk", src)]);
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-        let built = super::build(&program, &resolved, &checked, &opts).expect("it builds");
         // The IR keeps no spans, so its sends are counted through its debug form.
         let lowered = format!("{built:?}");
         assert_eq!(checked.agent_calls.len(), 8);

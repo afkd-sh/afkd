@@ -1936,7 +1936,7 @@ impl<'a> Checker<'a> {
         let (instance, missing) = if decl.type_params().is_empty() {
             (Arc::clone(&found), Vec::new())
         } else {
-            self.generic_slot(decl, &want)
+            self.generic_slot(file, expr, decl, &want)
         };
         if instance.fits(&want) {
             if !missing.is_empty() {

@@ -1126,6 +1126,7 @@ report :: service(manual) {
 - **A call reads `T` where it can.** `first(names)` reads it off its argument. A call may write it in brackets too, `first[int](…)`, and must where nothing gives it: `none()` takes no argument, so it reads `T` from `owner`'s type, which its value goes to through `??`, and `x := none() ?? "-"` is an error whose hint writes the brackets.
 - **A `T` is any type, so the body treats it as one.** `first` passes, stores and returns a `T`, and may put one in a list or a map, but `x + 1`, `x.name` or `"#{x}"` would not load: not every type has them.
 - **It is a value where a proc type says its types.** `fn.map(names, wrap)` passes a `wrap[T] :: proc(x: T) -> list[T]` that reads `T` off `names`.
+- **It decodes as the type its call gives.** A proc with type parameters is built once for each type its calls give it, so `parse[T] :: proc(text: str) -> result[T, json.Error]` may call `json.decode[T](text)`, and `nums: list[int] = parse(raw) ?? [ ]` decodes a `list[int]`.
 
 Full rules: [type parameters](reference.md#67-type-parameters).
 

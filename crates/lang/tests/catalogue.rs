@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the twenty sources, so a new one cannot land without its case.
+//! diagnostic sites in the twenty-one sources, so a new one cannot land without its case.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -2460,6 +2460,26 @@ fn cases() -> Vec<Case> {
             "first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  return nil\n}\n\nPICK :: first\n",
         ),
         main_case(
+            "check/generic_decode_not_data",
+            "json.decode in parse reads JSON data, not a duration",
+            "import \"std:json\"\n\nparse[T] :: proc(text: str) -> result[T, json.Error] {\n  json.decode[T](text)\n}\n\nwait :: proc() -> duration {\n  parse[duration](\"1\") ?? 0s\n}\n",
+        ),
+        main_case(
+            "check/generic_type_too_deep",
+            "deep is given a type that nests deeper than 32 levels",
+            "deep[T] :: proc(x: T) {\n  deep([ x ])\n}\n\nstart :: proc() {\n  deep(\"日本\")\n}\n",
+        ),
+        main_case(
+            "check/generic_type_too_big",
+            "grow is given a type that is made of more than 256 types",
+            "id[U] :: proc(y: U) -> U {\n  y\n}\n\ngrow[T] :: proc(x: T, n: int) {\n  if n == 0 {\n    return\n  }\n  g: proc(y: T) -> T = id\n  grow(g, n - 1)\n}\n\nstart :: proc() {\n  grow(\"日本\", 3)\n}\n",
+        ),
+        main_case(
+            "check/generic_instances_past_limit",
+            "more than 1024 procs from type parameters",
+            "spread[T] :: proc(x: T) {\n  spread([ x ])\n  spread({ k: x })\n}\n\nstart :: proc() {\n  spread(1)\n}\n",
+        ),
+        main_case(
             "check/generic_slot_unread",
             "cannot tell which type T of handle is",
             "import \"afkd\"\nimport \"svc:manual\"\n\nhandle[T] :: proc(run: afkd.Run) {\n  $ echo \"日本\"\n}\n\nsite :: service(manual) {\n  on_run handle\n}\n",
@@ -3308,7 +3328,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the twenty in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the twenty-one in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -3325,7 +3345,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 449;
+const SITES: usize = 452;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -3344,6 +3364,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/check/bound.rs"),
         include_str!("../src/check/generic.rs"),
         include_str!("../src/check/higher.rs"),
+        include_str!("../src/check/instance.rs"),
         include_str!("../src/check/members.rs"),
         include_str!("../src/check/reply.rs"),
         include_str!("../src/check/settings.rs"),

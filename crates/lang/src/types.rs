@@ -437,6 +437,77 @@ impl Type {
         )
     }
 
+    /// The proc that declares the first type parameter (§8.7) in this type, by its file and the
+    /// start of its name; `None` for a type that holds none.
+    #[must_use]
+    pub(crate) fn var_owner(&self) -> Option<(FileId, usize)> {
+        let owner = std::cell::Cell::new(None);
+        self.any_part(&|ty| match ty {
+            Self::Var(var) => {
+                owner.set(Some(var.owner));
+                true
+            }
+            _ => false,
+        });
+        owner.get()
+    }
+
+    /// Whether this type nests deeper than `levels`, each list, map, optional, result, proc
+    /// type and agent or session reply being one level more than the deepest type it holds,
+    /// and any other type one level: the bound a proc's type parameters are built for (§8.7).
+    /// Looks at most `levels + 1` levels deep, however deep the type is.
+    #[must_use]
+    pub(crate) fn holds_deeper_than(&self, levels: usize) -> bool {
+        let Some(inner) = levels.checked_sub(1) else {
+            return true;
+        };
+        match self {
+            Self::List(item) | Self::Map(item) | Self::Optional(item) => {
+                item.holds_deeper_than(inner)
+            }
+            Self::Agent(_, reply) | Self::Session(_, reply) => reply.holds_deeper_than(inner),
+            Self::Result(value, error) => {
+                value.holds_deeper_than(inner) || error.holds_deeper_than(inner)
+            }
+            Self::Proc(sig) => {
+                sig.params
+                    .iter()
+                    .any(|param| param.ty.holds_deeper_than(inner))
+                    || sig.rets.iter().any(|ret| ret.holds_deeper_than(inner))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this type is made of more than `parts` types, itself and each type its lists,
+    /// maps, optionals, results, proc types and agent or session replies hold counted once:
+    /// the bound a proc's type parameters are built for beside their depth (§8.7). Looks at
+    /// no more than `parts + 1` of them, however big the type is.
+    #[must_use]
+    pub(crate) fn holds_more_than(&self, parts: usize) -> bool {
+        let mut left = parts;
+        self.counts_past(&mut left)
+    }
+
+    /// Takes one from `left` for this type and each it holds, as
+    /// [`holds_more_than`](Self::holds_more_than) counts them, and whether it ran out first.
+    fn counts_past(&self, left: &mut usize) -> bool {
+        let Some(rest) = left.checked_sub(1) else {
+            return true;
+        };
+        *left = rest;
+        match self {
+            Self::List(item) | Self::Map(item) | Self::Optional(item) => item.counts_past(left),
+            Self::Agent(_, reply) | Self::Session(_, reply) => reply.counts_past(left),
+            Self::Result(value, error) => value.counts_past(left) || error.counts_past(left),
+            Self::Proc(sig) => {
+                sig.params.iter().any(|param| param.ty.counts_past(left))
+                    || sig.rets.iter().any(|ret| ret.counts_past(left))
+            }
+            _ => false,
+        }
+    }
+
     /// Whether an `Unknown` is anywhere in this type, a proc type's parameters and returns
     /// included: part of it was reported already.
     #[must_use]
@@ -2210,6 +2281,69 @@ mod tests {
         // A type parameter fits only itself, and neither compares, orders nor interpolates.
         assert!(t.fits(&t) && !t.fits(&u) && !Type::Int.fits(&t));
         assert!(!t.comparable() && !t.ordered() && !t.interpolates());
+    }
+
+    #[test]
+    fn var_owner_names_the_proc_of_a_type_parameter_anywhere_in_a_type() {
+        let owner = (FileId::at(0), 10);
+        let t = var(owner, "T", 0);
+        assert_eq!(t.var_owner(), Some(owner));
+        let in_a_proc = Type::Proc(Arc::new(ProcSig {
+            params: vec![ProcParam {
+                name: "x".to_owned(),
+                ty: Type::Int,
+                named_only: false,
+                optional: false,
+            }],
+            rets: vec![Type::Result(Box::new(list(t)), Box::new(Type::String))],
+        }));
+        assert_eq!(in_a_proc.var_owner(), Some(owner));
+        assert_eq!(list(Type::optional(Type::String)).var_owner(), None);
+    }
+
+    #[test]
+    fn a_type_holds_its_deepest_part_one_level_deeper() {
+        // `int` is one level, and each list, map, optional, result, proc type and reply one
+        // more than the deepest type it holds.
+        assert!(!Type::Int.holds_deeper_than(1));
+        assert!(Type::Int.holds_deeper_than(0));
+        let mut ty = Type::Int;
+        for _ in 1..32 {
+            ty = list(ty);
+        }
+        assert!(!ty.holds_deeper_than(32), "{ty} is 32 levels");
+        assert!(list(ty.clone()).holds_deeper_than(32));
+        let error_side = Type::Result(Box::new(Type::Int), Box::new(list(list(Type::Int))));
+        assert!(error_side.holds_deeper_than(3) && !error_side.holds_deeper_than(4));
+        let returned = Type::Proc(Arc::new(ProcSig {
+            params: Vec::new(),
+            rets: vec![Type::optional(list(Type::String))],
+        }));
+        assert!(returned.holds_deeper_than(3) && !returned.holds_deeper_than(4));
+    }
+
+    #[test]
+    fn a_type_is_made_of_itself_and_every_type_it_holds() {
+        // A type that holds `T` twice doubles with each level while it nests one deeper, so
+        // its size is bounded apart from its depth.
+        assert!(!Type::Int.holds_more_than(1) && Type::Int.holds_more_than(0));
+        let pair = Type::Result(Box::new(list(Type::Int)), Box::new(Type::String));
+        assert!(!pair.holds_more_than(4) && pair.holds_more_than(3));
+        let mut ty = Type::Int;
+        for _ in 0..20 {
+            ty = Type::Proc(Arc::new(ProcSig {
+                params: vec![ProcParam {
+                    name: "y".to_owned(),
+                    ty: ty.clone(),
+                    named_only: false,
+                    optional: false,
+                }],
+                rets: vec![ty],
+            }));
+        }
+        // 2^21 - 1 types, counted no further than the bound.
+        assert!(ty.holds_more_than(256));
+        assert!(!ty.holds_deeper_than(32));
     }
 
     #[test]

@@ -1,12 +1,11 @@
 // case: fail
 // spec: 8.7
-// What a proc's type parameters are refused: a name written twice or not in Ada_Case,
-// empty brackets, brackets on anything but a proc, a proc with them inside a block, and a
-// local definition reading one, as it captures nothing; a
-// call's brackets after a proc that takes none, of another count, or holding no type; and
-// a proc with them where a proc's every type must be known: fn.partial and an agent's
-// tools. A `T` is no JSON data, so json.decode cannot read one.
-import "std:fn"; import "std:json"; import "ai:claude"
+// What a proc's type parameters are refused: a name written twice or not in Ada_Case, empty
+// brackets, brackets on anything but a proc, a proc with them inside a block, and a local
+// definition reading one, as it captures nothing; a call's brackets after a proc that takes
+// none, of another count, or holding no type; and a proc with them where a proc's every type
+// must be known: fn.partial and an agent's tools.
+import "std:fn"; import "ai:claude"
 
 first[T] :: proc(xs: list[T]) -> T? {
   for x in xs {
@@ -30,10 +29,6 @@ LIMIT[T] :: 3 // error: type parameters are written only on a proc // hint: drop
 
 helper :: proc(x: int) -> int {
   x
-}
-
-decode[T] :: proc(text: str) -> result[T, json.Error] {
-  json.decode[T](text) // error: json.decode reads JSON data, not a T
 }
 
 bot :: claude.agent(tools=[ first ]) // error: a tool's proc takes no type parameters, and first has T // hint: declare a proc with its types written out that calls first

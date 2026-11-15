@@ -1846,6 +1846,47 @@ main :: proc() {
 }
 
 #[test]
+fn a_generic_proc_decodes_json_as_the_type_its_call_gives() {
+    // lang-v2 §8.7: a proc with type parameters is built once per list of types its uses give
+    // it, so `json.decode[T]` inside `parse` reads the text as the `list[int]` the local gives
+    // `T`; `afkd validate` finds the file valid and the run prints what both procs gave.
+    let place = Place::new();
+    let script = place.write(
+        "s.afk",
+        r##"import "std:io"
+import "std:json"
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  return nil
+}
+
+parse[T] :: proc(text: str) -> result[T, json.Error] {
+  return json.decode[T](text)
+}
+
+main :: proc() {
+  name := first([ "夜間", "Zoë" ]) ?? "-"
+  nums: list[int] = parse("[1, 2, 3]") ?? [ ]
+  io.println("#{name} #{len(nums)} #{first[int](nums) ?? 0}")
+}
+"##,
+    );
+    let script = script.to_str().unwrap();
+
+    let out = place.run(&["validate", script]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    assert!(report.contains("s.afk: valid"), "{report}");
+
+    let out = place.run(&[script]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "夜間 3 1\n");
+}
+
+#[test]
 fn json_encode_writes_rows_through_a_script() {
     // Rows decoded from an API answer saved to a file are changed and written back as JSON
     // text, compact and indented: fields in declaration order, map keys byte-wise, a nil

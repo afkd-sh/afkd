@@ -2256,6 +2256,29 @@ daemon.afk:8:9: error: cannot tell which type T of first is
 PICK :: first
         ^^^^^
   hint: put first where a proc type is written, such as a struct field of one
+== check/generic_decode_not_data ==
+daemon.afk:8:3: error: json.decode in parse reads JSON data, not a duration
+  parse[duration]("1") ?? 0s
+  ^^^^^^^^^^^^^^^
+  note: here T of parse is duration
+  hint: give parse a type that is JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
+== check/generic_type_too_deep ==
+daemon.afk:2:3: error: deep is given a type that nests deeper than 32 levels
+  deep([ x ])
+  ^^^^
+  note: each call of deep from here is given a type that holds the one before
+  hint: pass deep a value of a type that does not grow with each call
+== check/generic_type_too_big ==
+daemon.afk:10:3: error: grow is given a type that is made of more than 256 types
+  grow(g, n - 1)
+  ^^^^
+  note: each call of grow from here is given a type that holds the one before
+  hint: pass grow a value of a type that does not grow with each call
+== check/generic_instances_past_limit ==
+daemon.afk:3:3: error: building spread[map[list[list[list[list[list[list[list[list[list[int]]]]]]]]]]] would make more than 1024 procs from type parameters
+  spread({ k: x })
+  ^^^^^^
+  hint: call procs with type parameters with fewer types, or write a proc out for the types that need one
 == check/generic_slot_unread ==
 daemon.afk:9:10: error: cannot tell which type T of handle is
   on_run handle

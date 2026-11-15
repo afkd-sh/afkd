@@ -1,0 +1,46 @@
+// case: fail
+// spec: 8.7, 14.10
+// A proc with type parameters that decodes with json.decode[T] is built for each list of types
+// its uses give it, so a type that is no JSON data is an error at the use that gives it: a call
+// writing it in brackets, a call reading it from its local through a second such proc, and a
+// proc value read at load. A type that grows with each call nests past the bound at the inner
+// call that grows it, and one that holds its type parameter twice, doubling with each call,
+// grows past the bound on its size there.
+import "afkd"; import "std:json"
+
+Bad_Row :: struct { name: str, when: duration }
+
+Run_Check :: struct { read: proc(text: str) -> result[afkd.Run, json.Error] }
+
+parse[T] :: proc(text: str) -> result[T, json.Error] {
+  json.decode[T](text)
+}
+
+again[T] :: proc(text: str) -> result[T, json.Error] {
+  parse[T](text)
+}
+
+CHECK :: Run_Check{ read: parse } // error: json.decode in parse reads JSON data, not an afkd.Run // note: here T of parse is afkd.Run // hint: give parse a type that is JSON data
+
+deep[T] :: proc(x: T) {
+  deep([ x ]) // error: deep is given a type that nests deeper than 32 levels // note: each call of deep from here // hint: pass deep a value of a type that does not grow
+}
+
+id[U] :: proc(y: U) -> U {
+  y
+}
+
+grow[T] :: proc(x: T, n: int) {
+  if n == 0 {
+    return
+  }
+  g: proc(y: T) -> T = id
+  grow(g, n - 1) // error: grow is given a type that is made of more than 256 types // note: each call of grow from here // hint: pass grow a value of a type that does not grow
+}
+
+report :: proc() {
+  wait := parse[duration]("1") // error: json.decode in parse reads JSON data, not a duration // note: here T of parse is duration // hint: give parse a type that is JSON data
+  rows: list[Bad_Row] = again("[]") ?? [ ] // error: json.decode in parse reads JSON data, and Bad_Row.when is a duration // note: here T of parse is list[Bad_Row], through again // hint: give again a type that is JSON data
+  deep(1)
+  grow(1, 3)
+}

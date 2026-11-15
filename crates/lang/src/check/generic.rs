@@ -4,7 +4,8 @@
 //! brackets, `first[int](nums)`, else from its arguments, and one that only its returns
 //! name from the declared type of the local the call goes to through `??`, as
 //! `json.decode`'s is read (§14.10). A proc passed as a value takes its types from the proc
-//! type it fits.
+//! type it fits. Each list of types its uses give it builds it once, an instance
+//! ([`instance`](super::instance)).
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -97,9 +98,9 @@ impl<'a> Checker<'a> {
 
     /// `sig`, the signature of proc `decl`, with the types `index` holds, the brackets
     /// after its name `callee` (§8.7), in place of its type parameters: one type, or as
-    /// many as it takes in order. Brackets after a proc that takes none are reported and
-    /// change nothing; brackets that hold another count of types are reported, and every
-    /// type parameter is `Unknown`.
+    /// many as it takes in order, with those types. Brackets after a proc that takes none
+    /// are reported and change nothing; brackets that hold another count of types are
+    /// reported, and every type parameter is `Unknown`.
     pub(super) fn bracketed_sig(
         &mut self,
         sc: &Scope<'a>,
@@ -107,7 +108,7 @@ impl<'a> Checker<'a> {
         sig: &Rc<Signature>,
         callee: &Expr,
         index: &Expr,
-    ) -> Rc<Signature> {
+    ) -> (Rc<Signature>, Vec<Option<Type>>) {
         let shown = self.text(sc.file, callee.span);
         if sig.vars.is_empty() {
             self.push(
@@ -115,7 +116,7 @@ impl<'a> Checker<'a> {
                 Diagnostic::error(index.span, format!("{shown} takes no type in brackets"))
                     .hint(format!("drop the brackets: {shown}(…)")),
             );
-            return Rc::clone(sig);
+            return (Rc::clone(sig), Vec::new());
         }
         let spans: Vec<Span> = match &index.kind {
             ExprKind::Types(types) => types.iter().map(|ty| ty.span).collect(),
@@ -146,7 +147,7 @@ impl<'a> Checker<'a> {
             );
             vec![Some(Type::Unknown); wanted]
         };
-        Rc::new(instance_sig(sig, &types))
+        (Rc::new(instance_sig(sig, &types)), types)
     }
 
     /// Checks `arg`, passed for a parameter of type `ty` of a call of a proc that takes type
@@ -195,12 +196,13 @@ impl<'a> Checker<'a> {
 
     /// The return types of a call of `callee`, the whole of it at `whole`, bound against
     /// `sig`, a proc's that takes type parameters, as `bound`, with the types read from its
-    /// arguments (§8.7). A type still unread is read from the local the call goes to through
-    /// `??`, as the first return type's value, a `result[T, E]`'s `T` or a `T?`'s `T`, stands
-    /// there. One read from neither is reported, and is `Unknown`. Each proc with type
-    /// parameters of its own `bound` holds back is then checked against the type its
-    /// parameter's makes, which it takes its types from; one whose parameter's type names a
-    /// type still unread is left to that report.
+    /// arguments (§8.7), and those types, `None` for one read from nothing. A type still
+    /// unread is read from the local the call goes to through `??`, as the first return
+    /// type's value, a `result[T, E]`'s `T` or a `T?`'s `T`, stands there. One read from
+    /// neither is reported, and is `Unknown` in the returns. Each proc with type parameters
+    /// of its own `bound` holds back is then checked against the type its parameter's makes,
+    /// which it takes its types from; one whose parameter's type names a type still unread is
+    /// left to that report.
     pub(super) fn generic_rets(
         &mut self,
         sc: &mut Scope<'a>,
@@ -208,7 +210,7 @@ impl<'a> Checker<'a> {
         bound: &Bound<'a>,
         whole: Span,
         callee: &Expr,
-    ) -> Vec<Type> {
+    ) -> (Vec<Type>, Vec<Option<Type>>) {
         let owner = sig.vars[0].owner;
         let mut types = bound.types.clone();
         if types.iter().any(Option::is_none) {
@@ -257,10 +259,12 @@ impl<'a> Checker<'a> {
                 unread(callee.span, shown, &missing).hint(bracket_hint(shown, &missing, local));
             self.push(sc.file, diag);
         }
-        sig.rets
+        let rets = sig
+            .rets
             .iter()
             .map(|ret| ret.subst(owner, &filled))
-            .collect()
+            .collect();
+        (rets, types)
     }
 
     /// Proc `decl`, which takes type parameters, named as a value at `expr` where
@@ -331,6 +335,7 @@ impl<'a> Checker<'a> {
             );
             return Type::Unknown;
         }
+        self.record_generic_use(sc.file, expr.span, decl, &types);
         match own.subst(owner, &types) {
             Type::Proc(instance) => {
                 self.used_as_value(decl, &instance);
@@ -377,6 +382,7 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
+        self.record_generic_use(sc.file, arg.span, decl, &types);
         let instance = Type::Proc(own).subst(owner, &types);
         if let Type::Proc(sig) = &instance {
             self.used_as_value(decl, sig);
@@ -405,13 +411,15 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// The type of proc `decl`, which takes type parameters, named as the code of a slot
-    /// whose signature is `want` (§8.7, §12.6): its own type with each type parameter read
-    /// off `want`, one `want` does not give `Unknown`, and the names of those it does not.
-    /// A signature part of which is reported already leaves none to report. Whether that
-    /// type fits `want` is for the caller to judge.
+    /// The type of proc `decl`, which takes type parameters, named at `expr` of `file` as the
+    /// code of a slot whose signature is `want` (§8.7, §12.6): its own type with each type
+    /// parameter read off `want`, one `want` does not give `Unknown`, and the names of those
+    /// it does not. A signature part of which is reported already leaves none to report.
+    /// Whether that type fits `want` is for the caller to judge.
     pub(super) fn generic_slot(
         &mut self,
+        file: FileId,
+        expr: &Expr,
         decl: &'a ast::Decl,
         want: &Arc<ProcSig>,
     ) -> (Arc<ProcSig>, Vec<String>) {
@@ -431,6 +439,7 @@ impl<'a> Checker<'a> {
                 .map(|(var, _)| var.name.clone())
                 .collect()
         };
+        self.record_generic_use(file, expr.span, decl, &types);
         let filled: Vec<Option<Type>> = types
             .into_iter()
             .map(|ty| Some(ty.unwrap_or(Type::Unknown)))

@@ -151,8 +151,8 @@ const EXEMPT: &[(&str, Need, &str)] = &[
     ),
     (
         "8.5",
-        Need::Both,
-        "the run tree, not stdout, records proc nodes, and a run case compares stdout (19.8)",
+        Need::Fail,
+        "no load rule names a proc's node; a run case reads its name off the call-limit fault (8.2)",
     ),
     (
         "9.7",

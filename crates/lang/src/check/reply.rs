@@ -20,7 +20,7 @@ use crate::types::{article, show_types, with_article as a, AgentKind, EnumType, 
 const REPLY_LEAD: &str = "a reply is";
 
 /// Why a reply type has no shape.
-enum Misfit {
+pub(super) enum Misfit {
     /// Part of it is not JSON data: the struct field it sits in, as `Bad_File.when`, or the
     /// member's value, as `Build.running`, or `Build.failed.1` for one of several, and that
     /// value's type, or none at the top.
@@ -174,7 +174,9 @@ impl<'a> Checker<'a> {
     /// The type the call written `shown`, its callee at `callee` and the whole of it with its
     /// brackets at `whole`, reads its text as (§14.10): the type in `bracket`, or without
     /// brackets the declared type of the local it goes to through `??`, checked and its shape
-    /// kept for the IR by `whole`; with neither an error, and `Unknown`.
+    /// kept for the IR by `whole`; with neither an error, and `Unknown`. A type that holds a
+    /// type parameter is shaped once per instance of its proc (§8.7), so it is recorded for
+    /// that.
     pub(super) fn decode_type(
         &mut self,
         file: FileId,
@@ -199,10 +201,12 @@ impl<'a> Checker<'a> {
             );
             return Type::Unknown;
         };
-        let mut defs = Defs::default();
-        match self.shape(&ty, &mut defs) {
-            Ok(root) => {
-                let shape = defs.into_reply(&ty, root);
+        if ty.var_owner().is_some() {
+            self.record_generic_decode(file, whole, ty.clone(), shown);
+            return ty;
+        }
+        match self.decode_shape(&ty) {
+            Ok(shape) => {
                 self.decode_shapes.insert((file, whole), shape);
             }
             Err(Misfit::Data(misfit)) => {
@@ -212,6 +216,14 @@ impl<'a> Checker<'a> {
             Err(Misfit::Unknown) => {}
         }
         ty
+    }
+
+    /// The shape `json.decode` reads its text as for type `ty` (§14.10): a reply's, each
+    /// struct and enum it names once.
+    pub(super) fn decode_shape(&self, ty: &Type) -> Result<ReplyShape, Misfit> {
+        let mut defs = Defs::default();
+        let root = self.shape(ty, &mut defs)?;
+        Ok(defs.into_reply(ty, root))
     }
 
     /// The type written at `span` in the brackets of a call that takes a type (§3.7), or of
@@ -605,7 +617,7 @@ impl<'a> Checker<'a> {
 }
 
 /// What JSON data is, as an error's hint says it.
-const JSON_DATA: &str =
+pub(super) const JSON_DATA: &str =
     "JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them";
 
 /// What a reply-type refusal notes for an agent of `kind`, whose reply is text: `an agent of
@@ -645,11 +657,17 @@ fn returns_no_data(at: Span, tool: &str, what: &str) -> Diagnostic {
 /// `a reply is`, `json.decode reads` or `json.encode writes`: the struct field `at` names
 /// and its type, or the whole type.
 fn not_data(lead: &str, span: Span, at: Option<(String, Type)>, ty: &Type) -> Diagnostic {
-    let message = match at {
-        Some((at, ty)) => format!("{lead} JSON data, and {at} is {}", a(&ty)),
-        None => format!("{lead} JSON data, not {}", a(ty)),
-    };
-    Diagnostic::error(span, message).hint(
+    Diagnostic::error(span, not_data_message(lead, at, ty)).hint(
         "declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them",
     )
+}
+
+/// What [`not_data`] says of type `ty` where `lead` says it must be JSON data: `<lead> JSON
+/// data, and Row.when is a duration` for the struct field or member's value `at` names, or
+/// `<lead> JSON data, not an afkd.Run` for the whole type.
+pub(super) fn not_data_message(lead: &str, at: Option<(String, Type)>, ty: &Type) -> String {
+    match at {
+        Some((at, ty)) => format!("{lead} JSON data, and {at} is {}", a(&ty)),
+        None => format!("{lead} JSON data, not {}", a(ty)),
+    }
 }

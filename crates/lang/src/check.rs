@@ -53,6 +53,8 @@ use crate::types::{
 };
 
 use generic::{type_param_hint, Reading};
+use instance::GenericSites;
+pub(crate) use instance::{names_proc, ProcInstances};
 use members::bare_member;
 use settings::call_sig;
 pub(crate) use settings::{find_kind, FoundKind, RETIRED_AGENT_FORM};
@@ -62,6 +64,7 @@ use value::{Gives, Joined, Want};
 mod bound;
 mod generic;
 mod higher;
+mod instance;
 mod members;
 mod reply;
 mod settings;
@@ -111,6 +114,9 @@ pub struct Checked {
     /// what tells the IR builder, which has no kinds, `~tools` from a plugin kind's own
     /// setting `tools`.
     pub(crate) tool_lists: HashSet<(FileId, Span)>,
+    /// Each proc that takes type parameters as the IR builder builds it, once per list of
+    /// types its uses give it (§8.7), with what names each instance.
+    pub(crate) proc_instances: ProcInstances,
 }
 
 /// What [`check`] needs besides the program.
@@ -153,6 +159,7 @@ pub fn check<'p>(
 ) -> Checked {
     let mut checker = Checker::new(program, resolved, opts);
     checker.walk_all();
+    checker.instantiate();
     checker.script_rules();
     checker.reach();
     checker.plugin_configs();
@@ -412,6 +419,11 @@ struct Checker<'a> {
     /// Each written type, by where it is written, as a mismatch shows it when it names a
     /// type alias: [`Checker::record_shown`].
     shown: RefCell<ShownTypes>,
+    /// Each call, value and decode that gives a proc that takes type parameters its types,
+    /// for [`Checker::instantiate`].
+    generic_sites: GenericSites<'a>,
+    /// The instances [`Checker::instantiate`] made.
+    proc_instances: ProcInstances,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -841,6 +853,8 @@ impl<'a> Checker<'a> {
             alias_types: RefCell::default(),
             alias_typing: RefCell::default(),
             shown: RefCell::default(),
+            generic_sites: GenericSites::default(),
+            proc_instances: ProcInstances::default(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -5801,13 +5815,20 @@ impl<'a> Checker<'a> {
         }
         let retired = self.session_open(sc, callee, args);
         let mut agent = None;
+        // A proc that takes type parameters, whose types the call gives it (§8.7).
+        let mut generic = None;
         let (sig, std, words) = match self.callee(sc, callee) {
             Callee::Proc(decl) => {
                 self.called(sc, To::Node(Node::Proc(key(decl))));
                 let mut sig = self.proc_sig(decl);
                 if let Some(index) = bracket {
-                    sig = self.bracketed_sig(sc, decl, &sig, callee, index);
+                    let (instance, types) = self.bracketed_sig(sc, decl, &sig, callee, index);
+                    if !types.is_empty() {
+                        self.record_generic_use(sc.file, whole, decl, &types);
+                    }
+                    sig = instance;
                 }
+                generic = (!decl.type_params().is_empty()).then_some(decl);
                 if let Code::Slot {
                     slot: Some(slot),
                     runless: true,
@@ -5889,7 +5910,11 @@ impl<'a> Checker<'a> {
         let mut rets = sig.rets.clone();
         // A proc's type parameters are read off its arguments, or its local (§8.7).
         if !sig.vars.is_empty() {
-            rets = self.generic_rets(sc, &sig, &bound, whole, callee);
+            let types;
+            (rets, types) = self.generic_rets(sc, &sig, &bound, whole, callee);
+            if let Some(decl) = generic {
+                self.record_generic_use(sc.file, whole, decl, &types);
+            }
         }
         if let Some(f) = &std {
             self.std_rules(sc, f, &sig, &bound.args);
@@ -5939,6 +5964,12 @@ impl<'a> Checker<'a> {
                         self.text(sc.file, expr.span)
                     )),
             );
+        }
+        // A setting's or a default's call may run at load, and the IR builder takes what it
+        // gives whole.
+        if matches!(sc.site, Site::Setting | Site::Default) {
+            let ty = rets.first().cloned().unwrap_or(Type::Unknown);
+            self.record_load_call(sc.file, expr.span, ty);
         }
         rets
     }
@@ -7815,6 +7846,7 @@ impl<'a> Checker<'a> {
             member_calls: self.member_calls,
             tools: self.tools,
             tool_lists: self.tool_lists,
+            proc_instances: self.proc_instances,
         }
     }
 }

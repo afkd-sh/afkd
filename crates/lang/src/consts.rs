@@ -120,7 +120,7 @@ pub struct Composed {
 }
 
 /// The identity a [`ProcRef::Named`] holds for the std function `name` of namespace `ns`
-/// read as a value (§8.1, §14.9): `std:int.to_str`. No proc's identity has a single `:`,
+/// read as a value (§8.1, §14.9): `std:int.to_str`. No proc's identity starts with `std:`,
 /// so it names no proc of the program.
 #[must_use]
 pub fn std_proc_identity(ns: &str, name: &str) -> String {

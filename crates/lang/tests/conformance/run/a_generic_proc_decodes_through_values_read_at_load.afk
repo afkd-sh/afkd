@@ -1,0 +1,74 @@
+// case: run
+// spec: 8.7, 4.1, 8.1, 5.11
+// A proc with type parameters that decodes with json.decode[T] runs through each value read at
+// load that holds it, as the type each fits: a constant's struct field as a list of strings and
+// as a list of ints, a constant copied from another, a parameter's default left out at the call,
+// a default under the enclosing proc's own type parameter and one made by a call at load, each
+// called as two types, and a schema instance's slot.
+import "afkd"; import "svc:manual"; import "std:json"
+
+Word_Reader :: struct { name: str, read: proc(text: str) -> result[list[str], json.Error] }
+
+Count_Reader :: struct { name: str, read: proc(text: str) -> result[list[int], json.Error] }
+
+read_as[T] :: proc(text: str) -> result[T, json.Error] {
+  json.decode[T](text)
+}
+
+WORDS :: [ Word_Reader{ name: "words", read: read_as } ]
+
+COUNTS :: [ Count_Reader{ name: "counts", read: read_as } ]
+
+ALSO :: WORDS[0]
+
+count :: proc(text: str, by: proc(text: str) -> result[list[int], json.Error] = read_as) -> int {
+  len(by(text) ?? [ ])
+}
+
+read_all[T] :: proc(
+  text: str,
+  by: proc(text: str) -> result[T, json.Error] = read_as,
+) -> result[T, json.Error] {
+  by(text)
+}
+
+reader[U] :: proc() -> proc(text: str) -> result[U, json.Error] {
+  read_as
+}
+
+read_each[T] :: proc(
+  text: str,
+  by: proc(text: str) -> result[T, json.Error] = reader[T](),
+) -> result[T, json.Error] {
+  by(text)
+}
+
+Source :: schema {
+  name: str,
+  read: proc(text: str) -> result[list[str], json.Error],
+}
+
+night :: Source {
+  name "night"
+  read read_as
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    words := WORDS[0].read("[\"夜間\", \"Zoë 🦀\"]") ?? [ ]
+    $ echo #{WORDS[0].name}: #{len(words)} #{words[1]}
+    nums := COUNTS[0].read("[3, 4, 5]") ?? [ ]
+    $ echo #{COUNTS[0].name}: #{nums[0] + nums[2]}
+    also := ALSO.read("[\"日本 ✓\"]") ?? [ ]
+    $ echo #{ALSO.name}: #{also[0]}
+    $ echo default: #{count("[1, 2, 3, 4]")}
+    flags: list[bool] = read_all("[true, false]") ?? [ ]
+    names: list[str] = read_all("[\"a\", \"b\", \"c\"]") ?? [ ]
+    $ echo defaults: #{len(flags)} #{flags[0]} #{len(names)}
+    seats: list[int] = read_each("[7, 8]") ?? [ ]
+    marks: list[str] = read_each("[\"夜間 ✓\"]") ?? [ ]
+    $ echo made at load: #{seats[0] + seats[1]} #{marks[0]}
+    slot := night.read("[\"夜\"]") ?? [ ]
+    $ echo #{night.name}: #{slot[0]}
+  }
+}
