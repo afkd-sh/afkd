@@ -7,12 +7,13 @@
 //! type it fits.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{and_list, key, Bound, Checker, Pos, Scope, Site, Why};
 use crate::ast::{self, Expr, ExprKind};
 use crate::diag::{Diagnostic, Span};
 use crate::package::FileId;
-use crate::types::{article, unify, ParamTy, SigParam, Signature, Type};
+use crate::types::{article, unify, ParamTy, ProcSig, SigParam, Signature, Type};
 
 /// The hint on a load error naming the brackets a call's types are written in.
 fn bracket_hint(shown: &str, vars: &[&str], local: bool) -> String {
@@ -266,8 +267,8 @@ impl<'a> Checker<'a> {
     /// `expected` is wanted (§8.7): of the type the proc type it fits gives it, its types
     /// read off that type, and used as a value of it. Where no proc type is expected its
     /// types cannot be read, which is reported; where another type is, its own type stands,
-    /// which the caller reports as not fitting. At load it is no value, as the proc a value
-    /// names is fixed there before any type is read.
+    /// which the caller reports as not fitting. A value read at load, a constant's, a
+    /// parameter's default or a setting, takes its types the same way.
     pub(super) fn generic_value(
         &mut self,
         sc: &Scope<'a>,
@@ -276,10 +277,6 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
     ) -> Type {
         let shown = self.text(sc.file, expr.span);
-        if matches!(sc.site, Site::LoadTime | Site::Default | Site::Setting) {
-            self.push(sc.file, no_value_at_load(expr.span, shown));
-            return Type::Unknown;
-        }
         // A proc read in its own defaults is `Unknown`, as a proc value is there.
         if self.sig_building.contains(&key(decl)) {
             return Type::Unknown;
@@ -293,13 +290,21 @@ impl<'a> Checker<'a> {
             Some(_) => return own,
             None => {
                 let names: Vec<&str> = sig.vars.iter().map(|var| var.name.as_str()).collect();
-                self.push(
-                    sc.file,
-                    unread(expr.span, shown, &names).hint(format!(
+                // A constant and a setting have no annotation of their own, and an untyped
+                // parameter takes its default's type.
+                let hint = match sc.site {
+                    Site::Code => format!(
                         "pass {shown} where a proc type is expected, as in fn.map(names, \
                          {shown}), or give the local a proc type"
-                    )),
-                );
+                    ),
+                    Site::Default => {
+                        "give the parameter a proc type with every type parameter in it".to_owned()
+                    }
+                    Site::LoadTime | Site::Setting => format!(
+                        "put {shown} where a proc type is written, such as a struct field of one"
+                    ),
+                };
+                self.push(sc.file, unread(expr.span, shown, &names).hint(hint));
                 return Type::Unknown;
             }
         };
@@ -399,14 +404,66 @@ impl<'a> Checker<'a> {
             .hint(hint),
         );
     }
-}
 
-/// `first takes type parameters, so it is no value at load`, at `span` where `shown` is
-/// named.
-pub(super) fn no_value_at_load(span: Span, shown: &str) -> Diagnostic {
-    Diagnostic::error(
-        span,
-        format!("{shown} takes type parameters, so it is no value at load"),
-    )
-    .hint("call it from a proc, or name a proc that takes none")
+    /// The type of proc `decl`, which takes type parameters, named as the code of a slot
+    /// whose signature is `want` (§8.7, §12.6): its own type with each type parameter read
+    /// off `want`, one `want` does not give `Unknown`, and the names of those it does not.
+    /// A signature part of which is reported already leaves none to report. Whether that
+    /// type fits `want` is for the caller to judge.
+    pub(super) fn generic_slot(
+        &mut self,
+        decl: &'a ast::Decl,
+        want: &Arc<ProcSig>,
+    ) -> (Arc<ProcSig>, Vec<String>) {
+        let sig = self.proc_sig(decl);
+        let owner = sig.vars[0].owner;
+        let own = self.proc_type(decl);
+        let want = Type::Proc(Arc::clone(want));
+        let mut types = vec![None; sig.vars.len()];
+        unify(&Type::Proc(Arc::clone(&own)), &want, owner, &mut types);
+        let missing = if want.names_unknown() {
+            Vec::new()
+        } else {
+            sig.vars
+                .iter()
+                .zip(&types)
+                .filter(|(_, ty)| ty.is_none())
+                .map(|(var, _)| var.name.clone())
+                .collect()
+        };
+        let filled: Vec<Option<Type>> = types
+            .into_iter()
+            .map(|ty| Some(ty.unwrap_or(Type::Unknown)))
+            .collect();
+        let instance = match Type::Proc(Arc::clone(&own)).subst(owner, &filled) {
+            Type::Proc(instance) => instance,
+            _ => own,
+        };
+        (instance, missing)
+    }
+
+    /// Reports the type parameters `missing` of the proc named at `expr` of `file` as the
+    /// code of slot `slot` as read from nothing: a slot's signature gives only the types the
+    /// proc's parameters and returns name (§8.7, §12.6).
+    pub(super) fn unread_in_slot(
+        &mut self,
+        file: FileId,
+        expr: &Expr,
+        slot: &str,
+        missing: &[String],
+    ) {
+        let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
+        let shown = self.text(file, expr.span);
+        let (are, them) = if missing.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        let hint = format!(
+            "{} {are} in none of {shown}'s parameters or returns, so {slot} cannot give {them}: \
+             drop {them} from the brackets",
+            and_list(&missing)
+        );
+        self.push(file, unread(expr.span, shown, &missing).hint(hint));
+    }
 }

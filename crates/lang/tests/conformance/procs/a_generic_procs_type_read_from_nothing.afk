@@ -5,8 +5,11 @@
 // a typed local the call's value reaches without `??`, a proc named as a value where no
 // proc type is expected, two type parameters at once, and a proc passed for a parameter
 // whose type names one read from nothing. An argument that already failed gives no type to
-// read, and is reported only once, as itself.
-import "std:io"
+// read, and is reported only once, as itself. At load the same holds where no proc type is
+// written: a constant, an untyped parameter's default, a default whose proc type gives no
+// `T`, and a slot whose signature gives none or two, each with a hint of its own. A slot whose
+// signature names a type already reported reads no type, and is reported only as itself.
+import "afkd"; import "svc:manual"; import "std:io"
 
 Fault :: struct { message: str }
 
@@ -40,6 +43,46 @@ only[T] :: proc(f: proc(x: T) -> T) -> int {
 
 apply[T] :: proc(f: proc(x: T) -> T, x: T) -> T {
   f(x)
+}
+
+handle[T] :: proc(run: afkd.Run) {
+  io.println("handled — 日本")
+}
+
+PICKED :: first // error: cannot tell which type T of first is // hint: put first where a proc type is written, such as a struct field of one
+
+pick_one :: proc(xs: list[str], by := first) -> str { // error: cannot tell which type T of first is // hint: give the parameter a proc type with every type parameter in it
+  "-"
+}
+
+run_with :: proc(run: afkd.Run, by: proc(run: afkd.Run) = handle) { // error: cannot tell which type T of handle is // hint: write the proc type it is passed as with every type parameter in it, or call handle from a proc of your own and pass that
+  by(run)
+}
+
+site :: service(manual) {
+  on_run handle // error: cannot tell which type T of handle is // hint: T is in none of handle's parameters or returns, so on_run cannot give it: drop it from the brackets
+}
+
+handle_both[A, B] :: proc(run: afkd.Run) {
+  io.println("both — 日本")
+}
+
+pair_site :: service(manual) {
+  on_run handle_both // error: cannot tell which types A and B of handle_both are // hint: A and B are in none of handle_both's parameters or returns, so on_run cannot give them: drop them from the brackets
+}
+
+each_one[T] :: proc(xs: list[T]) {
+  io.println("each — Zoë")
+}
+
+Target :: schema {
+  host: str,
+  pick: proc(xs: list[Nope]), // error: unknown type "Nope"
+}
+
+staging :: Target {
+  host "staging.example.com"
+  pick each_one
 }
 
 report :: proc() {

@@ -2251,11 +2251,16 @@ daemon.afk:2:8: error: cannot apply + to T and int
   y := x + 1
        ^^^^^
   hint: T is a type parameter of bump, so a T is only passed, stored, returned or put in a list or a map
-== check/generic_proc_at_load ==
-daemon.afk:8:9: error: first takes type parameters, so it is no value at load
+== check/generic_value_unread_at_load ==
+daemon.afk:8:9: error: cannot tell which type T of first is
 PICK :: first
         ^^^^^
-  hint: call it from a proc, or name a proc that takes none
+  hint: put first where a proc type is written, such as a struct field of one
+== check/generic_slot_unread ==
+daemon.afk:9:10: error: cannot tell which type T of handle is
+  on_run handle
+         ^^^^^^
+  hint: T is in none of handle's parameters or returns, so on_run cannot give it: drop it from the brackets
 == check/generic_proc_in_fn_partial ==
 daemon.afk:11:19: error: fn.partial takes a proc without type parameters, and first has T
   p := fn.partial(first, xs=[ "日本" ])

@@ -7,7 +7,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::generic::no_value_at_load;
 use super::{
     and_list, key, param_local, Checker, Code, FieldKind, Local, Node, Owner, PerItem,
     SchemaFieldOf, Scope, Site, Slot, To, Why, Words, VALUE,
@@ -177,12 +176,6 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         let Some(decl) = self.proc_named(expr) else {
             return false;
         };
-        // The proc a slot names is fixed at load, before any type is read (§8.7).
-        if !decl.type_params().is_empty() {
-            let shown = self.text(expr.span);
-            self.push(no_value_at_load(expr.span, &shown));
-            return true;
-        }
         let (code, kind) = match self.instance {
             Some(instance) => {
                 let Some(index) = setting_index(
@@ -1924,7 +1917,7 @@ impl<'a> Checker<'a> {
         decl: &'a ast::Decl,
         expr: &Expr,
     ) {
-        let want = ProcSig {
+        let want = Arc::new(ProcSig {
             params: sig
                 .params
                 .iter()
@@ -1936,12 +1929,21 @@ impl<'a> Checker<'a> {
                 })
                 .collect(),
             rets: sig.rets.clone(),
-        };
+        });
         let found = self.proc_type(decl);
-        if found.fits(&want) {
+        let name = key.name.as_str();
+        // A proc with type parameters reads them off the slot's signature (§8.7).
+        let (instance, missing) = if decl.type_params().is_empty() {
+            (Arc::clone(&found), Vec::new())
+        } else {
+            self.generic_slot(decl, &want)
+        };
+        if instance.fits(&want) {
+            if !missing.is_empty() {
+                self.unread_in_slot(file, expr, name, &missing);
+            }
             return;
         }
-        let name = key.name.as_str();
         let under = kind.map_or_else(String::new, |kind| format!(" under service({kind})"));
         let site = &self.sites[&super::key(decl)];
         let note = format!(

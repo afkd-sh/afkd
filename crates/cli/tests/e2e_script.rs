@@ -291,6 +291,48 @@ main :: proc(args: list[str]) {
 }
 
 #[test]
+fn a_scripts_constant_holds_a_generic_proc_in_a_struct_field() {
+    // lang-v2 §8.7: a proc with type parameters in a constant's struct field takes its types
+    // from the field's proc type, so the script validates, and its `main` calls the proc
+    // through the constant as a list of strings and, through a second one, of ints.
+    let place = Place::new();
+    let script = place.write(
+        "s.afk",
+        r##"import "std:io"
+
+Check :: struct { name: str, pick: proc(xs: list[str]) -> str? }
+
+Count :: struct { name: str, pick: proc(xs: list[int]) -> int? }
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+CHECKS :: [ Check{ name: "日本", pick: first } ]
+
+COUNTS :: [ Count{ name: "seats", pick: first } ]
+
+main :: proc() {
+  io.println("#{CHECKS[0].name} #{CHECKS[0].pick([ "夜間", "Zoë 🦀" ]) ?? "-"}")
+  io.println("#{COUNTS[0].name} #{COUNTS[0].pick([ 3, 4 ]) ?? 0}")
+}
+"##,
+    );
+
+    let out = place.run(&["validate", script.to_str().unwrap()]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    assert!(report.contains("s.afk: valid"), "{report}");
+
+    let out = place.run(&[script.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "日本 夜間\nseats 3\n");
+}
+
+#[test]
 fn a_script_draws_random_values_from_the_operating_system() {
     // §14.20 through the real binary and the real source: every int stays in its range and
     // every number of it comes up, every float stays below 1.0, and two uuids are version 4

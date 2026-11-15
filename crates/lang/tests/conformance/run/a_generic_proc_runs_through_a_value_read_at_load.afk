@@ -1,0 +1,49 @@
+// case: run
+// spec: 8.7, 4.1, 8.1, 12.6, 5.11
+// A proc with type parameters runs through each value read at load that holds it, as the
+// type each fits: a constant's struct field as a list of strings and as a list of ints, a
+// parameter's default left out at the call, a schema instance's setting and its slot.
+import "afkd"; import "svc:manual"; import "std:io"
+
+Check :: struct { name: str, pick: proc(xs: list[str]) -> str? }
+
+Count :: struct { name: str, pick: proc(xs: list[int]) -> int? }
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+CHECKS :: [ Check{ name: "night", pick: first } ]
+
+COUNTS :: [ Count{ name: "seats", pick: first } ]
+
+pick_one :: proc(xs: list[str], by: proc(xs: list[str]) -> str? = first) -> str {
+  by(xs) ?? "-"
+}
+
+Target :: schema {
+  host:   str,
+  checks: list[Check],
+  pick:   proc(xs: list[str]) -> str?,
+}
+
+staging :: Target {
+  host   "staging.example.com"
+  checks [ Check{ name: "hosts", pick: first } ]
+  pick   first
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    words := [ "夜間", "Zoë 🦀" ]
+    io.println("#{CHECKS[0].name}: #{CHECKS[0].pick(words) ?? "-"}")
+    io.println("#{COUNTS[0].name}: #{COUNTS[0].pick([ 3, 4 ]) ?? 0}")
+    io.println("default: #{pick_one([ "日本 ✓", "x" ])}")
+    io.println("#{staging.checks[0].name}: #{staging.checks[0].pick([ "a.example", "b" ]) ?? "-"}")
+    io.println("slot: #{staging.pick([ "staging.example.com" ]) ?? "-"}")
+    io.println("empty: #{CHECKS[0].pick([ ]) ?? "nobody"}")
+  }
+}

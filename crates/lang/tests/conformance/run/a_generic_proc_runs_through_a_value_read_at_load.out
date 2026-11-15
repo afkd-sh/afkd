@@ -1,0 +1,6 @@
+night: 夜間
+seats: 3
+default: 日本 ✓
+hosts: a.example
+slot: staging.example.com
+empty: nobody

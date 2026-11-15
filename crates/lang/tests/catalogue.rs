@@ -2455,9 +2455,14 @@ fn cases() -> Vec<Case> {
             "bump[T] :: proc(x: T) -> T {\n  y := x + 1\n  x\n}\n",
         ),
         main_case(
-            "check/generic_proc_at_load",
-            "first takes type parameters, so it is no value at load",
+            "check/generic_value_unread_at_load",
+            "cannot tell which type T of first is",
             "first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  return nil\n}\n\nPICK :: first\n",
+        ),
+        main_case(
+            "check/generic_slot_unread",
+            "cannot tell which type T of handle is",
+            "import \"afkd\"\nimport \"svc:manual\"\n\nhandle[T] :: proc(run: afkd.Run) {\n  $ echo \"日本\"\n}\n\nsite :: service(manual) {\n  on_run handle\n}\n",
         ),
         main_case(
             "check/generic_proc_in_fn_partial",
@@ -3320,7 +3325,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 450;
+const SITES: usize = 449;
 
 #[test]
 fn the_catalogue_covers_every_site() {
