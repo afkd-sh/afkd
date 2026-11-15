@@ -1039,9 +1039,22 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// Whether the identifier here starts a declaration: `name ::`.
+    /// Whether the identifier here starts a declaration: `name ::`, or `name[A, B] ::`.
     fn at_decl(&self) -> bool {
-        self.nth(1) == &TokenKind::ColonColon
+        self.nth(1) == &TokenKind::ColonColon || self.brackets_before_decl(self.pos + 1)
+    }
+
+    /// Whether the token at `at` opens brackets that a `::` directly follows, the type
+    /// parameters of a declaration: `first[T] ::`.
+    fn brackets_before_decl(&self, at: usize) -> bool {
+        self.tokens
+            .get(at)
+            .is_some_and(|t| t.kind == TokenKind::LBracket)
+            && self
+                .closers
+                .get(at)
+                .and_then(|&close| self.tokens.get(close.checked_add(1)?))
+                .is_some_and(|next| next.kind == TokenKind::ColonColon)
     }
 
     /// A `package` line, which no file has: its directory names its package (§2.1).
@@ -1157,9 +1170,15 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `name :: value`.
+    /// `name :: value`, or `name[A, B] :: proc(…) { … }`, a proc that takes type parameters
+    /// (§8.7).
     fn decl(&mut self) -> PResult<Decl> {
         let name = self.ident("a declaration")?;
+        let type_params = if self.brackets_before_decl(self.pos) {
+            Some(self.type_params(&name.name)?)
+        } else {
+            None
+        };
         if self.eat(&TokenKind::ColonColon).is_none() {
             let written = &name.name;
             let what = format!("`::` after `{written}`");
@@ -1190,12 +1209,55 @@ impl<'s> Parser<'s> {
                 None => self.value_decl(&name.name)?,
             },
         };
+        let mut value = value;
+        match (type_params, &mut value) {
+            (Some((params, _)), DeclValue::Proc(proc)) => proc.type_params = params,
+            (Some((_, brackets)), _) => {
+                let written = &name.name;
+                self.diags.push(
+                    Diagnostic::error(brackets, "type parameters are written only on a proc").hint(
+                        format!(
+                            "drop the brackets, or declare a proc: {written}[T] :: proc(…) {{ … }}"
+                        ),
+                    ),
+                );
+            }
+            (None, _) => {}
+        }
         Ok(Decl {
             span: self.since(name.span.start),
             name,
             value,
             trivia: Trivia::NONE,
         })
+    }
+
+    /// The type parameters in the brackets after the name `name` of a declaration, `[A,
+    /// B]`, at the `[`, and the brackets' span: each named as a type is, which the naming
+    /// check judges.
+    fn type_params(&mut self, name: &str) -> PResult<(Vec<Ident>, Span)> {
+        let start = self.bump().start;
+        let mut params = Vec::new();
+        if !self.at(&TokenKind::RBracket) {
+            loop {
+                params.push(self.ident("a type parameter, a name such as T")?);
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RBracket, "`,` or `]`")?;
+        let span = self.since(start);
+        if params.is_empty() {
+            self.diags.push(
+                Diagnostic::error(
+                    span,
+                    format!("the brackets after {name} name no type parameter"),
+                )
+                .hint(format!("write one, as in {name}[T]")),
+            );
+        }
+        Ok((params, span))
     }
 
     /// What the declaration of `name` declares when it names no type: a definition, an
@@ -1388,6 +1450,7 @@ impl<'s> Parser<'s> {
         let rets = self.rets(Some(name), RetsAt::Decl)?;
         let body = self.block()?;
         Ok(Proc {
+            type_params: Vec::new(),
             params,
             rets,
             body,
@@ -2627,7 +2690,22 @@ impl<'s> Parser<'s> {
             TokenKind::Ident(word) if word == "fail" && self.at_fail_keyword() => {
                 self.fail_keyword()
             }
-            TokenKind::Ident(_) if self.at_decl() => StmtKind::Decl(Box::new(self.decl()?)),
+            TokenKind::Ident(_) if self.at_decl() => {
+                let decl = self.decl()?;
+                // Its type parameters are kept, so its body reads them and reports nothing
+                // more.
+                if !decl.type_params().is_empty() {
+                    let name = &decl.name.name;
+                    self.diags.push(
+                        Diagnostic::error(
+                            decl.name.span,
+                            "a proc with type parameters is declared at the top level",
+                        )
+                        .hint(format!("move {name} to the top level of the file")),
+                    );
+                }
+                StmtKind::Decl(Box::new(decl))
+            }
             &TokenKind::Kw(kw) if self.nth(1) == &TokenKind::ColonColon => {
                 return Err(self.reserved("a declaration", kw));
             }
@@ -4133,11 +4211,32 @@ impl<'s> Parser<'s> {
                 self.bump();
                 return ty;
             }
+            // Several types, `pair[int, str](…)`: a generic proc's (§8.7).
+            if ty.kind != TypeKind::Error && self.at(&TokenKind::Comma) {
+                if let Some(types) = self.more_types(ty) {
+                    return Expr::new(ExprKind::Types(types), self.since(start));
+                }
+            }
         }
         self.rewind(&before);
         self.diags.extend(expr_diags);
         self.rewind(&after);
         self.close_bracket(open, start, expr, &TokenKind::RBracket, "[", "]")
+    }
+
+    /// `first` and the types after it, at the `,` that follows `first` in a call's
+    /// brackets, through the `]`; `None`, with the parse anywhere, where one does not read
+    /// as a type.
+    fn more_types(&mut self, first: Type) -> Option<Vec<Type>> {
+        let mut types = vec![first];
+        while self.eat(&TokenKind::Comma).is_some() {
+            match self.ty(None) {
+                Ok(ty) if ty.kind != TypeKind::Error => types.push(ty),
+                _ => return None,
+            }
+        }
+        self.eat(&TokenKind::RBracket)?;
+        Some(types)
     }
 
     /// Whether the next token ends a call's argument: its `,`, the `)` that closes the

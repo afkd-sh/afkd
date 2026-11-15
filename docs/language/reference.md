@@ -43,7 +43,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 **Part 2: declarations and definitions**
 
 5. [Declarations and constants](#5-declarations-and-constants): [declarations](#51-declarations), [constants](#52-constants), [settings bodies](#53-settings-bodies), [schemas](#54-schemas), [schema instances](#55-schema-instances), [local definitions](#56-local-definitions)
-6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing), [`fn.partial`](#66-fnpartial)
+6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing), [`fn.partial`](#66-fnpartial), [type parameters](#67-type-parameters)
 7. [Agents and replies](#7-agents-and-replies): [making an agent](#71-making-an-agent), [agent settings](#72-agent-settings), [calling an agent](#73-calling-an-agent), [results and spend](#74-results-and-spend), [sessions](#75-sessions), [procs as tools](#76-procs-as-tools)
 8. [Sandboxes](#8-sandboxes): [declaring a sandbox](#81-declaring-a-sandbox), [applying a sandbox](#82-applying-a-sandbox)
 9. [Queues](#9-queues): [declaring a queue](#91-declaring-a-queue), [joining a queue](#92-joining-a-queue), [capacity at run time](#93-capacity-at-run-time), [a block on a lane](#94-a-block-on-a-lane)
@@ -3169,6 +3169,60 @@ claimed :: proc(card: Card) {
 - `a named argument takes no ~`, for `fn.partial(comment, ~card=c)` (§3.7).
 - `expected str, found int`, for `fn.partial(comment, text=5)`, with the note `parameter text of comment is declared here`.
 - `fn.partial is a function`, for `fn.partial` read without a call. Hint: `call it: fn.partial(…)` (§14.21).
+
+### 6.7 Type parameters
+
+A proc takes type parameters in brackets after its name, so one proc works over any type, as `list[T]` (§2.3), `claude.agent[T]` (§7.4) and `json.decode[T]` (§14.10) do: `first[T] :: proc(xs: list[T]) -> T?`. The brackets go on the name, not after `proc`, since the type parameters hold for the whole of what `::` binds.
+
+- **Declaring them.** Each is named as a type is, in `Ada_Case` (§1.5), `T`, `Item`, `Key`, and the brackets hold one or more, `pair[A, B] :: proc(…)`. Only a top-level proc with a block takes them. A local definition inside the proc reads none of them, as it captures nothing (§5.6).
+- **Inside the proc** a type parameter goes wherever a type is written: a parameter, a return, a local's annotation, `list[T]`, `map[T]`, `T?`, `result[T, E]`, a proc type. Its name there is the type parameter, before any type of that name.
+- **What a `T` allows.** The body may do with a `T` only what every type allows: pass it, store it, return it, put it in a list or a map. A `T` fits only a `T`, so `1` returned under `-> T` is a mismatch. Arithmetic, a comparison, a field, interpolation, and what needs JSON data, `json.encode`, `json.decode[T]` and an agent's reply type, are load errors at the proc, whether or not anything calls it.
+- **Calling it.** A call writes the types in brackets before its arguments, `first[int](nums)`, `pair[int, str](1, "Zoë")`: one for each type parameter, in the order the proc declares them. It may leave them out where they can be read. One in a parameter's type is read off the argument passed for it, and a later argument is checked against the type read. One that only the return types name is read from the declared type of the local the value goes to through `??`, as `json.decode`'s is (§14.10): `fallback: str = none() ?? "nobody"`. No other expected type is read.
+- **As a value.** Passed as a value, it takes its types from the proc type it fits: an argument for a parameter of a proc type, an annotated local, a return, a list item of a known type, and the proc an `fn` function takes (§14.21), whose parameter's type is the list's item type, `fn.map(names, wrap)`. A value read at load names its proc before any type is read, so a constant, a parameter's default, a setting or a slot cannot hold one. `fn.partial` (§6.6), an agent's `tools` (§7.6) and a script's `main` (§18.2) take a proc whose every type is known.
+
+<!-- validate: decl -->
+```afk
+import "std:fn"
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+pair[A, B] :: proc(a: A, b: B) -> (B, A) {
+  return b, a
+}
+
+none[T] :: proc() -> T? {
+  nil
+}
+
+wrap[T] :: proc(x: T) -> list[T] {
+  [ x ]
+}
+
+show :: proc(names: list[str], nums: list[int]) {
+  name := first(names) ?? "-"
+  n := first[int](nums) ?? 0
+  b, a := pair[int, str](n, name)
+  fallback: str = none() ?? "nobody"
+  wrapped := fn.map(names, wrap)
+  $ echo "#{name} #{n} #{b} #{a} #{fallback} #{len(wrapped)}"
+}
+```
+
+`first(names)` reads `T` as `str` off `names`, `first[int](nums)` writes it, and `none()` reads it from `fallback`'s type.
+
+**Errors**
+
+- `cannot tell which type T of none is`, for `rows := none() ?? [ ]`, where nothing gives `T`; `cannot tell which types A and B of convert are` for several. Hint: `write it in brackets, none[str](…), or give the local the value goes to through ?? a type`. Named as a value where no proc type is expected, `f := first`, the hint is `pass first where a proc type is expected, as in fn.map(names, first), or give the local a proc type`.
+- `cannot apply + to T and int`, for `x + 1` with `x: T`, and alike `T has no field "name"`, `T values cannot be compared` and `cannot interpolate a T`. Hint: `T is a type parameter of first, so a T is only passed, stored, returned or put in a list or a map`.
+- `json.decode reads JSON data, not a T`, for `json.decode[T](text)` in the proc.
+- `first takes 1 type in its brackets, found 2`. Hint: `write one type for each of T, in order`. `helper takes no type in brackets`, after a proc that takes none. Hint: `drop the brackets: helper(…)`. `the brackets after first hold its types`, for `first[1](xs)`. Hint: `write a type, as in first[str](…)`.
+- `type parameters are written only on a proc`, for `LIMIT[T] :: 3`; `the brackets after nothing name no type parameter`, for `nothing[]`; `type parameter "T" of twice is declared twice`; `a proc with type parameters is declared at the top level`, for one in a block; `type parameter "T" of keep cannot be read in a local definition`.
+- `first takes type parameters, so it is no value at load`, in a constant, a parameter's default, a setting or a slot. Hint: `call it from a proc, or name a proc that takes none`. `fn.partial takes a proc without type parameters, and first has T`, and `a tool's proc takes no type parameters, and first has T`.
 
 ## 7. Agents and replies
 

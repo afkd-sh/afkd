@@ -1,0 +1,73 @@
+// case: fail
+// spec: 8.7
+// What a proc's type parameters are refused: a name written twice or not in Ada_Case,
+// empty brackets, brackets on anything but a proc, a proc with them inside a block, and a
+// local definition reading one, as it captures nothing; a
+// call's brackets after a proc that takes none, of another count, or holding no type; and
+// a proc with them where a proc's every type must be known: a value at load, a parameter's
+// default, a slot that names it, fn.partial and an agent's tools. A `T` is no JSON data,
+// so json.decode cannot read one.
+import "afkd"; import "svc:manual"; import "std:fn"; import "std:json"; import "ai:claude"
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+twice[T, T] :: proc(x: T) -> T { // error: type parameter "T" of twice is declared twice // hint: give each its own name
+  x
+}
+
+lower[item] :: proc(x: item) -> item { // error: type parameter "item" is not Ada_Case // hint: rename it to "Item"
+  x
+}
+
+nothing[] :: proc() { // error: the brackets after nothing name no type parameter // hint: write one, as in nothing[T]
+}
+
+LIMIT[T] :: 3 // error: type parameters are written only on a proc // hint: drop the brackets, or declare a proc: LIMIT[T] :: proc(…) { … }
+
+helper :: proc(x: int) -> int {
+  x
+}
+
+handle[T] :: proc(run: afkd.Run) {
+}
+
+PICKED :: first // error: first takes type parameters, so it is no value at load // hint: call it from a proc, or name a proc that takes none
+
+pick_one :: proc(xs: list[str], by: proc(xs: list[str]) -> str? = first) -> str? { // error: first takes type parameters, so it is no value at load
+  by(xs)
+}
+
+decode[T] :: proc(text: str) -> result[T, json.Error] {
+  json.decode[T](text) // error: json.decode reads JSON data, not a T
+}
+
+bot :: claude.agent(tools=[ first ]) // error: a tool's proc takes no type parameters, and first has T // hint: declare a proc with its types written out that calls first
+
+site :: service(manual) {
+  on_run handle // error: handle takes type parameters, so it is no value at load
+}
+
+keep[T] :: proc(x: T) -> list[T] {
+  Box :: struct { item: T } // error: type parameter "T" of keep cannot be read in a local definition // hint: a local definition captures nothing: write the type out in its place
+  [ x ]
+}
+
+outer :: proc() -> int {
+  inner[T] :: proc(x: T) -> T { // error: a proc with type parameters is declared at the top level // hint: move inner to the top level of the file
+    x
+  }
+  inner(1)
+}
+
+report :: proc() -> int {
+  h := helper[int](1) // error: helper takes no type in brackets // hint: drop the brackets: helper(…)
+  k := first[int, str]([ 1 ]) ?? 0 // error: first takes 1 type in its brackets, found 2 // hint: write one type for each of T, in order
+  e := first[1]([ 1 ]) ?? 0 // error: the brackets after first hold its types // hint: write a type, as in first[str](…)
+  p := fn.partial(first, xs=[ "a" ]) // error: fn.partial takes a proc without type parameters, and first has T // hint: call first from a proc of your own and pass that
+  h + k + e
+}

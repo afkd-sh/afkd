@@ -691,6 +691,12 @@ impl<'p> Resolver<'p, '_> {
         is_local: &dyn Fn(&str) -> bool,
         callee: &'p Expr,
     ) -> Callee<'p> {
+        // A proc's call writes its types in brackets (§8.7), which change nothing it
+        // computes.
+        let callee = match &callee.kind {
+            ExprKind::Index { base, .. } if self.names_a_proc(file, is_local, base) => base,
+            _ => callee,
+        };
         let (root, members) = flatten(callee);
         let value = || Callee::Reaches(format!("the proc value {}", self.text(file, callee.span)));
         let name = match &root.kind {
@@ -764,6 +770,29 @@ impl<'p> Resolver<'p, '_> {
             (Some(Target::Plugin), [_]) => Callee::Reaches(self.text(file, callee.span).to_owned()),
             _ => Callee::Open,
         }
+    }
+
+    /// Whether `expr`, written in `file`, names a proc by its name or through its package, a
+    /// name `is_local` holds being a local's.
+    fn names_a_proc(&self, file: FileId, is_local: &dyn Fn(&str) -> bool, expr: &Expr) -> bool {
+        let (root, members) = flatten(expr);
+        let ExprKind::Name(name) = &root.kind else {
+            return false;
+        };
+        if is_local(name) {
+            return false;
+        }
+        let decl = match (self.lookup_root(file, name), members.as_slice()) {
+            (Some(Target::Decl { decl, .. }), []) => decl,
+            (Some(Target::Package(pkg)), [(member, _)]) => {
+                match self.tables[pkg].get(member_key(member).as_str()) {
+                    Some(top) => top.decl,
+                    None => return false,
+                }
+            }
+            _ => return false,
+        };
+        matches!(decl.value, DeclValue::Proc(_))
     }
 
     /// The name of the local proc `callee`, written in `file`, calls by its name, which no
@@ -1607,6 +1636,7 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Shell(_)
             | ExprKind::With(_)
             | ExprKind::Type(_)
+            | ExprKind::Types(_)
             | ExprKind::Error => Err(Stop::Stuck),
         }
     }

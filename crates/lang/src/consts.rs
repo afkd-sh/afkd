@@ -1285,7 +1285,7 @@ impl<'p> Resolver<'p, '_> {
                 self.not_load_time(cx, span, code_word(&expr.kind))
             }
             // The checker reports a type where a value goes.
-            ExprKind::Type(_) | ExprKind::Error => None,
+            ExprKind::Type(_) | ExprKind::Types(_) | ExprKind::Error => None,
         }
     }
 
@@ -1637,6 +1637,7 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Name(_)
             | ExprKind::EnumValue(_)
             | ExprKind::Type(_)
+            | ExprKind::Types(_)
             | ExprKind::Error => {}
         }
     }

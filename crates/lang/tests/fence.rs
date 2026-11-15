@@ -830,3 +830,18 @@ fn a_called_name_nothing_declares_is_framed_as_an_agent() {
                  _ = b(r.value ?? \"\")\n  }\n  c := a\n  _ = c(\"again\")\n}\n";
     assert_eq!(frame_definitions(bound, support::agents()), "");
 }
+
+#[test]
+fn a_proc_declared_with_type_parameters_is_framed_as_nothing() {
+    // `first[T] ::` declares `first` as `first ::` does, so its calls, with brackets or
+    // without, frame nothing; brackets that do not close before `::` declare nothing.
+    let steps = "first[T] :: proc(xs: list[T]) -> T? {\n  nil\n}\n\
+                 pair[A, B] :: proc(a: A, b: B) -> (B, A) {\n  return b, a\n}\n\
+                 name := first([ \"夜間\", \"Zoë\" ]) ?? \"-\"\n\
+                 n, s := pair[int, str](1, name)\n";
+    assert_eq!(frame_definitions(steps, support::agents()), "");
+    assert_eq!(
+        frame_definitions("broken[T :: 3\n_ = broken(1)\n", support::agents()),
+        "broken :: claude.agent()\n"
+    );
+}

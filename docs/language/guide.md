@@ -15,7 +15,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 
 **Part 2: Structuring the work**
 
-5. [Procs](#5-procs): [declaring a proc](#51-declaring-a-proc), [parameters](#52-parameters), [returning several values](#53-returning-several-values), [a proc and its run](#54-a-proc-and-its-run), [setting some parameters](#55-setting-some-parameters-fnpartial), [procs as an agent's tools](#56-procs-as-an-agents-tools), [the whole config](#57-the-whole-config)
+5. [Procs](#5-procs): [declaring a proc](#51-declaring-a-proc), [parameters](#52-parameters), [returning several values](#53-returning-several-values), [a proc and its run](#54-a-proc-and-its-run), [setting some parameters](#55-setting-some-parameters-fnpartial), [procs as an agent's tools](#56-procs-as-an-agents-tools), [one proc over any type](#57-one-proc-over-any-type), [the whole config](#58-the-whole-config)
 6. [Structs](#6-structs): [declaring a struct](#61-declaring-a-struct), [building and reading one](#62-building-and-reading-one), [optional fields](#63-optional-fields), [a list of structs](#64-a-list-of-structs), [the whole config](#65-the-whole-config)
 7. [Sandboxes](#7-sandboxes): [declaring a sandbox](#71-declaring-a-sandbox), [what it protects](#72-what-it-protects), [confining a service](#73-confining-a-service), [confining a block](#74-confining-a-block), [the whole config](#75-the-whole-config)
 8. [Scopes with `with`](#8-scopes-with-with): [`git.worktree`](#81-a-throwaway-worktree-gitworktree), [`env.vars`](#82-environment-variables-envvars), [nesting and teardown](#83-nesting-and-when-teardown-runs), [the whole config](#84-the-whole-config)
@@ -1092,7 +1092,44 @@ afkd serves the tools from the process that runs the agent, the daemon or a scri
 
 Full rules: [procs as tools](reference.md#76-procs-as-tools), [a proc's description](reference.md#12-comments).
 
-### 5.7 The whole config
+### 5.7 One proc over any type
+
+<!-- validate: decl -->
+```afk
+Row :: struct { name: str, seats: int }
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+none[T] :: proc() -> T? {
+  nil
+}
+
+report :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    names := [ "夜間", "Zoë" ]
+    rows := [ Row{ name: "日本 ✓", seats: 3 } ]
+    name := first(names) ?? "-"
+    row := first(rows) ?? Row{ name: "nobody", seats: 0 }
+    n := first[int]([ 7, 8 ]) ?? 0
+    owner: str = none() ?? "nobody"
+    $ echo "#{name} #{row.name} #{n} #{owner}"
+  }
+}
+```
+
+- **`first[T]` takes a type parameter.** The `[T]` after the name says `first` works over a list of any type: `T` is whatever type its call gives it, a `str` for `names` and a `Row` for `rows`. A proc takes several the same way, `pair[A, B] :: proc(…)`.
+- **A call reads `T` where it can.** `first(names)` reads it off its argument. A call may write it in brackets too, `first[int](…)`, and must where nothing gives it: `none()` takes no argument, so it reads `T` from `owner`'s type, which its value goes to through `??`, and `x := none() ?? "-"` is an error whose hint writes the brackets.
+- **A `T` is any type, so the body treats it as one.** `first` passes, stores and returns a `T`, and may put one in a list or a map, but `x + 1`, `x.name` or `"#{x}"` would not load: not every type has them.
+- **It is a value where a proc type says its types.** `fn.map(names, wrap)` passes a `wrap[T] :: proc(x: T) -> list[T]` that reads `T` off `names`.
+
+Full rules: [type parameters](reference.md#67-type-parameters).
+
+### 5.8 The whole config
 
 Chapter 4's config with its steps in procs. A second service, `verify`, runs the same tests when you ask, and both services call `run_tests`.
 

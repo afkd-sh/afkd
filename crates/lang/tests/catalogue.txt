@@ -546,6 +546,21 @@ daemon.afk:3:11: error: unexpected `B` in interpolation
 X :: "#{A B}"
           ^
   hint: an interpolation holds one expression
+== parser/type_params_only_on_a_proc ==
+daemon.afk:1:6: error: type parameters are written only on a proc
+LIMIT[T] :: 3
+     ^^^
+  hint: drop the brackets, or declare a proc: LIMIT[T] :: proc(…) { … }
+== parser/type_params_name_none ==
+daemon.afk:1:6: error: the brackets after first name no type parameter
+first[] :: proc() {
+     ^^
+  hint: write one, as in first[T]
+== parser/generic_proc_in_a_block ==
+daemon.afk:2:3: error: a proc with type parameters is declared at the top level
+  same[T] :: proc(x: T) -> T {
+  ^^^^
+  hint: move same to the top level of the file
 == package/unknown_collection ==
 daemon.afk:1:8: error: unknown collection "acme"
 import "acme:claude"
@@ -1123,6 +1138,26 @@ daemon.afk:1:1: error: alias cycle: Steps -> Each -> Steps
 Steps :: list[Each]
 ^^^^^
   hint: an alias names a type that already exists; declare a struct for a type that holds itself
+== resolve/type_param_twice ==
+daemon.afk:1:9: error: type parameter "T" of pair is declared twice
+pair[T, T] :: proc(a: T) -> list[T] {
+        ^
+  hint: give each its own name
+== resolve/type_param_in_a_local_definition ==
+daemon.afk:2:19: error: type parameter "T" of keep cannot be read in a local definition
+  same :: proc(y: T) -> int {
+                  ^
+  hint: a local definition captures nothing: write the type out in its place
+== resolve/type_param_is_no_struct ==
+daemon.afk:2:3: error: T is a type parameter, not a struct
+  T{ name: "日本" }
+  ^
+  hint: a literal Name{ field: value } builds a struct, declared with Name :: struct { … }
+== resolve/generic_brackets_not_a_type ==
+daemon.afk:9:9: error: the brackets after first hold its types
+  first[1]([ 2 ]) ?? 0
+        ^
+  hint: write a type, as in first[str](…)
 == naming/constant ==
 daemon.afk:1:1: error: constant "repo_path" is not UPPER_SNAKE
 repo_path :: "/srv"
@@ -1154,6 +1189,11 @@ daemon.afk:1:1: error: proc "Go" is not lower_snake
 Go :: proc() {
 ^^
   hint: rename it to "go"
+== naming/type_param ==
+daemon.afk:1:6: error: type parameter "item" is not Ada_Case
+same[item] :: proc(x: item) -> item {
+     ^^^^
+  hint: rename it to "Item"
 == consts/cycle ==
 daemon.afk:1:1: error: constant cycle: ROOT -> HOME -> ROOT
 ROOT :: "#{HOME}/リポ"
@@ -2186,6 +2226,51 @@ daemon.afk:3:20: error: only a claude or codex agent or session type has a reply
 count :: proc(run: afkd.Run[int]) -> int {
                    ^^^^^^^^^^^^^
   hint: drop the brackets and their type
+== check/generic_type_unread ==
+daemon.afk:6:11: error: cannot tell which type T of none is
+  rows := none() ?? [ ]
+          ^^^^
+  hint: write it in brackets, none[str](…), or give the local the value goes to through ?? a type
+== check/generic_value_unread ==
+daemon.afk:9:8: error: cannot tell which type T of first is
+  f := first
+       ^^^^^
+  hint: pass first where a proc type is expected, as in fn.map(names, first), or give the local a proc type
+== check/generic_bracket_count ==
+daemon.afk:9:9: error: first takes 1 type in its brackets, found 2
+  first[int, str]([ 1 ]) ?? 0
+        ^^^^^^^^^
+  hint: write one type for each of T, in order
+== check/brackets_after_a_plain_proc ==
+daemon.afk:6:10: error: helper takes no type in brackets
+  helper[int](1)
+         ^^^
+  hint: drop the brackets: helper(…)
+== check/type_param_operand ==
+daemon.afk:2:8: error: cannot apply + to T and int
+  y := x + 1
+       ^^^^^
+  hint: T is a type parameter of bump, so a T is only passed, stored, returned or put in a list or a map
+== check/generic_proc_at_load ==
+daemon.afk:8:9: error: first takes type parameters, so it is no value at load
+PICK :: first
+        ^^^^^
+  hint: call it from a proc, or name a proc that takes none
+== check/generic_proc_in_fn_partial ==
+daemon.afk:11:19: error: fn.partial takes a proc without type parameters, and first has T
+  p := fn.partial(first, xs=[ "日本" ])
+                  ^^^^^
+  hint: call first from a proc of your own and pass that
+== check/generic_proc_as_a_tool ==
+daemon.afk:10:29: error: a tool's proc takes no type parameters, and first has T
+bot :: claude.agent(tools=[ first ])
+                            ^^^^^
+  hint: declare a proc with its types written out that calls first
+== check/a_scripts_main_takes_no_type_parameters ==
+daemon.afk:3:6: error: main takes no type parameters
+main[T] :: proc() {
+     ^
+  hint: remove the brackets after main
 == check/plugin_has_no_action ==
 daemon.afk:4:10: error: plugin kanban has no action "archive"
   kanban.archive(card)

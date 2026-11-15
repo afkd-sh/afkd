@@ -184,8 +184,8 @@ impl<'a> Checker<'a> {
         shown: &str,
     ) -> Type {
         let (ty, at) = if let Some(index) = bracket {
-            (self.type_argument(file, index), index.span)
-        } else if let Some(declared) = self.decode_into.get(&(file, whole)) {
+            (self.type_argument(file, index.span), index.span)
+        } else if let Some(declared) = self.reads_into.get(&(file, whole)) {
             (declared.clone(), callee)
         } else {
             self.push(
@@ -214,11 +214,12 @@ impl<'a> Checker<'a> {
         ty
     }
 
-    /// The type `index`, the brackets of a call that takes a type (§3.7), names, as the
-    /// resolver read it; `Unknown` for brackets that spell no type and for a failed import,
-    /// each reported already, and for a type with a fault inside it, which is reported.
-    fn type_argument(&mut self, file: FileId, index: &Expr) -> Type {
-        let Some(ty) = self.resolved.type_args.get(&(file, index.span)) else {
+    /// The type written at `span` in the brackets of a call that takes a type (§3.7), or of
+    /// a proc's call (§8.7), as the resolver read it; `Unknown` for brackets that spell no
+    /// type and for a failed import, each reported already, and for a type with a fault
+    /// inside it, which is reported.
+    pub(super) fn type_argument(&mut self, file: FileId, span: Span) -> Type {
+        let Some(ty) = self.resolved.type_args.get(&(file, span)) else {
             return Type::Unknown;
         };
         // A fault inside the type is the one to fix first, so the whole type is judged only

@@ -1,0 +1,59 @@
+// case: check
+// spec: 8.7
+// A call reads a proc's type parameters off its arguments: from a list, a map, an optional,
+// a proc passed for a parameter of a proc type, and from two arguments of one type
+// parameter. A proc with type parameters calls another with its own, and gives the type the
+// call reads.
+import "std:io"
+
+Row :: struct { name: str, done: bool }
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+both[T] :: proc(a: T, b: T) -> list[T] {
+  [ a, b ]
+}
+
+swap[A, B] :: proc(a: A, b: B) -> (B, A) {
+  return b, a
+}
+
+apply[T] :: proc(f: proc(x: T) -> T, x: T) -> T {
+  f(x)
+}
+
+value_of[T] :: proc(m: map[T], key: str) -> T? {
+  m[key]
+}
+
+or_else[T] :: proc(x: T?, fallback: T) -> T {
+  x ?? fallback
+}
+
+head[Item] :: proc(xs: list[Item]) -> Item? {
+  first(xs)
+}
+
+shout :: proc(text: str) -> str {
+  "#{text}!"
+}
+
+report :: proc() {
+  names := [ "夜間", "Zoë 🦀", "" ]
+  rows := [ Row{ name: "日本 ✓", done: true } ]
+  name: str = first(names) ?? "-"
+  row := first(rows)
+  pair := both("a — 甲", "b")
+  count, label := swap("n", 3)
+  loud := apply(shout, "hi")
+  ages := { "Zoë": 31, "夜間": 2 }
+  age: int = value_of(ages, "Zoë") ?? 0
+  kept := or_else(row, Row{ name: "-", done: false })
+  top := head(names) ?? "-"
+  io.println("#{name} #{kept.name} #{len(pair)} #{count + 1} #{label} #{loud} #{age} #{top}")
+}

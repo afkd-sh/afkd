@@ -115,6 +115,18 @@ impl<'a> Checker<'a> {
     /// The proc item `item` of `~tools` names directly, or sets by an `fn.partial`, with the
     /// parameters it leaves the agent.
     fn tool_proc(&mut self, sc: &mut Scope<'a>, item: &'a Expr) -> Item<'a> {
+        // A tool's parameters are a schema the model fills in, so each has one type (§8.7).
+        if let Some(decl) = self.generic_proc(sc, item) {
+            let shown = self.text(sc.file, item.span);
+            self.takes_types(
+                sc,
+                decl,
+                item.span,
+                "a tool's proc takes no type parameters",
+                format!("declare a proc with its types written out that calls {shown}"),
+            );
+            return Item::Reported;
+        }
         if let Some(decl) = self.named_proc(sc, item) {
             let sig = self.proc_sig(decl);
             return Item::Proc(Named {

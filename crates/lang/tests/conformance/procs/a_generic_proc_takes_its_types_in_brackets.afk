@@ -1,0 +1,35 @@
+// case: check
+// spec: 8.7
+// A call writes a proc's types in brackets, one for each type parameter in the order the
+// proc declares them: a type word, a list, an optional, a struct and two types for two type
+// parameters. Brackets may write a type the arguments would give too, and a word in them is
+// the type even where a local of that name is in scope.
+import "std:io"
+
+Row :: struct { name: str }
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+tagged[A, B] :: proc(a: A, b: B) -> (A, list[B]) {
+  return a, [ b ]
+}
+
+report :: proc() {
+  list := [ "夜間", "Zoë 🦀" ]
+  nums := [ 1, 2, 3 ]
+  rows := [ [ "a", "b" ], [ "日本 ✓" ] ]
+  maybe: list[str?] = [ nil, "Zoë" ]
+  people := [ Row{ name: "Zoë" } ]
+  n := first[int](nums) ?? 0
+  row := first[list[str]](rows) ?? [ ]
+  m := first[str?](maybe) ?? "-"
+  who := first[Row](people) ?? Row{ name: "nobody" }
+  word := first[str](list) ?? "-"
+  tag, items := tagged[int, str](n, "夜間")
+  io.println("#{n} #{len(row)} #{m} #{who.name} #{word} #{tag} #{len(items)}")
+}

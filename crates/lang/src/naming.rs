@@ -190,6 +190,10 @@ fn decl_names(names: &mut Names<'_>, decl: &Decl) {
         }
         DeclValue::Proc(proc) => {
             misnamed(names, ident, "proc", Case::Lower);
+            // A type parameter is named as a type is (§8.7).
+            for param in &proc.type_params {
+                type_named(names, param, "type parameter");
+            }
             for param in &proc.params {
                 misnamed(names, &param.name, "parameter", Case::Lower);
             }

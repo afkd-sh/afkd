@@ -538,11 +538,16 @@ impl<'s> Printer<'s> {
             }
             DeclValue::Proc(proc) => {
                 let params = proc.params.iter().map(|p| self.param(p)).collect();
-                let mut docs = vec![
-                    name,
+                let mut docs = vec![name];
+                if !proc.type_params.is_empty() {
+                    let names: Vec<&str> =
+                        proc.type_params.iter().map(|p| p.name.as_str()).collect();
+                    docs.push(Doc::text(format!("[{}]", names.join(", "))));
+                }
+                docs.extend([
                     Doc::text(" :: proc"),
                     comma_group("(", ")", "()", params, false),
-                ];
+                ]);
                 let rets = self.rets(&proc.rets);
                 if !rets.is_empty() {
                     docs.push(Doc::text(rets));
@@ -1232,6 +1237,10 @@ impl<'s> Printer<'s> {
                 ])
             }
             ExprKind::Type(ty) => Doc::text(self.ty(ty)),
+            ExprKind::Types(types) => {
+                let types: Vec<String> = types.iter().map(|ty| self.ty(ty)).collect();
+                Doc::text(types.join(", "))
+            }
             ExprKind::If(stmt) => self.if_stmt(stmt),
             ExprKind::Match(stmt) => self.match_stmt(stmt),
             ExprKind::With(with) => self.with(&with.scope, &with.body),

@@ -48,10 +48,11 @@ use crate::suggest::{habit_hint, nearest, snippet};
 use crate::tool::{ToolDef, TOOLS};
 use crate::types::{
     agent_field, agent_fields, article, builtin_field, failure_field, kind_text, show_types,
-    with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcParam,
-    ProcSig, SigParam, Signature, Type, AGENT_TYPES, EFFORT_TYPE, INTERPOLATES_HINT,
+    type_vars, with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence,
+    ProcParam, ProcSig, SigParam, Signature, Type, AGENT_TYPES, EFFORT_TYPE, INTERPOLATES_HINT,
 };
 
+use generic::{type_param_hint, Reading};
 use members::bare_member;
 use settings::call_sig;
 pub(crate) use settings::{find_kind, FoundKind, RETIRED_AGENT_FORM};
@@ -59,6 +60,7 @@ use shown::ShownTypes;
 use value::{Gives, Joined, Want};
 
 mod bound;
+mod generic;
 mod higher;
 mod members;
 mod reply;
@@ -352,9 +354,10 @@ struct Checker<'a> {
     made_agents: HashMap<(FileId, Span), Span>,
     /// The shape of the type each `json.decode` call names, by the callee's file and span.
     decode_shapes: HashMap<(FileId, Span), ReplyShape>,
-    /// The type each `json.decode` written without brackets reads, the declared type of the
-    /// local it goes to through `??` (§14.10), by the callee's file and span.
-    decode_into: HashMap<(FileId, Span), Type>,
+    /// The declared type of the local each call goes to through `??` whose callee takes a
+    /// type it is not given in brackets, `json.decode` (§14.10) or a proc that takes type
+    /// parameters (§8.7), by the callee's file and span.
+    reads_into: HashMap<(FileId, Span), Type>,
     /// The shape of the value each `json.encode` call writes, by the callee's file and span.
     encode_shapes: HashMap<(FileId, Span), ReplyShape>,
     /// The callee of each member build, by file and span, with the member's name.
@@ -736,6 +739,17 @@ struct Bound<'a> {
     collection: Option<Type>,
     /// The type each proc an `fn` call was passed got, by its parameter's index (§14.21).
     procs: Vec<(usize, Type)>,
+    /// Each proc that takes type parameters an `fn` call was passed by its name, by its
+    /// parameter's index: its types are read off the shape it fits (§8.7).
+    generic: Vec<(usize, &'a ast::Decl)>,
+    /// The type each type parameter of a proc's call was read as from its arguments, by its
+    /// place (§8.7); `None` for one not read yet.
+    types: Vec<Option<Type>>,
+    /// Each proc that takes type parameters of its own passed by its name for a parameter
+    /// whose type names the called proc's, by that parameter's index, with how it is used:
+    /// checked once the call's types are read, as it takes its types from the proc type they
+    /// make (§8.7).
+    held: Vec<(usize, &'a Expr, Pos)>,
 }
 
 /// What the static part of a field chain names, before any value's fields.
@@ -802,7 +816,7 @@ impl<'a> Checker<'a> {
             agent_replies: HashMap::new(),
             made_agents: HashMap::new(),
             decode_shapes: HashMap::new(),
-            decode_into: HashMap::new(),
+            reads_into: HashMap::new(),
             encode_shapes: HashMap::new(),
             member_calls: HashMap::new(),
             tools: HashMap::new(),
@@ -1200,6 +1214,18 @@ impl<'a> Checker<'a> {
                     "a script runs once, outside the daemon: delete it, or delete main to make this file a daemon config",
                 ),
             );
+        }
+        if let Some(first) = main.type_params().first() {
+            let last = main.type_params().last().unwrap_or(first);
+            self.push(
+                entry.id,
+                Diagnostic::error(
+                    Span::new(first.span.start, last.span.end),
+                    "main takes no type parameters",
+                )
+                .hint("remove the brackets after main"),
+            );
+            return;
         }
         let diagnostic = match script_main_fault(&self.proc_sig(main)) {
             None => return,
@@ -2108,6 +2134,7 @@ impl<'a> Checker<'a> {
                 .collect(),
             at: Some((sc.file, decl.name.span)),
             other: None,
+            vars: type_vars(sc.file, decl),
         });
         self.sig_building.remove(&key(decl));
         self.sigs.insert(key(decl), Rc::clone(&sig));
@@ -2202,6 +2229,9 @@ impl<'a> Checker<'a> {
     ///
     /// [`StdBindings::std_type`]: crate::collection::StdBindings::std_type
     fn named_type(&self, file: FileId, name: &QName) -> Type {
+        if let Some(var) = self.resolved.type_vars.get(&(file, name.span)) {
+            return Type::Var(Arc::clone(var));
+        }
         if let Some((pkg, decl)) = self.resolved.decl_named(self.program, file, name) {
             match decl.value {
                 DeclValue::Struct(_) => {
@@ -2413,6 +2443,7 @@ impl<'a> Checker<'a> {
                 .collect(),
             at: Some((file, field.name.span)),
             other: None,
+            vars: Vec::new(),
         }
     }
 
@@ -2545,7 +2576,7 @@ impl<'a> Checker<'a> {
             } => {
                 self.written_type_faults(sc.file, ty);
                 let declared = self.written_type(sc.file, ty);
-                self.decodes_into(sc, value, &declared, true);
+                self.note_reads_into(sc, value, &declared, true);
                 let why = Why::Declared {
                     what: format!("local {}", name.name),
                     at: (sc.file, ty.span),
@@ -3604,6 +3635,14 @@ impl<'a> Checker<'a> {
                 // Outside a service's slots, which the resolver or the evaluator reports.
                 _ => Type::Unknown,
             },
+            // A proc that takes type parameters takes its types from the proc type expected of
+            // it (§8.7).
+            ExprKind::Name(_) | ExprKind::Field { .. } if self.generic_proc(sc, expr).is_some() => {
+                let decl = self
+                    .generic_proc(sc, expr)
+                    .expect("matched as a generic proc");
+                self.generic_value(sc, decl, expr, expected)
+            }
             ExprKind::Name(name) => self.name(sc, name, expr.span, pos),
             // Where a `T?` is expected, a literal takes its type from the `T`.
             ExprKind::EnumValue(member) => {
@@ -3694,9 +3733,9 @@ impl<'a> Checker<'a> {
             ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) => {
                 self.code_value(sc, expr, None)
             }
-            ExprKind::Type(ty) => {
-                let hint = match ty.kind {
-                    ast::TypeKind::Optional(_) => {
+            ExprKind::Type(_) | ExprKind::Types(_) => {
+                let hint = match &expr.kind {
+                    ExprKind::Type(ty) if matches!(ty.kind, ast::TypeKind::Optional(_)) => {
                         "?? gives a fallback for nil; `T?` is an optional type, which only \
                          json.decode's brackets take"
                     }
@@ -4320,6 +4359,7 @@ impl<'a> Checker<'a> {
                         Type::Enum(_) => {
                             "match it first, then interpolate what an arm reads".to_owned()
                         }
+                        Type::Var(_) => type_param_hint(&ty).unwrap_or_default(),
                         Type::Optional(_) => {
                             let x = snippet(self.text(sc.file, value.span));
                             format!(
@@ -4468,7 +4508,9 @@ impl<'a> Checker<'a> {
                     let maybe = [(lhs, &l), (rhs, &r)]
                         .into_iter()
                         .find(|(_, ty)| ty.is_optional());
-                    let hint = if let Some((side, _)) = maybe {
+                    let hint = if let Some(hint) = type_param_hint(&l).or(type_param_hint(&r)) {
+                        hint
+                    } else if let Some((side, _)) = maybe {
                         self.nil_use_hint(sc, side)
                     } else if op == Add
                         && (l.is_string() || r.is_string())
@@ -4511,8 +4553,9 @@ impl<'a> Checker<'a> {
                 let (l, r) = self.operands(sc, lhs, rhs, None);
                 match l.join(&r) {
                     None => {
-                        let hint = self
-                            .mixing_hint(sc.file, expr, lhs, rhs, &l, &r)
+                        let hint = type_param_hint(&l)
+                            .or_else(|| type_param_hint(&r))
+                            .or_else(|| self.mixing_hint(sc.file, expr, lhs, rhs, &l, &r))
                             .or_else(|| enum_literal_hint(lhs, &r).or(enum_literal_hint(rhs, &l)))
                             .unwrap_or_else(|| "compare values of one type".to_owned());
                         self.push(
@@ -4527,6 +4570,7 @@ impl<'a> Checker<'a> {
                     Some(ty) if !matches!(op, Eq | Ne) && !ty.ordered() => {
                         let side = if l.is_optional() { lhs } else { rhs };
                         let hint = match ty {
+                            Type::Var(_) => type_param_hint(&ty).unwrap_or_default(),
                             Type::Enum(_) => {
                                 "enum values are not ordered: compare them with == or !=".to_owned()
                             }
@@ -4601,6 +4645,7 @@ impl<'a> Checker<'a> {
             }
             (_, Type::Result(..)) => "read a result with match or ??".to_owned(),
             (_, Type::Enum(_)) => "match them and compare what the arms read".to_owned(),
+            (_, Type::Var(_)) => type_param_hint(ty).unwrap_or_default(),
             _ => "compare their fields one by one".to_owned(),
         };
         self.push(
@@ -5495,15 +5540,15 @@ impl<'a> Checker<'a> {
         if let Some(found) = found {
             return (found, false);
         }
-        let diag = Diagnostic::error(name.span, format!("{ty} has no field \"{field}\"")).hint(
-            match nearest(field, fields) {
-                Some(near) => format!("did you mean \"{near}\"?"),
-                None if fields.is_empty() => {
-                    "a field is read off a struct, a handle, a map or an afkd value".to_owned()
-                }
-                None => format!("its fields are {}", and_list(fields)),
-            },
-        );
+        let hint = type_param_hint(ty).unwrap_or_else(|| match nearest(field, fields) {
+            Some(near) => format!("did you mean \"{near}\"?"),
+            None if fields.is_empty() => {
+                "a field is read off a struct, a handle, a map or an afkd value".to_owned()
+            }
+            None => format!("its fields are {}", and_list(fields)),
+        });
+        let diag =
+            Diagnostic::error(name.span, format!("{ty} has no field \"{field}\"")).hint(hint);
         self.push(sc.file, diag);
         (Type::Unknown, false)
     }
@@ -5707,12 +5752,14 @@ impl<'a> Checker<'a> {
         pos: Pos,
     ) -> Vec<Type> {
         // The brackets of a function that takes a type, `json.decode[T](text)`, hold its type
-        // (§3.7): the call is checked against the function, and its decode kept by the whole
-        // callee, which the IR builder looks it up by.
+        // (§3.7), and a proc's hold the types of its type parameters, `first[int](xs)`
+        // (§8.7): the call is checked against the function or the proc, and a decode kept by
+        // the whole callee, which the IR builder looks it up by.
         let whole = callee.span;
         let (callee, bracket) = match &callee.kind {
             ExprKind::Index { base, index }
-                if self.std_callee(sc, base).is_some_and(|f| f.takes_a_type()) =>
+                if self.std_callee(sc, base).is_some_and(|f| f.takes_a_type())
+                    || self.named_proc(sc, base).is_some() =>
             {
                 (&**base, Some(&**index))
             }
@@ -5757,7 +5804,10 @@ impl<'a> Checker<'a> {
         let (sig, std, words) = match self.callee(sc, callee) {
             Callee::Proc(decl) => {
                 self.called(sc, To::Node(Node::Proc(key(decl))));
-                let sig = self.proc_sig(decl);
+                let mut sig = self.proc_sig(decl);
+                if let Some(index) = bracket {
+                    sig = self.bracketed_sig(sc, decl, &sig, callee, index);
+                }
                 if let Code::Slot {
                     slot: Some(slot),
                     runless: true,
@@ -5837,6 +5887,10 @@ impl<'a> Checker<'a> {
             }
         }
         let mut rets = sig.rets.clone();
+        // A proc's type parameters are read off its arguments, or its local (§8.7).
+        if !sig.vars.is_empty() {
+            rets = self.generic_rets(sc, &sig, &bound, whole, callee);
+        }
         if let Some(f) = &std {
             self.std_rules(sc, f, &sig, &bound.args);
             // `sort`, `slice` and the rest give the type of the collection they are passed.
@@ -5889,11 +5943,12 @@ impl<'a> Checker<'a> {
         rets
     }
 
-    /// Records `declared` as the type each `json.decode` without brackets in `value`, the value
-    /// of a local declared so, reads (§14.10): a call that is an operand of the `??` chain
-    /// `value` is, the last aside, parentheses stripped, however the chain nests. `last` is
-    /// whether `value` ends the chain.
-    fn decodes_into(&mut self, sc: &Scope<'a>, value: &Expr, declared: &Type, last: bool) {
+    /// Records `declared` as the type of the local each call in `value`, the value of a local
+    /// declared so, goes to, when its callee takes a type it is not given in brackets: a
+    /// `json.decode` (§14.10) or a proc that takes type parameters (§8.7). Such a call is an
+    /// operand of the `??` chain `value` is, the last aside, parentheses stripped, however
+    /// the chain nests. `last` is whether `value` ends the chain.
+    fn note_reads_into(&mut self, sc: &Scope<'a>, value: &Expr, declared: &Type, last: bool) {
         let value = strip_parens(value);
         match &value.kind {
             ExprKind::Binary {
@@ -5902,16 +5957,17 @@ impl<'a> Checker<'a> {
                 rhs,
                 ..
             } => {
-                self.decodes_into(sc, lhs, declared, false);
-                self.decodes_into(sc, rhs, declared, last);
+                self.note_reads_into(sc, lhs, declared, false);
+                self.note_reads_into(sc, rhs, declared, last);
             }
             ExprKind::Call { callee, .. }
                 if !last
-                    && self
+                    && (self
                         .std_callee(sc, callee)
-                        .is_some_and(|f| f.takes_a_type()) =>
+                        .is_some_and(|f| f.takes_a_type())
+                        || self.generic_proc(sc, callee).is_some()) =>
             {
-                self.decode_into
+                self.reads_into
                     .insert((sc.file, callee.span), declared.clone());
             }
             _ => {}
@@ -6652,6 +6708,14 @@ impl<'a> Checker<'a> {
         let mut follows: Option<Type> = None;
         let mut collection: Option<Type> = None;
         let mut procs: Vec<(usize, Type)> = Vec::new();
+        let mut generic: Vec<(usize, &'a ast::Decl)> = Vec::new();
+        let mut held: Vec<(usize, &'a Expr, Pos)> = Vec::new();
+        // A proc's type parameters, each read once from the first argument that gives it
+        // (§8.7).
+        let mut reading = sig.vars.first().map(|var| Reading {
+            owner: var.owner,
+            types: vec![None; sig.vars.len()],
+        });
         for arg in args {
             let slot = match &arg.name {
                 None => {
@@ -6820,6 +6884,17 @@ impl<'a> Checker<'a> {
                 {
                     self.bare_enum_word(sc, &arg.value, e);
                 }
+                ParamTy::Is(ty) if reading.as_ref().is_some_and(|r| ty.has_vars_of(r.owner)) => {
+                    let why = Why::Param {
+                        param,
+                        callee: shown,
+                    };
+                    if self.generic_proc(sc, &arg.value).is_some() {
+                        held.push((i, &arg.value, pos));
+                    } else if let Some(reading) = &mut reading {
+                        self.generic_arg(sc, &arg.value, ty, reading, why, pos);
+                    }
+                }
                 ParamTy::Is(ty) => {
                     let got = self.expect(
                         sc,
@@ -6853,8 +6928,15 @@ impl<'a> Checker<'a> {
                     let allow = spellings.contains(&"allow");
                     self.tool_items(sc, arg, allow);
                 }
-                // Checked against its shape once the list gives `T` (§14.21).
-                ParamTy::Higher => procs.push((i, self.expr(sc, &arg.value, None, pos))),
+                // Checked against its shape once the list gives `T` (§14.21); a proc that
+                // takes type parameters reads them off that shape (§8.7).
+                ParamTy::Higher => match self.generic_proc(sc, &arg.value) {
+                    Some(decl) => {
+                        generic.push((i, decl));
+                        procs.push((i, Type::Proc(self.proc_type(decl))));
+                    }
+                    None => procs.push((i, self.expr(sc, &arg.value, None, pos))),
+                },
                 ParamTy::AnyList if has_item && is_empty_literal(&arg.value) => {
                     deferred = Some(arg);
                 }
@@ -7007,6 +7089,9 @@ impl<'a> Checker<'a> {
             follows,
             collection,
             procs,
+            generic,
+            types: reading.map(|r| r.types).unwrap_or_default(),
+            held,
         }
     }
 
@@ -8058,6 +8143,7 @@ fn value_sig(sig: &ProcSig) -> Signature {
         rets: sig.rets.clone(),
         at: None,
         other: None,
+        vars: Vec::new(),
     }
 }
 
@@ -8225,6 +8311,7 @@ fn plugin_sig(call: &CallSchema, ret: Type) -> Signature {
         rets: vec![ret],
         at: None,
         other: None,
+        vars: Vec::new(),
     }
 }
 

@@ -210,6 +210,31 @@ fn fmt_keeps_a_type_argument_as_written() {
 }
 
 #[test]
+fn fmt_keeps_type_parameters_and_a_calls_types_as_written() {
+    // A proc's type parameters print in brackets on its name (§8.7), and a call's types in
+    // its brackets, several ones among them, reading as types once more.
+    let before = "pair[ A,B ] :: proc(a: A, b: B) -> (B, A) {\n  return b, a\n}\n\n\
+                  first[T] :: proc(xs: list[ T ]) -> T? {\n  for x in xs {\n    return x\n  }\n  \
+                  nil\n}\n\n\
+                  go :: proc() -> int {\n  n, word := pair[ str,int ](\"夜間\", 1)\n  \
+                  n + (first[ int ]([ 1 ]) ?? 0)\n}\n";
+    let after = "pair[A, B] :: proc(a: A, b: B) -> (B, A) {\n  return b, a\n}\n\n\
+                 first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  \
+                 nil\n}\n\n\
+                 go :: proc() -> int {\n  n, word := pair[str, int](\"夜間\", 1)\n  \
+                 n + (first[int]([ 1 ]) ?? 0)\n}\n";
+    assert_format(before, after);
+    let tree = tree(after);
+    for shown in [
+        "pair[A, B] :: proc",
+        "first[T] :: proc",
+        "[<types str, int>]",
+    ] {
+        assert!(tree.contains(shown), "{shown} in {tree}");
+    }
+}
+
+#[test]
 fn indent_is_two_spaces() {
     let before = "builder :: claude.agent(\n\tmodel=\"opus\",\n\tskills=[ \"review\" ],\n)
 

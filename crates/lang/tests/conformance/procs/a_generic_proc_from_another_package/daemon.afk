@@ -1,0 +1,14 @@
+// case: check
+// spec: 8.7
+// A proc with type parameters of another package is called through its package, its types
+// read off the arguments or written in brackets, and passed as a value of the proc type it
+// fits.
+import "shared"; import "std:fn"; import "std:io"
+
+report :: proc() {
+  names := [ "夜間", "Zoë 🦀" ]
+  top := shared.first(names) ?? "-"
+  n := shared.first[int]([ 1, 2 ]) ?? 0
+  wrapped := fn.map(names, shared.wrap)
+  io.println("#{top} #{n} #{len(wrapped)}")
+}

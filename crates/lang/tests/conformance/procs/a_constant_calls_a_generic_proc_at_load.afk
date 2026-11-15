@@ -1,0 +1,21 @@
+// case: run
+// spec: 8.7, 4.1
+// A constant calls a proc with type parameters at load, as it calls any proc: its types
+// read off the arguments or written in brackets.
+import "afkd"; import "svc:manual"; import "std:io"
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+NIGHT :: first([ "夜間", "Zoë 🦀" ]) ?? "-"
+COUNT :: first[int]([ 3, 4 ]) ?? 0
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    io.println("#{NIGHT} #{COUNT}")
+  }
+}

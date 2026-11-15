@@ -98,6 +98,14 @@ pub struct LoadOptions<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileId(usize);
 
+#[cfg(test)]
+impl FileId {
+    /// The file at `index` of a program's sources, for a unit test that needs one.
+    pub(crate) fn at(index: usize) -> Self {
+        Self(index)
+    }
+}
+
 /// A diagnostic and the file it is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiagnostic {

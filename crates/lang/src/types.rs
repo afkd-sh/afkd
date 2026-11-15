@@ -107,6 +107,9 @@ pub enum Type {
     Scope,
     /// `proc(name: T, …) -> R` (§8.1): what a named proc is as a value.
     Proc(Arc<ProcSig>),
+    /// A proc's type parameter, `T` in `first[T] :: proc(…)` (§8.7): inside the proc, a type
+    /// it knows nothing of, which fits only itself.
+    Var(Arc<TypeVar>),
     /// `!`: what `fail(…)` and a call of a proc declared `-> !` give (§7.10, §8.1); fits
     /// every type, and joins to the other side. Written only after a proc's `->`.
     Never,
@@ -320,7 +323,8 @@ impl Type {
             | Self::HttpResponse
             | Self::FsStat
             | Self::Schema { .. }
-            | Self::Proc(_) => false,
+            | Self::Proc(_)
+            | Self::Var(_) => false,
             Self::List(item) | Self::Map(item) | Self::Optional(item) => item.comparable(),
             _ => true,
         }
@@ -387,6 +391,75 @@ impl Type {
         }
     }
 
+    /// This type with each type parameter of the proc `owner` (§8.7) that `types` gives, by
+    /// its place, replaced by that type; one it leaves `None` stays as it is.
+    #[must_use]
+    pub(crate) fn subst(&self, owner: (FileId, usize), types: &[Option<Self>]) -> Self {
+        let sub = |ty: &Self| ty.subst(owner, types);
+        match self {
+            Self::Var(var) if var.owner == owner => types
+                .get(var.index)
+                .and_then(Option::as_ref)
+                .map_or_else(|| self.clone(), Clone::clone),
+            Self::List(item) => Self::List(Box::new(sub(item))),
+            Self::Map(item) => Self::Map(Box::new(sub(item))),
+            Self::Result(value, error) => Self::Result(Box::new(sub(value)), Box::new(sub(error))),
+            Self::Optional(inner) => Self::optional(sub(inner)),
+            Self::Agent(kind, reply) => Self::Agent(kind.clone(), Box::new(sub(reply))),
+            Self::Session(kind, reply) => Self::Session(kind.clone(), Box::new(sub(reply))),
+            Self::Proc(sig) => Self::Proc(Arc::new(ProcSig {
+                params: sig
+                    .params
+                    .iter()
+                    .map(|param| ProcParam {
+                        ty: sub(&param.ty),
+                        ..param.clone()
+                    })
+                    .collect(),
+                rets: sig.rets.iter().map(sub).collect(),
+            })),
+            ty => ty.clone(),
+        }
+    }
+
+    /// Whether a type parameter of the proc `owner` (§8.7) is in this type.
+    #[must_use]
+    pub(crate) fn has_vars_of(&self, owner: (FileId, usize)) -> bool {
+        self.any_part(&|ty| matches!(ty, Self::Var(var) if var.owner == owner))
+    }
+
+    /// Whether the type parameter at place `index` of the proc `owner` (§8.7) is in this
+    /// type.
+    #[must_use]
+    pub(crate) fn has_var_of(&self, owner: (FileId, usize), index: usize) -> bool {
+        self.any_part(
+            &|ty| matches!(ty, Self::Var(var) if var.owner == owner && var.index == index),
+        )
+    }
+
+    /// Whether an `Unknown` is anywhere in this type, a proc type's parameters and returns
+    /// included: part of it was reported already.
+    #[must_use]
+    pub(crate) fn names_unknown(&self) -> bool {
+        self.any_part(&|ty| *ty == Self::Unknown)
+    }
+
+    /// Whether this type, or one in its lists, maps, optionals, results, replies or proc
+    /// types, is one `which` holds for.
+    fn any_part(&self, which: &dyn Fn(&Self) -> bool) -> bool {
+        which(self)
+            || match self {
+                Self::List(item) | Self::Map(item) | Self::Optional(item) => item.any_part(which),
+                Self::Agent(_, reply) | Self::Session(_, reply) => reply.any_part(which),
+                Self::Result(value, error) => value.any_part(which) || error.any_part(which),
+                Self::Proc(sig) => {
+                    sig.params.iter().any(|param| param.ty.any_part(which))
+                        || sig.rets.iter().any(|ret| ret.any_part(which))
+                }
+                _ => false,
+            }
+    }
+
     /// Whether `?` after this type needs it in parentheses: a proc type that returns
     /// something, whose `?` would bind to that last type.
     fn parenthesized(&self) -> bool {
@@ -403,6 +476,93 @@ impl Type {
             _ => Self::Unknown,
         }
     }
+}
+
+/// Reads the types of the type parameters of the proc `owner` (§8.7) off `actual`, a type
+/// that stands where `pattern`, written with them, is wanted: each parameter not yet read,
+/// at its place in `types`, takes the part of `actual` that stands where it stands. The
+/// two are walked alike through lists, maps, optionals, results, proc types and replies; a
+/// `T` that is not optional reads a `T?`'s `T`. Where they differ, nothing is read: whether
+/// `actual` fits is for the caller to judge, and an `Unknown`, `!` or `nil` reads nothing.
+pub(crate) fn unify(
+    pattern: &Type,
+    actual: &Type,
+    owner: (FileId, usize),
+    types: &mut [Option<Type>],
+) {
+    match (pattern, actual) {
+        (_, Type::Unknown | Type::Never) => {}
+        (Type::Var(var), actual) if var.owner == owner => {
+            if let Some(slot @ None) = types.get_mut(var.index) {
+                if *actual != Type::Nil {
+                    *slot = Some(actual.clone());
+                }
+            }
+        }
+        (Type::List(pattern), Type::List(actual))
+        | (Type::Map(pattern), Type::Map(actual))
+        | (Type::Optional(pattern), Type::Optional(actual)) => unify(pattern, actual, owner, types),
+        (Type::Optional(pattern), actual) => unify(pattern, actual, owner, types),
+        (Type::Result(value, error), Type::Result(got, failed)) => {
+            unify(value, got, owner, types);
+            unify(error, failed, owner, types);
+        }
+        (Type::Agent(kind, pattern), Type::Agent(other, actual))
+        | (Type::Session(kind, pattern), Type::Session(other, actual))
+            if kind == other =>
+        {
+            unify(pattern, actual, owner, types);
+        }
+        (Type::Proc(pattern), Type::Proc(actual)) => {
+            let wanted = pattern.params.iter().filter(|p| !p.named_only);
+            let given = actual.params.iter().filter(|p| !p.named_only);
+            for (want, got) in wanted.zip(given) {
+                unify(&want.ty, &got.ty, owner, types);
+            }
+            for want in pattern.params.iter().filter(|p| p.named_only) {
+                if let Some(got) = actual
+                    .params
+                    .iter()
+                    .find(|p| p.named_only && p.name == want.name)
+                {
+                    unify(&want.ty, &got.ty, owner, types);
+                }
+            }
+            for (want, got) in pattern.rets.iter().zip(&actual.rets) {
+                unify(want, got, owner, types);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The type parameters proc `decl`, declared in `file`, takes (§8.7), in order.
+pub(crate) fn type_vars(file: FileId, decl: &ast::Decl) -> Vec<Arc<TypeVar>> {
+    decl.type_params()
+        .iter()
+        .enumerate()
+        .map(|(index, param)| {
+            Arc::new(TypeVar {
+                name: param.name.clone(),
+                owner: (file, decl.name.span.start),
+                index,
+                proc: decl.name.name.clone(),
+            })
+        })
+        .collect()
+}
+
+/// A proc's type parameter (§8.7): `T` in `first[T] :: proc(…)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeVar {
+    /// Its name, as the proc declares it: `T`.
+    pub name: String,
+    /// The proc that declares it: its file and the start of its name.
+    pub owner: (FileId, usize),
+    /// Its place among the proc's type parameters.
+    pub index: usize,
+    /// The proc's name, which a hint names it by.
+    pub proc: String,
 }
 
 /// The hint on a value that does not interpolate: the types [`Type::interpolates`] takes, in
@@ -720,6 +880,7 @@ impl fmt::Display for Type {
             Self::Session(kind, reply) => typed(f, &kind.type_name("Session"), reply),
             Self::Scope => f.write_str("afkd.Scope"),
             Self::Proc(sig) => write!(f, "{sig}"),
+            Self::Var(var) => f.write_str(&var.name),
             Self::Never => f.write_str("!"),
             Self::Nil => f.write_str("nil"),
             // Never shown: a mismatch with it is never reported.
@@ -944,6 +1105,9 @@ pub(crate) struct Signature {
     pub(crate) rets: Vec<Type>,
     /// Where a proc is declared: its name.
     pub(crate) at: Option<(FileId, Span)>,
+    /// The proc's type parameters (§8.7), which its parameters' and returns' types are
+    /// written with; empty for any other callee.
+    pub(crate) vars: Vec<Arc<TypeVar>>,
     /// Names some other callee takes, which an argument by one of them is noted as: the
     /// first other declared agent kind's, for the call that makes an agent of one (§9.2), or
     /// the declared kinds' `effort`, for a call to an agent of a plugin kind (§9.3).
@@ -1954,6 +2118,98 @@ mod tests {
         );
         assert!(!process.fits(&Type::Error(ErrorOf::Std("afkd"))));
         assert!(!process.comparable() && !process.interpolates());
+    }
+
+    /// The type parameter `name` of the proc `owner`, at `index`.
+    fn var(owner: (FileId, usize), name: &str, index: usize) -> Type {
+        Type::Var(Arc::new(TypeVar {
+            name: name.into(),
+            owner,
+            index,
+            proc: "first".into(),
+        }))
+    }
+
+    #[test]
+    fn unify_reads_a_type_parameter_off_what_stands_where_it_stands() {
+        let owner = (FileId::at(0), 10);
+        let (t, u) = (var(owner, "T", 0), var(owner, "U", 1));
+        let read = |pattern: &Type, actual: &Type| {
+            let mut types = vec![None, None];
+            unify(pattern, actual, owner, &mut types);
+            types
+        };
+        let map = |item| Type::Map(Box::new(item));
+        assert_eq!(
+            read(&list(map(t.clone())), &list(map(Type::String))),
+            [Some(Type::String), None],
+            "through a list of maps"
+        );
+        // A `T?` reads a plain type and an optional's `T` alike, a `T` an optional whole.
+        let maybe_t = Type::optional(t.clone());
+        assert_eq!(read(&maybe_t, &Type::Int)[0], Some(Type::Int));
+        assert_eq!(
+            read(&maybe_t, &Type::optional(Type::Int))[0],
+            Some(Type::Int)
+        );
+        assert_eq!(
+            read(&t, &Type::optional(Type::Int))[0],
+            Some(Type::optional(Type::Int))
+        );
+        // `nil`, an `Unknown` and a type of another shape read nothing.
+        assert_eq!(read(&maybe_t, &Type::Nil)[0], None);
+        assert_eq!(read(&t, &Type::Unknown)[0], None);
+        assert_eq!(read(&list(t.clone()), &Type::String)[0], None);
+        // A proc type's positional parameters read in order, its named-only ones by name.
+        let param = |name: &str, ty: Type, named_only| ProcParam {
+            name: name.into(),
+            ty,
+            named_only,
+            optional: false,
+        };
+        let sig = |params, rets| Type::Proc(Arc::new(ProcSig { params, rets }));
+        let pattern = sig(
+            vec![param("x", t.clone(), false), param("by", u.clone(), true)],
+            vec![list(t.clone())],
+        );
+        let actual = sig(
+            vec![
+                param("text", Type::String, false),
+                param("by", Type::Int, true),
+            ],
+            vec![list(Type::String)],
+        );
+        assert_eq!(
+            read(&pattern, &actual),
+            [Some(Type::String), Some(Type::Int)]
+        );
+        // What is read first stands, and a conflict is the fit's to report.
+        let mut types = vec![Some(Type::Int), None];
+        unify(&list(t.clone()), &list(Type::String), owner, &mut types);
+        assert_eq!(types[0], Some(Type::Int));
+        assert!(!list(Type::String).fits(&list(t.clone()).subst(owner, &types)));
+        // Another proc's type parameter is read as nothing but itself.
+        let other = var((FileId::at(0), 40), "T", 0);
+        assert_eq!(read(&other, &Type::Int), [None, None]);
+    }
+
+    #[test]
+    fn subst_replaces_only_the_type_parameters_given() {
+        let owner = (FileId::at(0), 10);
+        let (t, u) = (var(owner, "T", 0), var(owner, "U", 1));
+        let ty = Type::Result(
+            Box::new(list(Type::optional(t.clone()))),
+            Box::new(u.clone()),
+        );
+        // A `T?` given a `str?` is one optional.
+        let types = [Some(Type::optional(Type::String)), None];
+        assert_eq!(ty.subst(owner, &types).to_string(), "result[list[str?], U]");
+        assert!(ty.has_vars_of(owner));
+        let all = [Some(Type::Int), Some(Type::Bool)];
+        assert!(!ty.subst(owner, &all).has_vars_of(owner));
+        // A type parameter fits only itself, and neither compares, orders nor interpolates.
+        assert!(t.fits(&t) && !t.fits(&u) && !Type::Int.fits(&t));
+        assert!(!t.comparable() && !t.ordered() && !t.interpolates());
     }
 
     #[test]

@@ -87,6 +87,7 @@ fn decl(decl: &mut Decl) {
         }
         DeclValue::Proc(proc) => {
             clear(&mut proc.span);
+            proc.type_params.iter_mut().for_each(ident);
             for param in &mut proc.params {
                 if let Some(tilde) = &mut param.named_only {
                     clear(tilde);
@@ -348,6 +349,7 @@ fn expr(e: &mut Expr) {
             }
         }
         ExprKind::Type(t) => ty(t),
+        ExprKind::Types(types) => types.iter_mut().for_each(ty),
         ExprKind::If(stmt) => if_stmt(stmt),
         ExprKind::Match(stmt) => match_stmt(stmt),
         ExprKind::With(with) => {

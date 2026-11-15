@@ -277,10 +277,16 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
                 [one] => format!(" -> {one}"),
                 _ => format!(" -> ({})", rets.join(", ")),
             };
+            let types: Vec<&str> = decl.type_params().iter().map(|p| p.name.as_str()).collect();
+            let types = if types.is_empty() {
+                String::new()
+            } else {
+                format!("[{}]", types.join(", "))
+            };
             line(
                 out,
                 depth,
-                &format!("{name} :: proc({}){ret}", params.join(", ")),
+                &format!("{name}{types} :: proc({}){ret}", params.join(", ")),
             );
             dump_stmts(&proc.body, depth + 1, out);
         }
@@ -649,6 +655,10 @@ fn expr(e: &Expr) -> String {
             format!("{}({})", expr(callee), args.join(", "))
         }
         ExprKind::Type(t) => format!("<type {}>", ty(t)),
+        ExprKind::Types(types) => {
+            let types: Vec<String> = types.iter().map(ty).collect();
+            format!("<types {}>", types.join(", "))
+        }
         ExprKind::If(stmt) => inline(|out| dump_if(stmt, "if", 0, out)),
         ExprKind::Match(stmt) => inline(|out| dump_match(stmt, 0, out)),
         ExprKind::With(with) => inline(|out| {
@@ -1107,6 +1117,7 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
         | ExprKind::Name(_)
         | ExprKind::EnumValue(_)
         | ExprKind::Type(_)
+        | ExprKind::Types(_)
         | ExprKind::Error => {}
     }
 }

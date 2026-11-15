@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the eighteen sources, so a new one cannot land without its case.
+//! diagnostic sites in the twenty sources, so a new one cannot land without its case.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -728,6 +728,21 @@ fn cases() -> Vec<Case> {
             "in interpolation",
             "A :: 1\nB :: 2\nX :: \"#{A B}\"\n",
         ),
+        main_case(
+            "parser/type_params_only_on_a_proc",
+            "type parameters are written only on a proc",
+            "LIMIT[T] :: 3\n",
+        ),
+        main_case(
+            "parser/type_params_name_none",
+            "the brackets after first name no type parameter",
+            "first[] :: proc() {\n}\n",
+        ),
+        main_case(
+            "parser/generic_proc_in_a_block",
+            "a proc with type parameters is declared at the top level",
+            "go :: proc() -> str {\n  same[T] :: proc(x: T) -> T {\n    x\n  }\n  same(\"日本\")\n}\n",
+        ),
         // --- Packages -------------------------------------------------------------------
         main_case(
             "package/unknown_collection",
@@ -1349,6 +1364,26 @@ fn cases() -> Vec<Case> {
             "alias cycle",
             "Steps :: list[Each]\nEach :: map[Steps]\n",
         ),
+        main_case(
+            "resolve/type_param_twice",
+            "type parameter \"T\" of pair is declared twice",
+            "pair[T, T] :: proc(a: T) -> list[T] {\n  [ a ]\n}\n",
+        ),
+        main_case(
+            "resolve/type_param_in_a_local_definition",
+            "type parameter \"T\" of keep cannot be read in a local definition",
+            "keep[T] :: proc(x: T) -> list[T] {\n  same :: proc(y: T) -> int {\n    1\n  }\n  [ x ]\n}\n",
+        ),
+        main_case(
+            "resolve/type_param_is_no_struct",
+            "T is a type parameter, not a struct",
+            "make[T] :: proc() -> T {\n  T{ name: \"日本\" }\n}\n",
+        ),
+        main_case(
+            "resolve/generic_brackets_not_a_type",
+            "the brackets after first hold its types",
+            "first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  return nil\n}\n\ngo :: proc() -> int {\n  first[1]([ 2 ]) ?? 0\n}\n",
+        ),
         // --- Naming ---------------------------------------------------------------------
         main_case(
             "naming/constant",
@@ -1379,6 +1414,11 @@ fn cases() -> Vec<Case> {
             "naming/lower_snake",
             "is not lower_snake",
             "Go :: proc() {\n}\n",
+        ),
+        main_case(
+            "naming/type_param",
+            "type parameter \"item\" is not Ada_Case",
+            "same[item] :: proc(x: item) -> item {\n  x\n}\n",
         ),
         // --- Constants ---------------------------------------------------------------
         main_case(
@@ -2389,6 +2429,51 @@ fn cases() -> Vec<Case> {
             "only a claude or codex agent or session type has a reply type",
             "import \"afkd\"\n\ncount :: proc(run: afkd.Run[int]) -> int {\n  return 0\n}\n",
         ),
+        main_case(
+            "check/generic_type_unread",
+            "cannot tell which type T of none is",
+            "none[T] :: proc() -> T? {\n  return nil\n}\n\ngo :: proc() -> int {\n  rows := none() ?? [ ]\n  len(rows)\n}\n",
+        ),
+        main_case(
+            "check/generic_value_unread",
+            "cannot tell which type T of first is",
+            "first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  return nil\n}\n\ngo :: proc() {\n  f := first\n}\n",
+        ),
+        main_case(
+            "check/generic_bracket_count",
+            "first takes 1 type in its brackets, found 2",
+            "first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  return nil\n}\n\ngo :: proc() -> int {\n  first[int, str]([ 1 ]) ?? 0\n}\n",
+        ),
+        main_case(
+            "check/brackets_after_a_plain_proc",
+            "helper takes no type in brackets",
+            "helper :: proc(x: int) -> int {\n  x\n}\n\ngo :: proc() -> int {\n  helper[int](1)\n}\n",
+        ),
+        main_case(
+            "check/type_param_operand",
+            "cannot apply + to T and int",
+            "bump[T] :: proc(x: T) -> T {\n  y := x + 1\n  x\n}\n",
+        ),
+        main_case(
+            "check/generic_proc_at_load",
+            "first takes type parameters, so it is no value at load",
+            "first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  return nil\n}\n\nPICK :: first\n",
+        ),
+        main_case(
+            "check/generic_proc_in_fn_partial",
+            "fn.partial takes a proc without type parameters, and first has T",
+            "import \"std:fn\"\n\nfirst[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  return nil\n}\n\ngo :: proc() {\n  p := fn.partial(first, xs=[ \"日本\" ])\n}\n",
+        ),
+        main_case(
+            "check/generic_proc_as_a_tool",
+            "a tool's proc takes no type parameters, and first has T",
+            "import \"ai:claude\"\n\nfirst[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  return nil\n}\n\nbot :: claude.agent(tools=[ first ])\n",
+        ),
+        main_case(
+            "check/a_scripts_main_takes_no_type_parameters",
+            "main takes no type parameters",
+            "import \"std:io\"\n\nmain[T] :: proc() {\n  io.println(\"日本\")\n}\n",
+        ),
         // --- Daemon and plugins -------------------------------------------------------
         main_case(
             "check/plugin_has_no_action",
@@ -3218,7 +3303,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the nineteen in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the twenty in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -3235,7 +3320,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 437;
+const SITES: usize = 450;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -3252,6 +3337,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/consts/run.rs"),
         include_str!("../src/check.rs"),
         include_str!("../src/check/bound.rs"),
+        include_str!("../src/check/generic.rs"),
         include_str!("../src/check/higher.rs"),
         include_str!("../src/check/members.rs"),
         include_str!("../src/check/reply.rs"),

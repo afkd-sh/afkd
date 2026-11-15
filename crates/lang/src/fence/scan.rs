@@ -94,12 +94,27 @@ fn push_code<'a>(
 }
 
 /// Every top-level name `tokens` declare, with the line it is first declared on: a
-/// flush-left `name ::` (lang-v2 §4).
+/// flush-left `name ::` (lang-v2 §4), or a proc's `name[A, B] ::` with its type parameters
+/// (§8.7).
 fn declarations<'a>(tokens: &[Token<'a>]) -> BTreeMap<&'a str, usize> {
     let mut declared = BTreeMap::new();
     for (index, token) in tokens.iter().enumerate() {
-        let next = tokens.get(index + 1).map(|t| t.text);
-        if token.is_ident() && token.column == 0 && next == Some("::") {
+        if !token.is_ident() || token.column != 0 {
+            continue;
+        }
+        let mut next = index + 1;
+        if tokens.get(next).map(|t| t.text) == Some("[") {
+            // Step over the type parameters, names and commas, to the closing bracket.
+            next += 1 + tokens[next + 1..]
+                .iter()
+                .take_while(|t| t.is_ident() || t.text == ",")
+                .count();
+            if tokens.get(next).map(|t| t.text) != Some("]") {
+                continue;
+            }
+            next += 1;
+        }
+        if tokens.get(next).map(|t| t.text) == Some("::") {
             declared.entry(token.text).or_insert(token.line);
         }
     }

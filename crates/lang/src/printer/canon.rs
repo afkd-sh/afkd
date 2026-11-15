@@ -380,6 +380,7 @@ impl Canon<'_> {
             | ExprKind::Name(_)
             | ExprKind::EnumValue(_)
             | ExprKind::Type(_)
+            | ExprKind::Types(_)
             | ExprKind::Error => {}
         }
     }

@@ -1,0 +1,54 @@
+// case: check
+// spec: 8.7, 14.21
+// A proc with type parameters passed as a value takes its types from the proc type it
+// fits: an `fn` function's proc, whose parameter is the list's item type, an annotated
+// local, an argument for a parameter of a proc type, whether the call's types are read
+// before or after it, a list item of a known type and a return.
+import "std:fn"; import "std:io"
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+wrap[T] :: proc(x: T) -> list[T] {
+  [ x ]
+}
+
+keep[T] :: proc(x: T) -> bool {
+  true
+}
+
+pick :: proc(xs: list[str], by: proc(xs: list[str]) -> str?) -> str {
+  by(xs) ?? "-"
+}
+
+same[U] :: proc(x: U) -> U {
+  x
+}
+
+apply[T] :: proc(f: proc(x: T) -> T, x: T) -> T {
+  f(x)
+}
+
+applied[T] :: proc(x: T, f: proc(x: T) -> T) -> T {
+  f(x)
+}
+
+picker :: proc() -> proc(xs: list[int]) -> int? {
+  first
+}
+
+report :: proc() {
+  names := [ "夜間", "Zoë 🦀" ]
+  wrapped := fn.map(names, wrap)
+  kept := fn.filter(names, keep)
+  g: proc(xs: list[str]) -> str? = first
+  picks: list[proc(xs: list[str]) -> str?] = [ first ]
+  who := pick(names, first)
+  n := picker()([ 3, 4 ]) ?? 0
+  m := apply(same, 1) + applied(2, same)
+  io.println("#{len(wrapped)} #{len(kept)} #{g(names) ?? "-"} #{len(picks)} #{who} #{n} #{m}")
+}

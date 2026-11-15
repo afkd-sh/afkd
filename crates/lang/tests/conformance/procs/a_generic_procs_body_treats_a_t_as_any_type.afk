@@ -1,0 +1,20 @@
+// case: fail
+// spec: 8.7
+// A body does with a `T` only what every type allows: pass it, store it, return it, put it
+// in a list or a map. Adding to it, reading its field, comparing it, interpolating it and
+// ending on an int where it returns a `T` are each a load error at the proc, though nothing
+// calls it.
+import "std:io"
+
+bump[T] :: proc(x: T, y: T) -> T {
+  kept := [ x, y ]
+  by_name := { a: x }
+  n := x + 1 // error: cannot apply + to T and int // hint: T is a type parameter of bump, so a T is only passed, stored, returned or put in a list or a map
+  name := x.name // error: T has no field "name" // hint: T is a type parameter of bump
+  same := x == y // error: T values cannot be compared // hint: T is a type parameter of bump
+  io.println("#{x}") // error: cannot interpolate a T // hint: T is a type parameter of bump
+  if len(kept) > 1 {
+    return by_name["a"] ?? y
+  }
+  1 // error: expected T, found int // note: bump returns T
+}

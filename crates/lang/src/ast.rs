@@ -136,6 +136,18 @@ pub enum DeclValue {
     Alias(AliasDecl),
 }
 
+impl Decl {
+    /// The type parameters in brackets after the name, `first[T] :: proc(…)` (lang-v2
+    /// §8.7): a proc's, and none for any other declaration.
+    #[must_use]
+    pub fn type_params(&self) -> &[Ident] {
+        match &self.value {
+            DeclValue::Proc(proc) => &proc.type_params,
+            _ => &[],
+        }
+    }
+}
+
 impl DeclValue {
     /// The value's span.
     #[must_use]
@@ -485,6 +497,9 @@ pub struct InstanceDecl {
 /// `proc(params) -> T { body }` (lang-v2 §8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {
+    /// The type parameters written in brackets after the name it is declared under,
+    /// `first[T] :: proc(…)` (lang-v2 §8.7); empty for a proc that takes none.
+    pub type_params: Vec<Ident>,
     /// The parameters, in order.
     pub params: Vec<Param>,
     /// The `-> T` or `-> (A, B)` return types; empty returns nothing.
@@ -1184,6 +1199,7 @@ impl Expr {
             | ExprKind::Name(_)
             | ExprKind::EnumValue(_)
             | ExprKind::Type(_)
+            | ExprKind::Types(_)
             | ExprKind::Error => Vec::new(),
         }
     }
@@ -1221,6 +1237,7 @@ impl Expr {
             | ExprKind::Name(_)
             | ExprKind::EnumValue(_)
             | ExprKind::Type(_)
+            | ExprKind::Types(_)
             | ExprKind::Error => Vec::new(),
         }
     }
@@ -1352,6 +1369,10 @@ pub enum ExprKind {
     /// A type written as a call's argument where it is not also an expression (lang-v2
     /// §3.7): `list[Row?]`.
     Type(Box<Type>),
+    /// The types in the brackets of a call of a proc that takes type parameters, where
+    /// they are two or more (lang-v2 §8.7): `pair[int, str](…)`. One type is an
+    /// [`ExprKind::Type`] or the expression that spells it.
+    Types(Vec<Type>),
     /// `if … { } else { }` where a value stands (lang-v2 §7.4): the value of the branch
     /// that runs. Boxed, so no expression grows.
     If(Box<IfStmt>),

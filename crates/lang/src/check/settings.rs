@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::generic::no_value_at_load;
 use super::{
     and_list, key, param_local, Checker, Code, FieldKind, Local, Node, Owner, PerItem,
     SchemaFieldOf, Scope, Site, Slot, To, Why, Words, VALUE,
@@ -176,6 +177,12 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         let Some(decl) = self.proc_named(expr) else {
             return false;
         };
+        // The proc a slot names is fixed at load, before any type is read (§8.7).
+        if !decl.type_params().is_empty() {
+            let shown = self.text(expr.span);
+            self.push(no_value_at_load(expr.span, &shown));
+            return true;
+        }
         let (code, kind) = match self.instance {
             Some(instance) => {
                 let Some(index) = setting_index(
@@ -559,6 +566,7 @@ pub(super) fn agent_params(found: &FoundKind, agents: &[AgentDecl]) -> Signature
         rets: Vec::new(),
         at: None,
         other,
+        vars: Vec::new(),
     }
 }
 
@@ -590,6 +598,7 @@ pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type, agents: &[AgentDe
             rets: vec![reply],
             at: None,
             other: None,
+            vars: Vec::new(),
         };
     };
     let declared = matches!(found.kind, ir::Kind::Agent(_));
@@ -617,6 +626,7 @@ pub(super) fn call_sig(found: Option<&FoundKind>, reply: Type, agents: &[AgentDe
         rets: vec![reply],
         at: None,
         other,
+        vars: Vec::new(),
     }
 }
 

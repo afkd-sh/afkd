@@ -335,6 +335,7 @@ impl StdFn {
             rets: rets.into_iter().collect(),
             at: None,
             other: None,
+            vars: Vec::new(),
         }
     }
 

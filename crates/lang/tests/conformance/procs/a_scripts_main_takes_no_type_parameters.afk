@@ -1,0 +1,9 @@
+// case: fail
+// spec: 3.7, 8.7
+// A script's main takes no type parameters: it is called once, with nothing to read its
+// types from.
+import "std:io"
+
+main[T] :: proc() { // error: main takes no type parameters // hint: remove the brackets after main
+  io.println("夜間 — Zoë")
+}

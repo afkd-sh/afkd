@@ -1,0 +1,62 @@
+// case: run
+// spec: 8.7
+// A proc with type parameters runs for each type its calls read: strings, ints, an empty
+// list, a struct, two type parameters written in brackets, a type read from a local
+// through `??`, a proc passed to an `fn` function, which reads its type off the list, and
+// one passed for a parameter of a proc type, read off an argument after it.
+import "afkd"; import "svc:manual"; import "std:fn"; import "std:io"
+
+Row :: struct { name: str, seats: int }
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+both[T] :: proc(a: T, b: T) -> list[T] {
+  [ a, b ]
+}
+
+swap[A, B] :: proc(a: A, b: B) -> (B, A) {
+  return b, a
+}
+
+none[T] :: proc() -> T? {
+  nil
+}
+
+wrap[T] :: proc(x: T) -> list[T] {
+  [ x ]
+}
+
+same[U] :: proc(x: U) -> U {
+  x
+}
+
+apply[T] :: proc(f: proc(x: T) -> T, x: T) -> T {
+  f(x)
+}
+
+rows :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    names := [ "夜間", "Zoë 🦀" ]
+    nothing: list[str] = [ ]
+    seats := [ Row{ name: "日本 ✓", seats: 3 } ]
+    io.println(first(names) ?? "-")
+    io.println("#{first[int]([ 7, 8 ]) ?? 0}")
+    io.println(first(nothing) ?? "(empty)")
+    row := first(seats) ?? Row{ name: "nobody", seats: 0 }
+    io.println("#{row.name} #{row.seats}")
+    pair := both("a — 甲", "b")
+    io.println("#{len(pair)} #{pair[0]}")
+    n, word := swap[str, int]("x", 2)
+    io.println("#{n} #{word}")
+    gone: str = none() ?? "none read"
+    io.println(gone)
+    wrapped := fn.map(names, wrap)
+    io.println("#{len(wrapped)} #{wrapped[1][0]}")
+    io.println("#{apply(same, 41) + 1} #{apply(same, "夜")}")
+  }
+}

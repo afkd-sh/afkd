@@ -1083,6 +1083,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Match(_)
             | ExprKind::With(_)
             | ExprKind::Type(_)
+            | ExprKind::Types(_)
             | ExprKind::Error => {
                 self.not_known(file, expr.span);
                 return None;
@@ -1714,8 +1715,9 @@ impl<'a> Builder<'a> {
             ExprKind::If(stmt) => Expr::If(Box::new(self.if_stmt(cx, stmt, Tail::Value))),
             ExprKind::Match(stmt) => self.match_value(cx, stmt),
             ExprKind::With(with) => self.with_value(cx, &with.scope, &with.body),
-            // A type outside json.decode's brackets is a checker error.
-            ExprKind::Type(_) | ExprKind::Error => {
+            // A type outside the brackets of json.decode or a generic proc's call is a
+            // checker error.
+            ExprKind::Type(_) | ExprKind::Types(_) | ExprKind::Error => {
                 self.not_known(cx.file, expr.span);
                 Expr::Value(poisoned())
             }
@@ -2115,6 +2117,20 @@ impl<'a> Builder<'a> {
     fn callee(&mut self, cx: &mut Cx<'_>, callee: &ast::Expr) -> Callee {
         if self.value_calls.contains(&(cx.file, callee.span)) {
             return Callee::Value(Box::new(self.expr(cx, callee, VALUE)));
+        }
+        // The brackets of a proc's call hold its types (§8.7), which the checker read: the
+        // proc is called as it is declared.
+        if let ExprKind::Index { base, .. } = &callee.kind {
+            let (root, members) = flatten(base);
+            if let ExprKind::Name(name) = &root.kind {
+                if cx.is_top(name) {
+                    if let Some(found @ Callee::Proc(_)) =
+                        self.static_callee(cx, name, root.span, &members)
+                    {
+                        return found;
+                    }
+                }
+            }
         }
         let (root, members) = flatten(callee);
         if let ExprKind::Name(name) = &root.kind {

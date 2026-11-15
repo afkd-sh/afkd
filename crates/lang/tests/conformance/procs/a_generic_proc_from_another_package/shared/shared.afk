@@ -1,0 +1,12 @@
+/// The first item of `xs`, or nil when it is empty.
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+/// `x` alone in a list.
+wrap[T] :: proc(x: T) -> list[T] {
+  [ x ]
+}

@@ -91,6 +91,21 @@ impl<'a> Checker<'a> {
             }
             return None;
         };
+        // A proc that takes type parameters has no one type to set them in (§8.7).
+        if !decl.type_params().is_empty() {
+            let shown = self.text(sc.file, first.value.span);
+            self.takes_types(
+                sc,
+                decl,
+                first.value.span,
+                "fn.partial takes a proc without type parameters",
+                format!("call {shown} from a proc of your own and pass that"),
+            );
+            for arg in rest {
+                self.expr(sc, &arg.value, None, VALUE);
+            }
+            return None;
+        }
         // A proc read in its own defaults is `Unknown`, as a proc value is there.
         if self.sig_building.contains(&key(decl)) {
             for arg in rest {

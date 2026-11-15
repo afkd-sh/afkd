@@ -54,9 +54,6 @@ impl<'a> Checker<'a> {
                 fitted.push(None);
                 continue;
             };
-            if let (true, Type::Proc(called)) = (f.calls_its_proc(), given) {
-                self.called(sc, To::AnyProc(Arc::clone(called)));
-            }
             // `g` takes what `f` returns.
             let input = match shape {
                 Shape::Then => fitted
@@ -66,12 +63,26 @@ impl<'a> Checker<'a> {
                 Shape::First => None,
                 Shape::Each | Shape::Test | Shape::Key => item.clone(),
             };
+            // A proc that takes type parameters reads them off what it is passed (§8.7).
+            let generic = bound.generic.iter().find(|(i, _)| *i == index);
+            let given = if let Some(&(_, decl)) = generic {
+                let Some(instance) = self.generic_fit(sc, decl, &arg.value, input.as_ref()) else {
+                    fitted.push(None);
+                    continue;
+                };
+                instance
+            } else {
+                given.clone()
+            };
+            if let (true, Type::Proc(called)) = (f.calls_its_proc(), &given) {
+                self.called(sc, To::AnyProc(Arc::clone(called)));
+            }
             let passed = Passed {
                 arg,
                 param: &sig.params[index],
                 shown,
             };
-            fitted.push(self.fit(sc, &passed, shape, input.as_ref(), given));
+            fitted.push(self.fit(sc, &passed, shape, input.as_ref(), &given));
         }
         let ret = |at: usize| {
             fitted

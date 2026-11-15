@@ -1,0 +1,55 @@
+// case: fail
+// spec: 8.7
+// A type parameter read from neither the arguments nor a local the value goes to through
+// `??` is a load error at the callee, whose hint writes the brackets: a local with no type,
+// a typed local the call's value reaches without `??`, a proc named as a value where no
+// proc type is expected, two type parameters at once, and a proc passed for a parameter
+// whose type names one read from nothing. An argument that already failed gives no type to
+// read, and is reported only once, as itself.
+import "std:io"
+
+Fault :: struct { message: str }
+
+none[T] :: proc() -> T? {
+  nil
+}
+
+parse[T] :: proc(text: str) -> result[T, Fault] {
+  .err(Fault{ message: text })
+}
+
+first[T] :: proc(xs: list[T]) -> T? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+convert[A, B] :: proc() -> map[B] {
+  out: map[B] = { }
+  out
+}
+
+same[U] :: proc(x: U) -> U {
+  x
+}
+
+only[T] :: proc(f: proc(x: T) -> T) -> int {
+  0
+}
+
+apply[T] :: proc(f: proc(x: T) -> T, x: T) -> T {
+  f(x)
+}
+
+report :: proc() {
+  rows := none() ?? [ ] // error: cannot tell which type T of none is // hint: write it in brackets, none[str](…), or give the local the value goes to through ?? a type
+  r: result[int, Fault] = parse("1") // error: cannot tell which type T of parse is // hint: write it in brackets, parse[str](…)
+  f := first // error: cannot tell which type T of first is // hint: pass first where a proc type is expected, as in fn.map(names, first), or give the local a proc type
+  c := convert() // error: cannot tell which types A and B of convert are // hint: write them in brackets, convert[str, str](…)
+  e := first([ ]) ?? 0 // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
+  z := first(nope) ?? 0 // error: unknown name "nope"
+  o := only(same) // error: cannot tell which type T of only is // hint: write it in brackets, only[str](…)
+  a := apply(same, nope) // error: unknown name "nope"
+  io.println("#{len(rows)} #{e} #{z} #{o} #{a}")
+}

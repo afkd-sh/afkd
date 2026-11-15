@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use crate::agent::AgentDecl;
 use crate::ast::{
@@ -29,7 +30,7 @@ use crate::positionals;
 use crate::schema::{listed_scratch, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
-use crate::types::Type;
+use crate::types::{type_vars, Type, TypeVar};
 
 mod alias;
 
@@ -178,6 +179,9 @@ pub struct Resolved<'p> {
     /// The type each type argument spells (§3.7), `json.decode[T]`'s `T` or an agent's reply
     /// type, by file and the brackets' contents' span.
     pub(crate) type_args: HashMap<(FileId, Span), ast::Type>,
+    /// The type parameter each written type's name names (§8.7), by file and the name's
+    /// span: `T` in `xs: list[T]`, inside the proc that takes it.
+    pub(crate) type_vars: HashMap<(FileId, Span), Arc<TypeVar>>,
     /// The value each call a setting or a parameter's default makes at load gave (§5.3,
     /// §6.2), by file and the call's span.
     pub(crate) load_calls: HashMap<(FileId, Span), Value>,
@@ -598,6 +602,14 @@ pub(crate) struct Resolver<'p, 'o> {
     hidden: Vec<Hidden<'p>>,
     /// The type each type argument spells, by file and the brackets' contents' span.
     type_args: HashMap<(FileId, Span), ast::Type>,
+    /// The type parameters of the proc being walked (§8.7), which a type's name may name;
+    /// none in a local definition, which reads none of them.
+    type_params: Vec<Arc<TypeVar>>,
+    /// The type parameters the local definitions being walked set aside, which a type's
+    /// name there is reported as reading.
+    hidden_type_params: Vec<Arc<TypeVar>>,
+    /// The type parameter each written type's name names, by file and the name's span.
+    type_vars: HashMap<(FileId, Span), Arc<TypeVar>>,
     /// The value each call a setting or a parameter's default makes at load gave, by file
     /// and the call's span.
     pub(crate) load_calls: HashMap<(FileId, Span), Value>,
@@ -636,6 +648,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
             captured: HashSet::new(),
             hidden: Vec::new(),
             type_args: HashMap::new(),
+            type_params: Vec::new(),
+            hidden_type_params: Vec::new(),
+            type_vars: HashMap::new(),
             load_calls: HashMap::new(),
             namespace_roots: HashMap::new(),
             gone_imports: Vec::new(),
@@ -1596,6 +1611,10 @@ impl<'p> Resolver<'p, '_> {
                 }
             }
             DeclValue::Proc(proc) => {
+                // Its type parameters are read wherever its signature and body write a
+                // type (§8.7).
+                let vars = self.type_params_of(w.file, decl);
+                let outer = std::mem::replace(&mut self.type_params, vars);
                 let at = std::mem::replace(&mut w.at, In::Proc);
                 for param in &proc.params {
                     if let Some(ty) = &param.ty {
@@ -1617,6 +1636,7 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_block(w, &proc.body);
                 w.frames.pop();
                 w.at = at;
+                self.type_params = outer;
             }
             DeclValue::Struct(fields) => self.walk_struct(w.file, fields),
             DeclValue::Enum(decl) => self.walk_enum(w.file, decl),
@@ -1631,6 +1651,27 @@ impl<'p> Resolver<'p, '_> {
                 self.alias_cycle(w.file, w.pkg, decl);
             }
         }
+    }
+
+    /// The type parameters proc `decl`, declared in `file`, takes (§8.7). A second one of
+    /// a name is reported; a type's name reads the first.
+    fn type_params_of(&mut self, file: FileId, decl: &ast::Decl) -> Vec<Arc<TypeVar>> {
+        for (i, param) in decl.type_params().iter().enumerate() {
+            if decl.type_params()[..i].iter().any(|p| p.name == param.name) {
+                self.push(
+                    file,
+                    Diagnostic::error(
+                        param.span,
+                        format!(
+                            "type parameter \"{}\" of {} is declared twice",
+                            param.name, decl.name.name
+                        ),
+                    )
+                    .hint("give each its own name"),
+                );
+            }
+        }
+        type_vars(file, decl)
     }
 
     /// A schema declaration's fields: each type, a slot's parameter and return types,
@@ -1812,6 +1853,38 @@ impl<'p> Resolver<'p, '_> {
     /// import, and the old spellings `core.Run` and `Process_Result`, are errors; the
     /// retired `afkd.Result` names its replacement.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
+        // A type parameter of the proc being walked, before any type of its name (§8.7).
+        if let [word] = name.segments.as_slice() {
+            if let Some(var) = self.type_params.iter().find(|var| var.name == word.name) {
+                if used == TypeUse::Literal {
+                    self.push(
+                        file,
+                        Diagnostic::error(
+                            name.span,
+                            format!("{} is a type parameter, not a struct", word.name),
+                        )
+                        .hint("a literal Name{ field: value } builds a struct, declared with Name :: struct { … }"),
+                    );
+                    return;
+                }
+                self.type_vars.insert((file, name.span), Arc::clone(var));
+                return;
+            }
+            let mut hidden = self.hidden_type_params.iter().rev();
+            if let Some(var) = hidden.find(|var| var.name == word.name) {
+                let message = format!(
+                    "type parameter \"{}\" of {} cannot be read in a local definition",
+                    var.name, var.proc
+                );
+                self.push(
+                    file,
+                    Diagnostic::error(name.span, message).hint(
+                        "a local definition captures nothing: write the type out in its place",
+                    ),
+                );
+                return;
+            }
+        }
         if let [ty, ..] = name.segments.as_slice() {
             self.record_use(file, &ty.name, ty.span);
         }
@@ -2241,6 +2314,11 @@ impl<'p> Resolver<'p, '_> {
             return;
         };
         let frames = std::mem::take(&mut w.frames);
+        // A local definition captures nothing (§4.4), so no type parameter of the proc it is
+        // in either.
+        let type_params = std::mem::take(&mut self.type_params);
+        let hidden_type_params = self.hidden_type_params.len();
+        self.hidden_type_params.extend(type_params.iter().cloned());
         self.hidden.push(Hidden {
             def: &decl.name.name,
             proc: matches!(decl.value, DeclValue::Proc(_)),
@@ -2255,6 +2333,8 @@ impl<'p> Resolver<'p, '_> {
             _ => self.walk_decl(w, decl),
         }
         w.at = at;
+        self.hidden_type_params.truncate(hidden_type_params);
+        self.type_params = type_params;
         let hidden = self.hidden.pop().expect("pushed above");
         debug_assert!(
             w.frames.is_empty(),
@@ -2409,6 +2489,7 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::EnumValue(_)
             // A type where a value goes is the checker's to report.
             | ExprKind::Type(_)
+            | ExprKind::Types(_)
             | ExprKind::Error => {}
             ExprKind::SelfRef => match w.at {
                 In::Slot | In::Bare => {}
@@ -2685,12 +2766,41 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// The base and the brackets of `callee` when it is a std function that takes a type in
-    /// brackets (§3.7), `json.decode[T]`, under any name its import gives the namespace.
+    /// brackets (§3.7), `json.decode[T]`, under any name its import gives the namespace, or a
+    /// proc, whose brackets hold the types of its type parameters (§8.7), `first[int]`.
     fn type_bracket<'e>(&self, w: &Walk<'p>, callee: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
         let ExprKind::Index { base, index } = &callee.kind else {
             return None;
         };
-        self.takes_a_type(w, base).then_some((&**base, &**index))
+        (self.takes_a_type(w, base) || self.proc_named(w, base).is_some())
+            .then_some((&**base, &**index))
+    }
+
+    /// The proc `expr` names, by its name or through its package: `first`, `shared.first`.
+    fn proc_named(&self, w: &Walk<'p>, expr: &Expr) -> Option<&'p ast::Decl> {
+        let decl = match &expr.kind {
+            ExprKind::Name(name) if w.local(name).is_none() => match self.lookup(w.file, name)? {
+                Target::Decl { decl, .. } => decl,
+                _ => return None,
+            },
+            ExprKind::Field {
+                base,
+                member: Member::Name(member),
+            } => {
+                let ExprKind::Name(name) = &base.kind else {
+                    return None;
+                };
+                if w.local(name).is_some() {
+                    return None;
+                }
+                let Some(Target::Package(pkg)) = self.lookup_root(w.file, name) else {
+                    return None;
+                };
+                self.tables[pkg].get(member.name.as_str())?.decl
+            }
+            _ => return None,
+        };
+        matches!(decl.value, DeclValue::Proc(_)).then_some(decl)
     }
 
     /// Whether `callee` names a std function that takes a type in brackets (§3.7):
@@ -2719,9 +2829,29 @@ impl<'p> Resolver<'p, '_> {
     /// a type, whatever local, parameter or proc a word in it names, and records it: its names
     /// are checked as a parameter's type's are. Brackets that spell no type are reported.
     fn type_argument(&mut self, w: &Walk<'p>, base: &Expr, index: &Expr) {
+        let proc = self.proc_named(w, base);
+        // A proc that takes no types has its brackets reported by the checker.
+        if proc.is_some_and(|decl| decl.type_params().is_empty()) {
+            return;
+        }
+        // Several types are a generic proc's, each read by its own span.
+        if let (ExprKind::Types(types), Some(_)) = (&index.kind, proc) {
+            for ty in types {
+                self.walk_type(w.file, ty, TypeUse::Argument);
+                self.type_args.insert((w.file, ty.span), ty.clone());
+            }
+            return;
+        }
         let Some(ty) = parser::expr_type(index) else {
+            // Brackets the parser could not read, `first[](xs)`, are its error.
+            if proc.is_some() && index.kind == ExprKind::Error {
+                return;
+            }
             let shown = self.text(w.file, base.span).to_owned();
-            self.push(w.file, type_bracket_not_a_type(index.span, &shown));
+            self.push(
+                w.file,
+                type_bracket_not_a_type(index.span, &shown, proc.is_some()),
+            );
             return;
         };
         self.retired_types(w.file, index);
@@ -3209,15 +3339,21 @@ impl<'p> Resolver<'p, '_> {
             },
             reads: memo.reads(),
             type_args: self.type_args,
+            type_vars: self.type_vars,
             load_calls: self.load_calls,
             namespace_roots: self.namespace_roots,
         }
     }
 }
 
-/// The error for the brackets after `shown`, a function that takes a type (§3.7), at
-/// `span`, when they hold no type: `json.decode[1](text)`.
-fn type_bracket_not_a_type(span: Span, shown: &str) -> Diagnostic {
+/// The error for the brackets after `shown`, a function that takes a type (§3.7) or a
+/// `proc` that takes type parameters (§8.7), at `span`, when they hold no type:
+/// `json.decode[1](text)`, `first[1](xs)`.
+fn type_bracket_not_a_type(span: Span, shown: &str, proc: bool) -> Diagnostic {
+    if proc {
+        return Diagnostic::error(span, format!("the brackets after {shown} hold its types"))
+            .hint(format!("write a type, as in {shown}[str](…)"));
+    }
     Diagnostic::error(
         span,
         format!("the brackets after {shown} hold the type it reads"),
@@ -3559,6 +3695,7 @@ pub(crate) fn reads<'e>(expr: &'e Expr, out: &mut Vec<Read<'e>>) {
         | ExprKind::EnumValue(_)
         | ExprKind::Shell(_)
         | ExprKind::Type(_)
+        | ExprKind::Types(_)
         // Code, which the evaluator reports at load.
         | ExprKind::If(_)
         | ExprKind::Match(_)
