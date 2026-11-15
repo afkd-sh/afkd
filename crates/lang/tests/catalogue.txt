@@ -547,10 +547,10 @@ X :: "#{A B}"
           ^
   hint: an interpolation holds one expression
 == parser/type_params_only_on_a_proc ==
-daemon.afk:1:6: error: type parameters are written only on a proc
+daemon.afk:1:6: error: type parameters are written only on a proc or a struct
 LIMIT[T] :: 3
      ^^^
-  hint: drop the brackets, or declare a proc: LIMIT[T] :: proc(…) { … }
+  hint: drop the brackets, or declare a proc or a struct: LIMIT[T] :: struct { … }
 == parser/type_params_name_none ==
 daemon.afk:1:6: error: the brackets after first name no type parameter
 first[] :: proc() {
@@ -2256,6 +2256,45 @@ daemon.afk:8:9: error: cannot tell which type T of first is
 PICK :: first
         ^^^^^
   hint: put first where a proc type is written, such as a struct field of one
+== check/generic_struct_bare ==
+daemon.afk:3:17: error: Box takes 1 type: write Box[…]
+open :: proc(b: Box) -> int {
+                ^^^
+== check/generic_struct_literal_unread ==
+daemon.afk:4:8: error: cannot tell which type T of Box is
+  b := Box{ value: nil, seen: [ ] }
+       ^^^
+  hint: write it in brackets, Box[str]{ … }, or give the local it goes to a type
+== check/struct_literal_takes_no_types ==
+daemon.afk:4:12: error: Row takes no type in brackets
+  r := Row[int]{ name: "日本" }
+           ^^^
+  hint: drop the brackets: Row{ … }
+== check/generic_struct_literal_count ==
+daemon.afk:4:12: error: Box takes 1 type in its brackets, found 2
+  b := Box[int, str]{ value: 1 }
+           ^^^^^^^^
+  hint: write one type for each of T, in order
+== check/generic_struct_holds_itself ==
+daemon.afk:1:38: error: Weird holds itself as Weird[list[T]]
+Weird[T] :: struct { value: T, next: Weird[list[T]]? }
+                                     ^^^^^^^^^^^^^^^
+  hint: a struct holds itself with its own type parameters, Weird[T]
+== check/generic_struct_grows_past_the_bound ==
+daemon.afk:3:28: error: Grows reaches Grows5 with a type made of more than 256 types
+Grows[T] :: struct { next: Grows1[Three[T, T, T]]? }
+                           ^^^^^^^^^^^^^^^^^^^^^^^
+  hint: hold a struct with types that do not grow at each step, such as its own type parameters
+== check/generic_struct_reaches_too_many ==
+daemon.afk:1:24: error: Fan0 reaches more than 1024 structs, each with its types
+Fan0[T] :: struct { a: Fan1[list[T]]?, b: Fan1[map[T]]? }
+                       ^^^^^^^^^^^^^^
+  hint: hold fewer structs in its fields, or hold them with the types it is given rather than new ones built from them
+== check/agent_takes_one_reply_type ==
+daemon.afk:3:16: error: claude.Agent takes one reply type in its brackets
+ask :: proc(a: claude.Agent[int, str]) -> int {
+               ^^^^^^^^^^^^^^^^^^^^^^
+  hint: write the type its replies have: claude.Agent[T]
 == check/generic_decode_not_data ==
 daemon.afk:8:3: error: json.decode in parse reads JSON data, not a duration
   parse[duration]("1") ?? 0s

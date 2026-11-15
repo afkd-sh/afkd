@@ -331,7 +331,7 @@ impl Canon<'_> {
                     self.expr(&mut entry.value);
                 }
             }
-            ExprKind::StructLit { name, fields } => {
+            ExprKind::StructLit { name, fields, .. } => {
                 // A `{` after a name that is not type-like opens a literal only on a written
                 // first field, so that one keeps its value.
                 let alone_first = name

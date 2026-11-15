@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the twenty-one sources, so a new one cannot land without its case.
+//! diagnostic sites in the twenty-two sources, so a new one cannot land without its case.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -2460,6 +2460,47 @@ fn cases() -> Vec<Case> {
             "first[T] :: proc(xs: list[T]) -> T? {\n  for x in xs {\n    return x\n  }\n  return nil\n}\n\nPICK :: first\n",
         ),
         main_case(
+            "check/generic_struct_bare",
+            "Box takes 1 type: write Box[…]",
+            "Box[T] :: struct { value: T }\n\nopen :: proc(b: Box) -> int {\n  0\n}\n",
+        )
+        .bare("the message writes the brackets to add"),
+        main_case(
+            "check/generic_struct_literal_unread",
+            "cannot tell which type T of Box is",
+            "Box[T] :: struct { value: T, seen: list[T] }\n\nmake :: proc() -> int {\n  b := Box{ value: nil, seen: [ ] }\n  0\n}\n",
+        ),
+        main_case(
+            "check/struct_literal_takes_no_types",
+            "Row takes no type in brackets",
+            "Row :: struct { name: str }\n\nmake :: proc() -> str {\n  r := Row[int]{ name: \"日本\" }\n  r.name\n}\n",
+        ),
+        main_case(
+            "check/generic_struct_literal_count",
+            "Box takes 1 type in its brackets, found 2",
+            "Box[T] :: struct { value: T }\n\nmake :: proc() -> int {\n  b := Box[int, str]{ value: 1 }\n  0\n}\n",
+        ),
+        main_case(
+            "check/generic_struct_holds_itself",
+            "Weird holds itself as Weird[list[T]]",
+            "Weird[T] :: struct { value: T, next: Weird[list[T]]? }\n",
+        ),
+        main_case(
+            "check/generic_struct_grows_past_the_bound",
+            "Grows reaches Grows5 with a type made of more than 256 types",
+            "Three[A, B, C] :: struct { a: A, b: B, c: C }\n\nGrows[T] :: struct { next: Grows1[Three[T, T, T]]? }\n\nGrows1[T] :: struct { next: Grows2[Three[T, T, T]]? }\n\nGrows2[T] :: struct { next: Grows3[Three[T, T, T]]? }\n\nGrows3[T] :: struct { next: Grows4[Three[T, T, T]]? }\n\nGrows4[T] :: struct { next: Grows5[Three[T, T, T]]? }\n\nGrows5[T] :: struct { last: T }\n",
+        ),
+        main_case(
+            "check/generic_struct_reaches_too_many",
+            "Fan0 reaches more than 1024 structs, each with its types",
+            "Fan0[T] :: struct { a: Fan1[list[T]]?, b: Fan1[map[T]]? }\n\nFan1[T] :: struct { a: Fan2[list[T]]?, b: Fan2[map[T]]? }\n\nFan2[T] :: struct { a: Fan3[list[T]]?, b: Fan3[map[T]]? }\n\nFan3[T] :: struct { a: Fan4[list[T]]?, b: Fan4[map[T]]? }\n\nFan4[T] :: struct { a: Fan5[list[T]]?, b: Fan5[map[T]]? }\n\nFan5[T] :: struct { a: Fan6[list[T]]?, b: Fan6[map[T]]? }\n\nFan6[T] :: struct { a: Fan7[list[T]]?, b: Fan7[map[T]]? }\n\nFan7[T] :: struct { a: Fan8[list[T]]?, b: Fan8[map[T]]? }\n\nFan8[T] :: struct { a: Fan9[list[T]]?, b: Fan9[map[T]]? }\n\nFan9[T] :: struct { a: Fan10[list[T]]?, b: Fan10[map[T]]? }\n\nFan10[T] :: struct { v: T }\n",
+        ),
+        main_case(
+            "check/agent_takes_one_reply_type",
+            "claude.Agent takes one reply type in its brackets",
+            "import \"ai:claude\"\n\nask :: proc(a: claude.Agent[int, str]) -> int {\n  0\n}\n",
+        ),
+        main_case(
             "check/generic_decode_not_data",
             "json.decode in parse reads JSON data, not a duration",
             "import \"std:json\"\n\nparse[T] :: proc(text: str) -> result[T, json.Error] {\n  json.decode[T](text)\n}\n\nwait :: proc() -> duration {\n  parse[duration](\"1\") ?? 0s\n}\n",
@@ -3328,7 +3369,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the twenty-one in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the twenty-two in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -3345,7 +3386,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 452;
+const SITES: usize = 460;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -3363,6 +3404,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/check.rs"),
         include_str!("../src/check/bound.rs"),
         include_str!("../src/check/generic.rs"),
+        include_str!("../src/check/generic_struct.rs"),
         include_str!("../src/check/higher.rs"),
         include_str!("../src/check/instance.rs"),
         include_str!("../src/check/members.rs"),

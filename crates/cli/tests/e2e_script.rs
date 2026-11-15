@@ -1887,6 +1887,41 @@ main :: proc() {
 }
 
 #[test]
+fn a_generic_struct_holds_any_type_through_a_script() {
+    // lang-v2 §5.8: a struct takes type parameters in brackets on its name; a literal reads
+    // them from its fields or from the local it goes to, and a generic proc takes one, so
+    // `afkd validate` finds the file valid and the run prints what each box holds.
+    let place = Place::new();
+    let script = place.write(
+        "s.afk",
+        r##"import "std:io"
+
+Box[T] :: struct { value: T, seen: list[T] }
+
+unbox[T] :: proc(b: Box[T]) -> T {
+  return b.value
+}
+
+main :: proc() {
+  name := Box{ value: "夜間", seen: [ "a", "b" ] }
+  nums: Box[int] = Box{ value: 3, seen: [ ] }
+  io.println("#{unbox(name)} #{len(name.seen)} #{unbox(nums)}")
+}
+"##,
+    );
+    let script = script.to_str().unwrap();
+
+    let out = place.run(&["validate", script]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    assert!(report.contains("s.afk: valid"), "{report}");
+
+    let out = place.run(&[script]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "夜間 2 3\n");
+}
+
+#[test]
 fn json_encode_writes_rows_through_a_script() {
     // Rows decoded from an API answer saved to a file are changed and written back as JSON
     // text, compact and indented: fields in declaration order, map keys byte-wise, a nil

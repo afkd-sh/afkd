@@ -1266,6 +1266,7 @@ nightly :: service(daily) {
 - `Check{ name, cmd, timeout: 5m }` fills `name` and `cmd` from the parameters of those names: a field alone is `name: name`, and `afkd fmt` writes it so.
 - `check.cmd` reads a field.
 - A struct is a type like any other: a parameter, a return value, a list item.
+- A struct can take type parameters, as a proc can: `Box[T] :: struct { value: T, seen: list[T] }` holds any type, written `Box[int]` where a type is, and `Box{ value: 3, seen: [ ] }` reads its `T` from `value`.
 - Assigning a struct copies it. `with_more_time` changes its own copy, `longer`, and `TESTS` stays as it was. A constant never changes at all.
 
 On a busy night the tests may need longer, so `nightly` gives them a second try with 15 more minutes. `&&` runs that try only if the first one failed.

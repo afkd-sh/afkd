@@ -31,8 +31,9 @@ pub struct ReplyShape {
 pub struct ReplyStruct {
     /// Its name as a message writes it: `Bad_File`.
     pub name: String,
-    /// Its name in the schema's `$defs`: its name, with `_2`, `_3`… after it when
-    /// structs of two packages share one.
+    /// Its name in the schema's `$defs`: its name, a struct with type parameters' types
+    /// written into it as plain word characters, `Box_int`, with `_2`, `_3`… after it when
+    /// two structs would share one.
     pub def: String,
     /// Its fields, in declaration order, each required.
     pub fields: Vec<ShapeField>,

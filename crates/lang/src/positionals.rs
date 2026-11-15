@@ -92,7 +92,11 @@ fn type_procs(found: &mut Vec<Diagnostic>, ty: &Type, name: Option<&Ident>) {
             type_procs(found, value, None);
             type_procs(found, error, None);
         }
-        TypeKind::Replying { reply, .. } => type_procs(found, reply, None),
+        TypeKind::Applied { args, .. } => {
+            for arg in args {
+                type_procs(found, arg, None);
+            }
+        }
         TypeKind::Proc(sig) => {
             let positionals = sig.params.iter().filter(|p| p.named_only.is_none()).count();
             if positionals > MAX_POSITIONALS {

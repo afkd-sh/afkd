@@ -80,6 +80,9 @@ pub enum Type {
         /// For a local one (§4.4), its file and the start of its name, so two of one
         /// name are two types.
         local: Option<(FileId, usize)>,
+        /// The types of its type parameters, by their place, `Box[int]`'s `int`; none for
+        /// a struct that takes none.
+        args: Vec<Self>,
     },
     /// A schema (§5.11), declared as `Name :: schema { … }` in package `pkg`: the type
     /// of its instances.
@@ -137,8 +140,9 @@ impl Type {
             ),
             TypeKind::Optional(inner) => Self::optional(Self::from_ast(inner, named)),
             TypeKind::Named(name) => named(name),
-            TypeKind::Replying { name, reply } => {
-                named(name).replying(Self::from_ast(reply, named))
+            TypeKind::Applied { name, args } => {
+                let args = args.iter().map(|arg| Self::from_ast(arg, named)).collect();
+                named(name).applied(args)
             }
             TypeKind::Proc(sig) => Self::Proc(Arc::new(ProcSig {
                 params: sig
@@ -268,6 +272,13 @@ impl Type {
             (Self::Optional(_), _) => false,
             (actual, Self::Optional(expected)) => actual.fits(expected),
             (Self::Proc(actual), Self::Proc(expected)) => actual.fits(expected),
+            // One struct's types are matched exactly, each fitting the other, as a proc
+            // type's are: a field of a proc type would take what it must not (§5.8).
+            (Self::Struct { args: actual, .. }, Self::Struct { args: wanted, .. }) => {
+                self.same_struct(expected)
+                    && actual.len() == wanted.len()
+                    && actual.iter().zip(wanted).all(|(a, w)| same_type(a, w))
+            }
             (Self::Agent(a, actual), Self::Agent(b, expected))
             | (Self::Session(a, actual), Self::Session(b, expected)) => {
                 a == b && actual.fits(expected)
@@ -294,6 +305,29 @@ impl Type {
                 Self::Result(Box::new(a.join(b)?), Box::new(e.join(f)?))
             }
             (Self::Proc(a), Self::Proc(b)) => Self::Proc(Arc::new(a.join(b)?)),
+            (
+                Self::Struct {
+                    pkg,
+                    name,
+                    local,
+                    args: a,
+                },
+                Self::Struct { args: b, .. },
+            ) if self.same_struct(other)
+                && a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| same_type(a, b)) =>
+            {
+                Self::Struct {
+                    pkg: pkg.clone(),
+                    name: name.clone(),
+                    local: *local,
+                    args: a
+                        .iter()
+                        .zip(b)
+                        .map(|(a, b)| a.join(b))
+                        .collect::<Option<_>>()?,
+                }
+            }
             (Self::Agent(k, a), Self::Agent(j, b)) if k == j => {
                 Self::Agent(k.clone(), Box::new(a.join(b)?))
             }
@@ -361,6 +395,26 @@ impl Type {
         ) || matches!(self, Self::Enum(e) if !e.carries)
     }
 
+    /// Whether this and `other` are one struct (§5.8), whatever their types: the same
+    /// declaration, of the same package or the same local one.
+    #[must_use]
+    pub fn same_struct(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Struct {
+                    pkg, name, local, ..
+                },
+                Self::Struct {
+                    pkg: other_pkg,
+                    name: other_name,
+                    local: other_local,
+                    ..
+                },
+            ) => pkg == other_pkg && name == other_name && local == other_local,
+            _ => false,
+        }
+    }
+
     /// Whether this is a string.
     #[must_use]
     pub fn is_string(&self) -> bool {
@@ -407,6 +461,17 @@ impl Type {
             Self::Optional(inner) => Self::optional(sub(inner)),
             Self::Agent(kind, reply) => Self::Agent(kind.clone(), Box::new(sub(reply))),
             Self::Session(kind, reply) => Self::Session(kind.clone(), Box::new(sub(reply))),
+            Self::Struct {
+                pkg,
+                name,
+                local,
+                args,
+            } => Self::Struct {
+                pkg: pkg.clone(),
+                name: name.clone(),
+                local: *local,
+                args: args.iter().map(sub).collect(),
+            },
             Self::Proc(sig) => Self::Proc(Arc::new(ProcSig {
                 params: sig
                     .params
@@ -469,6 +534,7 @@ impl Type {
             Self::Result(value, error) => {
                 value.holds_deeper_than(inner) || error.holds_deeper_than(inner)
             }
+            Self::Struct { args, .. } => args.iter().any(|arg| arg.holds_deeper_than(inner)),
             Self::Proc(sig) => {
                 sig.params
                     .iter()
@@ -500,6 +566,7 @@ impl Type {
             Self::List(item) | Self::Map(item) | Self::Optional(item) => item.counts_past(left),
             Self::Agent(_, reply) | Self::Session(_, reply) => reply.counts_past(left),
             Self::Result(value, error) => value.counts_past(left) || error.counts_past(left),
+            Self::Struct { args, .. } => args.iter().any(|arg| arg.counts_past(left)),
             Self::Proc(sig) => {
                 sig.params.iter().any(|param| param.ty.counts_past(left))
                     || sig.rets.iter().any(|ret| ret.counts_past(left))
@@ -523,6 +590,7 @@ impl Type {
                 Self::List(item) | Self::Map(item) | Self::Optional(item) => item.any_part(which),
                 Self::Agent(_, reply) | Self::Session(_, reply) => reply.any_part(which),
                 Self::Result(value, error) => value.any_part(which) || error.any_part(which),
+                Self::Struct { args, .. } => args.iter().any(|arg| arg.any_part(which)),
                 Self::Proc(sig) => {
                     sig.params.iter().any(|param| param.ty.any_part(which))
                         || sig.rets.iter().any(|ret| ret.any_part(which))
@@ -537,13 +605,37 @@ impl Type {
         matches!(self, Self::Proc(sig) if !sig.rets.is_empty())
     }
 
-    /// This declared kind's agent or session type with its reply's value of type
-    /// `reply`, as `claude.Agent[T]` writes it (§9.3). Any other type has no reply
-    /// type to write, so it is `Unknown`, whose brackets the checker reports.
-    fn replying(self, reply: Self) -> Self {
-        match self {
-            Self::Agent(kind @ AgentKind::Declared(_), _) => Self::Agent(kind, Box::new(reply)),
-            Self::Session(kind @ AgentKind::Declared(_), _) => Self::Session(kind, Box::new(reply)),
+    /// This type with the types `args` written in brackets after it: a struct that takes
+    /// type parameters with them as its types, when they are as many as it takes (§5.8), or a
+    /// declared kind's agent or session type with its reply's value of the one type, as
+    /// `claude.Agent[T]` writes it (§9.3). A struct given another count keeps the `Unknown`s it
+    /// is named with, and any other type is `Unknown`, whose brackets the checker reports.
+    fn applied(self, args: Vec<Self>) -> Self {
+        match (self, args.as_slice()) {
+            (
+                Self::Struct {
+                    pkg,
+                    name,
+                    local,
+                    args: params,
+                },
+                _,
+            ) if !params.is_empty() => Self::Struct {
+                pkg,
+                name,
+                local,
+                args: if args.len() == params.len() {
+                    args
+                } else {
+                    params
+                },
+            },
+            (Self::Agent(kind @ AgentKind::Declared(_), _), [reply]) => {
+                Self::Agent(kind, Box::new(reply.clone()))
+            }
+            (Self::Session(kind @ AgentKind::Declared(_), _), [reply]) => {
+                Self::Session(kind, Box::new(reply.clone()))
+            }
             _ => Self::Unknown,
         }
     }
@@ -583,6 +675,13 @@ pub(crate) fn unify(
             if kind == other =>
         {
             unify(pattern, actual, owner, types);
+        }
+        (Type::Struct { args: wanted, .. }, Type::Struct { args: given, .. })
+            if pattern.same_struct(actual) =>
+        {
+            for (want, got) in wanted.iter().zip(given) {
+                unify(want, got, owner, types);
+            }
         }
         (Type::Proc(pattern), Type::Proc(actual)) => {
             let wanted = pattern.params.iter().filter(|p| !p.named_only);
@@ -632,7 +731,7 @@ pub struct TypeVar {
     pub owner: (FileId, usize),
     /// Its place among the proc's type parameters.
     pub index: usize,
-    /// The proc's name, which a hint names it by.
+    /// The name of the proc or struct that declares it, which a hint names it by.
     pub proc: String,
 }
 
@@ -746,9 +845,30 @@ impl ProcSig {
     }
 }
 
-/// Whether `a` and `b` each fit the other.
+/// Whether `a` and `b` each fit the other: one type, an `Unknown` part, already reported,
+/// matching anything. Walked once, so a type nested many levels deep costs as many steps,
+/// where asking [`Type::fits`] both ways at every level would cost twice as many at each.
 fn same_type(a: &Type, b: &Type) -> bool {
-    a.fits(b) && b.fits(a)
+    match (a, b) {
+        (Type::Unknown, _) | (_, Type::Unknown) => true,
+        (Type::List(a), Type::List(b))
+        | (Type::Map(a), Type::Map(b))
+        | (Type::Optional(a), Type::Optional(b)) => same_type(a, b),
+        (Type::Result(value, error), Type::Result(other_value, other_error)) => {
+            same_type(value, other_value) && same_type(error, other_error)
+        }
+        (Type::Proc(a), Type::Proc(b)) => a.same(b),
+        (Type::Agent(kind, reply), Type::Agent(other, other_reply))
+        | (Type::Session(kind, reply), Type::Session(other, other_reply)) => {
+            kind == other && same_type(reply, other_reply)
+        }
+        (Type::Struct { args, .. }, Type::Struct { args: other, .. }) => {
+            a.same_struct(b)
+                && args.len() == other.len()
+                && args.iter().zip(other).all(|(a, b)| same_type(a, b))
+        }
+        (a, b) => a == b,
+    }
 }
 
 impl PartialEq for ProcSig {
@@ -942,6 +1062,11 @@ impl fmt::Display for Type {
             Self::HttpResponse => f.write_str("http.Response"),
             Self::FsStat => f.write_str("fs.Stat"),
             Self::Handle { install, name } => write!(f, "{}.{name}", leaf(install)),
+            // A struct whose types are all already reported is shown by its name alone.
+            Self::Struct { name, args, .. } if args.iter().any(|arg| *arg != Self::Unknown) => {
+                let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+                write!(f, "{name}[{}]", args.join(", "))
+            }
             Self::Struct { name, .. } | Self::Schema { name, .. } => f.write_str(name),
             Self::Error(ErrorOf::Process) => f.write_str("afkd.Process_Error"),
             Self::Error(ErrorOf::Daemon) => f.write_str("afkd.Daemon_Error"),
@@ -1610,6 +1735,7 @@ mod tests {
             pkg: pkg.into(),
             name: "Repo".into(),
             local: None,
+            args: Vec::new(),
         };
         let fields = Type::Map(Box::new(Type::String));
         assert!(repo("main").fits(&repo("main")));
@@ -1630,6 +1756,7 @@ mod tests {
             pkg: "main".into(),
             name: "Repo".into(),
             local: None,
+            args: Vec::new(),
         };
         let maybe = |ty: Type| Type::optional(ty);
         assert!(Type::String.fits(&maybe(Type::String)));
@@ -1692,6 +1819,7 @@ mod tests {
             pkg: "main".into(),
             name: "Repo".into(),
             local: None,
+            args: Vec::new(),
         };
         let check = proc_type(&[("dir", Type::String)], vec![Type::Bool]);
         for ty in [
@@ -2320,6 +2448,65 @@ mod tests {
             rets: vec![Type::optional(list(Type::String))],
         }));
         assert!(returned.holds_deeper_than(3) && !returned.holds_deeper_than(4));
+    }
+
+    #[test]
+    fn a_generic_struct_carries_its_types_and_matches_them_exactly() {
+        // lang-v2 §5.8: `Box[T]` is written and compared with its types, which a type
+        // parameter stands in for and `unify` reads, and which match exactly, as a proc
+        // type's parameter types do.
+        let boxed = |ty: Type| Type::Struct {
+            pkg: "main".into(),
+            name: "Box".into(),
+            local: None,
+            args: vec![ty],
+        };
+        assert_eq!(boxed(list(Type::String)).to_string(), "Box[list[str]]");
+        assert!(boxed(Type::Int).fits(&boxed(Type::Int)));
+        assert!(!boxed(Type::Int).fits(&boxed(Type::optional(Type::Int))));
+        assert!(!boxed(Type::optional(Type::Int)).fits(&boxed(Type::Int)));
+        assert!(boxed(Type::Unknown).fits(&boxed(Type::Int)));
+        assert_eq!(
+            boxed(Type::Int).join(&boxed(Type::Int)),
+            Some(boxed(Type::Int))
+        );
+        assert_eq!(
+            boxed(Type::Int).join(&boxed(Type::optional(Type::Int))),
+            None
+        );
+        let owner = (FileId::at(0), 10);
+        let t = var(owner, "T", 0);
+        assert_eq!(boxed(t.clone()).var_owner(), Some(owner));
+        assert_eq!(
+            boxed(t.clone()).subst(owner, &[Some(Type::Int)]),
+            boxed(Type::Int)
+        );
+        let mut types = [None];
+        unify(&boxed(t), &boxed(Type::String), owner, &mut types);
+        assert_eq!(types, [Some(Type::String)]);
+        assert!(boxed(Type::Int).holds_deeper_than(1) && !boxed(Type::Int).holds_deeper_than(2));
+        assert!(boxed(Type::Int).holds_more_than(1) && !boxed(Type::Int).holds_more_than(2));
+    }
+
+    #[test]
+    fn a_deeply_nested_type_matches_in_one_walk() {
+        // Matching one struct's types, or a proc type's, walks each level once: asking `fits`
+        // both ways at every level would take 2^64 steps here and hang the suite.
+        let boxed = |ty: Type| Type::Struct {
+            pkg: "main".into(),
+            name: "Box".into(),
+            local: None,
+            args: vec![ty],
+        };
+        let passed = |ty: Type| proc_type(&[("f", ty)], Vec::new());
+        let (mut deep_box, mut deep_proc) = (Type::Int, Type::Int);
+        for _ in 0..64 {
+            deep_box = boxed(deep_box);
+            deep_proc = passed(deep_proc);
+        }
+        assert!(deep_box.fits(&deep_box) && deep_proc.fits(&deep_proc));
+        assert_eq!(deep_box.join(&deep_box), Some(deep_box.clone()));
+        assert!(!deep_box.fits(&boxed(deep_box.clone())));
     }
 
     #[test]

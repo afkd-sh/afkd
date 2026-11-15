@@ -210,6 +210,21 @@ fn fmt_keeps_a_type_argument_as_written() {
 }
 
 #[test]
+fn fmt_keeps_a_structs_type_parameters_and_its_types_as_written() {
+    // A struct's type parameters print in brackets on its name, its types in a type's
+    // brackets and in a literal's before its fields (§5.8), reading the same once more.
+    let before = "Pair[ A,B ] :: struct { first: A, second: B }\n\n\
+                  Bag[T] :: struct { items: list[ T ] }\n\n\
+                  go :: proc(p: Pair[ int,str ]) -> int {\n  b := Bag[ int ]{ items: [ ] }\n  \
+                  p.first + len(b.items)\n}\n";
+    let after = "Pair[A, B] :: struct { first: A, second: B }\n\n\
+                 Bag[T] :: struct { items: list[T] }\n\n\
+                 go :: proc(p: Pair[int, str]) -> int {\n  b := Bag[int]{ items: [ ] }\n  \
+                 p.first + len(b.items)\n}\n";
+    assert_format(before, after);
+}
+
+#[test]
 fn fmt_keeps_type_parameters_and_a_calls_types_as_written() {
     // A proc's type parameters print in brackets on its name (§8.7), and a call's types in
     // its brackets, several ones among them, reading as types once more.

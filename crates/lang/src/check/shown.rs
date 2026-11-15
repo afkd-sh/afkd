@@ -165,9 +165,25 @@ impl<'a> Checker<'a> {
                 let shown = self.shown_type(file, inner, aliases)?;
                 Some(optional(&inner.kind, &shown))
             }
-            TypeKind::Replying { name, reply } => self
-                .shown_type(file, reply, aliases)
-                .map(|reply| format!("{}[{reply}]", self.text(file, name.span))),
+            TypeKind::Applied { name, args } => {
+                let shown: Vec<Option<String>> = args
+                    .iter()
+                    .map(|arg| self.shown_type(file, arg, aliases))
+                    .collect();
+                if shown.iter().all(Option::is_none) {
+                    return None;
+                }
+                let args: Vec<String> = shown
+                    .into_iter()
+                    .zip(args)
+                    .map(|(shown, arg)| shown.unwrap_or_else(|| self.checked(file, arg)))
+                    .collect();
+                Some(format!(
+                    "{}[{}]",
+                    self.text(file, name.span),
+                    args.join(", ")
+                ))
+            }
             TypeKind::Proc(sig) => self.shown_proc(file, sig, aliases),
             TypeKind::Int
             | TypeKind::Float

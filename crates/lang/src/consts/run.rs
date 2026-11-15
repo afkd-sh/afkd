@@ -1554,7 +1554,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 Ok(Value::Map(Entries::first_wins(pairs)))
             }
-            ExprKind::StructLit { name, fields } => self.run_struct(frame, name, fields),
+            ExprKind::StructLit { name, fields, .. } => self.run_struct(frame, name, fields),
             ExprKind::Paren(inner) => self.run_expr(frame, inner),
             ExprKind::Unary { op, operand } => {
                 let value = self.run_expr(frame, operand)?;

@@ -575,7 +575,10 @@ fn ty(ty: &Type) -> String {
             _ => format!("{}?", self::ty(item)),
         },
         TypeKind::Named(name) => qname(name),
-        TypeKind::Replying { name, reply } => format!("{}[{}]", qname(name), self::ty(reply)),
+        TypeKind::Applied { name, args } => {
+            let args: Vec<String> = args.iter().map(self::ty).collect();
+            format!("{}[{}]", qname(name), args.join(", "))
+        }
         TypeKind::Proc(slot) => {
             let params: Vec<String> = slot.params.iter().map(type_param).collect();
             let rets: Vec<String> = slot.rets.iter().map(self::ty).collect();
@@ -627,7 +630,11 @@ fn expr(e: &Expr) -> String {
                 .collect();
             format!("{{{}}}", entries.join(", "))
         }
-        ExprKind::StructLit { name, fields } => {
+        ExprKind::StructLit {
+            name,
+            types,
+            fields,
+        } => {
             let fields: Vec<String> = fields
                 .iter()
                 .map(|field| {
@@ -638,7 +645,13 @@ fn expr(e: &Expr) -> String {
                     }
                 })
                 .collect();
-            format!("{}{{{}}}", qname(name), fields.join(", "))
+            let types: Vec<String> = types.iter().map(ty).collect();
+            let head = if types.is_empty() {
+                qname(name)
+            } else {
+                format!("{}[{}]", qname(name), types.join(", "))
+            };
+            format!("{head}{{{}}}", fields.join(", "))
         }
         ExprKind::Paren(inner) => format!("({})", expr(inner)),
         ExprKind::Unary { op, operand } => format!("({}{})", op.as_str(), expr(operand)),

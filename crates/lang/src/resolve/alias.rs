@@ -206,9 +206,11 @@ fn named_in<'t>(ty: &'t ast::Type, names: &mut Vec<&'t QName>) {
             named_in(error, names);
         }
         TypeKind::Named(name) => names.push(name),
-        TypeKind::Replying { name, reply } => {
+        TypeKind::Applied { name, args } => {
             names.push(name);
-            named_in(reply, names);
+            for arg in args {
+                named_in(arg, names);
+            }
         }
         TypeKind::Proc(sig) => {
             let params = sig.params.iter().filter_map(|p| p.ty.as_ref());

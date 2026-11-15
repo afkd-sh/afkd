@@ -1638,7 +1638,13 @@ impl<'p> Resolver<'p, '_> {
                 w.at = at;
                 self.type_params = outer;
             }
-            DeclValue::Struct(fields) => self.walk_struct(w.file, fields),
+            // Its type parameters are read wherever its fields write a type (§5.8).
+            DeclValue::Struct(fields) => {
+                let vars = self.type_params_of(w.file, decl);
+                let outer = std::mem::replace(&mut self.type_params, vars);
+                self.walk_struct(w.file, fields);
+                self.type_params = outer;
+            }
             DeclValue::Enum(decl) => self.walk_enum(w.file, decl),
             DeclValue::Schema(decl) => self.walk_schema(w.file, decl),
             // A schema's slots are called from code, as procs are (§5.11).
@@ -1653,8 +1659,8 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The type parameters proc `decl`, declared in `file`, takes (§8.7). A second one of
-    /// a name is reported; a type's name reads the first.
+    /// The type parameters proc or struct `decl`, declared in `file`, takes (§8.7, §5.8). A
+    /// second one of a name is reported; a type's name reads the first.
     fn type_params_of(&mut self, file: FileId, decl: &ast::Decl) -> Vec<Arc<TypeVar>> {
         for (i, param) in decl.type_params().iter().enumerate() {
             if decl.type_params()[..i].iter().any(|p| p.name == param.name) {
@@ -1767,9 +1773,11 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_type(file, error, used);
             }
             TypeKind::Named(name) => self.check_type_name(file, name, used),
-            TypeKind::Replying { name, reply } => {
+            TypeKind::Applied { name, args } => {
                 self.check_type_name(file, name, used);
-                self.walk_type(file, reply, used);
+                for arg in args {
+                    self.walk_type(file, arg, used);
+                }
             }
             // A proc type's parts are a signature's, wherever it is written (§8.1).
             TypeKind::Proc(sig) => {
@@ -2514,8 +2522,15 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_expr(w, &entry.value, VALUE);
                 }
             }
-            ExprKind::StructLit { name, fields } => {
+            ExprKind::StructLit {
+                name,
+                types,
+                fields,
+            } => {
                 self.check_type_name(w.file, name, TypeUse::Literal);
+                for ty in types {
+                    self.walk_type(w.file, ty, TypeUse::Signature);
+                }
                 for field in fields {
                     if field.short {
                         self.short_name(w, &field.value);

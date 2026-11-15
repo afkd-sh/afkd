@@ -1254,7 +1254,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 ok.then(|| Value::Map(Entries::first_wins(map)))
             }
-            ExprKind::StructLit { name, fields } => self.eval_struct(cx, name, fields),
+            ExprKind::StructLit { name, fields, .. } => self.eval_struct(cx, name, fields),
             ExprKind::Unary { op, operand } => {
                 let value = self.eval(cx, operand)?;
                 self.op_result(cx, span, apply_unary(*op, value))

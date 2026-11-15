@@ -1,0 +1,73 @@
+// case: check
+// spec: 5.8, 8.7, 14.10, 9.3
+// A struct takes type parameters in brackets on its name and is written with its types
+// wherever a type is written. A literal reads them from the brackets after its name, from
+// the type expected where it stands, an optional one included, or from its fields' values,
+// whatever order those are written in. One holds itself with its own type parameters, as
+// they are or swapped, and reaches another with types that do not grow. A generic proc
+// takes and returns one, json.decode reads one, an agent replies with one, and a schema
+// field holds one.
+import "afkd"; import "ai:claude"; import "std:json"
+
+Box[T] :: struct { value: T, seen: list[T] }
+
+Bag[T] :: struct { items: list[T] }
+
+Pair[A, B] :: struct { first: A, second: B }
+
+Swapped[A, B] :: struct { here: A, back: Swapped[B, A]? }
+
+Tree[T] :: struct { value: T, kids: list[Tree[T]] }
+
+Holder[T] :: struct { pair: Pair[T, str], boxes: map[Box[T]] }
+
+Left[T] :: struct { right: Right[int]? }
+
+Right[U] :: struct { left: Left[U]? }
+
+Verdict :: struct { ok: bool, why: str }
+
+Config :: schema {
+  name: str,
+  sample: Box[int],
+}
+
+prod :: Config {
+  name   "prod"
+  sample Box{ value: 1, seen: [ 2 ] }
+}
+
+judge :: claude.agent[Box[Verdict]](model="haiku")
+
+unbox[T] :: proc(b: Box[T]) -> T {
+  b.value
+}
+
+wrap[T] :: proc(x: T) -> Box[T] {
+  Box{ value: x, seen: [ ] }
+}
+
+take :: proc(b: Bag[int]) -> int {
+  len(b.items)
+}
+
+read :: proc() -> int {
+  name := Box{ value: "夜間", seen: [ "a", "b" ] }
+  nums: Box[int] = Box{ value: 3, seen: [ ] }
+  later := Box{ seen: [ ], value: 1.5 }
+  empty := Bag[int]{ items: [ ] }
+  maybe: Box[str]? = Box{ value: "Zoë", seen: [ ] }
+  sure := maybe ?? Box{ value: "-", seen: [ ] }
+  pair := Pair{ first: 1, second: "日本" }
+  swapped := Swapped[int, str]{ here: 1, back: nil }
+  tree := Tree{ value: "root", kids: [ Tree{ value: "leaf", kids: [ ] } ] }
+  holder := Holder{ pair, boxes: { a: Box{ value: 1, seen: [ ] } } }
+  left := Left[str]{ right: nil }
+  decoded := json.decode[Box[int]]("{\"value\": 1, \"seen\": []}") ?? nums
+  rows := json.decode[list[Box[int]]]("[]") ?? [ ]
+  again := unbox[Box[int]](wrap(nums))
+  n := take(Bag{ items: [ ] })
+  $ echo "#{unbox(name)} #{later.value} #{len(empty.items)} #{sure.value} #{swapped.here}"
+  $ echo "#{tree.kids[0].value} #{holder.pair.second} #{left.right == nil} #{len(rows)}"
+  unbox(decoded) + again.value + n + prod.sample.value + pair.first
+}

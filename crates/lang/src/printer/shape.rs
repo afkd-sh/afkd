@@ -107,6 +107,7 @@ fn decl(decl: &mut Decl) {
         }
         DeclValue::Struct(decl) => {
             clear(&mut decl.span);
+            decl.type_params.iter_mut().for_each(ident);
             decl.end = Trivia::NONE;
             for field in &mut decl.fields {
                 ident(&mut field.name);
@@ -313,8 +314,13 @@ fn expr(e: &mut Expr) {
                 expr(&mut entry.value);
             }
         }
-        ExprKind::StructLit { name, fields } => {
+        ExprKind::StructLit {
+            name,
+            types,
+            fields,
+        } => {
             qname(name);
+            types.iter_mut().for_each(ty);
             for field in fields {
                 ident(&mut field.name);
                 clear(&mut field.span);
@@ -399,9 +405,9 @@ fn ty(t: &mut Type) {
             ty(error);
         }
         TypeKind::Named(name) => qname(name),
-        TypeKind::Replying { name, reply } => {
+        TypeKind::Applied { name, args } => {
             qname(name);
-            ty(reply);
+            args.iter_mut().for_each(ty);
         }
         TypeKind::Proc(slot) => {
             for param in &mut slot.params {

@@ -1,0 +1,27 @@
+// case: fail
+// spec: 5.8
+// A struct whose fields reach more than 1024 structs, each with its types, is refused, as a
+// load builds no more instances: a look cut short could miss types that grow without end. Each
+// struct here holds the next twice, with a list and a map of its type, so the first reaches
+// 2046 of them and the second 1022.
+Fan0[T] :: struct { a: Fan1[list[T]]?, b: Fan1[map[T]]? } // error: Fan0 reaches more than 1024 structs, each with its types // hint: hold fewer structs in its fields
+
+Fan1[T] :: struct { a: Fan2[list[T]]?, b: Fan2[map[T]]? }
+
+Fan2[T] :: struct { a: Fan3[list[T]]?, b: Fan3[map[T]]? }
+
+Fan3[T] :: struct { a: Fan4[list[T]]?, b: Fan4[map[T]]? }
+
+Fan4[T] :: struct { a: Fan5[list[T]]?, b: Fan5[map[T]]? }
+
+Fan5[T] :: struct { a: Fan6[list[T]]?, b: Fan6[map[T]]? }
+
+Fan6[T] :: struct { a: Fan7[list[T]]?, b: Fan7[map[T]]? }
+
+Fan7[T] :: struct { a: Fan8[list[T]]?, b: Fan8[map[T]]? }
+
+Fan8[T] :: struct { a: Fan9[list[T]]?, b: Fan9[map[T]]? }
+
+Fan9[T] :: struct { a: Fan10[list[T]]?, b: Fan10[map[T]]? }
+
+Fan10[T] :: struct { v: T }

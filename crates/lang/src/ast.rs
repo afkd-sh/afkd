@@ -138,11 +138,13 @@ pub enum DeclValue {
 
 impl Decl {
     /// The type parameters in brackets after the name, `first[T] :: proc(…)` (lang-v2
-    /// §8.7): a proc's, and none for any other declaration.
+    /// §8.7) or `Box[T] :: struct { … }` (§5.8): a proc's or a struct's, and none for any
+    /// other declaration.
     #[must_use]
     pub fn type_params(&self) -> &[Ident] {
         match &self.value {
             DeclValue::Proc(proc) => &proc.type_params,
+            DeclValue::Struct(decl) => &decl.type_params,
             _ => &[],
         }
     }
@@ -363,6 +365,9 @@ impl DefKind {
 /// `struct { field: type, … }` (lang-v2 §5.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructDecl {
+    /// The type parameters in brackets after its name, `Box[T] :: struct { … }`; none for
+    /// a struct that takes none.
+    pub type_params: Vec<Ident>,
     /// The fields, in order; the parser reports an empty list.
     pub fields: Vec<FieldDecl>,
     /// From `struct` to the closing `}`.
@@ -562,13 +567,15 @@ pub enum TypeKind {
     /// handle type such as `kanban.Card`, or a user struct, enum, schema or type alias,
     /// bare (`Repo`) or of another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
-    /// `claude.Agent[list[Bad_File]]`: a named agent, session or reply type and the type
-    /// of its reply's value (lang-v2 §9.3). The checker judges whether the name has one.
-    Replying {
-        /// The named type.
-        name: QName,
-        /// The type of its reply's value.
-        reply: Box<Type>,
+    /// A named type with types in brackets: an agent, session or reply type and the type of
+    /// its reply's value, `claude.Agent[list[Bad_File]]` (lang-v2 §9.3), or a struct that
+    /// takes type parameters with its types, `Pair[int, str]` (§5.8). The checker judges
+    /// which the name is and how many types it takes.
+    Applied {
+        /// The named type; boxed, so no type grows.
+        name: Box<QName>,
+        /// The types in the brackets, in order: at least one.
+        args: Vec<Type>,
     },
     /// `proc(params) -> T`: a proc value's type (lang-v2 §5.1), or a code slot's signature
     /// as the whole type of a schema's field (lang-v2 §5.11). Boxed, so no type grows.
@@ -1315,6 +1322,9 @@ pub enum ExprKind {
     StructLit {
         /// The struct's name: `Repo`, `shared.Repo`; boxed, so no expression grows.
         name: Box<QName>,
+        /// The types written in brackets after the name, `Bag[int]{ … }`; none when the
+        /// literal writes none.
+        types: Vec<Type>,
         /// The fields, in source order.
         fields: Vec<FieldInit>,
     },

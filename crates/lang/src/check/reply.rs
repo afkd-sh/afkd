@@ -38,15 +38,20 @@ struct Defs {
 }
 
 impl Defs {
-    /// The `$defs` name of the next type written `name`: its name, with `_2`, `_3`… after
-    /// it when a struct or enum of another package already has it.
-    fn def(&self, name: &str) -> String {
-        let structs = self.structs.iter().filter(|(_, s)| s.name == name).count();
-        let enums = self.enums.iter().filter(|(_, e)| e.name == name).count();
-        match structs + enums {
-            0 => name.to_owned(),
-            n => format!("{name}_{}", n + 1),
+    /// The `$defs` key of the next type whose word is `word`: the word, with `_2`, `_3`…
+    /// after it while a struct or enum already has that key.
+    fn def(&self, word: &str) -> String {
+        let taken = |key: &str| {
+            self.structs.iter().any(|(_, s)| s.def == key)
+                || self.enums.iter().any(|(_, e)| e.def == key)
+        };
+        let mut key = word.to_owned();
+        let mut n = 1;
+        while taken(&key) {
+            n += 1;
+            key = format!("{word}_{n}");
         }
+        key
     }
 
     /// The shape of reply type `ty`, whose value is `root`, naming these.
@@ -369,10 +374,41 @@ impl<'a> Checker<'a> {
                     self.reply_types(file, ty);
                 }
             }
-            ast::TypeKind::Replying { name, reply } => {
-                self.written_reply(file, ty.span, name, reply);
+            // A struct's types are judged as types written anywhere are (§5.8).
+            ast::TypeKind::Applied { name, args } if self.generic_struct(file, name).is_some() => {
+                for arg in args {
+                    self.reply_types(file, arg);
+                }
             }
+            ast::TypeKind::Applied { name, args } => match args.as_slice() {
+                [reply] => self.written_reply(file, ty.span, name, reply),
+                [first, ..] => self.many_replies(file, ty.span, name, first),
+                [] => {}
+            },
             _ => {}
+        }
+    }
+
+    /// Reports the brackets after type `name`, in `file`, the whole type at `span`, holding
+    /// more than one type: an agent or session type takes one reply type, and any other
+    /// type is judged by its `first`, as one reply type would be (§9.3).
+    fn many_replies(&mut self, file: FileId, span: Span, name: &QName, first: &ast::Type) {
+        match self.named_type(file, name) {
+            Type::Agent(AgentKind::Declared(decl), _)
+            | Type::Session(AgentKind::Declared(decl), _)
+                if decl.reply =>
+            {
+                let shown = self.text(file, name.span);
+                self.push(
+                    file,
+                    Diagnostic::error(
+                        span,
+                        format!("{shown} takes one reply type in its brackets"),
+                    )
+                    .hint(format!("write the type its replies have: {shown}[T]")),
+                );
+            }
+            _ => self.written_reply(file, span, name, first),
         }
     }
 
@@ -506,6 +542,7 @@ impl<'a> Checker<'a> {
                 pkg,
                 name: declared,
                 local,
+                ..
             } => {
                 if let Some(i) = defs.structs.iter().position(|(seen, _)| seen == ty) {
                     return Ok(Shape::Struct(i));
@@ -516,7 +553,7 @@ impl<'a> Checker<'a> {
                     .type_decl(pkg, declared, *local)
                     .ok_or(Misfit::Unknown)?;
                 let name = ty.to_string();
-                let def = defs.def(&name);
+                let def = defs.def(&def_word(&name));
                 let i = defs.structs.len();
                 // Placed before its fields, so a field of its own type finds it.
                 let placed = ReplyStruct {
@@ -614,6 +651,28 @@ impl<'a> Checker<'a> {
         defs.enums[i].1.members = shaped;
         Ok(Shape::Tagged(i))
     }
+}
+
+/// The `$defs` word of a struct written `name`: its name, and a struct that takes type
+/// parameters with each `[`, `, `, `]` and `?` of its types as `_`, `Box_list_int` for
+/// `Box[list[int]]`, since the agent CLIs read a `$defs` key as a plain word (§5.8).
+fn def_word(name: &str) -> String {
+    let word: String = name
+        .replace(", ", "_")
+        .chars()
+        .map(|c| {
+            if matches!(c, '[' | ']' | ' ' | '?') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut word = word.trim_end_matches('_').to_owned();
+    while word.contains("__") {
+        word = word.replace("__", "_");
+    }
+    word
 }
 
 /// What JSON data is, as an error's hint says it.

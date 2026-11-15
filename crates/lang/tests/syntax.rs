@@ -1055,8 +1055,11 @@ fn a_written_agent_type_takes_its_reply_type_in_brackets() {
         .iter()
         .map(|p| p.ty.as_ref().expect("typed"))
         .collect();
-    let TypeKind::Replying { name, reply } = &types[0].kind else {
+    let TypeKind::Applied { name, args } = &types[0].kind else {
         panic!("a typed agent, not {:?}", types[0].kind);
+    };
+    let [reply] = args.as_slice() else {
+        panic!("one reply type, not {args:?}");
     };
     assert_eq!(&src[name.span.start..name.span.end], "claude.Agent");
     assert!(
@@ -1068,16 +1071,16 @@ fn a_written_agent_type_takes_its_reply_type_in_brackets() {
         "claude.Agent[list[Bad_File]?]"
     );
     assert!(
-        matches!(&types[1].kind, TypeKind::Optional(inner) if matches!(inner.kind, TypeKind::Replying { .. })),
+        matches!(&types[1].kind, TypeKind::Optional(inner) if matches!(inner.kind, TypeKind::Applied { .. })),
         "claude.Agent[list[Bad_File]]? is an optional typed agent"
     );
     assert!(
         matches!(&types[2].kind, TypeKind::Proc(sig)
-            if matches!(sig.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Replying { .. }))),
+            if matches!(sig.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Applied { .. }))),
         "proc() -> codex.Session[int] returns a typed session"
     );
     assert!(
-        matches!(proc.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Replying { .. })),
+        matches!(proc.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Applied { .. })),
         "the proc returns a typed reply"
     );
 }

@@ -63,6 +63,7 @@ use value::{Gives, Joined, Want};
 
 mod bound;
 mod generic;
+mod generic_struct;
 mod higher;
 mod instance;
 mod members;
@@ -419,6 +420,9 @@ struct Checker<'a> {
     /// Each written type, by where it is written, as a mismatch shows it when it names a
     /// type alias: [`Checker::record_shown`].
     shown: RefCell<ShownTypes>,
+    /// Each struct that takes type parameters, once looked at, with where it holds itself
+    /// with types that grow, if it does: [`Checker::holds_itself`].
+    held_itself: RefCell<HashMap<DeclKey, Option<(Span, generic_struct::Held)>>>,
     /// Each call, value and decode that gives a proc that takes type parameters its types,
     /// for [`Checker::instantiate`].
     generic_sites: GenericSites<'a>,
@@ -853,6 +857,7 @@ impl<'a> Checker<'a> {
             alias_types: RefCell::default(),
             alias_typing: RefCell::default(),
             shown: RefCell::default(),
+            held_itself: RefCell::default(),
             generic_sites: GenericSites::default(),
             proc_instances: ProcInstances::default(),
             diags: Vec::new(),
@@ -1284,13 +1289,20 @@ impl<'a> Checker<'a> {
             DeclValue::Proc(proc) => self.proc(sc, decl, proc),
             // Its field types are the resolver's, but for a plugin's handle types;
             // literals and reads type them.
-            DeclValue::Struct(decl) => {
-                for ty in decl.fields.iter().filter_map(|f| f.ty.as_ref()) {
+            DeclValue::Struct(of) => {
+                for ty in of.fields.iter().filter_map(|f| f.ty.as_ref()) {
                     self.written_type_faults(sc.file, ty);
                 }
+                self.report_held_itself(decl, sc.file);
             }
-            // Its members are the resolver's.
-            DeclValue::Enum(_) => {}
+            // Its members are the resolver's, but for the types written in their values.
+            DeclValue::Enum(decl) => {
+                for member in &decl.members {
+                    for value in &member.values {
+                        self.written_type_faults(sc.file, &value.ty);
+                    }
+                }
+            }
             DeclValue::Schema(schema) => self.schema_decl(sc, schema),
             DeclValue::Instance(instance) => self.instance_settings(sc, decl, instance),
             // Its names are the resolver's, but for a plugin's handle types and reply types,
@@ -2248,11 +2260,14 @@ impl<'a> Checker<'a> {
         }
         if let Some((pkg, decl)) = self.resolved.decl_named(self.program, file, name) {
             match decl.value {
-                DeclValue::Struct(_) => {
+                // A struct that takes type parameters is named with an `Unknown` for each,
+                // which the brackets it is written with fill in (§5.8).
+                DeclValue::Struct(ref of) => {
                     return Type::Struct {
                         pkg: pkg.to_owned(),
                         name: decl.name.name.clone(),
                         local: self.local_key(file, decl),
+                        args: vec![Type::Unknown; of.type_params.len()],
                     }
                 }
                 DeclValue::Enum(_) => return enum_type(pkg, decl, self.local_key(file, decl)),
@@ -2330,16 +2345,42 @@ impl<'a> Checker<'a> {
 
     /// The fields of struct type `ty`, in declaration order, each typed in the
     /// declaration's file, with where it is declared; `None` when `ty` is not a struct.
-    /// Typed once a struct, as every literal of it asks.
+    /// Typed once a struct, as every literal of it asks, with its type parameters, which
+    /// `ty`'s types then stand in for (§5.8).
     fn struct_fields(&self, ty: &Type) -> Option<Rc<[StructField<'a>]>> {
-        let Type::Struct { pkg, name, local } = ty else {
+        let Type::Struct {
+            pkg,
+            name,
+            local,
+            args,
+        } = ty
+        else {
             return None;
         };
         let (decl, file) = self.type_decl(pkg, name, *local)?;
+        let fields = self.declared_fields(decl, file)?;
+        if args.is_empty() {
+            return Some(fields);
+        }
+        let owner = (file, decl.name.span.start);
+        let types: Vec<Option<Type>> = args.iter().cloned().map(Some).collect();
+        Some(
+            fields
+                .iter()
+                .map(|(name, ty, file, at)| (*name, ty.subst(owner, &types), *file, *at))
+                .collect(),
+        )
+    }
+
+    /// The fields of struct `decl`, declared in `file`, typed as it writes them, its type
+    /// parameters as themselves; typed once. `None` when `decl` is no struct, and every
+    /// field `Unknown` for one that holds itself with other types, which is reported.
+    fn declared_fields(&self, decl: &'a ast::Decl, file: FileId) -> Option<Rc<[StructField<'a>]>> {
         let key: DeclKey = decl;
         if let Some(fields) = self.struct_fields.borrow().get(&key) {
             return Some(Rc::clone(fields));
         }
+        let grows = self.holds_itself(decl, file).is_some();
         let DeclValue::Struct(decl) = &decl.value else {
             return None;
         };
@@ -2348,6 +2389,9 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|field| {
                 let ty = match &field.ty {
+                    // One that holds itself with types that grow, which is reported, would
+                    // make every walk over its fields endless.
+                    Some(_) if grows => Type::Unknown,
                     Some(ty) => self.written_type(file, ty),
                     // Reported by the parser.
                     None => Type::Unknown,
@@ -2382,7 +2426,10 @@ impl<'a> Checker<'a> {
 
     /// The declaration of struct type `ty`; `None` when `ty` is not a struct.
     fn struct_decl(&self, ty: &Type) -> Option<&'a ast::StructDecl> {
-        let Type::Struct { pkg, name, local } = ty else {
+        let Type::Struct {
+            pkg, name, local, ..
+        } = ty
+        else {
             return None;
         };
         match &self.type_decl(pkg, name, *local)?.0.value {
@@ -3670,7 +3717,11 @@ impl<'a> Checker<'a> {
                 let values = entries.iter().map(|e| &e.value).collect();
                 self.collection(sc, expr.span, values, expected.map(Type::non_nil), false)
             }
-            ExprKind::StructLit { name, fields } => self.struct_lit(sc, expr, name, fields),
+            ExprKind::StructLit {
+                name,
+                types,
+                fields,
+            } => self.struct_lit(sc, expr, name, types, fields, expected),
             ExprKind::Paren(inner) => self.expr(
                 sc,
                 inner,
@@ -3991,16 +4042,27 @@ impl<'a> Checker<'a> {
         ty
     }
 
-    /// A struct literal, `name{ fields }` (§5.8): each field of the type set once, to a
-    /// value of its type.
+    /// A struct literal, `name{ fields }` (§5.8), where `expected` is wanted: each field of
+    /// the type set once, to a value of its type. A struct that takes type parameters reads
+    /// them from `types`, the brackets after its name, then from `expected`, then from its
+    /// fields' values (§5.8).
     fn struct_lit(
         &mut self,
         sc: &mut Scope<'a>,
         expr: &'a Expr,
         name: &'a QName,
+        types: &'a [ast::Type],
         fields: &'a [FieldInit],
+        expected: Option<&Type>,
     ) -> Type {
-        let ty = self.named_type(sc.file, name);
+        let mut ty = self.named_type(sc.file, name);
+        // A struct that takes type parameters is checked as declared, its own type
+        // parameters standing for the types they take, until those are read.
+        let mut reading = None;
+        if let Some((read, declared)) = self.literal_reading(sc, name, types, &ty, expected) {
+            ty = declared;
+            reading = Some(read);
+        }
         if let Type::Schema { .. } = ty {
             // An instance is a top-level settings body (§5.11).
             let written: Vec<String> = fields
@@ -4065,6 +4127,17 @@ impl<'a> Checker<'a> {
         let mut set: Vec<Option<Span>> = vec![None; declared.len()];
         // The fields a misspelt one is nearest to, which it stands for.
         let mut misspelt: HashSet<&str> = HashSet::new();
+        // A struct that takes type parameters reads them from the fields whose values give a
+        // type first, and checks an empty `[ ]` or `{ }` and a `nil`, which give none, against
+        // them last, whatever the order the fields are written in (§5.8).
+        let gives_nothing = |field: &FieldInit| {
+            is_empty_literal(&field.value)
+                || matches!(strip_parens(&field.value).kind, ExprKind::Nil)
+        };
+        let mut fields: Vec<&FieldInit> = fields.iter().collect();
+        if reading.is_some() {
+            fields.sort_by_key(|field| gives_nothing(field));
+        }
         for field in fields {
             let field_name = field.name.name.as_str();
             let Some(index) = declared.iter().position(|(name, ..)| *name == field_name) else {
@@ -4096,7 +4169,29 @@ impl<'a> Checker<'a> {
                 of: &ty,
                 at: (*file, *at),
             };
-            self.expect(sc, &field.value, field_ty, VALUE, why);
+            match &mut reading {
+                // A value that gives no type, where one its field names is still unread, is
+                // left to the report on that type.
+                Some(read)
+                    if gives_nothing(field)
+                        && field_ty
+                            .subst(read.owner, &read.types)
+                            .has_vars_of(read.owner) =>
+                {
+                    let unknowns = vec![Some(Type::Unknown); read.types.len()];
+                    let open = field_ty
+                        .subst(read.owner, &read.types)
+                        .subst(read.owner, &unknowns);
+                    self.expect(sc, &field.value, &open, VALUE, why);
+                }
+                Some(read) => self.generic_arg(sc, &field.value, field_ty, read, why, VALUE),
+                None => {
+                    self.expect(sc, &field.value, field_ty, VALUE, why);
+                }
+            }
+        }
+        if let Some(reading) = reading {
+            ty = self.literal_type(sc, name, &ty, reading);
         }
         let missing: Vec<&str> = declared
             .iter()
@@ -6504,6 +6599,7 @@ impl<'a> Checker<'a> {
     /// (§9.3).
     fn written_type_faults(&mut self, file: FileId, ty: &ast::Type) {
         self.plugin_types(file, ty);
+        self.struct_types(file, ty);
         self.reply_types(file, ty);
     }
 
@@ -6525,9 +6621,11 @@ impl<'a> Checker<'a> {
                 }
             }
             ast::TypeKind::Named(name) => self.plugin_type_name(file, name),
-            ast::TypeKind::Replying { name, reply } => {
+            ast::TypeKind::Applied { name, args } => {
                 self.plugin_type_name(file, name);
-                self.plugin_types(file, reply);
+                for arg in args {
+                    self.plugin_types(file, arg);
+                }
             }
             _ => {}
         }
@@ -8766,8 +8864,20 @@ fn same_expr(a: &Expr, b: &Expr) -> bool {
                     .zip(b)
                     .all(|(a, b)| a.key.name == b.key.name && same_expr(&a.value, &b.value))
         }
-        (K::StructLit { name: m, fields: a }, K::StructLit { name: n, fields: b }) => {
+        (
+            K::StructLit {
+                name: m,
+                types: s,
+                fields: a,
+            },
+            K::StructLit {
+                name: n,
+                types: t,
+                fields: b,
+            },
+        ) => {
             kind_text(m) == kind_text(n)
+                && s == t
                 && a.len() == b.len()
                 && a.iter()
                     .zip(b)

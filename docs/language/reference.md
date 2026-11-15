@@ -506,7 +506,7 @@ type           = base [ '?' ]
 base           = 'int' | 'float' | 'bool' | 'str' | 'duration'
                | 'list' '[' type ']' | 'map' '[' type ']'
                | 'result' '[' ( type | 'nil' ) ',' type ']'   (§2.13)
-               | qualified_name [ '[' type ']' ]     (§2.8)
+               | qualified_name [ '[' type { ',' type } ']' ]   (§2.8, §2.5)
                | proc_type                          (§2.7)
                | '(' type ')'
 qualified_name = identifier [ '.' identifier ]
@@ -515,7 +515,7 @@ qualified_name = identifier [ '.' identifier ]
 - Only the primitives, `list`, `map` and `result` are global, and all eight are written in small letters (§1.5). Every other type lives in a namespace: the runtime's in `afkd`, an agent kind's in its `ai` package (`claude.Agent`), a std package's error in that package (`fs.Error`), a plugin's under its leaf (`kanban.Card`), and a config's own structs, enums, schemas and type aliases in the package that declares them, read from another package as `shared.Repo`.
 - A std type is written under the name the file imports its package as, so a file that writes `afkd.Run` imports `"afkd"`.
 - There is no subtyping between any two types, and nothing converts implicitly.
-- A claude or codex agent or session type names its reply's type in brackets, `claude.Agent[list[Bad_File]]` (§2.8), as a list names its item's. A `?` inside the brackets is the reply type's, `claude.Agent[Report?]`, and one after them makes the agent optional, `claude.Agent[list[Bad_File]]?`.
+- A claude or codex agent or session type names its reply's type in brackets, `claude.Agent[list[Bad_File]]` (§2.8), as a list names its item's, and a struct that takes type parameters its types, `Pair[int, str]` (§2.5). A `?` inside the brackets is the reply type's, `claude.Agent[Report?]`, and one after them makes the agent optional, `claude.Agent[list[Bad_File]]?`.
 - A type is written as a parameter's, a return's, a field's or a local's type, and in the brackets of the one call that takes a type: `json.decode[list[Row]](text)` (§3.7, §14.10).
 
 **Errors**
@@ -718,9 +718,10 @@ release :: service(kanban) {
 ### 2.5 Structs
 
 ```text
-struct_decl = identifier '::' 'struct' '{' field { ',' field } [ ',' ] '}'
+struct_decl = identifier [ '[' identifier { ',' identifier } ']' ] '::' 'struct'
+              '{' field { ',' field } [ ',' ] '}'
 field       = identifier ':' type
-struct_lit  = qualified_name '{' [ inits ] '}'
+struct_lit  = qualified_name [ '[' type { ',' type } ']' ] '{' [ inits ] '}'
 inits       = init { ',' init } [ ',' ]
 init        = identifier [ ':' expr ]
 ```
@@ -731,7 +732,8 @@ init        = identifier [ ':' expr ]
 - A struct type goes wherever a type does: a parameter, a return value, a list or map item, another struct's field, a `T?`.
 - `repo.path` reads a field. On a local or a parameter, `repo.branch = "main"` changes that copy only (§2.12). A constant of a struct type is immutable.
 - `==` and `!=` compare every field. A struct compares only when all its fields do, so one holding a proc value, an `afkd.Process_Result` or an `afkd.Run` does not compare. An enum whose members carry values compares the same way, member and values, only when every place's type does (§2.4).
-- A struct does not interpolate; interpolate a field. There are no methods, embedding or generics.
+- A struct does not interpolate; interpolate a field. There are no methods or embedding.
+- **Type parameters.** A struct takes them in brackets on its name, `Box[T] :: struct { value: T, seen: list[T] }`, as a proc does (§6.7), and is then written with its types wherever a type is written, `Box[int]`, `list[Box[str]]`: a parameter, a field, a schema field, an agent's reply type, `json.decode[Box[int]]`, whose JSON shape is the struct's with its types written in. A literal reads its types from the brackets after its name, `Bag[int]{ items: [ ] }`, then from the type expected where it stands, such as the annotated local it goes to, then from its fields' values, an empty `[ ]` or `{ }` and a `nil` checked last. Its types are matched exactly, so a `Box[int]` does not stand where a `Box[int?]` is wanted. A struct holds itself only with its own type parameters, `Tree[T] :: struct { value: T, kids: list[Tree[T]] }`, and one with type parameters is declared at the top level.
 - A named settings object with defaults, optional fields or code of its own is a schema instance instead (§5.4).
 
 <!-- validate: decl -->
@@ -773,6 +775,11 @@ local_repo :: proc(path: str) -> Repo {
 **Errors**
 
 - `a struct declares at least one field`. Hint: ``write its fields: `Name :: struct { field: type, … }` ``.
+- `Box takes 1 type: write Box[…]`, for a bare `Box` or another count of types where a type is written; `Pair takes 2 types: write Pair[…, …]` for two.
+- `cannot tell which type T of Box is`, for a literal whose types nothing gives. Hint: `write it in brackets, Box[str]{ … }, or give the local it goes to a type`.
+- `Box takes 1 type in its brackets, found 2`. Hint: `write one type for each of T, in order`. `Row takes no type in brackets`, after a struct that takes none. Hint: `drop the brackets: Row{ … }`.
+- `Weird holds itself as Weird[list[T]]`, for a struct that reaches itself with a type that holds its own type parameter. Hint: `a struct holds itself with its own type parameters, Weird[T]`. `Grows reaches Grows5 with a type made of more than 256 types`, or `… a type that nests deeper than 32 levels`, for one whose fields reach a type past an instance's bounds (§6.7). Hint: `hold a struct with types that do not grow at each step, such as its own type parameters`. `Loop reaches more than 1024 structs, each with its types`, for one whose fields reach more. Hint: `hold fewer structs in its fields, or hold them with the types it is given rather than new ones built from them`.
+- `a struct with type parameters is declared at the top level`, for one in a block. Hint: `move Inner to the top level of the file`.
 - `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
 - `struct fields have no defaults`. Hint: `every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER`.
 - `Repo is missing field "checks"`, or `fields "branch" and "checks"`. Hint: `add checks: … to the literal; struct fields have no defaults`.
@@ -3224,7 +3231,7 @@ show :: proc(names: list[str], nums: list[int]) {
 - `deep is given a type that nests deeper than 32 levels`, at the use that would build it, such as `deep([ x ])` in `deep[T] :: proc(x: T)`, and `grow is given a type that is made of more than 256 types`, for one that holds its `T` twice and doubles with each call. Hint: `pass deep a value of a type that does not grow with each call`.
 - `building spread[map[list[int]]] would make more than 1024 procs from type parameters`. Hint: `call procs with type parameters with fewer types, or write a proc out for the types that need one`.
 - `first takes 1 type in its brackets, found 2`. Hint: `write one type for each of T, in order`. `helper takes no type in brackets`, after a proc that takes none. Hint: `drop the brackets: helper(…)`. `the brackets after first hold its types`, for `first[1](xs)`. Hint: `write a type, as in first[str](…)`.
-- `type parameters are written only on a proc`, for `LIMIT[T] :: 3`; `the brackets after nothing name no type parameter`, for `nothing[]`; `type parameter "T" of twice is declared twice`; `a proc with type parameters is declared at the top level`, for one in a block; `type parameter "T" of keep cannot be read in a local definition`.
+- `type parameters are written only on a proc or a struct`, for `LIMIT[T] :: 3`; `the brackets after nothing name no type parameter`, for `nothing[]`; `type parameter "T" of twice is declared twice`; `a proc with type parameters is declared at the top level`, for one in a block; `type parameter "T" of keep cannot be read in a local definition`.
 - `fn.partial takes a proc without type parameters, and first has T`, and `a tool's proc takes no type parameters, and first has T`.
 
 ## 7. Agents and replies

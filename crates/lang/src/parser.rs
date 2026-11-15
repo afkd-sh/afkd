@@ -127,7 +127,8 @@ pub(crate) fn reply_not_a_type(span: Span, shown: &str) -> Diagnostic {
 /// The type expression `expr` spells, when it spells one (§3.7): a type argument's own
 /// type; a name, `Row` or `str`, and [`RETIRED_STR`] read as `str`; a qualified name,
 /// `shared.Repo`; `list[…]` or `map[…]` of one, with a retired `List` or `Map` read as
-/// its new word; or one in parentheses. Each part takes its expression's span.
+/// its new word; a name or qualified name with one type in brackets, `Box[int]` (§5.8); or
+/// one in parentheses. Each part takes its expression's span.
 pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
     let kind = match &expr.kind {
         ExprKind::Type(ty) => return Some((**ty).clone()),
@@ -159,12 +160,23 @@ pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
             })
         }
         ExprKind::Index { base, index } => {
-            let ExprKind::Name(word) = &base.kind else {
+            if let ExprKind::Name(word) = &base.kind {
+                let word = retired_type(word).unwrap_or(word);
+                if let Some((_, build)) = ITEM_TYPES.iter().find(|(name, _)| *name == word) {
+                    return Some(Type {
+                        kind: build(Box::new(expr_type(index)?)),
+                        span: expr.span,
+                    });
+                }
+            }
+            // A struct's types, or a reply type, in brackets after its name.
+            let TypeKind::Named(name) = expr_type(base)?.kind else {
                 return None;
             };
-            let word = retired_type(word).unwrap_or(word);
-            let (_, build) = ITEM_TYPES.iter().find(|(name, _)| *name == word)?;
-            build(Box::new(expr_type(index)?))
+            TypeKind::Applied {
+                name: Box::new(name),
+                args: vec![expr_type(index)?],
+            }
         }
         ExprKind::Paren(inner) => expr_type(inner)?.kind,
         _ => return None,
@@ -1212,14 +1224,17 @@ impl<'s> Parser<'s> {
         let mut value = value;
         match (type_params, &mut value) {
             (Some((params, _)), DeclValue::Proc(proc)) => proc.type_params = params,
+            (Some((params, _)), DeclValue::Struct(decl)) => decl.type_params = params,
             (Some((_, brackets)), _) => {
                 let written = &name.name;
                 self.diags.push(
-                    Diagnostic::error(brackets, "type parameters are written only on a proc").hint(
-                        format!(
-                            "drop the brackets, or declare a proc: {written}[T] :: proc(…) {{ … }}"
-                        ),
-                    ),
+                    Diagnostic::error(
+                        brackets,
+                        "type parameters are written only on a proc or a struct",
+                    )
+                    .hint(format!(
+                        "drop the brackets, or declare a proc or a struct: {written}[T] :: struct {{ … }}"
+                    )),
                 );
             }
             (None, _) => {}
@@ -1292,7 +1307,7 @@ impl<'s> Parser<'s> {
                 self.peek_kind(),
                 TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
             );
-            let named = matches!(ty.kind, TypeKind::Named(_) | TypeKind::Replying { .. });
+            let named = matches!(ty.kind, TypeKind::Named(_) | TypeKind::Applied { .. });
             let typed = spelled_as_type(&ty) && !(only_ada && named);
             // A retired type word was reported and read as its new one, so it keeps the type.
             let reported = self.diags.len() - mark.diags == self.retired - mark.retired;
@@ -1628,6 +1643,7 @@ impl<'s> Parser<'s> {
     fn struct_decl(&mut self) -> PResult<StructDecl> {
         let (fields, span) = self.decl_items("struct", Noun::Fields, Self::field_decl)?;
         Ok(StructDecl {
+            type_params: Vec::new(),
             fields,
             span,
             end: Trivia::NONE,
@@ -2151,16 +2167,23 @@ impl<'s> Parser<'s> {
         Ok(self.optional_suffix(start, ty))
     }
 
-    /// The type `name`, with the reply type in brackets after it if there is one:
-    /// `claude.Agent[list[Bad_File]]` (§9.3). A reply type after `->` is reported and read
-    /// as the brackets would be, so nothing cascades. The checker judges whether the name
-    /// has a reply.
+    /// The type `name`, with the types in brackets after it if there are any: a reply
+    /// type, `claude.Agent[list[Bad_File]]` (§9.3), or a struct's types, `Pair[int, str]`
+    /// (§5.8). A reply type after `->` is reported and read as the brackets would be, so
+    /// nothing cascades. The checker judges what the name takes.
     fn named_type(&mut self, owner: Option<&str>, name: QName) -> PResult<TypeKind> {
-        let reply = if self.eat(&TokenKind::LBracket).is_some() {
-            let reply = self.ty(owner)?;
-            self.expect(&TokenKind::RBracket, "`]`")?;
-            Some(reply)
-        } else if self.at(&TokenKind::Arrow) {
+        if self.eat(&TokenKind::LBracket).is_some() {
+            let mut args = vec![self.ty(owner)?];
+            while self.eat(&TokenKind::Comma).is_some() {
+                args.push(self.ty(owner)?);
+            }
+            self.expect(&TokenKind::RBracket, "`,` or `]`")?;
+            return Ok(TypeKind::Applied {
+                name: Box::new(name),
+                args,
+            });
+        }
+        let reply = if self.at(&TokenKind::Arrow) {
             let start = self.peek().span.start;
             // `-> !` is that error alone: the brackets' hint would write `!` in them.
             let never = self.nth(1) == &TokenKind::Bang;
@@ -2179,9 +2202,9 @@ impl<'s> Parser<'s> {
             None
         };
         Ok(match reply {
-            Some(reply) => TypeKind::Replying {
-                name,
-                reply: Box::new(reply),
+            Some(reply) => TypeKind::Applied {
+                name: Box::new(name),
+                args: vec![reply],
             },
             None => TypeKind::Named(name),
         })
@@ -2696,10 +2719,14 @@ impl<'s> Parser<'s> {
                 // more.
                 if !decl.type_params().is_empty() {
                     let name = &decl.name.name;
+                    let what = match decl.value {
+                        DeclValue::Struct(_) => "a struct",
+                        _ => "a proc",
+                    };
                     self.diags.push(
                         Diagnostic::error(
                             decl.name.span,
-                            "a proc with type parameters is declared at the top level",
+                            format!("{what} with type parameters is declared at the top level"),
                         )
                         .hint(format!("move {name} to the top level of the file")),
                     );
@@ -3601,6 +3628,32 @@ impl<'s> Parser<'s> {
                         member,
                     }
                 }
+                // `Bag[int]{ … }`: a struct's types, then its literal (§5.8).
+                TokenKind::LBracket if self.literal_types_follow(&expr, token.span) => {
+                    let mut types = Vec::new();
+                    let read = loop {
+                        match self.ty(None) {
+                            Ok(ty) => types.push(ty),
+                            Err(bail) => break Err(bail),
+                        }
+                        if self.eat(&TokenKind::Comma).is_none() {
+                            break self.expect(&TokenKind::RBracket, "`,` or `]`");
+                        }
+                    };
+                    if let Err(bail) = read {
+                        break Err(bail);
+                    }
+                    let brace = self.bump();
+                    let name = Box::new(into_qname(expr).expect("a struct literal follows a name"));
+                    self.map_depth += 1;
+                    let fields = self.comma_list(brace, Noun::Fields, Self::field_init);
+                    self.map_depth -= 1;
+                    ExprKind::StructLit {
+                        name,
+                        types,
+                        fields,
+                    }
+                }
                 TokenKind::LBracket if agent_member(&expr) => ExprKind::Index {
                     base: Box::new(expr),
                     index: Box::new(self.reply_index(token.span)),
@@ -3620,7 +3673,11 @@ impl<'s> Parser<'s> {
                     self.map_depth += 1;
                     let fields = self.comma_list(token.span, Noun::Fields, Self::field_init);
                     self.map_depth -= 1;
-                    ExprKind::StructLit { name, fields }
+                    ExprKind::StructLit {
+                        name,
+                        types: Vec::new(),
+                        fields,
+                    }
                 }
                 _ => {
                     let retired = Self::retired_result_word(&mut expr);
@@ -3638,6 +3695,31 @@ impl<'s> Parser<'s> {
         };
         self.depth -= folds;
         result
+    }
+
+    /// Whether the `[` here, at `open`, after `expr` holds a struct's types before its
+    /// literal, `Bag[int]{ items: [ ] }` (§5.8): `expr` is a name or qualified name whose last
+    /// segment is type-like, and the `{` after the matching `]`, on the same line, opens a
+    /// struct literal as [`struct_lit_at`](Self::struct_lit_at) reads one.
+    fn literal_types_follow(&self, expr: &Expr, open: Span) -> bool {
+        let last = match &expr.kind {
+            ExprKind::Name(name) => name,
+            ExprKind::Field {
+                member: Member::Name(member),
+                ..
+            } => &member.name,
+            _ => return false,
+        };
+        if qname_len(expr).is_none() || !type_like(last) {
+            return false;
+        }
+        let close = self.closers[self.pos - 1];
+        let Some(brace) = close.checked_add(1).filter(|&at| at < self.tokens.len()) else {
+            return false;
+        };
+        self.tokens[brace].kind == TokenKind::LBrace
+            && !self.src[open.start..self.tokens[brace].span.start].contains('\n')
+            && self.struct_lit_at(brace, self.tokens[close].span.end, last)
     }
 
     /// Whether the `{` here, after `expr`, opens a struct literal (see the module docs):
@@ -4588,13 +4670,14 @@ fn qname_len(expr: &Expr) -> Option<usize> {
 /// name whose last segment reads as a value's or a constant's, a `?` after it making it a
 /// type whatever its name.
 fn spelled_as_type(ty: &Type) -> bool {
-    match &ty.kind {
-        TypeKind::Named(name) | TypeKind::Replying { name, .. } => name
-            .segments
-            .last()
-            .is_some_and(|last| type_like(&last.name)),
-        _ => true,
-    }
+    let name = match &ty.kind {
+        TypeKind::Named(name) => name,
+        TypeKind::Applied { name, .. } => &**name,
+        _ => return true,
+    };
+    name.segments
+        .last()
+        .is_some_and(|last| type_like(&last.name))
 }
 
 /// Whether `name` may name a type alias (§5.12): it reads as a type's, `Step` or

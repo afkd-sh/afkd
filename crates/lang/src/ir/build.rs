@@ -1067,7 +1067,7 @@ impl<'a> Builder<'a> {
                 }
                 ok.then(|| Value::Map(Entries::first_wins(map)))?
             }
-            ExprKind::StructLit { name, fields } => {
+            ExprKind::StructLit { name, fields, .. } => {
                 self.fold_struct(cx, expr.span, name, fields)?
             }
             ExprKind::Paren(inner) => return self.fold_nil_ok(cx, inner, nil_ok),
@@ -2408,6 +2408,7 @@ mod tests {
     use crate::consts::{ProcRef, Value};
     use crate::diag::Severity;
     use crate::ir::Program;
+    use crate::reply::Shape;
     use crate::schema::PluginSchema;
     use crate::{
         check, load, resolve, CheckOptions, Checked, LoadOptions, ResolveOptions, Schemas,
@@ -2613,6 +2614,41 @@ report :: proc() -> int {
             .map(|agent| agent.origin.identity.as_str())
             .collect();
         assert_eq!(agents, ["parse::writer", "parse::made"]);
+    }
+
+    #[test]
+    fn a_generic_structs_reply_shape_writes_its_types() {
+        // lang-v2 §5.8, §9.3: an agent that replies with a struct that takes type parameters
+        // gets the struct's shape with its types written in, under a `$defs` key of plain
+        // word characters.
+        let daemon = r#"import "ai:claude"
+
+Box[T] :: struct { value: T, seen: list[T] }
+
+judge :: claude.agent[Box[int?]](model="haiku")
+"#;
+        let (_, built) = checked_and_built(&[("daemon.afk", daemon)]);
+        let reply = built.agents[0].reply.as_ref().expect("a reply shape");
+        let [boxed] = reply.structs.as_slice() else {
+            panic!("one struct, not {:?}", reply.structs);
+        };
+        assert_eq!(
+            (boxed.name.as_str(), boxed.def.as_str()),
+            ("Box[int?]", "Box_int")
+        );
+        let maybe = Shape::Optional(Box::new(Shape::Int));
+        let fields: Vec<(&str, &Shape)> = boxed
+            .fields
+            .iter()
+            .map(|field| (field.name.as_str(), &field.shape))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("value", &maybe),
+                ("seen", &Shape::List(Box::new(maybe.clone())))
+            ]
+        );
     }
 
     #[test]

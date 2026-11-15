@@ -1,0 +1,49 @@
+// case: run
+// spec: 5.8, 14.10, 8.7, 6.3
+// A struct with type parameters holds any type when the run reads it: decoded from JSON as a
+// Box[int] and as a list of Pair[str, int], by a generic proc as two types read from the
+// locals, compared with ==, a misfit taking .err, and a Tree[str] walked by a proc that calls
+// itself.
+import "afkd"; import "svc:manual"; import "std:json"
+
+Box[T] :: struct { value: T, seen: list[T] }
+
+Pair[A, B] :: struct { first: A, second: B }
+
+Tree[T] :: struct { value: T, kids: list[Tree[T]] }
+
+parse[T] :: proc(text: str) -> result[Box[T], json.Error] {
+  json.decode[Box[T]](text)
+}
+
+count[T] :: proc(tree: Tree[T]) -> int {
+  n := 1
+  for kid in tree.kids {
+    n += count(kid)
+  }
+  n
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    one := json.decode[Box[int]]("{\"value\": 7, \"seen\": [1, 2]}") ?? Box{ value: 0, seen: [ ] }
+    $ echo #{one.value} #{len(one.seen)}
+    pairs := json.decode[list[Pair[str, int]]]("[{\"first\": \"夜間\", \"second\": 2}]") ?? [ ]
+    $ echo #{pairs[0].first} #{pairs[0].second}
+    words: Box[str] = parse("{\"value\": \"Zoë 🦀\", \"seen\": []}") ?? Box{ value: "-", seen: [ ] }
+    nums: Box[int] = parse("{\"value\": 3, \"seen\": [3]}") ?? Box{ value: 0, seen: [ ] }
+    $ echo #{words.value} #{nums.value}
+    same := Box{ value: 3, seen: [ 3 ] }
+    $ echo #{nums == same} #{one == same}
+    leaf := Tree{ value: "c", kids: [ ] }
+    tree := Tree{
+      value: "root",
+      kids: [ Tree{ value: "a", kids: [ ] }, Tree{ value: "b", kids: [ leaf ] } ],
+    }
+    $ echo #{count(tree)}
+    match json.decode[Box[int]]("{\"value\": \"x\", \"seen\": []}") {
+      .ok(got) => $ echo #{got.value}
+      .err(why) => $ echo path=#{why.path} #{why.message}
+    }
+  }
+}

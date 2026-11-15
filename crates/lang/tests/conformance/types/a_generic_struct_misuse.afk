@@ -1,0 +1,56 @@
+// case: fail
+// spec: 5.8
+// What a struct's type parameters are refused: a bare generic struct or one with another count
+// of types where a type is written, a literal whose types nothing gives, brackets on a literal
+// of a struct that takes none or of another count, a struct that holds itself with types
+// that grow, one that reaches another with a type past the bound an instance's types keep,
+// one declared in a block, and a struct's types matched loosely, which would let a proc that
+// takes a list[int] be handed nil.
+Box[T] :: struct { value: T, seen: list[T] }
+
+Row :: struct { name: str }
+
+Check[T] :: struct { pick: proc(xs: list[T]) -> T? }
+
+Weird[T] :: struct { next: Weird[list[T]]? } // error: Weird holds itself as Weird[list[T]] // hint: a struct holds itself with its own type parameters, Weird[T]
+
+Three[A, B, C] :: struct { a: A, b: B, c: C }
+
+Grows[T] :: struct { next: Grows1[Three[T, T, T]]? } // error: Grows reaches Grows5 with a type made of more than 256 types // hint: hold a struct with types that do not grow at each step
+
+Grows1[T] :: struct { next: Grows2[Three[T, T, T]]? }
+
+Grows2[T] :: struct { next: Grows3[Three[T, T, T]]? }
+
+Grows3[T] :: struct { next: Grows4[Three[T, T, T]]? }
+
+Grows4[T] :: struct { next: Grows5[Three[T, T, T]]? }
+
+Grows5[T] :: struct { last: T }
+
+bare :: proc(b: Box) -> int { // error: Box takes 1 type: write Box[…]
+  0
+}
+
+two :: proc(b: Box[int, str]) -> int { // error: Box takes 1 type: write Box[…]
+  0
+}
+
+first :: proc(xs: list[int]) -> int? {
+  for x in xs {
+    return x
+  }
+  nil
+}
+
+make :: proc() -> int {
+  empty := Box{ value: nil, seen: [ ] } // error: cannot tell which type T of Box is // hint: write it in brackets, Box[str]{ … }, or give the local it goes to a type
+  row := Row[int]{ name: "日本" } // error: Row takes no type in brackets // hint: drop the brackets: Row{ … }
+  many := Box[int, str]{ value: 1, seen: [ ] } // error: Box takes 1 type in its brackets, found 2 // hint: write one type for each of T, in order
+  local :: proc() {
+    Inner[T] :: struct { x: T } // error: a struct with type parameters is declared at the top level // hint: move Inner to the top level of the file
+  }
+  strict: Check[int] = Check{ pick: first }
+  loose: Check[int?] = strict // error: expected Check[int?], found Check[int]
+  0
+}

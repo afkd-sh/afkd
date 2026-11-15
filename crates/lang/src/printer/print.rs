@@ -563,7 +563,14 @@ impl<'s> Printer<'s> {
                     |field| (field.span, &field.trivia),
                     |p, field| Doc::text(p.typed(&field.name, field.ty.as_ref())),
                 );
-                Code::new(Doc::Concat(vec![name, Doc::text(" :: struct "), fields]))
+                let mut docs = vec![name];
+                if !decl.type_params.is_empty() {
+                    let names: Vec<&str> =
+                        decl.type_params.iter().map(|p| p.name.as_str()).collect();
+                    docs.push(Doc::text(format!("[{}]", names.join(", "))));
+                }
+                docs.extend([Doc::text(" :: struct "), fields]);
+                Code::new(Doc::Concat(docs))
             }
             DeclValue::Enum(decl) => {
                 let members = self.decl_items(
@@ -1122,7 +1129,10 @@ impl<'s> Printer<'s> {
                 _ => format!("{}?", self.ty(inner)),
             },
             TypeKind::Named(name) => qname(name),
-            TypeKind::Replying { name, reply } => format!("{}[{}]", qname(name), self.ty(reply)),
+            TypeKind::Applied { name, args } => {
+                let args: Vec<String> = args.iter().map(|arg| self.ty(arg)).collect();
+                format!("{}[{}]", qname(name), args.join(", "))
+            }
             TypeKind::Proc(slot) => {
                 let params: Vec<String> = slot
                     .params
@@ -1183,7 +1193,17 @@ impl<'s> Printer<'s> {
                     self.deeper(|p| p.listed(entries, end, |entry| &entry.trivia, Self::map_entry));
                 container("{", "}", "{ }", entries, held(expr), true)
             }
-            ExprKind::StructLit { name, fields } => {
+            ExprKind::StructLit {
+                name,
+                types,
+                fields,
+            } => {
+                let head = if types.is_empty() {
+                    qname(name)
+                } else {
+                    let types: Vec<String> = types.iter().map(|ty| self.ty(ty)).collect();
+                    format!("{}[{}]", qname(name), types.join(", "))
+                };
                 let fields = self.deeper(|p| {
                     fields
                         .iter()
@@ -1201,7 +1221,7 @@ impl<'s> Printer<'s> {
                         .collect()
                 });
                 Doc::Concat(vec![
-                    Doc::text(qname(name)),
+                    Doc::text(head),
                     container("{", "}", "{}", fields, held(expr), true),
                 ])
             }

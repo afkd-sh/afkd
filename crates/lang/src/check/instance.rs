@@ -26,13 +26,13 @@ use crate::types::{unify, ParamTy, ProcParam, ProcSig, Type};
 /// result, proc type and reply one level: deep enough for any type a config writes, and a
 /// proc that calls itself with a type that grows each time reaches it in 32 instances, not
 /// in an endless chain.
-const MAX_TYPE_DEPTH: usize = 32;
+pub(super) const MAX_TYPE_DEPTH: usize = 32;
 
 /// How many types one type of an instance is made of (§8.7), itself and each type it holds
 /// counted once: more than any type a config writes, and a proc that calls itself with a type
 /// that holds its `T` twice, `proc(y: T) -> T`, doubles it each time while it nests only one
 /// level deeper, so it reaches this in 8 instances, before any such type is too big to build.
-const MAX_TYPE_PARTS: usize = 256;
+pub(super) const MAX_TYPE_PARTS: usize = 256;
 
 /// How many instances one load builds (§8.7). A proc that calls itself with its value in a
 /// list and in a map doubles its instances at each level while its types stay shallow, so
