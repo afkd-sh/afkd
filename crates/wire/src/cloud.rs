@@ -3,9 +3,10 @@
 //! daemon reads to know whether it runs its own files. It lives in the state directory and
 //! never in a `.afk` file, readable by its owner alone. A joined daemon's link to the server,
 //! [`LINK_PATH`], carries the [`Assignment`] it runs and each [`ServiceFrame`] that asks it to
-//! start, stop or restart a service, and back the machine's [`Report`], the [`Instances`] frame
-//! that holds each instance's [`Line`], each run's [`TraceFrame`]s and its [`AnswerFrame`] to
-//! each call. The link's upgrade names the frames the daemon reads ([`READS_HEADER`]).
+//! start, stop or restart a service, and back the machine's [`Report`] of each [`Problem`] it
+//! has, the [`Instances`] frame that holds each instance's [`Line`], each run's [`TraceFrame`]s
+//! and its [`AnswerFrame`] to each call. The link's upgrade names the frames the daemon reads
+//! ([`READS_HEADER`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -276,13 +277,62 @@ pub struct ShareError {
     pub of: u32,
 }
 
-/// What a machine tells its server over the link, as one text frame carries it whole: why the
-/// configs of the configurations it was last sent do not run, `None` when they all run. The
-/// server shows it on the machine's row.
+/// What a machine tells its server over the link, as one text frame carries it whole: every
+/// [`Problem`] it has now, newest first, none when nothing is wrong. A frame is the whole list,
+/// never a change to the last one, so the server takes it in place of the machine's last and
+/// shows it on the machine's rows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Report {
-    /// The line `status.json`'s [`CloudStatus::fault`] holds, word for word.
-    pub fault: Option<String>,
+    /// What is wrong on the machine now, newest first.
+    pub problems: Vec<Problem>,
+}
+
+/// One thing wrong on a machine now: what kind it is, since when, its one-line title, the lines
+/// that say more, and what it is of. The machine words every part; the server and `afkd cloud`
+/// show them as they come.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Problem {
+    /// What kind of problem it is.
+    pub kind: ProblemKind,
+    /// Since when it is wrong (epoch ms, the machine's clock).
+    pub at_ms: u64,
+    /// Its title, one line: `The config of develop does not load`.
+    pub what: String,
+    /// What it says more, one line each, such as each finding of a config as `afkd validate`
+    /// heads it; empty when the title says it all.
+    pub lines: Vec<String>,
+    /// The configuration it is of; absent for a problem of the machine's own, its disk or its
+    /// daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<String>,
+    /// The service of a failed run, as its configuration names it; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// The instance of a failed run, by its name under its configuration; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    /// The end of a failed run's output, its lines joined by newlines; absent otherwise, and
+    /// in `status.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
+/// What a [`Problem`] is of, and so when it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProblemKind {
+    /// A configuration's config does not load or does not run; it goes once a save of it loads.
+    Config,
+    /// A plugin a configuration imports cannot be installed; it goes once it installs.
+    Plugin,
+    /// A run failed or its service crashed; it goes once a run of the instance ends ok.
+    Run,
+    /// The disk that holds the runs is nearly full; it goes once it has room.
+    Disk,
+    /// The daemon logged an error; it goes when the machine restarts.
+    Daemon,
 }
 
 /// What every instance a machine runs is doing, as one text frame carries it whole: each
@@ -409,6 +459,10 @@ pub struct CloudStatus {
     /// The organization is not paid for, so the machine runs nothing until it is.
     #[serde(default)]
     pub unpaid: bool,
+    /// What is wrong on the machine now, newest first, as its last [`Report`] holds it, each
+    /// without its run's output.
+    #[serde(default)]
+    pub problems: Vec<Problem>,
 }
 
 /// The plugins a joined daemon installs before it loads the configurations' configs.
@@ -849,7 +903,7 @@ mod tests {
         };
         let text = serde_json::to_string(&unpaid).unwrap();
         assert!(
-            text.ends_with(r#""installing":null,"unpaid":true}"#),
+            text.ends_with(r#""installing":null,"unpaid":true,"problems":[]}"#),
             "{text}"
         );
         assert_eq!(serde_json::from_str::<CloudStatus>(&text).unwrap(), unpaid);
@@ -895,21 +949,97 @@ mod tests {
         );
     }
 
+    const REPORT: &str = r#"{"problems":[{"kind":"config","at_ms":1762900007000,"what":"The config of develop does not load","lines":["daemon.afk:4:3: error: unknown setting `evry` — did you mean `every`?","jobs/ジョブ.afk:2:1: error: `<b>` is not a name"],"configuration":"develop"},{"kind":"run","at_ms":1762900005000,"what":"builder.0 failed twice","lines":["exit 1 in \"cargo test\""],"configuration":"develop","service":"builder","instance":"builder.0","log":"[builder.0] $ cargo test\n監視 failed"},{"kind":"disk","at_ms":1762900000000,"what":"Disk is 94 % full","lines":["/srv/afkd/state has 11 GB left. A build stops when it runs out."]}]}"#;
+
     #[test]
-    fn a_report_is_the_fault_or_null() {
-        let fault = "媒体 builds does not run: plugin `@acme/jobs` could not be installed: \"no\"";
-        let report = Report {
-            fault: Some(fault.to_owned()),
+    fn a_report_round_trips_its_problems_and_leaves_out_what_a_problem_is_not_of() {
+        let report: Report = serde_json::from_str(REPORT).unwrap();
+        let [config, run, disk] = report.problems.as_slice() else {
+            panic!("{report:?}");
         };
+        assert_eq!(config.kind, ProblemKind::Config);
+        assert_eq!(
+            config.lines[1],
+            "jobs/ジョブ.afk:2:1: error: `<b>` is not a name"
+        );
+        assert_eq!(
+            (config.service.as_deref(), config.log.as_deref()),
+            (None, None)
+        );
+        assert_eq!(
+            (
+                run.configuration.as_deref(),
+                run.service.as_deref(),
+                run.instance.as_deref()
+            ),
+            (Some("develop"), Some("builder"), Some("builder.0"))
+        );
+        assert_eq!(
+            run.log.as_deref(),
+            Some("[builder.0] $ cargo test\n監視 failed")
+        );
+        assert_eq!(
+            (disk.kind, disk.configuration.as_deref()),
+            (ProblemKind::Disk, None)
+        );
         assert_eq!(
             serde_json::to_string(&report).unwrap(),
-            r#"{"fault":"媒体 builds does not run: plugin `@acme/jobs` could not be installed: \"no\""}"#,
-            "the server's tests parse this frame"
+            REPORT,
+            "the frame round-trips byte for byte"
         );
         assert_eq!(
-            serde_json::to_string(&Report { fault: None }).unwrap(),
-            r#"{"fault":null}"#
+            serde_json::to_string(&Report {
+                problems: Vec::new()
+            })
+            .unwrap(),
+            r#"{"problems":[]}"#,
+            "nothing wrong is an empty list"
         );
+
+        let refused = [
+            (
+                r#"{"fault":null}"#,
+                "a fault line is not a list of problems",
+            ),
+            (
+                r#"{"problems":[],"fault":null}"#,
+                "a report with a key it does not have",
+            ),
+            (
+                r#"{"problems":[{"kind":"worry","at_ms":1,"what":"x","lines":[]}]}"#,
+                "a kind there is not",
+            ),
+            (
+                r#"{"problems":[{"kind":"daemon","at_ms":1,"lines":[]}]}"#,
+                "a problem without its title",
+            ),
+            (
+                r#"{"problems":[{"kind":"daemon","at_ms":1,"what":"x","lines":[],"level":"error"}]}"#,
+                "a problem with a key it does not have",
+            ),
+        ];
+        for (text, what) in refused {
+            assert!(
+                serde_json::from_str::<Report>(text).is_err(),
+                "{what}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cloud_block_without_problems_reads_as_none() {
+        let block: CloudStatus = serde_json::from_str(
+            r#"{"server":"https://app.afkd.sh","link":"connected","configurations":[],"assigned":true,"reason":null,"since_ms":1762900000000,"fault":null,"installing":null,"unpaid":false}"#,
+        )
+        .unwrap();
+        assert_eq!(block.problems, Vec::<Problem>::new());
+        let report: Report = serde_json::from_str(REPORT).unwrap();
+        let listed = CloudStatus {
+            problems: report.problems,
+            ..block
+        };
+        let text = serde_json::to_string(&listed).unwrap();
+        assert_eq!(serde_json::from_str::<CloudStatus>(&text).unwrap(), listed);
     }
 
     /// A lines frame as afkd.sh knows it: a run on an issue whose title runs over two lines
@@ -1003,11 +1133,9 @@ mod tests {
             r#"{"instances":{}}"#,
             "a machine running no configuration has no line"
         );
-        // The report is read as before beside them.
-        assert_eq!(
-            serde_json::to_string(&Report { fault: None }).unwrap(),
-            r#"{"fault":null}"#
-        );
+        // A report is told apart from them by its key too.
+        assert!(serde_json::from_str::<Report>(LINES).is_err());
+        assert!(serde_json::from_str::<Instances>(r#"{"problems":[]}"#).is_err());
     }
 
     #[test]

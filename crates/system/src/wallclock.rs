@@ -85,6 +85,17 @@ pub fn zone_names() -> Vec<String> {
     names
 }
 
+/// The minute `epoch_ms` falls in, in UTC: `2026-11-15 07:28 UTC`. An instant outside jiff's
+/// range is written as its nearest end.
+#[must_use]
+pub fn utc_minute(epoch_ms: u64) -> String {
+    let at = i64::try_from(epoch_ms)
+        .ok()
+        .and_then(|ms| Timestamp::from_millisecond(ms).ok())
+        .unwrap_or(Timestamp::MAX);
+    format_at(at, "%Y-%m-%d %H:%M UTC", &TimeZone::UTC)
+}
+
 /// Resolves an IANA zone name, falling back to the system-local zone for an empty or
 /// unknown one: better to run in local time than to fail on a missing zone file.
 fn resolve_zone(tz: &str) -> TimeZone {
@@ -304,6 +315,18 @@ mod tests {
         let local = civil_at(instant, &TimeZone::system());
         assert_eq!(civil_at(instant, &resolve_zone("")), local);
         assert_eq!(civil_at(instant, &resolve_zone("Not/AZone")), local);
+    }
+
+    #[test]
+    fn utc_minute_writes_the_minute_in_utc_whatever_the_zone() {
+        // 2026-11-15T07:28:59.999Z, the last millisecond of its minute.
+        assert_eq!(utc_minute(1_794_727_739_999), "2026-11-15 07:28 UTC");
+        assert_eq!(utc_minute(0), "1970-01-01 00:00 UTC");
+        assert_eq!(
+            utc_minute(u64::MAX),
+            "9999-12-30 22:00 UTC",
+            "jiff's last instant"
+        );
     }
 
     #[test]

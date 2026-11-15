@@ -110,8 +110,9 @@ fn first_fault(outcome: LoadOutcome) -> Result<Config, ConfigError> {
 }
 
 /// One line naming `finding`: a language fault's headline, or `file:line: message` for any
-/// other fault.
-pub(crate) fn headline(finding: &Finding) -> String {
+/// other fault. `afkd validate` heads each finding's card with it.
+#[must_use]
+pub fn headline(finding: &Finding) -> String {
     match &finding.error {
         ConfigError::Lang { .. } => finding.error.to_string(),
         error => format!("{}: {}", finding.location(), error.card_message()),
@@ -127,6 +128,23 @@ fn process_env(name: &str) -> Option<String> {
 #[must_use]
 pub fn collecting(path: &Path, plugins: &Plugins, agents: &'static [AgentDecl]) -> LoadOutcome {
     collect(Tree::Disk, path, plugins, agents, false)
+}
+
+/// [`collecting`] over a config held in memory, `files` as [`strict_memory`] takes them: every
+/// fault rather than the first.
+#[must_use]
+pub fn collecting_memory(
+    files: &BTreeMap<String, String>,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+) -> LoadOutcome {
+    collect(
+        Tree::Memory(files),
+        Path::new(ENTRY_FILENAME),
+        plugins,
+        agents,
+        false,
+    )
 }
 
 /// [`collecting`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script
@@ -285,6 +303,38 @@ mod tests {
         assert_eq!(
             first.to_string(),
             "tools/tools.afk:4:3: error: unknown setting \"evrey\" for service(interval)"
+        );
+    }
+
+    #[test]
+    fn collecting_memory_heads_every_fault_of_a_broken_tree_as_validate_does() {
+        let plugins = Plugins::default();
+        let files = BTreeMap::from([
+            ("daemon.afk".to_owned(), "\n\nimport \"tools\"\n".to_owned()),
+            (
+                "tools/tools.afk".to_owned(),
+                "import \"afkd\"; import \"svc:interval\"\n\n// 監視\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: afkd.Run) {\n    sya()\n  }\n}\n"
+                    .to_owned(),
+            ),
+        ]);
+        let outcome = collecting_memory(&files, &plugins, agents());
+        assert!(outcome.config.is_none(), "a broken tree builds no config");
+        let headlines: Vec<String> = outcome.errors.iter().map(headline).collect();
+        assert_eq!(headlines.len(), 2, "{headlines:#?}");
+        assert_eq!(
+            headlines[0],
+            "tools/tools.afk:5:3: error: unknown setting \"evrey\" for service(interval)"
+        );
+        assert!(
+            headlines[1].starts_with("tools/tools.afk:7:5: error: "),
+            "{headlines:#?}"
+        );
+        assert_eq!(
+            strict_memory(&files, &plugins, agents())
+                .expect_err("the tree is broken")
+                .to_string(),
+            headlines[0],
+            "the strict load's fault is the first one collected"
         );
     }
 

@@ -133,9 +133,9 @@ impl CloudLink {
             .clone()
     }
 
-    /// Each report a machine sent so far, `{"fault":…}`, oldest first.
-    pub(crate) fn faults(&self) -> Vec<serde_json::Value> {
-        self.frames_of("fault")
+    /// Each report of its problems a machine sent so far, `{"problems":[…]}`, oldest first.
+    pub(crate) fn problems(&self) -> Vec<serde_json::Value> {
+        self.frames_of("problems")
     }
 
     /// Each lines frame a machine sent so far, `{"instances":…}`, oldest first.

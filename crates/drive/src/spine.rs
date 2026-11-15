@@ -364,7 +364,7 @@ pub type SpaceProbe = Arc<dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync>;
 const MIN_FREE_GIB: u64 = 2;
 
 /// [`MIN_FREE_GIB`] in bytes.
-const MIN_FREE_BYTES: u64 = MIN_FREE_GIB << 30;
+pub const MIN_FREE_BYTES: u64 = MIN_FREE_GIB << 30;
 
 /// `bytes` as GiB to one decimal, for the floor's log lines.
 fn gib(bytes: u64) -> String {

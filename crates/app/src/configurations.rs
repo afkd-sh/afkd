@@ -28,8 +28,11 @@ const WORK_LEAF: &str = ".work";
 /// Why a configuration a reload was sent does not run as it was sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ConfigurationFault {
-    /// The line that says why.
+    /// The line that says why: the first of `lines`.
     pub why: String,
+    /// Every line that says why: each finding of a config that does not load, as `afkd
+    /// validate` heads it, or the one reason it does not run.
+    pub lines: Vec<String>,
     /// Whether its last good config still runs in its place.
     pub kept: bool,
 }
@@ -40,8 +43,8 @@ pub(crate) struct ConfigurationFault {
 pub(crate) struct Candidate {
     /// The configuration's name.
     pub name: String,
-    /// Its new config, as [`prepare`] made it, or why it does not run.
-    pub new: Result<Config, String>,
+    /// Its new config, as [`prepare`] made it, or each line that says why it does not run.
+    pub new: Result<Config, Vec<String>>,
     /// The config it ran until now, under its name.
     pub last_good: Option<Config>,
 }
@@ -83,7 +86,8 @@ fn is_configuration_name(name: &str) -> bool {
 ///
 /// # Errors
 ///
-/// Returns the line that says why the configuration does not run.
+/// Returns each line that says why the configuration does not run: each finding of files that
+/// do not load, as `afkd validate` heads it, or the one reason a config that loads does not run.
 pub(crate) fn prepare(
     name: &str,
     files: &BTreeMap<String, String>,
@@ -91,39 +95,39 @@ pub(crate) fn prepare(
     providers: &ProviderRegistry,
     has_confiner: bool,
     state: &Path,
-) -> Result<Config, String> {
+) -> Result<Config, Vec<String>> {
     if !is_configuration_name(name) {
-        return Err(format!(
+        return Err(vec![format!(
             "`{name}` is not a configuration name the machine can run"
-        ));
+        )]);
     }
-    let mut config = load_memory(files, providers).map_err(|err| err.to_string())?;
+    let mut config = load_memory(files, providers)?;
     if config.runs_dir.is_some() {
-        return Err(
+        return Err(vec![
             "`runs_dir` is the machine's own setting: a joined machine keeps each \
                     configuration's runs under its state dir"
                 .to_owned(),
-        );
+        ]);
     }
     if config.bind.is_some() {
-        return Err(
+        return Err(vec![
             "the `daemon` block's `listen` and `password` are the machine's own \
                     settings, which a configuration cannot set"
                 .to_owned(),
-        );
+        ]);
     }
     if let Some(why) = confinement_fault(select_confiner(&config), has_confiner) {
-        return Err(why);
+        return Err(vec![why]);
     }
     // A service with no copy here is not loaded; its lanes, agents and sandboxes stay, since a
     // copy that is here may share them.
     config.services.retain(|service| holds(share, service));
     let work_root = work_root(state, name);
     std::fs::create_dir_all(&work_root).map_err(|err| {
-        format!(
+        vec![format!(
             "its working dir {} cannot be made: {err}",
             work_root.display()
-        )
+        )]
     })?;
     Ok(config.under(name, &work_root))
 }
@@ -163,19 +167,20 @@ pub(crate) fn admit(providers: &ProviderRegistry, candidates: Vec<Candidate>) ->
         last_good,
     } in candidates
     {
-        let why = match new {
+        let lines = match new {
             Ok(config) => match fits(providers, &admitted, &config) {
                 None => {
                     admitted.configurations.insert(name, config);
                     continue;
                 }
-                Some(why) => why,
+                Some(why) => vec![why],
             },
-            Err(why) => why,
+            Err(lines) => lines,
         };
         let kept = last_good.filter(|config| fits(providers, &admitted, config).is_none());
         let fault = ConfigurationFault {
-            why,
+            why: lines.first().cloned().unwrap_or_default(),
+            lines,
             kept: kept.is_some(),
         };
         if let Some(config) = kept {
@@ -501,7 +506,9 @@ kick :: service(manual) {
         ] {
             assert_eq!(
                 refusal(name, &develop),
-                format!("`{name}` is not a configuration name the machine can run")
+                [format!(
+                    "`{name}` is not a configuration name the machine can run"
+                )]
             );
         }
         // The settings that are the machine's own.
@@ -515,23 +522,36 @@ kick :: service(manual) {
         };
         assert_eq!(
             refusal("develop", &with("runs_dir \"/srv/runs\"")),
-            "`runs_dir` is the machine's own setting: a joined machine keeps each \
+            [
+                "`runs_dir` is the machine's own setting: a joined machine keeps each \
              configuration's runs under its state dir"
+            ]
         );
         assert_eq!(
             refusal(
                 "develop",
                 &with("listen \"127.0.0.1:8788\"\n  password \"p\"")
             ),
-            "the `daemon` block's `listen` and `password` are the machine's own settings, \
+            [
+                "the `daemon` block's `listen` and `password` are the machine's own settings, \
              which a configuration cannot set"
+            ]
         );
-        // A config that does not load says why, as a reload of the machine's files does.
+        // A config that does not load says each fault, as `afkd validate` heads it.
         let broken = BTreeMap::from([(
             "daemon.afk".to_owned(),
-            develop["daemon.afk"].replace("every     100ms", "every     soon"),
+            develop["daemon.afk"]
+                .replace("every     100ms", "every     soon")
+                .replace("afkd.set_capacity(", "afkd.set_capacty("),
         )]);
-        assert!(refusal("nightly-2", &broken).contains("daemon.afk"));
+        assert_eq!(
+            refusal("nightly-2", &broken),
+            [
+                "daemon.afk:7:13: error: unknown name \"soon\"",
+                "daemon.afk:17:13: error: unknown name \"soon\"",
+                "daemon.afk:30:10: error: std namespace afkd has no member \"set_capacty\"",
+            ]
+        );
 
         // One that runs is named under its name, its working dir made in its own root.
         let config = prepare(

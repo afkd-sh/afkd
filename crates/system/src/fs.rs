@@ -431,13 +431,36 @@ fn remove_run_dir(run_dir: &Path) {
 ///
 /// Returns the [`io::Error`] of a `statvfs(2)` that fails.
 pub fn free_bytes(path: &Path) -> io::Result<u64> {
+    disk_use(path).map(|disk| disk.free)
+}
+
+/// How full a filesystem is: the bytes an unprivileged writer can still put on it, and its
+/// size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskUse {
+    /// The bytes an unprivileged writer can still put on it.
+    pub free: u64,
+    /// Its size in bytes.
+    pub total: u64,
+}
+
+/// How full the filesystem holding `path` is, measured at its nearest existing ancestor if it
+/// does not exist yet.
+///
+/// # Errors
+///
+/// Returns the [`io::Error`] of a `statvfs(2)` that fails.
+pub fn disk_use(path: &Path) -> io::Result<DiskUse> {
     let probe = path
         .ancestors()
         .find(|p| !p.as_os_str().is_empty() && matches!(p.try_exists(), Ok(true)))
         .unwrap_or(path);
     let st = nix::sys::statvfs::statvfs(probe).map_err(io::Error::from)?;
-    let free = widen(st.blocks_available()).saturating_mul(widen(st.fragment_size()));
-    Ok(free)
+    let block = widen(st.fragment_size());
+    Ok(DiskUse {
+        free: widen(st.blocks_available()).saturating_mul(block),
+        total: widen(st.blocks()).saturating_mul(block),
+    })
 }
 
 /// Widens a C count to `u64`: `fsblkcnt_t` and `c_ulong` are `u32` or `u64` by target, and
@@ -1125,6 +1148,22 @@ mod tests {
         assert!(
             free_bytes(&dir.path().join("not/yet/made")).unwrap() > 0,
             "a path not created yet is measured at its nearest existing ancestor",
+        );
+    }
+
+    #[test]
+    fn disk_use_reads_the_free_bytes_within_the_size() {
+        let dir = TempDir::new().unwrap();
+        let disk = disk_use(dir.path()).unwrap();
+        assert!(
+            0 < disk.free && disk.free <= disk.total,
+            "{disk:?} of {}",
+            dir.path().display()
+        );
+        assert_eq!(
+            disk_use(&dir.path().join("not/yet/made")).unwrap().total,
+            disk.total,
+            "a missing path is measured at the dir above it"
         );
     }
 }

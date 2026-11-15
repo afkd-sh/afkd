@@ -208,15 +208,22 @@ pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Conf
 
 /// [`load`] for a config held in memory, `files` keyed by their path from the config root and
 /// entered at `daemon.afk`: a configuration's files, whose imports resolve among themselves.
+/// Every fault is collected, as `afkd validate` collects them.
 ///
 /// # Errors
 ///
-/// Returns the [`ConfigError`] of the first fault that stops the load.
+/// Returns the headline `afkd validate` heads each fault's card with, one per fault, in order.
 pub fn load_memory(
     files: &BTreeMap<String, String>,
     providers: &ProviderRegistry,
-) -> Result<Config, ConfigError> {
-    configload::strict_memory(files, &providers.plugins, agents())
+) -> Result<Config, Vec<String>> {
+    let outcome = configload::collecting_memory(files, &providers.plugins, agents());
+    if outcome.errors.is_empty() {
+        // A load carries a config exactly when it carries no error.
+        Ok(outcome.config.unwrap_or_default())
+    } else {
+        Err(outcome.errors.iter().map(configload::headline).collect())
+    }
 }
 
 /// [`load`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script even
@@ -1074,21 +1081,27 @@ fn build_service(
     };
 
     // afkd's own records keep riding `sink`; the child output goes where
-    // `child_output_sink` decides. The tee-less hermetic build reuses `sink`.
+    // `child_output_sink` decides. The tee-less hermetic build reuses `sink`. A real run's two
+    // are tapped, so a joined machine's feed keeps the end of each run's output.
     let child_sink: Arc<dyn afkd_engine::log::LogSink> = match &run_log {
         Some(tee) => {
             let to_stdout = std::io::stdout().is_terminal();
             let base = child_output_sink(tee, to_stdout);
-            if to_stdout {
+            let base = if to_stdout {
                 // By hand: the whole tee, with no daemon registry to fan to.
                 base
             } else {
                 // Tapped so an attached client gets each child line tagged with its node,
                 // while the file half still keeps it off the journal.
                 host::tap_log_broadcast(&service.name, base)
-            }
+            };
+            cloud::feed::tap_log(&service.name, base)
         }
         None => Arc::clone(&sink),
+    };
+    let sink = match &run_log {
+        Some(_) => cloud::feed::tap_log(&service.name, sink),
+        None => sink,
     };
 
     // Gated exactly as `run.log`: a real run mints a `JsonlTraceSink` and a per-service

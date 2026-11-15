@@ -3,13 +3,15 @@
 //! record rides the [`LogSink`] seam, formatted by `--log-format` (afkd's own records honor
 //! the flag; child output in `run.log` never does), then teed byte for byte to stdout for the
 //! journal, whose retention outlives the file's two lives. Best-effort: an unwritable state
-//! dir loses only the file branch, and only an unresolvable home disables the log.
+//! dir loses only the file branch, and only an unresolvable home disables the log. Each record
+//! that says something went wrong is also handed to the hook a daemon sets
+//! ([`DaemonLog::on_error`]), so a joined machine reports it.
 
 use std::fs;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 
 use afkd_engine::log::{stdio_sink, JsonSink, LogSink, LogStream, StampingSink};
 use afkd_engine::logclock::LogClock;
@@ -62,10 +64,15 @@ impl LogSink for DaemonTee {
     }
 }
 
+/// What a daemon is told of each error its log records: the record's text.
+type ErrorHook = Box<dyn Fn(&str) + Send + Sync>;
+
 /// The daemon log, or a silent no-op when the home is wholly unresolvable.
 pub(crate) struct DaemonLog {
     /// The sink every event goes through; `None` only for an unresolvable home.
     sink: Option<Arc<dyn LogSink>>,
+    /// Told each error the log records, once a daemon sets it, whether or not the log writes.
+    errors: OnceLock<ErrorHook>,
 }
 
 impl DaemonLog {
@@ -95,12 +102,27 @@ impl DaemonLog {
                 Arc::new(JsonSink::with_sink("afkd", clock, dest)) as Arc<dyn LogSink>
             }
         };
-        Self { sink: Some(sink) }
+        Self {
+            sink: Some(sink),
+            errors: OnceLock::new(),
+        }
     }
 
     /// A permanently no-op log, for a home that cannot be resolved.
     pub(crate) fn disabled() -> Self {
-        Self { sink: None }
+        Self {
+            sink: None,
+            errors: OnceLock::new(),
+        }
+    }
+
+    /// Hands `hook` the text of each record from now on that says something went wrong: a
+    /// service's error, abandon, failed spawn, stalled pool or retire that did not settle, a
+    /// companion that exited, did not start or parked, an accept loop that stopped or dropped a
+    /// connection, a socket that could not bind, and a panic. The first hook holds for the log's
+    /// life.
+    pub(crate) fn on_error(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.errors.set(Box::new(hook));
     }
 
     /// Rotates the current log to `.old` and opens a fresh one, or `None` on any fault.
@@ -119,6 +141,23 @@ impl DaemonLog {
     fn event(&self, msg: &str) {
         if let Some(sink) = &self.sink {
             sink.write_line(LogStream::Stdout, format!("{msg}\n").as_bytes());
+        }
+    }
+
+    /// Writes `msg` as [`event`](Self::event) does, and hands it to the error hook.
+    fn error(&self, msg: &str) {
+        self.event(msg);
+        if let Some(hook) = self.errors.get() {
+            hook(msg);
+        }
+    }
+
+    /// Writes `msg`, a `record` record of `verb`, as an error when [`is_error`] says it is one.
+    fn record(&self, record: &str, verb: &str, msg: &str) {
+        if is_error(record, verb) {
+            self.error(msg);
+        } else {
+            self.event(msg);
         }
     }
 
@@ -165,7 +204,7 @@ impl DaemonLog {
 
     /// The control socket could not be bound, so `afkd top` cannot attach.
     pub(crate) fn socket_unavailable(&self, err: &str) {
-        self.event(&format!("socket unavailable: {err}"));
+        self.error(&format!("socket unavailable: {err}"));
     }
 
     /// What runs are capped with, or why they are not: the start-up verdict.
@@ -187,19 +226,21 @@ impl DaemonLog {
     /// optional detail. `queued` is the one per-beat verb, logged because "why did this do
     /// nothing for ten minutes" is what the transcript is read for; its close is silent.
     pub(crate) fn service(&self, name: &str, verb: &str, detail: Option<&str>) {
-        match detail {
-            Some(detail) => self.event(&format!("service {name}: {verb} ({detail})")),
-            None => self.event(&format!("service {name}: {verb}")),
-        }
+        let msg = match detail {
+            Some(detail) => format!("service {name}: {verb} ({detail})"),
+            None => format!("service {name}: {verb}"),
+        };
+        self.record("service", verb, &msg);
     }
 
     /// A companion's lifecycle, and its own output (`out`/`err`): a companion has no service,
     /// so this log is its sink.
     pub(crate) fn companion(&self, name: &str, verb: &str, detail: Option<&str>) {
-        match detail {
-            Some(detail) => self.event(&format!("companion {name}: {verb} ({detail})")),
-            None => self.event(&format!("companion {name}: {verb}")),
-        }
+        let msg = match detail {
+            Some(detail) => format!("companion {name}: {verb} ({detail})"),
+            None => format!("companion {name}: {verb}"),
+        };
+        self.record("companion", verb, &msg);
     }
 
     /// A client attach, detach or refusal; a refusal comes before registration, so no `id`.
@@ -217,10 +258,11 @@ impl DaemonLog {
     /// The health of an accept loop. Edge-triggered by the caller, so an fd storm cannot flood
     /// the transcript.
     pub(crate) fn accept(&self, endpoint: &str, verb: &str, detail: Option<&str>) {
-        match detail {
-            Some(detail) => self.event(&format!("accept {endpoint}: {verb} ({detail})")),
-            None => self.event(&format!("accept {endpoint}: {verb}")),
-        }
+        let msg = match detail {
+            Some(detail) => format!("accept {endpoint}: {verb} ({detail})"),
+            None => format!("accept {endpoint}: {verb}"),
+        };
+        self.record("accept", verb, &msg);
     }
 
     /// A control command acted on, naming the client that sent it.
@@ -246,8 +288,24 @@ impl DaemonLog {
 
     /// A panic reached the hook.
     pub(crate) fn panic(&self, info: &str) {
-        self.event(&format!("panic: {info}"));
+        self.error(&format!("panic: {info}"));
     }
+}
+
+/// Whether a `record` record of `verb` says something went wrong. The other verbs are a
+/// service's, a companion's or an accept loop's normal life: a service's crash is its run's
+/// problem, not the daemon's, and a deferred accept is retried and says when it recovered.
+fn is_error(record: &str, verb: &str) -> bool {
+    matches!(
+        (record, verb),
+        (
+            "service",
+            "error" | "abandoned" | "spawn failed" | "pool stopped growing" | "stop did not settle"
+        ) | (
+            "companion",
+            "exited" | "start failed" | "parked" | "not started"
+        ) | ("accept", "stopped" | "dropped")
+    )
 }
 
 /// Comma-joins `names`, or `(none)`, greppable in both forms.
@@ -399,6 +457,108 @@ mod tests {
         log.event("kept");
         log.exit("graceful", 0);
         assert!(not_a_dir.is_file(), "still a plain file");
+    }
+
+    #[test]
+    fn each_error_record_reaches_the_hook_with_the_text_it_logs_and_no_other_record_does() {
+        let journal = RecordingSink::shared();
+        let log = DaemonLog::over(
+            None,
+            Arc::clone(&journal) as Arc<dyn LogSink>,
+            LogFormat::Console,
+            fixed(),
+        );
+        let told = Arc::new(Mutex::new(Vec::<String>::new()));
+        {
+            let told = Arc::clone(&told);
+            log.on_error(move |text| lock(&told).push(text.to_owned()));
+        }
+        let errors = [
+            ("service", "error", "board unreachable — 失败"),
+            ("service", "abandoned", "init failed"),
+            ("service", "spawn failed", "no recipe"),
+            ("service", "pool stopped growing", "too many mints crashed"),
+            (
+                "service",
+                "stop did not settle",
+                "the pool may retire another copy",
+            ),
+            ("companion", "exited", "status 1"),
+            ("companion", "start failed", "no such file"),
+            ("companion", "parked", "3 consecutive failures"),
+            (
+                "companion",
+                "not started",
+                "the control socket is unavailable",
+            ),
+            ("accept", "stopped", "Too many open files"),
+            ("accept", "dropped", "cannot spawn a handler thread"),
+        ];
+        let normal = [
+            ("service", "armed"),
+            ("service", "queued"),
+            ("service", "crashed"),
+            ("service", "dropped"),
+            ("service", "stopped"),
+            ("service", "spawned"),
+            ("service", "retiring"),
+            ("companion", "out"),
+            ("companion", "err"),
+            ("companion", "started"),
+            ("companion", "restarting"),
+            ("accept", "deferred"),
+            ("accept", "recovered"),
+        ];
+        let write = |record: &str, verb: &str, detail: &str| match record {
+            "service" => log.service("develop/ジョブ.1", verb, Some(detail)),
+            "companion" => log.companion("@acme/jobs", verb, Some(detail)),
+            _ => log.accept("tcp", verb, Some(detail)),
+        };
+        for (record, verb) in normal {
+            write(record, verb, "fine");
+        }
+        log.client(None, "refused", Some("bad password"));
+        log.reload("Reload failed · daemon.afk:3:1: error · previous config still active");
+        log.memory("runs uncapped");
+        log.exit("graceful", 0);
+        assert_eq!(lock(&told).clone(), Vec::<String>::new(), "no error yet");
+
+        for (record, verb, detail) in errors {
+            write(record, verb, detail);
+        }
+        log.socket_unavailable("Address already in use");
+        log.panic("panicked at src/x.rs: boom");
+        let told = lock(&told).clone();
+        assert_eq!(told.len(), errors.len() + 2, "{told:#?}");
+        assert_eq!(
+            told[0],
+            "service develop/ジョブ.1: error (board unreachable — 失败)"
+        );
+        assert_eq!(told[5], "companion @acme/jobs: exited (status 1)");
+        assert_eq!(
+            told[10],
+            "accept tcp: dropped (cannot spawn a handler thread)"
+        );
+        assert_eq!(told[11], "socket unavailable: Address already in use");
+        assert_eq!(told[12], "panic: panicked at src/x.rs: boom");
+        // Each is told as the log writes it.
+        let text = journal.text();
+        for line in &told {
+            assert!(text.contains(line.as_str()), "{line} not in {text}");
+        }
+
+        // A disabled log still tells its hook.
+        let disabled = DaemonLog::disabled();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        {
+            let seen = Arc::clone(&seen);
+            disabled.on_error(move |text| lock(&seen).push(text.to_owned()));
+        }
+        disabled.service("develop/triage", "abandoned", Some("init failed"));
+        assert_eq!(
+            lock(&seen).clone(),
+            ["service develop/triage: abandoned (init failed)"]
+        );
     }
 
     /// A `daemon.log` writer that panics on its first write, then records what it is given.

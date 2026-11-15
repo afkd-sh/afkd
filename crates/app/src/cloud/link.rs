@@ -1,14 +1,15 @@
 //! The link a joined daemon keeps to its server: one thread that opens it, hands on each
 //! assignment the server pushes and each call to start, stop or restart a service, sends the
-//! machine's [`Report`] back and then what its [`Feed`] holds, the instances' lines, the runs'
-//! trace and the answers to the calls, and opens it again after a growing pause when it drops. It
-//! never polls: each side sends a frame on open and on every change. A frame of a kind the daemon
-//! does not read is passed over and the link kept, so a server that adds a frame does not cut off
-//! a daemon that predates it; the upgrade names the frames the daemon reads, so the server sends it
-//! no other.
+//! machine's [`Report`] of its problems back and then what its [`Feed`] holds, the instances'
+//! lines, the runs' trace and the answers to the calls, and opens it again after a growing pause
+//! when it drops. It never polls: each side sends a frame on open and on every change, so a
+//! problem the machine had while the link was down goes on the next open. A frame of a kind the
+//! daemon does not read is passed over and the link kept, so a server that adds a frame does not
+//! cut off a daemon that predates it; the upgrade names the frames the daemon reads, so the server
+//! sends it no other.
 
 use std::collections::BTreeSet;
-use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -60,18 +61,9 @@ pub(crate) fn next_pause(previous: Option<Duration>) -> Duration {
     previous.map_or(FIRST_PAUSE, |pause| (pause * 2).min(LONGEST_PAUSE))
 }
 
-/// The report the machine last made, and how many times it changed, so the link's thread sends
-/// each change once.
-#[derive(Debug, Default)]
-struct Reported {
-    version: u64,
-    fault: Option<String>,
-}
-
-/// A running link: its thread, the token that stops it, and the report its thread sends.
+/// A running link: its thread and the token that stops it.
 pub(crate) struct Link {
     stop: StopToken,
-    report: Arc<Mutex<Reported>>,
     /// Disconnected once the thread has returned: the thread holds the sender.
     exited: mpsc::Receiver<()>,
     thread: Option<JoinHandle<()>>,
@@ -98,11 +90,9 @@ impl Link {
         events: impl Fn(u64, LinkEvent) + Send + 'static,
     ) -> Self {
         let stop = StopToken::new();
-        let report = Arc::new(Mutex::new(Reported::default()));
         let (exited_tx, exited) = mpsc::channel::<()>();
         let thread = {
             let stop = stop.clone();
-            let report = Arc::clone(&report);
             let server = membership.server.clone();
             let credential = membership.credential.clone();
             thread::spawn(move || {
@@ -118,7 +108,7 @@ impl Link {
                         &credential,
                         connect.as_ref(),
                         clock.as_ref(),
-                        (&stop, &report, &feed),
+                        (&stop, &feed),
                         &send,
                     ),
                     Err(err) => send(LinkEvent::Lost(err.to_string())),
@@ -127,19 +117,8 @@ impl Link {
         };
         Self {
             stop,
-            report,
             exited,
             thread: Some(thread),
-        }
-    }
-
-    /// Makes `fault` what the machine reports: sent on every open, and now if a link is open and
-    /// it differs from the last.
-    pub(crate) fn report(&self, fault: Option<String>) {
-        let mut reported = self.report.lock().unwrap_or_else(PoisonError::into_inner);
-        if reported.fault != fault {
-            reported.version += 1;
-            reported.fault = fault;
         }
     }
 
@@ -169,14 +148,14 @@ impl Drop for Link {
     }
 }
 
-/// The link's loop: open, read until the link ends while sending each `report` and what `feed`
-/// holds, pause, and open again, until `stop`.
+/// The link's loop: open, read until the link ends while sending the report of the machine's
+/// problems and what `feed` holds, pause, and open again, until `stop`.
 fn run(
     url: &str,
     credential: &str,
     connect: &dyn Connect,
     clock: &dyn Clock,
-    (stop, report, feed): (&StopToken, &Mutex<Reported>, &Feed),
+    (stop, feed): (&StopToken, &Feed),
     send: &dyn Fn(LinkEvent),
 ) {
     let mut pause = None;
@@ -184,7 +163,7 @@ fn run(
         pause = match connect.open(url, credential) {
             Ok(session) => {
                 send(LinkEvent::Connected);
-                let (fault, delivered) = read(session, stop, (report, feed), send);
+                let (fault, delivered) = read(session, stop, feed, send);
                 // A link that delivered a frame worked, so the pauses start over.
                 let previous = if delivered { None } else { pause };
                 match fault {
@@ -216,13 +195,13 @@ fn run(
     }
 }
 
-/// Reads `session` until it ends or `stop`, sending `report` first and again on each change, and
-/// after it what `feed` holds, the current lines and the open steps first: the fault that ended it
-/// (`None` for a stop), and whether it delivered a frame.
+/// Reads `session` until it ends or `stop`, sending the report of the machine's problems first
+/// and again on each change, and after it what `feed` holds, the current lines and the open steps
+/// first: the fault that ended it (`None` for a stop), and whether it delivered a frame.
 fn read(
     mut session: Box<dyn Session>,
     stop: &StopToken,
-    (report, feed): (&Mutex<Reported>, &Feed),
+    feed: &Feed,
     send: &dyn Fn(LinkEvent),
 ) -> (Option<LinkFault>, bool) {
     let mut delivered = false;
@@ -230,7 +209,7 @@ fn read(
     let mut reported = None;
     let mut opened = false;
     while !stop.is_stopped() {
-        if let Err(fault) = send_report(session.as_mut(), report, &mut reported) {
+        if let Err(fault) = send_report(session.as_mut(), feed, &mut reported) {
             return (Some(fault), delivered);
         }
         if let Err(fault) = send_feed(session.as_mut(), feed, &mut opened) {
@@ -315,21 +294,18 @@ impl<'de> Deserialize<'de> for Keys {
     }
 }
 
-/// Sends `report` over `session` unless `sent` holds its version, the one sent last, and notes it
-/// sent.
+/// Sends the report of `feed`'s problems over `session` unless `sent` holds their version, the one
+/// sent last, and notes it sent.
 fn send_report(
     session: &mut dyn Session,
-    report: &Mutex<Reported>,
+    feed: &Feed,
     sent: &mut Option<u64>,
 ) -> Result<(), LinkFault> {
-    let (version, fault) = {
-        let reported = report.lock().unwrap_or_else(PoisonError::into_inner);
-        (reported.version, reported.fault.clone())
-    };
+    let (version, problems) = feed.problems().report();
     if *sent == Some(version) {
         return Ok(());
     }
-    let text = serde_json::to_string(&Report { fault })
+    let text = serde_json::to_string(&Report { problems })
         .map_err(|err| LinkFault::Broken(format!("the report does not serialize: {err}")))?;
     session.send(&text)?;
     *sent = Some(version);
@@ -355,6 +331,7 @@ fn send_feed(session: &mut dyn Session, feed: &Feed, opened: &mut bool) -> Resul
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
+    use std::sync::{Mutex, PoisonError};
 
     use afkd_engine::report::{NoopReporter, Reporter};
     use afkd_engine::testutil::{FakeClock, Tick};
@@ -825,17 +802,33 @@ mod tests {
         );
     }
 
-    /// A fault line as a machine reports it: backticks, quotes and a name past ASCII.
-    const FAULT: &str =
-        "媒体 builds's last save does not run, so it keeps running the one before: \
-                         plugin `@acme/jobs` could not be installed: \"no\"";
+    /// A daemon error as a machine reports it: backticks, quotes and a name past ASCII.
+    const ERROR: &str = "companion @acme/jobs: exited (\"媒体\" — status 1: `sync` refused)";
 
-    /// The frame that reports `fault`.
-    fn reported(fault: Option<&str>) -> String {
-        serde_json::to_string(&Report {
-            fault: fault.map(str::to_owned),
-        })
-        .unwrap()
+    /// The problems of the report frame `text`, as `(title, lines)`; `None` for another frame.
+    fn reported(text: &str) -> Option<Vec<(String, Vec<String>)>> {
+        let report: Report = serde_json::from_str(text).ok()?;
+        Some(
+            report
+                .problems
+                .into_iter()
+                .map(|problem| (problem.what, problem.lines))
+                .collect(),
+        )
+    }
+
+    /// The problems of a report of each error of `errors`, newest first, as [`reported`] reads
+    /// them.
+    fn errors(errors: &[&str]) -> Vec<(String, Vec<String>)> {
+        errors
+            .iter()
+            .map(|line| {
+                (
+                    "The daemon logged an error".to_owned(),
+                    vec![(*line).to_owned()],
+                )
+            })
+            .collect()
     }
 
     /// Waits until `connect`'s sessions sent `n` frames, and returns them.
@@ -851,49 +844,47 @@ mod tests {
         }
     }
 
-    /// Waits until `connect` was asked for its first open, and makes `fault` the report while
-    /// that open blocks.
-    fn report_during_the_first_open(connect: &Scripted, link: &Link, fault: &str) {
+    /// Waits until `connect` was asked for its first open, and records `error` among `feed`'s
+    /// problems while that open blocks.
+    fn error_during_the_first_open(connect: &Scripted, feed: &Feed, error: &str) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while connect.credentials.lock().unwrap().is_empty() {
             assert!(Instant::now() < deadline, "the link never opened");
             thread::sleep(Duration::from_millis(5));
         }
-        link.report(Some(fault.to_owned()));
+        feed.problems().daemon_error(error);
     }
 
     #[test]
-    fn the_fault_is_sent_on_open_and_on_each_change() {
+    fn a_problem_had_while_the_link_was_down_is_sent_on_open_and_each_change_once() {
         let connect = Scripted::new([Opened::Blocks(Duration::from_millis(300)), Opened::Quiet]);
         let clock = Arc::new(FakeClock::new([Tick::Elapsed]));
-        let (link, _) = started(&connect, &clock);
-        report_during_the_first_open(&connect, &link, FAULT);
+        let feed = Arc::new(Feed::new());
+        let (link, _) = started_with(&connect, &clock, Arc::clone(&feed));
+        error_during_the_first_open(&connect, &feed, ERROR);
+        let sent = after_sends(&connect, 1);
         assert_eq!(
-            after_sends(&connect, 1),
-            [(2, reported(Some(FAULT)))],
-            "the report made before the open is the first frame sent"
+            (sent[0].0, reported(&sent[0].1)),
+            (2, Some(errors(&[ERROR]))),
+            "the problem had before the open is the first frame sent"
         );
 
-        // The same line again sends nothing, so the next frame is the next change.
-        link.report(Some(FAULT.to_owned()));
-        let other = "媒体 builds does not run: plugin `@acme/notes` is not installed";
-        link.report(Some(other.to_owned()));
+        let other = "accept /run/afkd/sock: stopped (Too many open files)";
+        feed.problems().daemon_error(other);
+        let sent = after_sends(&connect, 2);
         assert_eq!(
-            after_sends(&connect, 2)[1],
-            (2, reported(Some(other))),
-            "a change is sent on the open link"
+            (sent[1].0, reported(&sent[1].1)),
+            (2, Some(errors(&[other, ERROR]))),
+            "a change is sent on the open link, the whole list"
         );
-        link.report(None);
-        assert_eq!(
-            after_sends(&connect, 3)[2],
-            (2, reported(None)),
-            "a fault that clears is sent as null"
-        );
+        // Nothing changes: nothing more is sent.
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(connect.sent().len(), 2, "{:?}", connect.sent());
         link.stop();
     }
 
     #[test]
-    fn a_reopened_link_sends_the_fault_again() {
+    fn a_reopened_link_sends_the_problems_again() {
         let connect = Scripted::new([
             Opened::Blocks(Duration::from_millis(300)),
             Opened::Session(vec![
@@ -903,13 +894,16 @@ mod tests {
             Opened::Quiet,
         ]);
         let clock = Arc::new(FakeClock::new([Tick::Elapsed; 2]));
-        let (link, _) = started(&connect, &clock);
-        report_during_the_first_open(&connect, &link, FAULT);
+        let feed = Arc::new(Feed::new());
+        let (link, _) = started_with(&connect, &clock, Arc::clone(&feed));
+        error_during_the_first_open(&connect, &feed, ERROR);
         let sent = after_sends(&connect, 2);
         link.stop();
         assert_eq!(
-            sent,
-            [(2, reported(Some(FAULT))), (3, reported(Some(FAULT)))],
+            sent.iter()
+                .map(|(open, text)| (*open, reported(text)))
+                .collect::<Vec<_>>(),
+            [(2, Some(errors(&[ERROR]))), (3, Some(errors(&[ERROR])))],
             "each open sends the report once"
         );
     }
@@ -941,7 +935,11 @@ mod tests {
         let (feed, reporter) = develop_feed();
         let (link, _) = started_with(&connect, &Arc::new(FakeClock::new([])), feed);
         let sent = after_sends(&connect, 2);
-        assert_eq!(sent[0], (1, reported(None)), "the report goes first");
+        assert_eq!(
+            (sent[0].0, sent[0].1.as_str()),
+            (1, r#"{"problems":[]}"#),
+            "the report goes first"
+        );
         assert_eq!(
             builder_state(&sent[1].1).as_deref(),
             Some("idle"),

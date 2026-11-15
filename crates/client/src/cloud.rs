@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use afkd_engine::host::Host as _;
 use afkd_lang::instance_base;
+use afkd_system::wallclock::utc_minute;
 use afkd_system::SystemHost;
 use afkd_wire::cloud::{self, CloudStatus, LinkState, Membership};
 use afkd_wire::paths::{
@@ -587,6 +588,23 @@ fn daemon_row(running: bool, cloud: Option<&CloudStatus>, organization: &str) ->
     row
 }
 
+/// What is wrong on the machine, as a joined daemon's `cloud` block lists it, newest first, after a
+/// blank line and a heading: each problem's minute in UTC and its title, and under it each of its
+/// lines. Nothing when it lists none.
+fn problems_block(cloud: Option<&CloudStatus>) -> String {
+    let Some(problems) = cloud.map(|cloud| &cloud.problems).filter(|p| !p.is_empty()) else {
+        return String::new();
+    };
+    let mut out = "\nProblems, newest first:\n".to_owned();
+    for problem in problems {
+        let _ = writeln!(out, "  {}  {}", utc_minute(problem.at_ms), problem.what);
+        for line in &problem.lines {
+            let _ = writeln!(out, "    {line}");
+        }
+    }
+    out
+}
+
 /// Whether a daemon runs on this machine, and the `cloud` block of its status file. A file
 /// that cannot be read, or whose block does not parse, reads as no block.
 fn daemon_now() -> (bool, Option<CloudStatus>) {
@@ -650,9 +668,10 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
     } = &membership;
     let (running, block) = daemon_now();
     let daemon = daemon_row(running, block.as_ref(), organization);
+    let problems = problems_block(block.as_ref());
     Ok(match Api::new(server).machine(credential) {
         Ok(identity) => {
-            print!("{}", show_block(&identity, server, &daemon));
+            print!("{}{problems}", show_block(&identity, server, &daemon));
             Outcome::Success
         }
         Err(Fault::Refused) => refuse(
@@ -665,7 +684,7 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
         ),
         Err(fault) => {
             print!(
-                "{}",
+                "{}{problems}",
                 rows(&[
                     ("Organization", organization.as_str()),
                     ("Machine", machine.as_str()),
@@ -964,7 +983,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::{BTreeMap, VecDeque};
 
-    use afkd_wire::cloud::{CloudInstall, Share};
+    use afkd_wire::cloud::{CloudInstall, Problem, ProblemKind, Share};
 
     use super::*;
 
@@ -1289,6 +1308,7 @@ mod tests {
             fault: None,
             installing: None,
             unpaid: false,
+            problems: Vec::new(),
         };
         let refused = "Connection refused (os error 111)";
         let cases = [
@@ -1510,6 +1530,59 @@ mod tests {
                 "{cloud:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_problems_block_lists_each_problem_newest_first_and_is_absent_with_none() {
+        let block = |problems: Vec<Problem>| CloudStatus {
+            server: "https://app.afkd.sh".to_owned(),
+            link: LinkState::Connected,
+            configurations: vec!["develop".to_owned()],
+            shares: BTreeMap::new(),
+            assigned: true,
+            reason: None,
+            since_ms: 1_762_900_000_000,
+            fault: None,
+            installing: None,
+            unpaid: false,
+            problems,
+        };
+        let problem = |kind, at_ms, what: &str, lines: &[&str]| Problem {
+            kind,
+            at_ms,
+            what: what.to_owned(),
+            lines: lines.iter().map(ToString::to_string).collect(),
+            configuration: None,
+            service: None,
+            instance: None,
+            log: None,
+        };
+        assert_eq!(problems_block(None), "");
+        assert_eq!(problems_block(Some(&block(Vec::new()))), "");
+        assert_eq!(
+            problems_block(Some(&block(vec![
+                problem(
+                    ProblemKind::Config,
+                    1_794_727_739_999,
+                    "The config of develop does not load",
+                    &[
+                        "daemon.afk:4:3: error: unknown setting \"evrey\" for service(interval)",
+                        "jobs/ジョブ.afk:7:5: error: `sya` is not defined",
+                    ],
+                ),
+                problem(
+                    ProblemKind::Disk,
+                    1_794_727_000_000,
+                    "Disk is 94 % full",
+                    &[]
+                ),
+            ]))),
+            "\nProblems, newest first:\n\
+             \x20 2026-11-15 07:28 UTC  The config of develop does not load\n\
+             \x20   daemon.afk:4:3: error: unknown setting \"evrey\" for service(interval)\n\
+             \x20   jobs/ジョブ.afk:7:5: error: `sya` is not defined\n\
+             \x20 2026-11-15 07:16 UTC  Disk is 94 % full\n"
+        );
     }
 
     #[test]

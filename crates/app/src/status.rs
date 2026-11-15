@@ -614,6 +614,19 @@ mod tests {
             ),
             installing: None,
             unpaid: false,
+            problems: vec![afkd_wire::cloud::Problem {
+                kind: afkd_wire::cloud::ProblemKind::Plugin,
+                at_ms: 1_762_900_000_500,
+                what: "A plugin of 媒体 builds cannot be installed".to_owned(),
+                lines: vec![
+                    "plugin `@acme/jobs` could not be installed: it is not listed".to_owned(),
+                    "It keeps running the save before.".to_owned(),
+                ],
+                configuration: Some("媒体 builds".to_owned()),
+                service: None,
+                instance: None,
+                log: None,
+            }],
         };
         handle.set_cloud(Some(waiting.clone()));
         assert_eq!(
@@ -633,6 +646,16 @@ mod tests {
                           before: plugin `@acme/jobs` could not be installed: it is not listed",
                 "installing": null,
                 "unpaid": false,
+                "problems": [{
+                    "kind": "plugin",
+                    "at_ms": 1_762_900_000_500_u64,
+                    "what": "A plugin of 媒体 builds cannot be installed",
+                    "lines": [
+                        "plugin `@acme/jobs` could not be installed: it is not listed",
+                        "It keeps running the save before.",
+                    ],
+                    "configuration": "媒体 builds",
+                }],
             })
         );
         assert_eq!(

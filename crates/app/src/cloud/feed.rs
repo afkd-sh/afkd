@@ -11,6 +11,10 @@
 //! `afkd top`'s run tree reconciles a lost event by. A link that opens mid-run, after a drop or as
 //! the server restarts, is sent each run's open steps right after the lines, so the server knows
 //! where every run is without the events it missed.
+//!
+//! It holds the machine's [`Problems`] too, the list its report sends: the reporter records each
+//! failed run and each crash of a service the machine runs there, with the end of the run's output
+//! the log tap ([`tap_log`]) kept, and clears it at the instance's next run that ends ok.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
@@ -18,6 +22,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use afkd_engine::daemoncall::{DaemonReply, DaemonRequest, DaemonTarget};
+use afkd_engine::log::{LogSink, LogStream};
+use afkd_engine::logtext::sanitize_console_bytes;
 use afkd_engine::payload::Item;
 use afkd_engine::report::Reporter;
 use afkd_engine::sync::StopToken;
@@ -29,6 +35,7 @@ use afkd_wire::proto::TraceEvent;
 use afkd_wire::status::now_ms;
 
 use super::of_configuration;
+use super::problems::{Problems, RunEnd};
 
 /// The most frames a feed holds for the link; past it the oldest goes. A lines frame is whole, so
 /// a later one makes up for a dropped one, and the trace is lossy by design.
@@ -37,6 +44,13 @@ const PENDING_FRAMES: usize = 4096;
 /// The most open steps a feed holds of one run for a link's catch-up; past it the oldest goes, so
 /// the steps a run is in now stay.
 const OPEN_STEPS_HELD: usize = 256;
+
+/// The most lines of a run's output a feed keeps for its problem, should it fail.
+const TAIL_LINES: usize = 40;
+
+/// The most bytes of a run's output a feed keeps for its problem; past it the oldest lines go,
+/// and a longer line is cut to it.
+const TAIL_BYTES: usize = 8 * 1024;
 
 /// The feed the daemon's trace tap hands every run's events to, once the daemon installs one.
 static FEED: OnceLock<Arc<Feed>> = OnceLock::new();
@@ -79,6 +93,89 @@ impl TraceSink for FeedTraceSink {
             }
             None => self.inner.emit(ev),
         }
+    }
+}
+
+/// Wraps `inner`, a log sink of the service `service`, so the installed feed keeps the end of
+/// each run's output after `inner` is handed each line, or returns `inner` unchanged when no feed
+/// is installed.
+pub(crate) fn tap_log(service: &str, inner: Arc<dyn LogSink>) -> Arc<dyn LogSink> {
+    match FEED.get() {
+        Some(feed) => Arc::new(FeedLogSink {
+            service: service.to_owned(),
+            inner,
+            feed: Arc::clone(feed),
+        }),
+        None => inner,
+    }
+}
+
+/// The log tap: forwards each line to `inner` first, so the run's own record is unchanged, then
+/// hands it to the feed.
+struct FeedLogSink {
+    service: String,
+    inner: Arc<dyn LogSink>,
+    feed: Arc<Feed>,
+}
+
+impl LogSink for FeedLogSink {
+    fn write_line(&self, stream: LogStream, line: &[u8]) {
+        self.inner.write_line(stream, line);
+        self.feed.output(&self.service, line);
+    }
+
+    fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
+        self.inner.write_line_tagged(stream, line, node);
+        self.feed.output(&self.service, line);
+    }
+
+    fn try_write_line_tagged(
+        &self,
+        stream: LogStream,
+        line: &[u8],
+        node: Option<u64>,
+    ) -> std::io::Result<()> {
+        let written = self.inner.try_write_line_tagged(stream, line, node);
+        self.feed.output(&self.service, line);
+        written
+    }
+}
+
+/// The end of one run's output: its last lines, printable, the oldest first.
+#[derive(Debug, Default)]
+struct Tail {
+    lines: VecDeque<String>,
+    /// The bytes `lines` hold.
+    bytes: usize,
+}
+
+impl Tail {
+    /// Keeps each line of `chunk`, then lets the oldest go past [`TAIL_LINES`] or [`TAIL_BYTES`].
+    fn push(&mut self, chunk: &[u8]) {
+        let text = String::from_utf8_lossy(&sanitize_console_bytes(chunk)).into_owned();
+        for line in text.lines() {
+            let mut line = line.to_owned();
+            if line.len() > TAIL_BYTES {
+                let mut end = TAIL_BYTES;
+                while !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                line.truncate(end);
+            }
+            self.bytes += line.len();
+            self.lines.push_back(line);
+        }
+        while self.lines.len() > TAIL_LINES || self.bytes > TAIL_BYTES {
+            let Some(oldest) = self.lines.pop_front() else {
+                break;
+            };
+            self.bytes -= oldest.len();
+        }
+    }
+
+    /// The lines kept, joined by newlines; `None` for none.
+    fn text(&self) -> Option<String> {
+        (!self.lines.is_empty()).then(|| Vec::from(self.lines.clone()).join("\n"))
     }
 }
 
@@ -246,6 +343,11 @@ pub(crate) struct Feed {
     state: Mutex<State>,
     /// The time a line's `since_ms` is stamped with (epoch ms).
     now: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// What is wrong on the machine now, which its report sends.
+    problems: Arc<Problems>,
+    /// The end of each run's output so far, by its service's name on the machine: what a
+    /// failed run's problem holds. Apart from `state`, so a run's output never waits on a frame.
+    tails: Mutex<BTreeMap<String, Tail>>,
 }
 
 // The pending frames hold the runs' command lines; their count says enough.
@@ -272,11 +374,22 @@ impl Feed {
         Self {
             state: Mutex::new(State::default()),
             now: Box::new(now),
+            problems: Arc::new(Problems::new()),
+            tails: Mutex::new(BTreeMap::new()),
         }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tails(&self) -> MutexGuard<'_, BTreeMap<String, Tail>> {
+        self.tails.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What is wrong on the machine now.
+    pub(crate) fn problems(&self) -> &Arc<Problems> {
+        &self.problems
     }
 
     /// A machine joined: it runs nothing yet, and every service is heard of from now on.
@@ -287,11 +400,16 @@ impl Feed {
             ..State::default()
         };
         state.lines = state.frame();
+        drop(state);
+        self.tails().clear();
+        self.problems.forget_machine();
     }
 
     /// The machine left: it tells nothing more, and nothing it queued is sent.
     pub(crate) fn stop(&self) {
         *self.state() = State::default();
+        self.tails().clear();
+        self.problems.forget_machine();
     }
 
     /// Takes the machine's word on what it runs: `configurations`, and `services`, the ones its
@@ -318,6 +436,11 @@ impl Feed {
         } = &mut *state;
         entries.retain(|service, entry| entry.armed || roster.contains(service));
         state.push_lines();
+        let roster = state.roster.clone();
+        drop(state);
+        self.tails()
+            .retain(|service, _| roster.iter().any(|kept| super::of_family(service, kept)));
+        self.problems.keep_placed(&roster);
     }
 
     /// The frames a link sends as it opens, after its report, while a machine is joined: the
@@ -391,6 +514,23 @@ impl Feed {
         }
     }
 
+    /// Keeps `chunk`, output of the run in flight of `service`, at the end of its tail, for a
+    /// service the machine runs.
+    fn output(&self, service: &str, chunk: &[u8]) {
+        if self.place_of(service).is_none() {
+            return;
+        }
+        self.tails()
+            .entry(service.to_owned())
+            .or_default()
+            .push(chunk);
+    }
+
+    /// The end of the output of the run of `service` in flight or just ended.
+    fn tail(&self, service: &str) -> Option<String> {
+        self.tails().get(service).and_then(Tail::text)
+    }
+
     /// Changes `service`'s entry with `change`, handed the time, and queues the lines frame when
     /// it changed. Nothing is heard of while no machine is joined.
     fn change(&self, service: &str, change: impl FnOnce(&mut Entry, u64)) {
@@ -453,6 +593,8 @@ impl Feed {
         if let Some(frame) = state.push_lines() {
             state.starting = Some((service.to_owned(), frame));
         }
+        drop(state);
+        self.tails().remove(service);
     }
 
     fn run_item(&self, service: &str, item: &Item) {
@@ -523,16 +665,45 @@ impl Feed {
         });
     }
 
-    fn run_ended(&self, service: &str, failed: bool) {
+    /// A run of `service` ended, failed for the reason `failed` holds or ok: its line idles,
+    /// and of a service the machine runs, its instance's problem says how it failed, with the
+    /// end of its output, or goes.
+    fn run_ended(&self, service: &str, failed: Option<&str>) {
         self.change(service, |entry, now| {
-            entry.failures = if failed {
+            entry.failures = if failed.is_some() {
                 entry.failures.saturating_add(1)
             } else {
                 0
             };
             end(entry, now);
         });
-        self.state().forget_steps(service);
+        let failures = {
+            let mut state = self.state();
+            state.forget_steps(service);
+            state.entries.get(service).map_or(1, |entry| entry.failures)
+        };
+        let Some(place) = self.place_of(service) else {
+            return;
+        };
+        match failed {
+            Some(reason) => self.problems.run_failed(
+                service,
+                place,
+                RunEnd::Failed(failures),
+                reason,
+                self.tail(service),
+            ),
+            None => self.problems.run_ok(service),
+        }
+    }
+
+    /// `service` crashed for `reason`: of a service the machine runs, its instance's problem
+    /// says so, with the end of its run's output.
+    fn crashed(&self, service: &str, reason: &str) {
+        if let Some(place) = self.place_of(service) {
+            self.problems
+                .run_failed(service, place, RunEnd::Crashed, reason, self.tail(service));
+        }
     }
 
     /// Takes the trigger's word that `service` next checks in `remaining`, `None` while a check
@@ -706,12 +877,12 @@ impl Reporter for FeedReporter {
 
     fn run_ok(&self, service: &str, elapsed: Duration) {
         self.inner.run_ok(service, elapsed);
-        self.feed.run_ended(service, false);
+        self.feed.run_ended(service, None);
     }
 
     fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
         self.inner.run_failed(service, reason, elapsed);
-        self.feed.run_ended(service, true);
+        self.feed.run_ended(service, Some(reason));
     }
 
     fn agent_finished(
@@ -732,6 +903,7 @@ impl Reporter for FeedReporter {
         self.inner.service_crashed(service, reason);
         // A crashed service runs nothing more until it is armed again, which says so.
         self.feed.armed(service, false);
+        self.feed.crashed(service, reason);
     }
 
     fn service_abandoned(&self, service: &str, reason: &str) {
@@ -1777,5 +1949,172 @@ mod tests {
         }
         assert_eq!(open_steps(&live).len(), 8, "{live:#?}");
         assert_eq!(open_steps(&caught), open_steps(&live));
+    }
+
+    /// Hands `chunk` to the log tap of `service`, as its run prints it.
+    fn print(feed: &Arc<Feed>, service: &str, chunk: &str) {
+        let tap = FeedLogSink {
+            service: service.to_owned(),
+            inner: afkd_engine::testutil::RecordingSink::shared(),
+            feed: Arc::clone(feed),
+        };
+        tap.write_line_tagged(LogStream::Stdout, chunk.as_bytes(), Some(3));
+    }
+
+    /// Each problem the feed holds: its title, its configuration, service and instance, its
+    /// lines and its log.
+    type Shown = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Vec<String>,
+        Option<String>,
+    );
+
+    fn problems(feed: &Feed) -> Vec<Shown> {
+        feed.problems()
+            .list()
+            .into_iter()
+            .map(|problem| {
+                (
+                    problem.what,
+                    problem.configuration,
+                    problem.service,
+                    problem.instance,
+                    problem.lines,
+                    problem.log,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_run_is_a_problem_with_the_end_of_its_output_until_a_run_ends_ok() {
+        let (feed, reporter) = develop(noop());
+        reporter.run_started("develop/builder.0");
+        print(
+            &feed,
+            "develop/builder.0",
+            "[builder.0] $ cargo test 2>&1 | tail -40\n",
+        );
+        print(
+            &feed,
+            "develop/builder.0",
+            "\x1b[31merror\x1b[0m: 監視 \"failed\"\r\n\tat src/lib.rs:7\n",
+        );
+        reporter.run_failed(
+            "develop/builder.0",
+            "exit 1 in `cargo test`",
+            Duration::from_secs(9),
+        );
+        let failed = |what: &str, log: &str| {
+            (
+                what.to_owned(),
+                Some("develop".to_owned()),
+                Some("builder".to_owned()),
+                Some("builder.0".to_owned()),
+                vec!["exit 1 in `cargo test`".to_owned()],
+                Some(log.to_owned()),
+            )
+        };
+        assert_eq!(
+            problems(&feed),
+            [failed(
+                "builder.0 failed",
+                "[builder.0] $ cargo test 2>&1 | tail -40\nerror: 監視 \"failed\"\n at src/lib.rs:7"
+            )],
+            "the output is printable, line by line"
+        );
+
+        // A second run in a row fails: its own output only.
+        reporter.run_started("develop/builder.0");
+        print(&feed, "develop/builder.0", "[builder.0] $ cargo test\n");
+        reporter.run_failed(
+            "develop/builder.0",
+            "exit 1 in `cargo test`",
+            Duration::ZERO,
+        );
+        assert_eq!(
+            problems(&feed),
+            [failed("builder.0 failed twice", "[builder.0] $ cargo test")]
+        );
+
+        reporter.run_started("develop/builder.0");
+        reporter.run_ok("develop/builder.0", Duration::ZERO);
+        assert_eq!(problems(&feed), Vec::<Shown>::new(), "a run that ends ok");
+    }
+
+    #[test]
+    fn the_tail_keeps_the_last_forty_lines_within_eight_kib() {
+        let (feed, reporter) = develop(noop());
+        reporter.run_started("develop/triage");
+        for n in 0..50 {
+            print(&feed, "develop/triage", &format!("[triage] ジョブ {n}\n"));
+        }
+        let log = feed.tail("develop/triage").expect("a tail");
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), TAIL_LINES);
+        assert_eq!(lines[0], "[triage] ジョブ 10");
+        assert_eq!(lines[39], "[triage] ジョブ 49");
+
+        // A line past the bound is cut to it at a character's edge, and nothing before stays.
+        print(&feed, "develop/triage", &format!("{}\n", "監".repeat(3000)));
+        let log = feed.tail("develop/triage").expect("a tail");
+        assert!(log.len() <= TAIL_BYTES, "{}", log.len());
+        assert_eq!(log, "監".repeat(TAIL_BYTES / 3));
+        print(&feed, "develop/triage", "[triage] done\n");
+        let log = feed.tail("develop/triage").expect("a tail");
+        assert_eq!(
+            log, "[triage] done",
+            "the cut line no longer fits beside it"
+        );
+    }
+
+    #[test]
+    fn a_crash_is_a_problem_until_its_instances_next_run_ends_ok() {
+        let (feed, reporter) = develop(noop());
+        reporter.run_started("develop/triage");
+        print(&feed, "develop/triage", "[triage] claiming ENG-1718\n");
+        // The drive's fault, then the join's, as the supervisor reports a crash.
+        for _ in 0..2 {
+            reporter.service_crashed("develop/triage", "init failed — 失败\nboard unreachable");
+        }
+        assert_eq!(
+            problems(&feed),
+            [(
+                "triage crashed".to_owned(),
+                Some("develop".to_owned()),
+                Some("triage".to_owned()),
+                Some("triage".to_owned()),
+                vec![
+                    "init failed — 失败".to_owned(),
+                    "board unreachable".to_owned()
+                ],
+                Some("[triage] claiming ENG-1718".to_owned()),
+            )]
+        );
+        reporter.service_armed("develop/triage");
+        reporter.run_started("develop/triage");
+        reporter.run_ok("develop/triage", Duration::ZERO);
+        assert_eq!(problems(&feed), Vec::<Shown>::new());
+    }
+
+    #[test]
+    fn a_run_of_a_service_the_machine_does_not_run_is_no_problem_and_keeps_no_tail() {
+        let (feed, reporter) = develop(noop());
+        reporter.run_started("ops/builder");
+        print(&feed, "ops/builder", "[builder] 運用\n");
+        reporter.run_failed("ops/builder", "exit 1", Duration::ZERO);
+        reporter.service_crashed("ops/builder", "init failed");
+        assert_eq!(problems(&feed), Vec::<Shown>::new());
+        assert_eq!(feed.tail("ops/builder"), None);
+
+        // A reload that no longer places a failed service drops its problem.
+        reporter.run_started("develop/triage");
+        reporter.run_failed("develop/triage", "exit 1", Duration::ZERO);
+        assert_eq!(problems(&feed).len(), 1);
+        feed.place(&names(&["develop"]), &names(&["develop/builder.0"]));
+        assert_eq!(problems(&feed), Vec::<Shown>::new());
     }
 }

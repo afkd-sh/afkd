@@ -217,10 +217,16 @@ fn start_daemon(home: &Path) -> Daemon {
     start_daemon_with_env(home, &[])
 }
 
-/// Starts a daemon under `home` with each `(name, value)` of `env` set, and waits for its control
-/// socket.
+/// What the disk holding the runs stands for in a debug build's daemon, `"<free> <total>"` in
+/// bytes: room enough, so a test's own disk filling up adds no problem to the machine's report.
+const ROOMY_DISK: &str = "100000000000 200000000000";
+
+/// Starts a daemon under `home` with each `(name, value)` of `env` set, its disk roomy unless
+/// `env` says otherwise, and waits for its control socket.
 fn start_daemon_with_env(home: &Path, env: &[(&str, &str)]) -> Daemon {
-    let daemon = spawn_headless_with_env(home, &[], env);
+    let mut env = env.to_vec();
+    env.insert(0, ("AFKD_TEST_DISK_USE", ROOMY_DISK));
+    let daemon = spawn_headless_with_env(home, &[], &env);
     assert!(
         wait_for(&socket_path(home), BUDGET),
         "the daemon never bound its control socket"
@@ -2078,7 +2084,7 @@ fn cloud_rows(home: &Path) -> String {
 
 /// The last report the machine sent `server`, as JSON; `null` before any.
 fn last_report(server: &CloudLink) -> serde_json::Value {
-    server.faults().pop().unwrap_or_default()
+    server.problems().pop().unwrap_or_default()
 }
 
 #[test]
@@ -2238,11 +2244,40 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
             "\nDaemon        runs develop  machine 1 of 1; {fault}\n"
         ))
     });
-    // The server is told the same line status.json holds, for the machine's row.
-    eventually_logged(home.path(), "the server is told the fault", || {
-        last_report(&server)["fault"] == cloud_block(home.path())["fault"]
+    // The server is told the plugin's refusal, as the line status.json holds says it, for the
+    // machine's row, and status.json lists the same problems.
+    let refusal = format!(
+        "plugin `@acme/notes` could not be installed: no plugin named `@acme/notes` is listed in \
+         the index at {}",
+        first.url
+    );
+    eventually_logged(home.path(), "the server is told the plugin", || {
+        last_report(&server)["problems"][0]["kind"] == "plugin"
     });
-    assert_eq!(last_report(&server), serde_json::json!({ "fault": fault }));
+    let report = last_report(&server);
+    assert_eq!(
+        report["problems"].as_array().map(Vec::len),
+        Some(1),
+        "{report}"
+    );
+    let problem = &report["problems"][0];
+    assert_eq!(problem["what"], "A plugin of develop cannot be installed");
+    assert_eq!(problem["configuration"], "develop");
+    assert_eq!(
+        problem["lines"],
+        serde_json::json!([refusal, "It keeps running the save before."])
+    );
+    assert!(fault.ends_with(&refusal), "{fault}");
+    eventually_logged(home.path(), "status.json lists the same problems", || {
+        cloud_block(home.path())["problems"] == report["problems"]
+    });
+    eventually_logged(home.path(), "afkd cloud lists the problem", || {
+        cloud_rows(home.path()).contains(&format!(
+            "\nProblems, newest first:\n  {}  A plugin of develop cannot be installed\n    \
+             {refusal}\n    It keeps running the save before.\n",
+            minute_of(problem)
+        ))
+    });
     drain(daemon);
 
     // Restarted, against an index that lists it, the machine is sent the same configuration
@@ -2263,7 +2298,7 @@ fn a_plugin_that_cannot_be_fetched_is_named_and_the_config_before_keeps_running(
         cloud_block(home.path())["fault"].is_null()
     });
     eventually_logged(home.path(), "the server is told it is gone", || {
-        last_report(&server) == serde_json::json!({ "fault": null })
+        last_report(&server) == serde_json::json!({ "problems": [] })
     });
     drain(daemon);
 }
@@ -3110,5 +3145,389 @@ fn a_frame_the_daemon_does_not_read_keeps_its_link() {
     server.push(&service_frame(3, "develop", "jobs.writer", "stop"));
     assert_eq!(answer_to(home, &server, 3), answered(3, "done", "stopped"));
     assert_eq!(server.upgrades(), 1, "the call dropped the link");
+    drain(daemon);
+}
+
+// --- what is wrong on a joined machine goes to its server ---
+
+/// The minute `problem` dates from, as `afkd cloud` writes it.
+fn minute_of(problem: &serde_json::Value) -> String {
+    afkd_system::wallclock::utc_minute(problem["at_ms"].as_u64().expect("a problem's time"))
+}
+
+/// The problems of the last report the machine sent `server`, `[]` before any.
+fn last_problems(server: &CloudLink) -> Vec<serde_json::Value> {
+    last_report(server)["problems"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// A configuration's `daemon.afk` saved with two errors: its ticker's interval names nothing,
+/// and its run calls a member `afkd` does not have.
+const CLOUD_TWO_ERRORS: &str = r#"import "afkd"; import "svc:interval"
+
+// @MARKER@ — 監視, saved broken
+cloud_ticker :: service(interval) {
+  every    soon
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    afkd.set_capacty("heavy", 2)
+  }
+}
+"#;
+
+/// The headline `afkd validate` heads each finding of `text`, a whole config, with, as a home
+/// holding it prints them.
+fn validated(text: &str) -> String {
+    let home = dir_with_config(text);
+    let out = run_subcommand(home.path(), "validate");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+#[test]
+fn a_config_error_shows_with_its_file_and_line_in_the_report_and_afkd_cloud_until_a_fixing_save() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let good = frame(
+        home.path(),
+        &[(
+            "develop",
+            &[("daemon.afk", CLOUD_DAEMON), ("jobs/jobs.afk", CLOUD_JOBS)],
+        )],
+    );
+    server.set(&good);
+    let daemon = start_daemon(home.path());
+    eventually_logged(home.path(), "the configuration runs", || {
+        !lines(home.path(), "cloud-ticks").is_empty()
+    });
+    eventually_logged(home.path(), "the server is told nothing is wrong", || {
+        last_report(&server) == serde_json::json!({ "problems": [] })
+    });
+
+    // A save with two errors: the report heads each as `afkd validate` heads it, and the
+    // config before keeps running.
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afk", CLOUD_TWO_ERRORS)])],
+    ));
+    eventually_logged(
+        home.path(),
+        "the server is told the config's errors",
+        || {
+            last_problems(&server)
+                .first()
+                .is_some_and(|problem| problem["kind"] == "config")
+        },
+    );
+    let problems = last_problems(&server);
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    let problem = &problems[0];
+    assert_eq!(problem["what"], "The config of develop does not load");
+    assert_eq!(problem["configuration"], "develop");
+    let found: Vec<&str> = problem["lines"]
+        .as_array()
+        .expect("its lines")
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert_eq!(found.len(), 3, "{found:#?}");
+    assert!(found[0].starts_with("daemon.afk:5:"), "{found:#?}");
+    assert!(found[1].starts_with("daemon.afk:9:"), "{found:#?}");
+    assert_eq!(found[2], "It keeps running the save before.");
+    let validate = validated(&fill(home.path(), CLOUD_TWO_ERRORS));
+    for finding in &found[..2] {
+        assert!(finding.contains(": error: "), "{finding}");
+        assert!(
+            validate.contains(finding),
+            "afkd validate heads no finding `{finding}`:\n{validate}"
+        );
+    }
+    eventually_logged(home.path(), "status.json lists the same problems", || {
+        cloud_block(home.path())["problems"] == serde_json::json!(problems)
+    });
+    let rows = cloud_rows(home.path());
+    assert!(
+        rows.contains(&format!(
+            "\nProblems, newest first:\n  {}  The config of develop does not load\n    {}\n    \
+             {}\n    It keeps running the save before.\n",
+            minute_of(problem),
+            found[0],
+            found[1]
+        )),
+        "{rows}"
+    );
+
+    // A save that fixes it: the report is empty again, and so is `afkd cloud`'s list.
+    server.set(&good.replace("cloud-ticks", "cloud-ticks-2"));
+    eventually_logged(home.path(), "the fixing save runs", || {
+        !lines(home.path(), "cloud-ticks-2").is_empty()
+    });
+    eventually_logged(home.path(), "the server is told it is gone", || {
+        last_report(&server) == serde_json::json!({ "problems": [] })
+    });
+    eventually_logged(home.path(), "afkd cloud lists no problem", || {
+        let rows = cloud_rows(home.path());
+        rows.contains("\nDaemon ") && !rows.contains("Problems")
+    });
+    drain(daemon);
+    assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_installed_plugin_that_does_not_load_shows_until_a_save_loads_with_it_mended() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let saved = |ticks: &str| {
+        frame(
+            home.path(),
+            &[(
+                "develop",
+                &[
+                    ("daemon.afk", &CLOUD_DAEMON.replace("cloud-ticks", ticks)),
+                    ("jobs/jobs.afk", CLOUD_JOBS),
+                ],
+            )],
+        )
+    };
+    server.set(&saved("cloud-ticks"));
+    let daemon = start_daemon(home.path());
+    eventually_logged(home.path(), "the configuration runs", || {
+        !lines(home.path(), "cloud-ticks").is_empty()
+    });
+
+    // An installed plugin's manifest stops parsing: the next save cannot load.
+    let manifest = manifest_path(home.path(), "@acme/broken");
+    fs::create_dir_all(manifest.parent().expect("its dir")).expect("mk the plugin's dir");
+    fs::write(&manifest, "name = \"@acme/broken\nversion = \n").expect("plant a broken manifest");
+    server.set(&saved("cloud-ticks-2"));
+    let prefix = format!("plugin manifest: {}: ", manifest.display());
+    eventually_logged(home.path(), "the server is told the manifest", || {
+        last_problems(&server).first().is_some_and(|problem| {
+            problem["kind"] == "config"
+                && problem["lines"][0]
+                    .as_str()
+                    .is_some_and(|line| line.starts_with(&prefix))
+        })
+    });
+    let problem = last_problems(&server)[0].clone();
+    assert_eq!(problem["what"], "The config of develop does not load");
+    assert!(
+        cloud_rows(home.path()).contains(problem["lines"][0].as_str().expect("its line")),
+        "{}",
+        cloud_rows(home.path())
+    );
+
+    // The plugin mended, a save loads, and the problem goes.
+    fs::remove_dir_all(manifest.parent().expect("its dir")).expect("remove the plugin");
+    server.set(&saved("cloud-ticks-3"));
+    eventually_logged(home.path(), "the save runs", || {
+        !lines(home.path(), "cloud-ticks-3").is_empty()
+    });
+    eventually_logged(home.path(), "the server is told it is gone", || {
+        last_report(&server) == serde_json::json!({ "problems": [] })
+    });
+    drain(daemon);
+}
+
+/// A configuration whose `flaky`, run by hand, prints a line, then fails until the file
+/// `cloud-fixed` is there.
+const CLOUD_FLAKY: &str = r#"import "afkd"; import "svc:interval"
+
+// @MARKER@ — 失败 until cloud-fixed is there
+flaky :: service(interval) {
+  every    1h
+  work_dir "@HOME@"
+
+  on_run proc(run: afkd.Run) {
+    $ sh -c "echo flaky-output-9c1e 監視; test -e cloud-fixed"
+  }
+}
+"#;
+
+/// Runs `develop/flaky` by hand under `home`, as `afkd run` does.
+fn run_flaky(home: &Path) {
+    let run = run_subcommand_args(home, &["run", "develop/flaky"]);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+/// The run problem of `flaky` among `problems`, if there is one.
+fn flaky_problem(problems: &[serde_json::Value]) -> Option<serde_json::Value> {
+    problems
+        .iter()
+        .find(|problem| problem["kind"] == "run" && problem["instance"] == "flaky")
+        .cloned()
+}
+
+#[test]
+fn a_failed_run_shows_with_its_service_and_output_until_a_run_of_it_ends_ok() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afk", CLOUD_FLAKY)])],
+    ));
+    let daemon = start_daemon(home.path());
+    eventually_sent(home.path(), &server, "flaky is listed", || {
+        server
+            .lines()
+            .iter()
+            .any(|frame| line_of(frame, "flaky")["state"] == "idle")
+    });
+
+    run_flaky(home.path());
+    eventually_sent(
+        home.path(),
+        &server,
+        "the server is told the failed run",
+        || flaky_problem(&last_problems(&server)).is_some(),
+    );
+    let problem = flaky_problem(&last_problems(&server)).expect("just seen");
+    assert_eq!(problem["what"], "flaky failed");
+    assert_eq!(
+        (&problem["configuration"], &problem["service"]),
+        (&serde_json::json!("develop"), &serde_json::json!("flaky"))
+    );
+    assert!(
+        problem["lines"]
+            .as_array()
+            .is_some_and(|lines| !lines.is_empty()),
+        "{problem}"
+    );
+    let log = problem["log"].as_str().expect("the end of its output");
+    assert!(log.contains("flaky-output-9c1e 監視"), "{log}");
+    eventually_logged(home.path(), "afkd cloud lists it", || {
+        cloud_rows(home.path()).contains(&format!("  {}  flaky failed\n", minute_of(&problem)))
+    });
+    // status.json lists it without its output.
+    let listed = flaky_problem(
+        cloud_block(home.path())["problems"]
+            .as_array()
+            .expect("a list"),
+    )
+    .expect("status.json lists it");
+    assert!(listed.get("log").is_none(), "{listed}");
+
+    // A second failure says so; a run that ends ok clears it.
+    run_flaky(home.path());
+    eventually_sent(
+        home.path(),
+        &server,
+        "the server is told it failed twice",
+        || {
+            flaky_problem(&last_problems(&server))
+                .is_some_and(|problem| problem["what"] == "flaky failed twice")
+        },
+    );
+    fs::write(home.path().join("cloud-fixed"), "").expect("fix the service");
+    run_flaky(home.path());
+    eventually_sent(
+        home.path(),
+        &server,
+        "the server is told it is gone",
+        || last_report(&server) == serde_json::json!({ "problems": [] }),
+    );
+    drain(daemon);
+    assert_eq!(files_holding(home.path(), MARKER), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_disk_past_its_limit_shows_in_the_first_report_and_afkd_cloud() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    let daemon = start_daemon_with_env(
+        home.path(),
+        &[("AFKD_TEST_DISK_USE", "1000000000 20000000000")],
+    );
+    eventually_logged(home.path(), "the machine reports", || {
+        !server.problems().is_empty()
+    });
+    let first = server.problems()[0].clone();
+    let line = format!(
+        "{} has 1.0 GB left. A build stops when it runs out.",
+        state_dir(home.path()).display()
+    );
+    assert_eq!(
+        first["problems"],
+        serde_json::json!([{
+            "kind": "disk",
+            "at_ms": first["problems"][0]["at_ms"],
+            "what": "Disk is 95 % full",
+            "lines": [line],
+        }]),
+        "{first}"
+    );
+    eventually_logged(home.path(), "afkd cloud lists it", || {
+        cloud_rows(home.path()).contains(&format!(
+            "\nProblems, newest first:\n  {}  Disk is 95 % full\n    {line}\n",
+            minute_of(&first["problems"][0])
+        ))
+    });
+    drain(daemon);
+}
+
+#[test]
+fn a_run_that_fails_while_the_link_is_down_reaches_the_server_once_it_is_back() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let home = joined_home(server.base_url());
+    server.set(&frame(
+        home.path(),
+        &[("develop", &[("daemon.afk", CLOUD_FLAKY)])],
+    ));
+    let daemon = start_daemon(home.path());
+    eventually_sent(home.path(), &server, "flaky is listed", || {
+        server
+            .lines()
+            .iter()
+            .any(|frame| line_of(frame, "flaky")["state"] == "idle")
+    });
+
+    // Cut off, the machine fails a run: nothing can tell the server.
+    server.unreachable(true);
+    eventually_logged(home.path(), "the link is waiting", || {
+        cloud_block(home.path())["link"] == "waiting"
+    });
+    run_flaky(home.path());
+    eventually_logged(home.path(), "the machine holds the failed run", || {
+        cloud_block(home.path())["problems"]
+            .as_array()
+            .is_some_and(|problems| flaky_problem(problems).is_some())
+    });
+    let held = server.frames().len();
+    assert!(
+        flaky_problem(&last_problems(&server)).is_none(),
+        "told while cut off"
+    );
+
+    // Back, the first report on the new link holds it, dated before the link came back.
+    let back = now_ms();
+    server.unreachable(false);
+    eventually_sent(home.path(), &server, "a report on the new link", || {
+        server.frames()[held..]
+            .iter()
+            .any(|text| text.starts_with("{\"problems\""))
+    });
+    let first: serde_json::Value = server.frames()[held..]
+        .iter()
+        .find(|text| text.starts_with("{\"problems\""))
+        .map(|text| serde_json::from_str(text).expect("a report"))
+        .expect("just seen");
+    let problem = flaky_problem(first["problems"].as_array().expect("a list"))
+        .expect("the first report on the new link holds the failed run");
+    assert_eq!(problem["what"], "flaky failed");
+    assert!(
+        problem["at_ms"].as_u64().is_some_and(|at| at < back),
+        "{problem} is dated before {back}"
+    );
     drain(daemon);
 }

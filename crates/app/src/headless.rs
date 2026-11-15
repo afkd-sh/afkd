@@ -79,6 +79,8 @@ enum Wake {
         /// What it heard.
         event: LinkEvent,
     },
+    /// What is wrong on the machine changed, so its status says so.
+    Problems,
     /// A joined daemon's install of a configuration's plugins ended.
     Installed {
         /// The generation of the link whose machine asked for it.
@@ -128,6 +130,18 @@ pub fn run_headless(
             DaemonLog::start(&state, format, Arc::new(SystemLogClock::new()))
         }),
     );
+
+    // What a joined machine tells its server besides its report: the feed folds the runs'
+    // lifecycle from a reporter between the host and the pool controller, and is handed every
+    // run's trace and output by the taps each service's build installs. Installed always, since a
+    // reload may join the machine; it tells nothing until a machine starts it. It holds what is
+    // wrong on the machine, so every error the log records from here on is among it.
+    let feed = Arc::new(Feed::new());
+    crate::cloud::feed::install(&feed);
+    {
+        let problems = Arc::clone(feed.problems());
+        daemon.on_error(move |text| problems.daemon_error(text));
+    }
 
     // A panicking daemon must not die silently: record the panic too, chaining the default
     // hook.
@@ -291,12 +305,6 @@ pub fn run_headless(
         }
     };
 
-    // What a joined machine tells its server besides its report: the feed folds the runs'
-    // lifecycle from a reporter between the host and the pool controller, and is handed every
-    // run's trace by the tap each service's build installs. Installed always, since a reload may
-    // join the machine; it tells nothing until a machine starts it.
-    let feed = Arc::new(Feed::new());
-    crate::cloud::feed::install(&feed);
     let observer: Arc<dyn Reporter> = Arc::new(FeedReporter::new(observer, Arc::clone(&feed)));
 
     // The pool controller decorates `observer`, between the feed and `build_first`, so every
@@ -423,8 +431,15 @@ pub fn run_headless(
         Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
     let groups = Arc::clone(&process_groups);
 
-    // The supervisor's drain and each SIGHUP wake the main thread, which blocks on it.
+    // The supervisor's drain and each SIGHUP wake the main thread, which blocks on it, and so
+    // does each change of what is wrong on the machine, so its status follows.
     let (wake_tx, wake_rx) = mpsc::channel::<Wake>();
+    {
+        let wake = wake_tx.clone();
+        feed.problems().on_change(move || {
+            let _ = wake.send(Wake::Problems);
+        });
+    }
 
     // Its console diagnostics go straight to stderr: no alternate screen to protect.
     let handle = {
@@ -518,6 +533,24 @@ pub fn run_headless(
         }
     };
     let connect = joined.and_then(|_| link_connector(&daemon));
+    // The disk holding a joined machine's runs, measured from the first time it joins.
+    let state_dir = afkd_wire::paths::state_dir();
+    let disk_stop = StopToken::new();
+    let mut disk_watch = None;
+    let watch_disk = |watch: &mut Option<thread::JoinHandle<()>>| {
+        if let (None, Some(dir)) = (&watch, &state_dir) {
+            *watch = Some(crate::cloud::problems::watch_disk(
+                Arc::clone(feed.problems()),
+                dir.clone(),
+                crate::cloud::problems::disk_use,
+                Arc::new(SystemClock),
+                disk_stop.clone(),
+            ));
+        }
+    };
+    if joined.is_some() {
+        watch_disk(&mut disk_watch);
+    }
     let mut generation = 0;
     let mut machine = joined.map(|membership| {
         Machine::start(
@@ -532,7 +565,6 @@ pub fn run_headless(
 
     // Every reload, the machine's files or a configuration, goes through one closure. A
     // configuration's runs are kept under the state dir.
-    let state_dir = afkd_wire::paths::state_dir();
     let mut reload = |source: ConfigSource<'_>| {
         headless_reload(
             source,
@@ -600,6 +632,7 @@ pub fn run_headless(
                             old.leave(&side);
                         }
                         generation += 1;
+                        watch_disk(&mut disk_watch);
                         machine = Some(Machine::start(
                             membership,
                             generation,
@@ -635,7 +668,7 @@ pub fn run_headless(
                     machine.on_installed(generation, ticket, results, &mut side);
                 }
             }
-            None => {}
+            Some(Wake::Problems) | None => {}
         }
         if let Some(machine) = &mut machine {
             machine.settle(&mut side);
@@ -643,6 +676,10 @@ pub fn run_headless(
     }
     // The link goes before the drain completes, so no assignment lands on a stopping daemon.
     drop(machine);
+    disk_stop.stop();
+    if let Some(watch) = disk_watch {
+        let _ = watch.join();
+    }
 
     let shutdown = handle.join().unwrap_or(Shutdown::Graceful);
 
@@ -832,7 +869,7 @@ fn headless_reload(
             let read = sent.iter().map(|(name, configuration)| {
                 log_detail(&format!("configuration {name}: config from {server}"));
                 let new = match refused.get(name) {
-                    Some(why) => Err(why.clone()),
+                    Some(lines) => Err(lines.clone()),
                     None => configurations::prepare(
                         name,
                         &configuration.files,

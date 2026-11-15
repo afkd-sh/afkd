@@ -5,13 +5,13 @@
 //! in one reads that one again and leaves the others running unread, and one the machine was
 //! taken out of lets its runs finish and goes while the others run on. A configuration that
 //! imports a plugin the machine lacks installs it first, while the config before it keeps
-//! running. Why a configuration's config does not run goes back over the link, for the
-//! machine's row, and so does what each instance it runs is doing and each run's trace, through
-//! its [`feed`]. The server may ask it to start, stop or restart a configuration's service: it
-//! does so to the copies it runs of that service alone, as `afkd start`, `afkd stop` and `afkd
-//! restart` do on the control socket, and answers whether it did. An organization not paid for
-//! runs nothing: its machine drains, then removes the plugins it installed for the
-//! configurations.
+//! running. Why a configuration's config does not run goes back over the link among the
+//! machine's [`problems`], for its rows, and so does what each instance it runs is doing and each
+//! run's trace, through its [`feed`]. The server may ask it to start, stop or restart a
+//! configuration's service: it does so to the copies it runs of that service alone, as `afkd
+//! start`, `afkd stop` and `afkd restart` do on the control socket, and answers whether it did.
+//! An organization not paid for runs nothing: its machine drains, then removes the plugins it
+//! installed for the configurations.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -23,7 +23,7 @@ use afkd_engine::control::{LifecycleOutcome, QUIT_REFUSAL};
 use afkd_lang::{fold_name, instance_base, unqualified};
 use afkd_wire::cloud::{
     Answer, AnswerFrame, Assignment, CloudInstall, CloudStatus, Configuration, LinkState,
-    Membership, Said, ServiceCall, ServiceVerb,
+    Membership, ProblemKind, Said, ServiceCall, ServiceVerb,
 };
 use afkd_wire::status::now_ms;
 
@@ -31,10 +31,12 @@ use crate::configurations::ConfigurationFault;
 
 use self::feed::Feed;
 use self::link::{Link, LinkEvent};
+use self::problems::ConfigurationProblem;
 use self::transport::Connect;
 
 pub(crate) mod feed;
 pub(crate) mod link;
+pub(crate) mod problems;
 pub(crate) mod transport;
 
 /// Where a reload reads its config.
@@ -51,9 +53,10 @@ pub(crate) enum ConfigSource<'a> {
         /// The configurations that run on as they do, their files not read again: each keeps
         /// the config it runs, if it has one.
         unchanged: &'a BTreeSet<String>,
-        /// Of those read, the ones that do not run whatever their files say, and why: each
-        /// keeps its last good config, if it has one.
-        refused: &'a BTreeMap<String, String>,
+        /// Of those read, the ones that do not run whatever their files say, and why, one line
+        /// per plugin they import that is not installed: each keeps its last good config, if it
+        /// has one.
+        refused: &'a BTreeMap<String, Vec<String>>,
     },
     /// No config: a joined machine in no configuration, which runs nothing.
     Nothing(&'a Membership),
@@ -228,6 +231,40 @@ struct Waiting {
     plugins: Vec<String>,
 }
 
+/// Why one configuration's config does not run as it was sent: the line that says so, naming
+/// it, and what the machine reports of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fault {
+    /// The line `status.json`'s `fault` holds of it.
+    line: String,
+    /// What it reports to the server.
+    problem: ConfigurationProblem,
+}
+
+impl Fault {
+    /// The fault of configuration `name`, of `kind`, for `why`, the line's reason, and `lines`,
+    /// each reason the machine reports: a save whose last good config is `kept` running says it
+    /// runs the one before.
+    fn new(name: &str, kind: ProblemKind, why: &str, lines: Vec<String>, kept: bool) -> Self {
+        Self {
+            line: fault_of(name, why, kept),
+            problem: ConfigurationProblem { kind, lines, kept },
+        }
+    }
+
+    /// The fault of configuration `name` refused for the plugins it imports, each line of
+    /// `lines` one plugin's.
+    fn of_plugins(name: &str, lines: &[String], kept: bool) -> Self {
+        Self::new(
+            name,
+            ProblemKind::Plugin,
+            &lines.join("; "),
+            lines.to_vec(),
+            kept,
+        )
+    }
+}
+
 /// A joined daemon's cloud side: its membership, the link and where it stands, the feed of what it
 /// tells the server besides its report, the last assignment the server sent, the files and share
 /// each configuration was applied with and the ones whose config runs, the configurations
@@ -267,8 +304,8 @@ pub(crate) struct Machine {
     install: Option<Install>,
     /// The last install ticket handed out.
     tickets: u64,
-    /// Each configuration whose config does not run as sent, and the line that says why.
-    faults: BTreeMap<String, String>,
+    /// Each configuration whose config does not run as sent, and why.
+    faults: BTreeMap<String, Fault>,
     /// Whether the last frame said the organization is not paid for.
     unpaid: bool,
     /// The plugins installed for the configurations whose removal was refused since the
@@ -364,6 +401,17 @@ impl Machine {
                     plugins: waiting.plugins.clone(),
                 }),
             unpaid: self.unpaid,
+            // The runs' output stays out of the status file; the server is sent it.
+            problems: self
+                .feed
+                .problems()
+                .list()
+                .into_iter()
+                .map(|problem| afkd_wire::cloud::Problem {
+                    log: None,
+                    ..problem
+                })
+                .collect(),
         }
     }
 
@@ -373,7 +421,7 @@ impl Machine {
         (!self.faults.is_empty()).then(|| {
             self.faults
                 .values()
-                .map(String::as_str)
+                .map(|fault| fault.line.as_str())
                 .collect::<Vec<_>>()
                 .join("; ")
         })
@@ -463,12 +511,10 @@ impl Machine {
             });
         };
         if !self.running.contains(&configuration) {
-            refuse(
-                self.faults
-                    .get(&configuration)
-                    .cloned()
-                    .unwrap_or_else(|| format!("this machine does not run {configuration}")),
-            );
+            refuse(self.faults.get(&configuration).map_or_else(
+                || format!("this machine does not run {configuration}"),
+                |fault| fault.line.clone(),
+            ));
             return;
         }
         let live = daemon.live();
@@ -743,9 +789,9 @@ impl Machine {
             // it runs, and the same files sent again are not read again.
             let faults = refused
                 .iter()
-                .map(|(name, why)| {
-                    let line = fault_of(name, why, self.running.contains(name));
-                    (name.clone(), line)
+                .map(|(name, lines)| {
+                    let fault = Fault::of_plugins(name, lines, self.running.contains(name));
+                    (name.clone(), fault)
                 })
                 .collect();
             for name in &reading {
@@ -797,6 +843,8 @@ impl Machine {
                 }
                 Err(why) => {
                     let line = format!("cloud: {plugin} could not be removed: {why}");
+                    // A note is no error the daemon log's own records name, so it is told here.
+                    self.feed.problems().daemon_error(&line);
                     self.kept.insert(plugin);
                     line
                 }
@@ -826,7 +874,7 @@ impl Machine {
         &mut self,
         frame: &Assignment,
         reading: &[String],
-        refused: &BTreeMap<String, String>,
+        refused: &BTreeMap<String, Vec<String>>,
         daemon: &mut dyn Daemon,
     ) {
         let configurations: BTreeMap<String, Configuration> = reading
@@ -858,8 +906,10 @@ impl Machine {
                 let faults = reading
                     .iter()
                     .map(|name| {
-                        let line = fault_of(name, &why, self.running.contains(name));
-                        (name.clone(), line)
+                        let kept = self.running.contains(name);
+                        let lines = vec![why.clone()];
+                        let fault = Fault::new(name, ProblemKind::Config, &why, lines, kept);
+                        (name.clone(), fault)
                     })
                     .collect();
                 self.fail(reading, faults, daemon);
@@ -898,10 +948,23 @@ impl Machine {
             self.applied.remove(name);
         }
         self.applied.extend(configurations);
+        // A configuration refused for a plugin keeps that word; the reload's own is its config's.
         let faults = applied
             .faults
-            .iter()
-            .map(|(name, fault)| (name.clone(), fault_of(name, &fault.why, fault.kept)))
+            .into_iter()
+            .map(|(name, fault)| {
+                let fault = match refused.get(&name) {
+                    Some(lines) => Fault::of_plugins(&name, lines, fault.kept),
+                    None => Fault::new(
+                        &name,
+                        ProblemKind::Config,
+                        &fault.why,
+                        fault.lines,
+                        fault.kept,
+                    ),
+                };
+                (name, fault)
+            })
             .collect();
         self.fail(reading, faults, daemon);
         for service in &applied.autostart {
@@ -955,7 +1018,7 @@ impl Machine {
         frame: &Assignment,
         names: &[String],
         daemon: &dyn Daemon,
-    ) -> (Vec<String>, BTreeMap<String, String>) {
+    ) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
         let missing: BTreeMap<&String, Vec<String>> = names
             .iter()
             .filter_map(|name| Some((name, frame.configurations.get(name)?)))
@@ -1029,7 +1092,7 @@ impl Machine {
                         _ => format!("plugin `{plugin}` is not installed"),
                     })
                     .collect();
-                (name.clone(), why.join("; "))
+                (name.clone(), why)
             })
             .collect();
         let reading = names
@@ -1040,11 +1103,11 @@ impl Machine {
         (reading, refused)
     }
 
-    /// Records that the configurations in `faults` do not run, each for the line it holds, and
-    /// says so; every other configuration `read` runs, and the word on each one not read stands.
-    fn fail(&mut self, read: &[String], faults: BTreeMap<String, String>, daemon: &dyn Daemon) {
-        for line in faults.values() {
-            daemon.note(&format!("cloud: {line}"));
+    /// Records that the configurations in `faults` do not run, each for its fault, and says so;
+    /// every other configuration `read` runs, and the word on each one not read stands.
+    fn fail(&mut self, read: &[String], faults: BTreeMap<String, Fault>, daemon: &dyn Daemon) {
+        for fault in faults.values() {
+            daemon.note(&format!("cloud: {}", fault.line));
         }
         let mut standing = self.faults.clone();
         standing.retain(|name, _| !read.contains(name));
@@ -1052,13 +1115,15 @@ impl Machine {
         self.fault_to(standing);
     }
 
-    /// Sets the configurations whose config does not run and why, and reports the lines to the
-    /// server, which shows them on the machine's row; the link sends only a change.
-    fn fault_to(&mut self, faults: BTreeMap<String, String>) {
+    /// Sets the configurations whose config does not run and why, and makes them the machine's
+    /// configuration problems, which the link reports to the server for the machine's rows.
+    fn fault_to(&mut self, faults: BTreeMap<String, Fault>) {
         self.faults = faults;
-        if let Some(link) = &self.link {
-            link.report(self.fault_line());
-        }
+        self.feed.problems().set_configurations(
+            self.faults
+                .iter()
+                .map(|(name, fault)| (name.clone(), fault.problem.clone())),
+        );
     }
 }
 
@@ -1393,7 +1458,9 @@ mod tests {
                     let call = runs
                         .iter()
                         .map(|name| match (configurations.get(name), refused.get(name)) {
-                            (_, Some(why)) => format!("refuse configuration {name}: {why}"),
+                            (_, Some(why)) => {
+                                format!("refuse configuration {name}: {}", why.join("; "))
+                            }
                             (Some(configuration), None) => {
                                 let mut line = format!(
                                     "reload configuration {name} {:?}",
@@ -1934,6 +2001,7 @@ mod tests {
                 "ops".to_owned(),
                 ConfigurationFault {
                     why: why.to_owned(),
+                    lines: vec![why.to_owned()],
                     kept: false,
                 },
             )]),
@@ -2584,6 +2652,7 @@ mod tests {
                 "develop".to_owned(),
                 ConfigurationFault {
                     why: why.to_owned(),
+                    lines: vec![why.to_owned()],
                     kept,
                 },
             )]),
@@ -2654,6 +2723,7 @@ mod tests {
         let why = "daemon.afk:5:9: error: invalid duration `soon` — 運用";
         let fault = |why: &str, kept: bool| ConfigurationFault {
             why: why.to_owned(),
+            lines: vec![why.to_owned()],
             kept,
         };
         let mut daemon = Recorder {
@@ -3103,6 +3173,7 @@ mod tests {
                 fault: None,
                 installing: None,
                 unpaid: false,
+                problems: Vec::new(),
             }
         );
 
@@ -3152,6 +3223,146 @@ mod tests {
         machine.on_event(3, LinkEvent::Refused, &mut daemon);
         let refused = machine.status();
         assert_eq!((refused.link, refused.reason), (LinkState::Refused, None));
+    }
+
+    /// Each problem of `machine`'s status: its kind, title and lines.
+    fn problems(machine: &Machine) -> Vec<(ProblemKind, String, Vec<String>)> {
+        machine
+            .status()
+            .problems
+            .into_iter()
+            .map(|problem| (problem.kind, problem.what, problem.lines))
+            .collect()
+    }
+
+    #[test]
+    fn a_config_with_two_errors_is_one_problem_heading_both_until_a_save_of_it_loads() {
+        let findings = [
+            "daemon.afk:4:3: error: unknown setting \"evrey\" for service(interval)",
+            "jobs/ジョブ.afk:7:5: error: `sya` is not defined — 監視",
+        ];
+        let faulted = |kept: bool, services: &[&str]| Applied {
+            services: names(services),
+            faults: BTreeMap::from([(
+                "develop".to_owned(),
+                ConfigurationFault {
+                    why: findings[0].to_owned(),
+                    lines: findings.map(str::to_owned).to_vec(),
+                    kept,
+                },
+            )]),
+            ..Applied::default()
+        };
+        let mut daemon = Recorder {
+            applies: Some(faulted(false, &[])),
+            ..Recorder::default()
+        };
+        let mut machine = machine();
+        let develop = |text: &str| LinkEvent::Assignment(frame(&[("develop", text)]));
+
+        machine.on_event(3, develop("a"), &mut daemon);
+        assert_eq!(
+            problems(&machine),
+            [(
+                ProblemKind::Config,
+                "The config of develop does not load".to_owned(),
+                findings.map(str::to_owned).to_vec()
+            )]
+        );
+        // The line `afkd cloud`'s row says is the first finding's, as before.
+        assert_eq!(
+            machine.status().fault,
+            Some(format!("develop does not run: {}", findings[0]))
+        );
+
+        // A save that loads clears it; one that does not, kept running the one before, says so.
+        daemon.applies = ticking().applies;
+        machine.on_event(3, develop("b"), &mut daemon);
+        assert_eq!(problems(&machine), Vec::new());
+        daemon.applies = Some(faulted(true, &["develop/ticker"]));
+        machine.on_event(3, develop("c"), &mut daemon);
+        let [(_, _, lines)] = problems(&machine).try_into().unwrap();
+        assert_eq!(
+            lines,
+            [
+                findings[0],
+                findings[1],
+                "It keeps running the save before."
+            ]
+        );
+
+        // Taken out of the configuration, its problem goes.
+        machine.on_event(3, LinkEvent::Assignment(no_configuration()), &mut daemon);
+        assert_eq!(problems(&machine), Vec::new());
+    }
+
+    #[test]
+    fn a_plugin_that_cannot_be_installed_is_a_plugin_problem_naming_it() {
+        let (machine, _) = failed_install();
+        assert_eq!(
+            problems(&machine),
+            [(
+                ProblemKind::Plugin,
+                "A plugin of 媒体 builds cannot be installed".to_owned(),
+                vec![
+                    format!("plugin `@acme/jobs` could not be installed: {UNLISTED}"),
+                    "It keeps running the save before.".to_owned(),
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn an_installed_plugin_that_does_not_load_is_a_config_problem_until_a_read_loads() {
+        let manifest = "plugin manifest: /srv/afkd/plugins/@acme/jobs/afkd-plugin.toml: TOML \
+                        parse error at line 1, column 6: expected `=`";
+        let mut daemon = Recorder {
+            refusal: manifest.to_owned(),
+            ..Recorder::default()
+        };
+        let mut machine = machine();
+        let sent = |develop: &str| {
+            LinkEvent::Assignment(frame(&[("develop", develop), ("媒体-builds", "b")]))
+        };
+        // The reload's discovery refuses the manifest: every configuration read says so.
+        machine.on_event(3, sent("a"), &mut daemon);
+        let config = |name: &str| {
+            (
+                ProblemKind::Config,
+                format!("The config of {name} does not load"),
+                vec![manifest.to_owned()],
+            )
+        };
+        assert_eq!(
+            problems(&machine),
+            [config("develop"), config("媒体-builds")]
+        );
+        assert!(problems(&machine)[0].2[0].contains("@acme/jobs"));
+
+        // The plugin fixed, a save reads again and loads: the problems go.
+        daemon.applies = ticking().applies;
+        machine.on_event(3, sent("a2"), &mut daemon);
+        assert_eq!(problems(&machine), Vec::new());
+    }
+
+    #[test]
+    fn a_plugin_whose_removal_is_refused_is_a_daemon_problem() {
+        let why = "plugin `@acme/jobs` is a conf pack the config still imports";
+        let mut daemon = importing();
+        daemon
+            .pinned
+            .insert("@acme/jobs".to_owned(), why.to_owned());
+        daemon.mark("@acme/jobs", "acme");
+        let mut machine = machine();
+        machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
+        assert_eq!(
+            problems(&machine),
+            [(
+                ProblemKind::Daemon,
+                "The daemon logged an error".to_owned(),
+                vec![format!("cloud: @acme/jobs could not be removed: {why}")]
+            )]
+        );
     }
 
     /// The server's `n`th call on a link, asking for `verb` of `configuration`'s `name`.
@@ -3330,6 +3541,7 @@ mod tests {
                     "nightly".to_owned(),
                     ConfigurationFault {
                         why: why.to_owned(),
+                        lines: vec![why.to_owned()],
                         kept: false,
                     },
                 )]),

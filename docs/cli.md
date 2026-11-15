@@ -1546,8 +1546,7 @@ Daemon          in develop, installing @acme/jobs first: it runs nothing yet
 
 A plugin that cannot be fetched, or a config that still does not load once it is installed,
 does not run. The machine keeps running the config it ran before, and the row says why. The
-machine sends the same line to the server over its link, and the organization's Machines page
-on app.afkd.sh shows it on the machine's row, under Problem, until the configuration runs:
+machine also tells the server, as one of its problems (below), until the configuration runs:
 
 ```text
 Daemon          runs develop  machine 1 of 1; develop's last save does not run, so it keeps running the one before: plugin `@acme/notes` could not be installed: no plugin named `@acme/notes` is listed in the index at https://afkd.sh/plugins.json
@@ -1618,6 +1617,41 @@ Each time the link opens it sends, right after the lines, the steps still open i
 flight, so the server knows where every run is; the rest of what a run did while the link was
 down is not sent later.
 
+**What goes wrong on the machine.** The machine also tells the server what is wrong on it now,
+its problems, newest first, each with when it began, a title and the lines that say more. It
+sends the whole list each time the link opens and whenever it changes, so a problem the machine
+hits while the link is down reaches the server once it is back. The list is kept in the daemon's
+memory alone: a daemon that restarts finds its config, plugin and disk problems again and forgets
+the rest. Each kind goes by its own rule:
+
+| Problem | Title | Lines | Goes |
+|---|---|---|---|
+| A config that does not load or run | `The config of develop does not load` | each error as `afkd validate` heads it, `daemon.afk:5:12: error: …`, at most 20, then `and N more`; a config that loads but cannot run here says why in one line; `It keeps running the save before.` while the config before runs on | once a save of that configuration loads, or the machine is taken out of it |
+| A plugin that cannot be installed | `A plugin of develop cannot be installed` | the install's refusal, one line per plugin | once it installs |
+| A run that failed, or its service crashed | `builder.0 failed`, `builder.0 failed twice`, `builder.0 failed 3 times`, `builder.0 crashed` | why it failed; the server is also sent the last 40 lines of the run's output, at most 8 KiB | once a run of that instance ends ok, or the machine no longer runs its service |
+| The disk holding the state directory nearly full | `Disk is 94 % full` | `<state dir> has 11 GB left. A build stops when it runs out.` | once less than 90 % of it is in use and 2 GiB or more are free, measured every minute |
+| An error the daemon logged | `The daemon logged an error` | the daemon log's line: a service's `error`, `abandoned`, `spawn failed`, `pool stopped growing` or `stop did not settle`, a companion that `exited`, could not start or was `parked`, an accept loop that `stopped` or `dropped` a connection, a control socket that could not bind, a panic, and a plugin the machine could not remove | when the daemon restarts; the newest 20 are kept |
+
+An installed plugin whose manifest does not read keeps every configuration from loading, so it
+shows as each configuration's config problem, its line `plugin manifest: <path>: …`, and goes
+once a save loads with the plugin mended. `afkd cloud` lists the same problems under its rows:
+
+```text
+Daemon          runs develop  machine 1 of 1; develop's last save does not run, so it keeps running the one before: daemon.afk:5:12: error: unknown name "soon"
+
+Problems, newest first:
+  2026-11-15 07:28 UTC  The config of develop does not load
+    daemon.afk:5:12: error: unknown name "soon"
+    daemon.afk:9:10: error: std namespace afkd has no member "set_capacty"
+    It keeps running the save before.
+  2026-11-15 07:16 UTC  Disk is 94 % full
+    /home/you/.local/state/afkd has 11 GB left. A build stops when it runs out.
+```
+
+On app.afkd.sh the machine has a row in each configuration it is in, and each row shows that
+configuration's problems and the machine's own, its disk and its daemon, while `afkd cloud`
+lists them all.
+
 **What the server may ask.** The server may ask the machine to start, stop or restart one of a
 configuration's services, as an AI signed in to the configuration does with its
 `start_service`, `stop_service` and `restart_service` tools ([Connecting your own
@@ -1666,8 +1700,9 @@ either. A joined daemon's `status.json` carries the same state in a `cloud` bloc
 names, `[]` until it is sent one, `assigned`, whether it has taken an assignment since it started,
 the server's or none once refused or reloaded first, the `reason` it waits for, `since_ms`, when the
 link came to that state, the `fault` that says why the configuration it was last sent does not run,
-what it is `installing`: the `configuration` and its `plugins`, and `unpaid`, `true` while the
-organization is not paid for. A daemon that runs its own files has no `cloud` block.
+what it is `installing`: the `configuration` and its `plugins`, `unpaid`, `true` while the
+organization is not paid for, and its `problems`, each without its run's output. A daemon that
+runs its own files has no `cloud` block.
 
 Started bare, `afkd` names the organization; given a config path, it is refused until you
 leave. When its config directory still holds a `daemon.afk`, the daemon also warns once as it
