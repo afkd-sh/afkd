@@ -9812,6 +9812,53 @@ fn a_returning_actions_handle_reads_as_a_received_one() {
 }
 
 #[test]
+fn a_claimed_handle_equals_its_item_read_again_after_a_change() {
+    // `create` hands back the card the run claimed, its title and url changed since: one
+    // item, so the two are `==` and each is found in a list of the other, while each reads
+    // the fields it was sent. The same card under another key is another item.
+    let body = r#"match kanban.create("Fix the login page") {
+  .ok(again) => {
+    if again == card {
+      $ echo same
+    }
+    if again != card {
+      $ echo apart
+    }
+    if contains([card], again) && contains([again], card) {
+      $ echo found
+    }
+    $ echo #{again.title}
+  }
+  .err(e) => fail(e.message)
+}"#;
+    let run = |made: Item| {
+        let h = Harness::files(&[("daemon.afk", &kanban_run(body, ""))]);
+        let plugin = Arc::new(RecordingActions {
+            made: BTreeMap::from([("create".to_owned(), made)]),
+            ..RecordingActions::default()
+        });
+        assert_eq!(h.run_over(&h.commands, &h.carded(&plugin)), Signal::Proceed);
+        h.commands.seen()
+    };
+    let text = |t: &str| Some(Value::Str(t.into()));
+    let mut again = made_card();
+    again
+        .fields
+        .insert("title".to_owned(), text("Fixed — 看板 ✓"));
+    again
+        .fields
+        .insert("url".to_owned(), text("https://kanban.example/c/7"));
+    let title = format!("echo {}", shell_quote("Fixed — 看板 ✓"));
+    assert_eq!(
+        run(again.clone()),
+        ["echo same", "echo found", title.as_str()]
+    );
+
+    again.key = "kanban:c-8".to_owned();
+    assert_eq!(run(again), ["echo apart", title.as_str()]);
+}
+
+#[test]
 fn a_returning_action_is_ok_of_its_handle_or_err_of_its_error() {
     // Over the per-call seam: an ok call reads through `match` and `??`; a refused one is
     // `.err` with the plugin's text, and `??` takes its fallback.

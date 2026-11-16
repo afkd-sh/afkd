@@ -1,0 +1,17 @@
+// case: fail
+// spec: 5.9, 6.3
+// A handle names its item under one plugin and one handle type, so handles of two plugins, or
+// of two types of one plugin, are two types that `==` does not compare, whatever their keys.
+import "afkd"
+import "@test/items"
+import "@test/kanban"
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    mine := items.card(card.id, card.key, title="Fix the login page") ?? fail("no card")
+    issue := items.issue(card.id, card.key, title="Fix the login page") ?? fail("no issue")
+    $ echo "#{mine == card}" // error: cannot compare items.Card with kanban.Card
+    $ echo "#{mine == issue}" // error: cannot compare items.Card with items.Issue
+  }
+}

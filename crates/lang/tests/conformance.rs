@@ -30,7 +30,9 @@
 //!
 //! A run case runs the `on_run` of its one `service(manual)` once, with the real
 //! evaluator, the real `/bin/sh` and the real disk in an empty temporary directory, and no
-//! daemon; it declares no agent, since none can answer. Its golden `<name>.out` sits
+//! daemon; it declares no agent, since none can answer. No plugin runs either: the runner
+//! answers an action that names `returns` with the handle its `id`, `key` and field
+//! arguments spell, as `@test/items`'s do, and faults any other call. Its golden `<name>.out` sits
 //! beside the case file or directory `<name>`: the stdout of its commands in the order
 //! they wrote it (`$` lines, `$` values and `sh` calls, captured or not; stderr is
 //! dropped), then `fail: <reason>` on a line of its own when the run failed, the reason as

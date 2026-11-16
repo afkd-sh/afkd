@@ -1074,7 +1074,7 @@ A handle is an item a plugin hands over, such as a tracker's card. Its type is d
 
 - A handle has the read-only fields its manifest declares, each of its declared type, and every handle has `id`, the plugin's own id for the item, and `key`, the key afkd holds it under.
 - A handle carries the values the plugin sent when it handed the item over, fixed for the run.
-- Handles are passed, returned, stored in locals, struct fields, lists and maps, and compared: `==` is true when two name the same item.
+- Handles are passed, returned, stored in locals, struct fields, lists and maps, and compared: `==` is true when two name the same item, one plugin's under one handle type and one `key`. Their other fields, `id` among them, are not compared, so a handle read again after a change equals the one claimed, and `contains` finds it.
 - No literal builds a handle: it arrives as a slot parameter or from an action.
 - A plugin's actions take the handle they act on as an argument: `kanban.move_to(card, "Review", at=.top)`.
 - A handle does not interpolate; interpolate a field, `#{card.title}`.
@@ -1399,7 +1399,7 @@ $ echo #{percent} #{ratio} #{eta} #{label} #{len(checks)}
 
 ### 3.3 Comparison
 
-- `==` and `!=` compare two values of one type: ints, floats, bools, strings, durations, values of one enum, lists and maps (item by item), structs (field by field), handles (the same item), readings of the clock (the same reading) and references to definitions (the same definition). `-0.0 == 0.0`, and `90m == 1h30m`.
+- `==` and `!=` compare two values of one type: ints, floats, bools, strings, durations, values of one enum, lists and maps (item by item), structs (field by field), handles (the same item: one plugin, handle type and `key`), readings of the clock (the same reading) and references to definitions (the same definition). `-0.0 == 0.0`, and `90m == 1h30m`.
 - `<`, `<=`, `>` and `>=` order ints, floats, durations, strings and `time.Time` values. Strings order byte-wise, and times by when they are: by their monotonic readings when both hold one (§14.8).
 - Two values of different types never compare, an int and a float included: convert one.
 - A `T?` compares with `nil`, with a `T` and with another `T?`. `nil` equals only `nil`.

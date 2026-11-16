@@ -1,0 +1,63 @@
+# The made-up tracker the run cases import as `@test/items`, so a run case can hold handles:
+# the run harness stands in for its child, and each action makes the handle its arguments
+# spell, `card` a `Card` and `issue` an `Issue`, from their `id`, `key` and `title=`. A
+# separate plugin keeps the action lists of the other stand-ins unchanged.
+name = "@test/items"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-items"
+
+[[handle]]
+name = "Card"
+
+  [[handle.field]]
+  name = "title"
+  type = "str"
+
+[[handle]]
+name = "Issue"
+
+  [[handle.field]]
+  name = "title"
+  type = "str"
+
+[[action]]
+name = "card"
+returns = "Card"
+
+  [[action.param]]
+  name = "id"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "key"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "title"
+  type = "str"
+  named_only = true
+  required = true
+
+[[action]]
+name = "issue"
+returns = "Issue"
+
+  [[action.param]]
+  name = "id"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "key"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "title"
+  type = "str"
+  named_only = true
+  required = true

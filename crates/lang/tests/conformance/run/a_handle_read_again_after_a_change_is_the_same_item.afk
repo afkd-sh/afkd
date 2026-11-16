@@ -1,0 +1,22 @@
+// case: run
+// spec: 5.9, 6.3
+// A plugin hands one item out twice, its title changed between: the two handles name one item,
+// so they are `==` and not `!=`, either is found in a list of the other, and lists and structs
+// holding them are equal too, while each still reads the fields it was sent.
+import "afkd"; import "svc:manual"
+
+import "@test/items"
+
+Pinned :: struct { card: items.Card, note: str }
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    claimed := items.card("c-7", "items:c-7", title="Fix the login page") ?? fail("no card")
+    again := items.card("c-7", "items:c-7", title="Fixed — 看板 ✓") ?? fail("no card")
+    $ echo titles #{claimed.title} and #{again.title}
+    $ echo equal #{claimed == again} unequal #{claimed != again}
+    $ echo found #{contains([claimed], again)} #{contains([again], claimed)}
+    pinned := Pinned{ card: claimed, note: "a" }
+    $ echo lists #{[claimed] == [again]} structs #{pinned == Pinned{ card: again, note: "a" }}
+  }
+}

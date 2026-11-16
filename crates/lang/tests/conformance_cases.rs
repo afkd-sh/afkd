@@ -68,6 +68,8 @@ pub(crate) const WEB_UI_MANIFEST: &str =
 ///   `release(name)`;
 /// - `@test/chat`, a provider whose action `send` returns the `Message` handle its claiming
 ///   `message` kind hands a run, beside `edit` and `delete`, which take one;
+/// - `@test/items`, a provider whose actions `card` and `issue` return a `Card` and an
+///   `Issue` made of their `id`, `key` and `title=`, the handles a run case can hold;
 /// - `@acme/ghost`, a provider whose manifest declares nothing;
 /// - `@local/notes`, `@acme/notes` and `@acme/main`, conf packs for the rules on a
 ///   package's name: one leaf in two scopes, and the entry package's own name;
@@ -102,6 +104,12 @@ pub(crate) const TEST_PLUGINS: &[(&str, PluginShape, &str, &[&str])] = &[
         "@test/chat",
         PluginShape::Provider,
         include_str!("conformance_plugins/@test/chat/afkd-plugin.toml"),
+        &[],
+    ),
+    (
+        "@test/items",
+        PluginShape::Provider,
+        include_str!("conformance_plugins/@test/items/afkd-plugin.toml"),
         &[],
     ),
     ("@acme/ghost", PluginShape::Provider, EMPTY_PROVIDER, &[]),
@@ -838,17 +846,21 @@ pub(crate) fn shared() -> Vec<StandIn> {
     stand_ins
 }
 
-/// The `shared` plugins installed with a case's `own`, each of which replaces a shared
-/// one of its name, or why one of them does not read, under a host whose zone database
-/// holds [`TEST_ZONES`].
-pub(crate) fn installed(shared: &[StandIn], own: &[StandIn]) -> Result<Plugins, String> {
-    let merged: Vec<StandIn> = shared
+/// The plugins a case sees: the `shared` ones and its `own`, each of which replaces a
+/// shared one of its name.
+pub(crate) fn merged(shared: &[StandIn], own: &[StandIn]) -> Vec<StandIn> {
+    shared
         .iter()
         .filter(|plugin| !own.iter().any(|mine| mine.install == plugin.install))
         .chain(own)
         .cloned()
-        .collect();
-    Plugins::new(&merged, agents()).map(|plugins| plugins.with_time_zones(TEST_ZONES))
+        .collect()
+}
+
+/// The [`merged`] plugins installed, or why one of them does not read, under a host whose
+/// zone database holds [`TEST_ZONES`].
+pub(crate) fn installed(shared: &[StandIn], own: &[StandIn]) -> Result<Plugins, String> {
+    Plugins::new(&merged(shared, own), agents()).map(|plugins| plugins.with_time_zones(TEST_ZONES))
 }
 
 /// Checks `case` with `plugins` installed, under its environment: `HOME` is

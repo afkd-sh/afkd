@@ -1,0 +1,17 @@
+// case: run
+// spec: 5.9, 6.3
+// Two handles with one `id` but two keys are two items: afkd holds an item under its key, so
+// they are `!=` and neither is found in a list of the other.
+import "afkd"; import "svc:manual"
+
+import "@test/items"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    first := items.card("c-7", "items:c-7", title="Fix the login page") ?? fail("no card")
+    other := items.card("c-7", "items:c-8", title="Fix the login page") ?? fail("no card")
+    $ echo ids #{first.id} and #{other.id} keys #{first.key} and #{other.key}
+    $ echo equal #{first == other} unequal #{first != other}
+    $ echo found #{contains([first], other)} #{contains([other], first)}
+  }
+}

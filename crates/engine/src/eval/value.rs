@@ -258,23 +258,51 @@ impl PartialEq for Time {
 
 /// A plugin's handle (§13.8): its `id` and `key`, and every field its type declares
 /// beyond them, `None` the ones the plugin did not send, so a read can name who left
-/// one out.
-#[derive(Debug, Clone, PartialEq)]
+/// one out. Two are `==` when they name one item (§6.3): the same plugin, handle type and
+/// `key`, whatever the plugin said of it each time it handed it over.
+#[derive(Debug, Clone)]
 pub(crate) struct Handle {
     pub(crate) id: String,
     pub(crate) key: String,
     pub(crate) fields: BTreeMap<String, Option<Val>>,
     /// The plugin's install name, `@acme/kanban`.
     pub(crate) plugin: String,
-    /// How a message names the item: `card` for a `Card`.
-    pub(crate) noun: String,
+    /// The handle type's name, as its manifest declares it: `Card`.
+    pub(crate) ty: String,
 }
 
 impl Handle {
     /// What reading `field`, declared but not sent, fails the run with.
     pub(crate) fn unsent(&self, field: &str) -> String {
-        format!("{} sent no {field} for this {}", self.plugin, self.noun)
+        format!(
+            "{} sent no {field} for this {}",
+            self.plugin,
+            noun(&self.ty)
+        )
     }
+}
+
+impl PartialEq for Handle {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.plugin, &self.ty, &self.key) == (&other.plugin, &other.ty, &other.key)
+    }
+}
+
+/// How [`Val::data`] writes a handle.
+#[derive(Debug, Clone, Copy)]
+enum HandleAs {
+    /// As its plugin sent it: the map of its `id`, its `key` and the fields sent, which an
+    /// action is handed.
+    Sent,
+    /// As the item it names: the map of its plugin, its type and its `key`, which `==` and
+    /// `!=` compare (§6.3).
+    Item,
+}
+
+/// How a message names an item of handle type `name`: lowercased, each `_` a space, so
+/// `Card` is `card` and `Pull_Request` is `pull request`.
+fn noun(name: &str) -> String {
+    name.to_lowercase().replace('_', " ")
 }
 
 impl Val {
@@ -345,6 +373,18 @@ impl Val {
     /// clock, a proc, bound or not, or nothing. A handle is the map of its `id`, its `key`
     /// and the fields its plugin sent.
     pub(crate) fn to_data(&self) -> Option<Value> {
+        self.data(HandleAs::Sent)
+    }
+
+    /// [`Self::to_data`] as `==` and `!=` read it (§6.3): a handle is the item it names, so
+    /// two handles of one item are equal whatever their plugin sent of it each time.
+    fn compared(&self) -> Option<Value> {
+        self.data(HandleAs::Item)
+    }
+
+    /// [`Self::to_data`], each handle written as `handle` says.
+    fn data(&self, handle: HandleAs) -> Option<Value> {
+        let data = |val: &Self| val.data(handle);
         Some(match self {
             Self::Int(v) => Value::Int(*v),
             Self::Float(v) => Value::Float(*v),
@@ -352,35 +392,36 @@ impl Val {
             Self::Str(v) => Value::Str(v.clone()),
             Self::Duration(v) => Value::Duration(*v),
             Self::Nil => Value::Nil,
-            Self::List(items) => {
-                Value::List(items.iter().map(Self::to_data).collect::<Option<_>>()?)
-            }
+            Self::List(items) => Value::List(items.iter().map(data).collect::<Option<_>>()?),
             Self::Map(entries) => Value::Map(
                 entries
                     .iter()
-                    .map(|(k, v)| Some((k.clone(), v.to_data()?)))
+                    .map(|(k, v)| Some((k.clone(), data(v)?)))
                     .collect::<Option<_>>()?,
             ),
             Self::Member(member) => Value::Member {
                 name: member.name.clone(),
-                values: member
-                    .values
-                    .iter()
-                    .map(Self::to_data)
-                    .collect::<Option<_>>()?,
+                values: member.values.iter().map(data).collect::<Option<_>>()?,
             },
-            Self::Handle(handle) => {
-                let mut entries = Entries::from([
-                    ("id".to_owned(), Value::Str(handle.id.clone())),
-                    ("key".to_owned(), Value::Str(handle.key.clone())),
-                ]);
-                for (name, value) in &handle.fields {
-                    if let Some(value) = value {
-                        entries.insert(name.clone(), value.to_data()?);
+            Self::Handle(item) => match handle {
+                HandleAs::Sent => {
+                    let mut entries = Entries::from([
+                        ("id".to_owned(), Value::Str(item.id.clone())),
+                        ("key".to_owned(), Value::Str(item.key.clone())),
+                    ]);
+                    for (name, value) in &item.fields {
+                        if let Some(value) = value {
+                            entries.insert(name.clone(), data(value)?);
+                        }
                     }
+                    Value::Map(entries)
                 }
-                Value::Map(entries)
-            }
+                HandleAs::Item => Value::Map(Entries::from([
+                    ("key".to_owned(), Value::Str(item.key.clone())),
+                    ("plugin".to_owned(), Value::Str(item.plugin.clone())),
+                    ("type".to_owned(), Value::Str(item.ty.clone())),
+                ])),
+            },
             Self::Instance(instance) => Value::Instance(instance.clone()),
             Self::Result(_)
             | Self::Error(_)
@@ -462,8 +503,8 @@ pub(crate) fn unary(op: UnaryOp, operand: &Val) -> Result<Val, String> {
 /// `lhs op rhs` at run time, `&&`, `||` and `??` aside: through the operator the
 /// constant evaluator applies when both sides are data, by [`Time::moment_cmp`] for two
 /// times, and by value for `==` and `!=` over anything else (a definition, a result).
-/// `+` joins two lists item by item, so a proc, a handle or any other item keeps its
-/// form.
+/// `==` and `!=` read a handle, on either path, as the item it names (§6.3). `+` joins two
+/// lists item by item, so a proc, a handle or any other item keeps its form.
 pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<Val, String> {
     if let (Val::Time(l), Val::Time(r)) = (lhs, rhs) {
         if let Some(holds) = ordered(op, l.moment_cmp(r)) {
@@ -473,7 +514,11 @@ pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<Val, String> 
     if let (BinaryOp::Add, Val::List(l), Val::List(r)) = (op, lhs, rhs) {
         return Ok(Val::List(l.iter().chain(r).cloned().collect()));
     }
-    let applied = match (lhs.to_data(), rhs.to_data()) {
+    let data = |val: &Val| match op {
+        BinaryOp::Eq | BinaryOp::Ne => val.compared(),
+        _ => val.to_data(),
+    };
+    let applied = match (data(lhs), data(rhs)) {
         (Some(l), Some(r)) => Some(apply_binary(op, l, r)),
         _ => match (op, rhs) {
             (BinaryOp::Eq, _) => return Ok(Val::Bool(lhs == rhs)),
@@ -646,7 +691,7 @@ mod tests {
             key: "ENG-7".to_owned(),
             fields: BTreeMap::from([("title".to_owned(), Some(Val::Str("Zoë ✓".to_owned())))]),
             plugin: "@acme/kanban".to_owned(),
-            noun: "card".to_owned(),
+            ty: "Card".to_owned(),
         }));
         let lhs = Val::List(vec![proc("retry")]);
         let rhs = Val::List(vec![bound.clone(), check.clone(), handle.clone()]);
@@ -714,6 +759,93 @@ mod tests {
         let mixed = vec![Val::Int(1), Val::Str("1".to_owned())];
         assert_eq!(sorted_by(texts(&["a", "b"]), mixed), refused);
         assert_eq!(sorted_by(texts(&["a"]), vec![Val::Bool(true)]), refused);
+    }
+
+    /// A handle `plugin` hands out under type `ty`, as `id` and `key`, titled `title`.
+    fn item(plugin: &str, ty: &str, id: &str, key: &str, title: &str) -> Val {
+        Val::Handle(Box::new(Handle {
+            id: id.to_owned(),
+            key: key.to_owned(),
+            fields: BTreeMap::from([("title".to_owned(), Some(Val::Str(title.to_owned())))]),
+            plugin: plugin.to_owned(),
+            ty: ty.to_owned(),
+        }))
+    }
+
+    #[test]
+    fn two_handles_are_one_item_when_plugin_type_and_key_agree() {
+        let claimed = item(
+            "@acme/kanban",
+            "Card",
+            "c-7",
+            "kanban:c-7",
+            "Fix the login page",
+        );
+        // Read again after a change: another title, and an id the plugin re-minted.
+        let again = item(
+            "@acme/kanban",
+            "Card",
+            "c-7b",
+            "kanban:c-7",
+            "Fixed — 看板 ✓",
+        );
+        let eq = |l: &Val, r: &Val| binary(BinaryOp::Eq, l, r);
+        let ne = |l: &Val, r: &Val| binary(BinaryOp::Ne, l, r);
+        assert_eq!(eq(&claimed, &again), Ok(Val::Bool(true)));
+        assert_eq!(ne(&claimed, &again), Ok(Val::Bool(false)));
+        assert!(contains(std::slice::from_ref(&claimed), &again));
+        let list = |v: &Val| Val::List(vec![v.clone()]);
+        assert_eq!(eq(&list(&claimed), &list(&again)), Ok(Val::Bool(true)));
+        let map = |v: &Val| Val::Map(BTreeMap::from([("card".to_owned(), v.clone())]));
+        assert_eq!(eq(&map(&claimed), &map(&again)), Ok(Val::Bool(true)));
+        // A result is no data, so `==` takes the other path, by value, and agrees.
+        let ok = |v: &Val| Val::Ok(Box::new(v.clone()));
+        assert_eq!(eq(&ok(&claimed), &ok(&again)), Ok(Val::Bool(true)));
+        assert_eq!(unique(vec![claimed.clone(), again.clone()]).len(), 1);
+
+        // One id under two keys, one key of two plugins, one key of two types: two items.
+        let rekeyed = item(
+            "@acme/kanban",
+            "Card",
+            "c-7",
+            "kanban:c-8",
+            "Fix the login page",
+        );
+        let other_plugin = item(
+            "@test/kanban",
+            "Card",
+            "c-7",
+            "kanban:c-7",
+            "Fix the login page",
+        );
+        let other_type = item(
+            "@acme/kanban",
+            "Task",
+            "c-7",
+            "kanban:c-7",
+            "Fix the login page",
+        );
+        for other in [rekeyed, other_plugin, other_type] {
+            assert_eq!(eq(&claimed, &other), Ok(Val::Bool(false)), "{other:?}");
+            assert_eq!(ne(&claimed, &other), Ok(Val::Bool(true)), "{other:?}");
+            assert!(
+                !contains(std::slice::from_ref(&claimed), &other),
+                "{other:?}"
+            );
+            assert_eq!(
+                eq(&ok(&claimed), &ok(&other)),
+                Ok(Val::Bool(false)),
+                "{other:?}"
+            );
+            assert_eq!(unique(vec![claimed.clone(), other]).len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_handle_types_name_is_spelled_as_a_noun() {
+        assert_eq!(noun("Card"), "card");
+        assert_eq!(noun("Pull_Request"), "pull request");
+        assert_eq!(noun("Item"), "item");
     }
 
     #[test]

@@ -5,26 +5,36 @@
 //! directory and with no daemon, its stdout and a failure's reason compared with the
 //! golden `<name>.out` beside it. `AFKD_BLESS=1` writes the goldens instead.
 //!
+//! No plugin runs: [`StandInCalls`] answers a case's plugin actions, making the handle an
+//! action's arguments spell, so a case can hold handles (`@test/items`).
+//!
 //! The runner lives here, not beside the lang crate's, because this is where the
 //! evaluator ([`afkd_engine`], which depends on the language) and the real shell are both
 //! reachable; the case reader and verdict are the lang crate's own, shared by path.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use afkd_engine::action::{ActionEnd, Made, NoPluginCalls, PluginCalls, PluginScope};
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::eval::{Interpreter, RUN_STACK};
 use afkd_engine::log::{LogSink, LogStream};
+use afkd_engine::payload::Item;
 use afkd_engine::queue::QueueRegistry;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
 use afkd_engine::step::Body;
 use afkd_engine::testutil::{MockWorktrees, RecordingWorker};
-use afkd_lang::fence::{build_tree, Plugins, DOC_HOME, ENTRY_FILE};
+use afkd_lang::fence::{build_tree, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
 use afkd_lang::ir;
-use afkd_lang::{Config, QueuePriority};
+use afkd_lang::manifest;
+use afkd_lang::schema::PluginSchema;
+use afkd_lang::types::Type;
+use afkd_lang::{Config, QueuePriority, Value};
 
 use afkd_system::clock::SystemClock;
 use afkd_system::command::ShellCommandRunner;
@@ -74,9 +84,114 @@ impl LogSink for Discard {
     fn write_line(&self, _: LogStream, _: &[u8]) {}
 }
 
-/// What `case` printed, then its `fail:` line if the run failed, or every way it could
-/// not run, each as `path:line: problem`.
-fn outcome(case: &Case, plugins: &Plugins) -> Result<Vec<u8>, Vec<String>> {
+/// The plugins a run case calls, standing in for each one's child: an action that names
+/// `returns` and is passed an `id` and a `key` ends ok, making the handle its arguments
+/// spell, those two and each field its handle type declares from the argument of that
+/// name, a field none spells left unsent. Every other call faults as [`NoPluginCalls`]
+/// does, so no case passes over a call that nothing answered.
+struct StandInCalls {
+    /// Each plugin a case sees, by install name.
+    schemas: BTreeMap<String, PluginSchema>,
+}
+
+impl StandInCalls {
+    /// The stand-in for `plugins`, every one a case sees.
+    fn new(plugins: &[StandIn]) -> Result<Self, String> {
+        let schemas = plugins
+            .iter()
+            .map(|plugin| {
+                manifest::read(&plugin.manifest, &plugin.install, plugin.shape)
+                    .map(|read| (plugin.install.clone(), read.schema))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { schemas })
+    }
+
+    /// The handle `args` spell for a call of `action` of plugin `install`: `None` when the
+    /// action names no `returns`, or its arguments spell no `id` or `key`.
+    fn made(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+    ) -> Option<Item> {
+        let schema = self.schemas.get(install)?;
+        let call = schema.actions.get(action)?;
+        let Some(Type::Handle { name, .. }) = &call.returns else {
+            return None;
+        };
+        // A positional argument is the parameter declared at its place, as a call passes
+        // them before any named one.
+        let mut params = call.params.iter();
+        let mut spelled = BTreeMap::new();
+        for (named, value) in args {
+            let param = match named {
+                Some(param) => param,
+                None => params.next()?.name.clone(),
+            };
+            spelled.insert(param, value);
+        }
+        let text = |param: &str| match spelled.get(param) {
+            Some(Value::Str(text)) => Some(text.clone()),
+            _ => None,
+        };
+        Some(Item {
+            id: text("id")?,
+            key: text("key")?,
+            fields: schema
+                .handles
+                .get(name)?
+                .fields
+                .keys()
+                .map(|field| (field.clone(), spelled.get(field).cloned()))
+                .collect(),
+            plugin: install.to_owned(),
+            handle: name.clone(),
+        })
+    }
+}
+
+impl PluginCalls for StandInCalls {
+    fn call(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+        ctx: &RunContext,
+    ) -> Result<ActionEnd, String> {
+        match self.made(install, action, args) {
+            Some(item) => Ok(ActionEnd {
+                ok: true,
+                error: String::new(),
+                made: Made::Handle(Some(item)),
+                duration: Duration::ZERO,
+            }),
+            None => NoPluginCalls.call(install, action, Vec::new(), ctx),
+        }
+    }
+
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        args: Vec<(Option<String>, Value)>,
+        ctx: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        NoPluginCalls.enter(install, withable, args, ctx)
+    }
+}
+
+/// What a case sees: `shared` with its `own` installed, and the stand-in for their
+/// actions, or why one of them does not read.
+fn installed(shared: &[StandIn], own: &[StandIn]) -> Result<(Plugins, StandInCalls), String> {
+    let plugins = cases::installed(shared, own)?;
+    Ok((plugins, StandInCalls::new(&cases::merged(shared, own))?))
+}
+
+/// What `case` printed, `plugins` installed and their actions answered by `calls`, then
+/// its `fail:` line if the run failed, or every way it could not run, each as
+/// `path:line: problem`.
+fn outcome(case: &Case, plugins: &Plugins, calls: &StandInCalls) -> Result<Vec<u8>, Vec<String>> {
     let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
     let (found, built) = build_tree(&case.files, plugins, &env);
     let failures = cases::verdict(case, &found);
@@ -92,7 +207,7 @@ fn outcome(case: &Case, plugins: &Plugins) -> Result<Vec<u8>, Vec<String>> {
             .map(|error| format!("{}: does not lower: {error}", case.shown))
             .collect::<Vec<_>>()
     })?;
-    run(case, &config, &service)
+    run(case, &config, &service, calls)
 }
 
 /// The identity of the one `service(manual)` `program` declares, or why `case` cannot run:
@@ -144,8 +259,14 @@ fn runnable(case: &Case, program: &ir::Program) -> Result<String, Vec<String>> {
 }
 
 /// Runs the `on_run` of `config`'s service `name` once, in an empty working dir with an
-/// empty scratch dir beside it, over the real shell, disk and clocks, monotonic and wall.
-fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>> {
+/// empty scratch dir beside it, over the real shell, disk and clocks, monotonic and wall,
+/// its plugin actions answered by `calls`.
+fn run(
+    case: &Case,
+    config: &Config,
+    name: &str,
+    calls: &StandInCalls,
+) -> Result<Vec<u8>, Vec<String>> {
     let service = config
         .services
         .iter()
@@ -197,7 +318,8 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
         &skill_prep,
     )
     .with_queues(&config.queues)
-    .with_lanes(&lanes, QueuePriority::Normal);
+    .with_lanes(&lanes, QueuePriority::Normal)
+    .with_plugin_calls(calls);
     let ctx = RunContext::new(&work, &scratch, RunToken::new(RUN_TOKEN)).with_service(name);
     // On a stack of its own, as the daemon runs a service's code, so a case may nest every
     // call the evaluator allows.
@@ -339,15 +461,15 @@ fn run_all(root: &Path, bless: bool) -> (Vec<String>, usize) {
             }
         };
         ran += 1;
-        let plugins = match cases::installed(&shared, &case.plugins) {
-            Ok(plugins) => plugins,
+        let (plugins, calls) = match installed(&shared, &case.plugins) {
+            Ok(seen) => seen,
             Err(problem) => {
                 failures.push(format!("{}: {problem}", case.shown));
                 continue;
             }
         };
         // A skipped case's golden is the spec's, never the run's: it is not blessed.
-        let misses = match outcome(&case, &plugins) {
+        let misses = match outcome(&case, &plugins, &calls) {
             Ok(actual) => settle(&case.golden(), &actual, bless && case.skip.is_none())
                 .err()
                 .into_iter()
@@ -387,8 +509,8 @@ fn case_of(text: &str) -> Case {
 
 /// What the in-memory run case `text` printed, or every way it could not run.
 fn outcome_of(text: &str) -> Result<String, Vec<String>> {
-    let plugins = cases::installed(&cases::shared(), &[]).unwrap_or_else(|err| panic!("{err}"));
-    outcome(&case_of(text), &plugins).map(|out| String::from_utf8(out).expect("UTF-8"))
+    let (plugins, calls) = installed(&cases::shared(), &[]).unwrap_or_else(|err| panic!("{err}"));
+    outcome(&case_of(text), &plugins, &calls).map(|out| String::from_utf8(out).expect("UTF-8"))
 }
 
 /// `daemon.afk` with service `site` running `body`, then `rest`.
@@ -423,6 +545,30 @@ fail("after the last line")"#,
     );
     // A run that ends well prints its stdout alone, even none.
     assert_eq!(outcome_of(&site("$ true", "")), Ok(String::new()));
+}
+
+#[test]
+fn a_run_cases_plugin_answers_only_an_action_that_spells_its_handle() {
+    // `@test/items` makes the handle its arguments spell, positional and named. `@test/chat`'s
+    // `send` returns a handle too, but its arguments spell no id or key, so nothing answers
+    // it and the run fails there, as it would with no stand-in.
+    let text = site(
+        r#"made := items.card("c-7", "items:c-7", title="Zoë — 看板 ✓") ?? fail("none")
+$ echo #{made.id} #{made.key} #{made.title}
+sent := chat.send("ops", "hi") ?? fail("none")
+$ echo #{sent.key}"#,
+        "",
+    )
+    .replace(
+        "import \"svc:manual\"",
+        "import \"svc:manual\"; import \"@test/items\"; import \"@test/chat\"",
+    );
+    assert_eq!(
+        outcome_of(&text),
+        Ok("c-7 items:c-7 Zoë — 看板 ✓\n\
+            fail: daemon.afk:8: @test/chat.send: plugin actions are not available here\n"
+            .to_owned())
+    );
 }
 
 #[test]
@@ -489,8 +635,8 @@ const TWO_LINES: &str = concat!(
 #[test]
 fn a_changed_golden_reddens_with_a_diff_and_bless_rewrites_it() {
     let case = cases::case(Path::new(ROOT), Path::new(TWO_LINES)).expect("the case reads");
-    let plugins = cases::installed(&cases::shared(), &[]).unwrap_or_else(|err| panic!("{err}"));
-    let actual = outcome(&case, &plugins).expect("the case runs");
+    let (plugins, calls) = installed(&cases::shared(), &[]).unwrap_or_else(|err| panic!("{err}"));
+    let actual = outcome(&case, &plugins, &calls).expect("the case runs");
     let golden = std::fs::read(case.golden()).expect("the golden reads");
     assert_eq!(
         String::from_utf8_lossy(&actual),

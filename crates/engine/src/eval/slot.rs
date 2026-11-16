@@ -86,14 +86,8 @@ pub(super) fn handle(item: &Item) -> Val {
             .map(|(name, value)| (name.clone(), value.as_ref().map(Val::from_value)))
             .collect(),
         plugin: item.plugin.clone(),
-        noun: noun(&item.handle),
+        ty: item.handle.clone(),
     }))
-}
-
-/// How a message names an item of handle type `name`: lowercased, each `_` a space, so
-/// `Card` is `card` and `Pull_Request` is `pull request`.
-fn noun(name: &str) -> String {
-    name.to_lowercase().replace('_', " ")
 }
 
 /// An `afkd.Outcome`: its `error` an `afkd.Error` holding the run's fault, `nil` when the
@@ -108,16 +102,4 @@ fn outcome(post_run: &PostRun) -> Val {
         ("duration", Val::Duration(super::ms(post_run.duration))),
         ("error", error),
     ])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_handle_types_name_is_spelled_as_a_noun() {
-        assert_eq!(noun("Card"), "card");
-        assert_eq!(noun("Pull_Request"), "pull request");
-        assert_eq!(noun("Item"), "item");
-    }
 }
