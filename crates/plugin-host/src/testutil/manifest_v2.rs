@@ -884,8 +884,9 @@ mod tests {
                 ),
                 kanban,
                 Provider,
-                no("declares reply field `summary` on kind `fast` with type `list[string]`; \
-                    `string` is `str` now: write `list[str]`"),
+                no("declares reply field `summary` on kind `fast` with type `list[string]`; a \
+                    type is int, float, bool, str, duration, list[T] or map[T]; write \
+                    `list[str]`"),
             ),
             // A list is `list`: a reply field typed `List` is refused with the rename, whose
             // fix writes every retired word.
@@ -897,8 +898,9 @@ mod tests {
                 ),
                 kanban,
                 Provider,
-                no("declares reply field `summary` on kind `fast` with type `List[string]`; \
-                    `List` is `list` now: write `list[str]`"),
+                no("declares reply field `summary` on kind `fast` with type `List[string]`; a \
+                    type is int, float, bool, str, duration, list[T] or map[T]; write \
+                    `list[str]`"),
             ),
             (
                 kind(
@@ -1132,15 +1134,16 @@ mod tests {
                 action("move_to", &param("list", "type = \"string\"\nrequired = true")),
                 kanban,
                 Provider,
-                no("declares parameter `list` on action `move_to` with type `string`; `string` \
-                    is `str` now: write `str`"),
+                no("declares parameter `list` on action `move_to` with type `string`; a type is \
+                    int, float, bool, str, duration, enum, list[T] or map[T]; write `str`"),
             ),
             (
                 action("move_to", &param("weights", "type = \"Map[int]\"\nrequired = true")),
                 kanban,
                 Provider,
-                no("declares parameter `weights` on action `move_to` with type `Map[int]`; \
-                    `Map` is `map` now: write `map[int]`"),
+                no("declares parameter `weights` on action `move_to` with type `Map[int]`; a type \
+                    is int, float, bool, str, duration, enum, list[T] or map[T]; write \
+                    `map[int]`"),
             ),
             (
                 action("move_to", &param("card", "type = \"Card\"\nrequired = true")),
@@ -1404,13 +1407,13 @@ mod tests {
             ),
             (
                 handle("Card", &[("title", "string")]),
-                "declares field `title` on handle `Card` with type `string`; `string` is `str` \
-                 now: write `str`",
+                "declares field `title` on handle `Card` with type `string`; a type is int, \
+                 float, bool, str, duration, list[T] or map[T]; write `str`",
             ),
             (
                 handle("Card", &[("labels", "List[str]")]),
-                "declares field `labels` on handle `Card` with type `List[str]`; `List` is \
-                 `list` now: write `list[str]`",
+                "declares field `labels` on handle `Card` with type `List[str]`; a type is int, \
+                 float, bool, str, duration, list[T] or map[T]; write `list[str]`",
             ),
             (
                 handle("Card", &[("list", "enum")]),
@@ -1656,33 +1659,33 @@ mod tests {
             ),
             (
                 "type = \"string\"",
-                "declares setting `pick_from` on kind `card` with type `string`; `string` is \
-                 `str` now: write `str`",
+                "declares setting `pick_from` on kind `card` with type `string`; a type is int, \
+                 float, bool, str, duration, enum, list[T] or map[T]; write `str`",
             ),
             (
                 "type = \"list[string]\"\ndefault = [\"Backlog — 未着手\"]",
-                "declares setting `pick_from` on kind `card` with type `list[string]`; \
-                 `string` is `str` now: write `list[str]`",
+                "declares setting `pick_from` on kind `card` with type `list[string]`; a type is \
+                 int, float, bool, str, duration, enum, list[T] or map[T]; write `list[str]`",
             ),
             (
                 "type = \"map[string]\"",
-                "declares setting `pick_from` on kind `card` with type `map[string]`; \
-                 `string` is `str` now: write `map[str]`",
+                "declares setting `pick_from` on kind `card` with type `map[string]`; a type is \
+                 int, float, bool, str, duration, enum, list[T] or map[T]; write `map[str]`",
             ),
             (
                 "type = \"List[str]\"\ndefault = [\"Backlog — 未着手\"]",
-                "declares setting `pick_from` on kind `card` with type `List[str]`; `List` is \
-                 `list` now: write `list[str]`",
+                "declares setting `pick_from` on kind `card` with type `List[str]`; a type is \
+                 int, float, bool, str, duration, enum, list[T] or map[T]; write `list[str]`",
             ),
             (
                 "type = \"List[enum]\"\nvalues = [\"top\"]",
-                "declares setting `pick_from` on kind `card` with type `List[enum]`; `List` is \
-                 `list` now: write `list[enum]`",
+                "declares setting `pick_from` on kind `card` with type `List[enum]`; a type is \
+                 int, float, bool, str, duration, enum, list[T] or map[T]; write `list[enum]`",
             ),
             (
                 "type = \"Map[string]\"",
-                "declares setting `pick_from` on kind `card` with type `Map[string]`; `Map` is \
-                 `map` now: write `map[str]`",
+                "declares setting `pick_from` on kind `card` with type `Map[string]`; a type is \
+                 int, float, bool, str, duration, enum, list[T] or map[T]; write `map[str]`",
             ),
             (
                 "type = \"list[list[int]]\"",
@@ -1696,8 +1699,8 @@ mod tests {
             ),
             (
                 "type = \"string\"\nvalues = [\"top\"]",
-                "declares setting `pick_from` on kind `card` with type `string`; `string` is \
-                 `str` now: write `str`",
+                "declares setting `pick_from` on kind `card` with type `string`; a type is int, \
+                 float, bool, str, duration, enum, list[T] or map[T]; write `str`",
             ),
             (
                 "type = \"str\"\njitter = true",

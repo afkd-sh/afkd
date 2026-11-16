@@ -5657,7 +5657,7 @@ mod tests {
             panic!("a broken manifest refuses the readiness pass: {doctor:?}");
         };
         assert!(
-            message.contains(&shown) && message.contains("`string` is `str` now"),
+            message.contains(&shown) && message.contains("with type `string`; a type is"),
             "the refusal names the handed root's manifest: {message}"
         );
 
@@ -5666,7 +5666,7 @@ mod tests {
             panic!("the validate query answers with a card: {validate:?}");
         };
         assert!(
-            json.contains(&shown) && json.contains("`string` is `str` now"),
+            json.contains(&shown) && json.contains("with type `string`; a type is"),
             "the card carries the handed root's manifest: {json}"
         );
         drop(host);

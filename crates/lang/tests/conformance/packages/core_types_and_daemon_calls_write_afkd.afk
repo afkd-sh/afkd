@@ -1,15 +1,16 @@
 // case: fail
 // spec: 3.4, 14.1
-// The runtime's types were written core.<Type> and its calls daemon.<call>(…): each is an
-// error whose hint writes the afkd spelling, once per spelling, and adds the import this
-// file lacks. A type the runtime never had is unknown in either spelling, and afkd.Result
-// writes the result type that replaced it.
-notes :: proc(run: core.Run, ran: Process_Result) -> core.Outcome? { // error: core.Run is now afkd.Run // hint: write afkd.Run, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: Process_Result is now afkd.Process_Result // hint: write afkd.Process_Result, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: core.Outcome is now afkd.Outcome // hint: write afkd.Outcome, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+// A runtime type written core.<Type> is the unknown type any qualified misspelling is, as
+// core.Agent shows, and a daemon call read off daemon is the unknown name daemon: each
+// hint writes the afkd spelling, once per spelling, and adds the import this file lacks. A
+// type the runtime does not have is unknown in either spelling, and afkd.Result's hint
+// writes the result type.
+notes :: proc(run: core.Run, ran: Process_Result) -> core.Outcome? { // error: unknown type "core.Run" // hint: write afkd.Run, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: unknown type "Process_Result" // hint: write afkd.Process_Result, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: unknown type "core.Outcome" // hint: write afkd.Outcome, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   $ echo "#{run.id} の出力 #{ran.stdout}"
   nil
 }
 
-again :: proc(run: core.Run, failed: core.Process_Error) -> str { // error: core.Process_Error is now afkd.Process_Error // hint: write afkd.Process_Error, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+again :: proc(run: core.Run, failed: core.Process_Error) -> str { // error: unknown type "core.Process_Error" // hint: write afkd.Process_Error, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   "#{run.id}: #{failed.message}"
 }
 
@@ -21,7 +22,7 @@ hook :: proc(request: afkd.Webhook_Request) { } // error: unknown type "afkd.Web
 
 enter :: proc(p: afkd.Scope) { } // error: afkd is not imported in this file // hint: add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it // error: afkd.Scope cannot be a parameter or return type
 
-halt :: proc(s: core.Service) { // error: core.Service is now afkd.Service // hint: write afkd.Service, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+halt :: proc(s: core.Service) { // error: unknown type "core.Service" // hint: write afkd.Service, and add import "afkd" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   daemon.stop(s) // error: unknown name "daemon" // hint: did you mean "afkd.stop()"?
   daemon.reload() // error: unknown name "daemon" // hint: did you mean "afkd.reload()"?
 }

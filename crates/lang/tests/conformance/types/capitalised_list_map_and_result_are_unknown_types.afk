@@ -1,0 +1,43 @@
+// case: fail
+// spec: 5.1, 5.4, 5.12
+// `List`, `Map` and `Result` are no types: written where a type goes, as a parameter, a
+// field, an item, a return, a typed agent's reply, an alias or json.decode's type, each is
+// the unknown type any misspelling is, at its word, whose hint writes `list`, `map` or
+// `result`, and the file is checked on as if it said so. As names `list`, `map` and `result` stay free, for a local as for anything else.
+import "afkd"; import "svc:manual"; import "ai:claude"; import "std:json"
+
+Card :: struct {
+  labels: List[str], // error: unknown type "List" // hint: write list
+  owners: list[Map[int]], // error: unknown type "Map" // hint: write map
+}
+
+Paths :: List[str] // error: unknown type "List" // hint: write list
+
+sorter :: claude.agent[Result[int, str]](model="sonnet") // error: unknown type "Result" // hint: write result // error: a reply is JSON data, not a result[int, str] // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+
+count :: proc(names: List[str]) -> int { // error: unknown type "List" // hint: write list
+  len(names)
+}
+
+lane_of :: proc(name: str) -> Result[int, str] { // error: unknown type "Result" // hint: write result
+  .err("no lane named #{name} — 日本")
+}
+
+first :: proc(names: List) -> str { // error: unknown type "List" // hint: write list // error: expected `[` and the item type, as in `list[str]`
+  ""
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    raw := "[\"夜間\", \"Zoë 🦀\"]"
+    all := json.decode[List[str]](raw) ?? [ ] // error: unknown type "List" // hint: write list
+    every: Paths = all
+    list := every
+    map := { "夜間": count(list) }
+    result := lane_of(all[0])
+    match result {
+      .ok(n) => $ echo "#{n} #{len(keys(map))}"
+      .err(e) => $ echo "#{e}"
+    }
+  }
+}

@@ -867,8 +867,9 @@ fn an_old_form_slot_is_refused_not_rewritten() {
 
 #[test]
 fn a_queue_written_with_slots_is_refused_not_rewritten() {
-    // `slots N` is an error naming `capacity` (lang-v2 §11.1), and `afkd fmt` leaves the
-    // file as written rather than rename the key behind the author's back.
+    // A queue's `slots N` is an unknown setting whose hint writes `capacity` (lang-v2 §11.1),
+    // and `afkd fmt` leaves the file as written rather than change the key behind the
+    // author's back.
     let src = "// 共有 lane ✓\nheavy :: queue {\n  slots 2 // two at once\n}\n";
     let Err(FormatError::Syntax(diagnostics)) = format(src, support::agents()) else {
         panic!("a queue's `slots` formats");
@@ -877,7 +878,7 @@ fn a_queue_written_with_slots_is_refused_not_rewritten() {
         panic!("one diagnostic, not {diagnostics:?}");
     };
     assert_eq!(diagnostic.severity, Severity::Error);
-    assert_eq!(diagnostic.message, "slots is now capacity");
+    assert_eq!(diagnostic.message, "unknown setting \"slots\" for queue");
     assert_eq!(&src[diagnostic.span.start..diagnostic.span.end], "slots");
     assert_eq!(
         diagnostic.labels,
@@ -890,6 +891,28 @@ fn a_queue_written_with_slots_is_refused_not_rewritten() {
     assert_format(
         "// 共有 lane ✓\nheavy :: queue {\n  capacity 2 // two at once\n}\n",
         "// 共有 lane ✓\nheavy :: queue {\n  capacity 2 // two at once\n}\n",
+    );
+}
+
+#[test]
+fn ok_and_err_called_as_a_value_are_kept_as_written() {
+    // `Ok(…)` and `Err(…)` are read as `.ok(…)` and `.err(…)` so the checker reports the
+    // word with a hint, and `afkd fmt` keeps the word as written, as it keeps `Okk(…)`,
+    // rather than change the program behind the author's back; a written `.ok(…)` and a
+    // capitalised `.Ok(…)` keep their dot.
+    for src in [
+        "half :: proc(n: int) -> result[int, str] {\n  if n < 0 {\n    return Ok(0) // 半分 ✓\n  }\n  Ok(n / 2)\n}\n",
+        "go :: proc() {\n  report(Err(\"失敗 — 日本\"), Ok(1))\n}\n",
+        "Ok :: struct { lane: int }\n\nlane :: proc() -> result[int, str] {\n  Ok(1)\n}\n",
+        "half :: proc(n: int) -> result[int, str] {\n  Okk(n / 2)\n}\n",
+        "half :: proc(n: int) -> result[int, str] {\n  .ok(n / 2)\n}\n",
+        "half :: proc(n: int) -> result[int, str] {\n  .Ok(n / 2)\n}\n",
+    ] {
+        assert_format(src, src);
+    }
+    assert_eq!(
+        format_settings("token Ok(\"x\")\n", support::agents()).as_deref(),
+        Ok("token Ok(\"x\")\n")
     );
 }
 

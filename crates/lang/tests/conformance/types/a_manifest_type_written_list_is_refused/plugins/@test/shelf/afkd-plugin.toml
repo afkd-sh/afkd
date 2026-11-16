@@ -1,4 +1,4 @@
-# `@test/shelf` with its handle's field `titles` typed with the retired `List`.
+# `@test/shelf` with its handle's field `titles` typed with the capitalised `List`, which names no type.
 name = "@test/shelf"
 version = "0.1.0"
 proto = 2

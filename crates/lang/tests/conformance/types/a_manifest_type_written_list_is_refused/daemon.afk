@@ -1,9 +1,9 @@
 // case: fail
 // spec: 16.3
-// refused: declares field `titles` on handle `Shelf` with type `List[str]`; `List` is `list` now: write `list[str]`
+// refused: declares field `titles` on handle `Shelf` with type `List[str]`; a type is int, float, bool, str, duration, list[T] or map[T]; write `list[str]`
 // A plugin manifest writes its types as a config does, `list[str]` among them: one that
-// writes `List`, `Map` or `Result` is refused at install and at load, naming the plugin and
-// the field, with the fix that writes the type anew.
+// writes `List`, `Map` or `Result` is refused at install and at load as the unknown type
+// any misspelling is, naming the plugin and the field, with a fix that writes the type.
 import "afkd"; import "svc:interval"
 import "@test/shelf"
 

@@ -629,7 +629,8 @@ pub(crate) struct Resolver<'p, 'o> {
     alias_cycle_starts: HashSet<(FileId, usize)>,
     /// Each import of a gone path, by file: its span and path.
     gone_imports: Vec<(FileId, Span, &'p str)>,
-    /// The std namespaces whose `from_str` replaces a call each file reads off a gone package.
+    /// The std namespaces whose `from_str` the calls each file reads off a `std:strconv`
+    /// import mean.
     gone_uses: HashMap<FileId, BTreeSet<&'static str>>,
 }
 
@@ -699,8 +700,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
     }
 
     /// Reports `decl` when it declares a struct, enum, schema or type alias under a global
-    /// type's name, `list :: struct { … }` (§5.1), or under a retired spelling of one,
-    /// `List :: struct { … }`, which every written type reads as the global one. Returns
+    /// type's name, `list :: struct { … }` (§5.1), or under a capitalised word the parser
+    /// recognises as one, `List :: struct { … }`, which every written type reads as the
+    /// global one. Returns
     /// whether it did.
     fn global_type_declared(&mut self, file: FileId, decl: &ast::Decl) -> bool {
         let ident = &decl.name;
@@ -1327,7 +1329,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
         let Some(ns) = collection::gone_call(&member.name) else {
             return bound;
         };
-        let diagnostic = collection::gone_call_error(span, name, &member.name, ns);
+        let diagnostic = collection::gone_call_error(span, name, ns);
         self.push(file, diagnostic);
         self.gone_uses.entry(file).or_default().insert(ns);
         true
@@ -2056,10 +2058,7 @@ impl<'p> Resolver<'p, '_> {
             (_, [], _) => return,
         };
         let written = segments.join(".");
-        self.push(
-            file,
-            Diagnostic::error(name.span, format!("unknown type \"{written}\"")).hint(hint),
-        );
+        self.push(file, unknown_type(name.span, &written, hint));
     }
 
     /// Reports `name`, the schema of an instance (§5.11), as naming a type that is not
@@ -2604,6 +2603,15 @@ impl<'p> Resolver<'p, '_> {
                     let args = self.text(w.file, args);
                     let diag = sleep_moved(callee.span, args, &self.names[&w.file].std);
                     self.push(w.file, diag);
+                } else if let Some(written) = self.result_word(w.file, callee) {
+                    let rest = Span {
+                        start: callee.span.end,
+                        end: expr.span.end,
+                    };
+                    let hint = parser::result_word_hint(written, self.text(w.file, rest));
+                    let diag = self.result_word_call(w.file, callee.span, written, hint);
+                    self.push(w.file, diag);
+                    self.walk_expr(w, callee, VALUE);
                 } else {
                     self.walk_expr(w, callee, VALUE);
                 }
@@ -2728,13 +2736,48 @@ impl<'p> Resolver<'p, '_> {
             .find_map(|hidden| hidden.frames.get(name))
     }
 
-    /// Whether `callee` is a bare `sleep` that names nothing, which is reported with
-    /// the call rewritten to `time.sleep` (§14.8).
+    /// Whether `callee` is a bare `sleep` that names nothing, which is reported with a hint
+    /// that writes the call to `time.sleep` (§14.8).
     fn calls_retired_sleep(&self, w: &Walk<'p>, callee: &Expr) -> bool {
         matches!(&callee.kind, ExprKind::Name(name) if name == "sleep")
             && w.at != In::Bare
             && w.local("sleep").is_none()
             && self.lookup(w.file, "sleep").is_none()
+    }
+
+    /// The word written where `callee`, a call's `.ok` or `.err`, stands when the parser read
+    /// it from [`parser::OK`] or [`parser::ERR`]; never a member written with its dot.
+    fn result_word(&self, file: FileId, callee: &Expr) -> Option<&'static str> {
+        parser::written_result_word(callee, self.text(file, callee.span))
+    }
+
+    /// The error at `span` for `written`, [`parser::OK`] or [`parser::ERR`] called as a
+    /// value, with `hint`: what any other word called there is, the type the package
+    /// declares under it not being callable, or else the unknown name it is. A proc, a
+    /// constant or a definition cannot take the capitalised word without a naming error, so
+    /// a type is the one declaration it can be.
+    fn result_word_call(
+        &self,
+        file: FileId,
+        span: Span,
+        written: &str,
+        hint: String,
+    ) -> Diagnostic {
+        match self.lookup(file, written) {
+            Some(Target::Decl { decl, .. })
+                if matches!(
+                    decl.value,
+                    DeclValue::Struct(_)
+                        | DeclValue::Enum(_)
+                        | DeclValue::Schema(_)
+                        | DeclValue::Alias(_)
+                ) =>
+            {
+                let what = format!("{} \"{written}\"", type_noun(&decl.value));
+                crate::check::not_callable_error(span, &what, hint)
+            }
+            _ => Diagnostic::error(span, format!("unknown name \"{written}\"")).hint(hint),
+        }
     }
 
     /// Whether a call to `callee` takes bare enum words: a std or plugin member.
@@ -2896,9 +2939,9 @@ impl<'p> Resolver<'p, '_> {
         self.type_args.insert((w.file, index.span), ty);
     }
 
-    /// Reports each retired type word in `expr`, an expression read as a type, which
-    /// [`parser::expr_type`] reads as its new word: a bare [`parser::RETIRED_STR`], read as
-    /// `str` in `json.decode[list[string]](text)`, and a retired item type before its
+    /// Reports each recognised type word in `expr`, an expression read as a type, which
+    /// [`parser::expr_type`] reads as the type it means: a bare [`parser::RETIRED_STR`], read
+    /// as `str` in `json.decode[list[string]](text)`, and a capitalised item type before its
     /// brackets, read as `list` in `json.decode[List[str]](text)`. A type the parser read as
     /// one reported its own already.
     fn retired_types(&mut self, file: FileId, expr: &Expr) {
@@ -3402,25 +3445,28 @@ fn type_bracket_not_a_type(span: Span, shown: &str, proc: bool) -> Diagnostic {
 /// `struct "Repo" is a type, not a value`, at `span` where `shown`, declared as `decl`,
 /// is read as one.
 pub(crate) fn type_not_value(span: Span, shown: &str, decl: &DeclValue) -> Diagnostic {
-    let (noun, hint) = match decl {
-        DeclValue::Enum(decl) => (
-            "enum",
-            match decl.members.first() {
-                Some(first) => format!("write one of its members: {shown}.{}", first.built()),
-                None => "an enum value is one of its members".to_owned(),
-            },
-        ),
-        DeclValue::Schema(_) => (
-            "schema",
-            format!("fill it in at the top level: name :: {shown} {{ … }}"),
-        ),
-        DeclValue::Alias(_) => (
-            "type alias",
-            "write a value of the type it names".to_owned(),
-        ),
-        _ => ("struct", format!("build one with {shown}{{ … }}")),
+    let hint = match decl {
+        DeclValue::Enum(decl) => match decl.members.first() {
+            Some(first) => format!("write one of its members: {shown}.{}", first.built()),
+            None => "an enum value is one of its members".to_owned(),
+        },
+        DeclValue::Schema(_) => format!("fill it in at the top level: name :: {shown} {{ … }}"),
+        DeclValue::Alias(_) => "write a value of the type it names".to_owned(),
+        _ => format!("build one with {shown}{{ … }}"),
     };
+    let noun = type_noun(decl);
     Diagnostic::error(span, format!("{noun} \"{shown}\" is a type, not a value")).hint(hint)
+}
+
+/// What a message calls a type declared as `decl`: `enum`, `schema`, `type alias`, and
+/// `struct` for any other.
+fn type_noun(decl: &DeclValue) -> &'static str {
+    match decl {
+        DeclValue::Enum(_) => "enum",
+        DeclValue::Schema(_) => "schema",
+        DeclValue::Alias(_) => "type alias",
+        _ => "struct",
+    }
 }
 
 /// Whether `name` is one of §2.5's reserved words, which nothing may declare.
@@ -3620,9 +3666,16 @@ pub(crate) fn str_twin_hint(name: &str, std: &StdBindings) -> Option<String> {
     })
 }
 
-/// `sleep is time.sleep` at `span`, a bare `sleep` that names nothing (§14.8), with the
-/// rewritten call as a file with std imports `std` writes it: `args` is the call's
-/// argument list as written, or `(d)` for a read that is no call.
+/// The error at `span` for a type written `written` that no package declares (§5.1), with
+/// `hint`: what any unknown type gets, and what a word the parser recognises as meaning a
+/// type gets with the hint that writes that type.
+pub(crate) fn unknown_type(span: Span, written: &str, hint: String) -> Diagnostic {
+    Diagnostic::error(span, format!("unknown type \"{written}\"")).hint(hint)
+}
+
+/// The error at `span` for a bare `sleep` that names nothing (§14.8): the unknown name it is,
+/// whose hint writes the call to `time.sleep` as a file with std imports `std` writes it:
+/// `args` is the call's argument list as written, or `(d)` for a read that is no call.
 fn sleep_moved(span: Span, args: &str, std: &StdBindings) -> Diagnostic {
     let args = match args.trim_start() {
         args if args.contains('\n') => "(…)".to_owned(),
@@ -3634,7 +3687,7 @@ fn sleep_moved(span: Span, args: &str, std: &StdBindings) -> Diagnostic {
     } else {
         format!("write {call}, and add import \"std:time\" at the top of the file")
     };
-    Diagnostic::error(span, "sleep is time.sleep").hint(hint)
+    Diagnostic::error(span, "unknown name \"sleep\"").hint(hint)
 }
 
 /// `self` at `span` outside a service's own slots (§12.6): in a proc, or in a constant

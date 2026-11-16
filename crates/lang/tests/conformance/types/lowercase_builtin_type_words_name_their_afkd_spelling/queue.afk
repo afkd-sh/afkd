@@ -1,2 +1,2 @@
 
-take_queue :: proc(x: queue) { } // error: unknown type `queue` // hint: built-in types live in afkd: write `afkd.Queue`
+take_queue :: proc(x: queue) { } // error: unknown type "queue" // hint: built-in types live in afkd: write `afkd.Queue`

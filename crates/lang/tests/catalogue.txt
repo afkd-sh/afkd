@@ -373,17 +373,17 @@ Build :: enum { queued, failed() }
                               ^^
   hint: write failed alone, or the types it carries: failed(str)
 == parser/lowercase_builtin_type ==
-daemon.afk:1:15: error: unknown type `agent`
+daemon.afk:1:15: error: unknown type "agent"
 go :: proc(a: agent) {
               ^^^^^
   hint: an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent`
-== parser/string_is_str_now ==
-daemon.afk:1:21: error: string is str now
+== parser/string_is_an_unknown_type ==
+daemon.afk:1:21: error: unknown type "string"
 greet :: proc(name: string) -> str {
                     ^^^^^^
   hint: write str
-== parser/a_retired_container_word ==
-daemon.afk:1:22: error: List is list now
+== parser/a_capitalised_container_word ==
+daemon.afk:1:22: error: unknown type "List"
 count :: proc(names: List[str]) -> int {
                      ^^^^
   hint: write list
@@ -422,8 +422,8 @@ daemon.afk:2:3: error: `fail` is a call, not a keyword
   fail "失敗 ✗ #{n} tests"
   ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write fail("失敗 ✗ #{n} tests")
-== parser/queue_slots_is_renamed ==
-daemon.afk:2:18: error: slots is now capacity
+== parser/queue_slots_is_an_unknown_setting ==
+daemon.afk:2:18: error: unknown setting "slots" for queue
 heavy :: queue { slots 2 }
                  ^^^^^
   hint: write capacity
@@ -497,8 +497,13 @@ daemon.afk:7:5: error: unexpected `|` before a match arm
     | .ok(v) => return v
     ^
   hint: write the arm without it: .ok(v) => return v
-== parser/a_retired_result_word ==
-daemon.afk:3:12: error: Err is .err now
+== parser/a_result_word_in_a_pattern ==
+daemon.afk:7:5: error: expected a pattern: .member, .member(…) or _, found `Ok`
+    Ok(v) => return v
+    ^^
+  hint: write .ok(v)
+== resolve/a_result_word_as_a_value ==
+daemon.afk:3:12: error: unknown name "Err"
     return Err("負 — #{n}")
            ^^^
   hint: write .err("負 — #{n}")
@@ -578,8 +583,8 @@ daemon.afk:1:8: error: unknown collection "core"
 import "core:daemn"
        ^^^^^^^^^^^^
   hint: the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"
-== package/core_is_afkd_now ==
-daemon.afk:1:1: error: "core" is "afkd" now
+== package/core_is_an_unknown_collection_hinting_afkd ==
+daemon.afk:1:1: error: unknown collection "core"
 import "core" as rt
 ^^^^^^^^^^^^^^^^^^^
   hint: write import "afkd" as rt
@@ -601,17 +606,17 @@ import "svc:dialy"
   hint: did you mean import "svc:daily"?
   note: the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook
 == package/std_service_kind_from_core ==
-daemon.afk:2:1: error: "core:daily" is not a core package: service kind daily is in the svc collection
+daemon.afk:2:1: error: unknown collection "core"
 import "core:daily" as clock
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "svc:daily" as clock
 == package/agent_kind_from_vendor ==
-daemon.afk:1:1: error: "vendor:claude" is "ai:claude" now
+daemon.afk:1:1: error: unknown collection "vendor"
 import "vendor:claude" as cl
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "ai:claude" as cl
 == package/library_package_from_core ==
-daemon.afk:1:1: error: "core:fs" is "std:fs" now
+daemon.afk:1:1: error: unknown collection "core"
 import "core:fs" as files
 ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "std:fs" as files
@@ -833,19 +838,19 @@ import "std:fs"
        ^^^^^^^^
   note: the first is here (daemon.afk:1)
   hint: delete this import
-== resolve/std_schedule_split ==
-daemon.afk:2:1: error: "core:schedule" was split so that each schedule kind is its own package
+== resolve/std_schedule_import ==
+daemon.afk:2:1: error: unknown collection "core"
 import "core:schedule"
 ^^^^^^^^^^^^^^^^^^^^^^
   hint: write import "svc:daily"; import "svc:manual"
   note: the schedule kinds' packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual
-== resolve/std_gone ==
-daemon.afk:1:1: error: "std:strconv" is gone
+== resolve/std_strconv_is_an_unknown_package ==
+daemon.afk:1:1: error: unknown std package "std:strconv"
 import "std:strconv"
 ^^^^^^^^^^^^^^^^^^^^
   hint: write import "std:int" or import "std:float"
-== resolve/std_gone_call ==
-daemon.afk:2:8: error: strconv.parse_int is int.from_str now
+== resolve/std_strconv_call ==
+daemon.afk:2:8: error: unknown name "strconv"
   n := strconv.parse_int(text) ?? 0
        ^^^^^^^^^^^^^^^^^
   hint: write int.from_str(…)
@@ -855,8 +860,8 @@ daemon.afk:2:7: error: fs is not imported in this file
       ^^
   hint: add import "std:fs" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
-== resolve/std_old_spelling ==
-daemon.afk:1:17: error: core.Run is now afkd.Run
+== resolve/std_type_written_with_core ==
+daemon.afk:1:17: error: unknown type "core.Run"
 go :: proc(run: core.Run) { }
                 ^^^^^^^^
   hint: write afkd.Run, and add import "afkd" at the top of the file
@@ -968,8 +973,8 @@ daemon.afk:2:3: error: unknown name "svc"
   svc.stop()
   ^^^
   hint: did you mean "afkd.stop()"?
-== resolve/sleep_is_time_sleep ==
-daemon.afk:2:3: error: sleep is time.sleep
+== resolve/bare_sleep ==
+daemon.afk:2:3: error: unknown name "sleep"
   sleep(30s)
   ^^^^^
   hint: write time.sleep(30s), and add import "std:time" at the top of the file
@@ -1785,12 +1790,12 @@ daemon.afk:3:17: error: float.from_str(reply) gives one result[float, float.Erro
                 ^^^^^^^^^^^^^^^^^^^^^
   hint: match it: match float.from_str(reply) { .ok(ratio) => …; .err(err) => … }
 == check/env_index ==
-daemon.afk:3:8: error: env[…] is now env.get(…)
+daemon.afk:3:8: error: std namespace env is not a value
   h := env["HOOK_#{repo}"] ?? ""
        ^^^^^^^^^^^^^^^^^^^
   hint: write env.get("HOOK_#{repo}")
 == check/env_field ==
-daemon.afk:2:6: error: env.HOME is now env.get("HOME")
+daemon.afk:2:6: error: std namespace env has no member "HOME"
 X :: env.HOME ?? "/root"
      ^^^^^^^^
   hint: write env.get("HOME")
@@ -1862,13 +1867,13 @@ daemon.afk:3:13: error: std namespace fs has no member "scrtch_dir"
   dir := fs.scrtch_dir
             ^^^^^^^^^^
   hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, sha256, symlink, temp_dir and lock
-== check/fs_read_is_renamed ==
-daemon.afk:3:17: error: fs.read is now fs.read_file
+== check/fs_read_is_no_member ==
+daemon.afk:3:17: error: std namespace fs has no member "read"
   notes, err := fs.read("/srv/メモ — notes ✓.md")
                 ^^^^^^^
   hint: write fs.read_file
-== check/set_slots_is_renamed ==
-daemon.afk:6:3: error: afkd.set_slots is now afkd.set_capacity
+== check/set_slots_is_no_member ==
+daemon.afk:6:3: error: std namespace afkd has no member "set_slots"
   afkd.set_slots(heavy, 1)
   ^^^^^^^^^^^^^^
   hint: write afkd.set_capacity
@@ -2364,8 +2369,8 @@ daemon.afk:6:11: error: plugin scribe has no sessions
           ^^^^^^^^^^^^^^
   note: its worker kinds deep and scribe declare no session support
   hint: call the agent itself: <agent>(prompt), which its session setting governs
-== check/session_open_is_now_session ==
-daemon.afk:6:12: error: claude.session_open is now claude.session
+== check/session_open_is_no_value_of_an_agent_package ==
+daemon.afk:6:12: error: std package claude has no value "session_open"
   notes := claude.session_open(coder, "#{card}/notes — メモ")
            ^^^^^^^^^^^^^^^^^^^
   hint: write claude.session(coder, key="#{card}/notes — メモ")
@@ -2914,7 +2919,7 @@ token 5 ?? "x"
       ^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 == settings/env_field ==
-plugins/@examples/web_ui.afk:1:7: error: env.WEB_UI_TOKEN is now env.get("WEB_UI_TOKEN")
+plugins/@examples/web_ui.afk:1:7: error: std namespace env has no member "WEB_UI_TOKEN"
 token env.WEB_UI_TOKEN ?? "x"
       ^^^^^^^^^^^^^^^^
   hint: write env.get("WEB_UI_TOKEN")

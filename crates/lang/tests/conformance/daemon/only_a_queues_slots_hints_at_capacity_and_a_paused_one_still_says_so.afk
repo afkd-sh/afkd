@@ -1,0 +1,24 @@
+// case: fail
+// spec: 11.1
+// A queue's `slots` is the unknown setting any misspelt key is, as `slotz` shows, whose
+// hint writes `capacity`, and a paused lane written so still gets the pause warning, since
+// the value reads as `capacity`'s; nothing else, so no second unknown-setting error piles
+// on. Each key of a multi-line body is reported where it is written, and another kind's
+// `slots` is no queue's, so it is a plain unknown setting.
+
+hold :: queue { slots 0 } // 一時停止 // error: unknown setting "slots" for queue // hint: write capacity // warning: queue "hold" is paused at capacity 0 // note: every run on it waits until the lane gets capacity // hint: give it capacity, or open it at run time with afkd.set_capacity
+
+// 共有レーン
+heavy :: queue {
+  slots 3            // 三つ // error: unknown setting "slots" for queue // hint: write capacity
+}
+light :: queue {
+  capacity 1
+}
+
+spare :: queue { slotz 1 } // error: unknown setting "slotz" for queue // hint: its settings are capacity
+
+jail :: sandbox {
+  network [ ]
+  slots 2 // error: unknown setting "slots" for sandbox // hint: its settings are network, read_only, read_write, env, memory or swap
+}

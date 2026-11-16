@@ -1773,8 +1773,8 @@ static FUNCTIONS: &[StdFn] = &[
     )),
 ];
 
-/// Old spellings that are errors naming the function they were renamed to:
-/// `(namespace, old name, new name)`.
+/// Members no namespace has that the checker recognises as meaning another: each is the
+/// no-member error whose hint writes the member it means, `(namespace, member, meant)`.
 const RENAMED: &[(&str, &str, &str)] = &[
     ("fs", "read", "read_file"),
     ("afkd", "set_slots", "set_capacity"),
@@ -1810,8 +1810,8 @@ pub(crate) fn find(ns: Option<&str>, name: &str, agents: &'static [AgentDecl]) -
     agent::find(agents, ns?).and_then(|decl| agent_fn(decl, name))
 }
 
-/// The `session` function of std namespace `ns` when `name` is its retired `session_open`
-/// (§9.5), `agents` declaring the agent packages.
+/// The `session` function of std namespace `ns` when `name` is `session_open`, which the
+/// checker recognises as meaning it (§9.5), `agents` declaring the agent packages.
 pub(crate) fn session_of(ns: &str, name: &str, agents: &'static [AgentDecl]) -> Option<StdFn> {
     if name == SESSION_OPEN {
         find(Some(ns), SESSION, agents)
@@ -1820,7 +1820,8 @@ pub(crate) fn session_of(ns: &str, name: &str, agents: &'static [AgentDecl]) -> 
     }
 }
 
-/// The name member `name` of std namespace `ns` was renamed to, when it is an old spelling.
+/// The member of std namespace `ns` that `name`, a member it lacks, means, when the checker
+/// recognises it.
 pub(crate) fn renamed(ns: &str, name: &str) -> Option<&'static str> {
     RENAMED
         .iter()
@@ -2005,7 +2006,7 @@ mod tests {
             );
             assert!(
                 find(Some(kind), SESSION_OPEN, agents).is_none(),
-                "session_open is retired"
+                "session_open is no function of the package"
             );
         }
         for kind in ["claude", "codex"] {

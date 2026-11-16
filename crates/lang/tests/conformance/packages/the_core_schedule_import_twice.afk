@@ -1,0 +1,21 @@
+// case: fail
+// spec: 3.4, 13
+// A second import of it is the duplicate import, and only the first is the unknown
+// collection.
+import "afkd"
+import "core:schedule" // error: unknown collection "core" // hint: write import "svc:daily"; import "svc:manual" // note: the schedule kinds' packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual
+import "core:schedule" // error: "core:schedule" is imported twice in this file // note: the first is here (daemon.afk:6) // hint: delete this import
+
+nightly :: service(daily) {
+  at "02:00"
+
+  on_run proc(run: afkd.Run) {
+    $ echo 夜 — #{run.id}
+  }
+}
+
+deploy :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ ./deploy.sh
+  }
+}

@@ -40,8 +40,9 @@ pub const PRIMITIVE_TYPES: [(&str, TypeKind); 5] = [
     ("duration", TypeKind::Duration),
 ];
 
-/// The text type's retired spelling (§5.1): written as a type, it is an error, and the
-/// type is read as `str`. Anywhere else it is an ordinary name, free for a local or a field.
+/// A word that is no type but that the parser recognises as meaning `str` (§5.1): written as
+/// a type, it is an unknown type whose hint writes `str`, and the type is read as `str`.
+/// Anywhere else it is an ordinary name, free for a local or a field.
 pub const RETIRED_STR: &str = "string";
 
 /// How an item type builds its type around the type in its brackets.
@@ -56,26 +57,54 @@ pub const ITEM_TYPES: [(&str, BuildItemType); 2] =
 /// `result[str, fs.Error]`.
 pub const RESULT_TYPE: &str = "result";
 
-/// The item types' retired spellings (§5.1), each with the word it is now: written as a
-/// type, each is an error, and the type is read as the new word's. Anywhere else each is
-/// a name a declared type cannot take.
+/// The capitalised words the parser recognises as meaning an item type (§5.1), each with
+/// that type's word: written as a type, each is an unknown type whose hint writes the word,
+/// and the type is read as the word's. Anywhere else each is a name a declared type cannot
+/// take.
 pub const RETIRED_ITEM_TYPES: [(&str, &str); 2] = [("List", "list"), ("Map", "map")];
 
-/// The result type's retired spelling (§5.4), read as [`RESULT_TYPE`] where a type is
-/// written, as the item types' are.
+/// The capitalised word the parser recognises as meaning [`RESULT_TYPE`] (§5.4), read as it
+/// where a type is written, as [`RETIRED_ITEM_TYPES`] are.
 pub const RETIRED_RESULT: &str = "Result";
 
 /// The word that starts a match statement (§7.12): reserved, but lexed as a name, so it
 /// still keys a setting and names a member after a dot.
 pub const MATCH: &str = "match";
 
-/// The retired word for a result that worked: `Ok(…)`, as a value or a pattern, is read
-/// as `.ok(…)` and reported (§5.4).
+/// The word the parser recognises before a `(` as meaning a result that worked: `Ok(…)`, as
+/// a value or a pattern, is read as `.ok(…)` and reported with a hint that writes it (§5.4).
 pub const OK: &str = "Ok";
 
-/// The retired word for a result that did not work: `Err(…)`, as a value or a pattern, is
-/// read as `.err(…)` and reported (§5.4).
+/// The word the parser recognises before a `(` as meaning a result that did not work:
+/// `Err(…)`, as a value or a pattern, is read as `.err(…)` and reported with a hint that
+/// writes it (§5.4).
 pub const ERR: &str = "Err";
+
+/// What a match arm starts with (§7.12), as an error that finds something else names it.
+const PATTERN: &str = "a pattern: .member, .member(…) or _";
+
+/// The word, [`OK`] or [`ERR`], that `expr` is written as in the source when it is a member
+/// the parser read from one, `text` being the source at its span: such a member keeps the
+/// word's span, so no dot precedes it, as one does a written `.ok` or `.Ok`.
+pub(crate) fn written_result_word(expr: &Expr, text: &str) -> Option<&'static str> {
+    let ExprKind::EnumValue(member) = &expr.kind else {
+        return None;
+    };
+    if member.span != expr.span {
+        return None;
+    }
+    [(OK, OK_MEMBER), (ERR, ERR_MEMBER)]
+        .into_iter()
+        .find(|(word, name)| text == *word && member.name == *name)
+        .map(|(word, _)| word)
+}
+
+/// The hint for [`OK`] or [`ERR`], `written`, before `rest`, the call or pattern read from
+/// it: the same text with the member it means, `write .ok(3)`.
+pub(crate) fn result_word_hint(written: &str, rest: &str) -> String {
+    let member = if written == OK { OK_MEMBER } else { ERR_MEMBER };
+    format!("write {}", snippet(&format!(".{member}{rest}")))
+}
 
 /// The member of a result that worked (§5.4): `.ok(value)` builds one, and `.ok(v)`
 /// matches one.
@@ -126,8 +155,8 @@ pub(crate) fn reply_not_a_type(span: Span, shown: &str) -> Diagnostic {
 
 /// The type expression `expr` spells, when it spells one (§3.7): a type argument's own
 /// type; a name, `Row` or `str`, and [`RETIRED_STR`] read as `str`; a qualified name,
-/// `shared.Repo`; `list[…]` or `map[…]` of one, with a retired `List` or `Map` read as
-/// its new word; a name or qualified name with one type in brackets, `Box[int]` (§5.8); or
+/// `shared.Repo`; `list[…]` or `map[…]` of one, with a recognised `List` or `Map` read as
+/// the type it means; a name or qualified name with one type in brackets, `Box[int]` (§5.8); or
 /// one in parentheses. Each part takes its expression's span.
 pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
     let kind = match &expr.kind {
@@ -187,13 +216,14 @@ pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
     })
 }
 
-/// "string is str now" at `span`, a written type's retired word for the text type (§5.1).
+/// The error at `span` for [`RETIRED_STR`] written as a type (§5.1): the unknown type any
+/// misspelling there is, whose hint writes `str`.
 pub(crate) fn string_is_str(span: Span) -> Diagnostic {
-    Diagnostic::error(span, "string is str now").hint("write str")
+    crate::resolve::unknown_type(span, RETIRED_STR, "write str".to_owned())
 }
 
-/// The word a retired container word is now, `list` for `List`, when `word` is one of
-/// [`RETIRED_ITEM_TYPES`] or [`RETIRED_RESULT`].
+/// The global type a recognised capitalised word means, `list` for `List`, when `word` is
+/// one of [`RETIRED_ITEM_TYPES`] or [`RETIRED_RESULT`].
 pub(crate) fn retired_type(word: &str) -> Option<&'static str> {
     if word == RETIRED_RESULT {
         return Some(RESULT_TYPE);
@@ -204,10 +234,11 @@ pub(crate) fn retired_type(word: &str) -> Option<&'static str> {
         .map(|(_, new)| *new)
 }
 
-/// "List is list now" at `span`, a written type's retired word `old` for the global type
-/// `new` (§5.1).
+/// The error at `span` for `old`, a recognised capitalised word written as a type that means
+/// the global type `new` (§5.1): the unknown type any misspelling there is, whose hint
+/// writes `new`.
 pub(crate) fn retired_type_word(span: Span, old: &str, new: &str) -> Diagnostic {
-    Diagnostic::error(span, format!("{old} is {new} now")).hint(format!("write {new}"))
+    crate::resolve::unknown_type(span, old, format!("write {new}"))
 }
 
 /// "nesting deeper than [`MAX_DEPTH`]" at `span`; the lexer reports a `#{…}` nested
@@ -581,7 +612,7 @@ struct Parser<'s> {
     /// The end of the last token consumed, where a node being built ends.
     last_end: usize,
     diags: Vec<Diagnostic>,
-    /// How many of `diags` report a written type's retired word, `List` or `string`.
+    /// How many of `diags` report a type word the parser recognises, `List` or `string`.
     retired: usize,
     /// The spans of the file's lexical errors.
     broken: &'s [Span],
@@ -1294,7 +1325,7 @@ impl<'s> Parser<'s> {
 
     /// The type after `Name ::` when the name is spelled as a type's and what follows reads
     /// as one (§5.12), or none, with the parse back where it was: a type that reads with no
-    /// error but a retired type word's, `List` or `string`, and ends the declaration, and
+    /// error but a recognised type word's, `List` or `string`, and ends the declaration, and
     /// whose name, if it is one, reads as a type's too. So `Step :: shared.Step` and `Paths ::
     /// list[str]` name types, and `Step :: retry`, `Step :: MAX` and `Step ::
     /// Verdict.approved` are values. A name a constant may have too, a lone capital such as
@@ -1321,7 +1352,8 @@ impl<'s> Parser<'s> {
                 _ => false,
             };
             let typed = own || (spelled_as_type(&ty) && !(only_ada && named));
-            // A retired type word was reported and read as its new one, so it keeps the type.
+            // A recognised type word was reported and read as the type it means, so it keeps
+            // the type.
             let reported = self.diags.len() - mark.diags == self.retired - mark.retired;
             if ends && reported && typed {
                 return Some(ty);
@@ -1383,8 +1415,8 @@ impl<'s> Parser<'s> {
 
     /// The definition kind `word`, the next token, starts. `queue` and `sandbox` are
     /// also a namespace and a prelude call, so only a bare one or one with a body is
-    /// a definition; `service` always is, and `agent` before `(`, the retired agent form
-    /// the checker refuses.
+    /// a definition; `service` always is, and `agent` before `(`, an agent declared as a
+    /// definition, which the checker refuses.
     fn def_kind(&self, word: &str) -> Option<DefKind> {
         let bare = matches!(
             self.nth(1),
@@ -1403,8 +1435,8 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `queue`, `sandbox`, `service(kind)` or the retired `agent(kind)`, at the kind word,
-    /// then a retired agent's optional `-> T` and an optional body, declared as `name`.
+    /// `queue`, `sandbox`, `service(kind)` or the refused `agent(kind)`, at the kind word,
+    /// then that agent's optional `-> T` and an optional body, declared as `name`.
     fn definition(&mut self, name: &str, kind: DefKind) -> PResult<Definition> {
         let kind_span = self.bump();
         let arg = if matches!(kind, DefKind::Agent | DefKind::Service) {
@@ -1429,12 +1461,13 @@ impl<'s> Parser<'s> {
         } else {
             None
         };
-        // The old key is rewritten as well as reported, so the checker reads the value
-        // (a `capacity 0` still warns) and never adds an unknown-setting error.
+        // A queue's `slots` is the unknown setting any misspelling there is, whose hint writes
+        // `capacity`; the key is rewritten as well as reported, so the checker reads the
+        // value (a `capacity 0` still warns) and never adds a second unknown-setting error.
         if let (DefKind::Queue, Some(body)) = (kind, &mut body) {
             for setting in body.settings.iter_mut().filter(|s| s.key.name == "slots") {
                 self.diags.push(
-                    Diagnostic::error(setting.key.span, "slots is now capacity")
+                    Diagnostic::error(setting.key.span, "unknown setting \"slots\" for queue")
                         .hint("write capacity"),
                 );
                 "capacity".clone_into(&mut setting.key.name);
@@ -1451,7 +1484,7 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// The `-> T` of an agent's retired declaration or of a written type (§9.3), of the one
+    /// The `-> T` of an agent declared as a definition or of a written type (§9.3), of the one
     /// named `owner`, or none; of several, `-> (A, B)`, the first.
     fn reply_type(&mut self, owner: Option<&str>) -> PResult<Option<Type>> {
         Ok(self.rets(owner, RetsAt::Reply)?.into_iter().next())
@@ -2112,7 +2145,7 @@ impl<'s> Parser<'s> {
             TokenKind::Ident(word) => {
                 let mut word = word.clone();
                 let span = self.bump();
-                // Read a retired container word as its new one, so nothing cascades.
+                // Read a recognised container word as the type it means, so nothing cascades.
                 if let Some(new) = retired_type(&word) {
                     self.diags.push(retired_type_word(span, &word, new));
                     self.retired += 1;
@@ -2122,7 +2155,7 @@ impl<'s> Parser<'s> {
                 let item_type = ITEM_TYPES.iter().find(|(name, _)| *name == word);
                 match (primitive, item_type) {
                     (Some((_, kind)), _) => kind.clone(),
-                    // Read the retired word as the type it spelled, so nothing cascades.
+                    // Read the recognised word as the type it means, so nothing cascades.
                     (None, None) if word == RETIRED_STR => {
                         self.diags.push(string_is_str(span));
                         self.retired += 1;
@@ -2155,10 +2188,8 @@ impl<'s> Parser<'s> {
                     }
                     (None, None) => {
                         if let Some(hint) = lowercase_builtin(&word, self.agents) {
-                            self.diags.push(
-                                Diagnostic::error(span, format!("unknown type `{word}`"))
-                                    .hint(hint),
-                            );
+                            let diag = crate::resolve::unknown_type(span, &word, hint);
+                            self.diags.push(diag);
                             return Err(Bail);
                         }
                         // A struct, or an unknown type: the resolver's.
@@ -3174,7 +3205,7 @@ impl<'s> Parser<'s> {
     }
 
     /// A match arm's pattern: `.member`, `.member(name, …)` with `_` for any place, or
-    /// `_`. The retired `Ok(name)` and `Err(name)` are read as `.ok(name)` and
+    /// `_`. `Ok(name)` and `Err(name)` are read as `.ok(name)` and
     /// `.err(name)`, and reported.
     fn pattern(&mut self) -> PResult<Pattern> {
         let start = self.peek().span.start;
@@ -3187,13 +3218,14 @@ impl<'s> Parser<'s> {
                 if matches!(word.as_str(), OK | ERR) && self.nth(1) == &TokenKind::LParen =>
             {
                 let member = if word == OK { OK_MEMBER } else { ERR_MEMBER };
+                let found = self.describe(self.peek());
                 let name = Ident {
                     name: member.to_owned(),
                     span: self.bump(),
                 };
                 let open = self.bump();
                 let places = self.pattern_places(open);
-                self.report_retired_result_word(name.span);
+                self.report_result_word_pattern(name.span, &found);
                 match places {
                     Some(places) => PatternKind::Member {
                         name,
@@ -3218,7 +3250,7 @@ impl<'s> Parser<'s> {
             }
             _ => {
                 let hint = "an arm is <pattern> => <statement>".to_owned();
-                return Err(self.expected_hint("a pattern: .member, .member(…) or _", hint));
+                return Err(self.expected_hint(PATTERN, hint));
             }
         };
         Ok(Pattern {
@@ -3242,33 +3274,34 @@ impl<'s> Parser<'s> {
         whole.then_some(places)
     }
 
-    /// Reads a callee `expr` that is a retired result word, `Ok` or `Err`, as the member
-    /// `.ok` or `.err` it is now, and gives the word's span to report once its call is read.
-    fn retired_result_word(expr: &mut Expr) -> Option<Span> {
+    /// Reads a callee `expr` that is [`OK`] or [`ERR`] as the member `.ok` or `.err` it
+    /// means, so nothing cascades. The member keeps the word's span, where the source still
+    /// says `Ok` ([`written_result_word`]): the resolver reports it there, since only it
+    /// knows whether the package declares the word, and the printer writes it as written.
+    fn retired_result_word(expr: &mut Expr) {
         let ExprKind::Name(word) = &expr.kind else {
-            return None;
+            return;
         };
         let member = match word.as_str() {
             OK => OK_MEMBER,
             ERR => ERR_MEMBER,
-            _ => return None,
+            _ => return,
         };
         expr.kind = ExprKind::EnumValue(Ident {
             name: member.to_owned(),
             span: expr.span,
         });
-        Some(expr.span)
     }
 
-    /// Reports `Ok` or `Err` at `word`, a retired result word, in the value or pattern
-    /// read from it up to here: its hint writes that text with `.ok` or `.err`.
-    fn report_retired_result_word(&mut self, word: Span) {
+    /// Reports `Ok` or `Err` at `word`, read as a pattern, which `found` describes: the error
+    /// any other word before a `(` there is, whose hint writes the pattern read from it up to
+    /// here with `.ok` or `.err`.
+    fn report_result_word_pattern(&mut self, word: Span, found: &str) {
         let written = &self.src[word.start..word.end];
-        let member = if written == OK { OK_MEMBER } else { ERR_MEMBER };
         let rest = self.since(word.end);
         let rest = &self.src[rest.start..rest.end];
-        let diag = Diagnostic::error(word, format!("{written} is .{member} now"))
-            .hint(format!("write {}", snippet(&format!(".{member}{rest}"))));
+        let diag = Diagnostic::error(word, format!("expected {PATTERN}, found {found}"))
+            .hint(result_word_hint(written, rest));
         self.diags.push(diag);
     }
 
@@ -3692,11 +3725,8 @@ impl<'s> Parser<'s> {
                     }
                 }
                 _ => {
-                    let retired = Self::retired_result_word(&mut expr);
+                    Self::retired_result_word(&mut expr);
                     let args = self.comma_list(token.span, Noun::Args, Self::arg);
-                    if let Some(word) = retired {
-                        self.report_retired_result_word(word);
-                    }
                     ExprKind::Call {
                         callee: Box::new(expr),
                         args,

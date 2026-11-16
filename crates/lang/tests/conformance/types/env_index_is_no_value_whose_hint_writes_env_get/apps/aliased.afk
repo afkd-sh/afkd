@@ -1,0 +1,5 @@
+import "std:env" as e
+
+hook :: proc(repo: str) {
+  h := e["HOOK_#{repo}_日本"] // error: std namespace e is not a value // hint: write e.get("HOOK_#{repo}_日本")
+}

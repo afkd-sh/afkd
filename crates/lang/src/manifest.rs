@@ -924,32 +924,23 @@ fn value_type(
         Some((outer, inner)) => (outer, Some(inner)),
         None => (ty, None),
     };
-    // Report a retired word as its rename, ahead of what else is wrong: the text type's, or
-    // an item type's before one word in brackets. The fix writes every retired word anew.
+    // A word the loader recognises, the text type's or an item type's before one word in
+    // brackets, is the unknown type any misspelling is, ahead of what else is wrong, and the
+    // hint writes the type it means, every recognised word in it written as the language does.
     let item = |word: &str| {
         RETIRED_ITEM_TYPES
             .iter()
-            .find(|(old, _)| *old == word)
-            .map(|(_, new)| *new)
+            .find(|(written, _)| *written == word)
+            .map(|(_, meant)| *meant)
     };
     let text = |word| if word == RETIRED_STR { "str" } else { word };
-    let renamed = match inner {
-        _ if outer == RETIRED_STR => Some((RETIRED_STR, "str", "str".to_owned())),
-        Some(inner) if !inner.contains('[') => {
-            let fixed = format!("{}[{}]", item(outer).unwrap_or(outer), text(inner));
-            match item(outer) {
-                Some(new) => Some((outer, new, fixed)),
-                None if inner == RETIRED_STR => Some((RETIRED_STR, "str", fixed)),
-                None => None,
-            }
+    let meant = match inner {
+        _ if outer == RETIRED_STR => Some("str".to_owned()),
+        Some(inner) if !inner.contains('[') && (item(outer).is_some() || inner == RETIRED_STR) => {
+            Some(format!("{}[{}]", item(outer).unwrap_or(outer), text(inner)))
         }
         _ => None,
     };
-    if let Some((old, new, fixed)) = renamed {
-        return Err(format!(
-            "type `{ty}`; `{old}` is `{new}` now: write `{fixed}`"
-        ));
-    }
     let scalar = |word: &str| -> Option<ValueType> {
         Some(match word {
             "int" => ValueType::Int {
@@ -974,6 +965,9 @@ fn value_type(
         }
         format!("type `{ty}`; a type is {takes}")
     };
+    if let Some(meant) = meant {
+        return Err(format!("{}; write `{meant}`", unknown()));
+    }
     let enum_of = |values: Option<&[String]>| -> Result<ValueType, String> {
         let words = values.unwrap_or_default();
         if words.is_empty() {

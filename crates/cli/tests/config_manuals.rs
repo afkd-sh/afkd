@@ -3662,7 +3662,7 @@ fn no_page_calls_the_language_a_config_language() {
 /// fragment of the line)`. A fragment, not a line number: the reference and lang-v2 change
 /// in nearly every issue, and a text key still pins one line.
 const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
-    // The retired word, named by the error that refuses it and by the rule that frees it.
+    // The word, named by the error that refuses it and by the rule that frees it.
     (
         "docs/language/reference.md",
         "where a type is written. Hint: `write str` (§2.2)",
@@ -3685,7 +3685,7 @@ const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "docs/language/reference.md",
-        "with type `string`; `string` is `str` now",
+        "with type `string`; a type is",
     ),
     (
         "docs/lang-v2.md",
@@ -3696,10 +3696,7 @@ const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
         "docs/plugins.md",
         "`list[string]` or `map[string]` is refused",
     ),
-    (
-        "docs/plugins.md",
-        "with type `string`; `string` is `str` now",
-    ),
+    ("docs/plugins.md", "with type `string`; a type is"),
     // The 0.2.0 release entry, which records what that grammar shipped.
     (
         "tools/vscode-afkd/CHANGELOG.md",

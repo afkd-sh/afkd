@@ -445,10 +445,16 @@ type = "list[str]"
             "declares setting `effort` on agent kind `mock` with type `enum` and no \
              `values`; an enum lists its words"
         );
+        // `string` is the unknown type `strng` is, with the type it means written after.
         assert_eq!(
             setting("name = \"model\"\ntype = \"string\"\n"),
-            "declares setting `model` on agent kind `mock` with type `string`; `string` is \
-             `str` now: write `str`"
+            "declares setting `model` on agent kind `mock` with type `string`; a type is int, \
+             float, bool, str, duration, enum, list[T] or map[T]; write `str`"
+        );
+        assert_eq!(
+            setting("name = \"model\"\ntype = \"strng\"\n"),
+            "declares setting `model` on agent kind `mock` with type `strng`; a type is int, \
+             float, bool, str, duration, enum, list[T] or map[T]"
         );
         assert_eq!(
             setting("name = \"my-model\"\ntype = \"str\"\n"),

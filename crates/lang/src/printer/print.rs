@@ -1178,7 +1178,14 @@ impl<'s> Printer<'s> {
             ExprKind::Nil => Doc::text("nil"),
             ExprKind::SelfRef => Doc::text("self"),
             ExprKind::Name(name) => Doc::text(name),
-            ExprKind::EnumValue(member) => Doc::text(format!(".{}", member.name)),
+            // A member the parser read from `Ok` or `Err` is written as the source wrote it, so
+            // a file that does not load keeps its author's text.
+            ExprKind::EnumValue(member) => {
+                match crate::parser::written_result_word(expr, self.slice(expr.span)) {
+                    Some(word) => Doc::text(word),
+                    None => Doc::text(format!(".{}", member.name)),
+                }
+            }
             ExprKind::List(items) => {
                 let end = match items.last() {
                     Some(last) if last.span.end == expr.span.end => End::Bare(expr.span.end),

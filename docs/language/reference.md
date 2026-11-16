@@ -517,9 +517,9 @@ qualified_name = identifier [ '.' identifier ]
 **Errors**
 
 - `unknown type "<name>"`. Its hint names the nearest type, as in `did you mean "str"?` for `strng`, or else lists what a type can be: `the types are int, float, bool, str, duration, list[T], map[T], result[T, E], an enum, struct, schema or type alias of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card`.
-- `string is str now`, for `string` where a type is written. Hint: `write str` (§2.2).
-- `List is list now`, `Map is map now` and `Result is result now`, for `List`, `Map` or `Result` where a type is written, a type alias's included. Hint: `write list`, `write map` or `write result`. Each word is reported once, nested ones too, and the file is checked on as if it said the new name.
-- `` unknown type `queue` ``, and the same for `sandbox`, `scope` and `service`. Hint: ``built-in types live in afkd: write `afkd.Queue` ``. For `agent` the hint names the kind's own type, ``an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent` ``.
+- `unknown type "string"`, for `string` where a type is written. Hint: `write str` (§2.2).
+- `unknown type "List"`, `unknown type "Map"` and `unknown type "Result"`, for `List`, `Map` or `Result` where a type is written, a type alias's included. Hint: `write list`, `write map` or `write result`. Each word is reported once, nested ones too, and the file is checked on as if it said `list`, `map` or `result`.
+- `unknown type "queue"`, and the same for `sandbox`, `scope` and `service`. Hint: ``built-in types live in afkd: write `afkd.Queue` ``. For `agent` the hint names the kind's own type, ``an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent` ``.
 - `unknown type "afkd.<name>"`, for a name `afkd` does not declare. Hint: `the afkd types are afkd.Run, afkd.Outcome, afkd.Scope, afkd.Service, afkd.Sandbox, afkd.Queue, afkd.Process_Result, afkd.Process_Error, afkd.Error, afkd.Daemon_Error`, or the nearest of them, as in `did you mean "afkd.Run"?`.
 
 ### 2.2 Primitive types
@@ -556,7 +556,7 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 
 - `` expected float, found int ``, for an int where a float goes. Hint: `write 1.0`. The reverse, `float(1.5)`, is `expected int, found float`, whose hint is `write int(1.5), which drops the fraction`.
 - `prelude function "int" is not a value`, and the same for `float`. Hint: `call it: int(…)`.
-- `string is str now`, for `string` where a type is written, as in `proc(name: string)`. Hint: `write str`. It is reported once per site, inside `list[…]`, `map[…]`, a `?` and a proc type too.
+- `unknown type "string"`, for `string` where a type is written, as in `proc(name: string)`. Hint: `write str`. It is reported once per site, inside `list[…]`, `map[…]`, a `?` and a proc type too.
 - The operator errors are §3.2's and §3.3's.
 
 ### 2.3 Lists and maps
@@ -1222,7 +1222,7 @@ route :: proc(name: str) {
 - `the values a member carries have no names`, for `.ok(value=3)`. Hint: `drop the names: .ok(3)`.
 - `result[int, str].ok takes 1 value`, for `.ok` or `.err` alone where a result is expected. Hint: `write .ok(…) with a value for each of ok(int)`, the type the member carries, and for a result of `nil`, `a result that gives nothing carries nil: write .ok(nil)`.
 - `` `nil` is a type only as a result's value type ``, for `nil` written as a type anywhere else, as in `last: nil` or `result[str, nil]`. Hint: `a call that gives nothing returns result[nil, E], as in result[nil, fs.Error]`.
-- `Ok is .ok now`, and `Err is .err now`, for the retired words `Ok` and `Err` before `(`, as a value or a pattern. Hint: `write .ok(3)`, what was written with `.ok` or `.err`. The file is checked on as if it said so.
+- `unknown name "Ok"`, and `unknown name "Err"`, for `Ok` and `Err` called as a value, or `struct "Ok" is not callable` where the package declares a type of that name; and `` expected a pattern: .member, .member(…) or _, found `Ok` `` before `(` in a match arm. Hint: `write .ok(3)`, what was written with `.ok` or `.err`. The file is checked on as if it said so.
 - `<type> has no field "value"`, as in `result[int, str] has no field "value"`. Hint: `read the value with ?? or match: r ?? …, or match r { .ok(v) => …; .err(e) => … }`, with the result as written. Any other field: `read the error with match: match r { .ok(v) => …; .err(e) => … }`, but `cost`, `turns` and `duration` on an agent call's result: `read cost off the agent, which sums its sends this run: <agent>.cost` (§7.4).
 
 - `<type> values cannot be compared`, for `==`, `!=` and a comparison with `nil`. Hint: `read a result with match or ??`.
@@ -1522,7 +1522,7 @@ first_check :: proc(checks: list[str]) -> str {
 - `.1 selects a service's instance copy`, with the note `this is a map[str]`. Hint: `drop .1`.
 - `package shared is not a value`, and `std namespace fs is not a value` and `plugin kanban is not a value`. Hint: `name one of its members, as in shared.<name>`.
 - `package shared has no name "<name>"`, and `std namespace fs has no member "<name>"`. The hint names the nearest, or lists the members.
-- `env[…] is now env.get(…)`, and `env.HOME is now env.get("HOME")`. Hint: `write env.get("HOME")`.
+- `std namespace env is not a value`, for `env[…]`, and `std namespace env has no member "HOME"`, for `env.HOME`. Hint: `write env.get("HOME")`.
 - The `nil` errors of reading through a `T?` are §2.6's.
 
 ### 3.7 Calls
@@ -1588,7 +1588,7 @@ nightly :: proc() {
 - `<callee> returns nothing, so it is a statement only`. Hint: `call it on a line of its own`.
 - `plugin kanban has no action "<name>"`. Hint: `its actions are add_label, add_member, comment or move_to`, or the nearest.
 - `prelude function "sh" is not a value`, and `fs.read_file is a function`, for a function read without a call. Hint: `call it: sh(…)`.
-- `fs.read is now fs.read_file`. Hint: `write fs.read_file`.
+- `std namespace fs has no member "read"`, for `fs.read`. Hint: `write fs.read_file`.
 - `` missing `,` between arguments ``. Hint: ``separate arguments with `,` ``. And `` trailing `,` in a one-line argument list `` and `` missing trailing `,` in a multi-line argument list ``, as for lists.
 
 ## 4. Statements
@@ -3289,7 +3289,7 @@ pick :: proc(model: str) -> str {
 - `unknown agent kind "<callee>"`, as in `unknown agent kind "clade.agent"`. Hint: `did you mean "claude.agent"?`. For a kind imported under another name it is `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `plugin kanban marks no main agent kind`, for `kanban.agent(…)`. Hint: `name one of its kinds: kanban.fast_agent(…)`.
 - `kanban.pr_agent is a service kind, not an agent kind`. Hint: `declare a service of it: service(kanban.pr)`.
-- `an agent is made by a call: claude.agent(…)`, for the retired form `finder :: agent(claude) -> list[Bad_File] { … }`. Hint: `write finder :: claude.agent[list[Bad_File]](model="sonnet", effort=.high)`, the call with each setting an argument: a word as its member, a list in brackets, and a value over several lines as `…`.
+- `an agent is made by a call: claude.agent(…)`, for an agent declared as a definition, `finder :: agent(claude) -> list[Bad_File] { … }`. Hint: `write finder :: claude.agent[list[Bad_File]](model="sonnet", effort=.high)`, the call with each setting an argument: a word as its member, a list in brackets, and a value over several lines as `…`.
 - `the brackets after claude.agent hold its reply type`, for brackets that hold no type. Hint: `write a type, as in claude.agent[list[Bad_File]](…)`.
 - `a constant must be known at load: a call is not`, for an argument such as `fs.read_file("model.txt") ?? "opus"` (§5.2), and `parameter "model" cannot be read in a local definition` for one a block's agent reads from its proc (§5.6). A local made with `:=` takes either.
 - `claude.agent(…) makes an agent only as the value of a declaration or a local`, for the call passed, returned, assigned or listed. Hint: `make it on a line of its own: a := claude.agent(…)`.
@@ -3628,7 +3628,7 @@ The call to `coder` continues the card's own conversation, `chat` one that ends 
 - `expected str?, found int`, with the note `parameter key of claude.session takes a str?`.
 - `key is named-only`, for a key passed by position. Hint: `pass it by name: key="notes"` (§3.7).
 - `a local agent cannot keep a conversation`, at the key of a session made on a local agent, as in `claude.session(writer, key="notes")`. Hint: `declare it with ::, as in writer :: claude.agent(model=model)`, the local's call as written (§7.1).
-- `claude.session_open is now claude.session`, at the callee as the file names the package. Hint, the call with its key named: `write claude.session(coder, key="notes")`, with `…` for a value over several lines.
+- `std package claude has no value "session_open"`, at the callee as the file names the package. Hint, the call to `session` with its key named: `write claude.session(coder, key="notes")`, with `…` for a value over several lines.
 - `plugin echoer has no sessions`, with the note `its worker kind echoer declares no session support`. Hint: `call the agent itself: <agent>(prompt), which its session setting governs`.
 - `claude.session is a function`. Hint: `call it: claude.session(…)`.
 - `cannot interpolate a claude.Session`. Hint: `#{…} takes a str, int, float, duration, bool, time.Time or enum value`.
@@ -3910,7 +3910,7 @@ frozen :: queue { capacity 0 }
 
 - `capacity must be 0 to 32, not 33`.
 - `unknown setting "<key>" for queue`. Hint: `its settings are capacity`.
-- `slots is now capacity`. Hint: `write capacity`.
+- `unknown setting "slots" for queue`, for a queue's `slots`. Hint: `write capacity`, not the list of its settings.
 - Warning: `queue "<name>" is paused at capacity 0`, with the note `every run on it waits until the lane gets capacity`. Hint: `give it capacity, or open it at run time with afkd.set_capacity`.
 - `a queue is declared at the top level, not inside a proc or slot` (§5.6).
 
@@ -4357,8 +4357,8 @@ A compiled-in kind claims nothing, so none of them takes `session=.per_item` age
 
 - `service kind hourly is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "svc:hourly" at the top of the file`.
 - `unknown service kind "<kind>"` (§10.1).
-- `"core:daily" is not a core package: service kind daily is in the svc collection`, for any kind imported from `core` (§12.5). Hint: `write import "svc:daily"`.
-- `"core:schedule" was split so that each schedule kind is its own package`. Hint: `write import "svc:daily"; import "svc:manual"`, the file's own kinds, with the note `the schedule kinds' packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual`.
+- `unknown collection "core"`, for any kind imported as `core:<kind>` (§12.5). Hint: `write import "svc:daily"`.
+- `unknown collection "core"`, for `import "core:schedule"`. Hint: `write import "svc:daily"; import "svc:manual"`, the file's own kinds, with the note `the schedule kinds' packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual`.
 - `missing required setting "<key>" for service(<kind>)` (§5.3).
 
 ### 11.2 `interval`
@@ -4838,7 +4838,7 @@ An import names a package directory, an installed plugin or a std package:
 
 - **Paths start at the config root.** A package's path is its directory's `/`-separated path from the root, whichever file imports it, so moving a file never changes its imports.
 - **A path is plain.** It is a string with no `#{…}`, it is not empty, and it is relative: no leading `/`, no `..`, no empty or `.` segment, and no trailing `/`. It does not start with `plugins`. A directory that does not exist, or holds no `.afk` file, is an error whose note lists the importable directories directly under the root.
-- **`@` is a plugin, `:` is std.** A path that starts with `@` is always a plugin, and a package's never does. A path that is `afkd` or holds a `:` is always a std import, so a directory named `afkd` directly under the root is never read as a package, and a config root that holds one with a `.afk` file is a load error, while a nested `lib/afkd`, which binds `afkd`, can be imported. `core`, the runtime package's retired name, is a std import too (§12.5).
+- **`@` is a plugin, `:` is std.** A path that starts with `@` is always a plugin, and a package's never does. A path that is `afkd` or holds a `:` is always a std import, so a directory named `afkd` directly under the root is never read as a package, and a config root that holds one with a `.afk` file is a load error, while a nested `lib/afkd`, which binds `afkd`, can be imported. `core`, which names no package but whose import the loader reads as `afkd`'s, is a std import too (§12.5).
 - **Imports come first.** Every import stands before the file's first declaration and its `daemon` block.
 - **Per file.** Each file lists its own imports. An import in one file makes nothing visible in its siblings.
 - **Importing loads.** Importing a package loads it, its services included, even when the file uses none of its names.
@@ -4908,11 +4908,11 @@ Everything the language provides beyond its keywords and the prelude comes from 
 - **Built in.** The keywords and the prelude (§14.2) need no import. A value of an `afkd` type that arrives without the import, such as a slot's `run` or `sh`'s result, is usable: only writing the type's name, `afkd.Run`, needs `import "afkd"`.
 - **Settings files.** A plugin's config file takes no imports, and reads `env.get(…)` without one (§13.9).
 - **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "std:fs"`, and `claude.agent(…)` without `import "ai:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "std:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
-- **Retired spellings** are errors of the same kind, each naming the spelling to write and the import it needs: the bare `Process_Result` is `afkd.Process_Result`.
-- **`core` is `afkd`.** `import "core"` and `import "core:daemon"`, with or without `as`, are each an error at the whole import whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other old spellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is a retired spelling whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type.
-- **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is an error whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
-- **The library is the `std` collection.** `import "core:fs"`, or any other of the eighteen library packages imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
-- **A service kind is not a `core` package.** `import "core:daily"`, or any other of the seven kinds imported from `core`, with or without `as`, is an error at the whole import whose hint writes the `svc` import in its place, `as` and all: `write import "svc:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
+- **A recognised misspelling** is the unknown type it is, whose hint names the spelling to write and the import it needs: the bare `Process_Result` is `unknown type "Process_Result"`, hint `write afkd.Process_Result, and add import "afkd" at the top of the file`.
+- **`core` names no package.** `import "core"` and `import "core:daemon"`, with or without `as`, are each the unknown collection `core` at the whole import, whose hint writes `import "afkd"` in its place, `as` and all. The import binds the `afkd` package under the name its hint writes, so the file's other misspellings report their own fixes in the same pass. `core.Run`, and every other `core.<Type>` of an `afkd` type, is an unknown type whose hint writes `afkd.Run`. `daemon` names nothing, so `daemon.reload()` and every other daemon call read off it is an unknown name whose hint writes `afkd.reload()`. Any other `core.<Type>`, such as `core.Agent`, is an unknown type with the hint any qualified type gets.
+- **`core:schedule`** is not a package: each schedule kind is a package of its own. Its import is the unknown collection `core`, whose hint writes the imports to put in its place, those of the schedule kinds the file's services name, and those kinds then resolve as if imported (§11.1).
+- **The library is the `std` collection.** `import "core:fs"`, or any other of the eighteen library packages imported as `core:<name>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `std` import in its place, `as` and all: `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- **A service kind is a `svc` package.** `import "core:daily"`, or any other of the seven kinds imported as `core:<kind>`, with or without `as`, is the unknown collection `core` at the whole import, whose hint writes the `svc` import in its place, `as` and all: `write import "svc:daily" as clock`. The import still binds the kind, so the file's `service(daily)` reports nothing more.
 
 ```afk
 import "afkd" as rt
@@ -4951,18 +4951,18 @@ triage :: service(hook) {
 
 **Errors**
 
-- `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path but those below. Hint: `the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
+- `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path, and `unknown collection "vendor"` for any `vendor:` path, each with this hint but the paths below, whose hint writes the import they mean. Hint: `the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
 - `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "svc:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
-- `core.Run is now afkd.Run`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the error is `core.Run is now rt.Run`, hint `write rt.Run`.
-- `"core" is "afkd" now`, and `"core:daemon" is "afkd" now`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
+- `unknown type "core.Run"`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the hint is `write rt.Run`.
+- `unknown collection "core"`, for `import "core"` and `import "core:daemon"`, at the whole import. Hint: `write import "afkd"`, with the import's `as` when it has one, as in `write import "afkd" as rt`. A file with both imports also gets `"afkd" is imported twice in this file` at the second (§12.4).
 - `unknown name "daemon"`, for a daemon call read off `daemon`. Hint: `did you mean "afkd.reload()"?`, under the name the file imports `afkd` as.
 - `unknown name "fs"`, beside `import "std:fs" as std_fs`. Hint: `this file imports "std:fs" as std_fs: write std_fs.exists`. For a kind it is `unknown agent kind "claude.agent"`, hint `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`.
-- `"core:fs" is "std:fs" now`, and the same for each of the eighteen library packages imported from `core`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
-- `"core:daily" is not a core package: service kind daily is in the svc collection`, for any of the seven kinds imported from `core`. Hint: `write import "svc:daily"`, with the import's `as` when it has one.
-- `"vendor:claude" is "ai:claude" now`, and the same for `codex`, at the whole import, a retired spelling of the `ai` import. Hint: `write import "ai:claude"`, with the import's `as` when it has one, as in `write import "ai:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
-- `"core:schedule" was split so that each schedule kind is its own package` (§11.1).
+- `unknown collection "core"`, for each of the eighteen library packages imported as `core:<name>`, at the whole import. Hint: `write import "std:fs"`, with the import's `as` when it has one, as in `write import "std:fs" as files`. The import still binds the package, so nothing more in the file is reported about it.
+- `unknown collection "core"`, for any of the seven kinds imported as `core:<kind>`. Hint: `write import "svc:daily"`, with the import's `as` when it has one.
+- `unknown collection "vendor"`, for `import "vendor:claude"` and the same for `codex`, at the whole import. Hint: `write import "ai:claude"`, with the import's `as` when it has one, as in `write import "ai:claude" as cl`. The import still binds the kind's package, so nothing more in the file is reported about it.
+- `unknown collection "core"`, for `import "core:schedule"` (§11.1).
 
 ### 12.6 Name resolution
 
@@ -5081,9 +5081,9 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 
 **Errors**
 
-- ``Plugin manifest <path>: declares setting `team` on kind `issue` with type `string`; `string` is `str` now: write `str` ``, at the manifest. `afkd install` prints the same after the staged manifest's path. For a handle's field it is ``… declares field `title` on handle `Issue` with type `string`; …``. A list's fix is `` write `list[str]` ``, and a map's `` write `map[str]` ``.
+- ``Plugin manifest <path>: declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T] or map[T]; write `str` ``, at the manifest, the refusal a misspelt type gets with the type it means written after. `afkd install` prints the same after the staged manifest's path. For a handle's field it is ``… declares field `title` on handle `Issue` with type `string`; …``. A list's fix is `` write `list[str]` ``, and a map's `` write `map[str]` ``.
 - ``Plugin manifest <path>: declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``, at the manifest, for a `returns` that names no handle type it declares, a scalar included; with none declared the tail is `; it declares no handle types`. A `[[withable]]` with a `returns` is ``declares withable `lock` with `returns`; only an action returns a handle``.
-- ``Plugin manifest <path>: declares setting `labels` on kind `issue` with type `List[str]`; `List` is `list` now: write `list[str]` ``, at the manifest, and `afkd install` prints the same after the staged manifest's path. A map's fix is `` write `map[str]` ``. The message names the first retired word, and the fix writes every one anew.
+- ``Plugin manifest <path>: declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T] or map[T]; write `list[str]` ``, at the manifest, and `afkd install` prints the same after the staged manifest's path. A map's fix is `` write `map[str]` ``. The fix writes the whole type in the language's own words.
 
 ### 13.4 Kinds
 
@@ -5549,7 +5549,7 @@ main :: proc(args: list[str]) {
 **Errors**
 
 - `expected str, found result[str, fs.Error]`, for `fs.read_file(p)` where its text is expected, and `fs.read_file(p) gives one result[str, fs.Error], not 2 values` for `text, err := fs.read_file(p)` (§4.3). Hint: `match it: match fs.read_file(p) { .ok(text) => …; .err(err) => … }`. `fs.list_dir`, `fs.glob`, `fs.stat` and `fs.sha256` read the same.
-- `fs.read is now fs.read_file`. Hint: `write fs.read_file`.
+- `std namespace fs has no member "read"`, for `fs.read`. Hint: `write fs.read_file`.
 - `std namespace fs has no member "<name>"`. Hint: the member it is close to, `did you mean "glob"?` for `fs.globb`, or else `its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file, remove_dir, list_dir, glob, copy, move, append_file, stat, sha256, symlink, temp_dir and lock`.
 - `missing argument to of fs.copy`, for `fs.copy(from)`, and `missing argument link of fs.symlink`, for `fs.symlink(target)`.
 - `expected str, found int`, with the note `parameter pattern of fs.glob takes a str`, for `fs.glob(3)`. Hint: `write "3"`.
@@ -5742,8 +5742,8 @@ sync :: service(interval) {
 
 **Errors**
 
-- `env[…] is now env.get(…)`. Hint: `write env.get("HOOK_#{repo}")`, the key written as the call's argument.
-- `env.HOME is now env.get("HOME")`, with the note `env.get(name) reads a variable when it is evaluated, and is nil when it is unset`. Hint: `write env.get("HOME")`.
+- `std namespace env is not a value`, for `env[…]`. Hint: `write env.get("HOOK_#{repo}")`, the key written as the call's argument.
+- `std namespace env has no member "HOME"`, for `env.HOME`, with the note `env.get(name) reads a variable when it is evaluated, and is nil when it is unset`. Hint: `write env.get("HOME")`.
 - `expected str, found str?`, for `env.get(…)` where a `str` goes (§2.6).
 - `every slot of service "<name>" runs inside the same env.vars(…)` (§4.12).
 - Fails the run: `the environment variable <name> is not valid unicode`.
@@ -5852,7 +5852,7 @@ $ echo "heavy on lab: #{on_lab}"
 - `afkd.set_capacity takes the queue's name as a string`, at a declared queue written by its name. Hint: `write afkd.set_capacity("heavy", 1)`, the call with the name in quotes.
 - `expected str, found afkd.Queue`, with the note `parameter q of afkd.set_capacity takes a str`, for any other queue value, and the same for `afkd.get_capacity` and `afkd.reset_capacity`. Hint: `pass the queue's name as a string, as in "heavy"`.
 - `no queue is named "hevy"`, at a literal in a daemon config's code that names none of its queues. Hint: `did you mean "heavy" (daemon.afk:2)?`, else `name a queue of this config, as in "heavy"`; in a config with no queue, the note `this config declares no queue` and the hint `declare it, as in hevy :: queue { capacity 1 }`.
-- `afkd.set_slots is now afkd.set_capacity`, and `afkd.reset_slots is now afkd.reset_capacity`. Hint: `write afkd.set_capacity`.
+- `std namespace afkd has no member "set_slots"`, and the same for `reset_slots`. Hint: `write afkd.set_capacity`, or `write afkd.reset_capacity`.
 - `"orion:http" is not a host[:port]`, at a literal endpoint, with a note that says why, `the port must be 1 to 65535`. Hint: `write a host name or an IP address, and a port after a colon, as in "orion:8788"`.
 - `cannot interpolate an afkd.Daemon`, at `#{d}` (§2.6).
 - `std namespace afkd has no member "<name>"`, with the nearest or every member as its hint: `afkd.get_capcity` gets `did you mean "get_capacity"?`.
@@ -5970,7 +5970,7 @@ main :: proc(args: list[str]) {
 
 **Errors**
 
-- `sleep is time.sleep`. Hint: `write time.sleep(30s), and add import "std:time" at the top of the file`, or `write time.sleep(30s)` where the file imports it.
+- `unknown name "sleep"`, for a bare `sleep` that names nothing. Hint: `write time.sleep(30s), and add import "std:time" at the top of the file`, or `write time.sleep(30s)` where the file imports it.
 - `time.sleep returns nothing, so it is a statement only` (§3.7).
 - `time.now takes 0 positional arguments`, and `time.today` the same. Hint: `remove the extra argument`.
 - `missing argument layout of time.format`, for `time.format(t)`, and the same for each argument left out, such as `missing argument seconds of time.from_unix`.
@@ -6074,8 +6074,8 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - `std namespace int has no member "parse"`. Hint: `its members are from_str and to_str`.
 - `int.from_str is a function`, for `int.from_str` read without a call. Hint: `call it: int.from_str(…)`.
 - `a constant must be known at load: int.to_str is not`, for `F :: int.to_str` (§5.2).
-- `"std:strconv" is gone`, at the whole import, and `"core:strconv" is gone` the same. Hint: the imports of what replaces the calls the file reads off it, as in `write import "std:int"; import "std:float"`, or `write import "std:int" or import "std:float"` when it reads none. The import still binds its name, so nothing else read off it is reported.
-- `strconv.parse_int is int.from_str now`, and `strconv.parse_float is float.from_str now`, read off a gone import's name, or off `strconv` where nothing binds it. Hint: `write int.from_str(…)`, or `write float.from_str(…)`.
+- `unknown std package "std:strconv"`, at the whole import, and `unknown collection "core"` for `"core:strconv"`. Hint: the imports of the parses the calls the file reads off it mean, as in `write import "std:int"; import "std:float"`, or `write import "std:int" or import "std:float"` when it reads none. The import still binds its name, so nothing else read off it is reported.
+- `unknown name "strconv"`, for `strconv.parse_int` and `strconv.parse_float`, read off that import's name, or off `strconv` where nothing binds it. Hint: `write int.from_str(…)`, or `write float.from_str(…)`.
 - `expected bool, found result[bool, bool.Error]`, for `bool.from_str(s)` where a bool is expected, and `bool.from_str(s) gives one result[bool, bool.Error], not 2 values` for `b, err := bool.from_str(s)` (§4.3). Hint: `match it: match bool.from_str(s) { .ok(b) => …; .err(err) => … }`.
 - `cannot match a bool?`, for `match bool.parse_str(s) { … }`. Hint: `match takes a result[T, E] or an enum value`.
 - `bool is not imported in this file` (§12.5). Hint: `add import "std:bool" at the top of the file`.
@@ -6942,14 +6942,14 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - An agent of the kind is made by the call `claude.agent(…)`, under the name the file binds the package as (§7.1). Its arguments are §7.2's settings, and a call to it returns §7.4's result. An agent and a session read their spend as fields, `cost`, `turns` and `duration` on claude and `turns` and `duration` on codex (§7.4).
 - `claude.Effort` is the enum of the kind's `effort` words, `claude.Effort.high` (§2.8).
 - `session` makes or resumes a conversation with an agent of the package's kind (§7.5), which replies as the agent does. With no key, or a `nil` one, it makes a conversation that lasts the run, and an empty key fails the run.
-- `import "vendor:claude"` and `import "vendor:codex"` are a retired spelling of these imports, an error at the import whose hint writes the `ai` one (§12.5).
+- `import "vendor:claude"` and `import "vendor:codex"` are the unknown collection `vendor`, an error at the import whose hint writes the `ai` one (§12.5).
 
 **Errors**
 
 - `agent kind claude is not imported in this file` (§7.1).
-- `"vendor:claude" is "ai:claude" now`. Hint: `write import "ai:claude"` (§12.5).
+- `unknown collection "vendor"`, for `import "vendor:claude"`. Hint: `write import "ai:claude"` (§12.5).
 - `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session takes a claude.Agent` (§7.5).
-- `claude.session_open is now claude.session`. Hint: `write claude.session(coder, key="notes")` (§7.5).
+- `std package claude has no value "session_open"`. Hint: `write claude.session(coder, key="notes")` (§7.5).
 - `std package claude has no value "<name>"`, with a hint naming what it declares, or `did you mean "claude.session"?`.
 - Fails the run: `claude.session: the key is empty`.
 
@@ -7049,13 +7049,13 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | --- | --- | --- |
 | Lexical | UTF-8 and the 4 MiB cap; nesting deeper than 256; comments; separators and continuations; identifiers; numbers, durations and jitter ranges; strings, escapes, backtick strings and interpolation; commas in lists, maps and argument lists | §1 |
 | Packages | an entry file missing or not named `.afk`; a `package` line; import paths; directories that are no package; directory names; two packages of one name; cycles; depth past 64; `main`; unknown collections and std packages; plugins not installed, companions imported, manifests older than proto 2; conf packs | §12.1 to §12.5, §13.1, §13.10 |
-| Names | unknown names and types; names declared twice; case-only twins; names out of case; reserved words; `_`; shadowing; definitions out of their place; imports that clash or repeat; std names without their import and retired spellings; `as` names; `sleep` | §1.4 to §1.6, §5.1, §5.6, §12.4 to §12.6 |
+| Names | unknown names and types; names declared twice; case-only twins; names out of case; reserved words; `_`; shadowing; definitions out of their place; imports that clash or repeat; std names without their import and recognised misspellings; `as` names; `sleep` | §1.4 to §1.6, §5.1, §5.6, §12.4 to §12.6 |
 | Types | every expression, argument, return value and setting value; enums and `.member`; conditions; `T?` and `nil`; `??`; interpolation; struct and schema literals; handles; proc values; comparison and ordering | §2, §3, §5.4, §5.5 |
 | Constants | values not known at load; cycles; faults while evaluating; size and nesting bounds | §5.2 |
 | Procs | a path without its value or `return`; a last line that gives nothing; return counts; multi-value calls and destructuring; parameters and defaults; expression statements | §4.2, §4.3, §4.8, §6 |
 | Statements | assignment; `if`, `for`, `break`, `continue` and `return`; `if`, `match` and `with` values; `fail`; `$` lines; `parallel`; `with` and `afkd.Scope` | §4 |
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
-| Agents | the retired form; arguments of another kind; `timeout`; `session=.per_item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
+| Agents | an agent declared as a definition; arguments of another kind; `timeout`; `session=.per_item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; `priority` without a lane | §8, §9 |
 | Services | kinds and their imports; `on_run`; slot signatures; `instances`, `icon` and `description`; `self` | §10, §11 |
 | Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; a service or lane named by its value, and a literal one the config does not declare; `self` with a `daemon`, and a literal endpoint that is not a `host[:port]`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |

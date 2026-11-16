@@ -1,0 +1,20 @@
+// case: fail
+// spec: 3.4, 14.9
+// `std:strconv` is no std package: the parses are `int.from_str` and `float.from_str`
+// (§14.9). Its import is the unknown std package any misspelt path is, at the whole import,
+// whose hint writes the imports of the parses the file's calls mean, and each call is the
+// unknown name `strconv`, whose hint writes the parse it means. Nothing else read off the
+// import is reported.
+import "afkd"; import "svc:manual"
+import "std:strconv" // error: unknown std package "std:strconv" // hint: write import "std:int"; import "std:float"
+
+tally :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    text := "日本 — 42 ✓"
+    n := strconv.parse_int(text) ?? 0 // error: unknown name "strconv" // hint: write int.from_str(…)
+    f := strconv.parse_float(text) ?? 0.0 // error: unknown name "strconv" // hint: write float.from_str(…)
+    e: strconv.Error? = nil
+    m := strconv.parse_number(text)
+    $ echo "#{n} #{f} #{e} #{m}"
+  }
+}

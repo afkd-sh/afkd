@@ -1502,8 +1502,8 @@ role = "worker"
                     "  name = \"team\"\n  required = true\n  type = \"string\"",
                     1,
                 ),
-                "declares setting `team` on kind `linear` with type `string`; `string` is `str` \
-                 now: write `str`"
+                "declares setting `team` on kind `linear` with type `string`; a type is int, \
+                 float, bool, str, duration, enum, list[T] or map[T]; write `str`"
                     .into(),
             ),
             (
@@ -1513,8 +1513,8 @@ role = "worker"
                     "  name = \"label\"\n  type = \"List[str]\"",
                     1,
                 ),
-                "declares setting `label` on kind `linear` with type `List[str]`; `List` is \
-                 `list` now: write `list[str]`"
+                "declares setting `label` on kind `linear` with type `List[str]`; a type is int, \
+                 float, bool, str, duration, enum, list[T] or map[T]; write `list[str]`"
                     .into(),
             ),
             (

@@ -1,0 +1,21 @@
+// case: fail
+// spec: 3.4, 13
+// A kind the file already imports, under any name, is not written again, and `as` on
+// the import changes nothing.
+import "afkd"
+import "core:schedule" as sched // error: unknown collection "core" // hint: write import "svc:daily" // note: the schedule kinds' packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual
+import "svc:manual"
+
+nightly :: service(daily) {
+  at "02:00"
+
+  on_run proc(run: afkd.Run) {
+    $ echo 夜 — #{run.id}
+  }
+}
+
+deploy :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ ./deploy.sh
+  }
+}

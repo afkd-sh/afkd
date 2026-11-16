@@ -1,8 +1,8 @@
 // case: fail
 // spec: 14
-// Read as a value, `fs.read` is the same error, not "is a function" or "has no member".
+// Read as a value, `fs.read` is the same error with the same hint, not "is a function".
 import "std:fs"
 
 go :: proc() {
-  reader := fs.read // error: fs.read is now fs.read_file // hint: write fs.read_file
+  reader := fs.read // error: std namespace fs has no member "read" // hint: write fs.read_file
 }

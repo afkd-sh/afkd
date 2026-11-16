@@ -441,12 +441,12 @@ type's name: the manifest's own spelling of what a config writes `afkd.Run` and
 
 The text type is `str` ([lang-v2 §22.68](lang-v2.md)). A field typed `string`,
 `list[string]` or `map[string]` is refused by `afkd install` and `afkd update`, and an
-installed one is a load fault at its manifest:
-``declares setting `team` on kind `issue` with type `string`; `string` is `str` now: write `str` ``.
+installed one is a load fault at its manifest, the refusal any type that is none gets,
+with the type it means written after:
+``declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T] or map[T]; write `str` ``.
 A list and a map are `list` and `map` ([lang-v2 §22.98](lang-v2.md)), and a field typed
-with `List` or `Map` is refused and faults the same way, with the fix that writes the type
-anew:
-``declares setting `labels` on kind `issue` with type `List[str]`; `List` is `list` now: write `list[str]` ``.
+with `List` or `Map` is refused and faults the same way, with a fix that writes the type:
+``declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T] or map[T]; write `list[str]` ``.
 
 **Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
 `~`: the caller writes `at=.top`. A positional parameter is `required` or has a `default`,

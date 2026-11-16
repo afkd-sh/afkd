@@ -253,3 +253,22 @@ fn two_plugins_of_one_leaf_bind_under_their_own_names() {
         [("acme_kanban", "@acme/kanban"), ("kanban", "@test/kanban")]
     );
 }
+
+#[test]
+fn a_result_word_as_a_value_is_reported_after_a_syntax_error() {
+    // `Err(…)` as a value is reported by the resolver, with the names: a syntax error the
+    // parser recovers from elsewhere in the file takes nothing from it, as it takes nothing
+    // from the misspelt `Errr(…)`.
+    let src = "half :: proc(n: int) -> result[int, str] {\n  if n < 0 {\n    return Err(\"負 — \
+               #{n}\")\n  }\n  Errr(n)\n}\n\nX :: [ 1 2 ]\n";
+    let dir = config_dir(&[("daemon.afk", src)]);
+    let report = typecheck(dir.path(), &[], &[]);
+    for said in [
+        "error: missing `,` between list items",
+        "error: unknown name \"Err\"",
+        "hint: write .err(\"負 — #{n}\")",
+        "error: unknown name \"Errr\"",
+    ] {
+        assert!(report.contains(said), "{said}:\n{report}");
+    }
+}

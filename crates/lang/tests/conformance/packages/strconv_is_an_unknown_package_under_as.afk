@@ -1,0 +1,13 @@
+// case: fail
+// spec: 3.4, 14.9
+// Under an `as` name, `std:strconv` is the same error, and its hint writes only the import
+// the file's calls need. A call read off the `as` name is the unknown name it is.
+import "afkd"; import "svc:manual"
+import "std:strconv" as conv // error: unknown std package "std:strconv" // hint: write import "std:float"
+
+tally :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    f := conv.parse_float("0.5 — 日本") ?? 0.0 // error: unknown name "conv" // hint: write float.from_str(…)
+    $ echo "#{f}"
+  }
+}

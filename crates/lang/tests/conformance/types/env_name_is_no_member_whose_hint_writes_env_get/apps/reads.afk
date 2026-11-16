@@ -1,0 +1,15 @@
+import "afkd"; import "std:env"; import "svc:manual"
+
+HOME_DIR :: env.HOME // error: std namespace env has no member "HOME" // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+CARGO    :: "#{env.HOME}/.cargo/ — 日本 ✓" // error: std namespace env has no member "HOME" // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+FALLBACK :: env.HOME ?? "/root" // error: std namespace env has no member "HOME" // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+CHAINED  :: env.get("A") ?? env.B ?? "x" // error: std namespace env has no member "B" // hint: write env.get("B") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+
+work :: service(manual) {
+  work_dir env.HOME // error: std namespace env has no member "HOME" // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+  on_run proc(run: afkd.Run) {
+    h := env.HOME // error: std namespace env has no member "HOME" // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+    LOCAL :: env.HOME // error: std namespace env has no member "HOME" // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+    $ echo #{h} #{LOCAL} #{HOME_DIR} #{CARGO} #{FALLBACK} #{CHAINED}
+  }
+}

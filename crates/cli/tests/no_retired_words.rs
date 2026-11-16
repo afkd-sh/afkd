@@ -171,17 +171,18 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
 const ARROW_CASE: &str =
     "crates/lang/tests/conformance/agents/an_agent_is_not_sent_to_with_an_arrow.afk";
 
-/// The retired result words, each matched case and all where a word starts: a result is
+/// The capitalised result words, each matched case and all where a word starts: a result is
 /// built and matched with its members, `.ok(…)` and `.err(…)` (§5.4).
 const RESULT_WORDS: &[&str] = &["Ok(", "Err("];
 
 /// The one `.afk` file that writes a [`RESULT_WORDS`] word: the case that pins their errors.
-/// In it a line may write one only where its marker expects that word's error.
-const RESULT_WORD_CASE: &str =
-    "crates/lang/tests/conformance/types/ok_and_err_are_dot_ok_and_dot_err_now.afk";
+/// In it a line may write one only where its marker expects that word's error, the one whose
+/// hint writes the member.
+const RESULT_WORD_CASE: &str = "crates/lang/tests/conformance/types/\
+     ok_and_err_before_a_paren_get_a_hint_that_writes_the_member.afk";
 
-/// The retired std package, matched whole: its parses are `int.from_str` and
-/// `float.from_str` (§14.9).
+/// The std package path that names no package, matched whole: the parses are
+/// `int.from_str` and `float.from_str` (§14.9).
 const GONE_PACKAGE: &str = "strconv";
 
 /// The `.afk` files that write [`GONE_PACKAGE`]: the cases that pin its errors, each of
@@ -189,8 +190,8 @@ const GONE_PACKAGE: &str = "strconv";
 const GONE_PACKAGE_CASES: &[&str] = &[
     "crates/lang/tests/conformance/packages/a_library_package_imported_from_core_is_one_error.afk",
     "crates/lang/tests/conformance/packages/strconv_calls_without_the_import.afk",
-    "crates/lang/tests/conformance/packages/strconv_is_gone.afk",
-    "crates/lang/tests/conformance/packages/strconv_is_gone_under_as.afk",
+    "crates/lang/tests/conformance/packages/strconv_is_an_unknown_package.afk",
+    "crates/lang/tests/conformance/packages/strconv_is_an_unknown_package_under_as.afk",
 ];
 
 /// The manual's lines that write [`GONE_PACKAGE`], the errors that refuse it, as
@@ -198,13 +199,13 @@ const GONE_PACKAGE_CASES: &[&str] = &[
 const GONE_PACKAGE_LINES: &[(&str, &str)] = &[
     (
         "docs/language/reference.md",
-        "- `\"std:strconv\" is gone`, at the whole import",
+        "- `unknown std package \"std:strconv\"`, at the whole import",
     ),
     (
         "docs/language/reference.md",
-        "- `strconv.parse_int is int.from_str now`",
+        "- `unknown name \"strconv\"`, for `strconv.parse_int`",
     ),
-    ("docs/lang-v2.md", "- `std:strconv` is gone (22.70)."),
+    ("docs/lang-v2.md", "- `std:strconv` is no package (22.70)."),
 ];
 
 /// The retired tool settings, matched whole: an agent's own tools are what `allow` gives
@@ -247,15 +248,16 @@ const GONE_TOOL_LINES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The retired container type words, each matched case and all before its `[`, where a
+/// The capitalised container type words, each matched case and all before its `[`, where a
 /// word starts and not after a `.`: a list, a map and a result are `list[T]`, `map[T]` and
 /// `result[T, E]` (§2.1).
 const CONTAINER_WORDS: &[&str] = &["List[", "Map[", "Result["];
 
 /// The one `.afk` file that writes a [`CONTAINER_WORDS`] word as a type: the case that pins
-/// their errors. In it a line may write one only where its marker expects that word's error.
+/// their errors. In it a line may write one only where its marker expects that word's error,
+/// the one whose hint writes the word in small letters.
 const CONTAINER_WORD_CASE: &str =
-    "crates/lang/tests/conformance/types/list_map_and_result_are_written_in_small_letters_now.afk";
+    "crates/lang/tests/conformance/types/capitalised_list_map_and_result_are_unknown_types.afk";
 
 /// The lines that write a [`CONTAINER_WORDS`] word to be refused or to quote its refusal, as
 /// `(path, fragment)`: the refused manifest's type and its case's expected refusal, and the
@@ -264,7 +266,7 @@ const CONTAINER_WORD_CASE: &str =
 const CONTAINER_WORD_ALLOWED: &[(&str, &str)] = &[
     (
         "crates/lang/tests/conformance/types/a_manifest_type_written_list_is_refused/daemon.afk",
-        "with type `List[str]`; `List` is `list` now",
+        "with type `List[str]`; a type is",
     ),
     (
         concat!(
@@ -275,12 +277,9 @@ const CONTAINER_WORD_ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "docs/language/reference.md",
-        "with type `List[str]`; `List` is `list` now",
+        "with type `List[str]`; a type is",
     ),
-    (
-        "docs/plugins.md",
-        "with type `List[str]`; `List` is `list` now",
-    ),
+    ("docs/plugins.md", "with type `List[str]`; a type is"),
 ];
 
 /// The cases that pin the error of a `~` at a call. In them a line may write one only where
@@ -984,15 +983,17 @@ fn result_words(line: &str) -> Vec<&'static str> {
     RESULT_WORDS
         .iter()
         .filter(|word| {
+            // A word after a dot is a member as written, `.Ok(…)`, which the checker refuses
+            // as it does any other member.
             line.match_indices(**word)
-                .any(|(at, _)| starts_word(line, at))
+                .any(|(at, _)| starts_word(line, at) && !line[..at].ends_with('.'))
         })
         .copied()
         .collect()
 }
 
 /// The lines of the file at `path`, a manual page or an `.afk` file as `surface` says, that
-/// write a retired result word, as `(line, text)`, and how many of [`RESULT_WORD_CASE`]'s
+/// write a capitalised result word, as `(line, text)`, and how many of [`RESULT_WORD_CASE`]'s
 /// lines write them where their markers expect it. A page is read as [`page_lines`] reads it;
 /// an `.afk` file whole, its comments and strings included.
 fn result_word_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, String)>, usize) {
@@ -1017,7 +1018,7 @@ fn result_word_lines(path: &str, surface: Surface, text: &str) -> (Vec<(usize, S
         }
         let expected = words.iter().all(|word| {
             let word = word.trim_end_matches('(');
-            marker.contains(&format!("error: {word} is .{} now", word.to_lowercase()))
+            marker.contains(&format!("hint: write .{}(", word.to_lowercase()))
         });
         if path == RESULT_WORD_CASE && expected {
             pinned += 1;
@@ -1099,6 +1100,8 @@ fn ok_and_err_are_found_whole_before_a_paren() {
     }
     for miss in [
         ".ok(3)",
+        ".Ok(3)",
+        "x := .Err(e)",
         "isOk(3)",
         "MyErr(e)",
         "`Ok` and `Err`",
@@ -1112,9 +1115,9 @@ fn ok_and_err_are_found_whole_before_a_paren() {
         result_word_lines("docs/concepts.md", Surface::Page, page).0,
         [(3, "Build one with `Ok(3)`.".to_owned())]
     );
-    let case = "// `Ok` and `Err` before a `(` are retired.\n\
-                a: result[int, str] = Ok(3) // error: Ok is .ok now // hint: write .ok(3)\n\
-                b: result[int, str] = Err(1) // error: Ok is .ok now\n\
+    let case = "// `Ok` and `Err` before a `(` are read as members.\n\
+                a: result[int, str] = Ok(3) // error: unknown name \"Ok\" // hint: write .ok(3)\n\
+                b: result[int, str] = Err(1) // error: unknown name \"Err\" // hint: write .ok(1)\n\
                 c := Ok(2)\n";
     let (found, pinned) = result_word_lines(RESULT_WORD_CASE, Surface::Afk, case);
     assert_eq!(pinned, 1);
@@ -1468,8 +1471,8 @@ fn container_word_lines(path: &str, lines: Vec<(usize, String)>) -> ContainerWor
         }
         let expected = words.iter().all(|word| {
             let word = word.trim_end_matches('[');
-            let new = word.to_ascii_lowercase();
-            marker.contains(&format!("error: {word} is {new} now"))
+            let meant = word.to_ascii_lowercase();
+            marker.contains(&format!("hint: write {meant}"))
         });
         let allowed = CONTAINER_WORD_ALLOWED
             .iter()
@@ -1601,9 +1604,9 @@ fn container_words_are_types_and_only_the_listed_quotes_pass() {
             .map(|(index, line)| (index + 1, line.to_owned()))
             .collect()
     };
-    let case = "// `List` before a `[` is retired.\n\
-                a: List[str] = [ ] // error: List is list now // hint: write list\n\
-                b: List[Map[int]] = [ ] // error: List is list now\n\
+    let case = "// `List` before a `[` is no type.\n\
+                a: List[str] = [ ] // error: unknown type \"List\" // hint: write list\n\
+                b: List[Map[int]] = [ ] // error: unknown type \"List\" // hint: write list\n\
                 c: List[str] = [ \"日本\" ]\n";
     let read = container_word_lines(CONTAINER_WORD_CASE, numbered(case));
     assert_eq!(read.pinned, 1);
@@ -1616,8 +1619,8 @@ fn container_words_are_types_and_only_the_listed_quotes_pass() {
         container_word_lines("x/y.afk", numbered(case)).found.len(),
         3
     );
-    let quote = "``declares setting `labels` on kind `issue` with type `List[str]`; `List` is \
-                 `list` now: write `list[str]` ``.";
+    let quote = "``declares setting `labels` on kind `issue` with type `List[str]`; a type is \
+                 int, float, bool, str, duration, enum, list[T] or map[T]; write `list[str]` ``.";
     let page = format!("# Manifests\n\n{quote}\nA type is `List[str]` no more.\n");
     let read = container_word_lines("docs/plugins.md", page_lines("docs/plugins.md", &page));
     assert_eq!(

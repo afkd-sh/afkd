@@ -563,17 +563,17 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "parser/lowercase_builtin_type",
-            "unknown type `agent`",
+            "unknown type \"agent\"",
             "go :: proc(a: agent) {\n}\n",
         ),
         main_case(
-            "parser/string_is_str_now",
-            "string is str now",
+            "parser/string_is_an_unknown_type",
+            "unknown type \"string\"",
             "greet :: proc(name: string) -> str {\n  \"こんにちは, #{name} ✓\"\n}\n",
         ),
         main_case(
-            "parser/a_retired_container_word",
-            "List is list now",
+            "parser/a_capitalised_container_word",
+            "unknown type \"List\"",
             "count :: proc(names: List[str]) -> int {\n  len(names) // 日本 ✓\n}\n",
         ),
         main_case(
@@ -612,8 +612,8 @@ fn cases() -> Vec<Case> {
             "go :: proc(n: int) {\n  fail \"失敗 ✗ #{n} tests\"\n}\n",
         ),
         main_case(
-            "parser/queue_slots_is_renamed",
-            "slots is now capacity",
+            "parser/queue_slots_is_an_unknown_setting",
+            "unknown setting \"slots\" for queue",
             "// ビルド: the build host's lane — two at once ✓\nheavy :: queue { slots 2 }\n",
         ),
         main_case(
@@ -687,8 +687,13 @@ fn cases() -> Vec<Case> {
             "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    | .ok(v) => return v\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
         ),
         main_case(
-            "parser/a_retired_result_word",
-            "Err is .err now",
+            "parser/a_result_word_in_a_pattern",
+            "expected a pattern",
+            "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    Ok(v) => return v\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n}\n",
+        ),
+        main_case(
+            "resolve/a_result_word_as_a_value",
+            "unknown name \"Err\"",
             "half :: proc(n: int) -> result[int, str] {\n  if n < 0 {\n    return Err(\"負 — #{n}\")\n  }\n  return .ok(n / 2)\n}\n",
         ),
         main_case(
@@ -760,8 +765,8 @@ fn cases() -> Vec<Case> {
             "import \"core:daemn\"\n",
         ),
         main_case(
-            "package/core_is_afkd_now",
-            "\"core\" is \"afkd\" now",
+            "package/core_is_an_unknown_collection_hinting_afkd",
+            "unknown collection \"core\"",
             "import \"core\" as rt\n\nnote :: proc(run: rt.Run) -> str {\n  return \"実行 #{run.id}\"\n}\n",
         ),
         case(
@@ -784,17 +789,17 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "package/std_service_kind_from_core",
-            "is not a core package",
+            "unknown collection \"core\"",
             "import \"afkd\"\nimport \"core:daily\" as clock\n\nnightly :: service(clock) {\n  at \"03:00\"\n\n  on_run proc(run: afkd.Run) {\n    $ echo ok\n  }\n}\n",
         ),
         main_case(
             "package/agent_kind_from_vendor",
-            "is \"ai:claude\" now",
+            "unknown collection \"vendor\"",
             "import \"vendor:claude\" as cl\n\nfinder :: cl.agent()\n",
         ),
         main_case(
             "package/library_package_from_core",
-            "is \"std:fs\" now",
+            "unknown collection \"core\"",
             "import \"core:fs\" as files\n\ngo :: proc() -> bool {\n  return files.is_file(\"/srv/キャッシュ ✓\")\n}\n",
         ),
         main_case("package/not_utf8", "not UTF-8", "import \"apps\"\n")
@@ -1045,18 +1050,18 @@ fn cases() -> Vec<Case> {
             "import \"std:fs\"\nimport \"std:fs\"\n",
         ),
         main_case(
-            "resolve/std_schedule_split",
-            "was split so that",
+            "resolve/std_schedule_import",
+            "unknown collection \"core\"",
             "import \"afkd\"\nimport \"core:schedule\"\n\nnightly :: service(daily) {\n  at \"02:00\"\n  on_run proc(run: afkd.Run) {\n    $ echo 夜\n  }\n}\n\nsite :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
-            "resolve/std_gone",
-            "\"std:strconv\" is gone",
+            "resolve/std_strconv_is_an_unknown_package",
+            "unknown std package \"std:strconv\"",
             "import \"std:strconv\"\n\nlimit :: proc(text: str) -> int {\n  return len(text) // 日本\n}\n",
         ),
         main_case(
-            "resolve/std_gone_call",
-            "is int.from_str now",
+            "resolve/std_strconv_call",
+            "unknown name \"strconv\"",
             "go :: proc(text: str) {\n  n := strconv.parse_int(text) ?? 0\n  $ echo \"件数 — #{n}\"\n}\n",
         ),
         main_case(
@@ -1065,8 +1070,8 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  _ = fs.exists(\"/srv/日本\")\n}\n",
         ),
         main_case(
-            "resolve/std_old_spelling",
-            "core.Run is now afkd.Run",
+            "resolve/std_type_written_with_core",
+            "unknown type \"core.Run\"",
             "go :: proc(run: core.Run) { }\n",
         ),
         main_case(
@@ -1199,8 +1204,8 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  svc.stop()\n}\n",
         ),
         main_case(
-            "resolve/sleep_is_time_sleep",
-            "sleep is time.sleep",
+            "resolve/bare_sleep",
+            "unknown name \"sleep\"",
             "go :: proc() {\n  sleep(30s)\n}\n",
         ),
         case(
@@ -1999,12 +2004,12 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/env_index",
-            "env[…] is now env.get(…)",
+            "std namespace env is not a value",
             "import \"std:env\"\nhook :: proc(repo: str) {\n  h := env[\"HOOK_#{repo}\"] ?? \"\"\n  $ echo #{h}\n}\n",
         ),
         main_case(
             "check/env_field",
-            "env.HOME is now env.get(\"HOME\")",
+            "std namespace env has no member \"HOME\"",
             "import \"std:env\"\nX :: env.HOME ?? \"/root\"\n",
         ),
         main_case(
@@ -2073,13 +2078,13 @@ fn cases() -> Vec<Case> {
             "import \"std:fs\"\ngo :: proc() {\n  dir := fs.scrtch_dir\n}\n",
         ),
         main_case(
-            "check/fs_read_is_renamed",
-            "fs.read is now fs.read_file",
+            "check/fs_read_is_no_member",
+            "std namespace fs has no member \"read\"",
             "import \"std:fs\"\ngo :: proc() {\n  notes, err := fs.read(\"/srv/メモ — notes ✓.md\")\n}\n",
         ),
         main_case(
-            "check/set_slots_is_renamed",
-            "afkd.set_slots is now afkd.set_capacity",
+            "check/set_slots_is_no_member",
+            "\"set_slots\"",
             "import \"afkd\"\nheavy :: queue { capacity 3 }\n\n// 夜間: let one run through\nopen_up :: proc() {\n  afkd.set_slots(heavy, 1)\n}\n",
         ),
         main_case(
@@ -2570,8 +2575,8 @@ fn cases() -> Vec<Case> {
         )
         .installed(&[("@test/scribe", Provider)]),
         main_case(
-            "check/session_open_is_now_session",
-            "claude.session_open is now claude.session",
+            "check/session_open_is_no_value_of_an_agent_package",
+            "std package claude has no value \"session_open\"",
             "import \"ai:claude\"\n\ncoder :: claude.agent(model=\"opus\")\n\ngo :: proc(card: str) -> str {\n  notes := claude.session_open(coder, \"#{card}/notes — メモ\")\n  return notes(\"draft\") ?? \"\"\n}\n",
         ),
         main_case(
@@ -3134,7 +3139,7 @@ fn cases() -> Vec<Case> {
         ),
         config_case(
             "settings/env_field",
-            "env.WEB_UI_TOKEN is now env.get(\"WEB_UI_TOKEN\")",
+            "std namespace env has no member \"WEB_UI_TOKEN\"",
             "token env.WEB_UI_TOKEN ?? \"x\"\n",
         ),
         config_case(
@@ -3367,7 +3372,7 @@ fn a_retired_type_word_is_found_only_where_a_type_is_printed() {
         assert!(prints_a_retired_type_word(line), "{line:?} is missed");
     }
     for line in [
-        "error: List is list now",
+        "error: unknown type \"List\"",
         "hint: write map",
         "error: expected a list, map or str, found int",
         "error: expected Repo, found map",
@@ -3379,6 +3384,145 @@ fn a_retired_type_word_is_found_only_where_a_type_is_printed() {
     ] {
         assert!(!prints_a_retired_type_word(line), "{line:?} is found");
     }
+}
+
+/// Whether `text`, a message, hint or note, tells the reader a name changed (`X is Y now`,
+/// `X is now Y`, `is gone`, `was split`, or a spelling called renamed, retired, moved, old,
+/// earlier, former or no longer valid) rather than what is wrong as the language stands.
+fn says_a_name_changed(text: &str) -> bool {
+    let ends_on_now = text.match_indices(" now").any(|(at, word)| {
+        let after = text[at + word.len()..].chars().next();
+        matches!(after, None | Some(':' | ';' | ')'))
+    });
+    let phrases = [
+        " is now ",
+        " are now ",
+        "is gone",
+        "was split",
+        "renamed",
+        "retired",
+        "moved to",
+        "is in the svc collection",
+        "old spelling",
+        "old name",
+        " of old",
+        "earlier name",
+        "former",
+        "no longer",
+        "used to",
+        "was replaced",
+        "replaced by",
+    ];
+    ends_on_now || phrases.iter().any(|phrase| text.contains(phrase))
+}
+
+/// The text after each `error:`, `warning:`, `note:`, `hint:` and `refused:` tag of `line`, a
+/// golden line or a conformance annotation, each up to the next ` // ` marker.
+fn told(line: &str) -> Vec<&str> {
+    let tags = [
+        "error: ",
+        "warning: ",
+        "note: ",
+        "hint: ",
+        "error-next: ",
+        "warning-next: ",
+        "refused: ",
+    ];
+    line.split(" // ")
+        .flat_map(|part| {
+            tags.iter()
+                .filter_map(move |tag| part.find(tag).map(|at| &part[at + tag.len()..]))
+                .take(1)
+        })
+        .collect()
+}
+
+/// Every file under `dir`, nested ones too, in path order.
+fn files_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .expect("read dir")
+        .map(|entry| entry.expect("a directory entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            files_under(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn no_message_says_a_name_changed() {
+    // No version of the language has been released, so no message tells the reader a name
+    // was once another: it says what is wrong as the language stands, and the hint names
+    // what was meant. Read over the golden and every conformance case's annotations.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut sources = vec![golden_path()];
+    files_under(&root.join("conformance"), &mut sources);
+    files_under(&root.join("conformance_plugins"), &mut sources);
+    let mut changed = Vec::new();
+    let mut read = 0;
+    for path in sources {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for (n, line) in text.lines().enumerate() {
+            for said in told(line) {
+                read += 1;
+                if says_a_name_changed(said) {
+                    let shown = path.strip_prefix(&root).unwrap_or(&path).display();
+                    changed.push(format!("{shown}:{}: {said}", n + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        read > 1000,
+        "only {read} messages read, so the scan guards nothing"
+    );
+    assert!(
+        changed.is_empty(),
+        "{} message(s) say a name changed; say what is wrong now, with a hint that names \
+         what was meant:\n{}",
+        changed.len(),
+        changed.join("\n")
+    );
+}
+
+#[test]
+fn a_changed_name_is_found_only_where_a_message_says_so() {
+    for said in [
+        "string is str now",
+        "Ok is .ok now",
+        "fs.read is now fs.read_file",
+        "\"std:strconv\" is gone",
+        "\"core:schedule\" was split so that each schedule kind is its own package",
+        "\"core:cron\" is not a core package: service kind cron is in the svc collection",
+        "declares setting `team` on kind `linear` with type `string`; `string` is `str` now: \
+         write `str`",
+        "the retired words Ok and Err",
+    ] {
+        assert!(says_a_name_changed(said), "{said:?} is missed");
+    }
+    for said in [
+        "unknown type \"string\"",
+        "write str",
+        "call time.now in a slot",
+        "its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and \
+         parse",
+        "time.now() cannot run at load",
+        "std namespace fs has no member \"read\"",
+        "\"List\" is read as the global type list and cannot be declared",
+    ] {
+        assert!(!says_a_name_changed(said), "{said:?} is found");
+    }
+    assert_eq!(
+        told("x := 1 // error: a is b now // hint: write b // note: c"),
+        vec!["a is b now", "write b", "c"]
+    );
+    assert_eq!(told("  hint: write str"), vec!["write str"]);
 }
 
 #[test]
@@ -3408,7 +3552,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 462;
+const SITES: usize = 459;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -5610,15 +5610,18 @@ impl<'a> Checker<'a> {
         name: &str,
         member: &str,
     ) {
+        let agents = self.program.agents;
+        let no_value = collection::no_value(whole, span, ns, name, member, agents);
+        // A member the checker recognises is the error any misspelling there is, whose hint
+        // writes the member it means.
         if let Some(new) = stdlib::renamed(ns, member) {
+            let message = no_value.map_or_else(|| no_member_message(name, member), |d| d.message);
             return self.push(
                 sc.file,
-                Diagnostic::error(whole, format!("{ns}.{member} is now {ns}.{new}"))
-                    .hint(format!("write {name}.{new}")),
+                Diagnostic::error(whole, message).hint(format!("write {name}.{new}")),
             );
         }
-        let agents = self.program.agents;
-        if let Some(diagnostic) = collection::no_value(whole, span, ns, name, member, agents) {
+        if let Some(diagnostic) = no_value {
             return self.push(sc.file, diagnostic);
         }
         let members = stdlib::members(ns, agents);
@@ -5629,11 +5632,7 @@ impl<'a> Checker<'a> {
         };
         self.push(
             sc.file,
-            Diagnostic::error(
-                span,
-                format!("std namespace {name} has no member \"{member}\""),
-            )
-            .hint(hint),
+            Diagnostic::error(span, no_member_message(name, member)).hint(hint),
         );
     }
 
@@ -5819,16 +5818,19 @@ impl<'a> Checker<'a> {
                     self.unpathed(sc, |this, sc| this.expr(sc, index, None, VALUE));
                     return Type::Unknown;
                 }
-                // A variable is read with `env.get(name)` (§14.6). The read it meant is a
-                // `str?`, so nothing after it is reported again.
+                // A variable is read with `env.get(name)` (§14.6): an index is the error any
+                // namespace read as a value is, whose hint writes that call. The read it meant
+                // is a `str?`, so nothing after it is reported again.
                 Some(Target::Std("env")) => {
                     self.unpathed(sc, |this, sc| {
                         this.expect(sc, index, &Type::String, VALUE, Why::Plain)
                     });
                     let key = self.text(sc.file, index.span);
+                    let agents = self.program.agents;
+                    let message = collection::not_a_value(base.span, "env", name, agents).message;
                     self.push(
                         sc.file,
-                        Diagnostic::error(expr.span, format!("{name}[…] is now {name}.get(…)"))
+                        Diagnostic::error(expr.span, message)
                             .hint(format!("write {name}.get({key})")),
                     );
                     return Type::optional(Type::String);
@@ -6247,9 +6249,10 @@ impl<'a> Checker<'a> {
         matches!(decl.value, DeclValue::Proc(_)) && self.resolved.local(sc.file, decl).is_some()
     }
 
-    /// Reports `callee`, called with `args`, when it is a declared kind's retired
-    /// `session_open` (§9.5), and says whether it is: its hint writes the call with
-    /// `session` and `key=`, and [`callee`](Self::callee) types it as `session`.
+    /// Reports `callee`, called with `args`, when it is a declared kind's `session_open`
+    /// (§9.5), which the checker recognises as meaning `session`, and says whether it is: it
+    /// is the error any value the package lacks is, its hint writes the call with `session`
+    /// and `key=`, and [`callee`](Self::callee) types it as `session`.
     fn session_open(&mut self, sc: &Scope<'a>, callee: &Expr, args: &[Arg]) -> bool {
         let ExprKind::Field {
             base,
@@ -6289,11 +6292,12 @@ impl<'a> Checker<'a> {
             })
             .collect();
         let bound = self.text(sc.file, base.span);
-        let diagnostic = Diagnostic::error(
-            callee.span,
-            format!("{bound}.{} is now {bound}.{}", member.name, stdlib::SESSION),
-        )
-        .hint(format!(
+        let agents = self.program.agents;
+        let message =
+            collection::no_value(callee.span, member.span, ns, bound, &member.name, agents)
+                .expect("an agent package declares no values, so session_open is none of them")
+                .message;
+        let diagnostic = Diagnostic::error(callee.span, message).hint(format!(
             "write {bound}.{}({})",
             stdlib::SESSION,
             written.join(", ")
@@ -6900,15 +6904,7 @@ impl<'a> Checker<'a> {
     }
 
     fn not_callable(&mut self, sc: &Scope<'a>, span: Span, what: &str, hint: String) -> Callee<'a> {
-        self.push(
-            sc.file,
-            Diagnostic::error(span, format!("{what} is not callable"))
-                .note(
-                    "only procs, agents, sessions, prelude functions, std functions and plugin \
-                     actions are called",
-                )
-                .hint(hint),
-        );
+        self.push(sc.file, not_callable_error(span, what, hint));
         Callee::Open
     }
 
@@ -8143,10 +8139,27 @@ pub(crate) fn mismatch_hint(
     })
 }
 
+/// The error at `span` for `what`, as in `struct "Repo"`, called as if it were a proc, with
+/// `hint`.
+pub(crate) fn not_callable_error(span: Span, what: &str, hint: String) -> Diagnostic {
+    Diagnostic::error(span, format!("{what} is not callable"))
+        .note(
+            "only procs, agents, sessions, prelude functions, std functions and plugin actions \
+             are called",
+        )
+        .hint(hint)
+}
+
+/// The headline of the error for `member`, a member std namespace `name` lacks.
+fn no_member_message(name: &str, member: &str) -> String {
+    format!("std namespace {name} has no member \"{member}\"")
+}
+
 /// The error on `env.NAME`, read at `span` through `env`, the name the file binds
-/// `std:env` as (§14.6). The note says why the rewrite may need a `??`.
+/// `std:env` as (§14.6): the no-member error any member `env` lacks is, whose hint writes
+/// the read with `env.get`. The note says why the rewrite may need a `??`.
 pub(crate) fn env_field(span: Span, env: &str, var: &str) -> Diagnostic {
-    Diagnostic::error(span, format!("{env}.{var} is now {env}.get(\"{var}\")"))
+    Diagnostic::error(span, no_member_message(env, var))
         .hint(format!("write {env}.get(\"{var}\")"))
         .note("env.get(name) reads a variable when it is evaluated, and is nil when it is unset")
 }

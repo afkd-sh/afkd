@@ -434,12 +434,7 @@ fn a_service_kind_from_core_is_one_error_naming_its_service_import() {
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert_eq!(
-        stderr
-            .matches(
-                "error: \"core:daily\" is not a core package: service kind daily is in the \
-                 svc collection"
-            )
-            .count(),
+        stderr.matches("error: unknown collection \"core\"").count(),
         1,
         "{stderr}"
     );

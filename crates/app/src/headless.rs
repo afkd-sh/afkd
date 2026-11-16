@@ -4387,7 +4387,7 @@ mod tests {
         assert!(
             log.iter().any(|line| line.contains("Reload failed · ")
                 && line.contains(&shown)
-                && line.contains("`string` is `str` now")
+                && line.contains("with type `string`; a type is")
                 && line.contains("previous config still active")),
             "the daemon log names the handed root's broken manifest: {log:?}",
         );

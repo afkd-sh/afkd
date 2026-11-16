@@ -3,8 +3,8 @@ import "std:fs"
 wait_for :: proc(path: str) {
   for _ in 0..<10 {
     if fs.exists(path) { return }
-    sleep(30s) // error: sleep is time.sleep // hint: write time.sleep(30s), and add import "std:time" at the top of the file
+    sleep(30s) // error: unknown name "sleep" // hint: write time.sleep(30s), and add import "std:time" at the top of the file
   }
 }
 
-PAUSE :: sleep // error: sleep is time.sleep // hint: write time.sleep(d), and add import "std:time" at the top of the file
+PAUSE :: sleep // error: unknown name "sleep" // hint: write time.sleep(d), and add import "std:time" at the top of the file

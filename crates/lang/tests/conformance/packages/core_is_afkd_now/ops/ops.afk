@@ -1,5 +1,0 @@
-import "core:daemon" // error: "core:daemon" is "afkd" now // hint: write import "afkd"
-
-refresh :: proc() {
-  _ = daemon.reload() // error: unknown name "daemon" // hint: did you mean "afkd.reload()"?
-}

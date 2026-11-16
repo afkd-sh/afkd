@@ -3,8 +3,8 @@
 //! runtime's own package, each imported by path as any package is. Nothing
 //! beyond the keywords and the prelude is ambient. The resolver and the checker read every
 //! std name through the four lookups of [`StdBindings`], so the two cannot disagree. A std
-//! name used without its import, or an old spelling, still resolves so the checker can
-//! type it, and is reported once per file as a [`StdFix`].
+//! name used without its import, or a spelling the checker recognises as one, still resolves
+//! so the checker can type it, and is reported once per file as a [`StdFix`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,7 +21,8 @@ pub const COLLECTIONS: [&str; 3] = ["std", "svc", "ai"];
 /// The import path of the runtime's own package, which is in no collection: `afkd`.
 pub(crate) const RUNTIME: &str = "afkd";
 
-/// The retired import paths of the runtime's own package, each the [`runtime_moved`] error.
+/// The import paths that name no package but that the loader recognises as meaning the
+/// runtime's own package, each the [`runtime_moved`] error.
 const RETIRED_RUNTIME: [&str; 2] = ["core", "core:daemon"];
 
 /// One package of `afkd`, `std` or `svc`; an `ai` package is its kind's
@@ -174,8 +175,8 @@ const SCHEDULE_PACKAGES: [&str; 5] = [
     "svc:manual",
 ];
 
-/// The retired import path whose five kinds live in [`SCHEDULE_PACKAGES`]; importing it
-/// is the [`schedule_split`] error.
+/// An import path that names no package but that the resolver recognises as meaning the
+/// five kinds of [`SCHEDULE_PACKAGES`]; importing it is the [`schedule_split`] error.
 pub(crate) const SCHEDULE: &str = "core:schedule";
 
 /// Every std package, [`PACKAGES`] and then `agents`' packages.
@@ -228,8 +229,9 @@ pub fn paths(agents: &'static [AgentDecl]) -> Vec<&'static str> {
     all(agents).map(PackageRef::path).collect()
 }
 
-/// Whether an import path names a std package rather than a config package: `afkd`, its
-/// retired name `core`, or any path with a `:`, which a directory's never has.
+/// Whether an import path names a std package rather than a config package: `afkd`, `core`,
+/// which the loader recognises as meaning it, or any path with a `:`, which a directory's
+/// never has.
 pub(crate) fn is_std_path(path: &str) -> bool {
     path == RUNTIME || path == RETIRED_RUNTIME[0] || path.contains(':')
 }
@@ -249,24 +251,22 @@ pub(crate) fn find(
         let agent = agents
             .first()
             .map_or_else(String::new, |d| format!(", as in import \"{}\"", d.path));
-        return Err(
-            Diagnostic::error(span, format!("unknown collection \"{collection}\"")).hint(format!(
-                "the library comes from std, as in import \"std:fs\", service kinds from \
+        return Err(Diagnostic::error(span, unknown_path(path)).hint(format!(
+            "the library comes from std, as in import \"std:fs\", service kinds from \
                  svc, as in import \"svc:daily\", and agent kinds from ai{agent}; \
                  the runtime's own package is import \"afkd\""
-            )),
-        );
+        )));
     }
     let all: Vec<&str> = paths(agents)
         .into_iter()
         .filter(|p| p.split(':').next() == Some(collection))
         .collect();
-    let (what, listed) = match collection {
-        "svc" => ("service package", "the service packages are"),
-        "ai" => ("agent package", "the agent packages are"),
-        _ => ("std package", "the std packages are"),
+    let listed = match collection {
+        "svc" => "the service packages are",
+        "ai" => "the agent packages are",
+        _ => "the std packages are",
     };
-    let diagnostic = Diagnostic::error(span, format!("unknown {what} \"{path}\""));
+    let diagnostic = Diagnostic::error(span, unknown_path(path));
     let diagnostic = match nearest(path, &all) {
         Some(near) => diagnostic.hint(format!("did you mean import \"{near}\"?")),
         None => diagnostic.hint("import one of the packages the note lists"),
@@ -274,8 +274,25 @@ pub(crate) fn find(
     Err(diagnostic.note(format!("{listed} {}", all.join(", "))))
 }
 
-/// The error for `import "core:schedule"` at `span`, whose hint writes `paths`, the
-/// imports of the schedule kinds the file writes bare, in their place.
+/// The headline for import path `path` when it names no std package: its collection is
+/// unknown, `unknown collection "core"`, or its collection has no such package,
+/// `unknown std package "std:strconf"`. A path the loader recognises gets the same.
+fn unknown_path(path: &str) -> String {
+    let collection = path.split(':').next().unwrap_or(path);
+    let what = match collection {
+        _ if !COLLECTIONS.contains(&collection) => {
+            return format!("unknown collection \"{collection}\"");
+        }
+        "svc" => "service package",
+        "ai" => "agent package",
+        _ => "std package",
+    };
+    format!("unknown {what} \"{path}\"")
+}
+
+/// The error for `import "core:schedule"` at `span`, the unknown collection any `core:` path
+/// is, whose hint writes `paths`, the imports of the schedule kinds the file writes bare, in
+/// its place.
 pub(crate) fn schedule_split(span: Span, paths: &[&str]) -> Diagnostic {
     let hint = if paths.is_empty() {
         "delete this import".to_owned()
@@ -283,19 +300,16 @@ pub(crate) fn schedule_split(span: Span, paths: &[&str]) -> Diagnostic {
         let imports: Vec<String> = paths.iter().map(|p| format!("import \"{p}\"")).collect();
         format!("write {}", imports.join("; "))
     };
-    Diagnostic::error(
-        span,
-        format!("\"{SCHEDULE}\" was split so that each schedule kind is its own package"),
-    )
-    .hint(hint)
-    .note(format!(
-        "the schedule kinds' packages are {}",
-        SCHEDULE_PACKAGES.join(", ")
-    ))
+    Diagnostic::error(span, unknown_path(SCHEDULE))
+        .hint(hint)
+        .note(format!(
+            "the schedule kinds' packages are {}",
+            SCHEDULE_PACKAGES.join(", ")
+        ))
 }
 
-/// The retired import paths of the package whose two parses are `int.from_str` and
-/// `float.from_str` now: importing one is the [`strconv_gone`] error.
+/// The import paths that name no package but that the resolver recognises as meaning the
+/// parses `int.from_str` and `float.from_str`: importing one is the [`strconv_gone`] error.
 const GONE: [&str; 2] = ["std:strconv", "core:strconv"];
 
 /// The name an import of a [`GONE`] path binds when it has no `as`.
@@ -318,16 +332,18 @@ pub(crate) fn gone_call(member: &str) -> Option<&'static str> {
         .map(|(_, ns)| *ns)
 }
 
-/// The error for `name.member` at `span`, a call of the [`GONE`] package read off `name`,
-/// which `ns.from_str` replaces.
-pub(crate) fn gone_call_error(span: Span, name: &str, member: &str, ns: &str) -> Diagnostic {
-    Diagnostic::error(span, format!("{name}.{member} is {ns}.from_str now"))
+/// The error at `span` for a call of the [`GONE`] package read off `name`, which names no
+/// package: the unknown name it is, whose hint writes `ns.from_str`, the parse the call
+/// means ([`gone_call`]).
+pub(crate) fn gone_call_error(span: Span, name: &str, ns: &str) -> Diagnostic {
+    Diagnostic::error(span, format!("unknown name \"{name}\""))
         .hint(format!("write {ns}.from_str(…)"))
 }
 
-/// The error for an import of `path`, a [`GONE`] one, at `span`, whose hint writes the
-/// imports of `uses`, the std namespaces whose `from_str` replaces a call the file reads off
-/// it, or of either when it reads none.
+/// The error at `span` for an import of `path`, a [`GONE`] one: the unknown package or
+/// collection any misspelt path there is, whose hint writes the imports of `uses`, the std
+/// namespaces whose `from_str` a call the file reads off it means, or of either when it reads
+/// none.
 pub(crate) fn strconv_gone(span: Span, path: &str, uses: &BTreeSet<&str>) -> Diagnostic {
     let imports: Vec<String> = GONE_CALLS
         .iter()
@@ -343,7 +359,7 @@ pub(crate) fn strconv_gone(span: Span, path: &str, uses: &BTreeSet<&str>) -> Dia
     } else {
         format!("write {}", imports.join("; "))
     };
-    Diagnostic::error(span, format!("\"{path}\" is gone")).hint(hint)
+    Diagnostic::error(span, unknown_path(path)).hint(hint)
 }
 
 /// Whether `name` is a std package's default name that is also a prelude word (§3.4,
@@ -359,28 +375,30 @@ pub(crate) fn moved_kind(path: &str) -> Option<&'static StdPackage> {
     path.strip_prefix("core:").and_then(of_kind)
 }
 
-/// The error at `span` for an import of `package`, a service kind's, by its path in `core`,
-/// which the file binds as `alias` when it has one; its hint is the import to write in its
-/// place.
+/// The error at `span` for an import of `package`, a service kind's, as `core:<kind>`, which
+/// the file binds as `alias` when it has one: the unknown collection it is, whose hint is the
+/// import to write in its place.
 pub(crate) fn kind_moved(span: Span, package: &StdPackage, alias: Option<&str>) -> Diagnostic {
-    Diagnostic::error(span, kind_moved_message(package.binds))
+    Diagnostic::error(span, unknown_path(&format!("core:{}", package.binds)))
         .hint(write_import(package.path, alias))
 }
 
-/// The message of [`kind_moved`] for service kind `kind`.
-fn kind_moved_message(kind: &str) -> String {
-    format!("\"core:{kind}\" is not a core package: service kind {kind} is in the svc collection")
+/// Whether `diagnostic` is an error headed `message` with a hint that starts with `hint`,
+/// which is how a recognised spelling is told from a misspelt one with the same headline.
+fn hints_at(diagnostic: &Diagnostic, message: &str, hint: &str) -> bool {
+    diagnostic.severity == Severity::Error
+        && diagnostic.message == message
+        && diagnostic
+            .labels
+            .iter()
+            .any(|l| l.kind == LabelKind::Hint && l.message.starts_with(hint))
 }
 
-/// Whether `diagnostic` is the error for a service kind imported from `core`. The repo's
-/// own files and examples must give none.
+/// Whether `diagnostic` is the error for a service kind imported from `core`,
+/// `core:schedule` among them. The repo's own files and examples must give none.
 #[must_use]
 pub fn imports_a_service_kind_from_core(diagnostic: &Diagnostic) -> bool {
-    diagnostic.severity == Severity::Error
-        && PACKAGES
-            .iter()
-            .filter_map(|p| p.kind)
-            .any(|kind| diagnostic.message == kind_moved_message(kind))
+    hints_at(diagnostic, &unknown_path("core"), "write import \"svc:")
 }
 
 /// The `ai` package a `vendor:<kind>` import path means: the package of agent kind
@@ -390,32 +408,32 @@ pub(crate) fn moved_agent(path: &str, agents: &'static [AgentDecl]) -> Option<&'
         .and_then(|kind| agent::find(agents, kind))
 }
 
-/// The error at `span` for an import of `decl`'s package by its path in the retired
-/// `vendor` collection, which the file binds as `alias` when it has one; its hint is the
-/// import to write in its place.
+/// The error at `span` for an import of `decl`'s package as `vendor:<kind>`, which the file
+/// binds as `alias` when it has one: the unknown collection it is, whose hint is the import
+/// to write in its place.
 pub(crate) fn agent_moved(span: Span, decl: &AgentDecl, alias: Option<&str>) -> Diagnostic {
-    Diagnostic::error(span, agent_moved_message(decl)).hint(write_import(&decl.path, alias))
+    Diagnostic::error(span, unknown_path(&format!("vendor:{}", decl.kind)))
+        .hint(write_import(&decl.path, alias))
 }
 
-/// The message of [`agent_moved`] for `decl`.
-fn agent_moved_message(decl: &AgentDecl) -> String {
-    format!("\"vendor:{}\" is \"{}\" now", decl.kind, decl.path)
-}
-
-/// Whether `diagnostic` is the error for a retired way of writing an agent: an import from
-/// the `vendor` collection, a reply type after `->`, a conversation opened with
-/// `session_open`, or an agent declared as `agent(kind) { … }`, `agents` declaring the agent
-/// kinds. The repo's own files and examples must give none.
+/// Whether `diagnostic` is the error for a way of writing an agent that the checker
+/// recognises but the language does not have: an import as `vendor:<kind>`, a reply type
+/// after `->`, a conversation opened with `session_open`, or an agent declared as
+/// `agent(kind) { … }`, `agents` declaring the agent kinds. The repo's own files and
+/// examples must give none.
 #[must_use]
 pub fn writes_a_retired_agent_spelling(diagnostic: &Diagnostic, agents: &[AgentDecl]) -> bool {
+    let session_open = format!("has no value \"{}\"", stdlib::SESSION_OPEN);
     diagnostic.severity == Severity::Error
-        && (agents
-            .iter()
-            .any(|decl| diagnostic.message == agent_moved_message(decl))
-            || diagnostic.message == crate::parser::REPLY_ARROW
-            || diagnostic
-                .message
-                .contains(&format!(".{} is now ", stdlib::SESSION_OPEN))
+        && (agents.iter().any(|decl| {
+            hints_at(
+                diagnostic,
+                &unknown_path("vendor"),
+                &format!("write import \"{}\"", decl.path),
+            )
+        }) || diagnostic.message == crate::parser::REPLY_ARROW
+            || (diagnostic.message.starts_with("std package ")
+                && diagnostic.message.ends_with(&session_open))
             || diagnostic
                 .message
                 .starts_with(&format!("{}: ", crate::check::RETIRED_AGENT_FORM)))
@@ -430,59 +448,52 @@ pub(crate) fn moved_std(path: &str) -> Option<&'static StdPackage> {
         .find(|p| p.path.strip_prefix("std:") == Some(leaf))
 }
 
-/// The error at `span` for an import of `package`, a library package, by its path in `core`,
-/// which the file binds as `alias` when it has one; its hint is the import to write in its
-/// place.
+/// The error at `span` for an import of `package`, a library package, as `core:<name>`,
+/// which the file binds as `alias` when it has one: the unknown collection it is, whose hint
+/// is the import to write in its place.
 pub(crate) fn std_moved(span: Span, package: &StdPackage, alias: Option<&str>) -> Diagnostic {
-    Diagnostic::error(span, std_moved_message(package)).hint(write_import(package.path, alias))
+    Diagnostic::error(span, unknown_path(&format!("core:{}", package.binds)))
+        .hint(write_import(package.path, alias))
 }
 
-/// The message of [`std_moved`] for `package`.
-fn std_moved_message(package: &StdPackage) -> String {
-    format!("\"core:{}\" is \"{}\" now", package.binds, package.path)
-}
-
-/// Whether `diagnostic` is the error for a library package imported from `core`. The repo's
-/// own files and examples must give none.
+/// Whether `diagnostic` is the error for a library package imported from `core`,
+/// `core:strconv` among them. The repo's own files and examples must give none.
 #[must_use]
 pub fn imports_the_library_from_core(diagnostic: &Diagnostic) -> bool {
-    diagnostic.severity == Severity::Error
-        && PACKAGES
-            .iter()
-            .filter(|p| p.path.starts_with("std:"))
-            .any(|p| diagnostic.message == std_moved_message(p))
+    hints_at(diagnostic, &unknown_path("core"), "write import \"std:")
 }
 
-/// The `afkd` package a retired path of it means, `core` or `core:daemon`; `None` for any
-/// other path.
+/// The `afkd` package a path the loader recognises as meaning it names, `core` or
+/// `core:daemon`; `None` for any other path.
 pub(crate) fn moved_runtime(path: &str) -> Option<&'static StdPackage> {
     RETIRED_RUNTIME.contains(&path).then(|| known(RUNTIME))
 }
 
-/// The error at `span` for an import of the runtime's own package by `path`, a retired path
-/// of it, which the file binds as `alias` when it has one; its hint is the import to write in
-/// its place.
+/// The error at `span` for an import of `path`, one of [`RETIRED_RUNTIME`], which the file
+/// binds as `alias` when it has one: the unknown collection it is, whose hint is the import of
+/// the runtime's own package to write in its place.
 pub(crate) fn runtime_moved(span: Span, path: &str, alias: Option<&str>) -> Diagnostic {
-    Diagnostic::error(span, runtime_moved_message(path)).hint(write_import(RUNTIME, alias))
+    Diagnostic::error(span, unknown_path(path)).hint(write_import(RUNTIME, alias))
 }
 
-/// The message of [`runtime_moved`] for retired path `path`.
-fn runtime_moved_message(path: &str) -> String {
-    format!("\"{path}\" is \"{RUNTIME}\" now")
-}
-
-/// Whether `diagnostic` is the error for a retired spelling of the runtime's own package: an
-/// import of `core` or `core:daemon`, a `core.<Type>`, or a daemon call read off `daemon`. The
-/// repo's own files and examples must give none.
+/// Whether `diagnostic` is the error for a spelling of the runtime's own package that the
+/// checker recognises but the language does not have: an import of `core` or `core:daemon`, a
+/// `core.<Type>`, or a daemon call read off `daemon`. The repo's own files and examples must
+/// give none.
 #[must_use]
 pub fn writes_core(diagnostic: &Diagnostic) -> bool {
     let message = diagnostic.message.as_str();
-    diagnostic.severity == Severity::Error
-        && (RETIRED_RUNTIME
-            .iter()
-            .any(|path| message == runtime_moved_message(path))
-            || (message.starts_with("core.") && message.contains(" is now "))
-            || message == "unknown name \"daemon\"")
+    hints_at(
+        diagnostic,
+        &unknown_path("core"),
+        &write_import(RUNTIME, None),
+    ) || (diagnostic.severity == Severity::Error
+        && ((message.starts_with("unknown type \"core.")
+            && diagnostic
+                .labels
+                .iter()
+                .any(|l| l.kind == LabelKind::Hint && l.message.starts_with("write afkd.")))
+            || message == "unknown name \"daemon\""))
 }
 
 /// The hint of a moved import: the import of `path`, written in its place with the file's
@@ -860,8 +871,8 @@ impl StdBindings {
         }
     }
 
-    /// `core.<ty>`, the retired spelling of an `afkd` type; [`StdType::NotStd`] for any
-    /// other `ty`.
+    /// `core.<ty>`, which the checker recognises as meaning the `afkd` type `ty`;
+    /// [`StdType::NotStd`] for any other `ty`.
     fn core_type(&self, ty: &str) -> StdType {
         if Type::afkd(ty).is_none() {
             return StdType::NotStd;
@@ -869,7 +880,8 @@ impl StdBindings {
         self.renamed(&format!("{}.{ty}", RETIRED_RUNTIME[0]), RUNTIME, ty)
     }
 
-    /// `old`, now type `ty` of the package at `path`, one of [`PACKAGES`].
+    /// `old`, a spelling the checker recognises as meaning type `ty` of the package at
+    /// `path`, one of [`PACKAGES`].
     fn renamed(&self, old: &str, path: &str, ty: &str) -> StdType {
         let package = PackageRef::Std(known(path));
         let found = type_of(package, ty).expect("a renamed type is a type of its package");
@@ -943,7 +955,8 @@ fn types_hint(package: PackageRef, name: &str, ty: &str) -> String {
 /// What [`StdBindings::std_type`] makes of a named type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StdType {
-    /// A std type, and its fix if it is not imported or an old spelling.
+    /// A std type, and its fix if it is not imported or written in a spelling the checker
+    /// recognises as it.
     Found(Type, Option<StdFix>),
     /// Not a type of the std package it names; the hint says what is.
     Unknown(String),
@@ -951,15 +964,16 @@ pub(crate) enum StdType {
     NotStd,
 }
 
-/// A std name a file uses without its import, or an old spelling of one: an error whose
-/// hint is the fix.
+/// A std name a file uses without its import, or a spelling the checker recognises as one:
+/// an error whose hint is the fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StdFix {
     /// A name of the std package at `path`, which the file does not import: `what` is
     /// how the error names it, `fs` or `service kind daily`.
     Import { path: &'static str, what: String },
-    /// An old spelling, `old`, of what the file writes `new`, from the std package at
-    /// `path`; `add_import` when the file does not import it.
+    /// A spelling `old`, no type of the language, that the checker recognises as meaning
+    /// what the file writes `new`, from the std package at `path`; `add_import` when the file
+    /// does not import it.
     Rename {
         old: String,
         new: String,
@@ -978,21 +992,22 @@ impl StdFix {
     }
 }
 
-/// What one missing-import or old-spelling error per file covers.
+/// What one missing-import or recognised-spelling error per file covers.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum StdFixKey {
     /// A missing import, by its path.
     Import(&'static str),
-    /// An old spelling, by itself.
+    /// A recognised spelling, by itself.
     Rename(String),
 }
 
-/// What every missing-import or old-spelling error notes, and [`needs_std_import`] looks
+/// What every missing-import or recognised-spelling error notes, and [`needs_std_import`] looks
 /// for: of the runtime's own package `afkd` or of any collection, `std`, `svc` or
 /// `ai`.
 const IMPORT_NOTE: &str = "a name from a std collection needs its import in each file that uses it";
 
-/// The error for `fix`, a missing import or an old spelling, first used at `span`.
+/// The error for `fix`, a missing import or a recognised spelling, first used at `span`: a
+/// recognised spelling is the unknown type any misspelling there is.
 pub(crate) fn std_fix_error(span: Span, fix: &StdFix) -> Diagnostic {
     let diagnostic = match fix {
         StdFix::Import { path, what } => {
@@ -1010,13 +1025,13 @@ pub(crate) fn std_fix_error(span: Span, fix: &StdFix) -> Diagnostic {
             } else {
                 format!("write {new}")
             };
-            Diagnostic::error(span, format!("{old} is now {new}")).hint(hint)
+            crate::resolve::unknown_type(span, old, hint)
         }
     };
     diagnostic.note(IMPORT_NOTE)
 }
 
-/// Whether `diagnostic` is a missing std import or an old spelling of a std name. The
+/// Whether `diagnostic` is a missing std import or a recognised spelling of a std name. The
 /// repo's own files and examples must give none.
 #[must_use]
 pub fn needs_std_import(diagnostic: &Diagnostic) -> bool {
@@ -1285,13 +1300,7 @@ mod tests {
             let package = moved_kind(&format!("core:{kind}")).unwrap();
             assert_eq!(package.path, format!("svc:{kind}"));
             let error = kind_moved(Span::default(), package, None);
-            assert_eq!(
-                error.message,
-                format!(
-                    "\"core:{kind}\" is not a core package: service kind {kind} is in the \
-                     svc collection"
-                )
-            );
+            assert_eq!(error.message, "unknown collection \"core\"");
             assert_eq!(
                 error.labels[0].message,
                 format!("write import \"svc:{kind}\"")
@@ -1316,7 +1325,15 @@ mod tests {
             "write import \"svc:daily\" as clock"
         );
         let unknown = find("core:dialy", Span::default(), agents()).unwrap_err();
+        assert_eq!(
+            unknown.message, "unknown collection \"core\"",
+            "the same headline"
+        );
         assert!(!imports_a_service_kind_from_core(&unknown));
+        // `core:schedule` imports the schedule kinds from `core`, so it is one too.
+        let schedule = schedule_split(Span::default(), &["svc:daily"]);
+        assert!(imports_a_service_kind_from_core(&schedule));
+        assert!(!imports_the_library_from_core(&schedule));
     }
 
     #[test]
@@ -1329,10 +1346,7 @@ mod tests {
             assert_eq!(package.path, format!("std:{leaf}"));
             assert_eq!(package.binds, leaf);
             let error = std_moved(Span::default(), package, None);
-            assert_eq!(
-                error.message,
-                format!("\"core:{leaf}\" is \"std:{leaf}\" now")
-            );
+            assert_eq!(error.message, "unknown collection \"core\"");
             assert_eq!(
                 error.labels[0].message,
                 format!("write import \"std:{leaf}\"")
@@ -1346,9 +1360,7 @@ mod tests {
             assert!(!imports_a_service_kind_from_core(&error));
             assert!(!writes_a_retired_agent_spelling(&error, agents()));
             assert!(!needs_std_import(&error));
-            // The constructor is named apart, so the catalogue's count of sites passes over it.
-            let error = Diagnostic::error;
-            let mut warning = error(Span::default(), std_moved_message(package));
+            let mut warning = error;
             warning.severity = Severity::Warning;
             assert!(!imports_the_library_from_core(&warning), "{leaf}");
         }
@@ -1368,14 +1380,23 @@ mod tests {
         assert!(!imports_the_library_from_core(&kind));
         let unknown = find("std:gti", Span::default(), agents()).unwrap_err();
         assert!(!imports_the_library_from_core(&unknown));
+        // `core:strconv` imports a library package from `core`, so it is one too.
+        let strconv = strconv_gone(Span::default(), "core:strconv", &BTreeSet::new());
+        assert_eq!(strconv.message, "unknown collection \"core\"");
+        assert!(imports_the_library_from_core(&strconv));
+        let unknown = find("core:hash", Span::default(), agents()).unwrap_err();
+        assert!(
+            !imports_the_library_from_core(&unknown),
+            "a misspelt core path is none"
+        );
     }
 
     #[test]
-    fn core_and_core_daemon_are_afkd_now() {
+    fn core_and_core_daemon_are_an_unknown_collection_whose_hint_writes_afkd() {
         for path in ["core", "core:daemon"] {
             assert_eq!(moved_runtime(path), Some(known(RUNTIME)), "{path}");
             let error = runtime_moved(Span::default(), path, None);
-            assert_eq!(error.message, format!("\"{path}\" is \"afkd\" now"));
+            assert_eq!(error.message, "unknown collection \"core\"");
             assert_eq!(error.labels[0].message, "write import \"afkd\"");
             let aliased = runtime_moved(Span::default(), path, Some("rt"));
             assert_eq!(aliased.labels[0].message, "write import \"afkd\" as rt");
@@ -1397,25 +1418,36 @@ mod tests {
             assert_eq!(
                 moved_runtime(path),
                 None,
-                "{path} is no retired path of afkd"
+                "{path} is no path the loader reads as afkd"
             );
         }
         // The constructor is named apart, so the catalogue's count of sites passes over it.
         let error = Diagnostic::error;
-        for (message, retired) in [
-            ("core.Run is now afkd.Run", true),
-            ("core.Process_Error is now afkd.Process_Error", true),
-            ("unknown name \"daemon\"", true),
-            ("\"core:fs\" is \"std:fs\" now", false),
-            ("unknown name \"fs\"", false),
-            ("Process_Result is now afkd.Process_Result", false),
-            ("unknown type \"core.Agent\"", false),
+        let unknown_core = || error(Span::default(), "unknown collection \"core\"");
+        let rename = |old: &str, hint: &str| {
+            let fix = StdFix::Rename {
+                old: old.to_owned(),
+                new: hint.to_owned(),
+                path: RUNTIME,
+                add_import: true,
+            };
+            std_fix_error(Span::default(), &fix)
+        };
+        for (diagnostic, retired) in [
+            (rename("core.Run", "afkd.Run"), true),
+            (rename("core.Process_Error", "afkd.Process_Error"), true),
+            (error(Span::default(), "unknown name \"daemon\""), true),
+            (unknown_core().hint("write import \"afkd\" as rt"), true),
+            (unknown_core().hint("write import \"std:fs\""), false),
+            (unknown_core(), false),
+            (error(Span::default(), "unknown name \"fs\""), false),
+            (rename("Process_Result", "afkd.Process_Result"), false),
+            (
+                error(Span::default(), "unknown type \"core.Agent\"").hint("a qualified type is …"),
+                false,
+            ),
         ] {
-            assert_eq!(
-                writes_core(&error(Span::default(), message)),
-                retired,
-                "{message}"
-            );
+            assert_eq!(writes_core(&diagnostic), retired, "{diagnostic:?}");
         }
     }
 
@@ -1425,10 +1457,7 @@ mod tests {
             let package = moved_agent(&format!("vendor:{kind}"), agents()).unwrap();
             assert_eq!(package.path, format!("ai:{kind}"));
             let error = agent_moved(Span::default(), package, None);
-            assert_eq!(
-                error.message,
-                format!("\"vendor:{kind}\" is \"ai:{kind}\" now")
-            );
+            assert_eq!(error.message, "unknown collection \"vendor\"");
             assert_eq!(
                 error.labels[0].message,
                 format!("write import \"ai:{kind}\"")
@@ -1453,19 +1482,21 @@ mod tests {
         let codex = agent::find(agents(), "codex").unwrap();
         let aliased = agent_moved(Span::default(), codex, Some("cx"));
         assert_eq!(aliased.labels[0].message, "write import \"ai:codex\" as cx");
-        // The collection is gone: a path in it that names no kind is an unknown collection.
+        // A path of it that names no kind is the same unknown collection, without the hint.
         let gemini = find("vendor:gemini", Span::default(), agents()).unwrap_err();
         assert_eq!(gemini.message, "unknown collection \"vendor\"");
-        // The other retired spellings the predicate reads, and none of their neighbours. The
+        assert!(!writes_a_retired_agent_spelling(&gemini, agents()));
+        // The other spellings the predicate reads, and none of their neighbours. The
         // constructor is named apart, so the catalogue's count of sites passes over it.
         let error = Diagnostic::error;
         for (message, retired) in [
             (crate::parser::REPLY_ARROW, true),
-            ("claude.session_open is now claude.session", true),
-            ("cx.session_open is now cx.session", true),
+            ("std package claude has no value \"session_open\"", true),
+            ("std package cx has no value \"session_open\"", true),
             ("an agent is made by a call: claude.agent(…)", true),
             ("an agent is made by a call: kanban.fast_agent(…)", true),
-            ("fs.read is now fs.read_file", false),
+            ("std package claude has no value \"sesion\"", false),
+            ("std namespace fs has no member \"read\"", false),
             ("unknown agent package \"ai:gemini\"", false),
         ] {
             let diagnostic = error(Span::default(), message);
@@ -1689,18 +1720,18 @@ mod tests {
     }
 
     #[test]
-    fn strconv_is_gone_and_its_calls_are_from_str() {
+    fn strconv_is_an_unknown_package_whose_calls_hint_at_from_str() {
         for path in ["std:strconv", "core:strconv"] {
             assert!(gone(path), "{path}");
             assert_eq!(package(path, agents()), None, "{path} names no package");
-            assert_eq!(moved_std(path), None, "{path} is gone, not moved");
+            assert_eq!(moved_std(path), None, "{path} is no library package");
         }
         assert!(!gone("std:int") && !gone("strconv") && !gone("core:int"));
         assert_eq!(gone_call("parse_int"), Some("int"));
         assert_eq!(gone_call("parse_float"), Some("float"));
         assert_eq!(gone_call("Error"), None);
-        let call = gone_call_error(Span::default(), "conv", "parse_float", "float");
-        assert_eq!(call.message, "conv.parse_float is float.from_str now");
+        let call = gone_call_error(Span::default(), "conv", "float");
+        assert_eq!(call.message, "unknown name \"conv\"");
         assert_eq!(call.labels[0].message, "write float.from_str(…)");
         for (uses, hint) in [
             (&["int"][..], "write import \"std:int\""),
@@ -1713,7 +1744,9 @@ mod tests {
         ] {
             let uses: BTreeSet<&str> = uses.iter().copied().collect();
             let error = strconv_gone(Span::default(), "std:strconv", &uses);
-            assert_eq!(error.message, "\"std:strconv\" is gone");
+            let misspelt = find("std:strconf", Span::default(), agents()).unwrap_err();
+            assert_eq!(error.message, "unknown std package \"std:strconv\"");
+            assert_eq!(misspelt.message, "unknown std package \"std:strconf\"");
             assert_eq!(error.labels[0].message, hint, "{uses:?}");
         }
         let mut std = bindings(&[]);
@@ -1723,7 +1756,7 @@ mod tests {
     }
 
     #[test]
-    fn the_retired_schedule_import_stands_for_the_kinds_written_bare() {
+    fn the_schedule_import_stands_for_the_kinds_written_bare() {
         let mut retired = bindings(&[("svc:manual", "manual"), ("svc:interval", "every")]);
         retired.import_retired();
         assert_eq!(retired.service_kind("daily", false), Some(("daily", None)));
@@ -1750,10 +1783,7 @@ mod tests {
             [] as [&str; 0]
         );
         let split = schedule_split(Span::default(), &["svc:daily", "svc:monthly"]);
-        assert_eq!(
-            split.message,
-            "\"core:schedule\" was split so that each schedule kind is its own package"
-        );
+        assert_eq!(split.message, "unknown collection \"core\"");
         assert_eq!(
             split.labels[0].message,
             "write import \"svc:daily\"; import \"svc:monthly\""
@@ -1848,7 +1878,7 @@ mod tests {
             add_import: true,
         };
         let error = std_fix_error(Span::default(), &fix);
-        assert_eq!(error.message, "core.Run is now afkd.Run");
+        assert_eq!(error.message, "unknown type \"core.Run\"");
         assert_eq!(
             error.labels[0].message,
             "write afkd.Run, and add import \"afkd\" at the top of the file"

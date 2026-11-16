@@ -19,6 +19,6 @@ web :: service(manual) {
 
 upkeep :: service(manual) {
   on_run proc(run: afkd.Run) {
-    afkd.reset_slots(heavy) // error: afkd.reset_slots is now afkd.reset_capacity // hint: write afkd.reset_capacity
+    afkd.reset_slots(heavy) // error: std namespace afkd has no member "reset_slots" // hint: write afkd.reset_capacity
   }
 }

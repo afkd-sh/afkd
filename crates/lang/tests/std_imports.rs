@@ -157,11 +157,11 @@ fn diagnostics_of(src: &str) -> String {
 }
 
 #[test]
-fn the_retired_schedule_import_s_hint_checks_clean_written_over_it() {
+fn the_core_schedule_import_s_hint_checks_clean_written_over_it() {
     // `import "core:schedule"` is one error at the whole import, whose hint writes the
     // imports of the schedule kinds the file's services write bare, in place of it: written
     // over the import, the file checks clean. The error and its hints, with `as`, twice and
-    // with no schedule kind, are `packages/the_retired_schedule_import_*`.
+    // with no schedule kind, are `packages/the_core_schedule_import_*`.
     let src = r#"import "afkd"
 import "core:schedule"
 
@@ -370,8 +370,9 @@ fn runtime_user(import: &str, ty: &str, call: &str) -> String {
 fn a_core_import_s_hints_check_clean_written_over_it() {
     // `import "core"` and `import "core:daemon"` are each one error at the whole import,
     // which binds `afkd` under the name its hint writes, so a `core.Run` reports its own
-    // rename and nothing else is reported: every hint written over its span gives the file
-    // that checks clean. The errors are the case `packages/core_is_afkd_now`.
+    // unknown type and nothing else is reported: every hint written over its span gives the
+    // file that checks clean. The errors are the case
+    // `packages/core_is_an_unknown_collection_whose_hint_writes_afkd`.
     for (import, alias, ty) in [
         ("core", None, "core"),
         ("core", Some("rt"), "rt"),
@@ -399,7 +400,7 @@ fn a_core_import_s_hints_check_clean_written_over_it() {
                 .expect("a write hint"),
         )];
         let report = diagnostics_of(&src);
-        let renamed = report.contains("error: core.Run is now afkd.Run");
+        let renamed = report.contains("error: unknown type \"core.Run\"");
         assert_eq!(renamed, ty == "core", "{import}{as_alias}:\n{report}");
         assert_eq!(
             report.matches(": error: ").count(),
@@ -407,7 +408,7 @@ fn a_core_import_s_hints_check_clean_written_over_it() {
             "{import}{as_alias}:\n{report}"
         );
         if renamed {
-            let at = src.find("core.Run").expect("the retired type");
+            let at = src.find("core.Run").expect("the core.Run type");
             hints.push((at..at + "core.Run".len(), "afkd.Run"));
         }
         hints.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));

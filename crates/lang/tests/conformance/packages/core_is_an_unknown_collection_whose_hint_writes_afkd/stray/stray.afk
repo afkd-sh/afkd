@@ -1,0 +1,5 @@
+import "core:nothing" // error: unknown collection "core" // hint: the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"
+
+note :: proc() -> str {
+  "迷子 ✓"
+}

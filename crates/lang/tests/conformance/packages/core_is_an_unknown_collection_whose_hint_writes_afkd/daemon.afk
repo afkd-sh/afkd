@@ -1,0 +1,24 @@
+// case: fail
+// spec: 3.4, 14.1
+// import "core" and import "core:daemon" are each the unknown collection core, the error
+// any core path is, as stray's import "core:nothing" shows, whose hint writes import
+// "afkd", with the file's as name, and binds afkd under the name its hint writes, so the
+// file's other uses report their own fixes. Both in one file are also one package
+// imported twice.
+import "core" // error: unknown collection "core" // hint: write import "afkd"
+import "svc:manual"
+
+import "apps"
+import "both"
+import "ops"
+import "tools"
+import "stray"
+
+nightly :: service(manual) {
+  on_run proc(run: core.Run) { // error: unknown type "core.Run" // hint: write afkd.Run // note: a name from a std collection needs its import in each file that uses it
+    $ echo "夜間 #{apps.label(run)}"
+    ops.refresh()
+    tools.refresh()
+    both.refresh()
+  }
+}

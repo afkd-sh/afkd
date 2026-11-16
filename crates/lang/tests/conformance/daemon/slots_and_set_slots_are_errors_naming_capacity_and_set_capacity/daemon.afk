@@ -3,12 +3,12 @@
 import "afkd"; import "svc:manual"
 
 // 共有: the lane every card's run takes — two at once
-heavy :: queue { slots 2 } // error: slots is now capacity // hint: write capacity
+heavy :: queue { slots 2 } // error: unknown setting "slots" for queue // hint: write capacity
 
 nightly :: service(manual) {
   queue heavy
   on_run proc(run: afkd.Run) {
-    _ = afkd.set_slots(heavy, 1)        // 夜間: one at a time while the build runs // error: afkd.set_slots is now afkd.set_capacity // hint: write afkd.set_capacity
+    _ = afkd.set_slots(heavy, 1)        // 夜間: one at a time while the build runs // error: std namespace afkd has no member "set_slots" // hint: write afkd.set_capacity
     $ ./build.sh --target "x86_64 ✓"
     widen()
   }

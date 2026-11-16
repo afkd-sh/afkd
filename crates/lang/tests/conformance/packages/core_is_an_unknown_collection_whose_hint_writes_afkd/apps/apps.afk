@@ -1,0 +1,5 @@
+import "core" as rt // error: unknown collection "core" // hint: write import "afkd" as rt
+
+label :: proc(run: rt.Run) -> str {
+  "実行 #{run.id}"
+}

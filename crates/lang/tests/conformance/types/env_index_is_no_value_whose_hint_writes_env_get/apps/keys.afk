@@ -1,0 +1,10 @@
+import "std:env"
+
+HOME_DIR :: env["HOME"] ?? "/root" // error: std namespace env is not a value // hint: write env.get("HOME")
+
+roots :: proc(repo: str) {
+  b := env["HOME"] // error: std namespace env is not a value // hint: write env.get("HOME")
+  e := env["HOOK_#{repo}"] ?? "" // error: std namespace env is not a value // hint: write env.get("HOOK_#{repo}")
+  g := env[3] // error: std namespace env is not a value // hint: write env.get(3) // error: expected str, found int // hint: write "3"
+  $ echo #{b ?? "-"} #{e}
+}

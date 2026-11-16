@@ -1,2 +1,2 @@
 
-take_service :: proc(x: service) { } // error: unknown type `service` // hint: built-in types live in afkd: write `afkd.Service`
+take_service :: proc(x: service) { } // error: unknown type "service" // hint: built-in types live in afkd: write `afkd.Service`

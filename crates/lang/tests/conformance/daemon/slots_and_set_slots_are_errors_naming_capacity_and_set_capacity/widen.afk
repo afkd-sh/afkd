@@ -1,5 +1,5 @@
 import "afkd" as d
 
 widen :: proc() {
-  _ = d.set_slots(heavy, 2) // error: afkd.set_slots is now afkd.set_capacity // hint: write d.set_capacity
+  _ = d.set_slots(heavy, 2) // error: std namespace d has no member "set_slots" // hint: write d.set_capacity
 }

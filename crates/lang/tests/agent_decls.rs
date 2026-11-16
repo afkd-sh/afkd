@@ -418,7 +418,7 @@ fn the_reply_message_names_the_declared_kinds() {
 fn the_parser_hint_names_the_declared_kinds() {
     assert_eq!(
         error("f :: proc(x: agent) { }\n"),
-        "daemon.afk:1:14: error: unknown type `agent`\n\
+        "daemon.afk:1:14: error: unknown type \"agent\"\n\
          f :: proc(x: agent) { }\n             \
          ^^^^^\n  \
          hint: an agent's type names its kind: write `mock.Agent`, `stub.Agent` or a plugin's \
@@ -452,7 +452,7 @@ fn an_empty_set_drops_the_kinds_clause() {
     let errors = errors_in(&NoKinds, "f :: proc(x: agent) { }\n");
     assert_eq!(
         errors,
-        ["daemon.afk:1:14: error: unknown type `agent`\n\
+        ["daemon.afk:1:14: error: unknown type \"agent\"\n\
              f :: proc(x: agent) { }\n             \
              ^^^^^\n  \
              hint: an agent's type names its kind: write a plugin's `<leaf>.Agent`\n"]

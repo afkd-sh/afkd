@@ -1,0 +1,3 @@
+import "std:env" as e
+
+TOKEN :: e.GH_TOKEN ?? "none" // error: std namespace e has no member "GH_TOKEN" // hint: write e.get("GH_TOKEN") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset

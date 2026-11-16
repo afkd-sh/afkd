@@ -1,28 +1,29 @@
 // case: fail
 // spec: 3.4, 14
-// A library package imported from `core` is one error at the whole import, whose hint is
-// the `std` import to write in its place, `as` and all. The import still binds the
-// package, so its functions and types, under its own name or the `as` name, report
-// nothing more. `core:strconv` is gone, as `std:strconv` is (§14.9).
-import "core:csv" as sheet // error: "core:csv" is "std:csv" now // hint: write import "std:csv" as sheet
-import "core:env" // error: "core:env" is "std:env" now // hint: write import "std:env"
-import "core:fs" as files // error: "core:fs" is "std:fs" now // hint: write import "std:fs" as files
-import "core:git" // error: "core:git" is "std:git" now // hint: write import "std:git"
-import "core:http" // error: "core:http" is "std:http" now // hint: write import "std:http"
-import "core:io" // error: "core:io" is "std:io" now // hint: write import "std:io"
-import "core:json" as js // error: "core:json" is "std:json" now // hint: write import "std:json" as js
-import "core:math" // error: "core:math" is "std:math" now // hint: write import "std:math"
-import "core:os" as host // error: "core:os" is "std:os" now // hint: write import "std:os" as host
-import "core:path" // error: "core:path" is "std:path" now // hint: write import "std:path"
-import "core:re" as regex // error: "core:re" is "std:re" now // hint: write import "std:re" as regex
-import "core:str" // error: "core:str" is "std:str" now // hint: write import "std:str"
-import "core:rnd" as chance // error: "core:rnd" is "std:rnd" now // hint: write import "std:rnd" as chance
-import "core:fn" // error: "core:fn" is "std:fn" now // hint: write import "std:fn"
-import "core:int" as whole // error: "core:int" is "std:int" now // hint: write import "std:int" as whole
-import "core:float" // error: "core:float" is "std:float" now // hint: write import "std:float"
-import "core:bool" as flag // error: "core:bool" is "std:bool" now // hint: write import "std:bool" as flag
-import "core:time" // error: "core:time" is "std:time" now // hint: write import "std:time"
-import "core:strconv" // error: "core:strconv" is gone // hint: write import "std:int" or import "std:float"
+// A library package imported as `core:<name>` is the unknown collection `core` at the
+// whole import, whose hint is the `std` import to write in its place, `as` and all. The
+// import still binds the package, so its functions and types, under its own name or the
+// `as` name, report nothing more. `core:strconv`'s hint writes the parses' imports, as
+// `std:strconv`'s does (§14.9).
+import "core:csv" as sheet // error: unknown collection "core" // hint: write import "std:csv" as sheet
+import "core:env" // error: unknown collection "core" // hint: write import "std:env"
+import "core:fs" as files // error: unknown collection "core" // hint: write import "std:fs" as files
+import "core:git" // error: unknown collection "core" // hint: write import "std:git"
+import "core:http" // error: unknown collection "core" // hint: write import "std:http"
+import "core:io" // error: unknown collection "core" // hint: write import "std:io"
+import "core:json" as js // error: unknown collection "core" // hint: write import "std:json" as js
+import "core:math" // error: unknown collection "core" // hint: write import "std:math"
+import "core:os" as host // error: unknown collection "core" // hint: write import "std:os" as host
+import "core:path" // error: unknown collection "core" // hint: write import "std:path"
+import "core:re" as regex // error: unknown collection "core" // hint: write import "std:re" as regex
+import "core:str" // error: unknown collection "core" // hint: write import "std:str"
+import "core:rnd" as chance // error: unknown collection "core" // hint: write import "std:rnd" as chance
+import "core:fn" // error: unknown collection "core" // hint: write import "std:fn"
+import "core:int" as whole // error: unknown collection "core" // hint: write import "std:int" as whole
+import "core:float" // error: unknown collection "core" // hint: write import "std:float"
+import "core:bool" as flag // error: unknown collection "core" // hint: write import "std:bool" as flag
+import "core:time" // error: unknown collection "core" // hint: write import "std:time"
+import "core:strconv" // error: unknown collection "core" // hint: write import "std:int" or import "std:float"
 
 Errors :: struct {
   files: files.Error?,

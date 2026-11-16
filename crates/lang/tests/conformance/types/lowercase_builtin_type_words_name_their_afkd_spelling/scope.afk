@@ -1,2 +1,2 @@
 
-take_scope :: proc(x: scope) { } // error: unknown type `scope` // hint: built-in types live in afkd: write `afkd.Scope`
+take_scope :: proc(x: scope) { } // error: unknown type "scope" // hint: built-in types live in afkd: write `afkd.Scope`
