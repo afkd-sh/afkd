@@ -9,8 +9,8 @@
 //! ## The stub-worker mechanism (a PATH stub, no source change)
 //!
 //! The default worker program is the literal `"claude"`, resolved by `PATH` through
-//! the shared spawn chokepoint (`crates/claude/src/worker.rs`); there is no DSL/config
-//! knob to change it, and a `#[cfg(test)]` worker kind is not compiled into the spawned
+//! the shared spawn chokepoint (`crates/claude/src/worker.rs`); there is no config
+//! setting to change it, and a `#[cfg(test)]` worker kind is not compiled into the spawned
 //! binary. So the only hermetic way to redirect an agent send through the real binary is
 //! to place a fake `claude` first on the child's `PATH`. The stub answers `--version`
 //! (the readiness-probe contract), finds the `@afkd/telegram/telegram` skill afkd staged

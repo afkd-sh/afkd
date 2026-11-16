@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn validate_rejects_with_key_and_line() {
         // `skills` and `timeout` are typed `Agent` fields (ADR-0017 §3 / ADR-0006 §3),
-        // `worker` is the shell carrying the settings, and `max_turns` left the DSL
+        // `worker` is the shell carrying the settings, and `max_turns` left the language
         // (ADR-0006 §7): the grammar normally extracts the first three before they
         // arrive, so these rows guard the whitelist itself.
         let unknown = |entry: SettingsEntry| {

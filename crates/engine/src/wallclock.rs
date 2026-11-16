@@ -66,7 +66,7 @@ pub struct CivilMinute {
     pub minute: u8,
 }
 
-/// A day of the week, Monday first as the DSL's `day` list orders them.
+/// A day of the week, Monday first as the language's `day` list orders them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Weekday {
     /// Monday.

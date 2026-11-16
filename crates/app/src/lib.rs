@@ -2351,7 +2351,7 @@ mod tests {
     }
 
     #[test]
-    fn grammar_covers_the_full_dsl_vocabulary() {
+    fn grammar_covers_the_full_language_vocabulary() {
         // The VS Code syntax grammar — which the site's highlighters read unchanged — is a
         // hand-transcribed second copy of the language's vocabulary; nothing else in the
         // tree reads it, so a new reserved word can ship without ever touching it and CI

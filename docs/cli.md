@@ -2044,5 +2044,5 @@ prints that transcript where you can see it.
 
 - [Getting started](getting-started.md) — install, first run, and where to go next.
 - [Concepts](concepts.md) — service, trigger, run, agent, sandbox, daemon.
-- [Configuration / DSL reference](configuration.md) — the config vocabulary.
+- [Configuration reference](configuration.md) — the config vocabulary.
 - [Glossary](glossary.md) — one canonical word per concept.

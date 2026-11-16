@@ -632,7 +632,7 @@ nightly :: service(interval) {
         assert_eq!(QueuePriority::default(), QueuePriority::Normal);
 
         // The words are exactly three, matched whole and case-sensitively like every
-        // other closed vocabulary in this DSL.
+        // other closed vocabulary in the language.
         for (word, level) in [
             ("low", Some(QueuePriority::Low)),
             ("normal", Some(QueuePriority::Normal)),
@@ -663,7 +663,7 @@ nightly :: service(interval) {
     fn instance_base_reads_back_exactly_what_instance_name_mints() {
         // The round trip, over every index a mint really produces — including a base that
         // already carries a `.` (only the **last** one is the suffix), a namespaced and a
-        // PascalCase base, and a non-ASCII base, which the DSL's quoted names allow.
+        // PascalCase base, and a non-ASCII base, which the language's quoted names allow.
         for base in [
             "bosse",
             "ops.bosse",

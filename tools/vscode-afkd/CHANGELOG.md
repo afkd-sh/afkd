@@ -121,8 +121,8 @@ them, `.afk`.
 
 ## 0.0.1
 
-- Initial release: TextMate syntax highlighting for the afkd configuration DSL.
-- Sync the syntax grammar with the current DSL vocabulary: every trigger kind
+- Initial release: TextMate syntax highlighting for afkd's language.
+- Sync the syntax grammar with the current language vocabulary: every trigger kind
   (`monthly`, `webhook`, `none`, and the forge kinds), the `afkd_reload` step, the
   `worker claude` kind, the `else` control keyword, and the missing
   service/settings/vendor keys (`group`, `icon`, `day`, `id`, `listen`, `session`, and

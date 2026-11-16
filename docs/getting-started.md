@@ -188,7 +188,7 @@ hook or a pre-commit script.
   triggers, commands, agents, procs, structs, sandboxes, parallel work, failures,
   packages, plugins and a tracker pipeline, and the conventions, one complete config per
   chapter.
-- **[Configuration / DSL reference](configuration.md)** — every key, trigger kind,
+- **[Configuration reference](configuration.md)** — every key, trigger kind,
   sandbox axis and skill, with the defaults afkd assumes.
 - **[CLI reference](cli.md)** — the six commands, their arguments, the options,
   where afkd keeps its files, and the exit codes.

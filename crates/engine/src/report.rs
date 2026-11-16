@@ -24,7 +24,7 @@ pub trait Reporter: Send + Sync {
     /// re-arms.
     fn service_paused(&self, service: &str, paused: bool);
 
-    /// A service is transitioning to `Stopping`, announced at its token flip. The DSL stop
+    /// A service is transitioning to `Stopping`, announced at its token flip. A program's stop
     /// path has no client to paint an optimistic badge, so the engine announces the edge
     /// itself; never re-emitted for a service already stopping.
     fn service_stopping(&self, service: &str);

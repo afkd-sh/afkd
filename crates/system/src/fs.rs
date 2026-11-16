@@ -591,7 +591,7 @@ mod tests {
 
     #[test]
     fn remove_dir_is_strict_and_remove_dir_all_is_recursive() {
-        // ADR-0033 §6: the two removal verbs reach `std::fs` as the DSL promises — a
+        // ADR-0033 §6: the two removal verbs reach `std::fs` as the language promises — a
         // strict `rmdir` refuses a non-empty directory, so a slip swapping the two would
         // delete a tree the author only asked to remove if empty.
         let dir = TempDir::new().unwrap();

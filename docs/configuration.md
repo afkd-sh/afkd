@@ -1,4 +1,4 @@
-# Configuration / DSL reference
+# Configuration reference
 
 afkd is programmed in the afk language, a hybrid scripting language: one language for
 scripts you run now, services the daemon runs on a schedule, agents you call with a prompt,

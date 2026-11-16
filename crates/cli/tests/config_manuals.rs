@@ -3539,7 +3539,6 @@ const SHRINKING_PHRASES: &[&str] = &[
     "configuration language",
     "config-language",
     "small config",
-    "config dsl",
     "language v2",
 ];
 
@@ -3642,7 +3641,7 @@ fn no_page_calls_the_language_a_config_language() {
     // narrow "config" is left alone.
     let sample = "afkd is configured in its own Small Config language.\n\
                   See [Config language v2](lang-v2.md).\n\
-                  One row per config-language surface, not a Config DSL.\n\
+                  One row per config-language surface.\n\
                   Written in [the afk language](adr/0083-config-language-v2.md).\n\
                   Your config is a tree of packages; `afkd validate` checks a config.\n\
                   The Configuration Language is gone.\n";
@@ -3654,7 +3653,6 @@ fn no_page_calls_the_language_a_config_language() {
             (2, "config language"),
             (2, "language v2"),
             (3, "config-language"),
-            (3, "config dsl"),
             (6, "configuration language"),
         ]
     );

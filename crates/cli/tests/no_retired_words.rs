@@ -16,7 +16,7 @@
 //! - the **CLI's help and error text**: the string literals under `crates/*/src`, less
 //!   the test code ([`rust_text`]).
 //!
-//! What is out of scope, and why:
+//! What is out of scope for the retired words, and why:
 //!
 //! - **Rust identifiers and comments.** Renaming the runtime model (a `Workflow` node
 //!   kind, the plugin protocol's `fire` field) is a change of its own, so a literal that
@@ -37,7 +37,7 @@
 //! The match is a case-insensitive **whole word**, as `\b` reads one: a word joined to
 //! a hyphen or a dot counts (`force-fire`), one inside a longer identifier does not
 //! (`misfire`, `workflow_id`). This file is test code, outside every surface it reads,
-//! so it spells the words it forbids.
+//! and the DSL sweep exempts it by name, so it spells the words it forbids.
 //!
 //! One retired mark is gated apart: no `.afk` file writes the send arrow `<-`, which an
 //! agent's call replaced (§3.7), in its code, strings or comments, but for the lines of
@@ -77,6 +77,10 @@
 //! ([`RESULT_CALLS`] and a plugin's actions) or of a local bound from one, but for a case's
 //! lines whose marker expects the read's error and the manual's lines that name it
 //! ([`FAILURE_READ_LINES`]).
+//!
+//! So is the name DSL, more widely: afk is a language, and no tracked file calls it a DSL,
+//! comments and Rust code included, outside the historical record ([`DSL_EXEMPT`]). A word
+//! inside a longer identifier is not the word, as above.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -759,8 +763,9 @@ fn hits(path: &str, text: &str) -> Vec<(usize, &'static str, String)> {
         .collect()
 }
 
-#[test]
-fn no_retired_word_in_user_facing_text() {
+/// Every path the repository tracks, repo-relative and `/`-separated, as `git ls-files`
+/// lists them. Panics unless the listing reaches the tree.
+fn tracked() -> BTreeSet<String> {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
@@ -775,13 +780,25 @@ fn no_retired_word_in_user_facing_text() {
         String::from_utf8_lossy(&output.stderr)
     );
     let listing = String::from_utf8(output.stdout).expect("git lists UTF-8 paths");
-    let files: BTreeSet<&str> = listing.split('\0').filter(|p| !p.is_empty()).collect();
+    let files: BTreeSet<String> = listing
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
     assert!(
         files.contains("crates/engine/src/lib.rs"),
         "`git ls-files` listed {} paths but not crates/engine/src/lib.rs — the walk is not \
          reaching the tree",
         files.len()
     );
+    files
+}
+
+#[test]
+fn no_retired_word_in_user_facing_text() {
+    let root = Path::new(REPO_ROOT);
+    let tracked = tracked();
+    let files: BTreeSet<&str> = tracked.iter().map(String::as_str).collect();
 
     let mut texts = BTreeMap::new();
     for &path in files.iter().filter(|path| surface(path).is_some()) {
@@ -2795,5 +2812,118 @@ fn an_old_failure_read_is_found_on_a_page_and_in_a_config() {
     assert_eq!(
         failure_read_lines(SPEC, Surface::Page, spec).0,
         [] as [(usize, String); 0]
+    );
+}
+
+/// The name the language is never called, matched whole in any case: afk is a language.
+const NOT_A_DSL: &[&str] = &["dsl", "dsls"];
+
+/// The tracked paths the DSL sweep does not read: the historical record, which keeps what was
+/// true when it was written (the carve-out `config_manuals.rs`'s `SWEEP_EXEMPT` names), and
+/// this file, which spells the word to forbid it.
+const DSL_EXEMPT: &[&str] = &[
+    "docs/adr/",
+    "docs/archive/",
+    "docs/architecture-review.md",
+    "crates/cli/tests/no_retired_words.rs",
+];
+
+/// The lines of `text` that call the language a DSL, as `(line, trimmed text)`, each once: a
+/// [`NOT_A_DSL`] word whole, as `\b` reads one, in any case.
+fn dsl_lines(text: &str) -> Vec<(usize, String)> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !whole(&line.to_ascii_lowercase(), NOT_A_DSL).is_empty())
+        .map(|(index, line)| (index + 1, line.trim().to_owned()))
+        .collect()
+}
+
+#[test]
+fn no_tracked_file_calls_the_language_a_dsl() {
+    let root = Path::new(REPO_ROOT);
+    let files = tracked();
+    let (mut read, mut found) = (BTreeSet::new(), Vec::new());
+    for path in files
+        .iter()
+        .filter(|path| !DSL_EXEMPT.iter().any(|exempt| path.starts_with(exempt)))
+    {
+        let bytes = match std::fs::read(root.join(path)) {
+            Ok(bytes) => bytes,
+            // Deleted in the working tree but not yet from the index: not in the tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("cannot read {path}: {e}"),
+        };
+        // An image or a certificate is not UTF-8, and holds no prose.
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        for (line, text) in dsl_lines(&text) {
+            found.push(format!("{path}:{line}: {text}"));
+        }
+        read.insert(path.as_str());
+    }
+    assert!(
+        read.len() > 2000,
+        "only {} text files read — the walk is not reaching the tree",
+        read.len()
+    );
+    for path in [
+        "docs/configuration.md",
+        "crates/engine/src/lib.rs",
+        "tools/vscode-afkd/CHANGELOG.md",
+        "llms.txt",
+    ] {
+        assert!(
+            read.contains(path),
+            "{path} was not read — is it still tracked?"
+        );
+    }
+    for exempt in DSL_EXEMPT {
+        assert!(
+            files.iter().any(|path| path.starts_with(exempt)),
+            "DSL_EXEMPT names {exempt}, which no tracked path starts with — drop the entry"
+        );
+    }
+    assert!(
+        found.is_empty(),
+        "afk is a language: call it the language (or the afk language), never a DSL; the \
+         historical record under docs/adr/ and docs/archive/ is exempt:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn dsl_is_found_whole_in_any_case_and_never_inside_a_name() {
+    for line in [
+        "# Configuration / DSL reference",
+        "the dsl's day list",
+        "Two DSLs",
+        "see adr/0002-config-dsl-redesign.md",
+        "there is no DSL/config knob",
+        "日本語 · DSL ✓",
+    ] {
+        assert_eq!(
+            dsl_lines(line),
+            [(1, line.to_owned())],
+            "{line:?} calls it a DSL"
+        );
+    }
+    for line in [
+        "dsl_keywords",
+        "fn scope_from_dsl()",
+        "BodyExceedsLimit",
+        "NamedSlot",
+        "a DSLR",
+        "",
+    ] {
+        assert!(
+            dsl_lines(line).is_empty(),
+            "{line:?} does not call it a DSL"
+        );
+    }
+    assert_eq!(
+        dsl_lines("first\n  A DSL, or a dsl?  \nlast"),
+        [(2, "A DSL, or a dsl?".to_owned())],
+        "a line holding the word twice is reported once"
     );
 }

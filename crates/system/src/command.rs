@@ -1015,7 +1015,7 @@ mod tests {
 
     /// A detached `sh` of a long-lived child **returns promptly** (well
     /// under the child's 30 s lifetime) and leaves the child running — proof the call
-    /// did not wait. The user-DSL teardown then works end to end: the child wrote its
+    /// did not wait. A program's teardown then works end to end: the child wrote its
     /// pgid to a **relative** pidfile, and an awaited `kill -- -<pgid>` reaps the group.
     #[test]
     fn a_detached_sh_returns_at_once_and_its_pidfile_tears_it_down() {

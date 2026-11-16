@@ -1,4 +1,4 @@
-//! A small, dependency-free glob matcher, the one pattern dialect the DSL has, for the
+//! A small, dependency-free glob matcher, the one pattern dialect the language has, for the
 //! `fswatch` path filter: `?` and `*` stay within a segment, `**` spans segments and a
 //! `**/` also matches none, so `*.md` is the top level and `**/*.md` any depth.
 

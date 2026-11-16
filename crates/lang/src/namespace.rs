@@ -63,7 +63,7 @@ mod tests {
     use super::*;
 
     /// The one segment both the run dir and the worktree branch use, pinned for every
-    /// name shape the DSL can produce: the case fold alone.
+    /// name shape the language can produce: the case fold alone.
     #[test]
     fn name_segment_is_the_case_fold_alone() {
         let cases = [

@@ -138,7 +138,7 @@ mod tests {
     fn validate_rejects_with_key_and_line() {
         // (the one bad entry, what the problem says). `max` is a claude level and not
         // a codex one. `skills`/`timeout` are typed `Agent` fields, `worker` is the
-        // shell carrying the settings, and `max_turns` left the DSL (ADR-0006 §7).
+        // shell carrying the settings, and `max_turns` left the language (ADR-0006 §7).
         // Codex has no per-tool rule grammar and no permission mode, so the four
         // claude-only keys are unknown here too.
         let cases = [

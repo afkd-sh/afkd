@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn an_empty_or_unknown_zone_resolves_to_the_system_zone() {
-        // Both fallback arms land on `TimeZone::system()` — the empty name (the DSL
+        // Both fallback arms land on `TimeZone::system()` — the empty name (the language's
         // default) and a name the bundled database does not carry. Proved by
         // projecting one fixed instant through each and through the system zone
         // itself: identical civil times, whatever zone this host happens to run in.
