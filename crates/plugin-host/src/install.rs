@@ -11,7 +11,8 @@
 //! `update` uses the recorded source, save the one bounded lookup that moves a plugin an older afkd
 //! installed as source onto its finished release ([`legacy_source`]). An unscoped plugin installs
 //! under `@local`. `update` refuses a held plugin only when the config would not load against its
-//! new version; `uninstall` refuses while a service holds one of the plugin's kinds. A joined
+//! new version, and never touches a plugin's state directory; `uninstall` refuses while a service
+//! holds one of the plugin's kinds, and otherwise takes its state directory with it. A joined
 //! daemon's install marks the plugin as installed for its organization's configurations
 //! ([`INSTALLED_FOR_FILENAME`]), and `update` keeps the mark.
 
@@ -34,8 +35,8 @@ use afkd_wire::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, PLUGINS
 use crate::fetch::{fetch_into, FetchFault, PluginSource};
 use crate::pluginindex::{index_url, is_name, resolve, IndexFault};
 use crate::plugins::{
-    install_name, manifest_facts, same_plugin, InstalledPlugin, ManifestFacts, Plugins,
-    PluginsRoot, MANIFEST_FILENAME,
+    install_name, installed_state_root, manifest_facts, same_plugin, state_dir_under,
+    InstalledPlugin, ManifestFacts, Plugins, PluginsRoot, MANIFEST_FILENAME,
 };
 use crate::reach::{collect_reachable_refs, ReachableRefs, Within};
 
@@ -111,7 +112,8 @@ pub enum InstallProgress {
 pub struct UninstallReport {
     /// The plugin that was removed.
     pub name: String,
-    /// Advisory sentences for stderr: that the config of record could not be read.
+    /// Advisory sentences for stderr: that the config of record could not be read, or that
+    /// afkd's state directory could not be named, so the plugin's was left.
     pub warnings: Vec<String>,
 }
 
@@ -539,15 +541,16 @@ fn staged_load_errors(
         .collect()
 }
 
-/// Removes the installed plugin `name`'s directory and nothing else, by `rename(2)` into
-/// staging. Refused while the config of record names one of its kinds, includes files from
-/// its directory, or, for a conf pack, imports it, naming the service or file and line. The
-/// config of record is loaded knowing the agent kinds `agents`.
+/// Removes the installed plugin `name`'s directory, by `rename(2)` into staging, and its state
+/// directory, and nothing else. Refused while the config of record names one of its kinds,
+/// includes files from its directory, or, for a conf pack, imports it, naming the service or
+/// file and line. The config of record is loaded knowing the agent kinds `agents`.
 ///
 /// # Errors
 ///
 /// Returns a [`PluginVerbError`] when no config directory can be named, when no plugin `name` is
-/// installed, when the config of record still holds it, or when its move into staging fails.
+/// installed, when the config of record still holds it, or when removing its state directory or
+/// its move into staging fails.
 pub fn uninstall_plugin(
     name: &str,
     agents: &'static [AgentDecl],
@@ -557,7 +560,7 @@ pub fn uninstall_plugin(
     let installed = installed_under(&plugins_root);
     let entry = find_installed(&installed, name)?.clone();
 
-    let (config, warnings) = config_of_record(agents);
+    let (config, mut warnings) = config_of_record(agents);
     let holders = config_holders(&entry.name, &plugins_root, config.as_ref());
     if !holders.is_empty() {
         return Err(PluginVerbError::InUse {
@@ -586,6 +589,13 @@ pub fn uninstall_plugin(
         }
     }
 
+    // The state first: a failure here leaves the plugin installed, so the verb can be run
+    // again.
+    warnings.extend(remove_state_dir(
+        installed_state_root().as_deref(),
+        &entry.name,
+    )?);
+
     let stage = StagingDir::new(&config_dir)?;
     let parked = stage.trash().join(&entry.name);
     mkdir_parent(&parked)?;
@@ -605,6 +615,37 @@ pub fn uninstall_plugin(
         name: entry.name,
         warnings,
     })
+}
+
+/// Removes plugin `plugin`'s state directory under `root`, then the scope and the root it
+/// leaves empty, a failure of those two ignored, as the plugins root's scope is. An absent
+/// directory is nothing to do. No `root`, afkd's state directory unnamed, removes nothing and
+/// says so: no child can have been started where that directory cannot be named, but another
+/// environment may have made one.
+///
+/// # Errors
+///
+/// Returns [`PluginVerbError::Io`] naming the state directory when it is there and could not
+/// be removed.
+fn remove_state_dir(root: Option<&Path>, plugin: &str) -> Result<Vec<String>, PluginVerbError> {
+    let Some(root) = root else {
+        return Ok(vec![format!(
+            "{}; the plugin's state directory, if it has one, is left",
+            anchor_unset(Family::State)
+        )]);
+    };
+    let dir = state_dir_under(root, plugin);
+    if dir.symlink_metadata().is_ok() {
+        fs::remove_dir_all(&dir).map_err(|source| PluginVerbError::Io {
+            path: dir.clone(),
+            source,
+        })?;
+    }
+    if let Some(scope) = dir.parent() {
+        let _ = fs::remove_dir(scope);
+    }
+    let _ = fs::remove_dir(root);
+    Ok(Vec::new())
 }
 
 /// The plugins under `<config dir>/plugins` a daemon joined to `organization` installed for its
@@ -1907,6 +1948,7 @@ quiet :: service(manual) {
                 dir: PathBuf::from("/srv/plugins/linear"),
                 schema: afkd_lang::PluginSchema::default(),
                 declares_build: false,
+                state_dir: None,
             },
             InstalledPlugin {
                 name: "notify".into(),
@@ -1920,6 +1962,7 @@ quiet :: service(manual) {
                 dir: PathBuf::from("/srv/plugins/notify"),
                 schema: afkd_lang::PluginSchema::default(),
                 declares_build: false,
+                state_dir: None,
             },
         ];
         let fault = find_installed(&installed, "linaer").expect_err("a typo is not installed");
@@ -2297,5 +2340,46 @@ quiet :: service(manual) {
         // A recorded URL with a query trusts nothing, even its own spelling.
         let queried = "https://plugins.internal/get?name=linear.tar.gz";
         assert!(!same_release_directory(queried, queried));
+    }
+
+    #[test]
+    fn a_state_dir_goes_with_its_plugin_and_an_unnamed_anchor_is_a_warning() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("plugin-state");
+        for plugin in ["@acme/kanban", "@acme/other"] {
+            let dir = root.join(plugin);
+            fs::create_dir_all(dir.join("cache")).expect("mk");
+            fs::write(dir.join("token.json"), "{\"token\":\"tok — トークン\"}").expect("write");
+        }
+
+        // One plugin's directory goes, whole; its sibling and their scope stay.
+        assert_eq!(
+            remove_state_dir(Some(&root), "@acme/kanban").expect("removed"),
+            Vec::<String>::new()
+        );
+        assert!(!root.join("@acme/kanban").exists());
+        assert!(root.join("@acme/other/token.json").is_file());
+
+        // The last one takes the scope and the root it leaves empty.
+        remove_state_dir(Some(&root), "@acme/other").expect("removed");
+        assert!(!root.exists(), "nothing of the state root is left");
+
+        // A plugin that never ran a child has none, which is no fault.
+        assert_eq!(
+            remove_state_dir(Some(&root), "inbox").expect("nothing to remove"),
+            Vec::<String>::new()
+        );
+
+        // With no state directory to read, nothing is touched and one sentence says so.
+        fs::create_dir_all(root.join("@local/inbox")).expect("mk");
+        let warnings = remove_state_dir(None, "inbox").expect("not refused");
+        assert_eq!(
+            warnings,
+            [format!(
+                "{}; the plugin's state directory, if it has one, is left",
+                anchor_unset(Family::State)
+            )]
+        );
+        assert!(root.join("@local/inbox").is_dir(), "nothing was touched");
     }
 }

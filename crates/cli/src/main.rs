@@ -574,8 +574,8 @@ fn update_mode(name: Option<&str>) -> Outcome {
     }
 }
 
-/// The `afkd uninstall` mode: remove an installed plugin's directory. A service still
-/// naming one of its kinds is a fault (exit 1) naming that service.
+/// The `afkd uninstall` mode: remove an installed plugin's directory and its state directory.
+/// A service still naming one of its kinds is a fault (exit 1) naming that service.
 fn uninstall_mode(name: Option<String>) -> Outcome {
     let Some(name) = name else {
         eprintln!("{}", render::UNINSTALL_USAGE);

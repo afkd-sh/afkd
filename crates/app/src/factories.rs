@@ -351,6 +351,7 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
                 dir: installed.dir.clone(),
                 proto: installed.proto,
                 settings: typed_settings(installed.schema.config.as_ref(), &companion.settings),
+                state_dir: installed.state_dir.clone(),
             })
         })
         .collect()
@@ -1205,6 +1206,8 @@ mod tests {
             dir: webui.clone(),
             proto: afkd_plugin_host::plugins::PROTO_V2,
             settings: serde_json::json!({ "port": port }),
+            // A plain load names no state root.
+            state_dir: None,
         };
         assert_eq!(
             companion_specs(&providers, &config),
@@ -1309,7 +1312,9 @@ mod tests {
             .expect("chmod");
         let (plugins, faults) = Plugins::load_from(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
-        let providers = ProviderRegistry::with_plugins(plugins);
+        // A child is handed its plugin's state directory, so the load names a root for them.
+        let providers =
+            ProviderRegistry::with_plugins(plugins.with_state_root(&tmp.path().join("state")));
 
         let text = |t: &str| Value::Str(t.into());
         let reviewer = Agent {

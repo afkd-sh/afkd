@@ -33,7 +33,7 @@ run; this page is the reference.
 | `afkd plugins` | nothing | Lists the plugins installed under your config directory — name, version, shape, the kinds each provides, and where it came from. |
 | `afkd install SOURCE` | a name, a path or a URL | Fetches a plugin from a local path, a git URL, a tarball URL, or a name — flat or scoped `@scope/leaf` — looked up in afkd's published index, validates it, and places it under your config directory. |
 | `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself: that is `afkd self-update`. |
-| `afkd uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root. |
+| `afkd uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root, and its state directory. |
 | `afkd self-uninstall` | nothing | Removes everything afkd left on this machine, asking per item, and keeps your configuration unless told otherwise. |
 | `afkd self-update` | nothing | Replaces this afkd with the newest release binary of its channel, nightly or stable, after checking its checksum. `--nightly` or `--stable` moves it to that channel. |
 | `afkd trace [PATH]` | a run to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
@@ -1112,11 +1112,15 @@ old name and install the new one if that is what the author meant.
 
 ### `afkd uninstall NAME` — remove an installed plugin
 
-Removes the plugin's directory under the plugins root, which is all afkd ever placed.
-Nothing outside it is touched — in particular not `~/.local/bin`, which afkd does not
-write to. For a scoped plugin it also removes the `@scope` directory the install created,
-but only once nothing else is left in it: a scope still holding another plugin is left
-exactly as it was.
+Removes the plugin's directory under the plugins root, which is all afkd ever placed, and
+the [state directory](plugins.md#a-directory-that-outlives-the-call) afkd gave its
+children, `plugin-state/@scope/name/` under the state directory. Nothing outside those two
+is touched — in particular not `~/.local/bin`, which afkd does not write to, and not
+another plugin's state. For a scoped plugin it also removes the `@scope` directory the
+install created, and the state directory's, but only once nothing else is left in it: a
+scope still holding another plugin is left exactly as it was. Where afkd's state directory
+cannot be named, the plugin is still removed, and one line on stderr says its state
+directory, if it has one, is left.
 
 ```sh
 afkd uninstall @local/linear
@@ -1159,7 +1163,7 @@ It finds, in this order:
 2. **run history, logs and daemon state**: the run corpus (and each service's tree
    under a [`runs_dir`](configuration.md#daemon), if the config sets one),
    `daemon.log`, `status.json` and the other state files;
-3. **installed plugins** and the install verbs' staging scratch;
+3. **installed plugins**, their state directories and the install verbs' staging scratch;
 4. a **systemd user unit** that runs afkd, with its `wants` links and drop-ins;
 5. **runtime files**: the run lock, the control socket, and this home's temp scratch;
 6. **the binary itself**, unlinked at the very end;
@@ -1933,7 +1937,7 @@ afkd splits its files across two XDG base directories:
 | Family | Directory | Holds |
 |---|---|---|
 | **config** | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `daemon.afk` and its packages, your own `skills/`, and any installed `plugins/`, each plugin's settings beside it as `plugins/@scope/name.afk` |
-| **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, the credential of a machine joined to an organization, `cloud.json`, and the run corpus under `runs/<service>/<run>/`, a configuration's under `runs/<configuration>/` |
+| **state** | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | the run lock, the control socket, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log`, the credential of a machine joined to an organization, `cloud.json`, the run corpus under `runs/<service>/<run>/`, a configuration's under `runs/<configuration>/`, and each installed plugin's own directory under `plugin-state/@scope/name/` |
 
 The run corpus is transcript history, which is what the XDG spec files under
 state. To put it on another disk on its own, point

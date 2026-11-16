@@ -61,7 +61,8 @@ pub const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"afkd\"\n
 
 /// A config tree with the `@acme/kanban` provider and the `@examples/web_ui` companion
 /// installed under its `plugins/`, and the plugins discovery loads over them — the path
-/// daemon start, reload and `validate` all take.
+/// daemon start, reload and `validate` all take — each with its state directory under the
+/// tree's `state/`, so a child of one can start.
 #[must_use]
 pub fn installed_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, Plugins) {
     let web_ui = "name = \"@examples/web_ui\"\nversion = \"0.2.0\"\nproto = 2\n\
@@ -77,5 +78,6 @@ pub fn installed_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, Pl
     let (dir, entry) = write_tree(&all);
     let (plugins, faults) = Plugins::load_from(&dir.path().join("plugins"));
     assert!(faults.is_empty(), "{faults:?}");
+    let plugins = plugins.with_state_root(&dir.path().join("state"));
     (dir, entry, plugins)
 }

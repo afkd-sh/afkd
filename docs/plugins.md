@@ -70,7 +70,9 @@ so a scope is never something you make by hand. Two scopes may hold the same lea
 and a config file tells them apart by the full install name it imports. Every verb names an
 unscoped plugin by its install name too: `afkd update @local/inbox`. A flat
 `plugins/inbox/` placed before the `@local` scope existed still loads and updates where it
-is, under the name `inbox`.
+is, under the name `inbox`. What your plugin keeps between calls does not go here: afkd
+gives each installed plugin a directory of its own under its state directory
+([a directory that outlives the call](#a-directory-that-outlives-the-call)).
 
 The config directory is `$AFKD_HOME` when set, else `$XDG_CONFIG_HOME/afkd`, else
 `~/.config/afkd` ([where afkd keeps its files](cli.md#where-afkd-keeps-its-files)).
@@ -627,7 +629,7 @@ JSON on its stdin and stdout. Three calls every plugin answers, a `call` for eac
 
 <!-- example: trigger-transcript -->
 ```text
-→ {"call":"hello","proto":2,"kind":"inbox","service":"intake","roster":["intake"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue","every":"5s"}}
+→ {"call":"hello","proto":2,"kind":"inbox","service":"intake","roster":["intake"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue","every":"5s"},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/inbox"}
 ← {"ok":true,"proto":2}
 
 → {"call":"poll"}
@@ -662,6 +664,10 @@ The last two are the service's `on_done` hook calling the plugin's two actions, 
   over. `owner` is this afkd process's claim id, the `afkd-` prefix and its pid, for the
   claim comments you post. It changes on every restart, so never mark a parked item
   with it.
+
+  `state_dir` is your plugin's own directory, which outlives the child
+  ([a directory that outlives the call](#a-directory-that-outlives-the-call)). Keep it:
+  the calls after `hello` do not repeat it.
 - **`poll`** is sent once a beat, on afkd's cadence. Answer `{"fire":false}` when there is
   nothing to do, `{"fire":true}` for a bare "run now", or `{"fire":true,"unit":{…}}` to
   hand over one work item.
@@ -854,7 +860,7 @@ slots make.
 
 <!-- example: trigger-calls-transcript -->
 ```text
-→ {"call":"hello","proto":2,"kind":"inbox","service":"intake","roster":["intake"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue"}}
+→ {"call":"hello","proto":2,"kind":"inbox","service":"intake","roster":["intake"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue"},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/inbox"}
 ← {"ok":true,"proto":2,"calls":["release","renew","comments","attempt_failed","classify"]}
 
 → {"call":"release","key":"inbox:ENG-417.md"}
@@ -915,7 +921,7 @@ reads one outcome envelope from its stdout, and closes. A call to your kind's ag
 
 <!-- example: worker-transcript -->
 ```text
-→ {"call":"run","proto":2,"task":{"agent_name":"reviewer","worker_kind":"echoer","prompt":"review the デプロイ notes","working_dir":"/home/you/repo","run_token":"260916-210457","extra_env":{"AFKD_SCRATCH_DIR":"/home/you/.local/state/afkd/runs/nightly/260916-210457"},"granted_dirs":[],"scratch_dir":"/home/you/.local/state/afkd/runs/nightly/260916-210457","read_only_carveouts":[],"skill_staging_dir":null,"thread":null,"service_name":"nightly"},"settings":{"model":"fast"}}
+→ {"call":"run","proto":2,"task":{"agent_name":"reviewer","worker_kind":"echoer","prompt":"review the デプロイ notes","working_dir":"/home/you/repo","run_token":"260916-210457","extra_env":{"AFKD_SCRATCH_DIR":"/home/you/.local/state/afkd/runs/nightly/260916-210457"},"granted_dirs":[],"scratch_dir":"/home/you/.local/state/afkd/runs/nightly/260916-210457","read_only_carveouts":[],"skill_staging_dir":null,"thread":null,"service_name":"nightly"},"settings":{"model":"fast"},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/echoer"}
 ← {"outcome":"finished","proto":2,"text":"review the デプロイ notes","fields":{"words":4}}
 ```
 
@@ -947,6 +953,11 @@ are: a string or an `enum` word is a string, an `int` a number, a `bool` a boole
 `duration` whole milliseconds, a `list` an array and a `map` an object. A key the agent
 leaves out arrives as your manifest's `default`, and one with no default is absent. afkd's
 own agent keys — `timeout`, `skills`, `session` — are afkd's, and never cross.
+
+`state_dir` is your plugin's own directory
+([a directory that outlives the call](#a-directory-that-outlives-the-call)). Your child may
+write it whatever the service's sandbox allows, and it is not one of the task's
+`granted_dirs`.
 
 The reply is one envelope. `outcome` is `finished`, `unfinished`, `no_reply` or
 `cut_short`; `proto` is required; `turns`, `cost` and `tokens` are optional and should be
@@ -1130,17 +1141,19 @@ per call, nothing pooled:
 
 <!-- example: per-call-transcript -->
 ```text
-→ {"call":"call","proto":2,"action":"note","args":{"text":"digest ran in 260916-220000","labels":["digest"]},"settings":{}}
+→ {"call":"call","proto":2,"action":"note","args":{"text":"digest ran in 260916-220000","labels":["digest"]},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/inbox"}
 ← {"ok":true}
 ```
 
-- **There is no `hello`.** The request carries the `proto` a `hello` would have, and is
-  otherwise the request above, so one code path answers both; the reply is the same. A
-  plugin that keeps state from `hello`, as the guide's does with its watched directory,
-  needs a fallback for a request that arrives without one.
+- **There is no `hello`.** The request carries the `proto` and the `state_dir` a `hello`
+  would have, and is otherwise the request above, so one code path answers both; the reply
+  is the same. A plugin that keeps state from `hello`, as the guide's does with its watched
+  directory, needs a fallback for a request that arrives without one, and what it must
+  keep between calls goes in
+  [its state directory](#a-directory-that-outlives-the-call).
 - **The calling service's confinement applies**, as to any `$` line it runs: the child
   starts in its `work_dir`, with its `env`, under its `sandbox` and any `with sandbox(...)`
-  around the call.
+  around the call. Your state directory is always writable.
 - **The 60-second call deadline applies**, and your stderr reaches the service log under
   the same `[<install name>:err]` tag a trigger child's does.
 - **Your settings file reaches it.** `settings` is your `plugins/@scope/name.afk`, typed by
@@ -1261,10 +1274,10 @@ message, then edits it:
 
 <!-- example: returns-transcript -->
 ```text
-→ {"call":"call","proto":2,"action":"send","args":{"chat":"-100","body":"nightly build — ビルド started"},"settings":{}}
+→ {"call":"call","proto":2,"action":"send","args":{"chat":"-100","body":"nightly build — ビルド started"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/telegram"}
 ← {"ok":true,"handle":{"id":"4711","key":"telegram:-100/4711","fields":{"chat":"-100","body":"nightly build — ビルド started"}}}
 
-→ {"call":"call","proto":2,"action":"edit","args":{"message":{"id":"4711","key":"telegram:-100/4711"},"body":"nightly build — ビルド started, done ✓"},"settings":{}}
+→ {"call":"call","proto":2,"action":"edit","args":{"message":{"id":"4711","key":"telegram:-100/4711"},"body":"nightly build — ビルド started, done ✓"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/telegram"}
 ← {"ok":true}
 ```
 
@@ -1419,13 +1432,13 @@ issues in Todo and comments on each:
 
 <!-- example: listing-transcript -->
 ```text
-→ {"call":"call","proto":2,"action":"issues","args":{"team":"ENG","state":"Todo"},"settings":{}}
+→ {"call":"call","proto":2,"action":"issues","args":{"team":"ENG","state":"Todo"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
 ← {"ok":true,"handles":[{"id":"ENG-421","key":"tracker:ENG-421","fields":{"title":"デプロイ the staging box","state":"Todo"}},{"id":"ENG-430","key":"tracker:ENG-430","fields":{"title":"flaky login test — 再試行","state":"Todo"}}]}
 
-→ {"call":"call","proto":2,"action":"comment","args":{"team":"ENG","issue":{"id":"ENG-421","key":"tracker:ENG-421"},"body":"デプロイ the staging box: queued for triage"},"settings":{}}
+→ {"call":"call","proto":2,"action":"comment","args":{"team":"ENG","issue":{"id":"ENG-421","key":"tracker:ENG-421"},"body":"デプロイ the staging box: queued for triage"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
 ← {"ok":true}
 
-→ {"call":"call","proto":2,"action":"comment","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"body":"flaky login test — 再試行: queued for triage"},"settings":{}}
+→ {"call":"call","proto":2,"action":"comment","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"body":"flaky login test — 再試行: queued for triage"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
 ← {"ok":true}
 ```
 
@@ -1580,16 +1593,16 @@ Next, and orders every other issue after it, each blocked by the lead:
 
 <!-- example: handles-transcript -->
 ```text
-→ {"call":"call","proto":2,"action":"issues","args":{"team":"ENG","state":"Todo"},"settings":{}}
+→ {"call":"call","proto":2,"action":"issues","args":{"team":"ENG","state":"Todo"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
 ← {"ok":true,"handles":[{"id":"ENG-421","key":"tracker:ENG-421","fields":{"title":"デプロイ the staging box","state":"Todo"}},{"id":"ENG-430","key":"tracker:ENG-430","fields":{"title":"flaky login test — 再試行","state":"Todo"}}]}
 
-→ {"call":"call","proto":2,"action":"move_to","args":{"team":"ENG","issue":{"id":"ENG-421","key":"tracker:ENG-421"},"state":"Next"},"settings":{}}
+→ {"call":"call","proto":2,"action":"move_to","args":{"team":"ENG","issue":{"id":"ENG-421","key":"tracker:ENG-421"},"state":"Next"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
 ← {"ok":true}
 
-→ {"call":"call","proto":2,"action":"relate","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"relation":"blocked_by","other":{"id":"ENG-421","key":"tracker:ENG-421"}},"settings":{}}
+→ {"call":"call","proto":2,"action":"relate","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"relation":"blocked_by","other":{"id":"ENG-421","key":"tracker:ENG-421"}},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
 ← {"ok":true}
 
-→ {"call":"call","proto":2,"action":"move_to","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"state":"Next","after":{"id":"ENG-421","key":"tracker:ENG-421"}},"settings":{}}
+→ {"call":"call","proto":2,"action":"move_to","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"state":"Next","after":{"id":"ENG-421","key":"tracker:ENG-421"}},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/tracker"}
 ← {"ok":true}
 ```
 
@@ -1717,10 +1730,10 @@ A member crosses the wire as its name, a JSON string, both ways:
 
 <!-- example: enum-transcript -->
 ```text
-→ {"call":"call","proto":2,"action":"open","args":{"title":"checkout returns 502 — 決済","priority":"high"},"settings":{}}
+→ {"call":"call","proto":2,"action":"open","args":{"title":"checkout returns 502 — 決済","priority":"high"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/desk"}
 ← {"ok":true,"handle":{"id":"T-7","key":"desk:T-7","fields":{"title":"checkout returns 502 — 決済","priority":"high"}}}
 
-→ {"call":"call","proto":2,"action":"escalate","args":{"ticket":{"id":"T-7","key":"desk:T-7"},"to":"urgent"},"settings":{}}
+→ {"call":"call","proto":2,"action":"escalate","args":{"ticket":{"id":"T-7","key":"desk:T-7"},"to":"urgent"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/desk"}
 ← {"ok":true}
 ```
 
@@ -1812,7 +1825,7 @@ A struct crosses the wire as an object holding every field, a field the config l
 
 <!-- example: struct-transcript -->
 ```text
-→ {"call":"call","proto":2,"action":"open","args":{"account":{"token":"dsk_live_0123456789","base_url":"https://desk.example.com"},"title":"checkout returns 502 — 決済"},"settings":{}}
+→ {"call":"call","proto":2,"action":"open","args":{"account":{"token":"dsk_live_0123456789","base_url":"https://desk.example.com"},"title":"checkout returns 502 — 決済"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/helpdesk"}
 ← {"ok":true,"handle":{"id":"T-8","key":"helpdesk:T-8","fields":{"title":"checkout returns 502 — 決済","priority":"urgent"}}}
 ```
 
@@ -1877,7 +1890,7 @@ An action may return one of your enums or structs, a `list` of either or a `map`
 reply carries the `value`, typed as an argument of that type is:
 
 ```text
-→ {"call":"call","proto":2,"action":"whoami","args":{},"settings":{}}
+→ {"call":"call","proto":2,"action":"whoami","args":{},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/helpdesk"}
 ← {"ok":true,"value":{"token":"dsk_live_0123456789","base_url":"https://desk.example.com"}}
 ```
 
@@ -1941,11 +1954,70 @@ any refused teardown.
 
 Anywhere else, afkd starts a child for the scope, the way it starts
 [a child for one call](#a-child-for-one-call): no `hello`, an `enter` that carries
-`"proto":2` and your `settings`, and the calling service's `work_dir`, `env` and `sandbox`. That child receives
+`"proto":2`, your `settings` and your `state_dir`, and the calling service's `work_dir`, `env`
+and `sandbox`. That child receives
 exactly `enter` and then `exit`, lives for the whole block, and is then ended. Actions the
 block calls get children of their own. A kill aimed at the run, such as an agent's deadline
 or a cancelled `parallel` branch, does not reach the scope's child, so its `exit` still
 arrives.
+
+## A directory that outlives the call
+
+A child for one call starts with nothing and ends with its reply, and every child of yours
+ends when the daemon stops. What your plugin must keep between them, such as the token an
+OAuth app trades its client id and secret for, goes in a directory afkd gives each installed
+plugin: `plugin-state/@scope/name/` under afkd's state directory
+([where afkd keeps its files](cli.md#where-afkd-keeps-its-files)),
+`~/.local/state/afkd/plugin-state/@acme/kanban/` under the default anchors. afkd makes it,
+mode `0700`, before it starts a child of yours, and every child is handed its path as
+`state_dir` in the first request it gets: the trigger child's and the companion's `hello`, a
+child for one call's `call`, a scope child's `enter` and a worker's `run`. Take the path from
+there rather than derive it.
+
+- **It lasts.** Calls, restarts and `afkd update` leave it as it is. `afkd uninstall`
+  removes it with your plugin, and so does `afkd self-uninstall`.
+- **A confined child may write it.** A child for one call, a scope's child and a worker run
+  under the calling service's sandbox, and afkd grants your directory read-write whatever
+  that sandbox says. The grant is this one directory and nothing else of afkd's state. Like
+  every confined step, the child also has the run's own scratch directory, which every
+  sandbox binds read-write. A worker's agent runs inside the same confinement, so it can read
+  what you keep there.
+- **Your children run side by side.** It is one directory per installed plugin, shared by
+  your trigger child, a child per action call (several at once in a `parallel`), a scope's
+  child, your workers, and your plugin under several services or configurations. So never
+  rewrite a file in place: write it whole to a temporary file in the same directory, then
+  rename it into place. A rename is atomic within one filesystem, so a reader sees the old
+  file or the new one, never half of either. When two children race, the later rename wins,
+  so keep there what can be fetched again, such as a token.
+
+```python
+import json, os, pathlib, tempfile, time
+
+def write_whole(path, text):
+    """Writes `text` to `path` so a reader sees the old file or the new one, never half."""
+    fd, partial = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        out.write(text)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(partial, path)
+
+def app_token(state_dir, client_id, fetch):
+    """The OAuth app's token for `client_id`, fetched again only shortly before it expires."""
+    cache = pathlib.Path(state_dir) / f"token-{client_id}.json"
+    try:
+        held = json.loads(cache.read_text(encoding="utf-8"))
+        if held["expires_at"] > time.time() + 300:
+            return held["token"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    token, expires_in = fetch()
+    write_whole(cache, json.dumps({"token": token, "expires_at": time.time() + expires_in}))
+    return token
+```
+
+A `call` handler passes `request["state_dir"]`, and a trigger child keeps the one its `hello`
+carried.
 
 ## Failure and version skew
 
@@ -2027,7 +2099,8 @@ piped, and sends **one line**, in the same framing the trigger and worker protoc
 ```text
 → {"call":"hello","proto":2,"name":"@examples/web_ui",
    "socket":"/home/you/.local/state/afkd/sock",
-   "settings":{"port":8771,"log_lines":500}}
+   "settings":{"port":8771,"log_lines":500},
+   "state_dir":"/home/you/.local/state/afkd/plugin-state/@examples/web_ui"}
 ← {"ok":true,"proto":2}
 ```
 
@@ -2042,7 +2115,9 @@ no default that the file leaves out is absent. A companion that declares no `[co
 gets `{}`.
 
 `socket` is the path the daemon **actually bound** — take it, do not re-derive it, or a
-daemon under `AFKD_HOME=/var/lib/afkd` will hand you the wrong answer.
+daemon under `AFKD_HOME=/var/lib/afkd` will hand you the wrong answer. Take `state_dir`, your
+plugin's own directory, the same way
+([a directory that outlives the call](#a-directory-that-outlives-the-call)).
 
 Then afkd says nothing more on that pipe, ever: **your work is on the socket**. Answer
 `{"ok":true,"proto":2}` within 60 s. A `proto` you do not speak, a malformed line, a

@@ -857,9 +857,10 @@ fn history_item(layout: &Layout) -> Option<Item> {
     )
 }
 
-/// Item 3: every installed plugin's directory and the install verbs' staging scratch, read
-/// from the filesystem so a plugin whose manifest no longer parses is found too. A settings
-/// file is configuration, so it and its scope directory stay.
+/// Item 3: every installed plugin's directory, the plugins' state directories under
+/// `<state dir>/plugin-state` and the install verbs' staging scratch, read from the filesystem
+/// so a plugin whose manifest no longer parses is found too. A settings file is configuration,
+/// so it and its scope directory stay.
 fn plugins_item(layout: &Layout) -> Option<Item> {
     let root = layout.config_dir.join(paths::PLUGINS_SUBDIR_LEAF);
     let mut paths = Vec::new();
@@ -876,6 +877,7 @@ fn plugins_item(layout: &Layout) -> Option<Item> {
         }
     }
     then_rmdir.push(root);
+    paths.push(layout.state_dir.join(paths::PLUGIN_STATE_LEAF));
     paths.push(
         layout
             .config_dir
@@ -1863,6 +1865,38 @@ mod tests {
         assert_eq!(config.bytes, 14 + 9 + 12);
         let _ = remove_item(config);
         assert!(!home.exists());
+    }
+
+    #[test]
+    fn the_plugins_item_takes_their_state_directories_in_a_flat_home() {
+        // Under `$AFKD_HOME` no sweep takes the state directory whole, so the plugins' state
+        // goes with the plugins or not at all.
+        let root = TempDir::new().expect("tempdir");
+        let home = root.path().join("afkd-home");
+        let mut layout = layout(root.path());
+        layout.config_dir = home.clone();
+        layout.state_dir = home.clone();
+        write(
+            &home.join("plugins/@acme/kanban/afkd-plugin.toml"),
+            "name = \"@acme/kanban\"\n",
+        );
+        write(
+            &home.join("plugin-state/@acme/kanban/token.json"),
+            "{\"token\":\"tok — トークン\"}",
+        );
+
+        let survey = survey_at(layout);
+        let item = item(&survey, &ItemKind::Plugins);
+        let state = home.join(paths::PLUGIN_STATE_LEAF);
+        assert!(
+            item.details.contains(&state.display().to_string()),
+            "{:?}",
+            item.details
+        );
+        let removal = remove_item(item);
+        assert!(removal.skipped.is_empty(), "{removal:?}");
+        assert!(!state.exists(), "the plugins' state is gone");
+        assert!(!home.join("plugins/@acme/kanban").exists());
     }
 
     /// Every path under `dir`, relative to it.

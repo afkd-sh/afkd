@@ -234,6 +234,18 @@ fn a_companion_starts_on_install_with_its_manifest_defaults() {
         serde_json::json!({"port": 8770, "refresh": 30000, "theme": "dark"}),
         "the manifest's defaults, typed, and nothing else"
     );
+    let state = plugin_state_dir(home.path(), "@acme/webui");
+    assert_eq!(
+        hello["state_dir"].as_str().map(Path::new),
+        Some(state.as_path()),
+        "the plugin's own state directory, passed as data: {hello}"
+    );
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::symlink_metadata(&state)
+            .expect("made before the companion started")
+            .permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
     assert_eq!(
         seen[0]["welcome"]["afkd"], "welcome",
         "the companion's own attach was not welcomed: {}",

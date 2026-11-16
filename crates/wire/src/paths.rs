@@ -17,7 +17,8 @@ pub enum Family {
     /// fill-missing config seed.
     Config,
     /// `~/.local/state/afkd`: the lock, socket, status and journals, the daemon log, the
-    /// credential file, and the run corpus under [`RUNS_LEAF`], rewritten live.
+    /// credential file, the run corpus under [`RUNS_LEAF`] and each installed plugin's own
+    /// directory under [`PLUGIN_STATE_LEAF`], rewritten live.
     State,
 }
 
@@ -149,6 +150,13 @@ pub const SKILLS_SUBDIR_LEAF: &str = "skills";
 /// The `plugins` leaf under the config directory, one directory per installed plugin. On the
 /// config family, so `AFKD_HOME=/var/lib/afkd` carries the plugins along. Nothing creates it.
 pub const PLUGINS_SUBDIR_LEAF: &str = "plugins";
+
+/// The `plugin-state` leaf under the state directory, holding each installed plugin's own
+/// directory at its install name, `plugin-state/@acme/kanban`, which every child of the plugin
+/// is handed. A leaf of its own rather than [`PLUGINS_SUBDIR_LEAF`]: under `$AFKD_HOME` both
+/// families are one directory, so `plugins/@acme/kanban` would be the plugin's install
+/// directory itself, which `afkd update` swaps out whole and a confined child must not write.
+pub const PLUGIN_STATE_LEAF: &str = "plugin-state";
 
 /// Resolves one of afkd's two directories: an absolute `$AFKD_HOME` verbatim, flat for both
 /// families; else the family's absolute `$XDG_*_HOME` plus `afkd`; else `$HOME`'s default;

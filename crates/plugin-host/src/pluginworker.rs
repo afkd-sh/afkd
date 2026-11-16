@@ -4,12 +4,14 @@
 //! everything it forks; the task goes in as one JSON line and one outcome envelope comes out:
 //!
 //! ```text
-//! → {"call":"run","proto":2,"task":{…},"settings":{…}}
+//! → {"call":"run","proto":2,"task":{…},"settings":{…},"state_dir":"…"}
 //! ← {"outcome":"finished","proto":2,"turns":3,"cost":0.125,"tokens":45012,
 //!      "text":"LGTM","fields":{"score":4}}
 //! ```
 //!
 //! `settings` are the agent's own keys, defaults filled; afkd's common agent keys never cross.
+//! `state_dir` is the plugin's own directory, made before the child starts and granted
+//! read-write beside the task's own grants, whatever the task's sandbox allows.
 //! Each declared reply field reads as its type, absent as its zero. The timeout and the
 //! process-group kill stay afkd's: the engine races `run` against the deadline, so a plugin may
 //! classify a run as `cut_short` but never enforce the bound. stdout is protocol and stderr the
@@ -32,7 +34,7 @@ use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec,
 use afkd_wire::proto::MAX_LINE;
 
 use crate::pluginaction;
-use crate::plugins::PluginKind;
+use crate::plugins::{ensure_state_dir, PluginKind};
 use crate::plugintrigger::exit_sentence;
 
 /// The keys a plugin worker kind's agent sends: the manifest's own, less afkd's common
@@ -69,6 +71,8 @@ pub struct PluginWorker {
     reply: BTreeMap<String, ValueType>,
     /// The program to spawn, resolved against the plugin's directory.
     exec: PathBuf,
+    /// The plugin's state directory, which every task's child is handed.
+    state_dir: Option<PathBuf>,
     /// Each agent's settings block, lowered to JSON once; an absent agent sends `{}`.
     settings: BTreeMap<String, serde_json::Value>,
     /// The keys the kind's agent sends, which a made agent's settings are lowered by.
@@ -107,6 +111,7 @@ impl PluginWorker {
             proto: decl.proto,
             reply,
             exec: decl.exec.clone(),
+            state_dir: decl.state_dir.clone(),
             settings,
             own: v2_agent_schema(decl),
             process_groups,
@@ -187,12 +192,17 @@ pub(crate) fn clipped(json: &serde_json::Value) -> String {
 
 impl Worker for PluginWorker {
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+        let state_dir =
+            ensure_state_dir(self.state_dir.as_deref()).map_err(|err| self.fault(err))?;
+        // Structural grants a confining backend binds read-write without the policy naming
+        // them: the task's own, and the plugin's state directory, which the request names and
+        // the task's list does not.
+        let mut granted = task.granted_dirs.clone();
+        granted.push(state_dir.clone());
         // Stdin is a pipe we must close; stdout the reply, stderr the debug channel.
         let spec = SpawnSpec::new(&self.exec)
             .current_dir(&task.working_dir)
-            // Structural grants a confining backend binds read-write without the policy
-            // naming them.
-            .granted_dirs(task.granted_dirs.clone())
+            .granted_dirs(granted)
             .read_only_carveouts(task.read_only_carveouts.clone())
             .envs(task.extra_env.clone())
             // What the composer late-binds a `@{run:scratch_dir}` policy path against.
@@ -267,6 +277,7 @@ impl Worker for PluginWorker {
                     .as_ref()
                     .or_else(|| self.settings.get(&task.agent_name))
                     .unwrap_or(&empty),
+                state_dir: state_dir.to_string_lossy().into_owned(),
             });
             let _ = stdin.write_all(request.as_bytes());
             let _ = stdin.write_all(b"\n");
@@ -343,6 +354,7 @@ struct RunRequest<'a> {
     proto: u32,
     task: TaskEnvelope<'a>,
     settings: &'a serde_json::Value,
+    state_dir: String,
 }
 
 /// The [`WorkerTask`] fields that cross the pipe, borrowed so the prompt is never cloned. The
@@ -523,14 +535,22 @@ role = "worker"
     }
 
     /// The `bot` declaration discovered under `root` — the real discovery walk, so `exec`
-    /// is resolved exactly as production resolves it.
+    /// is resolved exactly as production resolves it — its state directory under
+    /// [`state_root`].
     fn kind_from(root: &std::path::Path) -> PluginKind {
         let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
         plugins
+            .with_state_root(&state_root(root))
             .worker(ROUTED)
             .expect("the manifest declares it")
             .clone()
+    }
+
+    /// The root of the state directories under the plugins root `root`: a directory with no
+    /// manifest, which discovery skips.
+    fn state_root(root: &std::path::Path) -> PathBuf {
+        root.join("state")
     }
 
     /// The worker over `decl`, with no per-agent settings and a fresh group adapter.
@@ -690,6 +710,20 @@ role = "worker"
         assert_eq!(request["call"], "run");
         assert_eq!(request["proto"], 2);
         assert_eq!(request["settings"], settings);
+        // The plugin's own directory rides beside the task, made `0700` before the child
+        // started, and is no part of the task's own grants.
+        let state_dir = decl.state_dir.clone().expect("discovery stamped it");
+        assert_eq!(request["state_dir"], serde_json::json!(state_dir));
+        let meta = std::fs::symlink_metadata(&state_dir).expect("made before the child ran");
+        assert!(meta.is_dir());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        assert!(
+            !request["task"]["granted_dirs"]
+                .as_array()
+                .expect("a list")
+                .contains(&serde_json::json!(state_dir)),
+            "{request}"
+        );
         let sent = &request["task"];
         assert_eq!(sent["agent_name"], "bot");
         // The kind as the manifest names it, never afkd's `@local/linear.bot` routing key.
@@ -997,6 +1031,15 @@ role = "worker"
         assert!(composed
             .fs
             .contains(&(tmp.path().join("store"), FsMode::ReadWrite)));
+        // The plugin's state directory is writable whatever the task's stack says.
+        assert!(
+            composed.fs.contains(&(
+                state_root(tmp.path()).join("@local/linear"),
+                FsMode::ReadWrite
+            )),
+            "{:?}",
+            composed.fs
+        );
     }
 
     #[test]
@@ -1183,6 +1226,7 @@ main = true
         let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
         plugins
+            .with_state_root(&state_root(root))
             .worker("@test/echoer.echoer")
             .expect("the manifest declares it")
             .clone()

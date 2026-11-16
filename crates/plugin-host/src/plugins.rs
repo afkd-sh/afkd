@@ -5,7 +5,8 @@
 //! a flat `plugins/inbox/` from before still loads. The manifest is read, never run, so
 //! `validate` and `doctor` never spawn a stranger's binary; the one write is
 //! [`crate::install`]'s rewrite of the `source` span in staging. [`Plugins::load_from`] is
-//! pure over a path; [`PluginsRoot::installed`] resolves the real root.
+//! pure over a path; [`PluginsRoot::installed`] resolves the real root, and the root of the
+//! state directories every plugin's children are handed ([`ensure_state_dir`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -77,6 +78,9 @@ pub struct PluginKind {
     pub(crate) repeatable: Vec<String>,
     /// The typed schema of the providing plugin.
     pub(crate) schema: Arc<afkd_lang::PluginSchema>,
+    /// The plugin's state directory, which its child is handed; `None` until a discovery that
+    /// can name afkd's state directory stamps it ([`Plugins::with_state_root`]).
+    pub(crate) state_dir: Option<PathBuf>,
 }
 
 /// A provider whose actions code may call or whose withables it may enter.
@@ -92,6 +96,8 @@ pub(crate) struct ActionProvider {
     pub(crate) proto: u32,
     /// Its typed schema, which arguments bind against.
     pub(crate) schema: Arc<afkd_lang::PluginSchema>,
+    /// The plugin's state directory, which every child for a call or a scope is handed.
+    pub(crate) state_dir: Option<PathBuf>,
 }
 
 impl PluginKind {
@@ -120,6 +126,7 @@ impl PluginKind {
                 .map(|key| key.name.clone())
                 .collect(),
             schema: Arc::clone(schema),
+            state_dir: None,
         }
     }
 }
@@ -151,6 +158,9 @@ pub struct InstalledPlugin {
     /// Whether its manifest still carries the retired `build`: an older afkd installed it as
     /// source, so `update` may look its name up once to reach the finished release.
     pub(crate) declares_build: bool,
+    /// Its state directory, which a companion's `hello` hands over; `None` until stamped, as
+    /// a kind's is.
+    pub state_dir: Option<PathBuf>,
 }
 
 /// Every plugin installed under one root, indexed by the kinds they provide. The empty value
@@ -310,6 +320,7 @@ impl Plugins {
                         exec: exec.clone(),
                         proto: PROTO_V2,
                         schema,
+                        state_dir: None,
                     },
                 );
             }
@@ -329,8 +340,27 @@ impl Plugins {
             dir: dir.to_path_buf(),
             schema: read.schema,
             declares_build: manifest.build.is_some(),
+            state_dir: None,
         });
         Ok(())
+    }
+
+    /// This set with every plugin's state directory under `root`, at its install name, stamped
+    /// on each of its kinds, its action provider and its listing: what a child of it is
+    /// handed. [`Plugins::load_from`] stamps none, so the install verbs, `validate` and
+    /// `doctor` never need afkd's state directory.
+    #[must_use]
+    pub fn with_state_root(mut self, root: &Path) -> Self {
+        for plugin in &mut self.installed {
+            plugin.state_dir = Some(state_dir_under(root, &plugin.name));
+        }
+        for kind in self.triggers.values_mut().chain(self.workers.values_mut()) {
+            kind.state_dir = Some(state_dir_under(root, &kind.plugin));
+        }
+        for provider in self.actions.values_mut() {
+            provider.state_dir = Some(state_dir_under(root, &provider.plugin));
+        }
+        self
     }
 
     /// The plugin trigger kind `<install>.<kind>`, if one provides it.
@@ -435,39 +465,107 @@ impl Plugins {
     }
 }
 
-/// Where plugins are discovered: this host's `<config dir>/plugins`, or no root, which is
-/// nothing installed. A daemon resolves it once and hands it to every discovery after, so a
-/// test hands it one of its own.
+/// Where plugins are discovered, this host's `<config dir>/plugins`, and where their state
+/// directories are, `<state dir>/plugin-state`. No plugins root is nothing installed. A daemon
+/// resolves it once and hands it to every discovery after, so a test hands it one of its own.
 #[derive(Debug, Clone, Default)]
-pub struct PluginsRoot(Option<PathBuf>);
+pub struct PluginsRoot {
+    /// The plugins root.
+    plugins: Option<PathBuf>,
+    /// The root of every plugin's state directory; with none, no plugin found here can start
+    /// a child.
+    state: Option<PathBuf>,
+}
 
 impl PluginsRoot {
-    /// This host's `<config dir>/plugins`, the one anchor read here; an unresolvable anchor is
-    /// no root.
+    /// This host's `<config dir>/plugins` and `<state dir>/plugin-state`. The two anchors are
+    /// read here, and an unresolvable one is no root.
     #[must_use]
     pub fn installed() -> Self {
-        Self(
-            afkd_wire::paths::config_dir()
+        Self {
+            plugins: afkd_wire::paths::config_dir()
                 .map(|dir| dir.join(afkd_wire::paths::PLUGINS_SUBDIR_LEAF)),
-        )
+            state: installed_state_root(),
+        }
     }
 
-    /// The root at `dir`, which a test planted.
+    /// The plugins root at `dir`, which a test planted, with no state root.
     #[cfg(feature = "testutil")]
     #[must_use]
     pub fn at(dir: &Path) -> Self {
-        Self(Some(dir.to_path_buf()))
-    }
-
-    /// Loads the plugins under this root, every manifest fault beside them; no root reads
-    /// nothing.
-    #[must_use]
-    pub fn discover(&self) -> (Plugins, Vec<ConfigError>) {
-        match &self.0 {
-            Some(dir) => Plugins::load_from(dir),
-            None => (Plugins::default(), Vec::new()),
+        Self {
+            plugins: Some(dir.to_path_buf()),
+            state: None,
         }
     }
+
+    /// Loads the plugins under this root, every manifest fault beside them, each stamped with
+    /// its state directory when there is a state root; no plugins root reads nothing.
+    #[must_use]
+    pub fn discover(&self) -> (Plugins, Vec<ConfigError>) {
+        let Some(dir) = &self.plugins else {
+            return (Plugins::default(), Vec::new());
+        };
+        let (plugins, faults) = Plugins::load_from(dir);
+        match &self.state {
+            Some(state) => (plugins.with_state_root(state), faults),
+            None => (plugins, faults),
+        }
+    }
+}
+
+/// This host's root of the plugins' state directories, `<state dir>/plugin-state`, or `None`
+/// when afkd's state directory cannot be named. Discovery and `uninstall` share it.
+pub(crate) fn installed_state_root() -> Option<PathBuf> {
+    afkd_wire::paths::state_dir().map(|dir| dir.join(afkd_wire::paths::PLUGIN_STATE_LEAF))
+}
+
+/// Plugin `plugin`'s state directory under `root`, at its install name, so a flat `inbox` is
+/// `@local/inbox`.
+pub(crate) fn state_dir_under(root: &Path, plugin: &str) -> PathBuf {
+    root.join(install_name(plugin))
+}
+
+/// Makes the state directory `dir` a child is about to be handed, with every parent it lacks,
+/// and holds it to `0700`, on every start, so a plugin placed by hand or before afkd made
+/// these gets one too. A path there that is not a directory, a symlink included, is refused
+/// rather than followed into a confined child's grant. Returns the directory.
+///
+/// # Errors
+///
+/// Returns the sentence the child's start fails with: that afkd's state directory cannot be
+/// named (`None`), that the path is not a directory, or the I/O fault that kept it from being
+/// made.
+pub fn ensure_state_dir(dir: Option<&Path>) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    use afkd_wire::paths::{anchor_unset, Family};
+
+    let dir = dir.ok_or_else(|| anchor_unset(Family::State))?;
+    let unmade = |err: std::io::Error| {
+        format!(
+            "its state directory {} could not be made: {err}",
+            dir.display()
+        )
+    };
+    let made = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir);
+    // Read the path itself, not what it points at: `mkdir` takes a symlink to a directory as
+    // already there.
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "its state directory {} is not a directory",
+                dir.display()
+            ))
+        }
+        Err(err) => return Err(unmade(made.err().unwrap_or(err))),
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(unmade)?;
+    Ok(dir.to_path_buf())
 }
 
 /// The manifest facts the install verbs read off one parse, through the same [`Manifest`]
@@ -1979,5 +2077,142 @@ homepage = "https://example.com/afkd-notes"
         let report = render_plugins(&plugins, &faults);
         assert_eq!(report.lines, vec!["afkd: no plugins installed".to_owned()]);
         assert_eq!(report.faults, [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_state_dir_is_made_0700_and_refused_unless_a_real_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp
+            .path()
+            .join("state — 状態")
+            .join(afkd_wire::paths::PLUGIN_STATE_LEAF);
+        let mode = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .expect("the path is there")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+
+        // Absent, under parents that are absent too: made, every level `0700`.
+        let fresh = root.join("@acme/kanban");
+        assert_eq!(ensure_state_dir(Some(&fresh)), Ok(fresh.clone()));
+        assert!(fresh.is_dir());
+        for made in [&fresh, &root.join("@acme"), &root] {
+            assert_eq!(mode(made), 0o700, "{}", made.display());
+        }
+        // Made again, with a file in it: kept as it is.
+        std::fs::write(fresh.join("token.json"), "{}").expect("keep a file");
+        assert_eq!(ensure_state_dir(Some(&fresh)), Ok(fresh.clone()));
+        assert!(
+            fresh.join("token.json").is_file(),
+            "nothing in it is touched"
+        );
+
+        // An existing directory any user may read is held to `0700`.
+        let open = root.join("@local/inbox");
+        std::fs::create_dir_all(&open).expect("mk");
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(ensure_state_dir(Some(&open)), Ok(open.clone()));
+        assert_eq!(mode(&open), 0o700);
+
+        // A regular file where the directory goes is refused, by name.
+        let file = root.join("@acme/notes");
+        std::fs::write(&file, "not a directory").expect("plant a file");
+        assert_eq!(
+            ensure_state_dir(Some(&file)),
+            Err(format!(
+                "its state directory {} is not a directory",
+                file.display()
+            ))
+        );
+
+        // A symlink to a real directory is refused and never followed: its target keeps
+        // the mode it had.
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("mk");
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        let link = root.join("@acme/linked");
+        std::os::unix::fs::symlink(&elsewhere, &link).expect("plant a symlink");
+        assert_eq!(
+            ensure_state_dir(Some(&link)),
+            Err(format!(
+                "its state directory {} is not a directory",
+                link.display()
+            ))
+        );
+        assert_eq!(mode(&elsewhere), 0o755, "the target is left alone");
+
+        // No state directory to put it under.
+        assert_eq!(
+            ensure_state_dir(None),
+            Err(afkd_wire::paths::anchor_unset(
+                afkd_wire::paths::Family::State
+            ))
+        );
+    }
+
+    #[test]
+    fn every_entry_is_stamped_with_its_install_names_state_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "@acme/kanban",
+            &crate::testutil::manifest_v2::kanban_fixture("@acme/kanban"),
+        );
+        plant(
+            tmp.path(),
+            "inbox",
+            &linear_manifest().replacen("name = \"linear\"", "name = \"inbox\"", 1),
+        );
+        let (plain, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let root = tmp.path().join("plugin-state — 状態");
+        let stamped = plain.clone().with_state_root(&root);
+
+        // Every entry of a plugin is stamped with its one directory, the flat plugin's under
+        // `@local`; a plain load stamps none.
+        for (plugins, kanban, inbox) in [
+            (&plain, None, None),
+            (
+                &stamped,
+                Some(root.join("@acme/kanban")),
+                Some(root.join("@local/inbox")),
+            ),
+        ] {
+            assert_eq!(
+                [
+                    plugins
+                        .trigger("@acme/kanban.card")
+                        .and_then(|k| k.state_dir.clone()),
+                    plugins
+                        .worker("@acme/kanban.fast")
+                        .and_then(|k| k.state_dir.clone()),
+                    plugins.action_providers()["@acme/kanban"].state_dir.clone(),
+                    plugins
+                        .installed_by_install_name("@acme/kanban")
+                        .and_then(|p| p.state_dir.clone()),
+                ],
+                [kanban.clone(), kanban.clone(), kanban.clone(), kanban]
+            );
+            assert_eq!(
+                [
+                    plugins
+                        .trigger("@local/inbox.linear")
+                        .and_then(|k| k.state_dir.clone()),
+                    plugins
+                        .worker("@local/inbox.bot")
+                        .and_then(|k| k.state_dir.clone()),
+                    plugins
+                        .installed_by_install_name("@local/inbox")
+                        .and_then(|p| p.state_dir.clone()),
+                ],
+                [inbox.clone(), inbox.clone(), inbox]
+            );
+        }
+        assert!(!root.exists(), "stamping makes nothing");
     }
 }

@@ -31,6 +31,7 @@
 //! `trace` and `top`, is checked to show `***` and neither token.
 
 use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -365,6 +366,34 @@ fn an_action_runs_from_any_slot_over_a_child_of_its_own_or_its_trigger_child() {
         request.get("settings").is_none(),
         "a trigger child's settings came in its `hello`: {request}"
     );
+    assert!(
+        request.get("state_dir").is_none(),
+        "a trigger child's state directory came in its `hello`: {request}"
+    );
+
+    // The plugin's one state directory, handed to the trigger child in its `hello` and to
+    // each child for one call in its request, made `0700` before either started.
+    let state = plugin_state_dir(dir, "@test/kanban");
+    let hello = logged
+        .iter()
+        .find(|l| l["pid"] == trigger["pid"] && l["request"]["call"] == "hello")
+        .expect("the trigger child was greeted");
+    for request in [
+        &hello["request"],
+        &by("on_run")["request"],
+        &by("proc")["request"],
+    ] {
+        assert_eq!(
+            request["state_dir"].as_str().map(Path::new),
+            Some(state.as_path()),
+            "{request}"
+        );
+    }
+    let mode = std::fs::symlink_metadata(&state)
+        .expect("the state directory is made")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
     assert_eq!(
         request["args"],
         serde_json::json!({

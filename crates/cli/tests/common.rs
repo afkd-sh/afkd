@@ -91,10 +91,16 @@ pub(crate) fn config_dir(home: &Path) -> PathBuf {
 }
 
 /// afkd's state directory under a temp `$HOME` — lock, socket, `status.json`,
-/// `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log[.old]` and the run
-/// corpus under `runs/`.
+/// `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log[.old]`, the run
+/// corpus under `runs/` and each installed plugin's own directory under `plugin-state/`.
 pub(crate) fn state_dir(home: &Path) -> PathBuf {
     home.join(".local").join("state").join("afkd")
+}
+
+/// The state directory of the plugin installed as `name` (`@test/kanban`) under a temp
+/// `$HOME` — `<state dir>/plugin-state/<name>`, which every child of the plugin is handed.
+pub(crate) fn plugin_state_dir(home: &Path, name: &str) -> PathBuf {
+    state_dir(home).join("plugin-state").join(name)
 }
 
 /// The run corpus root under a temp `$HOME` — `<state dir>/runs`.

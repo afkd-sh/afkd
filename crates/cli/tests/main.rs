@@ -38,6 +38,7 @@ mod e2e_pipeline;
 mod e2e_plugin_actions;
 mod e2e_plugin_docs;
 mod e2e_plugin_hooks;
+mod e2e_plugin_state;
 mod e2e_plugin_withables;
 mod e2e_plugins;
 mod e2e_queue;

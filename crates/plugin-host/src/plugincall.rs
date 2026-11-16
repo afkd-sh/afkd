@@ -1,25 +1,26 @@
 //! A child for one call: a plugin action no running trigger child serves goes to a child of
 //! its plugin started for that one call, behind the engine's [`PluginCalls`] seam. No pooling
-//! and no `hello`: the request carries the `proto`, and the reply is a trigger child's `call`
-//! reply, so a plugin answers both with one code path. A withable's scope is one child for its
-//! block, `enter` first and `exit` last:
+//! and no `hello`: the request carries the `proto` and the `state_dir`, and the reply is a
+//! trigger child's `call` reply, so a plugin answers both with one code path. A withable's scope
+//! is one child for its block, `enter` first and `exit` last:
 //!
 //! ```text
-//! → {"call":"call","proto":2,"action":"note","args":{…},"settings":{…}}
+//! → {"call":"call","proto":2,"action":"note","args":{…},"settings":{…},"state_dir":"…"}
 //! ← {"ok":true}                           or {"ok":false,"error":"the board is archived"}
 //! ← {"ok":true,"handle":{"id":…,"key":…,"fields":{…}}}  (an action that returns a handle)
-//! → {"call":"enter","proto":2,"withable":"lock","args":{…},"settings":{}}
+//! → {"call":"enter","proto":2,"withable":"lock","args":{…},"settings":{},"state_dir":"…"}
 //! → {"call":"exit","withable":"lock","args":{…}}
 //! ```
 //!
 //! `settings` is the provider's own settings file, the one of the configuration the calling run's
 //! service is declared under, read at each call from [`ProviderSettings`], so a reload reaches the
-//! next call. The calling context's working dir,
-//! env, grants and sandbox reach the child, so a confined call fails closed with no backend.
-//! The child is always ended, its group killed by pgid, never by token, since a `parallel`'s
-//! branches share one token. A scope's child is registered under a token no run kill covers,
-//! so its owed `exit` still arrives however the block ended. stderr is teed into the run's
-//! output under `[<install>:err]`.
+//! next call. `state_dir` is the plugin's own directory, made before the child starts. The calling
+//! context's working dir, env, grants and sandbox reach the child, so a confined call fails closed
+//! with no backend, and its grants gain the state directory, which the child may write whatever
+//! its sandbox allows. The child is always ended, its group killed by pgid, never by token, since
+//! a `parallel`'s branches share one token. A scope's child is registered under a token no run
+//! kill covers, so its owed `exit` still arrives however the block ended. stderr is teed into the
+//! run's output under `[<install>:err]`.
 
 use std::collections::BTreeMap;
 use std::io::BufReader;
@@ -41,7 +42,7 @@ use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec,
 use crate::pluginaction::{
     call_args, scope_args, unmade, CallReply, Returns, ScopeRequest, ENTER, EXIT,
 };
-use crate::plugins::{ActionProvider, Plugins};
+use crate::plugins::{ensure_state_dir, ActionProvider, Plugins};
 // The one call this wire makes is the trigger child's `call`, by the same name, so the
 // pipe gives it the same longer reply.
 use crate::plugintrigger::{spawn_framer, Pipe, CALL, MAX_CALL_REPLY};
@@ -130,16 +131,19 @@ impl PluginCallAdapter {
         self
     }
 
-    /// Starts `provider`'s child in `ctx`, exchanges `line`, and ends it whichever way it went.
+    /// Starts `provider`'s child in `ctx`, its state directory `state_dir` granted, exchanges
+    /// `line`, and ends it whichever way it went.
     fn exchange(
         &self,
         provider: &ActionProvider,
+        state_dir: &Path,
         line: &str,
         ctx: &RunContext,
     ) -> Result<CallReply, String> {
         let mut child = Live::spawn(
             &provider.exec,
             &provider.install,
+            state_dir,
             ctx.run_token.as_str(),
             ctx,
             &self.process_groups,
@@ -173,17 +177,23 @@ impl PluginCalls for PluginCallAdapter {
         )?;
         // Masked before the child starts, so its stderr cannot show what it was sent.
         ctx.mask.extend(&secrets);
-        let request = afkd_wire::proto::to_line(&CallRequest {
-            call: CALL,
-            proto: provider.proto,
-            action,
-            args,
-            settings: self.settings.of(&ctx.qualified(install)),
-        });
+        let settings = self.settings.of(&ctx.qualified(install));
         let returns = Returns::of(install, &provider.schema, action);
         let started = Instant::now();
-        let (ok, error, made) = self
-            .exchange(provider, &request, ctx)
+        // A state directory that cannot be made fails the call as a spawn would, and nothing
+        // is started.
+        let (ok, error, made) = ensure_state_dir(provider.state_dir.as_deref())
+            .and_then(|state_dir| {
+                let request = afkd_wire::proto::to_line(&CallRequest {
+                    call: CALL,
+                    proto: provider.proto,
+                    action,
+                    args,
+                    settings,
+                    state_dir: &state_dir.to_string_lossy(),
+                });
+                self.exchange(provider, &state_dir, &request, ctx)
+            })
             .and_then(|reply| reply.ended(action, returns))
             .unwrap_or_else(|problem| (false, problem, unmade(returns)));
         if let Some(returns) = returns {
@@ -219,20 +229,25 @@ impl PluginCalls for PluginCallAdapter {
         )?;
         ctx.mask.extend(&secrets);
         let settings = self.settings.of(&ctx.qualified(install));
-        let request = |call, proto, settings| {
+        let fault = |problem: String| format!("{install}.{withable}: {problem}");
+        // A state directory that cannot be made faults the scope as a spawn would.
+        let state_dir = ensure_state_dir(provider.state_dir.as_deref()).map_err(fault)?;
+        let state_path = state_dir.to_string_lossy();
+        let request = |call, proto, settings, state_dir| {
             afkd_wire::proto::to_line(&ScopeRequest {
                 call,
                 proto,
                 withable,
                 args: &args,
                 settings,
+                state_dir,
             })
         };
-        let fault = |problem: String| format!("{install}.{withable}: {problem}");
         let token = format!("scope~{}", ctx.run_token);
         let mut live = Live::spawn(
             &provider.exec,
             &provider.install,
+            &state_dir,
             &token,
             ctx,
             &self.process_groups,
@@ -240,7 +255,12 @@ impl PluginCalls for PluginCallAdapter {
         .map_err(fault)?;
         let reply = live.call(
             ENTER,
-            &request(ENTER, Some(provider.proto), Some(&settings)),
+            &request(
+                ENTER,
+                Some(provider.proto),
+                Some(&settings),
+                Some(state_path.as_ref()),
+            ),
             self.call_deadline,
         );
         let entered = decoded(reply.clone(), ENTER)
@@ -253,7 +273,7 @@ impl PluginCalls for PluginCallAdapter {
         }
         Ok(Box::new(CallScope {
             live: Some(live),
-            exit: request(EXIT, None, None),
+            exit: request(EXIT, None, None, None),
             name: format!("{install}.{withable}"),
             deadline: self.call_deadline,
         }))
@@ -311,7 +331,8 @@ impl Drop for CallScope {
     }
 }
 
-/// The request for one call: a `call` plus the `proto` and the provider's settings.
+/// The request for one call: a `call` plus what a `hello` would have carried, the `proto`,
+/// the provider's settings and the plugin's state directory.
 #[derive(Debug, Serialize)]
 struct CallRequest<'a> {
     call: &'static str,
@@ -319,6 +340,7 @@ struct CallRequest<'a> {
     action: &'a str,
     args: serde_json::Map<String, serde_json::Value>,
     settings: serde_json::Value,
+    state_dir: &'a str,
 }
 
 /// A plugin child spawned for one exchange.
@@ -328,19 +350,24 @@ struct Live {
 }
 
 impl Live {
-    /// Spawns `exec` through the chokepoint with `ctx`'s stack, its group under `token`.
+    /// Spawns `exec` through the chokepoint with `ctx`'s stack, its group under `token`, its
+    /// plugin's `state_dir` granted read-write beside the context's own grants.
     fn spawn(
         exec: &Path,
         tag: &str,
+        state_dir: &Path,
         token: &str,
         ctx: &RunContext,
         process_groups: &Arc<ChildProcessGroups>,
     ) -> Result<Self, String> {
         // Field for field the `run_cmd` spec, which confines this child exactly as a command
-        // beside it. Stdin is a pipe we must close.
+        // beside it, plus the one directory of afkd's state the plugin keeps its own in. Stdin
+        // is a pipe we must close.
+        let mut granted = ctx.backing_store.read_write.clone();
+        granted.push(state_dir.to_path_buf());
         let spec = SpawnSpec::new(exec)
             .current_dir(&ctx.working_dir)
-            .granted_dirs(ctx.backing_store.read_write.clone())
+            .granted_dirs(granted)
             .read_only_carveouts(ctx.backing_store.read_only.clone())
             .envs(ctx.extra_env.clone())
             .sandbox_context(ctx.run_context_map())
@@ -447,9 +474,16 @@ mod tests {
     }
 
     /// The plugins `@acme/kanban` is installed in, holding `body` as its executable — loaded
-    /// through the **real** discovery walk, so `exec` and the schema are what production reads.
+    /// through the **real** discovery walk, so `exec` and the schema are what production reads,
+    /// each plugin's state directory under [`state_root`].
     fn installed(tmp: &Path, body: &str) -> Plugins {
         installed_of(tmp, "@acme/kanban", &manifest(), body)
+    }
+
+    /// The root of the state directories under the plugins root `tmp`: a directory with no
+    /// manifest, which discovery skips.
+    fn state_root(tmp: &Path) -> std::path::PathBuf {
+        tmp.join("state")
     }
 
     /// [`installed`] over plugin `install`, whose manifest is `manifest`.
@@ -463,7 +497,7 @@ mod tests {
 
         let (plugins, faults) = Plugins::load_from(tmp);
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
-        plugins
+        plugins.with_state_root(&state_root(tmp))
     }
 
     /// A settings table holding no provider's file: every child is sent `{}`.
@@ -571,6 +605,7 @@ mod tests {
                 },
                 // The fixture's manifest declares no `[config]`.
                 "settings": {},
+                "state_dir": state_root(tmp.path()).join("@acme/kanban"),
             })
         );
 
@@ -676,9 +711,17 @@ mod tests {
         let requests = logged(&seen);
         assert_eq!(requests.len(), 2, "{requests:?}");
         assert_eq!(requests[0].0, requests[1].0, "one child for the scope");
+        let state_dir = state_root(tmp.path()).join("@acme/kanban");
         assert_eq!(
             requests[0].1,
-            serde_json::json!({"call": "enter", "proto": 2, "withable": "lock", "args": lock_args(), "settings": held})
+            serde_json::json!({
+                "call": "enter",
+                "proto": 2,
+                "withable": "lock",
+                "args": lock_args(),
+                "settings": held,
+                "state_dir": state_dir,
+            })
         );
         assert_eq!(
             requests[1].1,
@@ -1107,10 +1150,7 @@ mod tests {
         }
 
         let tmp = tempfile::tempdir().expect("tempdir");
-        let providers = installed(
-            tmp.path(),
-            &answering(&tmp.path().join("calls.jsonl"), r#"{"ok":true}"#),
-        );
+        let providers = installed(tmp.path(), &scoped(&tmp.path().join("calls.log"), OK, OK));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let groups = ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
         let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups));
@@ -1123,18 +1163,91 @@ mod tests {
             .call("@acme/kanban", "note", vec![(None, text("x"))], &ctx)
             .expect("a result");
         assert!(end.ok, "{end:?}");
+        // A scope's child is confined the same way.
+        adapter
+            .enter("@acme/kanban", "lock", lock_card(), &ctx)
+            .unwrap_or_else(|err| panic!("the scope is set up: {err}"))
+            .exit()
+            .expect("the scope is torn down");
 
         let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
-        let composed = seen.last().expect("the confiner composed a policy");
-        assert!(composed.network.reaches_nothing(), "{composed:?}");
-        assert!(
-            composed.fs.contains(&(ro, FsMode::ReadOnly)),
-            "{:?}",
-            composed.fs
+        assert_eq!(seen.len(), 2, "a call's child and a scope's");
+        let root = state_root(tmp.path());
+        let state_dir = root.join("@acme/kanban");
+        for composed in seen.iter() {
+            assert!(composed.network.reaches_nothing(), "{composed:?}");
+            assert!(
+                composed.fs.contains(&(ro.clone(), FsMode::ReadOnly)),
+                "{:?}",
+                composed.fs
+            );
+            assert!(composed
+                .fs
+                .contains(&(ctx.working_dir.clone(), FsMode::ReadWrite)));
+            // The plugin's state directory is writable whatever the stack says, and it is the
+            // only thing of the state root the child is given.
+            assert!(
+                composed
+                    .fs
+                    .contains(&(state_dir.clone(), FsMode::ReadWrite)),
+                "{:?}",
+                composed.fs
+            );
+            let under_root: Vec<_> = composed
+                .fs
+                .iter()
+                .filter(|(path, _)| path.starts_with(&root))
+                .collect();
+            assert_eq!(
+                under_root,
+                [&(state_dir.clone(), FsMode::ReadWrite)],
+                "{:?}",
+                composed.fs
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_whose_state_dir_cannot_be_made_spawns_nothing() {
+        // A file where the plugin's state directory goes: the call is a false result naming
+        // it, the scope a fault naming it, and no child is started for either.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let marker = tmp.path().join("ran.marker");
+        let body = format!(
+            "#!/bin/sh\n: > '{}'\nprintf '%s\\n' '{{\"ok\":true}}'\n",
+            marker.display()
         );
-        assert!(composed
-            .fs
-            .contains(&(ctx.working_dir.clone(), FsMode::ReadWrite)));
+        let providers = installed(tmp.path(), &body);
+        let blocked = state_root(tmp.path()).join("@acme/kanban");
+        std::fs::create_dir_all(blocked.parent().expect("a scope")).expect("mk the scope");
+        std::fs::write(&blocked, "a file — ファイル").expect("plant a file");
+        let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
+        let refusal = format!(
+            "its state directory {} is not a directory",
+            blocked.display()
+        );
+
+        let end = adapter
+            .call(
+                "@acme/kanban",
+                "note",
+                vec![(None, text("x"))],
+                &ctx(tmp.path()),
+            )
+            .expect("the call binds");
+        assert_eq!(
+            (end.ok, end.error.as_str()),
+            (false, refusal.as_str()),
+            "{end:?}"
+        );
+        let Err(fault) = adapter.enter("@acme/kanban", "lock", lock_card(), &ctx(tmp.path()))
+        else {
+            panic!("the scope was set up");
+        };
+        assert_eq!(fault, format!("@acme/kanban.lock: {refusal}"));
+        assert!(!marker.exists(), "no child was started");
+        assert_eq!(groups.tracked_groups(), 0);
+        assert!(blocked.is_file(), "the file is left as it was");
     }
 
     #[test]
@@ -1362,9 +1475,17 @@ mod tests {
             .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
         scope.exit().expect("the scope is torn down");
         let requests = logged(&seen);
+        let state_dir = state_root(tmp.path()).join("@acme/locks");
         assert_eq!(
             requests[0].1,
-            serde_json::json!({"call": "enter", "proto": 2, "withable": "hold", "args": {"name": "digest — 夜間 ✓"}, "settings": {}})
+            serde_json::json!({
+                "call": "enter",
+                "proto": 2,
+                "withable": "hold",
+                "args": {"name": "digest — 夜間 ✓"},
+                "settings": {},
+                "state_dir": state_dir,
+            })
         );
         assert_eq!(requests[1].1["call"], "exit");
     }

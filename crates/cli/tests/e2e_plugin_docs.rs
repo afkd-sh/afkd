@@ -143,9 +143,9 @@ fn transcript(name: &str) -> Vec<(Dir, Value)> {
 }
 
 /// Blanks the members a transcript cannot pin because they are **measurements**, not
-/// contract: the host's own paths, the wall-clock span, the run id afkd minted, and
-/// `hello`'s claim `owner` (this process's pid). Everything else — every key, every call,
-/// every id — is compared as written.
+/// contract: the host's own paths, the plugin's `state_dir` among them, the wall-clock span,
+/// the run id afkd minted, and `hello`'s claim `owner` (this process's pid). Everything
+/// else — every key, every call, every id — is compared as written.
 fn masked(mut frame: Value) -> Value {
     for path in [
         ["settings", "dir"].as_slice(),
@@ -166,9 +166,11 @@ fn masked(mut frame: Value) -> Value {
             *slot = Value::String("<measured>".to_owned());
         }
     }
-    // Replaced only where present, so a frame that stops sending `owner` still reds.
-    if let Some(owner) = frame.get_mut("owner") {
-        *owner = Value::String("<measured>".to_owned());
+    // Replaced only where present, so a frame that stops sending one still reds.
+    for host in ["owner", "state_dir"] {
+        if let Some(measured) = frame.get_mut(host) {
+            *measured = Value::String("<measured>".to_owned());
+        }
     }
     frame
 }

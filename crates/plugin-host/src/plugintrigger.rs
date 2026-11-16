@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! → {"call":"hello","proto":2,"kind":"linear","service":"triage",
-//!      "roster":["triage","review"],"owner":"afkd-4242","settings":{…}}
+//!      "roster":["triage","review"],"owner":"afkd-4242","settings":{…},"state_dir":"…"}
 //! ← {"ok":true,"proto":2,"calls":["release","renew","comments"]}   (`calls` optional)
 //! → {"call":"poll"}                                   (once a beat, on afkd's cadence)
 //! ← {"fire":false}  or  {"fire":true}  or  {"fire":true,"unit":{"id":…,"key":…,
@@ -78,7 +78,7 @@ use crate::pluginaction::{
     check_key, from_json, mistyped, spelled, typed_fields, unmade, with_article, CallReply,
     FieldFault, Returns, ScopeRequest, ENTER, EXIT,
 };
-use crate::plugins::PluginKind;
+use crate::plugins::{ensure_state_dir, PluginKind};
 
 /// The three calls every plugin answers.
 const HELLO: &str = "hello";
@@ -153,6 +153,8 @@ pub struct PluginSpine {
     proto: u32,
     /// The program to spawn.
     exec: PathBuf,
+    /// The plugin's state directory, made before the child starts and handed over in `hello`.
+    state_dir: Option<PathBuf>,
     /// The trigger settings, lowered to JSON once.
     settings: serde_json::Value,
     /// The jittered interval between polls, from the block's `every`.
@@ -396,6 +398,7 @@ impl PluginSpine {
             kind: decl.kind.clone(),
             proto: decl.proto,
             exec: decl.exec.clone(),
+            state_dir: decl.state_dir.clone(),
             settings: settings_json(&decl.repeatable, settings),
             poll_interval: settings
                 .opt_duration_spec(EVERY_KEY, DurationSpec::Fixed(DEFAULT_POLL_INTERVAL))?,
@@ -903,6 +906,7 @@ struct Wire {
     kind: String,
     proto: u32,
     exec: PathBuf,
+    state_dir: Option<PathBuf>,
     settings: serde_json::Value,
     root: PathBuf,
     token: String,
@@ -974,12 +978,13 @@ impl Wire {
         }
     }
 
-    /// Spawns the child and completes `hello`, taking it down if the handshake fails. Not
-    /// `resolve_me`, which is transient by contract: a plugin refusing `hello` or speaking
-    /// another version must crash its service, not retry forever.
+    /// Makes the plugin's state directory, spawns the child and completes `hello`, taking it
+    /// down if the handshake fails. Not `resolve_me`, which is transient by contract: a plugin
+    /// refusing `hello` or speaking another version must crash its service, not retry forever.
     fn spawn_and_greet(&self) -> Result<LiveChild, CallFailure> {
+        let state_dir = ensure_state_dir(self.state_dir.as_deref()).map_err(CallFailure::Broken)?;
         let mut live = self.spawn().map_err(CallFailure::Broken)?;
-        match self.greet(&mut live) {
+        match self.greet(&mut live, &state_dir) {
             Ok(()) => Ok(live),
             Err(problem) => {
                 self.end(live);
@@ -1040,9 +1045,10 @@ impl Wire {
         })
     }
 
-    /// The `hello` call: the protocol, the kind, who asks (park owner, roster, claim owner)
-    /// and the settings. The reply's `calls` gates every optional call.
-    fn greet(&self, live: &mut LiveChild) -> Result<(), CallFailure> {
+    /// The `hello` call: the protocol, the kind, who asks (park owner, roster, claim owner),
+    /// the settings and the plugin's `state_dir`. The reply's `calls` gates every optional
+    /// call.
+    fn greet(&self, live: &mut LiveChild, state_dir: &Path) -> Result<(), CallFailure> {
         let request = afkd_wire::proto::to_line(&HelloRequest {
             call: HELLO,
             proto: self.proto,
@@ -1051,6 +1057,7 @@ impl Wire {
             roster: &self.roster,
             owner: &self.owner,
             settings: &self.settings,
+            state_dir: &state_dir.to_string_lossy(),
         });
         let reply = live.pipe.call(HELLO, &request, self.call_deadline)?;
         let hello: HelloReply = serde_json::from_str(&reply).map_err(|err| {
@@ -1261,6 +1268,7 @@ impl Wire {
             withable,
             args,
             settings: None,
+            state_dir: None,
         };
         let refused = if call == ENTER {
             "the plugin refused to set the scope up"
@@ -1588,6 +1596,7 @@ impl UnitsHalf for PluginUnits {
                 kind: cfg.kind.clone(),
                 proto: cfg.proto,
                 exec: cfg.exec.clone(),
+                state_dir: cfg.state_dir.clone(),
                 settings: cfg.settings.clone(),
                 root: cfg.root.clone(),
                 token: cfg.token.clone(),
@@ -2039,8 +2048,9 @@ fn outcome_word(outcome: UnitOutcome) -> &'static str {
     }
 }
 
-/// The `hello` request: the protocol, the kind, the settings, and the identity a
-/// claim-bearing plugin needs to mark its own parked items and sign its claims.
+/// The `hello` request: the protocol, the kind, the settings, the identity a claim-bearing
+/// plugin needs to mark its own parked items and sign its claims, and the plugin's state
+/// directory.
 #[derive(Debug, Serialize)]
 struct HelloRequest<'a> {
     call: &'static str,
@@ -2050,6 +2060,7 @@ struct HelloRequest<'a> {
     roster: &'a [String],
     owner: &'a str,
     settings: &'a serde_json::Value,
+    state_dir: &'a str,
 }
 
 /// The `poll` request: a beat carries no state the plugin does not hold.
@@ -2593,6 +2604,11 @@ main = true
                 .collect()
         }
 
+        /// The root [`discovered`] puts the plugin's state directory under.
+        fn state_root(&self) -> PathBuf {
+            self.tmp.path().join("state")
+        }
+
         /// The `call` name of every request, in order.
         fn call_names(&self) -> Vec<String> {
             self.calls()
@@ -2616,11 +2632,13 @@ main = true
         discovered(root, "@local/linear.linear")
     }
 
-    /// Trigger kind `kind` as discovery registers it under `root`.
+    /// Trigger kind `kind` as discovery registers it under `root`, its state directory under
+    /// `root/state`, a directory discovery skips.
     fn discovered(root: &Path, kind: &str) -> PluginKind {
         let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
         plugins
+            .with_state_root(&root.join("state"))
             .trigger(kind)
             .expect("the manifest declares it")
             .clone()
@@ -5015,7 +5033,14 @@ main = true
     fn masked(mut request: serde_json::Value) -> serde_json::Value {
         match request["call"].as_str() {
             Some("hello") => {
-                for host in ["kind", "service", "roster", "owner", "settings"] {
+                for host in [
+                    "kind",
+                    "service",
+                    "roster",
+                    "owner",
+                    "settings",
+                    "state_dir",
+                ] {
                     request[host] = serde_json::Value::Null;
                 }
             }
@@ -5761,6 +5786,64 @@ main = true
         );
         // The wire is still in step.
         armed.idle_beat();
+    }
+
+    #[test]
+    fn hello_and_a_call_for_one_child_hand_over_one_state_dir_made_0700() {
+        // The plugin's two kinds of child, the trigger child greeted with `hello` and a child
+        // started for one call, are handed the same directory, made before either starts and
+        // held to `0700`, so a token one keeps the other reads.
+        use std::os::unix::fs::PermissionsExt;
+
+        use afkd_engine::action::PluginCalls as _;
+        use afkd_engine::context::RunToken;
+
+        use crate::plugincall::{PluginCallAdapter, ProviderSettings};
+
+        let plugin = Plugin::kanban(&[], &[]);
+        let state_dir = plugin.state_root().join("@acme/kanban");
+        assert!(!state_dir.exists(), "nothing is made before a child starts");
+        let armed = Armed::new(&plugin, Vec::new());
+        armed.idle_beat();
+
+        let (plugins, faults) = Plugins::load_from(plugin.tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let adapter = PluginCallAdapter::new(
+            &plugins.with_state_root(&plugin.state_root()),
+            ProviderSettings::new(BTreeMap::new()),
+            ChildProcessGroups::new(),
+        );
+        let work = plugin.tmp.path().join("a work tree");
+        std::fs::create_dir_all(&work).expect("mk the working dir");
+        let ctx = RunContext::new(
+            work,
+            plugin.tmp.path().join("scratch"),
+            RunToken::new("run-digest"),
+        );
+        let end = adapter
+            .call(
+                "@acme/kanban",
+                "move_to",
+                vec![(None, card_of("kanban:7")), (None, text("Doing — 進行中"))],
+                &ctx,
+            )
+            .expect("the call binds");
+        assert!(end.ok, "{end:?}");
+
+        let hello = plugin.call("hello");
+        let call = plugin.call("call");
+        assert_eq!(
+            call["proto"], 2,
+            "the call went to a child of its own: {call}"
+        );
+        assert_eq!(
+            [&hello["state_dir"], &call["state_dir"]],
+            [&serde_json::json!(state_dir); 2],
+            "{hello}\n{call}"
+        );
+        let meta = std::fs::symlink_metadata(&state_dir).expect("the directory is made");
+        assert!(meta.is_dir());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
     }
 
     #[test]

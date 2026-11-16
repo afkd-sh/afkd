@@ -61,8 +61,8 @@ pub(crate) const ENTER: &str = "enter";
 /// The request that asks a plugin to tear a withable's scope down.
 pub(crate) const EXIT: &str = "exit";
 
-/// An [`ENTER`] or [`EXIT`] request: the withable and its bound arguments. `proto` and
-/// `settings` ride only on an `enter` that starts a child for the scope.
+/// An [`ENTER`] or [`EXIT`] request: the withable and its bound arguments. `proto`,
+/// `settings` and `state_dir` ride only on an `enter` that starts a child for the scope.
 #[derive(Debug, Serialize)]
 pub(crate) struct ScopeRequest<'a> {
     pub(crate) call: &'static str,
@@ -72,6 +72,8 @@ pub(crate) struct ScopeRequest<'a> {
     pub(crate) args: &'a serde_json::Map<String, serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) settings: Option<&'a serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) state_dir: Option<&'a str>,
 }
 
 /// The `args` object of the scope requests for `withable`, bound as [`call_args`] binds an

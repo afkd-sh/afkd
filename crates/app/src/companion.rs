@@ -3,10 +3,12 @@
 //! is told its install name, whatever configuration it runs under. Installing a companion is the
 //! opt-in. One line in, one line out, then afkd says nothing more: the child's work is on the
 //! control socket, as any `afkd top` client, so a companion costs no new protocol surface. The
-//! socket crosses as data, so a companion never re-derives the home precedence.
+//! socket and the plugin's state directory cross as data, so a companion never re-derives the
+//! home precedence.
 //!
 //! ```text
-//! → {"call":"hello","proto":2,"name":"@acme/webui","socket":"…/sock","settings":{"port":8770}}
+//! → {"call":"hello","proto":2,"name":"@acme/webui","socket":"…/sock","settings":{"port":8770},
+//!      "state_dir":"…/plugin-state/@acme/webui"}
 //! ← {"ok":true,"proto":2}
 //! ```
 //!
@@ -37,6 +39,7 @@ use afkd_wire::millis_or;
 use afkd_wire::proto::MAX_LINE;
 
 use crate::DaemonLog;
+use afkd_plugin_host::plugins::ensure_state_dir;
 use afkd_plugin_host::plugintrigger::{spawn_framer, ReplyLine};
 
 /// The one call this protocol makes.
@@ -150,6 +153,9 @@ pub(crate) struct CompanionSpec {
     pub(crate) proto: u32,
     /// Its `plugins/@scope/name.afk`, typed by its manifest, defaults filled.
     pub(crate) settings: serde_json::Value,
+    /// The plugin's state directory, made before each start and handed over in `hello`; with
+    /// none, afkd's state directory could not be named and the start fails.
+    pub(crate) state_dir: Option<PathBuf>,
 }
 
 /// What one reconcile did, for the reload's detail lines.
@@ -419,6 +425,7 @@ impl Supervision {
 
     /// One run of the child, to its end. `Err` is a start failure, its group already ended.
     fn attempt(&self) -> Result<String, String> {
+        let state_dir = ensure_state_dir(self.spec.state_dir.as_deref())?;
         let spec = SpawnSpec::new(&self.spec.exec)
             .current_dir(&self.spec.dir)
             .stdio(SpawnStdio::PipedDuplex);
@@ -445,7 +452,7 @@ impl Supervision {
         let (replies, framer) = spawn_framer(child.stdout.take(), MAX_LINE);
         let stderr = child.stderr.take();
 
-        if let Err(problem) = self.greet(&mut stdin, &replies) {
+        if let Err(problem) = self.greet(&mut stdin, &replies, &state_dir) {
             drop(stdin);
             self.groups.kill_group_now(&self.token);
             let _ = child.wait();
@@ -509,12 +516,14 @@ impl Supervision {
         Ok(ended)
     }
 
-    /// The `hello` call. Every failure here is a start failure; a `proto` disagreement names
-    /// both versions, so the author knows which build to target.
+    /// The `hello` call, which hands over the plugin's `state_dir`. Every failure here is a
+    /// start failure; a `proto` disagreement names both versions, so the author knows which
+    /// build to target.
     fn greet(
         &self,
         stdin: &mut ChildStdin,
         replies: &mpsc::Receiver<ReplyLine>,
+        state_dir: &Path,
     ) -> Result<(), String> {
         let request = afkd_wire::proto::to_line(&HelloRequest {
             call: HELLO,
@@ -522,6 +531,7 @@ impl Supervision {
             name: afkd_lang::unqualified(&self.spec.name),
             socket: &self.socket.to_string_lossy(),
             settings: &self.spec.settings,
+            state_dir: &state_dir.to_string_lossy(),
         });
         // A write error is not raised: an early exit gives `EPIPE`, and the missing reply is
         // the verdict.
@@ -582,6 +592,7 @@ struct HelloRequest<'a> {
     name: &'a str,
     socket: &'a str,
     settings: &'a serde_json::Value,
+    state_dir: &'a str,
 }
 
 /// The `hello` reply; unknown fields are ignored.
@@ -606,6 +617,7 @@ mod tests {
             dir: PathBuf::from("/plugins").join(name),
             proto: afkd_plugin_host::plugins::PROTO_V2,
             settings,
+            state_dir: None,
         }
     }
 
@@ -715,6 +727,7 @@ mod tests {
                 dir,
                 proto: afkd_plugin_host::plugins::PROTO_V2,
                 settings: serde_json::json!({}),
+                state_dir: Some(home.path().join("plugin-state").join(name)),
             });
         }
         let log_path = home.path().join(afkd_wire::paths::DAEMON_LOG_FILENAME);

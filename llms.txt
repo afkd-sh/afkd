@@ -227,6 +227,7 @@ config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        daemon.afk and the pac
 state   $XDG_STATE_HOME/afkd   else ~/.local/state/afkd   lock, sock, status.json, claims.json,
                                                           due.json, codex-sessions.json,
                                                           daemon.log[.old],
+                                                          plugin-state/@scope/name/,
                                                           runs/<identity>/<run id>/…
 ```
 
@@ -588,6 +589,9 @@ A **sandbox** is a named OS confinement policy, enforced by the platform backend
   `Delegate=yes` and `OOMPolicy=continue`), a sandbox that sets a ceiling refuses its
   steps and the rest run uncapped.
 - **The run's scratch directory is bound read-write in every sandbox**, never listed.
+- **A plugin's state directory is bound read-write for that plugin's confined children**
+  (a child for one action call, a scope's child, a plugin worker), and nothing else of
+  afkd's state is added.
 - A `read_write` path at or under `/dev` is bound as a device, so a confined step can
   open a granted GPU node; under `read_only` it is a plain file. Every sandbox gets the
   backend's own minimal `/dev`, and no host device beyond it unless named.

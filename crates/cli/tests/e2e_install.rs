@@ -329,6 +329,64 @@ fn update_advances_every_installed_plugin_and_by_name_only_one() {
     assert_eq!(host.total(), 0, "an ordinary update never reads the index");
 }
 
+#[test]
+fn a_state_dir_outlives_an_update_and_goes_with_uninstall() {
+    // Under `$AFKD_HOME` both of afkd's directories are one, so the plugins' state sits beside
+    // `plugins/` rather than in it: an update swaps the plugin's tree whole and leaves its
+    // state, and an uninstall takes the plugin's state and no other plugin's.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let afkd_home = dir.path().join("afkd");
+    std::fs::create_dir_all(&afkd_home).expect("mk $AFKD_HOME");
+    std::fs::write(afkd_home.join("daemon.afk"), NEUTRAL_CONFIG).expect("write the config");
+    let flat = afkd_home.to_string_lossy().into_owned();
+    let env = [("AFKD_HOME", flat.as_str())];
+    let run = |args: &[&str]| run_env(dir.path(), args, &env);
+    let linear = plant_source(dir.path(), "linear", &plugin_manifest("linear", "0.3.1"));
+    plant_source(dir.path(), "notify", &plugin_manifest("notify", "1.2.0"));
+    for name in ["linear", "notify"] {
+        let (out, err, code) = run(&["install", &format!("sources/{name}")]);
+        assert_eq!(code, Some(0), "installing {name}: {out}{err}");
+    }
+    let installed = afkd_home.join("plugins").join("@local");
+    assert!(installed.join("linear").is_dir() && installed.join("notify").is_dir());
+
+    // What each plugin's children kept, as a token cache would.
+    let state = afkd_home.join("plugin-state").join("@local");
+    let token = |name: &str| state.join(name).join("token.json");
+    for name in ["linear", "notify"] {
+        std::fs::create_dir_all(state.join(name)).expect("mk the state directory");
+        std::fs::write(token(name), format!("{{\"token\":\"{name} — トークン\"}}"))
+            .expect("keep a token");
+    }
+
+    edit_source(&linear, &plugin_manifest("linear", "0.4.0"));
+    let (out, err, code) = run(&["update", "@local/linear"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("linear: 0.3.1 → 0.4.0"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(token("linear")).expect("the token outlived the update"),
+        "{\"token\":\"linear — トークン\"}"
+    );
+
+    let (out, err, code) = run(&["uninstall", "@local/linear"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.trim(), "Uninstalled @local/linear", "{err}");
+    assert!(!installed.join("linear").exists(), "the plugin went");
+    assert!(!state.join("linear").exists(), "its state went with it");
+    assert!(
+        token("notify").is_file(),
+        "another plugin's state, and the scope holding it, stay"
+    );
+
+    let (out, err, code) = run(&["uninstall", "@local/notify"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        !afkd_home.join("plugin-state").exists(),
+        "the last plugin's state leaves no empty directory behind"
+    );
+    assert!(afkd_home.join("daemon.afk").is_file(), "the config stays");
+}
+
 // --- in use: `uninstall` refuses a plugin the config uses, `update` one it would break ---
 //
 // Each refusal is asserted by its exact sentence, so the wording an operator reads is

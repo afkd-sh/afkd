@@ -16,8 +16,9 @@ afkd keeps its files in two XDG base directories (ADR-0075): the **config** dire
 (`$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`) holds `daemon.afk`, the packages it
 imports, your `skills/` and the installed `plugins/`; the **state** directory
 (`$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd`) holds the run lock, the control socket,
-`status.json`, `claims.json`, `due.json`, `codex-sessions.json`, the daemon log and the run
-corpus in `runs/` — a transcript history, which is what the XDG spec files under state. The
+`status.json`, `claims.json`, `due.json`, `codex-sessions.json`, the daemon log, each
+installed plugin's own directory in `plugin-state/` and the run corpus in `runs/` — a
+transcript history, which is what the XDG spec files under state. The
 `daemon` block's `runs_dir` puts the corpus somewhere else on its own. Setting `$AFKD_HOME`
 to an absolute path collapses both into that one directory, used verbatim — it names afkd's
 own directory, not a `$HOME` stand-in — and wins over both `$XDG_*` and `$HOME`. A relative
@@ -357,6 +358,10 @@ Bubblewrap (`bwrap`) on Linux.
   service manager](cli.md#running-under-a-service-manager).
 - **The run's scratch directory is always bound read-write**, in every sandbox; it is
   never listed.
+- **A plugin's state directory is bound read-write for that plugin's confined children**:
+  a child for one action call, a scope's child and a plugin worker, each under the calling
+  step's sandbox. It is [the plugin's own directory](plugins.md#a-directory-that-outlives-the-call),
+  and nothing else of afkd's state is added.
 - A `read_write` path at or under `/dev` is bound so the node still works as a **device**
   (`bwrap`'s `--dev-bind`), which is what lets a confined step open a GPU node; the same
   path under `read_only` is bound as a plain file. Every sandbox gets the backend's own
