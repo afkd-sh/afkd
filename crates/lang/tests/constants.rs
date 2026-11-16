@@ -872,12 +872,18 @@ fn a_constant_chain_of_10000_links_evaluates_and_types_on_a_2_mib_thread() {
         ("daemon.afk".into(), main),
         ("other/chain.afk".into(), other),
     ]);
-    // The local chain's value shows in the one error, a probe's.
+    // The proc holding the local chain runs past 100 lines, a `too-many-lines` finding, and
+    // the local chain's value shows in the one error, a probe's.
+    let proc_line = n + 14;
+    let proc_lines = locals + 3;
     let probe = n + 16 + locals;
     assert_text(
         &diagnostics,
         &format!(
-            "daemon.afk:{probe}:12: error: index 1000 is out of range for a list of 1 item\n  \
+            "daemon.afk:{proc_line}:1: warning: `p` is {proc_lines} lines long, and a proc reads \
+             best at 100 or fewer\np :: proc() -> int {{\n^\n  hint: split it into procs that \
+             each do one step\n\
+             daemon.afk:{probe}:12: error: index 1000 is out of range for a list of 1 item\n  \
              PROBE :: [ 0 ][ L0 ]\n           ^^^^^^^^^^^\n  hint: its indexes are 0 to 0\n"
         ),
     );

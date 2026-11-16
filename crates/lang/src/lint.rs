@@ -127,6 +127,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "A proc declares at most three positional parameters; the rest are named-only.",
     ),
     load_rule(
+        Lint::TooManyLines,
+        "A proc body is at most 100 lines, blank and comment lines not counted.",
+    ),
+    load_rule(
         Lint::ScratchDirBound,
         "No sandbox lists the run's scratch dir, which every sandbox binds.",
     ),
@@ -506,15 +510,15 @@ mod tests {
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afk", 0, 1),
-            "✓ /h/daemon.afk: no findings — 19 rules over 1 file"
+            "✓ /h/daemon.afk: no findings — 20 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afk", 1, 3),
-            "✗ /h/daemon.afk: 1 finding — 19 rules over 3 files"
+            "✗ /h/daemon.afk: 1 finding — 20 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afk", 2, 2),
-            "✗ daemon.afk: 2 findings — 19 rules over 2 files"
+            "✗ daemon.afk: 2 findings — 20 rules over 2 files"
         );
     }
 }

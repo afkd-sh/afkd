@@ -27,6 +27,7 @@ use crate::package::{
 };
 use crate::parser::{self, ITEM_TYPES, PRIMITIVE_TYPES};
 use crate::positionals;
+use crate::proc_lines;
 use crate::schema::{listed_scratch, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
@@ -1051,6 +1052,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     self.push(file.id, diagnostic);
                 }
                 for diagnostic in positionals::check(&file.ast) {
+                    self.push(file.id, diagnostic);
+                }
+                for diagnostic in proc_lines::check(&file.ast, program.source(file.id)) {
                     self.push(file.id, diagnostic);
                 }
                 for item in &file.ast.items {

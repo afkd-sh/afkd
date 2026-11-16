@@ -360,6 +360,7 @@ by hand, and `unknown-model` reads each agent of the loaded config.
 | `redundant-as` | No `as` renames an import to the name it binds without it. |
 | `pascal-case` | Every type's name is `Ada_Case`, not `PascalCase`. |
 | `too-many-positionals` | A proc declares at most three positional parameters; the rest are named-only. |
+| `too-many-lines` | A proc body is at most 100 lines, blank and comment lines not counted. |
 | `scratch-dir-bound` | No sandbox lists the run's scratch dir, which every sandbox binds. |
 | `work-dir-unbound` | A sandboxed service's `work_dir` is under a path its sandbox binds. |
 | `paused-queue` | No queue is declared at capacity 0, which pauses it. |
@@ -376,6 +377,11 @@ A line is counted in characters, not bytes, and without its line ending, so a li
 of 100 `å` passes and a CRLF file counts as an LF one. Code, strings, prose blocks
 and comments count alike.
 
+`too-many-lines` counts the lines between the braces of a declared proc or a slot
+written in place that hold code: a blank line and a line of nothing but a comment are not
+counted, and a string counts as the one line it opens on, however many it runs over. A
+proc declared inside another counts toward the outer one and is held to 100 on its own.
+
 Each finding is a warning in the same form `validate` prints an error: the file, the
 line and the column, the line itself and a caret under what it is about, then any
 `note:` and `hint:` lines. For `line-length` the column is the first character past
@@ -386,10 +392,10 @@ checked, such as a plugin config file nothing reads, prints after them. A verdic
 daemon.afk:7:101: warning: line-length: line is 104 characters long, over the limit of 100
     $ rsync --archive --delete --exclude .cache --exclude node_modules ~/projects/ /mnt/backup/projects/
                                                                                                     ^
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 19 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 20 rules over 1 file
 ```
 
-A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 19
+A clean config prints `✓ /home/you/.config/afkd/daemon.afk: no findings — 20
 rules over 1 file`. Findings go to stderr and the verdict to stdout, as for `validate`.
 Under `--log-format json` each finding is one JSON object per line on stderr, with
 the keys `validate` writes. Exit `0` with no finding, `1` when the config does not

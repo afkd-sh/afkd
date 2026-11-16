@@ -77,6 +77,8 @@ pub enum Lint {
     PascalCase,
     /// A proc or a proc type that takes more than three positional parameters.
     TooManyPositionals,
+    /// A proc whose body holds more than 100 lines of code.
+    TooManyLines,
     /// A sandbox that lists the run's scratch dir, which every sandbox binds.
     ScratchDirBound,
     /// A sandboxed service's `work_dir` outside every path its sandbox binds.
@@ -103,7 +105,7 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::UnusedValue,
@@ -112,6 +114,7 @@ impl Lint {
         Self::RedundantAs,
         Self::PascalCase,
         Self::TooManyPositionals,
+        Self::TooManyLines,
         Self::ScratchDirBound,
         Self::WorkDirUnbound,
         Self::PausedQueue,
@@ -137,6 +140,7 @@ impl Lint {
             Self::RedundantAs => "redundant-as",
             Self::PascalCase => "pascal-case",
             Self::TooManyPositionals => "too-many-positionals",
+            Self::TooManyLines => "too-many-lines",
             Self::ScratchDirBound => "scratch-dir-bound",
             Self::WorkDirUnbound => "work-dir-unbound",
             Self::PausedQueue => "paused-queue",
@@ -579,9 +583,15 @@ impl SourceFile {
         while !self.text.is_char_boundary(byte) {
             byte -= 1;
         }
-        let line = self.line_starts.partition_point(|&start| start <= byte);
-        let col = self.text[self.line_starts[line - 1]..byte].chars().count() + 1;
+        let line = self.line(byte);
+        let col = self.text[self.line_start(line)..byte].chars().count() + 1;
         Position { line, col, byte }
+    }
+
+    /// The 1-based line byte `offset` sits on. An offset past the end is on the last line.
+    #[must_use]
+    pub fn line(&self, offset: usize) -> usize {
+        self.line_starts.partition_point(|&start| start <= offset)
     }
 
     fn line_start(&self, line: usize) -> usize {

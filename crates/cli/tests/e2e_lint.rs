@@ -13,6 +13,7 @@
 //! (no PTY) over the default entry [`dir_with_config`] seeds. Every long line is built with
 //! `repeat`, so this file keeps the margin it tests.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use afkd_app::LINT_RULES;
@@ -179,6 +180,19 @@ fn cases() -> Vec<Case> {
             ))),
             headline: "daemon.afk:3:1: warning: too-many-positionals: `ship` takes 4 positional \
                        parameters, and at most 3 read at a call",
+        },
+        Case {
+            rule: "too-many-lines",
+            tree: entry(main(&format!(
+                "deploy :: proc(tag: str) {{\n{}}}\n\n{}",
+                (0..101).fold(String::new(), |mut text, i| {
+                    let _ = writeln!(text, "  $ echo \"steg {i}: #{{tag}} — 日本\"");
+                    text
+                }),
+                manual("    deploy(\"v1.4 — リリース\")\n")
+            ))),
+            headline: "daemon.afk:3:1: warning: too-many-lines: `deploy` is 101 lines long, and \
+                       a proc reads best at 100 or fewer",
         },
         Case {
             rule: "scratch-dir-bound",

@@ -136,6 +136,8 @@ pub mod package;
 pub mod parser;
 mod positionals;
 pub mod printer;
+mod proc_lines;
+mod proc_walk;
 pub mod re;
 pub mod reply;
 pub mod resolve;

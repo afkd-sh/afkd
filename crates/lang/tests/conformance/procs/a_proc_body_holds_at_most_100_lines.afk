@@ -1,0 +1,754 @@
+// case: fail
+// spec: 8, 18.3
+// A proc's body holds at most 100 lines of code: the lines between its braces that hold a
+// token, so a blank line and a line of nothing but a comment are not counted, and a string
+// literal counts as the one line it opens on. A local proc counts toward the proc around it
+// and is held to the cap on its own, and a slot written in place is held at its key.
+import "afkd"
+import "svc:manual"
+
+exactly :: proc() {
+  $ echo "steg 0 — 日本" >> /tmp/リリース.log
+  $ echo "steg 1 — 日本" >> /tmp/リリース.log
+  $ echo "steg 2 — 日本" >> /tmp/リリース.log
+  $ echo "steg 3 — 日本" >> /tmp/リリース.log
+  $ echo "steg 4 — 日本" >> /tmp/リリース.log
+  $ echo "steg 5 — 日本" >> /tmp/リリース.log
+  $ echo "steg 6 — 日本" >> /tmp/リリース.log
+  $ echo "steg 7 — 日本" >> /tmp/リリース.log
+  $ echo "steg 8 — 日本" >> /tmp/リリース.log
+  $ echo "steg 9 — 日本" >> /tmp/リリース.log
+  $ echo "steg 10 — 日本" >> /tmp/リリース.log
+  $ echo "steg 11 — 日本" >> /tmp/リリース.log
+  $ echo "steg 12 — 日本" >> /tmp/リリース.log
+  $ echo "steg 13 — 日本" >> /tmp/リリース.log
+  $ echo "steg 14 — 日本" >> /tmp/リリース.log
+  $ echo "steg 15 — 日本" >> /tmp/リリース.log
+  $ echo "steg 16 — 日本" >> /tmp/リリース.log
+  $ echo "steg 17 — 日本" >> /tmp/リリース.log
+  $ echo "steg 18 — 日本" >> /tmp/リリース.log
+  $ echo "steg 19 — 日本" >> /tmp/リリース.log
+  $ echo "steg 20 — 日本" >> /tmp/リリース.log
+  $ echo "steg 21 — 日本" >> /tmp/リリース.log
+  $ echo "steg 22 — 日本" >> /tmp/リリース.log
+  $ echo "steg 23 — 日本" >> /tmp/リリース.log
+  $ echo "steg 24 — 日本" >> /tmp/リリース.log
+  $ echo "steg 25 — 日本" >> /tmp/リリース.log
+  $ echo "steg 26 — 日本" >> /tmp/リリース.log
+  $ echo "steg 27 — 日本" >> /tmp/リリース.log
+  $ echo "steg 28 — 日本" >> /tmp/リリース.log
+  $ echo "steg 29 — 日本" >> /tmp/リリース.log
+  $ echo "steg 30 — 日本" >> /tmp/リリース.log
+  $ echo "steg 31 — 日本" >> /tmp/リリース.log
+  $ echo "steg 32 — 日本" >> /tmp/リリース.log
+  $ echo "steg 33 — 日本" >> /tmp/リリース.log
+  $ echo "steg 34 — 日本" >> /tmp/リリース.log
+  $ echo "steg 35 — 日本" >> /tmp/リリース.log
+  $ echo "steg 36 — 日本" >> /tmp/リリース.log
+  $ echo "steg 37 — 日本" >> /tmp/リリース.log
+  $ echo "steg 38 — 日本" >> /tmp/リリース.log
+  $ echo "steg 39 — 日本" >> /tmp/リリース.log
+  $ echo "steg 40 — 日本" >> /tmp/リリース.log
+  $ echo "steg 41 — 日本" >> /tmp/リリース.log
+  $ echo "steg 42 — 日本" >> /tmp/リリース.log
+  $ echo "steg 43 — 日本" >> /tmp/リリース.log
+  $ echo "steg 44 — 日本" >> /tmp/リリース.log
+  $ echo "steg 45 — 日本" >> /tmp/リリース.log
+  $ echo "steg 46 — 日本" >> /tmp/リリース.log
+  $ echo "steg 47 — 日本" >> /tmp/リリース.log
+  $ echo "steg 48 — 日本" >> /tmp/リリース.log
+  $ echo "steg 49 — 日本" >> /tmp/リリース.log
+  $ echo "steg 50 — 日本" >> /tmp/リリース.log
+  $ echo "steg 51 — 日本" >> /tmp/リリース.log
+  $ echo "steg 52 — 日本" >> /tmp/リリース.log
+  $ echo "steg 53 — 日本" >> /tmp/リリース.log
+  $ echo "steg 54 — 日本" >> /tmp/リリース.log
+  $ echo "steg 55 — 日本" >> /tmp/リリース.log
+  $ echo "steg 56 — 日本" >> /tmp/リリース.log
+  $ echo "steg 57 — 日本" >> /tmp/リリース.log
+  $ echo "steg 58 — 日本" >> /tmp/リリース.log
+  $ echo "steg 59 — 日本" >> /tmp/リリース.log
+  $ echo "steg 60 — 日本" >> /tmp/リリース.log
+  $ echo "steg 61 — 日本" >> /tmp/リリース.log
+  $ echo "steg 62 — 日本" >> /tmp/リリース.log
+  $ echo "steg 63 — 日本" >> /tmp/リリース.log
+  $ echo "steg 64 — 日本" >> /tmp/リリース.log
+  $ echo "steg 65 — 日本" >> /tmp/リリース.log
+  $ echo "steg 66 — 日本" >> /tmp/リリース.log
+  $ echo "steg 67 — 日本" >> /tmp/リリース.log
+  $ echo "steg 68 — 日本" >> /tmp/リリース.log
+  $ echo "steg 69 — 日本" >> /tmp/リリース.log
+  $ echo "steg 70 — 日本" >> /tmp/リリース.log
+  $ echo "steg 71 — 日本" >> /tmp/リリース.log
+  $ echo "steg 72 — 日本" >> /tmp/リリース.log
+  $ echo "steg 73 — 日本" >> /tmp/リリース.log
+  $ echo "steg 74 — 日本" >> /tmp/リリース.log
+  $ echo "steg 75 — 日本" >> /tmp/リリース.log
+  $ echo "steg 76 — 日本" >> /tmp/リリース.log
+  $ echo "steg 77 — 日本" >> /tmp/リリース.log
+  $ echo "steg 78 — 日本" >> /tmp/リリース.log
+  $ echo "steg 79 — 日本" >> /tmp/リリース.log
+  $ echo "steg 80 — 日本" >> /tmp/リリース.log
+  $ echo "steg 81 — 日本" >> /tmp/リリース.log
+  $ echo "steg 82 — 日本" >> /tmp/リリース.log
+  $ echo "steg 83 — 日本" >> /tmp/リリース.log
+  $ echo "steg 84 — 日本" >> /tmp/リリース.log
+  $ echo "steg 85 — 日本" >> /tmp/リリース.log
+  $ echo "steg 86 — 日本" >> /tmp/リリース.log
+  $ echo "steg 87 — 日本" >> /tmp/リリース.log
+  $ echo "steg 88 — 日本" >> /tmp/リリース.log
+  $ echo "steg 89 — 日本" >> /tmp/リリース.log
+  $ echo "steg 90 — 日本" >> /tmp/リリース.log
+  $ echo "steg 91 — 日本" >> /tmp/リリース.log
+  $ echo "steg 92 — 日本" >> /tmp/リリース.log
+  $ echo "steg 93 — 日本" >> /tmp/リリース.log
+  $ echo "steg 94 — 日本" >> /tmp/リリース.log
+  $ echo "steg 95 — 日本" >> /tmp/リリース.log
+  $ echo "steg 96 — 日本" >> /tmp/リリース.log
+  $ echo "steg 97 — 日本" >> /tmp/リリース.log
+  $ echo "steg 98 — 日本" >> /tmp/リリース.log
+  $ echo "steg 99 — 日本" >> /tmp/リリース.log
+}
+
+over :: proc() { // warning: `over` is 101 lines long, and a proc reads best at 100 or fewer // hint: split it into procs that each do one step
+  $ echo "steg 0 — 日本" >> /tmp/リリース.log
+  $ echo "steg 1 — 日本" >> /tmp/リリース.log
+  $ echo "steg 2 — 日本" >> /tmp/リリース.log
+  $ echo "steg 3 — 日本" >> /tmp/リリース.log
+  $ echo "steg 4 — 日本" >> /tmp/リリース.log
+  $ echo "steg 5 — 日本" >> /tmp/リリース.log
+  $ echo "steg 6 — 日本" >> /tmp/リリース.log
+  $ echo "steg 7 — 日本" >> /tmp/リリース.log
+  $ echo "steg 8 — 日本" >> /tmp/リリース.log
+  $ echo "steg 9 — 日本" >> /tmp/リリース.log
+  $ echo "steg 10 — 日本" >> /tmp/リリース.log
+  $ echo "steg 11 — 日本" >> /tmp/リリース.log
+  $ echo "steg 12 — 日本" >> /tmp/リリース.log
+  $ echo "steg 13 — 日本" >> /tmp/リリース.log
+  $ echo "steg 14 — 日本" >> /tmp/リリース.log
+  $ echo "steg 15 — 日本" >> /tmp/リリース.log
+  $ echo "steg 16 — 日本" >> /tmp/リリース.log
+  $ echo "steg 17 — 日本" >> /tmp/リリース.log
+  $ echo "steg 18 — 日本" >> /tmp/リリース.log
+  $ echo "steg 19 — 日本" >> /tmp/リリース.log
+  $ echo "steg 20 — 日本" >> /tmp/リリース.log
+  $ echo "steg 21 — 日本" >> /tmp/リリース.log
+  $ echo "steg 22 — 日本" >> /tmp/リリース.log
+  $ echo "steg 23 — 日本" >> /tmp/リリース.log
+  $ echo "steg 24 — 日本" >> /tmp/リリース.log
+  $ echo "steg 25 — 日本" >> /tmp/リリース.log
+  $ echo "steg 26 — 日本" >> /tmp/リリース.log
+  $ echo "steg 27 — 日本" >> /tmp/リリース.log
+  $ echo "steg 28 — 日本" >> /tmp/リリース.log
+  $ echo "steg 29 — 日本" >> /tmp/リリース.log
+  $ echo "steg 30 — 日本" >> /tmp/リリース.log
+  $ echo "steg 31 — 日本" >> /tmp/リリース.log
+  $ echo "steg 32 — 日本" >> /tmp/リリース.log
+  $ echo "steg 33 — 日本" >> /tmp/リリース.log
+  $ echo "steg 34 — 日本" >> /tmp/リリース.log
+  $ echo "steg 35 — 日本" >> /tmp/リリース.log
+  $ echo "steg 36 — 日本" >> /tmp/リリース.log
+  $ echo "steg 37 — 日本" >> /tmp/リリース.log
+  $ echo "steg 38 — 日本" >> /tmp/リリース.log
+  $ echo "steg 39 — 日本" >> /tmp/リリース.log
+  $ echo "steg 40 — 日本" >> /tmp/リリース.log
+  $ echo "steg 41 — 日本" >> /tmp/リリース.log
+  $ echo "steg 42 — 日本" >> /tmp/リリース.log
+  $ echo "steg 43 — 日本" >> /tmp/リリース.log
+  $ echo "steg 44 — 日本" >> /tmp/リリース.log
+  $ echo "steg 45 — 日本" >> /tmp/リリース.log
+  $ echo "steg 46 — 日本" >> /tmp/リリース.log
+  $ echo "steg 47 — 日本" >> /tmp/リリース.log
+  $ echo "steg 48 — 日本" >> /tmp/リリース.log
+  $ echo "steg 49 — 日本" >> /tmp/リリース.log
+  $ echo "steg 50 — 日本" >> /tmp/リリース.log
+  $ echo "steg 51 — 日本" >> /tmp/リリース.log
+  $ echo "steg 52 — 日本" >> /tmp/リリース.log
+  $ echo "steg 53 — 日本" >> /tmp/リリース.log
+  $ echo "steg 54 — 日本" >> /tmp/リリース.log
+  $ echo "steg 55 — 日本" >> /tmp/リリース.log
+  $ echo "steg 56 — 日本" >> /tmp/リリース.log
+  $ echo "steg 57 — 日本" >> /tmp/リリース.log
+  $ echo "steg 58 — 日本" >> /tmp/リリース.log
+  $ echo "steg 59 — 日本" >> /tmp/リリース.log
+  $ echo "steg 60 — 日本" >> /tmp/リリース.log
+  $ echo "steg 61 — 日本" >> /tmp/リリース.log
+  $ echo "steg 62 — 日本" >> /tmp/リリース.log
+  $ echo "steg 63 — 日本" >> /tmp/リリース.log
+  $ echo "steg 64 — 日本" >> /tmp/リリース.log
+  $ echo "steg 65 — 日本" >> /tmp/リリース.log
+  $ echo "steg 66 — 日本" >> /tmp/リリース.log
+  $ echo "steg 67 — 日本" >> /tmp/リリース.log
+  $ echo "steg 68 — 日本" >> /tmp/リリース.log
+  $ echo "steg 69 — 日本" >> /tmp/リリース.log
+  $ echo "steg 70 — 日本" >> /tmp/リリース.log
+  $ echo "steg 71 — 日本" >> /tmp/リリース.log
+  $ echo "steg 72 — 日本" >> /tmp/リリース.log
+  $ echo "steg 73 — 日本" >> /tmp/リリース.log
+  $ echo "steg 74 — 日本" >> /tmp/リリース.log
+  $ echo "steg 75 — 日本" >> /tmp/リリース.log
+  $ echo "steg 76 — 日本" >> /tmp/リリース.log
+  $ echo "steg 77 — 日本" >> /tmp/リリース.log
+  $ echo "steg 78 — 日本" >> /tmp/リリース.log
+  $ echo "steg 79 — 日本" >> /tmp/リリース.log
+  $ echo "steg 80 — 日本" >> /tmp/リリース.log
+  $ echo "steg 81 — 日本" >> /tmp/リリース.log
+  $ echo "steg 82 — 日本" >> /tmp/リリース.log
+  $ echo "steg 83 — 日本" >> /tmp/リリース.log
+  $ echo "steg 84 — 日本" >> /tmp/リリース.log
+  $ echo "steg 85 — 日本" >> /tmp/リリース.log
+  $ echo "steg 86 — 日本" >> /tmp/リリース.log
+  $ echo "steg 87 — 日本" >> /tmp/リリース.log
+  $ echo "steg 88 — 日本" >> /tmp/リリース.log
+  $ echo "steg 89 — 日本" >> /tmp/リリース.log
+  $ echo "steg 90 — 日本" >> /tmp/リリース.log
+  $ echo "steg 91 — 日本" >> /tmp/リリース.log
+  $ echo "steg 92 — 日本" >> /tmp/リリース.log
+  $ echo "steg 93 — 日本" >> /tmp/リリース.log
+  $ echo "steg 94 — 日本" >> /tmp/リリース.log
+  $ echo "steg 95 — 日本" >> /tmp/リリース.log
+  $ echo "steg 96 — 日本" >> /tmp/リリース.log
+  $ echo "steg 97 — 日本" >> /tmp/リリース.log
+  $ echo "steg 98 — 日本" >> /tmp/リリース.log
+  $ echo "steg 99 — 日本" >> /tmp/リリース.log
+  $ echo "steg 100 — 日本" >> /tmp/リリース.log
+}
+
+spaced :: proc() {
+  $ echo "steg 0"
+
+  // the next step ships, 次のステップ
+  $ echo "steg 1"
+  $ echo "steg 2"
+  $ echo "steg 3"
+  $ echo "steg 4"
+  $ echo "steg 5"
+
+  $ echo "steg 6"
+  $ echo "steg 7"
+  $ echo "steg 8"
+  $ echo "steg 9"
+  $ echo "steg 10"
+
+  // the next step ships, 次のステップ
+  $ echo "steg 11"
+  $ echo "steg 12"
+  $ echo "steg 13"
+  $ echo "steg 14"
+  $ echo "steg 15"
+
+  $ echo "steg 16"
+  $ echo "steg 17"
+  $ echo "steg 18"
+  $ echo "steg 19"
+  $ echo "steg 20"
+
+  // the next step ships, 次のステップ
+  $ echo "steg 21"
+  $ echo "steg 22"
+  $ echo "steg 23"
+  $ echo "steg 24"
+  $ echo "steg 25"
+
+  $ echo "steg 26"
+  $ echo "steg 27"
+  $ echo "steg 28"
+  $ echo "steg 29"
+  $ echo "steg 30"
+
+  // the next step ships, 次のステップ
+  $ echo "steg 31"
+  $ echo "steg 32"
+  $ echo "steg 33"
+  $ echo "steg 34"
+  $ echo "steg 35"
+
+  $ echo "steg 36"
+  $ echo "steg 37"
+  $ echo "steg 38"
+  $ echo "steg 39"
+  $ echo "steg 40"
+
+  // the next step ships, 次のステップ
+  $ echo "steg 41"
+  $ echo "steg 42"
+  $ echo "steg 43"
+  $ echo "steg 44"
+  $ echo "steg 45"
+
+  $ echo "steg 46"
+  $ echo "steg 47"
+  $ echo "steg 48"
+  $ echo "steg 49"
+  $ echo "steg 50"
+
+  // the next step ships, 次のステップ
+  $ echo "steg 51"
+  $ echo "steg 52"
+  $ echo "steg 53"
+  $ echo "steg 54"
+  $ echo "steg 55"
+
+  $ echo "steg 56"
+  $ echo "steg 57"
+  $ echo "steg 58"
+  $ echo "steg 59"
+  $ echo "steg 60"
+
+  // the next step ships, 次のステップ
+  $ echo "steg 61"
+  $ echo "steg 62"
+  $ echo "steg 63"
+  $ echo "steg 64"
+  $ echo "steg 65"
+
+  $ echo "steg 66"
+  $ echo "steg 67"
+  $ echo "steg 68"
+  $ echo "steg 69"
+  $ echo "steg 70"
+
+  // the next step ships, 次のステップ
+  $ echo "steg 71"
+  $ echo "steg 72"
+  $ echo "steg 73"
+  $ echo "steg 74"
+  $ echo "steg 75"
+
+  $ echo "steg 76"
+  $ echo "steg 77"
+  $ echo "steg 78"
+  $ echo "steg 79"
+  $ echo "steg 80"
+
+  // the next step ships, 次のステップ
+  $ echo "steg 81"
+  $ echo "steg 82"
+  $ echo "steg 83"
+  $ echo "steg 84"
+  $ echo "steg 85"
+
+  $ echo "steg 86"
+  $ echo "steg 87"
+  $ echo "steg 88"
+  $ echo "steg 89"
+  $ echo "steg 90"
+
+  // the next step ships, 次のステップ
+  $ echo "steg 91"
+  $ echo "steg 92"
+  $ echo "steg 93"
+  $ echo "steg 94"
+  $ echo "steg 95"
+
+  $ echo "steg 96"
+  $ echo "steg 97"
+  $ echo "steg 98"
+  $ echo "steg 99"
+  /*
+    held back until the mirror is up:
+    $ cp -r /srv /mnt
+  */
+
+}
+
+outer :: proc() { // warning: `outer` is 162 lines long, and a proc reads best at 100 or fewer // hint: split it into procs that each do one step
+  $ echo "steg 0 — 日本" >> /tmp/リリース.log
+  $ echo "steg 1 — 日本" >> /tmp/リリース.log
+  $ echo "steg 2 — 日本" >> /tmp/リリース.log
+  $ echo "steg 3 — 日本" >> /tmp/リリース.log
+  $ echo "steg 4 — 日本" >> /tmp/リリース.log
+  $ echo "steg 5 — 日本" >> /tmp/リリース.log
+  $ echo "steg 6 — 日本" >> /tmp/リリース.log
+  $ echo "steg 7 — 日本" >> /tmp/リリース.log
+  $ echo "steg 8 — 日本" >> /tmp/リリース.log
+  $ echo "steg 9 — 日本" >> /tmp/リリース.log
+  $ echo "steg 10 — 日本" >> /tmp/リリース.log
+  $ echo "steg 11 — 日本" >> /tmp/リリース.log
+  $ echo "steg 12 — 日本" >> /tmp/リリース.log
+  $ echo "steg 13 — 日本" >> /tmp/リリース.log
+  $ echo "steg 14 — 日本" >> /tmp/リリース.log
+  $ echo "steg 15 — 日本" >> /tmp/リリース.log
+  $ echo "steg 16 — 日本" >> /tmp/リリース.log
+  $ echo "steg 17 — 日本" >> /tmp/リリース.log
+  $ echo "steg 18 — 日本" >> /tmp/リリース.log
+  $ echo "steg 19 — 日本" >> /tmp/リリース.log
+  $ echo "steg 20 — 日本" >> /tmp/リリース.log
+  $ echo "steg 21 — 日本" >> /tmp/リリース.log
+  $ echo "steg 22 — 日本" >> /tmp/リリース.log
+  $ echo "steg 23 — 日本" >> /tmp/リリース.log
+  $ echo "steg 24 — 日本" >> /tmp/リリース.log
+  $ echo "steg 25 — 日本" >> /tmp/リリース.log
+  $ echo "steg 26 — 日本" >> /tmp/リリース.log
+  $ echo "steg 27 — 日本" >> /tmp/リリース.log
+  $ echo "steg 28 — 日本" >> /tmp/リリース.log
+  $ echo "steg 29 — 日本" >> /tmp/リリース.log
+  inner :: proc() { // warning: `inner` is 101 lines long, and a proc reads best at 100 or fewer // hint: split it into procs that each do one step
+    $ echo "steg 0 — 日本" >> /tmp/リリース.log
+    $ echo "steg 1 — 日本" >> /tmp/リリース.log
+    $ echo "steg 2 — 日本" >> /tmp/リリース.log
+    $ echo "steg 3 — 日本" >> /tmp/リリース.log
+    $ echo "steg 4 — 日本" >> /tmp/リリース.log
+    $ echo "steg 5 — 日本" >> /tmp/リリース.log
+    $ echo "steg 6 — 日本" >> /tmp/リリース.log
+    $ echo "steg 7 — 日本" >> /tmp/リリース.log
+    $ echo "steg 8 — 日本" >> /tmp/リリース.log
+    $ echo "steg 9 — 日本" >> /tmp/リリース.log
+    $ echo "steg 10 — 日本" >> /tmp/リリース.log
+    $ echo "steg 11 — 日本" >> /tmp/リリース.log
+    $ echo "steg 12 — 日本" >> /tmp/リリース.log
+    $ echo "steg 13 — 日本" >> /tmp/リリース.log
+    $ echo "steg 14 — 日本" >> /tmp/リリース.log
+    $ echo "steg 15 — 日本" >> /tmp/リリース.log
+    $ echo "steg 16 — 日本" >> /tmp/リリース.log
+    $ echo "steg 17 — 日本" >> /tmp/リリース.log
+    $ echo "steg 18 — 日本" >> /tmp/リリース.log
+    $ echo "steg 19 — 日本" >> /tmp/リリース.log
+    $ echo "steg 20 — 日本" >> /tmp/リリース.log
+    $ echo "steg 21 — 日本" >> /tmp/リリース.log
+    $ echo "steg 22 — 日本" >> /tmp/リリース.log
+    $ echo "steg 23 — 日本" >> /tmp/リリース.log
+    $ echo "steg 24 — 日本" >> /tmp/リリース.log
+    $ echo "steg 25 — 日本" >> /tmp/リリース.log
+    $ echo "steg 26 — 日本" >> /tmp/リリース.log
+    $ echo "steg 27 — 日本" >> /tmp/リリース.log
+    $ echo "steg 28 — 日本" >> /tmp/リリース.log
+    $ echo "steg 29 — 日本" >> /tmp/リリース.log
+    $ echo "steg 30 — 日本" >> /tmp/リリース.log
+    $ echo "steg 31 — 日本" >> /tmp/リリース.log
+    $ echo "steg 32 — 日本" >> /tmp/リリース.log
+    $ echo "steg 33 — 日本" >> /tmp/リリース.log
+    $ echo "steg 34 — 日本" >> /tmp/リリース.log
+    $ echo "steg 35 — 日本" >> /tmp/リリース.log
+    $ echo "steg 36 — 日本" >> /tmp/リリース.log
+    $ echo "steg 37 — 日本" >> /tmp/リリース.log
+    $ echo "steg 38 — 日本" >> /tmp/リリース.log
+    $ echo "steg 39 — 日本" >> /tmp/リリース.log
+    $ echo "steg 40 — 日本" >> /tmp/リリース.log
+    $ echo "steg 41 — 日本" >> /tmp/リリース.log
+    $ echo "steg 42 — 日本" >> /tmp/リリース.log
+    $ echo "steg 43 — 日本" >> /tmp/リリース.log
+    $ echo "steg 44 — 日本" >> /tmp/リリース.log
+    $ echo "steg 45 — 日本" >> /tmp/リリース.log
+    $ echo "steg 46 — 日本" >> /tmp/リリース.log
+    $ echo "steg 47 — 日本" >> /tmp/リリース.log
+    $ echo "steg 48 — 日本" >> /tmp/リリース.log
+    $ echo "steg 49 — 日本" >> /tmp/リリース.log
+    $ echo "steg 50 — 日本" >> /tmp/リリース.log
+    $ echo "steg 51 — 日本" >> /tmp/リリース.log
+    $ echo "steg 52 — 日本" >> /tmp/リリース.log
+    $ echo "steg 53 — 日本" >> /tmp/リリース.log
+    $ echo "steg 54 — 日本" >> /tmp/リリース.log
+    $ echo "steg 55 — 日本" >> /tmp/リリース.log
+    $ echo "steg 56 — 日本" >> /tmp/リリース.log
+    $ echo "steg 57 — 日本" >> /tmp/リリース.log
+    $ echo "steg 58 — 日本" >> /tmp/リリース.log
+    $ echo "steg 59 — 日本" >> /tmp/リリース.log
+    $ echo "steg 60 — 日本" >> /tmp/リリース.log
+    $ echo "steg 61 — 日本" >> /tmp/リリース.log
+    $ echo "steg 62 — 日本" >> /tmp/リリース.log
+    $ echo "steg 63 — 日本" >> /tmp/リリース.log
+    $ echo "steg 64 — 日本" >> /tmp/リリース.log
+    $ echo "steg 65 — 日本" >> /tmp/リリース.log
+    $ echo "steg 66 — 日本" >> /tmp/リリース.log
+    $ echo "steg 67 — 日本" >> /tmp/リリース.log
+    $ echo "steg 68 — 日本" >> /tmp/リリース.log
+    $ echo "steg 69 — 日本" >> /tmp/リリース.log
+    $ echo "steg 70 — 日本" >> /tmp/リリース.log
+    $ echo "steg 71 — 日本" >> /tmp/リリース.log
+    $ echo "steg 72 — 日本" >> /tmp/リリース.log
+    $ echo "steg 73 — 日本" >> /tmp/リリース.log
+    $ echo "steg 74 — 日本" >> /tmp/リリース.log
+    $ echo "steg 75 — 日本" >> /tmp/リリース.log
+    $ echo "steg 76 — 日本" >> /tmp/リリース.log
+    $ echo "steg 77 — 日本" >> /tmp/リリース.log
+    $ echo "steg 78 — 日本" >> /tmp/リリース.log
+    $ echo "steg 79 — 日本" >> /tmp/リリース.log
+    $ echo "steg 80 — 日本" >> /tmp/リリース.log
+    $ echo "steg 81 — 日本" >> /tmp/リリース.log
+    $ echo "steg 82 — 日本" >> /tmp/リリース.log
+    $ echo "steg 83 — 日本" >> /tmp/リリース.log
+    $ echo "steg 84 — 日本" >> /tmp/リリース.log
+    $ echo "steg 85 — 日本" >> /tmp/リリース.log
+    $ echo "steg 86 — 日本" >> /tmp/リリース.log
+    $ echo "steg 87 — 日本" >> /tmp/リリース.log
+    $ echo "steg 88 — 日本" >> /tmp/リリース.log
+    $ echo "steg 89 — 日本" >> /tmp/リリース.log
+    $ echo "steg 90 — 日本" >> /tmp/リリース.log
+    $ echo "steg 91 — 日本" >> /tmp/リリース.log
+    $ echo "steg 92 — 日本" >> /tmp/リリース.log
+    $ echo "steg 93 — 日本" >> /tmp/リリース.log
+    $ echo "steg 94 — 日本" >> /tmp/リリース.log
+    $ echo "steg 95 — 日本" >> /tmp/リリース.log
+    $ echo "steg 96 — 日本" >> /tmp/リリース.log
+    $ echo "steg 97 — 日本" >> /tmp/リリース.log
+    $ echo "steg 98 — 日本" >> /tmp/リリース.log
+    $ echo "steg 99 — 日本" >> /tmp/リリース.log
+    $ echo "steg 100 — 日本" >> /tmp/リリース.log
+  }
+  inner()
+  $ echo "steg 0 — 日本" >> /tmp/リリース.log
+  $ echo "steg 1 — 日本" >> /tmp/リリース.log
+  $ echo "steg 2 — 日本" >> /tmp/リリース.log
+  $ echo "steg 3 — 日本" >> /tmp/リリース.log
+  $ echo "steg 4 — 日本" >> /tmp/リリース.log
+  $ echo "steg 5 — 日本" >> /tmp/リリース.log
+  $ echo "steg 6 — 日本" >> /tmp/リリース.log
+  $ echo "steg 7 — 日本" >> /tmp/リリース.log
+  $ echo "steg 8 — 日本" >> /tmp/リリース.log
+  $ echo "steg 9 — 日本" >> /tmp/リリース.log
+  $ echo "steg 10 — 日本" >> /tmp/リリース.log
+  $ echo "steg 11 — 日本" >> /tmp/リリース.log
+  $ echo "steg 12 — 日本" >> /tmp/リリース.log
+  $ echo "steg 13 — 日本" >> /tmp/リリース.log
+  $ echo "steg 14 — 日本" >> /tmp/リリース.log
+  $ echo "steg 15 — 日本" >> /tmp/リリース.log
+  $ echo "steg 16 — 日本" >> /tmp/リリース.log
+  $ echo "steg 17 — 日本" >> /tmp/リリース.log
+  $ echo "steg 18 — 日本" >> /tmp/リリース.log
+  $ echo "steg 19 — 日本" >> /tmp/リリース.log
+  $ echo "steg 20 — 日本" >> /tmp/リリース.log
+  $ echo "steg 21 — 日本" >> /tmp/リリース.log
+  $ echo "steg 22 — 日本" >> /tmp/リリース.log
+  $ echo "steg 23 — 日本" >> /tmp/リリース.log
+  $ echo "steg 24 — 日本" >> /tmp/リリース.log
+  $ echo "steg 25 — 日本" >> /tmp/リリース.log
+  $ echo "steg 26 — 日本" >> /tmp/リリース.log
+  $ echo "steg 27 — 日本" >> /tmp/リリース.log
+}
+
+prompted :: proc(tag: str) -> str {
+  $ echo "steg 0 — 日本" >> /tmp/リリース.log
+  $ echo "steg 1 — 日本" >> /tmp/リリース.log
+  $ echo "steg 2 — 日本" >> /tmp/リリース.log
+  $ echo "steg 3 — 日本" >> /tmp/リリース.log
+  $ echo "steg 4 — 日本" >> /tmp/リリース.log
+  $ echo "steg 5 — 日本" >> /tmp/リリース.log
+  $ echo "steg 6 — 日本" >> /tmp/リリース.log
+  $ echo "steg 7 — 日本" >> /tmp/リリース.log
+  $ echo "steg 8 — 日本" >> /tmp/リリース.log
+  $ echo "steg 9 — 日本" >> /tmp/リリース.log
+  $ echo "steg 10 — 日本" >> /tmp/リリース.log
+  $ echo "steg 11 — 日本" >> /tmp/リリース.log
+  $ echo "steg 12 — 日本" >> /tmp/リリース.log
+  $ echo "steg 13 — 日本" >> /tmp/リリース.log
+  $ echo "steg 14 — 日本" >> /tmp/リリース.log
+  $ echo "steg 15 — 日本" >> /tmp/リリース.log
+  $ echo "steg 16 — 日本" >> /tmp/リリース.log
+  $ echo "steg 17 — 日本" >> /tmp/リリース.log
+  $ echo "steg 18 — 日本" >> /tmp/リリース.log
+  $ echo "steg 19 — 日本" >> /tmp/リリース.log
+  $ echo "steg 20 — 日本" >> /tmp/リリース.log
+  $ echo "steg 21 — 日本" >> /tmp/リリース.log
+  $ echo "steg 22 — 日本" >> /tmp/リリース.log
+  $ echo "steg 23 — 日本" >> /tmp/リリース.log
+  $ echo "steg 24 — 日本" >> /tmp/リリース.log
+  $ echo "steg 25 — 日本" >> /tmp/リリース.log
+  $ echo "steg 26 — 日本" >> /tmp/リリース.log
+  $ echo "steg 27 — 日本" >> /tmp/リリース.log
+  $ echo "steg 28 — 日本" >> /tmp/リリース.log
+  $ echo "steg 29 — 日本" >> /tmp/リリース.log
+  $ echo "steg 30 — 日本" >> /tmp/リリース.log
+  $ echo "steg 31 — 日本" >> /tmp/リリース.log
+  $ echo "steg 32 — 日本" >> /tmp/リリース.log
+  $ echo "steg 33 — 日本" >> /tmp/リリース.log
+  $ echo "steg 34 — 日本" >> /tmp/リリース.log
+  `
+    Läs diffen och svara kort, punkt 0: #{tag}
+    Läs diffen och svara kort, punkt 1: #{tag}
+    Läs diffen och svara kort, punkt 2: #{tag}
+    Läs diffen och svara kort, punkt 3: #{tag}
+    Läs diffen och svara kort, punkt 4: #{tag}
+    Läs diffen och svara kort, punkt 5: #{tag}
+    Läs diffen och svara kort, punkt 6: #{tag}
+    Läs diffen och svara kort, punkt 7: #{tag}
+    Läs diffen och svara kort, punkt 8: #{tag}
+    Läs diffen och svara kort, punkt 9: #{tag}
+    Läs diffen och svara kort, punkt 10: #{tag}
+    Läs diffen och svara kort, punkt 11: #{tag}
+    Läs diffen och svara kort, punkt 12: #{tag}
+    Läs diffen och svara kort, punkt 13: #{tag}
+    Läs diffen och svara kort, punkt 14: #{tag}
+    Läs diffen och svara kort, punkt 15: #{tag}
+    Läs diffen och svara kort, punkt 16: #{tag}
+    Läs diffen och svara kort, punkt 17: #{tag}
+    Läs diffen och svara kort, punkt 18: #{tag}
+    Läs diffen och svara kort, punkt 19: #{tag}
+    Läs diffen och svara kort, punkt 20: #{tag}
+    Läs diffen och svara kort, punkt 21: #{tag}
+    Läs diffen och svara kort, punkt 22: #{tag}
+    Läs diffen och svara kort, punkt 23: #{tag}
+    Läs diffen och svara kort, punkt 24: #{tag}
+    Läs diffen och svara kort, punkt 25: #{tag}
+    Läs diffen och svara kort, punkt 26: #{tag}
+    Läs diffen och svara kort, punkt 27: #{tag}
+    Läs diffen och svara kort, punkt 28: #{tag}
+    Läs diffen och svara kort, punkt 29: #{tag}
+    Läs diffen och svara kort, punkt 30: #{tag}
+    Läs diffen och svara kort, punkt 31: #{tag}
+    Läs diffen och svara kort, punkt 32: #{tag}
+    Läs diffen och svara kort, punkt 33: #{tag}
+    Läs diffen och svara kort, punkt 34: #{tag}
+    Läs diffen och svara kort, punkt 35: #{tag}
+    Läs diffen och svara kort, punkt 36: #{tag}
+    Läs diffen och svara kort, punkt 37: #{tag}
+    Läs diffen och svara kort, punkt 38: #{tag}
+    Läs diffen och svara kort, punkt 39: #{tag}
+    Läs diffen och svara kort, punkt 40: #{tag}
+    Läs diffen och svara kort, punkt 41: #{tag}
+    Läs diffen och svara kort, punkt 42: #{tag}
+    Läs diffen och svara kort, punkt 43: #{tag}
+    Läs diffen och svara kort, punkt 44: #{tag}
+    Läs diffen och svara kort, punkt 45: #{tag}
+    Läs diffen och svara kort, punkt 46: #{tag}
+    Läs diffen och svara kort, punkt 47: #{tag}
+    Läs diffen och svara kort, punkt 48: #{tag}
+    Läs diffen och svara kort, punkt 49: #{tag}
+    Läs diffen och svara kort, punkt 50: #{tag}
+    Läs diffen och svara kort, punkt 51: #{tag}
+    Läs diffen och svara kort, punkt 52: #{tag}
+    Läs diffen och svara kort, punkt 53: #{tag}
+    Läs diffen och svara kort, punkt 54: #{tag}
+    Läs diffen och svara kort, punkt 55: #{tag}
+    Läs diffen och svara kort, punkt 56: #{tag}
+    Läs diffen och svara kort, punkt 57: #{tag}
+    Läs diffen och svara kort, punkt 58: #{tag}
+    Läs diffen och svara kort, punkt 59: #{tag}
+    Läs diffen och svara kort, punkt 60: #{tag}
+    Läs diffen och svara kort, punkt 61: #{tag}
+    Läs diffen och svara kort, punkt 62: #{tag}
+    Läs diffen och svara kort, punkt 63: #{tag}
+    Läs diffen och svara kort, punkt 64: #{tag}
+    Läs diffen och svara kort, punkt 65: #{tag}
+    Läs diffen och svara kort, punkt 66: #{tag}
+    Läs diffen och svara kort, punkt 67: #{tag}
+    Läs diffen och svara kort, punkt 68: #{tag}
+    Läs diffen och svara kort, punkt 69: #{tag}
+    Läs diffen och svara kort, punkt 70: #{tag}
+    Läs diffen och svara kort, punkt 71: #{tag}
+    Läs diffen och svara kort, punkt 72: #{tag}
+    Läs diffen och svara kort, punkt 73: #{tag}
+    Läs diffen och svara kort, punkt 74: #{tag}
+    Läs diffen och svara kort, punkt 75: #{tag}
+    Läs diffen och svara kort, punkt 76: #{tag}
+    Läs diffen och svara kort, punkt 77: #{tag}
+    Läs diffen och svara kort, punkt 78: #{tag}
+    Läs diffen och svara kort, punkt 79: #{tag}
+    Läs diffen och svara kort, punkt 80: #{tag}
+    Läs diffen och svara kort, punkt 81: #{tag}
+    Läs diffen och svara kort, punkt 82: #{tag}
+    Läs diffen och svara kort, punkt 83: #{tag}
+    Läs diffen och svara kort, punkt 84: #{tag}
+    Läs diffen och svara kort, punkt 85: #{tag}
+    Läs diffen och svara kort, punkt 86: #{tag}
+    Läs diffen och svara kort, punkt 87: #{tag}
+    Läs diffen och svara kort, punkt 88: #{tag}
+    Läs diffen och svara kort, punkt 89: #{tag}
+  `
+}
+
+notes :: service(manual) {
+  on_run proc(run: afkd.Run) { // warning: `on_run` is 101 lines long, and a proc reads best at 100 or fewer // hint: split it into procs that each do one step
+    exactly()
+    over()
+    spaced()
+    outer()
+    _ = prompted("v1.4")
+    $ echo "run 0 — 日本" >> /tmp/リリース.log
+    $ echo "run 1 — 日本" >> /tmp/リリース.log
+    $ echo "run 2 — 日本" >> /tmp/リリース.log
+    $ echo "run 3 — 日本" >> /tmp/リリース.log
+    $ echo "run 4 — 日本" >> /tmp/リリース.log
+    $ echo "run 5 — 日本" >> /tmp/リリース.log
+    $ echo "run 6 — 日本" >> /tmp/リリース.log
+    $ echo "run 7 — 日本" >> /tmp/リリース.log
+    $ echo "run 8 — 日本" >> /tmp/リリース.log
+    $ echo "run 9 — 日本" >> /tmp/リリース.log
+    $ echo "run 10 — 日本" >> /tmp/リリース.log
+    $ echo "run 11 — 日本" >> /tmp/リリース.log
+    $ echo "run 12 — 日本" >> /tmp/リリース.log
+    $ echo "run 13 — 日本" >> /tmp/リリース.log
+    $ echo "run 14 — 日本" >> /tmp/リリース.log
+    $ echo "run 15 — 日本" >> /tmp/リリース.log
+    $ echo "run 16 — 日本" >> /tmp/リリース.log
+    $ echo "run 17 — 日本" >> /tmp/リリース.log
+    $ echo "run 18 — 日本" >> /tmp/リリース.log
+    $ echo "run 19 — 日本" >> /tmp/リリース.log
+    $ echo "run 20 — 日本" >> /tmp/リリース.log
+    $ echo "run 21 — 日本" >> /tmp/リリース.log
+    $ echo "run 22 — 日本" >> /tmp/リリース.log
+    $ echo "run 23 — 日本" >> /tmp/リリース.log
+    $ echo "run 24 — 日本" >> /tmp/リリース.log
+    $ echo "run 25 — 日本" >> /tmp/リリース.log
+    $ echo "run 26 — 日本" >> /tmp/リリース.log
+    $ echo "run 27 — 日本" >> /tmp/リリース.log
+    $ echo "run 28 — 日本" >> /tmp/リリース.log
+    $ echo "run 29 — 日本" >> /tmp/リリース.log
+    $ echo "run 30 — 日本" >> /tmp/リリース.log
+    $ echo "run 31 — 日本" >> /tmp/リリース.log
+    $ echo "run 32 — 日本" >> /tmp/リリース.log
+    $ echo "run 33 — 日本" >> /tmp/リリース.log
+    $ echo "run 34 — 日本" >> /tmp/リリース.log
+    $ echo "run 35 — 日本" >> /tmp/リリース.log
+    $ echo "run 36 — 日本" >> /tmp/リリース.log
+    $ echo "run 37 — 日本" >> /tmp/リリース.log
+    $ echo "run 38 — 日本" >> /tmp/リリース.log
+    $ echo "run 39 — 日本" >> /tmp/リリース.log
+    $ echo "run 40 — 日本" >> /tmp/リリース.log
+    $ echo "run 41 — 日本" >> /tmp/リリース.log
+    $ echo "run 42 — 日本" >> /tmp/リリース.log
+    $ echo "run 43 — 日本" >> /tmp/リリース.log
+    $ echo "run 44 — 日本" >> /tmp/リリース.log
+    $ echo "run 45 — 日本" >> /tmp/リリース.log
+    $ echo "run 46 — 日本" >> /tmp/リリース.log
+    $ echo "run 47 — 日本" >> /tmp/リリース.log
+    $ echo "run 48 — 日本" >> /tmp/リリース.log
+    $ echo "run 49 — 日本" >> /tmp/リリース.log
+    $ echo "run 50 — 日本" >> /tmp/リリース.log
+    $ echo "run 51 — 日本" >> /tmp/リリース.log
+    $ echo "run 52 — 日本" >> /tmp/リリース.log
+    $ echo "run 53 — 日本" >> /tmp/リリース.log
+    $ echo "run 54 — 日本" >> /tmp/リリース.log
+    $ echo "run 55 — 日本" >> /tmp/リリース.log
+    $ echo "run 56 — 日本" >> /tmp/リリース.log
+    $ echo "run 57 — 日本" >> /tmp/リリース.log
+    $ echo "run 58 — 日本" >> /tmp/リリース.log
+    $ echo "run 59 — 日本" >> /tmp/リリース.log
+    $ echo "run 60 — 日本" >> /tmp/リリース.log
+    $ echo "run 61 — 日本" >> /tmp/リリース.log
+    $ echo "run 62 — 日本" >> /tmp/リリース.log
+    $ echo "run 63 — 日本" >> /tmp/リリース.log
+    $ echo "run 64 — 日本" >> /tmp/リリース.log
+    $ echo "run 65 — 日本" >> /tmp/リリース.log
+    $ echo "run 66 — 日本" >> /tmp/リリース.log
+    $ echo "run 67 — 日本" >> /tmp/リリース.log
+    $ echo "run 68 — 日本" >> /tmp/リリース.log
+    $ echo "run 69 — 日本" >> /tmp/リリース.log
+    $ echo "run 70 — 日本" >> /tmp/リリース.log
+    $ echo "run 71 — 日本" >> /tmp/リリース.log
+    $ echo "run 72 — 日本" >> /tmp/リリース.log
+    $ echo "run 73 — 日本" >> /tmp/リリース.log
+    $ echo "run 74 — 日本" >> /tmp/リリース.log
+    $ echo "run 75 — 日本" >> /tmp/リリース.log
+    $ echo "run 76 — 日本" >> /tmp/リリース.log
+    $ echo "run 77 — 日本" >> /tmp/リリース.log
+    $ echo "run 78 — 日本" >> /tmp/リリース.log
+    $ echo "run 79 — 日本" >> /tmp/リリース.log
+    $ echo "run 80 — 日本" >> /tmp/リリース.log
+    $ echo "run 81 — 日本" >> /tmp/リリース.log
+    $ echo "run 82 — 日本" >> /tmp/リリース.log
+    $ echo "run 83 — 日本" >> /tmp/リリース.log
+    $ echo "run 84 — 日本" >> /tmp/リリース.log
+    $ echo "run 85 — 日本" >> /tmp/リリース.log
+    $ echo "run 86 — 日本" >> /tmp/リリース.log
+    $ echo "run 87 — 日本" >> /tmp/リリース.log
+    $ echo "run 88 — 日本" >> /tmp/リリース.log
+    $ echo "run 89 — 日本" >> /tmp/リリース.log
+    $ echo "run 90 — 日本" >> /tmp/リリース.log
+    $ echo "run 91 — 日本" >> /tmp/リリース.log
+    $ echo "run 92 — 日本" >> /tmp/リリース.log
+    $ echo "run 93 — 日本" >> /tmp/リリース.log
+    $ echo "run 94 — 日本" >> /tmp/リリース.log
+    $ echo "run 95 — 日本" >> /tmp/リリース.log
+  }
+}

@@ -1937,6 +1937,34 @@ fn no_repo_afk_file_or_fence_takes_more_than_three_positionals() {
 }
 
 #[test]
+fn no_repo_afk_file_or_fence_has_a_proc_over_100_lines() {
+    // No fence, example, gallery lesson or fixture holds a proc or a slot whose body runs past
+    // 100 lines of code (lang-v2 §18.3): what a reader copies passes `afkd lint`. A proc of
+    // 101, checked the same way, is found, so the scan is not vacuous.
+    fn too_long(diagnostic: &afkd_lang::Diagnostic) -> bool {
+        diagnostic.lint == Some(afkd_lang::Lint::TooManyLines)
+    }
+    let steps = (0..101).fold(String::new(), |mut text, i| {
+        let _ = writeln!(text, "  $ echo \"steg {i}: #{{tag}} — 日本\"");
+        text
+    });
+    let long = fence::Input::Block {
+        shape: Shape::Complete,
+        source: format!("deploy :: proc(tag: str) {{\n{steps}}}\n"),
+    };
+    let found = found_in_process("long.afk", &long, &in_process_plugins(), too_long);
+    assert_eq!(found.len(), 1, "a proc of 101 lines is found: {found:?}");
+
+    let over = found_in_repo(too_long);
+    assert!(
+        over.is_empty(),
+        "{} proc(s) run past 100 lines: split each into procs that each do one step:\n\n{}",
+        over.len(),
+        over.join("\n")
+    );
+}
+
+#[test]
 fn every_conf_fence_is_in_afkd_fmt_style() {
     // The formatting leg of the snippet gate: every validated fence of every snippet page
     // is exactly what `afkd fmt` prints for it, formatted in the frame its shape is checked

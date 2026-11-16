@@ -146,6 +146,7 @@ fn display(dir: &Path, path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
     use std::path::PathBuf;
 
     use super::*;
@@ -349,6 +350,86 @@ docs :: service(fswatch) {
             found[0]
                 .rendered
                 .ends_with("  hint: make the rest named-only with ~, or pass them as one struct\n"),
+            "{}",
+            found[0].rendered
+        );
+    }
+
+    #[test]
+    fn too_many_lines_counts_the_code_lines_of_a_proc() {
+        // Each proc a case of its own: 100 lines of code pass and 101 do not; blank and
+        // comment lines past 100 are not counted; a local proc over the cap is found, and its
+        // lines count toward the proc around it too; a 90-line prompt counts as one line.
+        let steps = |count: usize, indent: &str| -> String {
+            (0..count).fold(String::new(), |mut text, i| {
+                let _ = writeln!(
+                    text,
+                    "{indent}$ echo \"steg {i} — 日本\" >> /tmp/リリース.log"
+                );
+                text
+            })
+        };
+        let mut spaced = String::new();
+        for i in 0..100 {
+            let _ = writeln!(spaced, "  $ echo \"steg {i}\"");
+            if i % 5 == 0 {
+                spaced.push('\n');
+            }
+            if i % 10 == 0 {
+                spaced.push_str("  // the next step ships, 次のステップ\n");
+            }
+        }
+        spaced.push_str(
+            "  /*\n    held back until the mirror is up:\n    $ cp -r /srv /mnt\n  \
+                         */\n\n",
+        );
+        let prompt = (0..90).fold(String::new(), |mut text, i| {
+            let _ = writeln!(text, "    Läs diffen och svara kort, punkt {i}: #{{tag}}");
+            text
+        });
+        let text = format!(
+            "exactly :: proc() {{\n{}}}\n\n\
+             over :: proc() {{\n{}}}\n\n\
+             spaced :: proc() {{\n{spaced}}}\n\n\
+             outer :: proc() {{\n{}  inner :: proc() {{\n{}  }}\n  inner()\n{}}}\n\n\
+             prompted :: proc(tag: str) -> str {{\n{}  `\n{prompt}  `\n}}\n",
+            steps(100, "  "),
+            steps(101, "  "),
+            steps(30, "  "),
+            steps(101, "    "),
+            steps(28, "  "),
+            steps(35, "  "),
+        );
+        let line_of = |name: &str| {
+            1 + text
+                .lines()
+                .position(|line| line.trim_start().starts_with(&format!("{name} :: proc(")))
+                .unwrap()
+        };
+        let (_home, root) = write_tree(&[("daemon.afk", text.as_str())]);
+        let found = lint(&root);
+        let message = |name: &str, col: usize, lines: usize| {
+            format!(
+                "daemon.afk:{}:{col}: warning: too-many-lines: `{name}` is {lines} lines long, \
+                 and a proc reads best at 100 or fewer",
+                line_of(name)
+            )
+        };
+        // The outer proc's 162: 30 steps, the local proc's 101 and its two brace lines, the
+        // call and 28 steps.
+        assert_eq!(
+            headlines(&found),
+            vec![
+                ("too-many-lines", &*message("over", 1, 101)),
+                ("too-many-lines", &*message("outer", 1, 162)),
+                ("too-many-lines", &*message("inner", 3, 101)),
+            ],
+            "{found:?}"
+        );
+        assert!(
+            found[0]
+                .rendered
+                .ends_with("  hint: split it into procs that each do one step\n"),
             "{}",
             found[0].rendered
         );
