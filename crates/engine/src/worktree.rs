@@ -40,15 +40,22 @@ impl BackingStore {
 /// An isolated working copy produced by [`Worktrees::create`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
+    repo: PathBuf,
     path: PathBuf,
     branch: String,
     backing_store: BackingStore,
 }
 
 impl Worktree {
-    /// Builds a worktree handle rooted at `path` on `branch`, with an empty backing store.
-    pub fn new(path: impl Into<PathBuf>, branch: impl Into<String>) -> Self {
+    /// Builds a handle on a copy of the repository at `repo`, rooted at `path` on `branch`, with
+    /// an empty backing store.
+    pub fn new(
+        repo: impl Into<PathBuf>,
+        path: impl Into<PathBuf>,
+        branch: impl Into<String>,
+    ) -> Self {
         Self {
+            repo: repo.into(),
             path: path.into(),
             branch: branch.into(),
             backing_store: BackingStore::default(),
@@ -60,6 +67,12 @@ impl Worktree {
     pub fn with_backing_store(mut self, backing_store: BackingStore) -> Self {
         self.backing_store = backing_store;
         self
+    }
+
+    /// The repository the copy was cut in, where its teardown removes it and its branch.
+    #[must_use]
+    pub fn repo(&self) -> &Path {
+        &self.repo
     }
 
     /// The directory the copy lives in, the run's working dir while the body runs.
@@ -104,13 +117,20 @@ impl WorktreeError {
 /// Creates and tears down isolated working copies (real impl: `git worktree`).
 pub trait Worktrees {
     /// Cuts a fresh private copy off `from` on a per-run branch named from
-    /// `token` (resetting an existing same-named branch rather than colliding).
+    /// `token` (resetting an existing same-named branch rather than colliding), in the
+    /// repository at `repo`, or in the adapter's own when `repo` is `None`.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorktreeError`] when the copy or its branch cannot be made.
-    fn create(&self, from: &str, token: &RunToken) -> Result<Worktree, WorktreeError>;
-    /// Removes a copy and deletes its branch. Best-effort: never throws and never
-    /// masks the body's outcome.
+    /// Returns a [`WorktreeError`] when the copy or its branch cannot be made, a `repo` that
+    /// is no checkout among the reasons.
+    fn create(
+        &self,
+        from: &str,
+        repo: Option<&Path>,
+        token: &RunToken,
+    ) -> Result<Worktree, WorktreeError>;
+    /// Removes a copy and deletes its branch, in the repository it was cut in. Best-effort:
+    /// never throws and never masks the body's outcome.
     fn teardown(&self, worktree: Worktree);
 }

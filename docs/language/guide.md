@@ -1698,6 +1698,23 @@ with git.worktree("HEAD") {
 - At teardown the worktree is removed and its branch deleted, however the block ended. The pushed branch stays on `origin`.
 - A `with` is a value too, its block's last line, given once the teardown has run: `version := with git.worktree("origin/main") { fs.read_file("VERSION") ?? "" }` reads the file in the worktree and keeps the text after it is gone.
 
+`repo=` names another checkout. Here the run cuts a worktree of the plugins' repository inside its own, so the build and the bump each work on a copy:
+
+<!-- validate: steps -->
+```afk
+with git.worktree("HEAD") {
+  $ cargo build --release
+  with git.worktree("origin/main", repo="/srv/afkd-plugins") {
+    $ ./bump-afkd.sh
+    $ git commit --all --message "chore: build against this afkd"
+    $ git push origin HEAD:refs/heads/main
+  }
+}
+```
+
+- `with git.worktree(rev, repo=dir)` cuts the worktree from the repository at `dir`, under that repository's `.afkd/worktrees/`, and leaves the current directory's repository as it is. At teardown it is removed from there. So it can stand inside a worktree of the run's own, as above: each is cut and removed in its own repository.
+- Every other `git` call but `git.clone` takes `repo` too, as in `git.is_clean(repo="/srv/afkd-plugins")`. A relative path starts at the current directory, and one that is no checkout gives git's own error.
+
 A `with git.worktree` inside another one cannot cut its worktree, and fails the run. Each branch of a `parallel` (chapter 9) can cut one of its own.
 
 Full rules: [`with`](reference.md#412-with), [`git`](reference.md#144-git).

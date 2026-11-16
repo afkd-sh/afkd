@@ -2456,6 +2456,408 @@ main :: proc(args: list[str]) {
     }
 }
 
+/// Everything `dir`'s repository holds that a git call can change: its refs with their
+/// commits, `HEAD`, its worktrees and its status, untracked files included.
+fn repo_state(dir: &Path) -> String {
+    let refs = git_in(dir, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+    let head = git_in(dir, &["symbolic-ref", "HEAD"]);
+    let sha = git_in(dir, &["rev-parse", "HEAD"]);
+    let worktrees = git_in(dir, &["worktree", "list", "--porcelain"]);
+    let status = git_in(dir, &["status", "--porcelain", "--untracked-files=all"]);
+    format!("{refs}{head}{sha}{worktrees}{status}")
+}
+
+/// Starts a rebase onto `onto` in `dir` that stops on a conflict, as a `$ git rebase` would.
+fn stopped_rebase(dir: &Path, onto: &str) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "rebase", onto])
+        .output()
+        .expect("run git rebase");
+    assert!(
+        !out.status.success(),
+        "the rebase was to stop on its conflict"
+    );
+}
+
+#[test]
+fn git_calls_act_on_the_checkout_repo_names() {
+    // From one checkout, `here`, a script reads and writes another, `there`, beside it by a
+    // relative path with a space, a quote and wide glyphs, and by its absolute path: each
+    // answer is `there`'s, and `here` is left exactly as it was. Then a rebase `there` has in
+    // progress is found through `repo` and left alone.
+    let place = Place::new();
+    let root = place.files.path();
+    let up = root.join("up — 日本.git");
+    git_in(
+        root,
+        &["init", "-q", "--bare", "-b", "main", up.to_str().unwrap()],
+    );
+    git_in(root, &["clone", "-q", up.to_str().unwrap(), "seed"]);
+    let seed = root.join("seed");
+    std::fs::write(seed.join("README.md"), "# plugins\n").unwrap();
+    git_in(&seed, &["add", "."]);
+    git_in(&seed, &["commit", "-q", "-m", "init"]);
+    git_in(&seed, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    git_in(&seed, &["checkout", "-q", "-b", "feat/日本"]);
+    std::fs::write(seed.join("feat — 日本.md"), "機能\n").unwrap();
+    git_in(&seed, &["add", "."]);
+    git_in(&seed, &["commit", "-q", "-m", "feat: 日本"]);
+    git_in(&seed, &["push", "-q", "origin", "feat/日本"]);
+    git_in(&seed, &["checkout", "-q", "-b", "conflict", "main"]);
+    std::fs::write(seed.join("notes — メモ.md"), "another text\n").unwrap();
+    git_in(&seed, &["add", "."]);
+    git_in(&seed, &["commit", "-q", "-m", "conflict"]);
+    git_in(&seed, &["push", "-q", "origin", "conflict"]);
+    let feat = git_in(&up, &["rev-parse", "feat/日本"]).trim().to_owned();
+    let conflict = git_in(&up, &["rev-parse", "conflict"]).trim().to_owned();
+
+    // `there` is on feat/日本, has fetched only that branch, and holds an untracked file.
+    let there = root.join("there — 日本 it's");
+    git_in(
+        root,
+        &[
+            "clone",
+            "-q",
+            "--single-branch",
+            "--branch",
+            "feat/日本",
+            up.to_str().unwrap(),
+            there.to_str().unwrap(),
+        ],
+    );
+    git_in(&there, &["config", "user.name", "t"]);
+    git_in(&there, &["config", "user.email", "t@t.example"]);
+    git_in(
+        &there,
+        &["fetch", "-q", "origin", "main:refs/remotes/origin/main"],
+    );
+    std::fs::write(there.join("notes — メモ.md"), "日本 ✓\n").unwrap();
+
+    // `here` is a checkout of its own on main, clean, with no remote.
+    let here = root.join("here");
+    std::fs::create_dir(&here).unwrap();
+    git_in(&here, &["init", "-q", "-b", "main"]);
+    std::fs::write(here.join("here.md"), "here\n").unwrap();
+    git_in(&here, &["add", "."]);
+    git_in(&here, &["commit", "-q", "-m", "here"]);
+    let before = repo_state(&here);
+
+    let script = place.write(
+        "beside.afk",
+        r#"import "std:git"
+import "std:io"
+
+// Whether a git write worked, or git's message.
+how :: proc(r: result[nil, git.Error]) -> str {
+  match r {
+    .ok(_) => "ok"
+    .err(e) => e.message
+  }
+}
+
+main :: proc(args: list[str]) {
+  there := args[0]
+  abs := args[1]
+  fetched := match git.fetch("origin", "conflict", repo=there) {
+    .ok(_) => "ok"
+    .err(e) => e.message
+  }
+  io.println("» fetch #{fetched} #{git.rev_parse("FETCH_HEAD", repo=there) ?? "?"}")
+  on := git.current_branch(repo=there) ?? nil
+  clean := git.is_clean(repo=there) ?? true
+  sha := git.rev_parse("HEAD", repo=abs) ?? "?"
+  merged := git.is_merged("origin/main", into="HEAD", repo=there) ?? false
+  io.println("» read #{on ?? "detached"} #{clean} #{sha} #{merged}")
+  for f in git.changed_files("origin/main", repo=there) ?? [ ] {
+    io.println("» file #{f}")
+  }
+  staged := how(git.add([ "notes — メモ.md" ], repo=there))
+  committed := how(git.commit("docs: メモ ✓", repo=there))
+  pushed := how(git.push("origin", "HEAD:refs/heads/feat/日本", repo=abs))
+  after := git.is_clean(repo=there) ?? false
+  io.println("» write #{staged} #{committed} #{pushed} #{after}")
+  stopped := git.rebase("FETCH_HEAD", repo=there)
+  if how(stopped) != "ok" {
+    io.println("» stopped #{git.current_branch(repo=there) ?? nil ?? "detached"} #{git.is_clean(repo=there) ?? false}")
+  }
+  moved := how(git.checkout("HEAD~1", repo=there))
+  detached := git.current_branch(repo=there) ?? "?"
+  back := how(git.checkout("feat/日本", repo=there))
+  reset := how(git.reset("HEAD~1", hard=true, repo=abs))
+  io.println("» moved #{moved} #{detached ?? "nil"} #{back} #{reset} #{git.rev_parse("HEAD", repo=there) ?? "?"}")
+}
+"#,
+    );
+    let out = place
+        .command(
+            &here,
+            &[
+                script.to_str().unwrap(),
+                "../there — 日本 it's",
+                there.to_str().unwrap(),
+            ],
+            &[],
+        )
+        .output()
+        .expect("run the script");
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let pushed = git_in(&up, &["rev-parse", "feat/日本"]).trim().to_owned();
+    assert_ne!(pushed, feat, "the commit reached there's upstream");
+    assert_eq!(
+        marked(&out.stdout),
+        [
+            format!("fetch ok {conflict}"),
+            format!("read feat/日本 false {feat} true"),
+            "file feat — 日本.md".to_owned(),
+            "write ok ok ok true".to_owned(),
+            "stopped feat/日本 true".to_owned(),
+            format!("moved ok nil ok ok {feat}"),
+        ],
+        "stdout=\n{stdout}"
+    );
+    assert_eq!(repo_state(&here), before, "here is left as it was");
+    assert!(!here.join(".afkd/worktrees").exists());
+
+    // A rebase `there` has in progress is git's to refuse, and is left as it is.
+    git_in(&there, &["reset", "-q", "--hard", &pushed]);
+    stopped_rebase(&there, &conflict);
+    let merge = there.join(".git/rebase-merge");
+    assert!(merge.is_dir(), "the rebase is in progress");
+    let again = place.write(
+        "again.afk",
+        r#"import "std:git"
+import "std:io"
+
+main :: proc(args: list[str]) {
+  match git.rebase("origin/main", repo=args[0]) {
+    .ok(_) => io.println("» rebased")
+    .err(e) => io.println("» refused #{e.message}")
+  }
+}
+"#,
+    );
+    let out = place
+        .command(
+            &here,
+            &[again.to_str().unwrap(), "../there — 日本 it's"],
+            &[],
+        )
+        .output()
+        .expect("run the rebase script");
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let lines = marked(&out.stdout);
+    assert_eq!(lines.len(), 1, "stdout=\n{stdout}");
+    assert!(
+        lines[0].starts_with("refused exit status 128: fatal: ")
+            && stdout.contains("already a rebase-merge directory"),
+        "stdout=\n{stdout}"
+    );
+    assert!(merge.is_dir(), "the rebase in progress is left alone");
+    git_in(&there, &["rebase", "--abort"]);
+    assert_eq!(repo_state(&here), before, "here is left as it was");
+}
+
+#[test]
+fn git_worktree_cuts_and_removes_a_worktree_of_the_checkout_repo_names() {
+    // From `here`, a script cuts a worktree of its own and, inside it, one of `there` by its
+    // absolute path; then one of `there` by a relative path, as a value. Each of `there` sits
+    // under there's `.afkd/worktrees/` on the run's branch in there, holds there's files, and is
+    // gone with its branch after its block, while `here` holds only its own worktree.
+    let place = Place::new();
+    let root = place.files.path();
+    let here = root.join("here");
+    let there = root.join("there — 日本 it's");
+    for (dir, file) in [(&here, "here.md"), (&there, "there — 日本.md")] {
+        std::fs::create_dir(dir).unwrap();
+        git_in(dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join(file), "そこ ✓\n").unwrap();
+        git_in(dir, &["add", "."]);
+        git_in(dir, &["commit", "-q", "-m", "init"]);
+    }
+    let here_before = repo_state(&here);
+    let there_before = repo_state(&there);
+    let out_dir = root.join("out");
+    std::fs::create_dir(&out_dir).unwrap();
+
+    let script = place.write(
+        "beside.afk",
+        r#"import "std:fs"
+import "std:git"
+import "std:io"
+
+main :: proc(args: list[str]) {
+  there := args[0]
+  here := args[1]
+  out := args[2]
+  with git.worktree("HEAD") {
+    $ pwd > #{out}/outer-pwd
+    with git.worktree("main", repo=there) {
+      $ pwd > #{out}/inner-pwd
+      io.println("» branch #{git.current_branch() ?? nil ?? "detached"}")
+      io.println("» file #{fs.read_file("there — 日本.md") ?? "missing"}")
+      $ git -C #{here} worktree list --porcelain > #{out}/here-worktrees
+      $ git -C #{there} worktree list --porcelain > #{out}/there-worktrees
+    }
+  }
+  read := with git.worktree("main", repo=args[3]) {
+    $ git -C #{here} worktree list --porcelain > #{out}/here-worktrees-plain
+    fs.read_file("there — 日本.md") ?? "missing"
+  }
+  io.println("» relative #{read}")
+}
+"#,
+    );
+    let out = place
+        .command(
+            &here,
+            &[
+                script.to_str().unwrap(),
+                there.to_str().unwrap(),
+                here.to_str().unwrap(),
+                out_dir.to_str().unwrap(),
+                "../there — 日本 it's",
+            ],
+            &[],
+        )
+        .output()
+        .expect("run the script");
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let read = |name: &str| std::fs::read_to_string(out_dir.join(name)).unwrap();
+    let inner = PathBuf::from(read("inner-pwd").trim_end());
+    let token = inner.file_name().unwrap().to_str().unwrap().to_owned();
+    assert_eq!(
+        inner,
+        there.join(".afkd/worktrees/beside").join(&token),
+        "the inner worktree is there's"
+    );
+    let outer = PathBuf::from(read("outer-pwd").trim_end());
+    assert_eq!(outer, here.join(".afkd/worktrees/beside").join(&token));
+    let branch = format!("afkd/run/beside/{token}");
+    assert_eq!(
+        marked(&out.stdout),
+        [
+            format!("branch {branch}"),
+            "file そこ ✓".to_owned(),
+            "relative そこ ✓".to_owned(),
+        ],
+        "stdout=\n{stdout}"
+    );
+    let worktrees = |listing: &str| {
+        listing
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .map(PathBuf::from)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(worktrees(&read("here-worktrees")), [here.clone(), outer]);
+    assert_eq!(worktrees(&read("there-worktrees")), [there.clone(), inner]);
+    assert_eq!(worktrees(&read("here-worktrees-plain")), [here.as_path()]);
+    assert_eq!(
+        repo_state(&there),
+        there_before,
+        "there's worktree and branch are gone"
+    );
+    assert_eq!(repo_state(&here), here_before, "here is left as it was");
+}
+
+#[test]
+fn a_repo_that_is_no_checkout_gives_gits_own_error() {
+    // `repo` naming a plain dir or one that is not there: a read and a write give git's own
+    // message, `fetch` a process error, and a worktree fails the run at its `with`. Nothing is
+    // made in either dir.
+    let place = Place::new();
+    let plain = place.files.path().join("plain — 日本");
+    std::fs::create_dir(&plain).unwrap();
+    let gone = place.files.path().join("gone — 日本");
+    let script = place.write(
+        "nowhere.afk",
+        r#"import "std:git"
+import "std:io"
+
+main :: proc(args: list[str]) {
+  for dir in args {
+    match git.rev_parse("HEAD", repo=dir) {
+      .ok(sha) => io.println("» read #{sha}")
+      .err(e) => io.println("» read #{e.message}")
+    }
+    match git.commit("docs: ✓", repo=dir) {
+      .ok(_) => io.println("» write ok")
+      .err(e) => io.println("» write #{e.message}")
+    }
+    match git.fetch("origin", "main", repo=dir) {
+      .ok(_) => io.println("» fetch ok")
+      .err(e) => io.println("» fetch #{e.code}")
+    }
+  }
+}
+"#,
+    );
+    let out = place.run(&[
+        script.to_str().unwrap(),
+        "plain — 日本",
+        gone.to_str().unwrap(),
+    ]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let lines = marked(&out.stdout);
+    assert_eq!(lines.len(), 6, "stdout=\n{stdout}");
+    for line in &lines[..2] {
+        assert!(
+            line.contains(" exit status 128: fatal: not a git repository"),
+            "{line}\nstdout=\n{stdout}"
+        );
+    }
+    let cannot = format!(
+        " exit status 128: fatal: cannot change to '{}': No such file or directory",
+        gone.display()
+    );
+    for line in &lines[3..5] {
+        assert!(line.ends_with(&cannot), "{line}\nstdout=\n{stdout}");
+    }
+    assert_eq!([&lines[2], &lines[5]], ["fetch 128", "fetch 128"]);
+
+    let cut = place.write(
+        "cut.afk",
+        r#"import "std:git"
+
+main :: proc(args: list[str]) {
+  with git.worktree("main", repo=args[0]) {
+    $ echo never
+  }
+}
+"#,
+    );
+    for (dir, said) in [
+        (
+            "plain — 日本".to_owned(),
+            "fatal: not a git repository".to_owned(),
+        ),
+        (
+            gone.to_str().unwrap().to_owned(),
+            format!("fatal: cannot change to '{}'", gone.display()),
+        ),
+    ] {
+        let out = place.run(&[cut.to_str().unwrap(), &dir]);
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+        assert!(
+            stderr.contains("could not create worktree from 'main': ") && stderr.contains(&said),
+            "stderr=\n{stderr}"
+        );
+        assert!(!text(&out.stdout).contains("never"));
+    }
+    assert_eq!(
+        std::fs::read_dir(&plain).unwrap().count(),
+        0,
+        "nothing made in the plain dir"
+    );
+    assert!(!gone.exists(), "the missing dir stays missing");
+}
+
 #[test]
 fn os_reads_the_platform_the_host_and_the_path() {
     // `os.which` searches the `PATH` a `$` line would: afkd's own, then an `env.vars`

@@ -5633,22 +5633,23 @@ main :: proc(args: list[str]) {
 
 | Signature | Does | At load |
 | --- | --- | --- |
-| `git.fetch(remote: str, ref: str) -> result[afkd.Process_Result, afkd.Process_Error]` | `git fetch <remote> <ref>` | no |
-| `git.is_merged(commit: str, ~into: str) -> result[bool, git.Error]` | whether `commit` is an ancestor of `into` | no |
-| `git.worktree(rev: str) -> afkd.Scope` | a withable: a throwaway worktree cut from `rev` | no |
-| `git.rev_parse(rev: str) -> result[str, git.Error]` | the full hash of the object `rev` names; or the error of why git names none | no |
-| `git.current_branch() -> result[str?, git.Error]` | the branch `HEAD` is on, `nil` on a detached head; or the error of why git cannot tell | no |
-| `git.is_clean() -> result[bool, git.Error]` | whether nothing is staged, unstaged or untracked; or the error of why git cannot tell | no |
-| `git.changed_files(from: str, ~to := "HEAD") -> result[list[str], git.Error]` | the paths that differ between `from` and `to`; or the error of why git cannot compare them | no |
-| `git.checkout(rev: str) -> result[nil, git.Error]` | checks out `rev`: its branch, or a detached head at it | no |
-| `git.reset(rev: str, ~hard := false) -> result[nil, git.Error]` | moves the current branch and the index to `rev`; `hard=true` the working tree too | no |
-| `git.rebase(onto: str) -> result[nil, git.Error]` | replays the current branch's commits onto `onto`; a rebase that stops is aborted | no |
-| `git.add(paths: list[str]) -> result[nil, git.Error]` | stages `paths`, their removals included | no |
-| `git.commit(message: str) -> result[nil, git.Error]` | commits what is staged with `message` | no |
-| `git.push(remote: str, ref: str, ~force := false) -> result[nil, git.Error]` | pushes `ref` to `remote`; `force=true` overwrites what is there | no |
+| `git.fetch(remote: str, ref: str, ~repo: str? = nil) -> result[afkd.Process_Result, afkd.Process_Error]` | `git fetch <remote> <ref>` | no |
+| `git.is_merged(commit: str, ~into: str, ~repo: str? = nil) -> result[bool, git.Error]` | whether `commit` is an ancestor of `into` | no |
+| `git.worktree(rev: str, ~repo: str? = nil) -> afkd.Scope` | a withable: a throwaway worktree cut from `rev` | no |
+| `git.rev_parse(rev: str, ~repo: str? = nil) -> result[str, git.Error]` | the full hash of the object `rev` names; or the error of why git names none | no |
+| `git.current_branch(~repo: str? = nil) -> result[str?, git.Error]` | the branch `HEAD` is on, `nil` on a detached head; or the error of why git cannot tell | no |
+| `git.is_clean(~repo: str? = nil) -> result[bool, git.Error]` | whether nothing is staged, unstaged or untracked; or the error of why git cannot tell | no |
+| `git.changed_files(from: str, ~to := "HEAD", ~repo: str? = nil) -> result[list[str], git.Error]` | the paths that differ between `from` and `to`; or the error of why git cannot compare them | no |
+| `git.checkout(rev: str, ~repo: str? = nil) -> result[nil, git.Error]` | checks out `rev`: its branch, or a detached head at it | no |
+| `git.reset(rev: str, ~hard := false, ~repo: str? = nil) -> result[nil, git.Error]` | moves the current branch and the index to `rev`; `hard=true` the working tree too | no |
+| `git.rebase(onto: str, ~repo: str? = nil) -> result[nil, git.Error]` | replays the current branch's commits onto `onto`; a rebase that stops is aborted | no |
+| `git.add(paths: list[str], ~repo: str? = nil) -> result[nil, git.Error]` | stages `paths`, their removals included | no |
+| `git.commit(message: str, ~repo: str? = nil) -> result[nil, git.Error]` | commits what is staged with `message` | no |
+| `git.push(remote: str, ref: str, ~force := false, ~repo: str? = nil) -> result[nil, git.Error]` | pushes `ref` to `remote`; `force=true` overwrites what is there | no |
 | `git.clone(url: str, dir: str) -> result[nil, git.Error]` | clones `url` into the new directory `dir` | no |
 
-- **Every call but `git.worktree`** runs one git command through `/bin/sh` in the current directory, as `sh` does with its defaults: captured, bounded at 10 minutes, and one command node in the run's tree. Each argument reaches git as one word. Every call but `git.fetch` and `git.is_merged` puts a revision, ref, remote or url after `--end-of-options`, and a path after `--`, so a value that starts with `-` never reaches git as a flag. A command that needs longer, such as a large clone, is a `$` line with options, `$(timeout=1h) git clone …` (§4.10).
+- **Every call but `git.worktree`** runs one git command through `/bin/sh` in the current directory, or in the checkout `repo` names, as `sh` does with its defaults: captured, bounded at 10 minutes, and one command node in the run's tree. Each argument reaches git as one word. Every call but `git.fetch` and `git.is_merged` puts a revision, ref, remote or url after `--end-of-options`, and a path after `--`, so a value that starts with `-` never reaches git as a flag. A command that needs longer, such as a large clone, is a `$` line with options, `$(timeout=1h) git clone …` (§4.10).
+- **`repo`** names the checkout a call acts on, and every call but `git.clone`, which makes one, takes it. `nil`, the default, is the current directory's, and a relative path is resolved against the current directory, so `git.is_clean(repo="../plugins")` reads the checkout beside it. A call given a `repo` runs `git -C <repo>`, so a `repo` that is no checkout fails the call as git fails it, with git's own message: a read or a write gives `.err` of a `git.Error`, `exit status 128: fatal: not a git repository …`, or for a directory that is not there `exit status 128: fatal: cannot change to '<repo>': No such file or directory`; `git.fetch` gives the same as an `afkd.Process_Error`; and `with git.worktree` fails the run at the `with`.
 - **`git.fetch`** gives the result of `git fetch <remote> <ref>` as `sh` does: `.ok` of an `afkd.Process_Result`, or `.err` of an `afkd.Process_Error`.
 - **`git.is_merged`** runs `git merge-base --is-ancestor`, and gives `.ok(true)` when `commit` is reachable from `into` and `.ok(false)` when it is not. `into` is named-only and required.
 - **`git.rev_parse`** runs `git rev-parse --verify`, and gives the full hash of the object `rev` names: the commit of a branch or of `HEAD~1`, and the tag object of an annotated tag. `v1.0^{commit}` names that tag's commit.
@@ -5667,6 +5668,7 @@ main :: proc(args: list[str]) {
 - **`git.clone(url, dir)`** clones into `dir`, relative to the current directory, which must be missing or empty.
 - **Anything else git does** is a `$ git …` line, with options where it needs them (§4.10).
 - **`with git.worktree(rev)`** checks `rev` out into a throwaway worktree of the current directory's repository, under its `.afkd/worktrees/`, on the branch `afkd/run/<identity>/<token>` (§12.7), and moves the current directory into it for the block. A branch of that name left over from a crashed run is reset rather than refused. At teardown the worktree is force-removed and its branch deleted, however the block ended (§4.12).
+- **`with git.worktree(rev, repo=dir)`** cuts the worktree from the repository at `dir` instead, under that repository's `.afkd/worktrees/`, on the same branch name in that repository, and moves the current directory into it. Teardown removes the worktree and its branch from that repository, and the current directory's repository is left as it is. One of another repository may stand inside a `with git.worktree` of the run's own: each is cut and removed in its own repository.
 - A `with git.worktree` inside another, with no `parallel` branch between the two, cannot cut its worktree, and fails the run at the inner `with`. Each `parallel` branch can cut one of its own.
 
 ```afk
@@ -5759,12 +5761,49 @@ changelog :: service(manual) {
 }
 ```
 
+A worktree of a second checkout, cut inside the service's own:
+
+```afk
+import "std:git"
+import "svc:manual"
+
+bump_plugins :: service(manual) {
+  work_dir "/srv/afkd"
+
+  on_run proc(run) {
+    plugins := "/srv/afkd-plugins — 日本"
+    with git.worktree("origin/master") {
+      version := git.rev_parse("HEAD") ?? fail("no HEAD")
+      $ cargo build --release
+      with git.worktree("origin/main", repo=plugins) {
+        $ ./bump-afkd.sh #{version}
+        match git.add([ "." ]) {
+          .ok(_) => { }
+          .err(staged) => fail(staged.message)
+        }
+        match git.commit("chore: build against afkd #{version} ✓") {
+          .ok(_) => { }
+          .err(done) => fail(done.message)
+        }
+        match git.push("origin", "HEAD:refs/heads/main") {
+          .ok(_) => { }
+          .err(pushed) => fail(pushed.message)
+        }
+      }
+    }
+    on := git.current_branch(repo=plugins) ?? nil
+    $ echo the checkout stays on #{on ?? "a detached head"}
+  }
+}
+```
+
 **Errors**
 
 - `a condition is a bool, found result[bool, git.Error]`, for `if git.is_merged(…) { … }`, and `expected str, found result[str, git.Error]` for another read where its value is expected (§2.13). Hint: `read it with match, or give a fallback: git.is_merged(…) ?? …`.
 - `result[bool, git.Error] values cannot be compared`, for `git.is_merged(…) == nil` (§4.13).
 - `missing argument into of git.is_merged`, and `into is named-only` (§3.7).
 - `missing argument rev of git.checkout`, and `hard is named-only`. Hint: `pass it by name: hard=true` (§3.7).
+- `repo is named-only`, for `git.is_clean("../plugins")`. Hint: `pass it by name: repo="../plugins"` (§3.7). `git.clone` takes no `repo`: `git.clone has no parameter "repo"`.
 - `std namespace git has no member "checkuot"`. Hint: `did you mean "checkout"?`, or `its members are fetch, is_merged, worktree, rev_parse, current_branch, is_clean, changed_files, checkout, reset, rebase, add, commit, push and clone`.
 - `an afkd.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }` (§4.12).
 - Warning: `the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used` (§4.2).

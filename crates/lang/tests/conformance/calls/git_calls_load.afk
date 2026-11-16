@@ -2,7 +2,8 @@
 // spec: 14.5, 5.4
 // The reads return a result, read with `match` or `??`, held in a typed local or dropped whole
 // with `_ =`; the writes return a result of `nil` and a `git.Error`, which a typed local
-// holds like any result (§5.4).
+// holds like any result (§5.4). Every call but `clone` takes the checkout it acts on as `repo`,
+// a str, a `str?` or `nil`.
 import "std:git"
 
 ship :: proc(branch: str, notes: list[str]) -> str {
@@ -59,4 +60,24 @@ ship :: proc(branch: str, notes: list[str]) -> str {
     .err(cloned) => fail(cloned.message)
   }
   "#{sha} #{len(files)}"
+}
+
+// Reads and writes the checkout beside this one, and a worktree of it.
+beside :: proc(dir: str?) {
+  plugins := "../plugins — 日本 it's"
+  _ = git.fetch("origin", "main", repo=plugins)
+  merged := git.is_merged("HEAD", into="origin/main", repo=plugins) ?? false
+  sha := git.rev_parse("HEAD", repo=dir) ?? ""
+  on := git.current_branch(repo="/srv/plugins") ?? nil
+  clean := git.is_clean(repo=nil) ?? false
+  files := git.changed_files("origin/main", to="HEAD", repo=plugins) ?? [ ]
+  _ = git.checkout("feat/日本", repo=plugins)
+  _ = git.reset("origin/main", hard=true, repo=plugins)
+  _ = git.rebase("origin/main", repo=plugins)
+  _ = git.add([ "." ], repo=plugins)
+  _ = git.commit("chore: bump ✓", repo=plugins)
+  _ = git.push("origin", "HEAD:refs/heads/main", force=true, repo=plugins)
+  with git.worktree("origin/main", repo=plugins) {
+    $ echo #{sha} #{on ?? "detached"} #{merged} #{clean} #{len(files)}
+  }
 }

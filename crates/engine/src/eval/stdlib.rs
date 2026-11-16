@@ -907,13 +907,7 @@ impl Evaluator<'_, '_> {
             (Some("afkd"), "connect") => {
                 let [endpoint, password] = self.bind(frame, args, ["endpoint", "password"], ctx)?;
                 let endpoint = string(frame, endpoint, "the endpoint")?;
-                let password = match password {
-                    None | Some(Val::Nil) => None,
-                    Some(Val::Str(password)) => Some(password),
-                    Some(other) => {
-                        return Err(frame.fault(expected("the password", "a str or nil", &other)))
-                    }
-                };
+                let password = optional_string(frame, password, "the password")?;
                 Ok(Val::Daemon(Box::new(Daemon::new(endpoint, password))))
             }
             (Some("git"), name) if name != "worktree" => self.git(frame, name, args, ctx),
@@ -1367,6 +1361,19 @@ pub(super) fn string(frame: &Frame, value: Option<Val>, what: &str) -> Result<St
     match value {
         Some(Val::Str(text)) => Ok(text),
         other => Err(frame.fault(expected_opt(what, "a str", other))),
+    }
+}
+
+/// An optional string argument: `None` for one not passed or `nil`.
+pub(super) fn optional_string(
+    frame: &Frame,
+    value: Option<Val>,
+    what: &str,
+) -> Result<Option<String>, Fault> {
+    match value {
+        None | Some(Val::Nil) => Ok(None),
+        Some(Val::Str(text)) => Ok(Some(text)),
+        Some(other) => Err(frame.fault(expected(what, "a str or nil", &other))),
     }
 }
 

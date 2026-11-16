@@ -1,6 +1,7 @@
 //! The real [`Worktrees`] adapter over `git worktree`: each run gets a private checkout
-//! off a base revision on a per-run branch, a leftover branch from a crashed run is reset
-//! rather than colliding, and teardown never throws. All git path knowledge lives here.
+//! off a base revision on a per-run branch, in the adapter's repository or another one the
+//! run names, a leftover branch from a crashed run is reset rather than colliding, and
+//! teardown never throws. All git path knowledge lives here.
 
 use std::ffi::OsString;
 use std::io;
@@ -36,9 +37,10 @@ const CONFIG_SUBPATH: &str = "config";
 /// open a hole.
 const CONFIG_WORKTREE_FILE: &str = "config.worktree";
 
-/// Creates and tears down `git` worktrees under one repository.
+/// Creates and tears down `git` worktrees, under one repository unless a run names another.
 #[derive(Debug)]
 pub struct GitWorktrees {
+    /// The repository a worktree is cut in when the run names none.
     repo: PathBuf,
     process_groups: Arc<ChildProcessGroups>,
     /// The per-service narration channel the real git commands narrate through; `None`
@@ -95,10 +97,10 @@ impl GitWorktrees {
         }
     }
 
-    /// The per-run worktree directory, `.afkd/worktrees/<service>/<token>`, or without the
-    /// service segment when there is no namespace.
-    fn dir_for(&self, token: &RunToken) -> PathBuf {
-        let root = self.repo.join(WORKTREE_DIR);
+    /// The per-run worktree directory in `repo`, `.afkd/worktrees/<service>/<token>`, or
+    /// without the service segment when there is no namespace.
+    fn dir_for(&self, repo: &Path, token: &RunToken) -> PathBuf {
+        let root = repo.join(WORKTREE_DIR);
         match &self.namespace {
             Some(ns) => root.join(ns).join(token.as_str()),
             None => root.join(token.as_str()),
@@ -129,11 +131,11 @@ impl GitWorktrees {
         }
     }
 
-    /// Runs a `git` subcommand in the repo, tracked, returning whether it succeeded, its exit
+    /// Runs a `git` subcommand in `repo`, tracked, returning whether it succeeded, its exit
     /// code and its stderr. Silent: the narrated callers wrap it, and the leftover-clear and
     /// rev-parse queries are not workflow commands worth logging.
-    fn git(&self, token: &str, args: &[&str]) -> (bool, Option<i32>, String) {
-        match self.git_output(token, &self.repo, args) {
+    fn git(&self, token: &str, repo: &Path, args: &[&str]) -> (bool, Option<i32>, String) {
+        match self.git_output(token, repo, args) {
             Ok(out) => (
                 out.status.success(),
                 out.status.code(),
@@ -156,13 +158,13 @@ impl GitWorktrees {
             .output_tracked(token, &spec, &SandboxStack::default())
     }
 
-    /// Runs a real worktree git command with narration, `[RUN] git <args>` then the result,
-    /// without the `-C <repo>` noise. Returns `(ok, stderr)`.
-    fn git_narrated(&self, token: &str, args: &[&str]) -> (bool, String) {
+    /// Runs a real worktree git command in `repo` with narration, `[RUN] git <args>` then the
+    /// result, without the `-C <repo>` noise. Returns `(ok, stderr)`.
+    fn git_narrated(&self, token: &str, repo: &Path, args: &[&str]) -> (bool, String) {
         let rendered = format!("git {}", args.join(" "));
         self.narrate("RUN", &rendered);
         let started = Instant::now();
-        let (ok, code, stderr) = self.git(token, args);
+        let (ok, code, stderr) = self.git(token, repo, args);
         let dur = started.elapsed();
         let tag = if ok { "OK" } else { "ERR" };
         self.narrate(
@@ -234,24 +236,27 @@ impl GitWorktrees {
 }
 
 impl Worktrees for GitWorktrees {
-    fn create(&self, from: &str, token: &RunToken) -> Result<Worktree, WorktreeError> {
+    fn create(
+        &self,
+        from: &str,
+        repo: Option<&Path>,
+        token: &RunToken,
+    ) -> Result<Worktree, WorktreeError> {
+        let repo = repo.unwrap_or(&self.repo);
         let branch = self.branch_for(token);
-        let dir = self.dir_for(token);
+        let dir = self.dir_for(repo, token);
         let dir_arg = path_str(&dir);
         let key = token.as_str();
 
-        // The per-run leaf nests one level under `.afkd/worktrees/`; a failure here surfaces
-        // as the `add` failing.
-        if let Some(parent) = dir.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-
         // Clear a leftover copy from a crashed run; not narrated, since it exits non-zero
         // on every clean run and would look alarming.
-        let _ = self.git(key, &["worktree", "remove", "--force", &dir_arg]);
+        let _ = self.git(key, repo, &["worktree", "remove", "--force", &dir_arg]);
 
+        // `worktree add` makes the copy's leading dirs itself, and only once it has found the
+        // repository, so a `repo` that is no checkout is left as it was.
         let (ok, stderr) = self.git_narrated(
             key,
+            repo,
             &["worktree", "add", "--force", "-B", &branch, &dir_arg, from],
         );
         if ok {
@@ -259,7 +264,7 @@ impl Worktrees for GitWorktrees {
             self.touch_config_worktree(&dir);
             // The copy's backing store, so a confined body can commit past teardown.
             let backing_store = self.backing_store_for(&dir);
-            Ok(Worktree::new(dir, branch).with_backing_store(backing_store))
+            Ok(Worktree::new(repo, dir, branch).with_backing_store(backing_store))
         } else {
             Err(WorktreeError::new(from, stderr))
         }
@@ -268,9 +273,10 @@ impl Worktrees for GitWorktrees {
     fn teardown(&self, worktree: Worktree) {
         // Best-effort, never throws. Untracked: the token is not on the handle, and these
         // short cleanups need no forced-shutdown chase.
+        let repo = worktree.repo();
         let dir = path_str(worktree.path());
-        let _ = self.git_narrated("", &["worktree", "remove", "--force", &dir]);
-        let _ = self.git_narrated("", &["branch", "-D", worktree.branch()]);
+        let _ = self.git_narrated("", repo, &["worktree", "remove", "--force", &dir]);
+        let _ = self.git_narrated("", repo, &["branch", "-D", worktree.branch()]);
     }
 }
 
@@ -332,7 +338,7 @@ mod tests {
         let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
         let token = RunToken::new("abc123");
 
-        let wt = wts.create("main", &token).expect("create worktree");
+        let wt = wts.create("main", None, &token).expect("create worktree");
         assert!(wt.path().exists(), "copy dir exists");
         assert!(wt.path().join("seed.txt").exists(), "copy has the commit");
         assert_eq!(wt.branch(), "afkd/run/abc123");
@@ -391,7 +397,7 @@ mod tests {
         }
 
         // Creating again with the same token resets rather than colliding.
-        let wt2 = wts.create("main", &token).expect("recreate resets");
+        let wt2 = wts.create("main", None, &token).expect("recreate resets");
         assert_eq!(wt2.path(), wt.path());
 
         wts.teardown(wt2);
@@ -440,8 +446,8 @@ mod tests {
         let token = RunToken::new("260722-145032-card-4iCkOmPk-1");
         let raw = token.as_str().to_owned();
 
-        let wt_a = a.create("main", &token).expect("packaged create (a)");
-        let wt_b = b.create("main", &token).expect("packaged create (b)");
+        let wt_a = a.create("main", None, &token).expect("packaged create (a)");
+        let wt_b = b.create("main", None, &token).expect("packaged create (b)");
 
         // The identity is the branch's service segment exactly as written, so the branch
         // is `afkd/run/<service>/<token>`.
@@ -586,7 +592,7 @@ bosse :: service(interval) {
         let mut wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
         wts.set_namespace(Some(develop[1].clone()));
         let wt = wts
-            .create("main", &token)
+            .create("main", None, &token)
             .unwrap_or_else(|e| panic!("an instance copy `{}` must cut a branch: {e}", develop[1]));
         let expected = format!("afkd/run/selfdev.develop.1/{raw}");
         assert_eq!(wt.branch(), expected);
@@ -614,7 +620,7 @@ bosse :: service(interval) {
         let mut pascal = GitWorktrees::new(repo.path(), Arc::clone(&pg));
         pascal.set_namespace(Some("Afkd.Develop".into()));
         let wt = pascal
-            .create("main", &token)
+            .create("main", None, &token)
             .expect("a PascalCase packaged service cuts a branch");
         assert_eq!(wt.branch(), expected);
         assert_check_ref_format(wt.branch());
@@ -627,7 +633,7 @@ bosse :: service(interval) {
         let mut lower = GitWorktrees::new(repo.path(), Arc::clone(&pg));
         lower.set_namespace(Some("afkd.develop".into()));
         let wt = lower
-            .create("main", &token)
+            .create("main", None, &token)
             .expect("the lowercase twin too");
         assert_eq!(wt.branch(), expected);
         lower.teardown(wt);
@@ -637,7 +643,7 @@ bosse :: service(interval) {
         let mut wide = GitWorktrees::new(repo.path(), Arc::clone(&pg));
         wide.set_namespace(Some("MÜNCHEN.Bereitstellung".into()));
         let wt = wide
-            .create("main", &token)
+            .create("main", None, &token)
             .expect("a wide name cuts a branch");
         assert_eq!(
             wt.branch(),
@@ -676,9 +682,94 @@ bosse :: service(interval) {
         let repo = init_repo();
         let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
         let err = wts
-            .create("no-such-rev", &RunToken::new("x"))
+            .create("no-such-rev", None, &RunToken::new("x"))
             .expect_err("bad revision must fault");
         assert_eq!(err.from, "no-such-rev");
+    }
+
+    #[test]
+    fn a_worktree_of_another_repository_is_cut_and_removed_there() {
+        // A create given another repository cuts the copy under that repository's
+        // `.afkd/worktrees/`, on the run's branch in that repository, with that repository's
+        // backing store, and makes nothing in the adapter's own; teardown removes the copy
+        // and the branch from where they were cut.
+        let own = init_repo();
+        let other = init_repo();
+        let mut wts = GitWorktrees::new(own.path(), ChildProcessGroups::new());
+        wts.set_namespace(Some("selfdev.develop".into()));
+        let token = RunToken::new("260722-145032-card-4iCkOmPk-1");
+        let branch = format!("afkd/run/selfdev.develop/{}", token.as_str());
+
+        let wt = wts
+            .create("main", Some(other.path()), &token)
+            .expect("a worktree of the other repository");
+        assert_eq!(wt.repo(), other.path());
+        assert_eq!(
+            wt.path(),
+            other
+                .path()
+                .join(WORKTREE_DIR)
+                .join("selfdev.develop")
+                .join(token.as_str())
+        );
+        assert!(
+            wt.path().join("seed.txt").exists(),
+            "the copy has the commit"
+        );
+        assert_eq!(head_branch(wt.path()), branch);
+        assert!(branch_exists(other.path(), &branch));
+        assert!(
+            !branch_exists(own.path(), &branch),
+            "the adapter's own repository has no such branch"
+        );
+        assert!(
+            !own.path().join(WORKTREE_DIR).exists(),
+            "nothing is cut in the own repository"
+        );
+        let common = std::fs::canonicalize(other.path().join(".git")).unwrap();
+        assert!(
+            wt.backing_store()
+                .read_write
+                .iter()
+                .any(|p| std::fs::canonicalize(p).is_ok_and(|c| c == common)),
+            "the other repository's commondir is granted: {:?}",
+            wt.backing_store()
+        );
+
+        let path = wt.path().to_path_buf();
+        wts.teardown(wt);
+        assert!(!path.exists(), "worktree dir removed: {path:?}");
+        assert!(
+            !branch_exists(other.path(), &branch),
+            "branch deleted where it was cut: {branch}"
+        );
+    }
+
+    #[test]
+    fn a_repository_that_is_no_checkout_is_refused_and_left_as_it_was() {
+        // A plain dir and a missing one are git's to refuse, in git's own words, and neither
+        // gains a `.afkd/` or comes into being.
+        let own = init_repo();
+        let wts = GitWorktrees::new(own.path(), ChildProcessGroups::new());
+        let plain = TempDir::new().unwrap();
+        let gone = plain.path().join("gone — 日本");
+        for (repo, said) in [
+            (plain.path(), "fatal: not a git repository"),
+            (gone.as_path(), "fatal: cannot change to"),
+        ] {
+            let err = wts
+                .create("main", Some(repo), &RunToken::new("x"))
+                .expect_err("no checkout to cut in");
+            assert_eq!(err.from, "main");
+            assert!(err.reason.contains(said), "{err}");
+        }
+        assert_eq!(
+            std::fs::read_dir(plain.path()).unwrap().count(),
+            0,
+            "nothing made in the plain dir"
+        );
+        assert!(!gone.exists(), "the missing dir stays missing");
+        assert!(!own.path().join(WORKTREE_DIR).exists());
     }
 
     #[test]
@@ -698,7 +789,7 @@ bosse :: service(interval) {
         ));
         let token = RunToken::new("narr");
 
-        let wt = wts.create("main", &token).expect("create worktree");
+        let wt = wts.create("main", None, &token).expect("create worktree");
         wts.teardown(wt);
 
         let lines = captured.trimmed();

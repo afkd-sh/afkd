@@ -358,23 +358,33 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("git"), "is_merged"),
-            "git.is_merged(commit: str, ~into: str) -> result[bool, git.Error]"
+            "git.is_merged(commit: str, ~into: str, ~repo: str? = nil) -> result[bool, git.Error]"
         );
         assert_eq!(
             written_as(Some("git"), "changed_files"),
-            "git.changed_files(from: str, ~to := \"HEAD\") -> result[list[str], git.Error]"
+            "git.changed_files(from: str, ~to := \"HEAD\", ~repo: str? = nil) -> \
+             result[list[str], git.Error]"
         );
         assert_eq!(
             written_as(Some("git"), "current_branch"),
-            "git.current_branch() -> result[str?, git.Error]"
+            "git.current_branch(~repo: str? = nil) -> result[str?, git.Error]"
         );
         assert_eq!(
             written_as(Some("git"), "push"),
-            "git.push(remote: str, ref: str, ~force := false) -> result[nil, git.Error]"
+            "git.push(remote: str, ref: str, ~force := false, ~repo: str? = nil) -> \
+             result[nil, git.Error]"
         );
         assert_eq!(
             written_as(Some("git"), "add"),
-            "git.add(paths: list[str]) -> result[nil, git.Error]"
+            "git.add(paths: list[str], ~repo: str? = nil) -> result[nil, git.Error]"
+        );
+        assert_eq!(
+            written_as(Some("git"), "worktree"),
+            "git.worktree(rev: str, ~repo: str? = nil) -> afkd.Scope"
+        );
+        assert_eq!(
+            written_as(Some("git"), "clone"),
+            "git.clone(url: str, dir: str) -> result[nil, git.Error]"
         );
         assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\") -> !");
         assert_eq!(written_as(None, "delete_key"), "delete_key(m, key)");

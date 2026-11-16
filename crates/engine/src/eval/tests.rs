@@ -2785,6 +2785,32 @@ fn a_worktree_scope_moves_the_current_directory_in() {
     assert_eq!(h.closed("origin/master").0, NodeStatus::Ok);
 }
 
+/// A worktree's `repo` reaches the adapter resolved against the current directory: the
+/// service's `work_dir`, or the worktree a `with git.worktree` moved it to; an absolute one as
+/// written, and none at all without one (§14.5).
+#[test]
+fn a_worktree_of_another_checkout_is_cut_where_repo_names_it() {
+    let h = Harness::new(
+        "with git.worktree(\"main\", repo=\"../plugins — 日本 it's\") {\n  sh(\"make\")\n}\nwith git.worktree(\"main\") {\n  with git.worktree(\"origin/main\", repo=\"sub/プラグイン\") {\n    sh(\"bump\")\n  }\n}\nwith git.worktree(\"main\", repo=\"/srv/plugins\") {\n  sh(\"make\")\n}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.worktrees.created(),
+        ["main", "main", "origin/main", "main"]
+    );
+    assert_eq!(
+        h.worktrees.created_in(),
+        [
+            Some(PathBuf::from("/work/../plugins — 日本 it's")),
+            None,
+            Some(PathBuf::from("/wt/run1/sub/プラグイン")),
+            Some(PathBuf::from("/srv/plugins")),
+        ]
+    );
+    assert_eq!(h.worktrees.teardown_count(), 4);
+}
+
 // --- §7.7 `parallel` -------------------------------------------------------------------
 
 /// How long a gated double waits before it gives up, so a regression fails rather
@@ -6808,10 +6834,11 @@ $ printf '%s\n' #{why(e2)} #{why(e5)} #{why(e9)} #{why(e10)} #{why(e11)} #{why(e
             "git checkout --end-of-options 'feat/日本 it'\\''s' --",
             "git reset --end-of-options 'HEAD~1' --",
             "git reset --hard --end-of-options '--hard' --",
-            "git rev-parse --git-path rebase-merge --git-path rebase-apply 2>/dev/null | { IFS= \
-             read -r merge; IFS= read -r apply; started=; test -e \"$merge\" || test -e \
-             \"$apply\" || started=1; git rebase --end-of-options 'origin/feat/日本 it'\\''s' \
-             || { s=$?; test -n \"$started\" && git rebase --abort >/dev/null 2>&1; exit $s; }; }",
+            "git rev-parse --path-format=absolute --git-path rebase-merge --git-path \
+             rebase-apply 2>/dev/null | { IFS= read -r merge; IFS= read -r apply; started=; \
+             test -e \"$merge\" || test -e \"$apply\" || started=1; git rebase \
+             --end-of-options 'origin/feat/日本 it'\\''s' || { s=$?; test -n \"$started\" && \
+             git rebase --abort >/dev/null 2>&1; exit $s; }; }",
             "git add -- 'notes — メモ.md' 'it'\\''s.md' '-n'",
             "git add --",
             "git commit -m 'docs: 日本 ✓\n\nit'\\''s \"quoted\", $HOME and `ls`'",
@@ -6825,6 +6852,71 @@ $ printf '%s\n' #{why(e2)} #{why(e5)} #{why(e9)} #{why(e10)} #{why(e11)} #{why(e
     for call in h.commands.shells() {
         assert_eq!(call.req.timeout, Some(Duration::from_secs(600)));
         assert!(call.req.capture && !call.req.detached && call.req.cwd.is_none());
+        assert_eq!(call.working_dir, PathBuf::from("/work"));
+    }
+}
+
+/// Every git call but `clone` given a `repo` runs its line as `git -C <repo>`, the checkout one
+/// quoted word, relative or absolute as written, so git resolves it against the run's directory
+/// and refuses one that is no checkout itself. The rebase line moves each of its gits there, and
+/// reads the state paths absolute, so a rebase in progress is found in that checkout. A `nil`
+/// `repo`, written or a `str?` local, is the current directory, as a call without one (§14.5).
+#[test]
+fn git_calls_given_a_repo_run_in_that_checkout() {
+    let h = Harness::new(
+        r#"dir := "../plugins — 日本 it's"
+none: str? = nil
+_ = git.fetch("origin", "main", repo=dir)
+_ = git.is_merged("HEAD", into="main", repo=dir)
+_ = git.rev_parse("HEAD", repo=dir)
+_ = git.current_branch(repo=dir)
+_ = git.is_clean(repo="/srv/plugins")
+_ = git.changed_files("main", repo=dir)
+_ = git.checkout("main", repo=dir)
+_ = git.reset("HEAD~1", hard=true, repo=dir)
+_ = git.rebase("main", repo=dir)
+_ = git.add([ "." ], repo=dir)
+_ = git.commit("chore: ✓", repo=dir)
+_ = git.push("origin", "HEAD", force=true, repo=dir)
+_ = git.rev_parse("HEAD", repo=nil)
+_ = git.is_clean(repo=none)"#,
+        "",
+    );
+    let at = "git -C '../plugins — 日本 it'\\''s'";
+    let lines = [
+        format!("{at} fetch 'origin' 'main'"),
+        format!("{at} merge-base --is-ancestor 'HEAD' 'main'"),
+        format!("{at} rev-parse --verify --end-of-options 'HEAD'"),
+        format!("{at} symbolic-ref --quiet HEAD"),
+        "git -C '/srv/plugins' status --porcelain --untracked-files=normal".to_owned(),
+        format!(
+            "{at} -c core.quotePath=false diff --name-only --no-renames --end-of-options 'main' \
+             'HEAD' --"
+        ),
+        format!("{at} checkout --end-of-options 'main' --"),
+        format!("{at} reset --hard --end-of-options 'HEAD~1' --"),
+        format!(
+            "{at} rev-parse --path-format=absolute --git-path rebase-merge --git-path \
+             rebase-apply 2>/dev/null | {{ IFS= read -r merge; IFS= read -r apply; started=; \
+             test -e \"$merge\" || test -e \"$apply\" || started=1; {at} rebase \
+             --end-of-options 'main' || {{ s=$?; test -n \"$started\" && {at} rebase --abort \
+             >/dev/null 2>&1; exit $s; }}; }}"
+        ),
+        format!("{at} add -- '.'"),
+        format!("{at} commit -m 'chore: ✓'"),
+        format!("{at} push --force --end-of-options 'origin' 'HEAD'"),
+        "git rev-parse --verify --end-of-options 'HEAD'".to_owned(),
+        "git status --porcelain --untracked-files=normal".to_owned(),
+    ];
+    for _ in &lines {
+        h.commands.push_shell(ShellOutcome::ok());
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    let shells = h.commands.shells();
+    let cmds: Vec<String> = shells.iter().map(|c| c.req.cmd.label()).collect();
+    assert_eq!(cmds, lines);
+    for call in &shells {
+        assert!(call.req.cwd.is_none(), "{:?}", call.req);
         assert_eq!(call.working_dir, PathBuf::from("/work"));
     }
 }

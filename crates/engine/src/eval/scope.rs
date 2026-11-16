@@ -12,7 +12,7 @@ use afkd_lang::Value;
 
 use super::frame::Frame;
 use super::node::{Flow, Node};
-use super::stdlib::{def, string, write_reason};
+use super::stdlib::{def, optional_string, string, write_reason};
 use super::value::Val;
 use super::{vars, Ctl, Evaluator, Fault, Interpreter};
 use crate::clock::WaitOutcome;
@@ -29,8 +29,9 @@ pub(super) enum Withable {
     Sandbox(String),
     /// `queue(q)`: the lane's identity.
     Queue(String),
-    /// `git.worktree(rev)`: the revision the worktree is cut from.
-    Worktree(String),
+    /// `git.worktree(rev, ~repo)`: the revision the worktree is cut from, and the checkout it
+    /// is cut in as the call wrote it, `None` for the run's own.
+    Worktree { rev: String, repo: Option<String> },
     /// `fs.temp_dir()`.
     TempDir,
     /// `fs.lock(path)`: the path as the call was given it.
@@ -102,7 +103,9 @@ impl Evaluator<'_, '_> {
         let signal = match withable {
             Withable::Sandbox(name) => self.seams.in_sandbox(&name, ctx, run),
             Withable::Queue(lane) => self.seams.in_queue(&lane, ctx, run),
-            Withable::Worktree(rev) => self.seams.in_worktree(&rev, ctx, run),
+            Withable::Worktree { rev, repo } => {
+                self.seams.in_worktree(&rev, repo.as_deref(), ctx, run)
+            }
             Withable::TempDir => self.seams.in_temp_dir(ctx, run),
             Withable::Lock(path) => self.seams.in_lock(&path, ctx, run),
             // Dropping the overlaid context is the teardown.
@@ -151,8 +154,11 @@ impl Evaluator<'_, '_> {
                 ns: Some("git"),
                 name: "worktree",
             } => {
-                let [rev] = self.bind(frame, args, ["rev"], ctx)?;
-                Ok(Withable::Worktree(string(frame, rev, "the revision")?))
+                let [rev, repo] = self.bind(frame, args, ["rev", "repo"], ctx)?;
+                Ok(Withable::Worktree {
+                    rev: string(frame, rev, "the revision")?,
+                    repo: optional_string(frame, repo, "git.worktree's repo")?,
+                })
             }
             Callee::Std {
                 ns: Some("fs"),
@@ -215,19 +221,20 @@ impl Evaluator<'_, '_> {
 }
 
 impl Interpreter<'_> {
-    /// Runs `body` inside a worktree cut from `rev` for `with git.worktree(rev)`
-    /// (lang-v2 §15.2): a `Worktree` node, its narration and teardown. The node closes by
-    /// `body`'s signal; the signal returned is `body`'s, or the fault that kept it from
-    /// running.
+    /// Runs `body` inside a worktree cut from `rev` for `with git.worktree(rev, ~repo)`
+    /// (lang-v2 §15.2), of the checkout at `repo` when it names one: a `Worktree` node, its
+    /// narration and teardown. The node closes by `body`'s signal; the signal returned is
+    /// `body`'s, or the fault that kept it from running.
     pub(super) fn in_worktree(
         &self,
         rev: &str,
+        repo: Option<&str>,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Signal,
     ) -> Signal {
         let node = (NodeKind::Worktree, rev.to_owned(), String::new());
         self.traced(Some(node), ctx, |ctx| {
-            self.worktree_scope(rev, ctx, |inner| Flow::of(body(inner)))
+            self.worktree_scope(rev, repo, ctx, |inner| Flow::of(body(inner)))
         })
         .0
         .signal
@@ -423,6 +430,7 @@ impl Interpreter<'_> {
     fn worktree_scope(
         &self,
         rev: &str,
+        repo: Option<&str>,
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Flow,
     ) -> Flow {
@@ -432,7 +440,9 @@ impl Interpreter<'_> {
         // on the body's context for a confined spawn to reach; otherwise its work is
         // discarded at teardown.
         Self::narrate(ctx, "wt", &format!("enter in_worktree {rev}"));
-        let worktree = match self.worktrees.create(rev, &ctx.run_token) {
+        // A relative checkout starts at the current directory, as a command's path does.
+        let repo = repo.map(|repo| ctx.working_dir.join(repo));
+        let worktree = match self.worktrees.create(rev, repo.as_deref(), &ctx.run_token) {
             Ok(worktree) => worktree,
             Err(err) => return Flow::of(Signal::Fault(err.to_string())),
         };
@@ -529,7 +539,7 @@ mod tests {
         let c = ctx();
         let signal = p
             .interp()
-            .in_worktree("main", &c, |inner| run(&p, "inside", inner));
+            .in_worktree("main", None, &c, |inner| run(&p, "inside", inner));
         assert_eq!(signal, Signal::Proceed);
         assert_eq!(run(&p, "outside", &c), Signal::Proceed);
         let stores = p.commands.backing_stores();
@@ -552,7 +562,7 @@ mod tests {
             SandboxPolicy::new(SettingsTree::default()),
         ));
         let lines = p.narrated(|interp, c| {
-            interp.in_worktree("origin/日本-main", c, |inner| {
+            interp.in_worktree("origin/日本-main", None, c, |inner| {
                 Interpreter::narrate(inner, "OK", "inside");
                 Signal::Proceed
             });
@@ -847,7 +857,7 @@ mod tests {
         let events = reporter.events();
         let c = ctx().with_report(ReportHandle::new(reporter, "svc"));
         let interp = p.interp();
-        let signal = interp.in_worktree("main", &c, |c| {
+        let signal = interp.in_worktree("main", None, &c, |c| {
             interp.in_sandbox("repo-only", c, |c| {
                 interp.send("coder", "review — 日本".into(), None, None, None, c);
                 Signal::Proceed

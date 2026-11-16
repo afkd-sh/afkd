@@ -1,8 +1,9 @@
 // case: fail
 // spec: 14.5
-// Each git call names the argument it is missing, takes `hard`, `force` and `to` by name only,
-// and `add` a list of paths; a misspelt member is the std namespace's no-member error, near a
-// member or not, a function is called, not read, and an unused result warns.
+// Each git call names the argument it is missing, takes `hard`, `force`, `to` and `repo` by name
+// only, and `add` a list of paths; `repo` is a str or nil, and `clone` takes none; a misspelt
+// member is the std namespace's no-member error, near a member or not, a function is called, not
+// read, and an unused result warns.
 import "afkd"; import "svc:manual"; import "std:git"
 
 ship :: service(manual) {
@@ -19,6 +20,9 @@ ship :: service(manual) {
     _ = git.reset("HEAD~1", true) // error: hard is named-only // hint: pass it by name: hard=true
     _ = git.push("origin", "HEAD:refs/heads/main", true) // error: force is named-only // hint: pass it by name: force=true
     _ = git.changed_files("origin/main", "feat/日本") // error: to is named-only // hint: pass it by name: to="feat/日本"
+    _ = git.is_clean("../plugins — 日本") // error: repo is named-only // hint: pass it by name: repo="../plugins — 日本"
+    _ = git.rev_parse("HEAD", repo=3) // error: expected str?, found int // note: parameter repo of git.rev_parse takes a str?
+    _ = git.clone("https://example.com/afkd.git", "work", repo="../plugins") // error: git.clone has no parameter "repo"
     _ = git.add("notes — メモ.md") // error: expected list[str], found str // note: parameter paths of git.add takes a list[str] // hint: write [ "notes — メモ.md" ]
     _ = git.commit(3) // error: expected str, found int // note: parameter message of git.commit takes a str // hint: write "3"
     _ = git.checkuot("feat/日本") // error: std namespace git has no member "checkuot" // hint: did you mean "checkout"?

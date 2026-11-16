@@ -474,6 +474,10 @@ const SERVICE_ACTION: &[StdParam] = &[
 /// over its control socket (§14.3, §14.4).
 const DAEMON: StdParam = named_default("daemon", StdTy::OptDaemon, "nil");
 
+/// The last parameter of every git function but `clone`: the checkout it acts on, `nil` for
+/// the current directory's, a relative path resolved against the current directory (§14.5).
+const REPO: StdParam = named_default("repo", StdTy::OptStr, "nil");
+
 /// A std function that acts and gives nothing back, which can fail: its call is a
 /// `result[nil, E]`, `.ok(nil)` when it worked and `.err` of `error` when it did not (§5.4).
 const fn effect(
@@ -967,7 +971,7 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("git"),
             "fetch",
-            &[pos("remote", StdTy::Str), pos("ref", StdTy::Str)],
+            &[pos("remote", StdTy::Str), pos("ref", StdTy::Str), REPO],
             Some(StdTy::ProcessResult),
             "`git fetch <remote> <ref>`",
         )
@@ -977,7 +981,7 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("git"),
             "is_merged",
-            &[pos("commit", StdTy::Str), named("into", StdTy::Str)],
+            &[pos("commit", StdTy::Str), named("into", StdTy::Str), REPO],
             Some(StdTy::Bool),
             "whether `commit` is an ancestor of `into`",
         )
@@ -985,7 +989,7 @@ static FUNCTIONS: &[StdFn] = &[
     fun(
         Some("git"),
         "worktree",
-        &[pos("rev", StdTy::Str)],
+        &[pos("rev", StdTy::Str), REPO],
         Some(StdTy::Scope),
         "a withable: a throwaway worktree cut from `rev`",
     ),
@@ -994,7 +998,7 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("git"),
             "rev_parse",
-            &[pos("rev", StdTy::Str)],
+            &[pos("rev", StdTy::Str), REPO],
             Some(StdTy::Str),
             "the full hash of the object `rev` names; or the error of why git names none",
         )
@@ -1004,7 +1008,7 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("git"),
             "current_branch",
-            &[],
+            &[REPO],
             Some(StdTy::OptStr),
             "the branch `HEAD` is on, `nil` on a detached head; or the error of why git cannot \
              tell",
@@ -1015,7 +1019,7 @@ static FUNCTIONS: &[StdFn] = &[
         ..fun(
             Some("git"),
             "is_clean",
-            &[],
+            &[REPO],
             Some(StdTy::Bool),
             "whether nothing is staged, unstaged or untracked; or the error of why git cannot \
              tell",
@@ -1029,6 +1033,7 @@ static FUNCTIONS: &[StdFn] = &[
             &[
                 pos("from", StdTy::Str),
                 named_default("to", StdTy::Str, "\"HEAD\""),
+                REPO,
             ],
             Some(StdTy::StrList),
             "the paths that differ between `from` and `to`; or the error of why git cannot \
@@ -1038,7 +1043,7 @@ static FUNCTIONS: &[StdFn] = &[
     effect(
         Some("git"),
         "checkout",
-        &[pos("rev", StdTy::Str)],
+        &[pos("rev", StdTy::Str), REPO],
         StdError::Of("git"),
         "checks out `rev`: its branch, or a detached head at it",
     ),
@@ -1048,6 +1053,7 @@ static FUNCTIONS: &[StdFn] = &[
         &[
             pos("rev", StdTy::Str),
             named_default("hard", StdTy::Bool, "false"),
+            REPO,
         ],
         StdError::Of("git"),
         "moves the current branch and the index to `rev`; `hard=true` the working tree too",
@@ -1055,21 +1061,21 @@ static FUNCTIONS: &[StdFn] = &[
     effect(
         Some("git"),
         "rebase",
-        &[pos("onto", StdTy::Str)],
+        &[pos("onto", StdTy::Str), REPO],
         StdError::Of("git"),
         "replays the current branch's commits onto `onto`; a rebase that stops is aborted",
     ),
     effect(
         Some("git"),
         "add",
-        &[pos("paths", StdTy::StrList)],
+        &[pos("paths", StdTy::StrList), REPO],
         StdError::Of("git"),
         "stages `paths`, their removals included",
     ),
     effect(
         Some("git"),
         "commit",
-        &[pos("message", StdTy::Str)],
+        &[pos("message", StdTy::Str), REPO],
         StdError::Of("git"),
         "commits what is staged with `message`",
     ),
@@ -1080,6 +1086,7 @@ static FUNCTIONS: &[StdFn] = &[
             pos("remote", StdTy::Str),
             pos("ref", StdTy::Str),
             named_default("force", StdTy::Bool, "false"),
+            REPO,
         ],
         StdError::Of("git"),
         "pushes `ref` to `remote`; `force=true` overwrites what is there",
@@ -3035,20 +3042,33 @@ mod tests {
     #[test]
     fn git_calls_take_revisions_and_hand_back_a_git_error() {
         // The reads return a result holding a `git.Error`, as `fs.read_file` does, and the
-        // writes a result of `nil` and a `git.Error` (§14.5).
+        // writes a result of `nil` and a `git.Error` (§14.5). Each ends with the named-only
+        // `repo` it acts on, but `clone`, which makes a checkout.
         let git_error = result(Type::Nil, "git");
         let string = |name| (name, Some(&Type::String), false, Presence::Required);
         let strings = Type::List(Box::new(Type::String));
         let off = |name| (name, Some(&Type::Bool), true, Presence::Default);
+        let opt_str = Type::optional(Type::String);
+        let repo = ("repo", Some(&opt_str), true, Presence::Default);
         for (name, params, ret) in [
-            ("rev_parse", vec![string("rev")], Type::String),
-            ("current_branch", vec![], Type::optional(Type::String)),
-            ("is_clean", vec![], Type::Bool),
+            ("rev_parse", vec![string("rev"), repo], Type::String),
+            ("current_branch", vec![repo], Type::optional(Type::String)),
+            ("is_clean", vec![repo], Type::Bool),
+            (
+                "is_merged",
+                vec![
+                    string("commit"),
+                    ("into", Some(&Type::String), true, Presence::Required),
+                    repo,
+                ],
+                Type::Bool,
+            ),
             (
                 "changed_files",
                 vec![
                     string("from"),
                     ("to", Some(&Type::String), true, Presence::Default),
+                    repo,
                 ],
                 strings.clone(),
             ),
@@ -3061,15 +3081,18 @@ mod tests {
             assert_eq!(sig.rets, [result(ret, "git")], "git.{name}");
         }
         for (name, params) in [
-            ("checkout", vec![string("rev")]),
-            ("reset", vec![string("rev"), off("hard")]),
-            ("rebase", vec![string("onto")]),
+            ("checkout", vec![string("rev"), repo]),
+            ("reset", vec![string("rev"), off("hard"), repo]),
+            ("rebase", vec![string("onto"), repo]),
             (
                 "add",
-                vec![("paths", Some(&strings), false, Presence::Required)],
+                vec![("paths", Some(&strings), false, Presence::Required), repo],
             ),
-            ("commit", vec![string("message")]),
-            ("push", vec![string("remote"), string("ref"), off("force")]),
+            ("commit", vec![string("message"), repo]),
+            (
+                "push",
+                vec![string("remote"), string("ref"), off("force"), repo],
+            ),
             ("clone", vec![string("url"), string("dir")]),
         ] {
             let write = lookup(Some("git"), name).unwrap();
@@ -3078,6 +3101,15 @@ mod tests {
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             assert_eq!(shapes, params, "git.{name}");
             assert_eq!(sig.rets, std::slice::from_ref(&git_error), "git.{name}");
+        }
+        // `fetch` runs a program and `worktree` is a withable, and both take `repo` too.
+        for (name, params) in [
+            ("fetch", vec![string("remote"), string("ref"), repo]),
+            ("worktree", vec![string("rev"), repo]),
+        ] {
+            let sig = lookup(Some("git"), name).unwrap().signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(shapes, params, "git.{name}");
         }
     }
 

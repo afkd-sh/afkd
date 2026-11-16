@@ -3,7 +3,9 @@
 //! at 10m, as one `Cmd` node labelled with the line. Every argument is one quoted word. In
 //! every call but `fetch` and `is_merged`, a revision, ref, remote or url follows
 //! `--end-of-options`, and a path follows `--`, so a value that starts with `-` never reaches
-//! git as a flag.
+//! git as a flag. Every call but `clone` given a `repo` runs `git -C <repo>`, so git resolves
+//! the checkout against the current directory, and refuses one that is none with its own
+//! message.
 //!
 //! - `git.fetch` returns the result of the program it runs, as `sh` does:
 //!   `.ok` of its `afkd.Process_Result`, or `.err` of an `afkd.Process_Error`.
@@ -21,7 +23,7 @@ use std::collections::BTreeMap;
 use afkd_lang::ir::Arg;
 
 use super::frame::Frame;
-use super::stdlib::{cannot_run_yet, captured, flag, string, strings};
+use super::stdlib::{cannot_run_yet, captured, flag, optional_string, string, strings};
 use super::value::{done, outcome, process, CallError, CallResult, Val};
 use super::{Evaluator, Fault};
 use crate::command::shell_quote;
@@ -40,37 +42,45 @@ impl Evaluator<'_, '_> {
         // Each call's command line, and what its end reads as.
         let (line, answer): (String, fn(CallResult) -> Val) = match name {
             "fetch" => {
-                let [remote, reference] = self.bind(frame, args, ["remote", "ref"], ctx)?;
+                let [remote, reference, repo] =
+                    self.bind(frame, args, ["remote", "ref", "repo"], ctx)?;
+                let git = git_in(frame, repo)?;
                 let remote = word(frame, remote, "the remote")?;
                 let reference = word(frame, reference, "the ref")?;
-                let line = format!("git fetch {remote} {reference}");
+                let line = format!("{git} fetch {remote} {reference}");
                 (line, process)
             }
             "is_merged" => {
-                let [commit, into] = self.bind(frame, args, ["commit", "into"], ctx)?;
+                let [commit, into, repo] =
+                    self.bind(frame, args, ["commit", "into", "repo"], ctx)?;
+                let git = git_in(frame, repo)?;
                 let commit = word(frame, commit, "the commit")?;
                 let into = word(frame, into, "into")?;
-                let line = format!("git merge-base --is-ancestor {commit} {into}");
+                let line = format!("{git} merge-base --is-ancestor {commit} {into}");
                 (line, |result| is_merged(&result))
             }
             "rev_parse" => {
-                let [rev] = self.bind(frame, args, ["rev"], ctx)?;
+                let [rev, repo] = self.bind(frame, args, ["rev", "repo"], ctx)?;
+                let git = git_in(frame, repo)?;
                 let rev = word(frame, rev, "git.rev_parse's rev")?;
-                let line = format!("git rev-parse --verify --end-of-options {rev}");
+                let line = format!("{git} rev-parse --verify --end-of-options {rev}");
                 (line, |result| rev_parse(&result))
             }
             "current_branch" => {
-                self.bind(frame, args, [], ctx)?;
-                let line = "git symbolic-ref --quiet HEAD".to_owned();
+                let [repo] = self.bind(frame, args, ["repo"], ctx)?;
+                let git = git_in(frame, repo)?;
+                let line = format!("{git} symbolic-ref --quiet HEAD");
                 (line, |result| current_branch(&result))
             }
             "is_clean" => {
-                self.bind(frame, args, [], ctx)?;
-                let line = "git status --porcelain --untracked-files=normal".to_owned();
+                let [repo] = self.bind(frame, args, ["repo"], ctx)?;
+                let git = git_in(frame, repo)?;
+                let line = format!("{git} status --porcelain --untracked-files=normal");
                 (line, |result| is_clean(&result))
             }
             "changed_files" => {
-                let [from, to] = self.bind(frame, args, ["from", "to"], ctx)?;
+                let [from, to, repo] = self.bind(frame, args, ["from", "to", "repo"], ctx)?;
+                let git = git_in(frame, repo)?;
                 let from = word(frame, from, "git.changed_files's from")?;
                 let to = match to {
                     None => shell_quote("HEAD"),
@@ -78,21 +88,23 @@ impl Evaluator<'_, '_> {
                 };
                 // One path a line, unicode as it is, so the log stays text a line at a time.
                 let line = format!(
-                    "git -c core.quotePath=false diff --name-only --no-renames \
+                    "{git} -c core.quotePath=false diff --name-only --no-renames \
                      --end-of-options {from} {to} --"
                 );
                 (line, |result| changed_files(&result))
             }
             "checkout" => {
-                let [rev] = self.bind(frame, args, ["rev"], ctx)?;
+                let [rev, repo] = self.bind(frame, args, ["rev", "repo"], ctx)?;
+                let git = git_in(frame, repo)?;
                 let rev = word(frame, rev, "git.checkout's rev")?;
                 (
-                    format!("git checkout --end-of-options {rev} --"),
+                    format!("{git} checkout --end-of-options {rev} --"),
                     |result| written(&result),
                 )
             }
             "reset" => {
-                let [rev, hard] = self.bind(frame, args, ["rev", "hard"], ctx)?;
+                let [rev, hard, repo] = self.bind(frame, args, ["rev", "hard", "repo"], ctx)?;
+                let git = git_in(frame, repo)?;
                 let rev = word(frame, rev, "git.reset's rev")?;
                 let hard = if flag(frame, hard, "git.reset's hard")? {
                     " --hard"
@@ -100,18 +112,19 @@ impl Evaluator<'_, '_> {
                     ""
                 };
                 (
-                    format!("git reset{hard} --end-of-options {rev} --"),
+                    format!("{git} reset{hard} --end-of-options {rev} --"),
                     |result| written(&result),
                 )
             }
             "rebase" => {
-                let [onto] = self.bind(frame, args, ["onto"], ctx)?;
+                let [onto, repo] = self.bind(frame, args, ["onto", "repo"], ctx)?;
+                let git = git_in(frame, repo)?;
                 let onto = word(frame, onto, "git.rebase's onto")?;
-                (rebase_line(&onto), |result| written(&result))
+                (rebase_line(&git, &onto), |result| written(&result))
             }
             "add" => {
-                let [paths] = self.bind(frame, args, ["paths"], ctx)?;
-                let mut line = "git add --".to_owned();
+                let [paths, repo] = self.bind(frame, args, ["paths", "repo"], ctx)?;
+                let mut line = format!("{} add --", git_in(frame, repo)?);
                 for path in strings(frame, paths, "git.add's paths")? {
                     line.push(' ');
                     line.push_str(&shell_quote(&path));
@@ -119,15 +132,17 @@ impl Evaluator<'_, '_> {
                 (line, |result| written(&result))
             }
             "commit" => {
-                let [message] = self.bind(frame, args, ["message"], ctx)?;
+                let [message, repo] = self.bind(frame, args, ["message", "repo"], ctx)?;
+                let git = git_in(frame, repo)?;
                 let message = word(frame, message, "git.commit's message")?;
-                (format!("git commit -m {message}"), |result| {
+                (format!("{git} commit -m {message}"), |result| {
                     written(&result)
                 })
             }
             "push" => {
-                let [remote, reference, force] =
-                    self.bind(frame, args, ["remote", "ref", "force"], ctx)?;
+                let [remote, reference, force, repo] =
+                    self.bind(frame, args, ["remote", "ref", "force", "repo"], ctx)?;
+                let git = git_in(frame, repo)?;
                 let remote = word(frame, remote, "git.push's remote")?;
                 let reference = word(frame, reference, "git.push's ref")?;
                 let force = if flag(frame, force, "git.push's force")? {
@@ -135,7 +150,7 @@ impl Evaluator<'_, '_> {
                 } else {
                     ""
                 };
-                let line = format!("git push{force} --end-of-options {remote} {reference}");
+                let line = format!("{git} push{force} --end-of-options {remote} {reference}");
                 (line, |result| written(&result))
             }
             "clone" => {
@@ -153,22 +168,33 @@ impl Evaluator<'_, '_> {
     }
 }
 
-/// `git rebase`'s line onto the quoted word `onto`. `git rev-parse` first reads where a rebase
-/// in progress keeps its state, `rebase-merge` and `rebase-apply`: relative to the current
-/// directory, or absolute in a linked worktree. A rebase found there is git's to refuse, and is
+/// `git rebase`'s line onto the quoted word `onto`, each git in it the command `git` names,
+/// `git` or `git -C <repo>`. `git rev-parse` first reads where a rebase in progress keeps its
+/// state, `rebase-merge` and `rebase-apply`, as absolute paths, so the shell tests them in the
+/// checkout git runs in wherever `-C` moved it. A rebase found there is git's to refuse, and is
 /// left as it is, whatever was resolved in it included. A rebase the line starts that stops is
 /// aborted, and the line ends with the rebase's own status, so the branch and the tree are as
 /// it found them. Aborting a rebase that failed before it began (a bad upstream, a dirty tree,
 /// outside a repository) is harmless, and its output and `rev-parse`'s stderr are dropped. The
 /// line starts with `git`, so its output is tagged as every git call's is.
-fn rebase_line(onto: &str) -> String {
+fn rebase_line(git: &str, onto: &str) -> String {
     format!(
-        "git rev-parse --git-path rebase-merge --git-path rebase-apply 2>/dev/null | {{ \
+        "{git} rev-parse --path-format=absolute --git-path rebase-merge --git-path rebase-apply \
+         2>/dev/null | {{ \
          IFS= read -r merge; IFS= read -r apply; started=; \
          test -e \"$merge\" || test -e \"$apply\" || started=1; \
-         git rebase --end-of-options {onto} || \
-         {{ s=$?; test -n \"$started\" && git rebase --abort >/dev/null 2>&1; exit $s; }}; }}"
+         {git} rebase --end-of-options {onto} || \
+         {{ s=$?; test -n \"$started\" && {git} rebase --abort >/dev/null 2>&1; exit $s; }}; }}"
     )
+}
+
+/// The command a call runs git as: `git` in the current directory for a `repo` not passed or
+/// `nil`, else `git -C <repo>`, the checkout one quoted word.
+fn git_in(frame: &Frame, repo: Option<Val>) -> Result<String, Fault> {
+    Ok(match optional_string(frame, repo, "the repo")? {
+        None => "git".to_owned(),
+        Some(repo) => format!("git -C {}", shell_quote(&repo)),
+    })
 }
 
 /// A string argument as one `/bin/sh` word.

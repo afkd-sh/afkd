@@ -1,6 +1,7 @@
 // case: fail
 // spec: 15.2
-// Each withable takes its own argument: a sandbox, a revision, a map of variables, a lane.
+// Each withable takes its own argument: a sandbox, a revision and the checkout by name, a map of
+// variables, a lane.
 import "afkd"; import "std:env"; import "std:git"; import "svc:manual"
 
 REPO :: "/srv/afkd"
@@ -18,6 +19,12 @@ ship :: service(manual) {
       $ ./deploy.sh
     }
     with git.worktree(3) { // error: expected str, found int // note: parameter rev of git.worktree takes a str // hint: write "3"
+      $ cargo test
+    }
+    with git.worktree("main", "../plugins — 日本") { // error: repo is named-only // hint: pass it by name: repo="../plugins — 日本"
+      $ cargo test
+    }
+    with git.worktree("main", repo="../plugins — 日本 it's") {
       $ cargo test
     }
     with sandbox("jail") { // error: expected afkd.Sandbox, found str // note: parameter s of sandbox takes an afkd.Sandbox
