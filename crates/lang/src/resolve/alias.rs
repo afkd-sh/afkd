@@ -1,12 +1,89 @@
 //! Type aliases (lang-v2 §5.12): what an alias of a struct, enum or schema stands for where
 //! a type name is looked up, and the check that no alias reaches itself.
 
+use std::collections::{HashMap, HashSet};
+
 use super::{Resolved, Resolver, Target};
 use crate::ast::{self, DeclValue, QName, TypeKind};
 use crate::diag::Diagnostic;
 use crate::package::{FileId, Program};
 
+/// One top-level alias's end (§5.12): the alias itself, to tell it from another declaration
+/// at its key, and the declaration it stands for, with its package.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AliasEnd<'p> {
+    pub(crate) alias: &'p ast::Decl,
+    pub(crate) end: (&'p str, &'p ast::Decl),
+}
+
+/// Each top-level alias's end, by its file and its name's start.
+pub(crate) type AliasEnds<'p> = HashMap<(FileId, usize), AliasEnd<'p>>;
+
+/// What [`alias_path`] walked: the declaration it ended at, each alias it went through with
+/// its key and package, in order, and where on that path the cycle it met starts, if any.
+struct AliasPath<'r> {
+    end: (&'r str, &'r ast::Decl),
+    path: Vec<((FileId, usize), &'r str, &'r ast::Decl)>,
+    cycle_from: Option<usize>,
+}
+
 impl<'p> Resolver<'p, '_> {
+    /// Indexes every package's top-level aliases once the tables are built: the end each one
+    /// stands for, so a chain of aliases is walked once, not once per alias on it, and the
+    /// aliases on a cycle, which alone need [`alias_cycle`](Self::alias_cycle)'s search.
+    pub(super) fn index_aliases(&mut self) {
+        let mut ends = std::mem::take(&mut self.alias_ends);
+        let mut nodes: HashMap<(FileId, usize), usize> = HashMap::new();
+        let mut aliases = Vec::new();
+        for (&pkg, table) in &self.tables {
+            for top in table.values() {
+                let DeclValue::Alias(alias) = &top.decl.value else {
+                    continue;
+                };
+                let key = (top.file, top.decl.name.span.start);
+                nodes.insert(key, aliases.len());
+                aliases.push((key, alias));
+                if ends.contains_key(&key) {
+                    continue;
+                }
+                let walk = alias_path(
+                    (pkg, top.decl),
+                    top.file,
+                    &ends,
+                    |file, name| self.decl_written(file, name),
+                    |pkg, decl| self.top_file(pkg, decl),
+                );
+                for (i, (key, pkg, alias)) in walk.path.into_iter().enumerate() {
+                    // A member of the cycle the walk met is itself (§5.12).
+                    let end = match walk.cycle_from {
+                        Some(from) if i >= from => (pkg, alias),
+                        _ => walk.end,
+                    };
+                    ends.insert(key, AliasEnd { alias, end });
+                }
+            }
+        }
+        self.alias_ends = ends;
+        // Follow the edges `reaches` follows, without its cut at earlier aliases.
+        let edges: Vec<Vec<usize>> = aliases
+            .iter()
+            .map(|&((file, _), alias)| {
+                names_of(&alias.ty)
+                    .into_iter()
+                    .filter_map(|name| {
+                        let (pkg, next) = self.decl_written(file, name)?;
+                        let key = (self.top_file(pkg, next)?, next.name.span.start);
+                        nodes.get(&key).copied()
+                    })
+                    .collect()
+            })
+            .collect();
+        self.alias_cycles = on_cycles(&edges)
+            .into_iter()
+            .map(|node| aliases[node].0)
+            .collect();
+    }
+
     /// [`literal_end`] of `decl` of `pkg`, found from `file`.
     pub(crate) fn literal_end(
         &self,
@@ -22,19 +99,29 @@ impl<'p> Resolver<'p, '_> {
         )
     }
 
-    /// [`alias_end`] of `decl` of `pkg`, found from `file`.
+    /// The declaration `decl` of `pkg`, found from `file`, stands for, as [`alias_path`]
+    /// walks to it. Inside a block a top-level alias's name may read a local definition, so
+    /// the indexed ends are read only outside one.
     pub(crate) fn alias_end(
         &self,
         file: FileId,
         pkg: &'p str,
         decl: &'p ast::Decl,
     ) -> (&'p str, &'p ast::Decl) {
-        alias_end(
+        let none = AliasEnds::new();
+        let known = if self.scope.is_none() {
+            &self.alias_ends
+        } else {
+            &none
+        };
+        alias_path(
             (pkg, decl),
             file,
+            known,
             |file, name| self.decl_written(file, name),
             |pkg, decl| self.top_file(pkg, decl),
         )
+        .end
     }
 
     /// `decl` of `pkg`, found from `file`, or the enum it names when it is an alias of one:
@@ -78,9 +165,13 @@ impl<'p> Resolver<'p, '_> {
             return;
         };
         let start = (file, decl.name.span.start);
+        // A top-level alias on no cycle reaches no cycle through itself.
+        let indexed = self.scope.is_none() && self.top_file(pkg, decl) == Some(file);
+        if indexed && !self.alias_cycles.contains(&start) {
+            return;
+        }
         let mut chain = vec![decl];
-        let mut seen = Vec::new();
-        if !self.reaches(decl, start, (file, pkg), &alias.ty, &mut chain, &mut seen) {
+        if !self.reaches(decl, start, (file, pkg), &alias.ty, &mut chain) {
             return;
         }
         let names: Vec<&str> = chain
@@ -103,18 +194,29 @@ impl<'p> Resolver<'p, '_> {
 
     /// Whether type `ty`, written in `at`'s file of its package, names `start` through
     /// aliases declared at `start` or after it, each one it goes through pushed on `chain`.
+    /// The search keeps its own stack, one frame per alias it is inside, each with the names
+    /// that alias's type holds and how many of them it has read.
     fn reaches(
         &self,
         start: &'p ast::Decl,
         from: (FileId, usize),
         at: (FileId, &'p str),
-        ty: &ast::Type,
+        ty: &'p ast::Type,
         chain: &mut Vec<&'p ast::Decl>,
-        seen: &mut Vec<&'p ast::Decl>,
     ) -> bool {
-        let mut names = Vec::new();
-        named_in(ty, &mut names);
-        for name in names {
+        let mut seen: HashSet<*const ast::Decl> = HashSet::new();
+        let mut frames = vec![(names_of(ty), 0, at)];
+        while let Some((names, read, at)) = frames.last_mut() {
+            let at = *at;
+            let Some(&name) = names.get(*read) else {
+                frames.pop();
+                // The root frame is `ty` itself, which pushed nothing.
+                if !frames.is_empty() {
+                    chain.pop();
+                }
+                continue;
+            };
+            *read += 1;
             let Some((pkg, next)) = self.decl_written(at.0, name) else {
                 continue;
             };
@@ -126,22 +228,19 @@ impl<'p> Resolver<'p, '_> {
             }
             let file = self.top_file(pkg, next).unwrap_or(at.0);
             let earlier = (file, next.name.span.start) < from;
-            if earlier || seen.iter().any(|done| std::ptr::eq(*done, next)) {
+            if earlier || !seen.insert(next) {
                 continue;
             }
-            seen.push(next);
             chain.push(next);
-            if self.reaches(start, from, (file, pkg), &alias.ty, chain, seen) {
-                return true;
-            }
-            chain.pop();
+            frames.push((names_of(&alias.ty), 0, (file, pkg)));
         }
         false
     }
 }
 
 impl Resolved<'_> {
-    /// [`alias_end`] of `decl` of `pkg`, found from `file` of `program`.
+    /// [`Resolver::alias_end`] read off the finished tables, found from `file` of `program`.
+    /// A top-level alias's name reads no local definition, so the indexed ends hold here.
     pub(crate) fn alias_end<'r>(
         &'r self,
         program: &'r Program,
@@ -149,15 +248,17 @@ impl Resolved<'_> {
         pkg: &'r str,
         decl: &'r ast::Decl,
     ) -> (&'r str, &'r ast::Decl) {
-        alias_end(
+        alias_path(
             (pkg, decl),
             file,
+            &self.alias_ends,
             |file, name| self.decl_written(program, file, name),
             |pkg, decl| {
                 let declared = self.packages.get(pkg)?.names.get(&decl.name.name)?;
                 std::ptr::eq(declared.decl, decl).then_some(declared.file)
             },
         )
+        .end
     }
 
     /// [`Resolver::enum_of`] read off the finished tables.
@@ -183,31 +284,45 @@ impl Resolved<'_> {
 /// an alias that takes type parameters, which is a type of its own whatever it names (§5.12),
 /// and an alias in a cycle, which is reported apart, is itself. `named` reads a name in a file,
 /// an alias as it is, and `top_file` the file a top-level declaration is in; a local one is in
-/// the file it was found from.
-fn alias_end<'r>(
+/// the file it was found from. A top-level alias `known` holds ends the walk at its end: the
+/// walk that indexed it went on from there just as this one would.
+fn alias_path<'r>(
     mut at: (&'r str, &'r ast::Decl),
     mut file: FileId,
+    known: &AliasEnds<'r>,
     named: impl Fn(FileId, &QName) -> Option<(&'r str, &'r ast::Decl)>,
     top_file: impl Fn(&str, &ast::Decl) -> Option<FileId>,
-) -> (&'r str, &'r ast::Decl) {
-    let mut seen: Vec<&ast::Decl> = Vec::new();
-    loop {
+) -> AliasPath<'r> {
+    let mut path = Vec::new();
+    let mut seen: HashMap<*const ast::Decl, usize> = HashMap::new();
+    let (end, cycle_from) = loop {
         let (pkg, decl) = at;
+        let here = top_file(pkg, decl).unwrap_or(file);
+        let key = (here, decl.name.span.start);
+        if let Some(indexed) = known.get(&key).filter(|k| std::ptr::eq(k.alias, decl)) {
+            break (indexed.end, None);
+        }
         let DeclValue::Alias(alias) = &decl.value else {
-            return at;
+            break (at, None);
         };
         let (TypeKind::Named(name), true) = (&alias.ty.kind, alias.type_params.is_empty()) else {
-            return at;
+            break (at, None);
         };
-        if seen.iter().any(|done| std::ptr::eq(*done, decl)) {
-            return at;
+        if let Some(&from) = seen.get(&std::ptr::from_ref(decl)) {
+            break (at, Some(from));
         }
-        seen.push(decl);
-        file = top_file(pkg, decl).unwrap_or(file);
+        seen.insert(decl, path.len());
+        path.push((key, pkg, decl));
+        file = here;
         match named(file, name) {
             Some(next) => at = next,
-            None => return at,
+            None => break (at, None),
         }
+    };
+    AliasPath {
+        end,
+        path,
+        cycle_from,
     }
 }
 
@@ -216,14 +331,14 @@ fn alias_end<'r>(
 /// each one whose type is a name, with types in brackets or none, `Job :: Check`, `Ints ::
 /// Box[int]`, `Slot[T] :: Box[T]` or `Odd[T] :: Job`, each name read in its alias's own file.
 /// `None` for anything else, and for an alias in a cycle, which is reported apart. `named`
-/// and `top_file` are [`alias_end`]'s.
+/// and `top_file` are [`alias_path`]'s.
 fn literal_end<'r>(
     mut at: (&'r str, &'r ast::Decl),
     mut file: FileId,
     named: impl Fn(FileId, &QName) -> Option<(&'r str, &'r ast::Decl)>,
     top_file: impl Fn(&str, &ast::Decl) -> Option<FileId>,
 ) -> Option<(&'r str, &'r ast::Decl)> {
-    let mut seen: Vec<&ast::Decl> = Vec::new();
+    let mut seen: HashSet<*const ast::Decl> = HashSet::new();
     loop {
         let (pkg, decl) = at;
         let alias = match &decl.value {
@@ -236,13 +351,81 @@ fn literal_end<'r>(
             TypeKind::Applied { name, .. } => &**name,
             _ => return None,
         };
-        if seen.iter().any(|done| std::ptr::eq(*done, decl)) {
+        if !seen.insert(decl) {
             return None;
         }
-        seen.push(decl);
         file = top_file(pkg, decl).unwrap_or(file);
         at = named(file, name)?;
     }
+}
+
+/// The nodes of graph `edges`, each node's edges by index, that lie on a cycle: those of a
+/// strongly connected component of more than one node, and each with an edge to itself.
+/// Tarjan's search, with a stack of its own: one frame per node it is inside, with how many
+/// of that node's edges it has followed.
+fn on_cycles(edges: &[Vec<usize>]) -> Vec<usize> {
+    let mut order: Vec<Option<usize>> = vec![None; edges.len()];
+    let mut low = vec![0; edges.len()];
+    let mut open = vec![false; edges.len()];
+    let mut stack = Vec::new();
+    let mut cyclic = Vec::new();
+    let mut next = 0;
+    for root in 0..edges.len() {
+        if order[root].is_some() {
+            continue;
+        }
+        order[root] = Some(next);
+        low[root] = next;
+        next += 1;
+        stack.push(root);
+        open[root] = true;
+        let mut frames = vec![(root, 0)];
+        while let Some((node, followed)) = frames.last_mut() {
+            let node = *node;
+            if let Some(&to) = edges[node].get(*followed) {
+                *followed += 1;
+                match order[to] {
+                    None => {
+                        order[to] = Some(next);
+                        low[to] = next;
+                        next += 1;
+                        stack.push(to);
+                        open[to] = true;
+                        frames.push((to, 0));
+                    }
+                    Some(at) if open[to] => low[node] = low[node].min(at),
+                    Some(_) => {}
+                }
+                continue;
+            }
+            frames.pop();
+            if let Some(&(parent, _)) = frames.last() {
+                low[parent] = low[parent].min(low[node]);
+            }
+            if order[node] != Some(low[node]) {
+                continue;
+            }
+            let mut component = Vec::new();
+            while let Some(member) = stack.pop() {
+                open[member] = false;
+                component.push(member);
+                if member == node {
+                    break;
+                }
+            }
+            if component.len() > 1 || edges[node].contains(&node) {
+                cyclic.extend(component);
+            }
+        }
+    }
+    cyclic
+}
+
+/// The names type `ty` holds, in the order written.
+fn names_of(ty: &ast::Type) -> Vec<&QName> {
+    let mut names = Vec::new();
+    named_in(ty, &mut names);
+    names
 }
 
 /// Pushes every name type `ty` holds onto `names`, in the order written.

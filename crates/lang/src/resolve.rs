@@ -33,6 +33,7 @@ use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::{type_vars, Type, TypeVar};
 
 pub(crate) use alias::named_in;
+use alias::AliasEnds;
 
 mod alias;
 
@@ -190,6 +191,8 @@ pub struct Resolved<'p> {
     /// What each name the prelude shares, `int` or `float`, names where a `.` follows it
     /// (§3.4), by file and the name's start: its std namespace, or nothing.
     namespace_roots: HashMap<(FileId, usize), Option<&'static str>>,
+    /// Each top-level type alias's end (§5.12), by file and its name's start.
+    pub(crate) alias_ends: AliasEnds<'p>,
 }
 
 /// Every local definition (§4.4), and where each is used: what the checker and the IR
@@ -312,6 +315,7 @@ pub fn resolve<'p>(program: &'p Program, opts: &ResolveOptions<'_>) -> Resolved<
         }
     }
     resolver.build_tables();
+    resolver.index_aliases();
     resolver.evaluate_all();
     resolver.walk_all();
     resolver.finish()
@@ -617,6 +621,10 @@ pub(crate) struct Resolver<'p, 'o> {
     pub(crate) load_calls: HashMap<(FileId, Span), Value>,
     /// What each name the prelude shares names before a `.`, by file and the name's start.
     namespace_roots: HashMap<(FileId, usize), Option<&'static str>>,
+    /// Each top-level type alias's end (§5.12), indexed once the tables are built.
+    alias_ends: AliasEnds<'p>,
+    /// The top-level type aliases on a cycle, by file and their name's start.
+    alias_cycles: HashSet<(FileId, usize)>,
     /// Each import of a gone path, by file: its span and path.
     gone_imports: Vec<(FileId, Span, &'p str)>,
     /// The std namespaces whose `from_str` replaces a call each file reads off a gone package.
@@ -655,6 +663,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
             type_vars: HashMap::new(),
             load_calls: HashMap::new(),
             namespace_roots: HashMap::new(),
+            alias_ends: AliasEnds::new(),
+            alias_cycles: HashSet::new(),
             gone_imports: Vec::new(),
             gone_uses: HashMap::new(),
         }
@@ -3364,6 +3374,7 @@ impl<'p> Resolver<'p, '_> {
             type_vars: self.type_vars,
             load_calls: self.load_calls,
             namespace_roots: self.namespace_roots,
+            alias_ends: self.alias_ends,
         }
     }
 }

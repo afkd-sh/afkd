@@ -13,7 +13,8 @@
 //! load on the validating host, one that reaches `sh` is one error naming it and where, and a
 //! constant that reaches itself through procs is one cycle error naming them. A proc a
 //! setting calls runs there too, `doctor` reporting its failure as `validate` does, and a
-//! `work_dir` it gives is judged against the sandbox's binds by `afkd lint` alone.
+//! `work_dir` it gives is judged against the sandbox's binds by `afkd lint` alone. A chain of
+//! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -21,6 +22,7 @@
 //! auto-stripped and the asserted bytes are the plain text.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::common::*;
 
@@ -991,4 +993,27 @@ fn a_setting_runs_a_proc_on_the_loading_host() {
     );
     assert_eq!(found.matches(&warned).count(), 1, "{warned}:\n{found}");
     assert_eq!(found.matches("warning: ").count(), 1, "{found}");
+}
+
+#[test]
+fn a_chain_of_8000_type_aliases_is_one_error_not_a_crash() {
+    let lines: Vec<String> = (0..8000)
+        .map(|i| format!("A{i} :: list[A{}]", i + 1))
+        .chain(["A8000 :: int".to_owned()])
+        .collect();
+    let dir = dir_with_config(&(lines.join("\n\n") + "\n"));
+    let started = Instant::now();
+    let (stdout, stderr, code) = validate(dir.path());
+    let took = started.elapsed();
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(!stderr.contains("overflowed"), "{stderr}");
+    assert!(
+        stderr.contains(":15489:10: error: list[A7745] is a type made of more than 256 types"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+    assert!(
+        took < Duration::from_secs(30),
+        "validate took {took:?} on the chain"
+    );
 }

@@ -36,8 +36,8 @@ use crate::parser::{self, MAX_DEPTH};
 use crate::re::{self, PatternErrorKind, SyntaxFault};
 use crate::reply::ReplyShape;
 use crate::resolve::{
-    and_list, flatten, identity, member_key, member_span, reads, std_member_hint, str_twin_hint,
-    type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, LITERALS, PRELUDE,
+    and_list, flatten, identity, member_key, member_span, named_in, reads, std_member_hint,
+    str_twin_hint, type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, LITERALS, PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
@@ -2348,24 +2348,60 @@ impl<'a> Checker<'a> {
     }
 
     /// The type alias `decl` names (§5.12), typed in its own file, once. An alias met again
-    /// while it is typed is in a cycle, which the resolver reports, and `Unknown`.
-    fn alias_type(&self, decl: &ast::Decl, alias: &ast::AliasDecl) -> Type {
+    /// while it is typed is in a cycle, which the resolver reports, and `Unknown`. The aliases
+    /// its type names are typed before it, deepest first, so typing it reads each of theirs
+    /// as typed and a chain of aliases takes no stack per alias.
+    fn alias_type(&self, decl: &'a ast::Decl, alias: &'a ast::AliasDecl) -> Type {
         let key = key(decl);
         if let Some(ty) = self.alias_types.borrow().get(&key) {
             return ty.clone();
         }
-        let Some(site) = self.sites.get(&key) else {
-            return Type::Unknown;
-        };
-        if !self.alias_typing.borrow_mut().insert(key) {
+        if !self.sites.contains_key(&key) || !self.alias_typing.borrow_mut().insert(key) {
             return Type::Unknown;
         }
-        let ty = self.written_type(site.file, &alias.ty);
+        self.type_aliases_from(decl, alias);
+        self.alias_types
+            .borrow()
+            .get(&key)
+            .cloned()
+            .unwrap_or(Type::Unknown)
+    }
+
+    /// Types alias `decl`, already marked as being typed, after each alias its type names
+    /// that is not typed yet, with a stack of its own: one frame per alias being typed, with
+    /// the aliases its type names and how many of them it has taken.
+    fn type_aliases_from(&self, decl: &'a ast::Decl, alias: &'a ast::AliasDecl) {
+        let frame = |decl: &'a ast::Decl, alias: &'a ast::AliasDecl| {
+            let file = self.sites.get(&key(decl)).map(|site| site.file)?;
+            Some((decl, alias, file, self.aliases_named(file, &alias.ty), 0))
+        };
+        let mut frames: Vec<_> = frame(decl, alias).into_iter().collect();
+        while let Some((decl, alias, file, next, taken)) = frames.last_mut() {
+            let Some(&(next_decl, next_alias)) = next.get(*taken) else {
+                let (decl, alias, file) = (*decl, *alias, *file);
+                frames.pop();
+                self.type_alias(key(decl), file, alias);
+                continue;
+            };
+            *taken += 1;
+            let next_key = key(next_decl);
+            if self.alias_types.borrow().contains_key(&next_key)
+                || !self.sites.contains_key(&next_key)
+                || !self.alias_typing.borrow_mut().insert(next_key)
+            {
+                continue;
+            }
+            frames.extend(frame(next_decl, next_alias));
+        }
+    }
+
+    /// Types alias `alias`, by `key` and declared in `file`, as written, and marks it typed.
+    fn type_alias(&self, key: DeclKey, file: FileId, alias: &ast::AliasDecl) {
+        let ty = self.written_type(file, &alias.ty);
         // One made of more than 256 types is unknown, and so is one that names such an alias,
         // so a chain of aliases whose type doubles at each step stops where it first passes
         // that, which that declaration alone reports (§5.12).
-        let grown =
-            generic_struct::past_parts(&ty).is_some() || self.names_grown(site.file, &alias.ty);
+        let grown = generic_struct::past_parts(&ty).is_some() || self.names_grown(file, &alias.ty);
         let ty = if grown {
             self.alias_grown.borrow_mut().insert(key);
             Type::Unknown
@@ -2373,8 +2409,35 @@ impl<'a> Checker<'a> {
             ty
         };
         self.alias_typing.borrow_mut().remove(&key);
-        self.alias_types.borrow_mut().insert(key, ty.clone());
-        ty
+        self.alias_types.borrow_mut().insert(key, ty);
+    }
+
+    /// The aliases typing type `ty`, written in `file`, reads, in the order written: each
+    /// name's alias as written, whose note a mismatch shows, then the alias at its end, which
+    /// the type is.
+    fn aliases_named(
+        &self,
+        file: FileId,
+        ty: &ast::Type,
+    ) -> Vec<(&'a ast::Decl, &'a ast::AliasDecl)> {
+        let mut names = Vec::new();
+        named_in(ty, &mut names);
+        let mut aliases: Vec<(&'a ast::Decl, &'a ast::AliasDecl)> = Vec::new();
+        for name in names {
+            if self.resolved.type_vars.contains_key(&(file, name.span)) {
+                continue;
+            }
+            let written = self.resolved.decl_written(self.program, file, name);
+            let end = self.resolved.decl_named(self.program, file, name);
+            for (_, decl) in written.into_iter().chain(end) {
+                if let DeclValue::Alias(alias) = &decl.value {
+                    if !aliases.iter().any(|(seen, _)| std::ptr::eq(*seen, decl)) {
+                        aliases.push((decl, alias));
+                    }
+                }
+            }
+        }
+        aliases
     }
 
     /// Where `decl`, named in `file`, is declared when it is a local definition (§4.4):

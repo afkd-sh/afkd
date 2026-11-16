@@ -810,3 +810,57 @@ fn a_tree_held_in_memory_never_reads_the_disk() {
         "{headlines:?}"
     );
 }
+
+/// A chain of `n` type aliases, each written `{name}{i} :: {step}` with `{name}{i + 1}` in
+/// place of `_` in `step`, ending in `{name}{n} :: {last}`.
+fn alias_chain(name: &str, step: &str, n: usize, last: &str) -> String {
+    let mut lines: Vec<String> = (0..n)
+        .map(|i| {
+            format!(
+                "{name}{i} :: {}",
+                step.replace('_', &format!("{name}{}", i + 1))
+            )
+        })
+        .collect();
+    lines.push(format!("{name}{n} :: {last}"));
+    lines.join("\n\n") + "\n"
+}
+
+#[test]
+fn a_chain_of_8000_list_aliases_is_refused_where_its_type_passes_256_types() {
+    // Each alias is checked on this test's own stack, so a walk that takes a frame per alias
+    // aborts the whole test program.
+    let text = alias_chain("A", "list[_]", 8000, "int");
+    assert_eq!(text.lines().count(), 16_001, "the chain is 16 001 lines");
+    let outcome = load_memory(&[("daemon.afk", &text)], "daemon.afk");
+    assert!(outcome.config.is_none(), "the chain is refused");
+    let [finding] = <[_; 1]>::try_from(outcome.errors).expect("exactly one finding");
+    let ConfigError::Lang { rendered, .. } = &finding.error else {
+        panic!("a lang error: {:?}", finding.error);
+    };
+    assert!(
+        rendered.contains(":15489:10: error: list[A7745] is a type made of more than 256 types"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("write a smaller type, or alias types that do not grow at each step"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn a_chain_of_8000_bare_aliases_loads_as_its_last_type() {
+    let text = alias_chain("Step", "_", 8000, "list[int]");
+    let outcome = load_memory(&[("daemon.afk", &text)], "daemon.afk");
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert!(outcome.config.is_some(), "the chain loads");
+
+    // The first alias is typed through all 8 000 others, as its note under a mismatch shows.
+    let text = format!("{text}\nbad :: proc() -> Step0 {{\n  \"見\"\n}}\n");
+    let outcome = load_memory(&[("daemon.afk", &text)], "daemon.afk");
+    let [finding] = <[_; 1]>::try_from(outcome.errors).expect("exactly one finding");
+    let ConfigError::Lang { rendered, .. } = &finding.error else {
+        panic!("a lang error: {:?}", finding.error);
+    };
+    assert!(rendered.contains("Step0 is list[int]"), "{rendered}");
+}
