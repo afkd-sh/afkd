@@ -15,6 +15,7 @@ use crate::suggest::nearest;
 use crate::types::{with_article as a, ParamTy, ProcSig, SigParam, Type};
 
 /// What an `fn.partial` sets (§8.6), as [`Checker::partial_of`] finds it.
+#[derive(Clone)]
 pub(super) struct PartialOf<'a> {
     /// The proc it names.
     pub(super) decl: &'a ast::Decl,
@@ -38,7 +39,8 @@ impl<'a> Checker<'a> {
     /// The type of `fn.partial(args)`, the call `expr` (§8.6): a proc value of the proc its first
     /// argument names, of that proc's parameters `args` leaves unset, in order, each as the
     /// proc's type writes it (§2.7), and its return types, as [`partial_of`](Self::partial_of)
-    /// finds them.
+    /// finds them. What it sets is kept by the call's place, for a name that holds it in an
+    /// agent's `tools` (§9.8).
     pub(super) fn partial_call(
         &mut self,
         sc: &mut Scope<'a>,
@@ -50,9 +52,10 @@ impl<'a> Checker<'a> {
         };
         let bound = Arc::new(ProcSig {
             params: of.unset.iter().map(SigParam::proc_param).collect(),
-            rets: of.rets,
+            rets: of.rets.clone(),
         });
         self.used_as_value(of.decl, &bound);
+        self.partials.insert((sc.file, expr.span), of);
         Type::Proc(bound)
     }
 
@@ -188,10 +191,16 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The proc `expr` names directly: one in scope by its name, a local one included, or a
-    /// package's, `deploy.ship`. `None` for anything else, a value of a proc type among
-    /// them.
+    /// The proc `expr` names directly, as [`named_decl`](Self::named_decl) finds it. `None` for
+    /// anything else, a value of a proc type among them.
     pub(super) fn named_proc(&self, sc: &Scope<'a>, expr: &Expr) -> Option<&'a ast::Decl> {
+        self.named_decl(sc, expr)
+            .filter(|decl| matches!(decl.value, DeclValue::Proc(_)))
+    }
+
+    /// The declaration `expr` names directly: one in scope by its name, a local one included,
+    /// or a package's, `deploy.ship`. `None` for a local, `_` or anything else.
+    pub(super) fn named_decl(&self, sc: &Scope<'a>, expr: &Expr) -> Option<&'a ast::Decl> {
         let (root, members) = flatten(strip_parens(expr));
         let ExprKind::Name(name) = &root.kind else {
             return None;
@@ -199,17 +208,14 @@ impl<'a> Checker<'a> {
         if name == "_" || sc.local(name).is_some() {
             return None;
         }
-        let decl = match (self.lookup(sc.file, name, root.span)?, members.as_slice()) {
-            (Target::Decl { decl, .. }, []) => decl,
-            (Target::Package(pkg), [(member, _)]) => {
-                self.resolved.packages[pkg]
-                    .names
-                    .get(&member_key(member))?
-                    .decl
-            }
-            _ => return None,
-        };
-        matches!(decl.value, DeclValue::Proc(_)).then_some(decl)
+        match (self.lookup(sc.file, name, root.span)?, members.as_slice()) {
+            (Target::Decl { decl, .. }, []) => Some(decl),
+            (Target::Package(pkg), [(member, _)]) => self.resolved.packages[pkg]
+                .names
+                .get(&member_key(member))
+                .map(|declared| declared.decl),
+            _ => None,
+        }
     }
 
     /// Reports `first`, `fn.partial`'s first argument, which names no proc: its type, typed here,

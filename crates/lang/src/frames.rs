@@ -113,6 +113,12 @@ impl<'p, T: Named<'p>> Frames<'p, T> {
         Some(&self.bindings[at])
     }
 
+    /// The binding `name` reads, as [`get`](Self::get) finds it, to change.
+    pub(crate) fn get_mut(&mut self, name: &str) -> Option<&mut T> {
+        let &at = self.names.get(name)?.last()?;
+        Some(&mut self.bindings[at])
+    }
+
     /// The innermost frame's binding of `name`. A frame binds a name once, but for a
     /// reserved word, which is reported and bound all the same: then this is the last.
     pub(crate) fn in_innermost(&self, name: &str) -> Option<&T> {
@@ -175,6 +181,27 @@ mod tests {
         frames.pop();
         assert_eq!(frames.get("path"), None);
         assert!(frames.is_empty());
+    }
+
+    #[test]
+    fn get_mut_changes_the_binding_get_reads() {
+        let mut frames = Frames::default();
+        frames.push(vec![B("path", 1)]);
+        frames.push(Vec::new());
+        frames.bind(B("path", 2));
+        frames.get_mut("path").expect("the inner path").1 = 3;
+        assert_eq!(
+            frames.get("path"),
+            Some(&B("path", 3)),
+            "the change is read"
+        );
+        frames.pop();
+        assert_eq!(
+            frames.get("path"),
+            Some(&B("path", 1)),
+            "the outer binding is untouched"
+        );
+        assert_eq!(frames.get_mut("tag"), None, "a name never bound");
     }
 
     #[test]

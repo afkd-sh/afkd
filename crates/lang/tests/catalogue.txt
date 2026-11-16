@@ -2068,9 +2068,15 @@ fixer :: claude.agent(tools=[ int.to_str ])
                               ^^^^^^^^^^
   hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
 == check/tools_take_procs_by_name ==
-daemon.afk:10:33: error: tools takes procs by name, and check is a proc(name: str) -> bool value
+daemon.afk:12:33: error: tools takes procs by name, and check is a proc(name: str) -> bool value
   fixer := claude.agent(tools=[ check ])
                                 ^^^^^
+  hint: name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration
+== check/tools_take_procs_known_at_load ==
+daemon.afk:4:33: error: tools takes procs known at load, and which proc check holds is known only as the run goes
+  fixer := claude.agent(tools=[ check ])
+                                ^^^^^
+  note: parameter check is declared here (daemon.afk:3)
   hint: name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration
 == check/tools_share_no_name ==
 daemon.afk:8:42: error: tools holds two tools named run_check

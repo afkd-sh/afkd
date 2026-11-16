@@ -1,10 +1,11 @@
 // case: fail
 // spec: 9.8
-// `tools` is a list written in place of procs named directly or bound: a constant, a
-// number, a proc value, a std function and, on codex or at a call, a string are refused at
-// the item, and a list of strings on a claude agent goes in `allow`. A tool is described,
-// each parameter the agent sets has an `@param`, a value returned has an `@return`, each of
-// them is JSON data, and two tools share no name.
+// `tools` is a list written in place of procs, each named directly, set by an `fn.partial` or
+// held by a name known at load: a list constant is refused, and so are, at the item, a
+// number, a proc value no name holds at load, such as a call's result, a std function and,
+// on codex or at a call, a string; a list of strings on a claude agent goes in `allow`. A
+// tool is described, each parameter the agent sets has an `@param`, a value returned has an
+// `@return`, each of them is JSON data, and two tools share no name.
 import "afkd"; import "std:int"
 import "ai:claude"; import "ai:codex"
 import "svc:manual"
@@ -64,6 +65,10 @@ count :: proc() -> int {
   1
 }
 
+pick :: proc() -> proc(name: str) -> bool {
+  run_check
+}
+
 TOOLS :: [ "Read" ]
 
 listed :: claude.agent(tools=TOOLS) // error: an agent's own tools go in allow // hint: write allow=TOOLS
@@ -93,7 +98,7 @@ twice :: claude.agent(tools=[ run_check, run_check ]) // error: tools holds two 
 
 ci :: service(manual) {
   on_run proc(run: afkd.Run) {
-    check := run_check
+    check := pick()
     local := claude.agent(tools=[ check ]) // error: tools takes procs by name, and check is a proc(name: str) -> bool value // hint: name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration
     _ = local("Go.", tools=[ run_check, "Edit" ]) // error: tools takes procs, and "Edit" is a str // hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
     _ = local("Go.", tools=check) // error: tools is a list of procs written in place // hint: write tools=[ run_check, … ]

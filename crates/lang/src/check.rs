@@ -380,6 +380,9 @@ struct Checker<'a> {
     tools: HashMap<(FileId, Span), ToolDef>,
     /// Each `~tools` argument taken as an agent's procs, by its file and name's span.
     tool_lists: HashSet<(FileId, Span)>,
+    /// What each `fn.partial` typed as a value sets (§8.6), by the call's file and span: what
+    /// a name that holds it in an agent's `tools` hands the agent (§9.8).
+    partials: HashMap<(FileId, Span), bound::PartialOf<'a>>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
     /// What each slot, proc or schema slot calls.
@@ -496,8 +499,25 @@ struct Local<'a> {
     /// The `parallel` branch depth it is declared at.
     branch: usize,
     span: Span,
+    /// How it was declared.
+    declared: Declared<'a>,
+}
+
+/// How a local was declared, which says what a read of it in an agent's `tools` holds (§9.8).
+#[derive(Clone, Copy)]
+enum Declared<'a> {
+    /// A parameter.
+    Param,
     /// A loop variable, whose assignment the resolver reports.
-    loop_var: bool,
+    Loop,
+    /// `name := value` or `name: T = value`, with the statements after it in its block, which
+    /// [`Scope::declared_before`] keeps once the walk has passed it, where an assignment to it
+    /// is looked for.
+    Let { value: &'a Expr, rest: &'a [Stmt] },
+    /// One of `a, b := value`, which holds what the call it reads returns.
+    Destructured,
+    /// A name a `match` arm binds, part of the value it matches.
+    Matched,
 }
 
 impl<'a> Named<'a> for Local<'a> {
@@ -608,6 +628,22 @@ impl<'a> Scope<'a> {
                 n.live && n.name == local.name && n.at == local.span && n.field == Some(field)
             })
         })
+    }
+
+    /// Keeps `rest`, the statements after `stmt` in its block, with the local `stmt` declares
+    /// with `:=`, if it declares one: an agent's `tools` looks there for an assignment to it
+    /// (§9.8).
+    fn declared_before(&mut self, stmt: &Stmt, rest: &'a [Stmt]) {
+        let StmtKind::Let { name, .. } = &stmt.kind else {
+            return;
+        };
+        if let Some(Local {
+            declared: Declared::Let { rest: kept, .. },
+            ..
+        }) = self.frames.get_mut(&name.name)
+        {
+            *kept = rest;
+        }
     }
 
     /// Ends every narrowing of local `name` from here on (§5.7): it was assigned.
@@ -852,6 +888,7 @@ impl<'a> Checker<'a> {
             secret_places: HashSet::new(),
             tools: HashMap::new(),
             tool_lists: HashSet::new(),
+            partials: HashMap::new(),
             slots: Vec::new(),
             calls: Vec::new(),
             instances: HashMap::new(),
@@ -2756,6 +2793,7 @@ impl<'a> Checker<'a> {
                 }
                 _ => self.stmt(sc, stmt),
             }
+            sc.declared_before(stmt, &block.stmts[i + 1..]);
             ended = ended.or_else(|| self.ends(sc.file, stmt, true));
         }
         sc.narrowed.truncate(narrowed);
@@ -2788,11 +2826,11 @@ impl<'a> Checker<'a> {
                         self.expect(sc, value, &declared, VALUE, why);
                     }
                 }
-                Self::declare(sc, name, declared);
+                Self::declare(sc, name, declared, Declared::Let { value, rest: &[] });
             }
             StmtKind::Let { name, value, .. } if is_nil(value) => {
                 self.untyped_nil(sc, name, strip_parens(value).span);
-                Self::declare(sc, name, Type::Unknown);
+                Self::declare(sc, name, Type::Unknown, Declared::Let { value, rest: &[] });
             }
             StmtKind::Let { name, value, .. } if built_result(strip_parens(value)).is_some() => {
                 let call = strip_parens(value);
@@ -2801,11 +2839,11 @@ impl<'a> Checker<'a> {
                 } else {
                     self.expr(sc, value, None, VALUE);
                 }
-                Self::declare(sc, name, Type::Unknown);
+                Self::declare(sc, name, Type::Unknown, Declared::Let { value, rest: &[] });
             }
             StmtKind::Let { name, value, .. } if bare_member(value).is_some() => {
                 self.local_enum_value(sc, name, strip_parens(value));
-                Self::declare(sc, name, Type::Unknown);
+                Self::declare(sc, name, Type::Unknown, Declared::Let { value, rest: &[] });
             }
             StmtKind::Let { name, value, .. } => {
                 let mut ty = match self.made_agent(sc, value) {
@@ -2816,13 +2854,13 @@ impl<'a> Checker<'a> {
                     self.never_bound(sc, value);
                     ty = Type::Unknown;
                 }
-                Self::declare(sc, name, ty);
+                Self::declare(sc, name, ty, Declared::Let { value, rest: &[] });
             }
             StmtKind::LetMany { names, value } => {
                 let written: Vec<&str> = names.iter().map(|name| name.name.as_str()).collect();
                 let types = self.destructured(sc, &written, false, value);
                 for (name, ty) in names.iter().zip(types) {
-                    Self::declare(sc, name, ty);
+                    Self::declare(sc, name, ty, Declared::Destructured);
                 }
             }
             // `_ = value` drops it, all its values if it has several.
@@ -2962,7 +3000,7 @@ impl<'a> Checker<'a> {
                 for (i, place) in written.iter().enumerate() {
                     if let Some(name) = &place.name {
                         let ty = places.get(i).cloned().unwrap_or(Type::Unknown);
-                        Self::declare(sc, name, ty);
+                        Self::declare(sc, name, ty, Declared::Matched);
                     }
                 }
             }
@@ -3206,8 +3244,8 @@ impl<'a> Checker<'a> {
         Some(&arg.value)
     }
 
-    /// Declares local `name` of `ty`.
-    fn declare(sc: &mut Scope<'a>, name: &'a Ident, ty: Type) {
+    /// Declares local `name` of `ty`, declared as `declared` says.
+    fn declare(sc: &mut Scope<'a>, name: &'a Ident, ty: Type, declared: Declared<'a>) {
         if name.name == "_" {
             return;
         }
@@ -3216,7 +3254,7 @@ impl<'a> Checker<'a> {
             ty,
             branch: sc.branch,
             span: name.span,
-            loop_var: false,
+            declared,
         };
         sc.frames.bind(local);
     }
@@ -3484,7 +3522,8 @@ impl<'a> Checker<'a> {
         match &target.kind {
             ExprKind::Name(name) => match sc.local(name) {
                 Some(local) => {
-                    let outer = local.branch < sc.branch && !local.loop_var;
+                    let outer =
+                        local.branch < sc.branch && !matches!(local.declared, Declared::Loop);
                     (local.ty.clone(), outer.then_some((local.name, local.span)))
                 }
                 // `_`, or not a local: the resolver's.
@@ -3564,7 +3603,7 @@ impl<'a> Checker<'a> {
     fn loop_kills(sc: &mut Scope<'a>, body: &Block) {
         let names: Vec<&'a str> = sc.narrowed.iter().map(|n| n.name).collect();
         for name in names {
-            if assigns(body, name) {
+            if assignment(&body.stmts, name).is_some() {
                 sc.kill(name);
             }
         }
@@ -3594,8 +3633,9 @@ impl<'a> Checker<'a> {
         match body {
             ParallelBody::Block(block) => {
                 sc.frames.push(Vec::new());
-                for stmt in &block.stmts {
+                for (i, stmt) in block.stmts.iter().enumerate() {
                     self.branch(sc, |this, sc| this.stmt(sc, stmt));
+                    sc.declared_before(stmt, &block.stmts[i + 1..]);
                 }
                 sc.frames.pop();
             }
@@ -8583,7 +8623,7 @@ fn param_local(name: &Ident, ty: Type) -> Local<'_> {
         ty,
         branch: 0,
         span: name.span,
-        loop_var: false,
+        declared: Declared::Param,
     }
 }
 
@@ -8598,7 +8638,7 @@ fn bind_locals(head: &ForHead, types: Vec<Type>, branch: usize) -> Vec<Local<'_>
             ty,
             branch,
             span: bind.span,
-            loop_var: true,
+            declared: Declared::Loop,
         })
         .collect()
 }
@@ -9152,57 +9192,70 @@ fn names_for(n: usize) -> String {
     names.join(", ")
 }
 
-/// Whether `block` assigns local `name` anywhere, a nested block included: with `=`,
-/// `+=`, `-=` or in a destructuring.
-fn assigns(block: &Block, name: &str) -> bool {
-    block.stmts.iter().any(|stmt| stmt_assigns(stmt, name))
+/// Where `stmts` first assign local `name`, a nested block included: the target of the
+/// first `=`, `+=`, `-=` or destructuring that does, a statement's own before the blocks
+/// inside it.
+fn assignment(stmts: &[Stmt], name: &str) -> Option<Span> {
+    stmts.iter().find_map(|stmt| stmt_assignment(stmt, name))
 }
 
-fn stmt_assigns(stmt: &Stmt, name: &str) -> bool {
-    let target = |t: &Expr| matches!(&t.kind, ExprKind::Name(n) if n == name);
-    if stmt
+fn stmt_assignment(stmt: &Stmt, name: &str) -> Option<Span> {
+    let target = |t: &&Expr| matches!(&t.kind, ExprKind::Name(n) if n == name);
+    let own = match &stmt.kind {
+        StmtKind::Assign { target: t, .. } => Some(t).filter(target),
+        StmtKind::AssignMany { targets, .. } => targets.iter().find(target),
+        _ => None,
+    };
+    if let Some(t) = own {
+        return Some(t.span);
+    }
+    if let Some(at) = stmt
         .exprs()
         .into_iter()
-        .any(|value| expr_assigns(value, name))
+        .find_map(|value| expr_assignment(value, name))
     {
-        return true;
+        return Some(at);
     }
     match &stmt.kind {
-        StmtKind::Assign { target: t, .. } => target(t),
-        StmtKind::AssignMany { targets, .. } => targets.iter().any(target),
-        StmtKind::If(stmt) => if_assigns(stmt, name),
-        StmtKind::Match(stmt) => stmt.arms.iter().any(|arm| stmt_assigns(&arm.body, name)),
-        StmtKind::For(stmt) => assigns(&stmt.body, name),
+        StmtKind::If(stmt) => if_assignment(stmt, name),
+        StmtKind::Match(stmt) => stmt
+            .arms
+            .iter()
+            .find_map(|arm| stmt_assignment(&arm.body, name)),
+        StmtKind::For(stmt) => assignment(&stmt.body.stmts, name),
         StmtKind::Parallel { body, .. } => match body {
-            ParallelBody::Block(block) => assigns(block, name),
-            ParallelBody::For(stmt) => assigns(&stmt.body, name),
+            ParallelBody::Block(block) => assignment(&block.stmts, name),
+            ParallelBody::For(stmt) => assignment(&stmt.body.stmts, name),
         },
-        StmtKind::With { body, .. } | StmtKind::Block(body) => assigns(body, name),
-        _ => false,
+        StmtKind::With { body, .. } | StmtKind::Block(body) => assignment(&body.stmts, name),
+        _ => None,
     }
 }
 
-/// Whether a block of an `if`, `match` or `with` value in `expr` assigns local `name`.
-fn expr_assigns(expr: &Expr, name: &str) -> bool {
+/// Where a block of an `if`, `match` or `with` value in `expr` first assigns local `name`.
+fn expr_assignment(expr: &Expr, name: &str) -> Option<Span> {
     let here = match &expr.kind {
-        ExprKind::If(stmt) => if_assigns(stmt, name),
-        ExprKind::Match(stmt) => stmt.arms.iter().any(|arm| stmt_assigns(&arm.body, name)),
-        ExprKind::With(with) => assigns(&with.body, name),
-        _ => false,
+        ExprKind::If(stmt) => if_assignment(stmt, name),
+        ExprKind::Match(stmt) => stmt
+            .arms
+            .iter()
+            .find_map(|arm| stmt_assignment(&arm.body, name)),
+        ExprKind::With(with) => assignment(&with.body.stmts, name),
+        _ => None,
     };
-    here || expr
-        .subexprs()
-        .into_iter()
-        .any(|inner| expr_assigns(inner, name))
+    here.or_else(|| {
+        expr.subexprs()
+            .into_iter()
+            .find_map(|inner| expr_assignment(inner, name))
+    })
 }
 
-fn if_assigns(stmt: &IfStmt, name: &str) -> bool {
-    assigns(&stmt.then, name)
-        || match &stmt.else_ {
-            Some(Else::If(next)) => if_assigns(next, name),
-            Some(Else::Block(block)) => assigns(block, name),
-            None => false,
-        }
+fn if_assignment(stmt: &IfStmt, name: &str) -> Option<Span> {
+    assignment(&stmt.then.stmts, name).or_else(|| match &stmt.else_ {
+        Some(Else::If(next)) => if_assignment(next, name),
+        Some(Else::Block(block)) => assignment(&block.stmts, name),
+        None => None,
+    })
 }
 
 /// Whether `expr` is `nil`, parentheses aside.

@@ -237,4 +237,59 @@ greeter :: codex.agent(tools=[ fn.partial(say, text=GREETING) ])
             Some(&Value::Str("hello — こんにちは".into()))
         );
     }
+
+    #[test]
+    fn a_name_that_holds_a_partial_is_the_tool_written_in_place() {
+        // A constant holding an `fn.partial`, another package's, and a constant holding that
+        // constant: each is the tool the `fn.partial` written in place is, the description,
+        // the input left and the values it binds alike.
+        let kit = r#"import "std:fn"
+
+/// Labels a line of the log — ログ.
+/// @param kind What the line is about.
+/// @param line The line, as printed.
+/// @return The line, labelled.
+label :: proc(kind: str, line: str) -> str {
+  "[#{kind}] #{line}"
+}
+
+LABEL_BUILD :: fn.partial(label, kind="build — ビルド")
+"#;
+        let src = r#"import "ai:codex"
+import "std:fn"
+import "kit"
+
+GREETING :: "hello — こんにちは"
+
+/// Says a line to the log.
+/// @param text What to say.
+/// @param loud Whether to shout it ✓.
+say :: proc(text: str, loud: bool) { }
+
+SAY_HELLO :: fn.partial(say, text=GREETING)
+KEPT :: SAY_HELLO
+
+in_place :: codex.agent(tools=[ fn.partial(say, text=GREETING), fn.partial(kit.label, kind="build — ビルド") ])
+held :: codex.agent(tools=[ SAY_HELLO, kit.LABEL_BUILD ])
+chained :: codex.agent(tools=[ KEPT ])
+"#;
+        let files = [("daemon.afk", src), ("kit/kit.afk", kit)];
+        let config = crate::testload::v2(&files);
+        let tools = |name: &str| {
+            let agent = config.agents.iter().find(|a| a.name == name);
+            agent.expect("the agent").tools.clone()
+        };
+        let in_place = tools("in_place");
+        assert_eq!(in_place.len(), 2, "two tools in place: {in_place:?}");
+        assert_eq!(
+            tools("held"),
+            in_place,
+            "a constant holding an fn.partial is the tool written in place"
+        );
+        assert_eq!(
+            tools("chained"),
+            in_place[..1],
+            "a constant holding that constant is the same tool"
+        );
+    }
 }

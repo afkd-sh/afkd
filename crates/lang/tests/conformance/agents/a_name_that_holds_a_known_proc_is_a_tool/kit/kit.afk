@@ -1,0 +1,11 @@
+import "std:fn"
+
+/// Labels a line of the log — ログ.
+/// @param kind What the line is about.
+/// @param line The line, as printed.
+/// @return The line, labelled.
+label :: proc(kind: str, line: str) -> str {
+  "[#{kind}] #{line}"
+}
+
+LABEL_BUILD :: fn.partial(label, kind="build — ビルド")

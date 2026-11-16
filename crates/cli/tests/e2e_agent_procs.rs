@@ -494,6 +494,144 @@ fn a_service_serves_its_tools() {
     assert_served(&place, "served", &source.display().to_string(), &source);
 }
 
+/// The procs names hold as tools: a sum, a scale, a double and a greeting, each described,
+/// and a constant that scales by ten.
+const HELD_PROCS: &str = r##"
+/// Adds two whole numbers — 足し算.
+/// @param x The first number.
+/// @param y The second number, 二.
+/// @return The sum.
+add :: proc(x: int, y: int) -> int {
+  x + y
+}
+
+/// Scales a number.
+/// @param by The factor.
+/// @param n The number to scale — 数.
+/// @return The number, scaled.
+scale :: proc(by: int, n: int) -> int {
+  by * n
+}
+
+/// Doubles a number.
+/// @param n The number to double.
+/// @return Twice the number.
+double :: proc(n: int) -> int {
+  n * 2
+}
+
+/// Greets someone.
+/// @param greeting What to say first.
+/// @param name Whom to greet — 名前.
+/// @return The greeting.
+greet :: proc(greeting: str, name: str) -> str {
+  "#{greeting}, #{name}"
+}
+
+TENFOLD :: fn.partial(scale, by=10)
+"##;
+
+/// A local holding an `fn.partial`, a constant and a local definition holding one, and a
+/// local holding a proc by name, each in a local agent's `tools`.
+const HELD_BODY: &str = r#"HELLO :: fn.partial(greet, greeting="hej — こんにちは")
+add_one := fn.partial(add, x=1)
+twice := double
+kept := claude.agent[str](timeout=1m, tools=[ add_one, TENFOLD, twice, HELLO ])
+match kept("calls kept") {
+  .ok(v) => io.println("agent said #{v}")
+  .err(e) => fail(e.message)
+}"#;
+
+#[test]
+fn a_name_that_holds_a_known_proc_serves_its_tool() {
+    let place = Place::new();
+    place.calls(
+        "kept",
+        &[],
+        &[
+            call(1, "add", &json!({"y": 2})),
+            call(2, "scale", &json!({"n": 4})),
+            call(3, "double", &json!({"n": 5})),
+            call(4, "greet", &json!({"name": "Zoë"})),
+        ],
+    );
+    let source = place.script("kept.afk", &script(HELD_PROCS, HELD_BODY));
+    let out = place.run(&source);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout=\n{stdout}\nstderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("agent said done"), "{stdout}");
+    let answers = place.answers("kept");
+    let tools = answer(&answers, "list")["result"]["tools"]
+        .as_array()
+        .expect("a list of tools")
+        .clone();
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(
+        names,
+        ["add", "scale", "double", "greet"],
+        "each held proc's tool is named for the proc, in order"
+    );
+    assert_eq!(
+        tools[0],
+        json!({
+            "name": "add",
+            "description": "Adds two whole numbers — 足し算.\n\nReturns: The sum.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "y": {"type": "integer", "description": "The second number, 二."},
+                },
+                "required": ["y"],
+                "additionalProperties": false,
+            },
+        }),
+        "a held fn.partial's tool: the proc's description, and only the parameter left"
+    );
+    assert_eq!(
+        tools[1]["inputSchema"]["properties"],
+        json!({"n": {"type": "integer", "description": "The number to scale — 数."}}),
+        "a constant's fn.partial leaves the agent its last parameter"
+    );
+    assert_eq!(
+        tools[2]["inputSchema"]["properties"],
+        json!({"n": {"type": "integer", "description": "The number to double."}}),
+        "a proc held by name keeps every parameter"
+    );
+    assert_eq!(
+        tools[3]["inputSchema"]["properties"],
+        json!({"name": {"type": "string", "description": "Whom to greet — 名前."}}),
+        "a local definition's fn.partial leaves the agent its last parameter"
+    );
+    assert_eq!(
+        called(&answers, 1),
+        ("3".to_owned(), false),
+        "x was bound to 1"
+    );
+    assert_eq!(
+        called(&answers, 2),
+        ("40".to_owned(), false),
+        "by was bound to 10"
+    );
+    assert_eq!(
+        called(&answers, 3),
+        ("10".to_owned(), false),
+        "double runs whole"
+    );
+    assert_eq!(
+        called(&answers, 4),
+        (r#""hej — こんにちは, Zoë""#.to_owned(), false),
+        "the greeting was bound"
+    );
+}
+
 /// A tool `whoami` answering `word`.
 fn whoami(word: &str) -> String {
     format!("/// Says whose tools these are.\n/// @return Whose.\nwhoami :: proc() -> str {{\n  \"{word}\"\n}}\n")

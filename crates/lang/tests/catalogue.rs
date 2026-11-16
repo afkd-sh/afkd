@@ -2280,7 +2280,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/tools_take_procs_by_name",
             "tools takes procs by name, and check is a proc(name: str) -> bool value",
-            "import \"ai:claude\"\n\n/// Runs one make target.\n/// @param name The make target — lint or test.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\ngo :: proc() {\n  check := run_check\n  fixer := claude.agent(tools=[ check ])\n  _ = fixer(\"fix it — 直して\")\n}\n",
+            "import \"ai:claude\"\n\n/// Runs one make target.\n/// @param name The make target — lint or test.\n/// @return Whether it passed.\nrun_check :: proc(name: str) -> bool { name == \"lint\" }\n\npick :: proc() -> proc(name: str) -> bool { run_check }\n\ngo :: proc() {\n  check := pick()\n  fixer := claude.agent(tools=[ check ])\n  _ = fixer(\"fix it — 直して\")\n}\n",
+        ),
+        main_case(
+            "check/tools_take_procs_known_at_load",
+            "tools takes procs known at load, and which proc check holds is known only as the run goes",
+            "import \"ai:claude\"\n\ngo :: proc(check: proc(name: str) -> bool) {\n  fixer := claude.agent(tools=[ check ])\n  _ = fixer(\"fix it — 直して\")\n}\n",
         ),
         main_case(
             "check/tools_share_no_name",
@@ -3565,7 +3570,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 459;
+const SITES: usize = 460;
 
 #[test]
 fn the_catalogue_covers_every_site() {
