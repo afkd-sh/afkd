@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
-use afkd_lang::{nearest_keyword, AgentDecl, PluginShape};
+use afkd_lang::{nearest_keyword, AgentDecl};
 use afkd_system::{ChildProcessGroups, SpawnSpec};
 use afkd_wire::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, PLUGINS_SUBDIR_LEAF};
 
@@ -293,12 +293,12 @@ pub enum PluginVerbError {
         /// One sentence per holder.
         holders: Vec<String>,
     },
-    /// A config file still `import`s the conf pack, which removing would turn into an
-    /// unknown-plugin fault; names each importing file and line, since afkd never edits a
-    /// config.
+    /// A config file still `import`s the plugin, whatever its shape, which removing would turn
+    /// into an unknown-plugin fault; names each importing file and line, since afkd never edits
+    /// a config.
     #[error(
-        "plugin `{plugin}` is a conf pack the config still imports — {}; take the \
-         `import` out first, then try again",
+        "plugin `{plugin}` is still imported by the config — {}; take the `import` out \
+         first, then try again",
         imports.join(", ")
     )]
     ImportedBy {
@@ -542,25 +542,40 @@ fn staged_load_errors(
 }
 
 /// Removes the installed plugin `name`'s directory, by `rename(2)` into staging, and its state
-/// directory, and nothing else. Refused while the config of record names one of its kinds,
-/// includes files from its directory, or, for a conf pack, imports it, naming the service or
-/// file and line. The config of record is loaded knowing the agent kinds `agents`.
+/// directory, and nothing else. Refused while the config of record names one of its kinds, or
+/// while any file of it imports the plugin, whatever its shape, naming the service or the file
+/// and line; nothing is removed on a refusal. The config of record is loaded knowing the agent
+/// kinds `agents`.
 ///
 /// # Errors
 ///
 /// Returns a [`PluginVerbError`] when no config directory can be named, when no plugin `name` is
-/// installed, when the config of record still holds it, or when removing its state directory or
-/// its move into staging fails.
+/// installed, when the config of record still holds or imports it, or when removing its state
+/// directory or its move into staging fails.
 pub fn uninstall_plugin(
     name: &str,
     agents: &'static [AgentDecl],
 ) -> Result<UninstallReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
+    uninstall_under(name, &config_dir, installed_state_root().as_deref(), agents)
+}
+
+/// [`uninstall_plugin`] under the config directory `config_dir` and the plugins' state root
+/// `state_root`, both named rather than read from the environment.
+fn uninstall_under(
+    name: &str,
+    config_dir: &Path,
+    state_root: Option<&Path>,
+    agents: &'static [AgentDecl],
+) -> Result<UninstallReport, PluginVerbError> {
     let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
     let installed = installed_under(&plugins_root);
     let entry = find_installed(&installed, name)?.clone();
 
-    let (config, mut warnings) = config_of_record(agents);
+    let entry_file = config_dir.join(ENTRY_FILENAME);
+    // A broken neighbour plugin is not this verb's business.
+    let (plugins, _) = Plugins::load_from(&plugins_root);
+    let (config, mut warnings) = config_at(&entry_file, &plugins, agents);
     let holders = config_holders(&entry.name, &plugins_root, config.as_ref());
     if !holders.is_empty() {
         return Err(PluginVerbError::InUse {
@@ -569,34 +584,21 @@ pub fn uninstall_plugin(
         });
     }
 
-    let live = plugins_root.join(&entry.name);
-    // A conf pack's payload is config: is it still imported?
-    if entry.shape == PluginShape::ConfPack {
-        let imports = match afkd_wire::paths::default_config_path() {
-            Ok(path) => config_imports(
-                &install_name(&entry.name),
-                &path,
-                &PluginsRoot::installed().discover().0,
-                agents,
-            ),
-            Err(_) => Vec::new(),
-        };
-        if !imports.is_empty() {
-            return Err(PluginVerbError::ImportedBy {
-                plugin: entry.name,
-                imports,
-            });
-        }
+    // An import of a plugin that is gone fails the next load, whatever the plugin's shape.
+    let imports = config_imports(&install_name(&entry.name), &entry_file, &plugins, agents);
+    if !imports.is_empty() {
+        return Err(PluginVerbError::ImportedBy {
+            plugin: entry.name,
+            imports,
+        });
     }
 
     // The state first: a failure here leaves the plugin installed, so the verb can be run
     // again.
-    warnings.extend(remove_state_dir(
-        installed_state_root().as_deref(),
-        &entry.name,
-    )?);
+    warnings.extend(remove_state_dir(state_root, &entry.name)?);
 
-    let stage = StagingDir::new(&config_dir)?;
+    let live = plugins_root.join(&entry.name);
+    let stage = StagingDir::new(config_dir)?;
     let parked = stage.trash().join(&entry.name);
     mkdir_parent(&parked)?;
     rename(&live, &parked)?;
@@ -1202,10 +1204,10 @@ fn config_holders(
     holders.iter().map(Holder::sentence).collect()
 }
 
-/// Every sentence naming a loaded file that imports the conf pack `pack`. The load's errors
+/// Every sentence naming a loaded file that imports the plugin `plugin`. The load's errors
 /// are ignored, so an unrelated break cannot silently swallow the refusal.
 fn config_imports(
-    pack: &str,
+    plugin: &str,
     config_path: &Path,
     plugins: &Plugins,
     agents: &'static [AgentDecl],
@@ -1217,7 +1219,7 @@ fn config_imports(
     outcome
         .imports
         .iter()
-        .filter(|edge| edge.plugin == pack)
+        .filter(|edge| edge.plugin == plugin)
         .map(|edge| {
             format!(
                 "`{}:{}` imports `{}`",
@@ -1299,6 +1301,7 @@ fn write(path: &Path, body: &str) -> Result<(), PluginVerbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use afkd_lang::PluginShape;
     use std::os::unix::fs::PermissionsExt;
 
     /// A realistic provider manifest, written the way a real out-of-tree plugin ships one:
@@ -1885,6 +1888,106 @@ quiet :: service(manual) {
                 crate::testutil::agents(),
             ),
             [] as [String; 0]
+        );
+    }
+
+    /// A realistic proto 2 provider with no kind at all, only an action: nothing of it can be
+    /// held, so only an import ties a config to it. Installed as `@local/relay`.
+    const V2_RELAY: (&str, &str) = (
+        "plugins/@local/relay/afkd-plugin.toml",
+        "# afkd-relay — posts a note to the team's channel.\nname = \"relay\"\n\
+         version = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
+         source = \"https://github.com/example/afkd-relay\"\nexec = \"afkd-relay\"\n\n\
+         [[action]]\nname = \"note\"\n\n  [[action.param]]\n  name = \"text\"\n  \
+         type = \"str\"\n  required = true\n",
+    );
+
+    /// A config that imports `@local/relay` on line 3 and calls its action from a slot.
+    const RELAY_IMPORTING_CONFIG: &str = r#"import "afkd"; import "svc:manual"
+
+import "@local/relay"
+
+standup :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    relay.note("write up the standup — 記録 ✓")
+  }
+}
+"#;
+
+    /// [`RELAY_IMPORTING_CONFIG`]'s service with the import and the call taken out.
+    const RELAY_QUIET_CONFIG: &str = r#"import "afkd"; import "svc:manual"
+
+standup :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo standup
+  }
+}
+"#;
+
+    #[test]
+    fn an_imported_action_only_provider_is_refused_and_goes_once_the_import_does() {
+        let (root, entry, _) = v2_tree(&[
+            V2_RELAY,
+            (
+                "plugin-state/@local/relay/token.json",
+                "{\"token\":\"relay — トークン\"}",
+            ),
+            ("daemon.afk", RELAY_IMPORTING_CONFIG),
+        ]);
+        let root = root.path();
+        let state_root = root.join("plugin-state");
+        let manifest = root.join(V2_RELAY.0);
+        let token = state_root.join("@local/relay/token.json");
+
+        let fault = uninstall_under(
+            "@local/relay",
+            root,
+            Some(&state_root),
+            crate::testutil::agents(),
+        )
+        .expect_err("an imported provider is refused");
+        let import = format!("`{}:3` imports `@local/relay`", entry.display());
+        let PluginVerbError::ImportedBy { plugin, imports } = &fault else {
+            panic!("refused for its import, got {fault:?}");
+        };
+        assert_eq!(plugin, "@local/relay");
+        assert_eq!(imports, std::slice::from_ref(&import));
+        assert_eq!(
+            fault.to_string(),
+            format!(
+                "plugin `@local/relay` is still imported by the config — {import}; take the \
+                 `import` out first, then try again"
+            )
+        );
+        assert!(manifest.is_file(), "the plugin is left");
+        assert!(token.is_file(), "its state directory is left");
+        assert!(!root.join(STAGING_LEAF).exists(), "nothing was staged");
+
+        // The negative control: with the import gone, the same plugin goes, state and all.
+        fs::write(&entry, RELAY_QUIET_CONFIG).expect("rewrite the config");
+        let report = uninstall_under(
+            "@local/relay",
+            root,
+            Some(&state_root),
+            crate::testutil::agents(),
+        )
+        .expect("an unimported provider uninstalls");
+        assert_eq!(
+            report,
+            UninstallReport {
+                name: "@local/relay".into(),
+                warnings: Vec::new(),
+            },
+            "the quiet config loads clean"
+        );
+        assert!(
+            !root.join("plugins/@local").exists(),
+            "the plugin and its scope go"
+        );
+        assert!(!state_root.exists(), "its state directory goes");
+        assert!(
+            !root.join(STAGING_LEAF).exists(),
+            "the staging root is cleaned up"
         );
     }
 

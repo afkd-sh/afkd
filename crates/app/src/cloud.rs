@@ -3143,7 +3143,7 @@ mod tests {
 
     #[test]
     fn a_plugin_whose_removal_is_refused_stays_and_is_not_tried_again() {
-        let why = "plugin `@acme/jobs` is a conf pack the config still imports — \
+        let why = "plugin `@acme/jobs` is still imported by the config — \
                    `/home/orbit/.config/afkd/daemon.afk:2` imports `@acme/jobs`; take the \
                    `import` out first, then try again";
         let mut daemon = importing();
@@ -3178,7 +3178,7 @@ mod tests {
 
     #[test]
     fn a_plugin_an_earlier_daemon_installed_for_the_organization_goes_when_it_is_not_paid_for() {
-        let why = "plugin `@acme/pinned` is a conf pack the config still imports — \
+        let why = "plugin `@acme/pinned` is still imported by the config — \
                    `/home/orbit/.config/afkd/daemon.afk:3` imports `@acme/pinned`; take the \
                    `import` out first, then try again";
         let mut daemon = ticking();
@@ -3452,7 +3452,7 @@ mod tests {
 
     #[test]
     fn a_plugin_whose_removal_is_refused_is_a_daemon_problem() {
-        let why = "plugin `@acme/jobs` is a conf pack the config still imports";
+        let why = "plugin `@acme/jobs` is still imported by the config";
         let mut daemon = importing();
         daemon
             .pinned

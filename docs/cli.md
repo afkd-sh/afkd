@@ -1136,16 +1136,19 @@ exits `1`. Stop that service and take it out of the config first, or point the c
 something else. An unknown name is a `1` too, with the nearest installed spelling as a
 hint.
 
-A conf pack is refused the same way while any file of your config still imports it —
-the entry file or a package file it imports — naming each importing file and line, so
-the next load never fails on an import of a pack that is gone:
+Any plugin is refused the same way while any file of your config still imports it,
+whatever its shape: a provider whose actions a proc calls, as much as a conf pack whose
+files the import loads. The refusal names each importing file and line, the entry file or
+a package file it imports, so the next load never fails on an import of a plugin that is
+gone:
 
 ```text
-afkd uninstall: plugin `@local/notes` is a conf pack the config still imports — `/home/you/.config/afkd/ops/ops.afk:3` imports `@local/notes`; take the `import` out first, then try again
+afkd uninstall: plugin `@local/notes` is still imported by the config — `/home/you/.config/afkd/ops/ops.afk:3` imports `@local/notes`; take the `import` out first, then try again
 ```
 
-Your config is left exactly as it was; delete the `import` (and whatever used the pack)
-and uninstall again.
+Nothing is removed on a refusal: your config, the plugin and its state directory are left
+exactly as they were. Delete the `import` (and whatever uses the plugin) and uninstall
+again.
 
 The directory is moved aside and cleared from there, so your plugins root never holds
 a half-removed tree.

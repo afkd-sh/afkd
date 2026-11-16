@@ -19,7 +19,7 @@
 //!
 //! The plugins are proto 2 and the configs v2 (lang-v2 §16): a config imports what it uses,
 //! and the in-use refusals read what it uses — a service on a plugin's trigger kind, and a
-//! file that imports a conf pack.
+//! file that imports a plugin, whatever its shape.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -391,7 +391,7 @@ fn a_state_dir_outlives_an_update_and_goes_with_uninstall() {
 //
 // Each refusal is asserted by its exact sentence, so the wording an operator reads is
 // pinned here and in `docs/cli.md` alike. A trigger kind is held by the service on it, and
-// a conf pack by the file that imports it.
+// any plugin by the file that imports it.
 
 /// The sentence a refusal names `cards` with, holding `@local/linear`'s trigger kind.
 const CARDS_HOLDS_LINEAR: &str = "trigger linear is held by service cards";
@@ -893,11 +893,12 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
         let (out, err, code) = run(dir.path(), &["uninstall", "@local/notes"]);
         assert_eq!(code, Some(1), "{label}: {out}{err}");
         let at = format!("`{}:{line}` imports `@local/notes`", importer.display());
+        let refusal = format!(
+            "afkd uninstall: plugin `@local/notes` is still imported by the config — {at}; \
+             take the `import` out first, then try again"
+        );
         assert!(
-            err.contains(&format!(
-                "afkd uninstall: plugin `@local/notes` is a conf pack the config still \
-                 imports — {at}; take the `import` out first, then try again"
-            )),
+            err.contains(&refusal),
             "{label}: the refusal must name {at:?}: {err}"
         );
         if importer != conf.as_path() {
@@ -905,6 +906,12 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
                 !err.contains(&format!("{}:", conf.display())),
                 "{label}: the refusal names the importing file, not the entry that led \
                  there: {err}"
+            );
+            // The line the manual shows, under its `/home/you`.
+            let quoted = refusal.replace(&dir.path().display().to_string(), "/home/you");
+            assert!(
+                include_str!("../../../docs/cli.md").contains(&quoted),
+                "docs/cli.md quotes the refusal: {quoted}"
             );
         }
         assert!(
@@ -942,6 +949,112 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
     );
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "{out}{err}");
+}
+
+/// A provider with no kind at all, only an action: nothing of it can be held by a service,
+/// so only an import ties a config to it.
+fn relay_manifest() -> String {
+    "# afkd-relay — posts a note to the team's channel.\n\
+     name = \"relay\"\n\
+     version = \"0.1.0\"\n\
+     proto = 2\n\
+     shape = \"provider\"\n\
+     source = \"https://github.com/example/afkd-relay\"\n\
+     exec = \"afkd-relay\"\n\
+     \n\
+     [[action]]\n\
+     name = \"note\"\n\
+     \n  [[action.param]]\n  name = \"text\"\n  type = \"str\"\n  required = true\n"
+        .to_owned()
+}
+
+/// Plants the `relay` source tree at `<root>/sources/relay`.
+fn plant_relay(root: &Path) -> PathBuf {
+    let home = root.join("sources").join("relay");
+    std::fs::create_dir_all(&home).expect("mk source");
+    std::fs::write(home.join("afkd-plugin.toml"), relay_manifest()).expect("manifest");
+    write_executable(&home.join("afkd-relay"), "#!/bin/sh\nexec cat\n");
+    home
+}
+
+/// A config that imports `@local/relay` on line 3 and calls its action from a slot.
+const RELAY_CONFIG: &str = r#"import "afkd"; import "svc:manual"
+
+import "@local/relay"
+
+standup :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    relay.note("write up the standup — 記録 ✓")
+  }
+}
+"#;
+
+#[test]
+fn uninstall_refuses_an_action_only_provider_while_the_config_imports_it() {
+    // No service holds anything of `relay`, so only the import stands between the verb and a
+    // config whose next load fails. Under `$AFKD_HOME`, so the plugin's state directory sits
+    // beside `plugins/`, and a refusal must leave both.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let afkd_home = dir.path().join("afkd");
+    std::fs::create_dir_all(&afkd_home).expect("mk $AFKD_HOME");
+    let conf = afkd_home.join("daemon.afk");
+    std::fs::write(&conf, RELAY_CONFIG).expect("write the config");
+    let flat = afkd_home.to_string_lossy().into_owned();
+    let env = [("AFKD_HOME", flat.as_str())];
+    let run = |args: &[&str]| run_env(dir.path(), args, &env);
+    plant_relay(dir.path());
+
+    let (out, err, code) = run(&["install", "sources/relay"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (out, err, code) = run(&["validate"]);
+    assert_eq!(code, Some(0), "the importing config is valid: {out}{err}");
+    let installed = afkd_home.join("plugins").join("@local").join("relay");
+    let token = afkd_home.join("plugin-state/@local/relay/token.json");
+    std::fs::create_dir_all(token.parent().expect("has parent")).expect("mk the state dir");
+    std::fs::write(&token, "{\"token\":\"relay — トークン\"}").expect("keep a token");
+    let before = std::fs::read(&conf).expect("read the config");
+
+    let (out, err, code) = run(&["uninstall", "@local/relay"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    let refusal = format!(
+        "afkd uninstall: plugin `@local/relay` is still imported by the config — `{}:3` \
+         imports `@local/relay`; take the `import` out first, then try again",
+        conf.display()
+    );
+    assert!(
+        err.contains(&refusal),
+        "the refusal names the import: {err}"
+    );
+    assert!(
+        installed.is_dir(),
+        "a refused uninstall removed the plugin anyway"
+    );
+    assert!(
+        token.is_file(),
+        "a refused uninstall removed its state anyway"
+    );
+    let (out, err, code) = run(&["validate"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the config the refusal protected still loads: {out}{err}"
+    );
+    assert_eq!(
+        std::fs::read(&conf).expect("re-read the config"),
+        before,
+        "afkd wrote to the operator's own config"
+    );
+
+    // The refusal is not a constant: take the import out, and the same verb succeeds.
+    std::fs::write(&conf, NEUTRAL_CONFIG).expect("drop the import");
+    let (out, err, code) = run(&["uninstall", "@local/relay"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.trim(), "Uninstalled @local/relay", "{err}");
+    assert!(!installed.exists(), "the plugin went");
+    assert!(
+        !afkd_home.join("plugin-state").exists(),
+        "its state went with it"
+    );
 }
 
 #[test]
