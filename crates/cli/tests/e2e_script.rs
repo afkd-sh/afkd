@@ -734,6 +734,37 @@ fn a_broken_script_prints_what_validate_prints() {
 }
 
 #[test]
+fn a_std_package_name_that_begins_one_packages_calls_hints_its_import() {
+    // A path no package has, whose name and a `_` begin the calls of one std package, is
+    // refused as any unknown package is, the hint writing that package's import and naming its
+    // calls; the script route and `afkd validate` print the same report.
+    let place = Place::new();
+    let path = place.write(
+        "web.afk",
+        "import \"std:http\"\n\nmain :: proc() {\n  $ echo 日本 ✓\n}\n",
+    );
+    let path = path.to_str().unwrap();
+    let run = place.run(&[path]);
+    let validate = place.run(&["validate", path]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(validate.status.code(), Some(1));
+    assert_eq!(text(&run.stdout), text(&validate.stdout));
+    assert_eq!(text(&run.stderr), text(&validate.stderr));
+    let report = text(&run.stdout) + &text(&run.stderr);
+    assert!(
+        report.contains("unknown std package \"std:http\""),
+        "{report}"
+    );
+    assert!(
+        report.contains(
+            "write import \"std:net\" for net.http_get, net.http_post and net.http_request"
+        ),
+        "{report}"
+    );
+    assert!(!report.contains("日本"), "the script never ran: {report}");
+}
+
+#[test]
 fn a_script_runs_through_its_shebang_line() {
     let place = Place::new();
     let script = place.write_executable(
@@ -1583,7 +1614,7 @@ main :: proc() {
 
 #[test]
 fn http_calls_an_api_through_a_script() {
-    // A script reads a JSON answer off a loopback API with `http.get`, posts a JSON body,
+    // A script reads a JSON answer off a loopback API with `net.http_get`, posts a JSON body,
     // patches with a lower-case method, reads a 404 as a response, and gets a refused
     // connection as the call's error, the run going on past each.
     let server = loopback::Loopback::builder()
@@ -1604,28 +1635,28 @@ fn http_calls_an_api_through_a_script() {
     let place = Place::new();
     let script = place.write(
         "api — 日本.afk",
-        r##"import "std:http"
-import "std:io"
+        r##"import "std:io"
 import "std:json"
+import "std:net"
 
 main :: proc(args: list[str]) {
   base := args[0]
-  match http.get("#{base}/repos/日本", headers={ accept: "application/json" }) {
+  match net.http_get("#{base}/repos/日本", headers={ accept: "application/json" }) {
     .ok(repo) => {
       name := json.string(repo.body, "name") ?? nil
       io.println("#{repo.status} #{name ?? "?"} #{repo.headers["content-type"] ?? "?"}")
     }
     .err(err) => fail("GET: #{err.message}")
   }
-  match http.post("#{base}/comments", "{\"body\": \"klart — 日本 ✓\"}") {
+  match net.http_post("#{base}/comments", "{\"body\": \"klart — 日本 ✓\"}") {
     .ok(sent) => io.println("#{sent.status} #{sent.body}")
     .err(serr) => fail("POST: #{serr.message}")
   }
-  patched := http.request("patch", "#{base}/issues/7", body="{\"state\": \"closed\"}") ?? fail("PATCH")
+  patched := net.http_request("patch", "#{base}/issues/7", body="{\"state\": \"closed\"}") ?? fail("PATCH")
   io.println("#{patched.status} #{patched.body}")
-  gone := http.get("#{base}/missing") ?? fail("GET missing")
+  gone := net.http_get("#{base}/missing") ?? fail("GET missing")
   io.println("#{gone.status} #{gone.body}")
-  match http.get(args[1], timeout=5s) {
+  match net.http_get(args[1], timeout=5s) {
     .ok(refused) => io.println("#{refused.status}")
     .err(rerr) => io.println("Err: #{rerr.message}")
   }

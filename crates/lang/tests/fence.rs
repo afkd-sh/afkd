@@ -57,7 +57,7 @@ const FRAME_IMPORTS: &str = "import \"afkd\"\nimport \"std:fs\"\nimport \"std:gi
                              import \"std:bool\"\n\
                              import \"std:json\"\nimport \"std:io\"\nimport \"std:os\"\n\
                              import \"std:re\"\nimport \"std:math\"\nimport \"std:csv\"\n\
-                             import \"std:http\"\nimport \"std:path\"\nimport \"std:str\"\n\
+                             import \"std:net\"\nimport \"std:path\"\nimport \"std:str\"\n\
                              import \"std:rnd\"\nimport \"std:fn\"\n\
                              import \"svc:interval\"\nimport \"svc:daily\"\n\
                              import \"svc:hourly\"\nimport \"svc:monthly\"\n\

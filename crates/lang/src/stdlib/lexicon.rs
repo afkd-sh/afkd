@@ -467,20 +467,20 @@ mod tests {
             "csv.encode(rows: list[list[str]], ~sep := \",\") -> str"
         );
         assert_eq!(
-            written_as(Some("http"), "get"),
-            "http.get(url: str, ~headers: map[str] = { }, ~timeout := 30s) -> \
-             result[http.Response, http.Error]"
+            written_as(Some("net"), "http_get"),
+            "net.http_get(url: str, ~headers: map[str] = { }, ~timeout := 30s) -> \
+             result[net.Http_Response, net.Http_Error]"
         );
         assert_eq!(
-            written_as(Some("http"), "post"),
-            "http.post(url: str, body: str, ~headers: map[str] = { }, \
-             ~timeout := 30s) -> result[http.Response, http.Error]"
+            written_as(Some("net"), "http_post"),
+            "net.http_post(url: str, body: str, ~headers: map[str] = { }, \
+             ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]"
         );
         assert_eq!(
-            written_as(Some("http"), "request"),
-            "http.request(method: str, url: str, ~body := \"\", \
+            written_as(Some("net"), "http_request"),
+            "net.http_request(method: str, url: str, ~body := \"\", \
              ~headers: map[str] = { }, ~timeout := 30s) \
-             -> result[http.Response, http.Error]"
+             -> result[net.Http_Response, net.Http_Error]"
         );
         assert_eq!(
             written_as(Some("path"), "join"),
@@ -588,11 +588,11 @@ mod tests {
     fn refuses_a_function_no_package_holds() {
         let functions = [
             fun(None, "len", &[], None, "counts"),
-            fun(Some("net"), "get", &[], None, "fetches a page"),
+            fun(Some("web"), "get", &[], None, "fetches a page"),
         ];
         assert_eq!(
             render(&functions, &packages()),
-            Err("std functions in a namespace no package binds: net.get".to_owned())
+            Err("std functions in a namespace no package binds: web.get".to_owned())
         );
     }
 }

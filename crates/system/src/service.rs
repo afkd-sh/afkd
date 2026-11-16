@@ -84,7 +84,7 @@ pub struct ServiceRunner {
     host: SystemHost,
     /// The source the `rnd` calls draw from.
     random: SystemRandom,
-    /// Sends the `http` calls' requests, through the daemon's environment's proxy.
+    /// Sends the `net` calls' requests, through the daemon's environment's proxy.
     http: UreqHttp,
     /// Opens the server of the procs a send hands its agent as tools, one per send.
     tools: SocketToolHost,

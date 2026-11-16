@@ -382,7 +382,7 @@ fn service(body: &str, rest: &str) -> String {
         ("std:re", &["re."]),
         ("std:math", &["math."]),
         ("std:csv", &["csv."]),
-        ("std:http", &["http."]),
+        ("std:net", &["net."]),
         ("std:path", &["path."]),
         ("std:str", &["str."]),
         ("std:rnd", &["rnd."]),
@@ -520,7 +520,7 @@ struct Harness {
     /// programs and no home directory, unless a test gives it some.
     host: FakeHost,
     random: FakeRandom,
-    /// What the `http` calls send through: `200` with an empty body, unless a test scripts
+    /// What the `net` calls send through: `200` with an empty body, unless a test scripts
     /// its answers.
     http: FakeHttp,
     /// What the run reported, `afkd.*` and `queue.*` among it.
@@ -631,7 +631,7 @@ impl Harness {
         self.lanes.slot(name)
     }
 
-    /// This harness sending its `http` calls through `http`.
+    /// This harness sending its `net` calls through `http`.
     fn with_http(mut self, http: FakeHttp) -> Self {
         self.http = http;
         self
@@ -8745,19 +8745,19 @@ fn answer(status: u16, body: &str) -> HttpResponse {
 
 #[test]
 fn http_calls_send_their_request_and_give_a_result() {
-    // Each call gives `.ok` of its response, a 4xx as much as a 2xx, or `.err` of an
-    // `http.Error` when no answer came; the run goes on past either (§14.17).
+    // Each call gives `.ok` of its response, a 4xx as much as a 2xx, or `.err` of a
+    // `net.Http_Error` when no answer came; the run goes on past either (§14.17).
     let h = Harness::new(
         r##"api := "https://api.example.com/v1"
 auth := { authorization: "Bearer s3cret", accept: "application/json" }
-resp := http.get("#{api}/rader/日本", headers=auth) ?? fail("no answer")
+resp := net.http_get("#{api}/rader/日本", headers=auth) ?? fail("no answer")
 $ echo #{resp.status} #{resp.body} #{resp.headers["content-type"] ?? "?"}
-sent := http.post(api, "{\"namn\": \"Åsa ✓\"}", timeout=5s) ?? fail("no answer")
+sent := net.http_post(api, "{\"namn\": \"Åsa ✓\"}", timeout=5s) ?? fail("no answer")
 $ echo #{sent.status} #{sent.body}
-_ = http.post(api, "hej — 日本", headers={ "Content-Type": "text/csv" })
-patched := http.request("patch", "#{api}/1", body="[1, 2]") ?? fail("no answer")
+_ = net.http_post(api, "hej — 日本", headers={ "Content-Type": "text/csv" })
+patched := net.http_request("patch", "#{api}/1", body="[1, 2]") ?? fail("no answer")
 $ echo #{patched.status}
-match http.request("DELETE", "#{api}/1") {
+match net.http_request("DELETE", "#{api}/1") {
   .ok(gone) => $ echo #{gone.status}
   .err(gerr) => $ echo #{gerr.message}
 }"##,
@@ -8849,9 +8849,9 @@ fn an_http_call_is_a_node_labelled_with_its_method_host_and_status() {
     // relabels it with its status and closes it ok with the body's size, a 404 too; a call
     // with no answer closes failed under its first label.
     let h = Harness::new(
-        r#"_ = http.get("http://127.0.0.1:8080/ping")
-_ = http.request("put", "https://user:tok@api.例え.jp:8443/v1?token=secret", body="✓")
-_ = http.post("https://api.example.com/hook", "{}")"#,
+        r#"_ = net.http_get("http://127.0.0.1:8080/ping")
+_ = net.http_request("put", "https://user:tok@api.例え.jp:8443/v1?token=secret", body="✓")
+_ = net.http_post("https://api.example.com/hook", "{}")"#,
         "",
     )
     .with_http(FakeHttp::answering([
@@ -8922,13 +8922,13 @@ fn an_http_call_is_sent_with_the_sandboxes_it_runs_in() {
     let h = Harness::new(
         r#"with sandbox(lab) {
   with sandbox(offline) {
-    match http.get("https://api.example.com") {
+    match net.http_get("https://api.example.com") {
       .ok(resp) => $ echo #{resp.status}
       .err(err) => $ echo #{err.message}
     }
   }
 }
-_ = http.get("https://api.example.com")"#,
+_ = net.http_get("https://api.example.com")"#,
         "lab :: sandbox {\n  network \"*:443\"\n}\n\noffline :: sandbox {\n  network []\n}\n",
     )
     .with_http(FakeHttp::answering([Err(HttpError::Confined {
@@ -8956,20 +8956,26 @@ fn a_negative_http_timeout_fails_the_run() {
     // A timeout made at run time that is below zero is a fault in the program, worded as
     // `afkd.*`'s, and nothing is sent; `0s` is the client's to answer (§14.17).
     for (call, name) in [
-        (r"r := http.get(u, timeout=t)", "get"),
-        (r#"r := http.post(u, "{}", timeout=t)"#, "post"),
-        (r#"r := http.request("PUT", u, timeout=t)"#, "request"),
+        (r"r := net.http_get(u, timeout=t)", "http_get"),
+        (r#"r := net.http_post(u, "{}", timeout=t)"#, "http_post"),
+        (
+            r#"r := net.http_request("PUT", u, timeout=t)"#,
+            "http_request",
+        ),
     ] {
         let h = Harness::new(
             &format!("u := \"https://api.example.com\"\nt := 0s - 1s\n{call}\n$ echo never"),
             "",
         );
-        let message = format!("http.{name}'s timeout cannot be negative");
-        assert_eq!(h.run(), h.fault("http.", &message), "{call}");
+        let message = format!("net.{name}'s timeout cannot be negative");
+        assert_eq!(h.run(), h.fault("net.", &message), "{call}");
         assert_eq!(h.http.seen().len(), 0, "{call}");
         assert_eq!(h.commands.seen(), Vec::<String>::new(), "{call}");
     }
-    let h = Harness::new("_ = http.get(\"https://api.example.com\", timeout=0s)", "");
+    let h = Harness::new(
+        "_ = net.http_get(\"https://api.example.com\", timeout=0s)",
+        "",
+    );
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.http.seen()[0].0.timeout, Duration::ZERO);
 }

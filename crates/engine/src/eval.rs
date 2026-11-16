@@ -92,7 +92,7 @@ pub struct Interpreter<'a> {
     host: &'a (dyn Host + Sync),
     /// The source the `rnd` calls draw from (§14.20).
     random: &'a (dyn Random + Sync),
-    /// Sends the requests the `http` calls make (§14.17).
+    /// Sends the requests the `net` calls make (§14.17).
     http: &'a (dyn HttpClient + Sync),
     /// Every proc, as the workflow it lowered to: named by identity, holding its code.
     procs: &'a [Workflow],

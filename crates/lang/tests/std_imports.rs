@@ -1026,28 +1026,28 @@ prices :: service(manual) {{
 }
 
 #[test]
-fn http_is_std_http() {
-    // The three http functions are `std:http`'s (§14.17), read off the name the file binds.
-    // Without the import it is an error, and so is a bare `post` or `request`:
-    // `packages/http_not_imported`.
+fn net_is_std_net() {
+    // The three http functions are `std:net`'s (§14.17), read off the name the file binds.
+    // Without the import it is an error, and so is a bare `http_get`, `http_post` or
+    // `http_request`: `packages/net_not_imported`.
     let reads = [
-        (Some("http"), "get"),
-        (Some("http"), "post"),
-        (Some("http"), "request"),
+        (Some("net"), "http_get"),
+        (Some("net"), "http_post"),
+        (Some("net"), "http_request"),
     ];
-    let imported = config_dir(&[("daemon.afk", &api_caller("; import \"std:http\"", "http"))]);
+    let imported = config_dir(&[("daemon.afk", &api_caller("; import \"std:net\"", "net"))]);
     assert_typecheck(imported.path(), &[], &[], "");
     assert_eq!(std_lets(imported.path()), reads);
 
     let aliased = config_dir(&[(
         "daemon.afk",
-        &api_caller("; import \"std:http\" as web", "web"),
+        &api_caller("; import \"std:net\" as web", "web"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), reads);
 }
 
-/// A service that reads an API and writes back to it with `std:http`, the file's std imports
+/// A service that reads an API and writes back to it with `std:net`, the file's std imports
 /// `imports` and the package read off `ns`.
 fn api_caller(imports: &str, ns: &str) -> String {
     format!(
@@ -1055,16 +1055,16 @@ fn api_caller(imports: &str, ns: &str) -> String {
 
 pinger :: service(manual) {{
   on_run proc(run: afkd.Run) {{
-    resp := {ns}.get("https://api.example.com/v1/日本", headers={{ accept: "✓" }})
-    sent := {ns}.post("https://api.example.com/v1", "{{\"a\": 1}}", timeout=5s)
-    gone := {ns}.request("delete", "https://api.example.com/v1/1", body="")
+    resp := {ns}.http_get("https://api.example.com/v1/日本", headers={{ accept: "✓" }})
+    sent := {ns}.http_post("https://api.example.com/v1", "{{\"a\": 1}}", timeout=5s)
+    gone := {ns}.http_request("delete", "https://api.example.com/v1/1", body="")
     match resp {{
       .ok(got) => {{
-        t: {ns}.Response = got
+        t: {ns}.Http_Response = got
         $ echo #{{t.status}}
       }}
       .err(err) => {{
-        e: {ns}.Error = err
+        e: {ns}.Http_Error = err
         $ echo #{{e.message}}
       }}
     }}

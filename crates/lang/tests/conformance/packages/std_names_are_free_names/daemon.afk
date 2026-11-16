@@ -18,8 +18,8 @@ every_std_name :: proc(os: str, rnd: int) -> str {
   re := "#{os} #{rnd}"
   math := [ re ]
   csv := len(math)
-  http := { path: re }
-  path := http["path"] ?? "日本"
+  net := { path: re }
+  path := net["path"] ?? "日本"
   str := "#{csv} #{path}"
   json := str
   claude := json

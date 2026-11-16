@@ -455,7 +455,7 @@ mod tests {
 
     #[test]
     fn an_http_call_renders_as_a_globe_with_its_settled_status() {
-        // `afkd trace` of a run whose `http.get` was answered: the node reads back as an
+        // `afkd trace` of a run whose `net.http_get` was answered: the node reads back as an
         // `http` one, not a command, its row the globe and the label the relabel settled on,
         // and a call with no answer keeps its first label.
         let dir = tempfile::tempdir().expect("tempdir");

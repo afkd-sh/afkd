@@ -9,11 +9,11 @@ import "std:float" as real
 import "std:fn" as each
 import "std:fs" as files
 import "std:git" as repo
-import "std:http" as web
 import "std:int" as whole
 import "std:io" as term
 import "std:json" as js
 import "std:math" as num
+import "std:net" as web
 import "std:os" as host
 import "std:path" as paths
 import "std:re" as regex
@@ -31,15 +31,15 @@ Errors :: struct {
   js:    js.Error?,
   regex: regex.Error?,
   sheet: sheet.Error?,
-  web:   web.Error?,
+  web:   web.Http_Error?,
 }
 
 stat_of :: proc(p: str) -> result[files.Stat, files.Error] {
   files.stat(p)
 }
 
-status_of :: proc(url: str) -> result[web.Response, web.Error] {
-  web.get(url)
+status_of :: proc(url: str) -> result[web.Http_Response, web.Http_Error] {
+  web.http_get(url)
 }
 
 when :: proc(t: str) -> result[clock.Time, clock.Error] {

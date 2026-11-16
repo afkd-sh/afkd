@@ -1,4 +1,4 @@
-//! The real [`HttpClient`]: `std:http`'s requests (lang-v2 §14.17), sent by afkd itself
+//! The real [`HttpClient`]: `std:net`'s requests (lang-v2 §14.17), sent by afkd itself
 //! through one `ureq` agent. A request is not a confined process, so the sandbox's network
 //! lists are applied here, to the URL before anything is sent and to every redirect before
 //! it is followed: a request goes only where every list names. The check reads the URL, not
@@ -15,7 +15,7 @@ use afkd_engine::sandbox::SandboxStack;
 use afkd_sandbox::{network_limit, Destination, NetworkLimit};
 use ureq::http::{self, HeaderName, HeaderValue, Method, Uri};
 
-/// Sends `std:http`'s requests: a status of 400 or more is an answer, at most
+/// Sends `std:net`'s requests: a status of 400 or more is an answer, at most
 /// [`MAX_REDIRECTS`] redirects are followed, a body over [`MAX_TEXT`] is refused, and the
 /// `User-Agent` is `afkd/<version>` unless the call gives one.
 pub struct UreqHttp {

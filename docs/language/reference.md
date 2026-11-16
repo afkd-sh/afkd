@@ -54,7 +54,7 @@ daemon.afk:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [checksums](#1413-checksums), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`http`](#1417-http), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`afkd`: services](#146-afkd-services), [`afkd`: reload, quit and capacity](#147-afkd-reload-quit-and-capacity), [`time`](#148-time), [`int`, `float` and `bool`](#149-int-float-and-bool), [`json`](#1410-json), [`io`](#1411-io), [`os`](#1412-os), [checksums](#1413-checksums), [`re`](#1414-re), [`math`](#1415-math), [`csv`](#1416-csv), [`net`](#1417-net), [`path`](#1418-path), [`str`](#1419-str), [`rnd`](#1420-rnd), [`fn`](#1421-fn), [trigger packages](#1422-trigger-packages), [agent packages](#1423-agent-packages)
 15. [Daemon configuration](#15-daemon-configuration): [the `daemon` block](#151-the-daemon-block)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -291,7 +291,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or plugin leaf name, not as an `import … as` name, and not as a package directory's name.
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
-- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `re`, `math`, `csv`, `http`, `path`, `str`, `rnd`, `fn` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd`, `fn` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -914,7 +914,7 @@ run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
 
 ### 2.8 Runtime and agent types
 
-The runtime's own values have types in `import "afkd"`, a webhook's request in `import "svc:webhook"`, a moment in time in `import "std:time"`, an answer to a request in `import "std:http"`, and each compiled-in agent kind's in its agent package, `import "ai:claude"` and `import "ai:codex"`.
+The runtime's own values have types in `import "afkd"`, a webhook's request in `import "svc:webhook"`, a moment in time in `import "std:time"`, an answer to a request in `import "std:net"`, and each compiled-in agent kind's in its agent package, `import "ai:claude"` and `import "ai:codex"`.
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -928,7 +928,7 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 | `afkd.Scope` | none | a withable, valid only directly after `with` (§4.12) |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `time.Time` | none | `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` (§14.8) |
-| `http.Response` | `status`, `headers`, `body` | `http.get`, `http.post` and `http.request` (§14.17) |
+| `net.Http_Response` | `status`, `headers`, `body` | `net.http_get`, `net.http_post` and `net.http_request` (§14.17) |
 | `fs.Stat` | `size`, `modified`, `is_file`, `is_dir`, `is_link` | `fs.stat` (§14.3) |
 | `claude.Agent`, `claude.Session` | `cost`, `turns`, `duration` | a reference to a claude agent, and `claude.session` (§7.5) |
 | `codex.Agent`, `codex.Session` | `turns`, `duration` | a reference to a codex agent, and `codex.session` |
@@ -1033,7 +1033,7 @@ A call that can fail returns its failure as a value, in a `result[T, E]` (§2.13
 | `json.Error` | `message`, `path` | the `.err` of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode` |
 | `re.Error` | `message` | the `.err` of `re.match`, `re.find_all` and `re.replace` |
 | `csv.Error` | `message`, `line`, `column` | the `.err` of `csv.decode` and `csv.decode_rows` |
-| `http.Error` | `message` | the `.err` of `http.get`, `http.post` and `http.request` |
+| `net.Http_Error` | `message` | the `.err` of `net.http_get`, `net.http_post` and `net.http_request` |
 | `<leaf>.Error` | `message` | the `.err` of every action of a plugin, such as `kanban.Error`, and of a call to an agent of the plugin's worker kinds |
 | `afkd.Process_Error` | `message`, `code`, `stdout`, `stderr`, `duration` | the `.err` of `sh`, `exec`, `git.fetch` and a `$` command used as a value |
 | `afkd.Error` | `message` | the `error` of an `afkd.Outcome` |
@@ -2175,7 +2175,7 @@ deploy :: service(manual) {
 - a `$` line on its own (§4.10) that exits non-zero, is killed by a signal, or times out;
 - `fail(…)` (§4.9);
 - a proc whose body failed: a proc's failure reaches its caller, which cannot catch it;
-- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, a `parallel` `max` below 1, and a proc call past the depth limit (§6.3); and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `afkd`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `http`'s (§14.17), `rnd`'s (§14.20), `claude.session`'s (§14.23), and a plugin's (§2.10, §13.5, §13.8).
+- the run-time faults: an index out of range, `+=` or `-=` on a missing map key, a division by zero, an integer, float or duration overflow, `int(x)` of a float outside the int range, a `parallel` `max` below 1, and a proc call past the depth limit (§6.3); and the faults a function lists with it: `sh`'s (§14.2), the `fs` withables' (§14.3), `git.worktree`'s (§14.4), `env`'s (§14.5), `afkd`'s (§14.6), `time`'s (§14.8), `math`'s (§14.15), `csv`'s (§14.16), `net`'s (§14.17), `rnd`'s (§14.20), `claude.session`'s (§14.23), and a plugin's (§2.10, §13.5, §13.8).
 
 A timed-out call is a failed result like any other: only a `$` line on its own turns it into a failed run. A missing key read is `nil`, not a failure.
 
@@ -2191,7 +2191,7 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 | the `json` getters, `json.decode` | `result[str?, json.Error]` and the like (`nil` where the path reaches nothing), `result[list[str], json.Error]` for the list getters, `result[T, json.Error]` for `json.decode[T](text)` |
 | `re.match`, `re.find_all`, `re.replace` | `result[bool, re.Error]`, `result[list[str], re.Error]`, `result[str, re.Error]` |
 | `csv.decode`, `csv.decode_rows` | `result[list[map[str]], csv.Error]`, `result[list[list[str]], csv.Error]` |
-| `http.get`, `http.post`, `http.request` | `result[http.Response, http.Error]` |
+| `net.http_get`, `net.http_post`, `net.http_request` | `result[net.Http_Response, net.Http_Error]` |
 | a call to an agent or a session (§7.3) | `result[T, claude.Error]` and `result[T, codex.Error]`, `T` its reply type; for a plugin's worker kind `result[<leaf>.Reply, <leaf>.Error]`, or `result[str, <leaf>.Error]` when its manifest declares no reply fields |
 | a plugin action whose manifest names a handle type as its `returns` (§13.5) | `result[<leaf>.<Handle>, <leaf>.Error]`, such as `result[telegram.Message, telegram.Error]` |
 | a plugin action whose manifest names a list of a handle type as its `returns` (§13.5) | `result[list[<leaf>.<Handle>], <leaf>.Error]`, such as `result[list[tracker.Issue], tracker.Error]` |
@@ -3842,7 +3842,7 @@ build_jail :: sandbox {
 - **Nesting tightens.** Nested sandboxes compose by meet: a connection is made only where every network list names it, the paths are those both bind, each with the lesser access, a variable passes only where every `env` names it, and the memory and swap ceilings are the lower of the two. An inner scope never widens the outer one, and an inner sandbox that sets no network takes the outer one's, as one that sets no `env` takes the outer one's names.
 - **Into calls.** The confinement reaches every proc called inside it and every agent called, calls on a session included (§6.5).
 - **A process tree per step.** Each confined command runs in its own pid namespace, so its process tree ends with it, and its pids are its own.
-- **To a request afkd sends itself.** An `http` call is sent by afkd, not by a confined process, so it checks the URL's host and port against every list itself, and each redirect before it follows it. Where every list names them it sends, through the daemon's own proxy if it has one; anywhere else it sends nothing and gives an `.err` of an `http.Error` naming the sandbox whose list does not (§14.17).
+- **To a request afkd sends itself.** A `net` call is sent by afkd, not by a confined process, so it checks the URL's host and port against every list itself, and each redirect before it follows it. Where every list names them it sends, through the daemon's own proxy if it has one; anywhere else it sends nothing and gives an `.err` of a `net.Http_Error` naming the sandbox whose list does not (§14.17).
 - **afkd inside a sandbox.** An afkd that itself runs inside a sandbox with a network list, or with an empty network, cannot start a sandbox with a list: the kernel allows one seccomp supervisor per process, and the outer empty network allows afkd no proxy. Such a step fails closed and says which. A sandbox with an empty network starts anywhere.
 - A service whose `work_dir` is not at or under a path its sandbox binds is a warning: its commands would start in a directory they cannot see.
 
@@ -4889,7 +4889,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:re"` | `re` | `re.match`, `re.find_all`, `re.replace`, `re.Error` | §14.14 |
 | `import "std:math"` | `math` | `math.round`, `math.floor`, `math.ceil`, `math.abs`, `math.pow`, `math.min`, `math.max`, `math.sum` | §14.15 |
 | `import "std:csv"` | `csv` | `csv.decode`, `csv.decode_rows`, `csv.encode`, `csv.Error` | §14.16 |
-| `import "std:http"` | `http` | `http.get`, `http.post`, `http.request`, `http.Response`, `http.Error` | §14.17 |
+| `import "std:net"` | `net` | `net.http_get`, `net.http_post`, `net.http_request`, `net.Http_Response`, `net.Http_Error` | §14.17 |
 | `import "std:path"` | `path` | `path.join`, `path.base`, `path.dir`, `path.ext`, `path.abs`, `path.home` | §14.18 |
 | `import "std:str"` | `str` | `str.split`, `str.join`, `str.lines`, `str.trim`, `str.replace`, `str.contains`, `str.starts_with`, `str.ends_with`, `str.lower`, `str.upper`, `str.sha256` | §14.19, §14.13 |
 | `import "std:rnd"` | `rnd` | `rnd.int`, `rnd.float`, `rnd.uuid_v4` | §14.20 |
@@ -4953,7 +4953,7 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`, and `unknown collection "core"` for any `core:` path, and `unknown collection "vendor"` for any `vendor:` path, each with this hint but the paths below, whose hint writes the import they mean. Hint: `the library comes from std, as in import "std:fs", service kinds from svc, as in import "svc:daily", and agent kinds from ai, as in import "ai:claude"; the runtime's own package is import "afkd"`.
-- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, std:str, std:rnd, std:fn`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `did you mean import "std:git"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, `unknown service package "<path>"` and `unknown agent package "<path>"`, with the note `the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, std:str, std:rnd, std:fn`, `the service packages are svc:interval, svc:daily, svc:hourly, svc:monthly, svc:manual, svc:fswatch, svc:webhook`, or `the agent packages are ai:claude, ai:codex`. Hint: `write import "std:fs" for fs.remove_file and fs.remove_dir`, for `import "std:remove"`, where the path's name and a `_` begin the calls of exactly one package of its collection; else `did you mean import "std:git"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afk:3)`. Hint: `import one of them under another name: import "svc:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for an agent package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "std:fs" at the top of the file`.
 - `unknown type "core.Run"`, and the same for each `afkd` type and for the bare `Process_Result`, with that note. Hint: `write afkd.Run, and add import "afkd" at the top of the file`, or `write afkd.Run` in a file that imports it. In a file that imports it as `rt`, the hint is `write rt.Run`.
@@ -4978,7 +4978,7 @@ A name that is not dotted resolves to the first of these that has it:
 - **No shadowing.** A local or a local definition never reuses a name of levels 1 to 4 that is visible where it is declared (§4.3, §5.6).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` or the type `shared.Step` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
-- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `json`, `io`, `os`, `re`, `math`, `csv`, `http`, `path` or `str`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
+- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path` or `str`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
 - A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
 
 **Errors**
@@ -5387,7 +5387,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | `std:re` | `re` | text: matching and replacing by regular expression | §14.14 |
 | `std:math` | `math` | numbers: rounding, absolute values, powers, and a list's least, greatest and total | §14.15 |
 | `std:csv` | `csv` | text: comma-separated values, read and written | §14.16 |
-| `std:http` | `http` | the web: requests to HTTP APIs | §14.17 |
+| `std:net` | `net` | the network: requests to HTTP APIs | §14.17 |
 | `std:path` | `path` | paths: joining and taking apart, the absolute path and the home directory | §14.18 |
 | `std:str` | `str` | text: splitting, joining, trimming, replacing, searching, changing case and hashing | §14.19, §14.13 |
 | `std:rnd` | `rnd` | randomness: a whole number in a range, a fraction and a version 4 UUID | §14.20 |
@@ -6687,26 +6687,26 @@ main :: proc(args: list[str]) {
 - The call's error, a `csv.Error` whose `message` starts with where: `line 3, column 7: a quoted field is not closed`, at the opening quote; `line 2, column 3: a stray " in an unquoted field; quote the whole field and write "" for each "`; `line 2, column 4: a stray " in a quoted field; write "" for a " inside it`, for a closing quote followed by anything but the separator, a line break or the end; `line 4, column 1: the row has 2 fields, where the first row has 3`; and, from `csv.decode` only, `line 1, column 5: header field 2 is empty` and `line 1, column 9: header field 3 repeats "id" from line 1, column 1`. A text over 16 MiB is `the text is <n> bytes, over the 16 MiB limit`, at line 1, column 1.
 - Fails the run: `csv.decode: invalid separator ";;": the separator is one character other than a quote or a line break`, for a separator made at run time, and the same for `csv.decode_rows` and `csv.encode`.
 
-### 14.17 `http`
+### 14.17 `net`
 
 | Signature | Does | At load |
 | --- | --- | --- |
-| `http.get(url: str, ~headers: map[str] = { }, ~timeout := 30s) -> result[http.Response, http.Error]` | the response to a `GET` of `url`; or the error of why no answer came | no |
-| `http.post(url: str, body: str, ~headers: map[str] = { }, ~timeout := 30s) -> result[http.Response, http.Error]` | the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON; or the error of why no answer came | no |
-| `http.request(method: str, url: str, ~body := "", ~headers: map[str] = { }, ~timeout := 30s) -> result[http.Response, http.Error]` | the response to a request of any `method` to `url`; or the error of why no answer came | no |
+| `net.http_get(url: str, ~headers: map[str] = { }, ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]` | the response to a `GET` of `url`; or the error of why no answer came | no |
+| `net.http_post(url: str, body: str, ~headers: map[str] = { }, ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]` | the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON; or the error of why no answer came | no |
+| `net.http_request(method: str, url: str, ~body := "", ~headers: map[str] = { }, ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]` | the response to a request of any `method` to `url`; or the error of why no answer came | no |
 
-- **An `http.Response`** has the fields `status`, an `int`, `headers`, a `map[str]`, and `body`, a `str`. It does not compare and does not interpolate, as `webhook.Request` does not.
-- **A status of 400 or more is a response, not an error.** A 404 or a 500 gives `.ok` of its response, so the caller reads `resp.status`. The `http.Error` is only for a request that got no answer.
+- **A `net.Http_Response`** has the fields `status`, an `int`, `headers`, a `map[str]`, and `body`, a `str`. It does not compare and does not interpolate, as `webhook.Request` does not.
+- **A status of 400 or more is a response, not an error.** A 404 or a 500 gives `.ok` of its response, so the caller reads `resp.status`. The `net.Http_Error` is only for a request that got no answer.
 - **A request that got no answer is an `.err`**, and holds no response.
-- **The method** is upper-cased, so `http.request("patch", …)` sends `PATCH`. Any method is sent, `PURGE` and `REPORT` too.
-- **The body.** `http.post` always sends its body. `http.request` sends `body` unless it is `""`, and then sends no body and no content type. `http.get` sends none.
+- **The method** is upper-cased, so `net.http_request("patch", …)` sends `PATCH`. Any method is sent, `PURGE` and `REPORT` too.
+- **The body.** `net.http_post` always sends its body. `net.http_request` sends `body` unless it is `""`, and then sends no body and no content type. `net.http_get` sends none.
 - **The content type.** A body that parses as one JSON value, an object, an array, a string, a number, `true`, `false` or `null`, goes out with `content-type: application/json`, and any other with `text/plain; charset=utf-8`. A `content-type` header the call gives, in any case, is sent as given instead.
 - **Headers** are sent as given. The `User-Agent` is `afkd/<version>` unless a header sets one. A response's header names are lower-case, and a header sent more than once has its values joined with `", "` in the order they came.
 - **The URL** is sent as written, with each space and each byte of a character past ASCII percent-encoded, so `/rader/日本?q=a b` goes out as `/rader/%E6%97%A5%E6%9C%AC?q=a%20b`. The first of the daemon's `ALL_PROXY`, `HTTPS_PROXY` and `HTTP_PROXY` that names a proxy is used, lower-case spellings too, except for a host `NO_PROXY` lists.
 - **The body read** is decoded as UTF-8, a byte that is not one read as U+FFFD, so a body that is not text is still a response. A body over 16 MiB (16 777 216 bytes), after any decompression, is an error, as `json`'s text limit is (§14.10).
 - **Redirects** are followed, at most 10 of them, and an 11th is an error. A 301, 302 or 303 is followed as a `GET`, a `HEAD` staying one. A 307 or 308 keeps the method, and one answering a `POST`, `PUT`, `PATCH` or `DELETE` is the error `redirect failed`, since its body is not sent again.
 - **`timeout`** bounds the whole call, redirects and the body included: `30s` by default, and `0s` gets no answer at all. A negative timeout fails the run.
-- **The sandbox's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call checks the URL's host and port against the network list of every sandbox it runs in, and checks each redirect before it follows it. Where every list names them, or outside any sandbox, it sends. Anywhere else it sends nothing and gives an `.err` of an `http.Error` that names the sandbox whose list does not name them. The loopback, as `localhost`, `127.0.0.1`, `[::1]` or a `.localhost` name, is named only as an entry names it. The check reads the URL's name, not where the daemon's resolver sends it: a listed name that resolves to the loopback is reached, as afkd itself sends the request.
+- **The sandbox's network holds** (§8.2). The request is sent by afkd itself, not by a confined process, so the call checks the URL's host and port against the network list of every sandbox it runs in, and checks each redirect before it follows it. Where every list names them, or outside any sandbox, it sends. Anywhere else it sends nothing and gives an `.err` of a `net.Http_Error` that names the sandbox whose list does not name them. The loopback, as `localhost`, `127.0.0.1`, `[::1]` or a `.localhost` name, is named only as an entry names it. The check reads the URL's name, not where the daemon's resolver sends it: a listed name that resolves to the loopback is reached, as afkd itself sends the request.
 - **Each call is a node of the run tree**, labelled with its method and host, as `GET api.acme.example`, and, once an answer comes, its status, as `GET api.acme.example 200` (§17.7). The label never holds the URL's path, query or password. A call with no answer is a failed node.
 - Each call returns a result, read with `match` or `??` (§4.13).
 
@@ -6714,16 +6714,16 @@ A script that lists a ticket API's open tickets and comments on one with the cou
 
 ```afk
 import "std:env"
-import "std:http"
 import "std:io"
 import "std:json"
+import "std:net"
 
 API :: "https://api.acme.example"
 
 main :: proc(args: list[str]) {
   auth := { authorization: "Bearer #{env.get("ACME_TOKEN") ?? ""}", accept: "application/json" }
   titles: list[str] = [ ]
-  match http.get("#{API}/v1/tickets?state=open", headers=auth) {
+  match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
     .ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
       titles = json.strings(found.body, "items[].title") ?? fail("acme sent no titles")
@@ -6732,14 +6732,14 @@ main :: proc(args: list[str]) {
   }
   for title in titles { io.print("· #{title}") }
   note := "{\"body\": \"#{len(titles)} öppna ärenden — 日本 ✓\"}"
-  match http.post("#{API}/v1/tickets/1/comments", note, headers=auth) {
+  match net.http_post("#{API}/v1/tickets/1/comments", note, headers=auth) {
     .ok(posted) => {
       if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }
     }
     .err(perr) => fail("acme: #{perr.message}")
   }
   comment := "#{API}/v1/comments/7"
-  match http.request("delete", comment, headers=auth, timeout=10s) {
+  match net.http_request("delete", comment, headers=auth, timeout=10s) {
     .ok(_) => io.print("deleted #{comment}")
     .err(gone) => io.print("not deleted: #{gone.message}")
   }
@@ -6748,20 +6748,20 @@ main :: proc(args: list[str]) {
 
 **Errors**
 
-- `missing argument url of http.get`, for `http.get()`, and `missing argument body of http.post`, for `http.post(url)`.
-- `expected map[str], found list[str]`, with the note `parameter headers of http.get takes a map[str]`, for headers of another type.
-- `expected duration, found int`, with the note `parameter timeout of http.get takes a duration`, for `timeout=30`. Hint: `a duration has a unit: write 30s or 30m`.
-- `body is named-only`, for a body passed to `http.request` by position, such as `http.request("PUT", url, "{}")`. Hint: `pass it by name: body="{}"`. `headers` and `timeout` are named-only too.
-- `expected http.Response, found result[http.Response, http.Error]`, for `http.get(…)` where a response is expected, and `http.post(…) gives one result[http.Response, http.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match http.post(…) { .ok(resp) => …; .err(err) => … }`, with the call and the names as written. `http.request` reads the same.
-- `result[http.Response, http.Error] values cannot be compared`, for `http.get(…) == nil` (§2.13).
-- `http.Response has no field "<field>"`. Hint: `its fields are status, headers and body`.
-- `http.Error has no field "<field>"`. Hint: `its fields are message`.
-- `std namespace http has no member "<name>"`. Hint: the member it is close to, `did you mean "get"?` for `http.gett`, or else `its members are get, post and request`.
-- `http.get is a function`, for `http.get` read without a call. Hint: `call it: http.get(…)`.
-- `unknown name "post"`, for a bare `post(…)`. Hint: `did you mean "http.post()"?`, with the file's `as` name for `std:http`, and the same for `request`. A bare `get(…)` hints `did you mean "http.get()"?` in a file that imports `std:http` and not `std:env`, `did you mean "env.get()"?` in one that imports only `std:env`, and `did you mean "env.get()" or "http.get()"?` in one that imports neither.
-- `http is not imported in this file` (§12.5).
-- The call's error, an `http.Error` whose `message` says why no answer came: `not sent: sandbox "offline" does not list api.example.com:443`; `no answer within 30s`, with the call's timeout; `more than 10 redirects`; `redirect failed`; `the response body is over the 16 MiB limit`; `connection refused`; `host not found`; `invalid url "<url>": <why>`; `invalid header name "<name>"`; `invalid value for header "<name>"`; `invalid method "<method>"`; and the client's own words for any other failure, such as a TLS one.
-- Fails the run: `http.get's timeout cannot be negative`, and the same for `http.post` and `http.request`.
+- `missing argument url of net.http_get`, for `net.http_get()`, and `missing argument body of net.http_post`, for `net.http_post(url)`.
+- `expected map[str], found list[str]`, with the note `parameter headers of net.http_get takes a map[str]`, for headers of another type.
+- `expected duration, found int`, with the note `parameter timeout of net.http_get takes a duration`, for `timeout=30`. Hint: `a duration has a unit: write 30s or 30m`.
+- `body is named-only`, for a body passed to `net.http_request` by position, such as `net.http_request("PUT", url, "{}")`. Hint: `pass it by name: body="{}"`. `headers` and `timeout` are named-only too.
+- `expected net.Http_Response, found result[net.Http_Response, net.Http_Error]`, for `net.http_get(…)` where a response is expected, and `net.http_post(…) gives one result[net.Http_Response, net.Http_Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match net.http_post(…) { .ok(resp) => …; .err(err) => … }`, with the call and the names as written. `net.http_request` reads the same.
+- `result[net.Http_Response, net.Http_Error] values cannot be compared`, for `net.http_get(…) == nil` (§2.13).
+- `net.Http_Response has no field "<field>"`. Hint: `its fields are status, headers and body`.
+- `net.Http_Error has no field "<field>"`. Hint: `its fields are message`.
+- `std namespace net has no member "<name>"`. Hint: the member it is close to, `did you mean "http_get"?` for `net.http_gett`, or else `its members are http_get, http_post and http_request`.
+- `net.http_get is a function`, for `net.http_get` read without a call. Hint: `call it: net.http_get(…)`.
+- `unknown name "http_post"`, for a bare `http_post(…)`. Hint: `did you mean "net.http_post()"?`, with the file's `as` name for `std:net`, and the same for `http_get` and `http_request`.
+- `net is not imported in this file` (§12.5).
+- The call's error, a `net.Http_Error` whose `message` says why no answer came: `not sent: sandbox "offline" does not list api.example.com:443`; `no answer within 30s`, with the call's timeout; `more than 10 redirects`; `redirect failed`; `the response body is over the 16 MiB limit`; `connection refused`; `host not found`; `invalid url "<url>": <why>`; `invalid header name "<name>"`; `invalid value for header "<name>"`; `invalid method "<method>"`; and the client's own words for any other failure, such as a TLS one.
+- Fails the run: `net.http_get's timeout cannot be negative`, and the same for `net.http_post` and `net.http_request`.
 
 ### 14.18 `path`
 
@@ -7294,7 +7294,7 @@ Each run records a tree of what it did, one node per:
 | agent call | the agent |
 | `fs.write_file`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` | the operation and its paths: `write_file notes — メモ.md`, `create_dir a/b`, `delete_file missing.txt`, `copy docs backup`, `symlink releases/v2 current` |
 | `time.sleep` | `sleep` and its duration |
-| `http.get`, `http.post` and `http.request` | the method and the host, then the status once an answer comes: `GET api.acme.example 200` |
+| `net.http_get`, `net.http_post` and `net.http_request` | the method and the host, then the status once an answer comes: `GET api.acme.example 200` |
 | `afkd.start`, `stop`, `restart` and `run` | `afkd.<verb> <service>`, a deferred one closed at once |
 | `with sandbox(…)` and `with git.worktree(…)` | the sandbox, or the worktree |
 | `with fs.temp_dir()` and `with fs.lock(…)` | `temp_dir` and the directory it made, or `lock` and the path as given |

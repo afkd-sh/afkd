@@ -11,7 +11,7 @@
 //! calls, the `path` calls, of which `path.home` reads the host seam, and the `rnd` calls,
 //! which draw from the random seam, open no node. A script's `afkd` call on a service or a
 //! lane opens a `Lifecycle` node around the request its reporter sends to the daemon. The
-//! `git` calls but `git.worktree` run in [`super::git`], each as a `Cmd` node. An `http` call
+//! `git` calls but `git.worktree` run in [`super::git`], each as a `Cmd` node. A `net` call
 //! opens an `Http` node around the request it sends through the http seam. `fs.list_dir`,
 //! `fs.glob`, `fs.stat`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` run in
 //! [`super::fs`], where the three reads open no node either.
@@ -225,7 +225,7 @@ impl Evaluator<'_, '_> {
 
     /// An http call's result (§14.17), its request sent as an `Http` node labelled with its
     /// method and host, and relabelled with the status an answer gives: `.ok` of the response,
-    /// whatever its status; or `.err` of the `http.Error` of why no answer came. A negative
+    /// whatever its status; or `.err` of the `net.Http_Error` of why no answer came. A negative
     /// timeout fails the run; a fault of another wording is an argument the checker rules out.
     fn http(
         &self,
@@ -235,15 +235,15 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
         let (method, url, body, headers, timeout) = match name {
-            "get" => {
+            "http_get" => {
                 let [url, headers, timeout] =
                     self.bind(frame, args, ["url", "headers", "timeout"], ctx)?;
                 ("GET".to_owned(), url, None, headers, timeout)
             }
-            "post" => {
+            "http_post" => {
                 let [url, body, headers, timeout] =
                     self.bind(frame, args, ["url", "body", "headers", "timeout"], ctx)?;
-                let body = string(frame, body, "http.post's body")?;
+                let body = string(frame, body, "net.http_post's body")?;
                 ("POST".to_owned(), url, Some(body), headers, timeout)
             }
             _ => {
@@ -253,16 +253,16 @@ impl Evaluator<'_, '_> {
                     ["method", "url", "body", "headers", "timeout"],
                     ctx,
                 )?;
-                let method = string(frame, method, "http.request's method")?;
+                let method = string(frame, method, "net.http_request's method")?;
                 let body = match body {
                     None => String::new(),
-                    body => string(frame, body, "http.request's body")?,
+                    body => string(frame, body, "net.http_request's body")?,
                 };
                 let body = Some(body).filter(|body| !body.is_empty());
                 (method.to_ascii_uppercase(), url, body, headers, timeout)
             }
         };
-        let url = string(frame, url, &format!("http.{name}'s url"))?;
+        let url = string(frame, url, &format!("net.{name}'s url"))?;
         let headers = match headers {
             None => Vec::new(),
             Some(Val::Map(headers)) => headers
@@ -273,17 +273,16 @@ impl Evaluator<'_, '_> {
                 })
                 .collect::<Result<_, _>>()?,
             Some(other) => {
-                let what = format!("http.{name}'s headers");
+                let what = format!("net.{name}'s headers");
                 return Err(frame.fault(expected(&what, "a map[str]", &other)));
             }
         };
         let timeout = match timeout {
             None => HTTP_TIMEOUT,
-            Some(Val::Duration(ms)) => {
-                Duration::from_millis(u64::try_from(ms).map_err(|_| {
-                    frame.fault(format!("http.{name}'s timeout cannot be negative"))
-                })?)
-            }
+            Some(Val::Duration(ms)) => Duration::from_millis(
+                u64::try_from(ms)
+                    .map_err(|_| frame.fault(format!("net.{name}'s timeout cannot be negative")))?,
+            ),
             Some(other) => return Err(frame.fault(expected("timeout", "a duration", &other))),
         };
         let headers = match &body {
@@ -725,7 +724,9 @@ impl Evaluator<'_, '_> {
                 self.math(frame, name, args, ctx)
             }
             (Some("csv"), "decode" | "decode_rows" | "encode") => self.csv(frame, name, args, ctx),
-            (Some("http"), "get" | "post" | "request") => self.http(frame, name, args, ctx),
+            (Some("net"), "http_get" | "http_post" | "http_request") => {
+                self.http(frame, name, args, ctx)
+            }
             (Some("path"), "join" | "base" | "dir" | "ext" | "abs" | "home") => {
                 self.path(frame, name, args, ctx)
             }
@@ -1256,8 +1257,8 @@ pub(super) fn bound(written: Option<Duration>, detached: bool) -> Option<Duratio
     (!detached).then(|| written.unwrap_or(SH_TIMEOUT))
 }
 
-/// An `http.Response` (§14.17): a map of its status, headers and body, as a struct is at run
-/// time.
+/// A `net.Http_Response` (§14.17): a map of its status, headers and body, as a struct is at
+/// run time.
 fn http_response(response: HttpResponse) -> Val {
     let headers = response
         .headers
@@ -1544,7 +1545,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("re", _) => "14.14",
         ("math", _) => "14.15",
         ("csv", _) => "14.16",
-        ("http", _) => "14.17",
+        ("net", _) => "14.17",
         ("path", _) => "14.18",
         ("str", _) => "14.19",
         ("rnd", _) => "14.20",

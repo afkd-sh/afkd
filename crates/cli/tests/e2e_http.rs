@@ -1,7 +1,7 @@
-//! End to end through the real daemon: a service's `http.get` calls (lang-v2 §14.17) under
-//! sandboxes whose network lists name the loopback server's port or not. Where a list does
-//! not name it nothing reaches the server and the call's error names the sandbox; where it
-//! does, and outside any sandbox, the request is answered. Each call is an `http` node of
+//! End to end through the real daemon: a service's `net.http_get` calls (lang-v2 §14.17)
+//! under sandboxes whose network lists name the loopback server's port or not. Where a list
+//! does not name it nothing reaches the server and the call's error names the sandbox; where
+//! it does, and outside any sandbox, the request is answered. Each call is an `http` node of
 //! the run's `trace.jsonl`.
 //!
 //! Gated on `bwrap` on `PATH`: the daemon fails closed on a config that applies a sandbox
@@ -45,7 +45,7 @@ fn an_http_call_sends_only_where_the_sandbox_network_lets_it() {
     let server = Loopback::builder().route("GET", "/ping", 200, PONG).start();
     let url = format!("{}/ping", server.base_url());
     let dir = dir_with_config(&format!(
-        r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:http"
+        r##"import "afkd"; import "svc:interval"; import "std:fs"; import "std:net"
 
 URL :: "{url}"
 
@@ -62,7 +62,7 @@ local :: sandbox {{
 }}
 
 ping :: proc() -> str {{
-  match http.get(URL, headers={{ accept: "application/json" }}) {{
+  match net.http_get(URL, headers={{ accept: "application/json" }}) {{
     .ok(resp) => return "#{{resp.status}}|#{{resp.body}}"
     .err(err) => return "Err|#{{err.message}}"
   }}

@@ -4,7 +4,7 @@
 //! loopback. The port is a number, or `*` in `localhost:*` alone.
 //!
 //! The language owns the grammar because the schema checks every entry; the sandbox meet,
-//! the launcher that confines the network and afkd's own `http` calls reuse the parser and
+//! the launcher that confines the network and afkd's own `net` calls reuse the parser and
 //! the matcher, so one law decides what an entry reaches.
 
 use std::fmt;

@@ -618,13 +618,13 @@ fn csv_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
-fn http_is_a_namespace_only_before_a_dot() {
-    // Like `csv`, `http` paints as the std package only when a `.` follows it.
-    let src = "ping :: proc(http: str) -> int {\n  resp := http.get(http) ?? fail()\n  return resp.status // http 日本 ✓\n}\n";
-    assert_eq!(role_of(src, "http", 0), Role::Plain);
-    assert_eq!(role_of(src, "http", 1), Role::Identity);
-    assert_eq!(role_of(src, "get", 0), Role::Plain);
-    assert_eq!(role_of(src, "http", 2), Role::Plain);
+fn net_is_a_namespace_only_before_a_dot() {
+    // Like `csv`, `net` paints as the std package only when a `.` follows it.
+    let src = "ping :: proc(net: str) -> int {\n  resp := net.http_get(net) ?? fail()\n  return resp.status // net 日本 ✓\n}\n";
+    assert_eq!(role_of(src, "net", 0), Role::Plain);
+    assert_eq!(role_of(src, "net", 1), Role::Identity);
+    assert_eq!(role_of(src, "http_get", 0), Role::Plain);
+    assert_eq!(role_of(src, "net", 2), Role::Plain);
     assert_tiles(src);
 }
 

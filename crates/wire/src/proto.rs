@@ -892,7 +892,7 @@ pub enum NodeKind {
     Fs,
     /// An afkd control verb.
     Lifecycle,
-    /// A request an `http` call sends.
+    /// A request a `net` call sends.
     Http,
     /// An unrecognised kind, ignored.
     #[serde(other)]

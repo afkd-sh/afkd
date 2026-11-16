@@ -34,7 +34,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.673"
+version = "0.2.674"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 homepage = "https://afkd.sh"
@@ -173,7 +173,7 @@ thiserror = "2"
 # this workspace afkd does not own, and the one place a third-party parser is trusted.
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 unicode-width = "0.2"
-# The HTTP client of the plugin tarball fetch (ADR-0082 §11) and of `std:http`'s requests
+# The HTTP client of the plugin tarball fetch (ADR-0082 §11) and of `std:net`'s requests
 # (lang-v2 §14.17).
 ureq = "3"
 # The WebSocket a joined daemon keeps to its server, framing and handshake only: afkd opens

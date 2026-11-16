@@ -32,7 +32,7 @@ notify = "8"
 signal-hook = "0.4"
 # The private directory each send's tool server puts its socket in (lang-v2 §9.8).
 tempfile.workspace = true
-# `std:http`'s client (lang-v2 §14.17).
+# `std:net`'s client (lang-v2 §14.17).
 ureq.workspace = true
 
 [dev-dependencies]

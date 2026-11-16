@@ -53,7 +53,7 @@ enum StdTy {
     StrListList,
     /// `list[map[str]]`
     StrMapList,
-    /// `http.Response`
+    /// `net.Http_Response`
     HttpResponse,
     /// `fs.Stat`
     FsStat,
@@ -257,6 +257,8 @@ pub(crate) enum StdError {
     Daemon,
     /// `afkd.Process_Error`, what a call that runs a program gives (§5.4).
     Process,
+    /// `net.Http_Error`, why an http call got no answer (§14.17).
+    Http,
 }
 
 impl StdError {
@@ -266,6 +268,7 @@ impl StdError {
             Self::Of(ns) => ErrorOf::Std(ns),
             Self::Daemon => ErrorOf::Daemon,
             Self::Process => ErrorOf::Process,
+            Self::Http => ErrorOf::Http,
         })
     }
 }
@@ -1517,10 +1520,10 @@ static FUNCTIONS: &[StdFn] = &[
     )),
     // §14.17
     StdFn {
-        error: Some(StdError::Of("http")),
+        error: Some(StdError::Http),
         ..fun(
-            Some("http"),
-            "get",
+            Some("net"),
+            "http_get",
             &[
                 pos("url", StdTy::Str),
                 named_default("headers", StdTy::Env, "{ }"),
@@ -1531,10 +1534,10 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some(StdError::Of("http")),
+        error: Some(StdError::Http),
         ..fun(
-            Some("http"),
-            "post",
+            Some("net"),
+            "http_post",
             &[
                 pos("url", StdTy::Str),
                 pos("body", StdTy::Str),
@@ -1547,10 +1550,10 @@ static FUNCTIONS: &[StdFn] = &[
         )
     },
     StdFn {
-        error: Some(StdError::Of("http")),
+        error: Some(StdError::Http),
         ..fun(
-            Some("http"),
-            "request",
+            Some("net"),
+            "http_request",
             &[
                 pos("method", StdTy::Str),
                 pos("url", StdTy::Str),
@@ -2223,14 +2226,14 @@ mod tests {
         assert_eq!(meant_namespace("sha256"), Some("str"));
         assert_eq!(meant_namespace("join"), None);
         assert_eq!(
-            members("http", agent::fixture()),
-            ["get", "post", "request"]
+            members("net", agent::fixture()),
+            ["http_get", "http_post", "http_request"]
         );
-        for name in ["post", "request"] {
+        for name in ["http_get", "http_post", "http_request"] {
             assert!(lookup(None, name).is_none(), "{name}");
-            assert_eq!(namespaces_of(name, agent::fixture()), ["http"], "{name}");
+            assert_eq!(namespaces_of(name, agent::fixture()), ["net"], "{name}");
         }
-        assert_eq!(namespaces_of("get", agent::fixture()), ["env", "http"]);
+        assert_eq!(namespaces_of("get", agent::fixture()), ["env"]);
         assert_eq!(members("svc", agent::fixture()), Vec::<&str>::new());
         assert_eq!(members("queue", agent::fixture()), Vec::<&str>::new());
         assert_eq!(members("daemon", agent::fixture()), Vec::<&str>::new());
@@ -2417,9 +2420,9 @@ mod tests {
                 (Some("re"), "replace", StdError::Of("re")),
                 (Some("csv"), "decode", StdError::Of("csv")),
                 (Some("csv"), "decode_rows", StdError::Of("csv")),
-                (Some("http"), "get", StdError::Of("http")),
-                (Some("http"), "post", StdError::Of("http")),
-                (Some("http"), "request", StdError::Of("http"))
+                (Some("net"), "http_get", StdError::Http),
+                (Some("net"), "http_post", StdError::Http),
+                (Some("net"), "http_request", StdError::Http)
             ]
         );
         assert!(lookup(Some("fs"), "read").is_none());
@@ -2936,7 +2939,7 @@ mod tests {
 
     #[test]
     fn http_calls_take_a_url_and_named_headers_and_timeout() {
-        // Each returns a result holding a response or an `http.Error`, as `fs.read_file`
+        // Each returns a result holding a response or a `net.Http_Error`, as `fs.read_file`
         // does; a status of 400 or more is still a response (§14.17).
         let headers = Type::Map(Box::new(Type::String));
         let url = ("url", Some(&Type::String), false, Presence::Required);
@@ -2944,22 +2947,25 @@ mod tests {
             ("headers", Some(&headers), true, Presence::Default),
             ("timeout", Some(&Type::Duration), true, Presence::Default),
         ];
-        let rets = [result(Type::HttpResponse, "http")];
+        let rets = [Type::Result(
+            Box::new(Type::HttpResponse),
+            Box::new(Type::Error(ErrorOf::Http)),
+        )];
         let body = ("body", Some(&Type::String), false, Presence::Required);
         let method = ("method", Some(&Type::String), false, Presence::Required);
         let named_body = ("body", Some(&Type::String), true, Presence::Default);
         for (name, params) in [
-            ("get", vec![url]),
-            ("post", vec![url, body]),
-            ("request", vec![method, url, named_body]),
+            ("http_get", vec![url]),
+            ("http_post", vec![url, body]),
+            ("http_request", vec![method, url, named_body]),
         ] {
-            let call = lookup(Some("http"), name).unwrap();
-            assert_eq!(call.error, Some(StdError::Of("http")), "{name}");
+            let call = lookup(Some("net"), name).unwrap();
+            assert_eq!(call.error, Some(StdError::Http), "{name}");
             let sig = call.signature();
             let shapes: Vec<_> = sig.params.iter().map(shape).collect();
             let want: Vec<_> = params.into_iter().chain(named).collect();
-            assert_eq!(shapes, want, "http.{name}");
-            assert_eq!(sig.rets, rets, "http.{name}");
+            assert_eq!(shapes, want, "net.{name}");
+            assert_eq!(sig.rets, rets, "net.{name}");
         }
     }
 

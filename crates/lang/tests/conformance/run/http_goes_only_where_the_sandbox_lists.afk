@@ -4,7 +4,7 @@
 // in names: anywhere else nothing is sent, and the error names the sandbox whose list does
 // not name it, an inner one that tightens a wider outer list included. The loopback is
 // reached only by a localhost entry for its port. The call is an `.err`, and the run goes on.
-import "afkd"; import "svc:manual"; import "std:http"
+import "afkd"; import "svc:manual"; import "std:net"
 
 offline :: sandbox {
   network [ ]
@@ -23,20 +23,20 @@ pinger :: service(manual) {
     url := "http://127.0.0.1:9/ping/日本"
     seen: list[str] = [ ]
     with sandbox(offline) {
-      match http.get(url, timeout=0s) {
+      match net.http_get(url, timeout=0s) {
         .ok(resp) => seen += [ "#{resp.status}" ]
         .err(err) => seen += [ err.message ]
       }
     }
     with sandbox(lab) {
-      match http.post(url, "{\"namn\": \"Åsa ✓\"}") {
+      match net.http_post(url, "{\"namn\": \"Åsa ✓\"}") {
         .ok(resp) => seen += [ "#{resp.status}" ]
         .err(err) => seen += [ err.message ]
       }
     }
     with sandbox(wide) {
       with sandbox(offline) {
-        match http.request("delete", url) {
+        match net.http_request("delete", url) {
           .ok(resp) => seen += [ "#{resp.status}" ]
           .err(err) => seen += [ err.message ]
         }

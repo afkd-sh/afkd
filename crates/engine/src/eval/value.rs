@@ -123,7 +123,7 @@ pub(crate) struct CallResult {
 }
 
 /// A package's error (§5.4): `fs.Error`, `afkd.Daemon_Error`, `git.Error`, `int.Error`,
-/// `json.Error`, an `http.Error`, a plugin's `<leaf>.Error`, an agent call's `.err`, or what
+/// `json.Error`, a `net.Http_Error`, a plugin's `<leaf>.Error`, an agent call's `.err`, or what
 /// a failed process's `.err` or an outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {

@@ -3,12 +3,12 @@
 // An http call returns one result: where its response is expected it is a mismatch, it does
 // not destructure into a response and an error, and `== nil` cannot compare it; `??` reads its
 // response.
-import "std:http"
+import "std:net"
 
 status :: proc(url: str) -> int {
-  resp: http.Response = http.get(url) // error: expected http.Response, found result[http.Response, http.Error] // note: local resp is declared here (daemon.afk:9)
-  sent, err := http.post(url, "{\"ok\": \"日本 ✓\"}") // error: http.post(url, "{\"ok\": \"日本 ✓\"}") gives one result[http.Response, http.Error], not 2 values // hint: match it: match http.post(url, "{\"ok\": \"日本 ✓\"}") { .ok(sent) => …; .err(err) => … }
-  more := http.request("PATCH", url) ?? fail("no answer")
-  if http.get(url) == nil { return 0 } // error: result[http.Response, http.Error] values cannot be compared // hint: read a result with match or ??
+  resp: net.Http_Response = net.http_get(url) // error: expected net.Http_Response, found result[net.Http_Response, net.Http_Error] // note: local resp is declared here (daemon.afk:9)
+  sent, err := net.http_post(url, "{\"ok\": \"日本 ✓\"}") // error: net.http_post(url, "{\"ok\": \"日本 ✓\"}") gives one result[net.Http_Response, net.Http_Error], not 2 values // hint: match it: match net.http_post(url, "{\"ok\": \"日本 ✓\"}") { .ok(sent) => …; .err(err) => … }
+  more := net.http_request("PATCH", url) ?? fail("no answer")
+  if net.http_get(url) == nil { return 0 } // error: result[net.Http_Response, net.Http_Error] values cannot be compared // hint: read a result with match or ??
   more.status
 }

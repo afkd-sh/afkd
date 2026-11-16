@@ -9,11 +9,11 @@ import "std:float"
 import "std:fn"
 import "std:fs"
 import "std:git"
-import "std:http"
 import "std:int"
 import "std:io"
 import "std:json"
 import "std:math"
+import "std:net"
 import "std:os"
 import "std:path"
 import "std:re"
@@ -31,15 +31,15 @@ Errors :: struct {
   json:    json.Error?,
   re:      re.Error?,
   csv:     csv.Error?,
-  http:    http.Error?,
+  net:     net.Http_Error?,
 }
 
 stat_of :: proc(p: str) -> result[fs.Stat, fs.Error] {
   fs.stat(p)
 }
 
-status_of :: proc(url: str) -> result[http.Response, http.Error] {
-  http.get(url)
+status_of :: proc(url: str) -> result[net.Http_Response, net.Http_Error] {
+  net.http_get(url)
 }
 
 when :: proc(text: str) -> result[time.Time, time.Error] {
@@ -73,7 +73,7 @@ main :: proc() {
     json:    nil,
     re:      nil,
     csv:     nil,
-    http:    nil,
+    net:     nil,
   }
-  io.println("#{errors.fs == nil && errors.http == nil}")
+  io.println("#{errors.fs == nil && errors.net == nil}")
 }

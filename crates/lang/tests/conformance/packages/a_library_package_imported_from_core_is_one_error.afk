@@ -9,10 +9,10 @@ import "core:csv" as sheet // error: unknown collection "core" // hint: write im
 import "core:env" // error: unknown collection "core" // hint: write import "std:env"
 import "core:fs" as files // error: unknown collection "core" // hint: write import "std:fs" as files
 import "core:git" // error: unknown collection "core" // hint: write import "std:git"
-import "core:http" // error: unknown collection "core" // hint: write import "std:http"
 import "core:io" // error: unknown collection "core" // hint: write import "std:io"
 import "core:json" as js // error: unknown collection "core" // hint: write import "std:json" as js
 import "core:math" // error: unknown collection "core" // hint: write import "std:math"
+import "core:net" // error: unknown collection "core" // hint: write import "std:net"
 import "core:os" as host // error: unknown collection "core" // hint: write import "std:os" as host
 import "core:path" // error: unknown collection "core" // hint: write import "std:path"
 import "core:re" as regex // error: unknown collection "core" // hint: write import "std:re" as regex
@@ -35,15 +35,15 @@ Errors :: struct {
   js:    js.Error?,
   regex: regex.Error?,
   sheet: sheet.Error?,
-  http:  http.Error?,
+  net:   net.Http_Error?,
 }
 
 stat_of :: proc(p: str) -> result[files.Stat, files.Error] {
   files.stat(p)
 }
 
-status_of :: proc(url: str) -> result[http.Response, http.Error] {
-  http.get(url)
+status_of :: proc(url: str) -> result[net.Http_Response, net.Http_Error] {
+  net.http_get(url)
 }
 
 when :: proc(t: str) -> result[time.Time, time.Error] {
@@ -74,7 +74,7 @@ main :: proc() {
     js:    nil,
     regex: nil,
     sheet: nil,
-    http:  nil,
+    net:   nil,
   }
-  io.println("#{errors.files == nil && errors.http == nil}")
+  io.println("#{errors.files == nil && errors.net == nil}")
 }

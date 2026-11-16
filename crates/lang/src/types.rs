@@ -59,7 +59,7 @@ pub enum Type {
     WebhookRequest,
     /// `time.Time`: one reading of the clock (§14.8).
     Time,
-    /// `http.Response`: what an http call got back (§14.17).
+    /// `net.Http_Response`: what an http call got back (§14.17).
     HttpResponse,
     /// `fs.Stat`: what `fs.stat` read of one entry (§14.3).
     FsStat,
@@ -996,6 +996,8 @@ pub enum ErrorOf {
     Process,
     /// `afkd.Daemon_Error`, what a call of the running daemon returns when it fails.
     Daemon,
+    /// `net.Http_Error`, why an http call got no answer (§14.17).
+    Http,
     /// A plugin's `<leaf>.Error`, which afkd provides for every imported provider.
     Plugin {
         /// The plugin's install name, `@scope/name`.
@@ -1009,6 +1011,7 @@ impl fmt::Display for ErrorOf {
         match self {
             Self::Std(ns) => f.write_str(ns),
             Self::Process | Self::Daemon => f.write_str("afkd"),
+            Self::Http => f.write_str("net"),
             Self::Plugin { install } => f.write_str(leaf(install)),
         }
     }
@@ -1070,7 +1073,7 @@ impl fmt::Display for Type {
             Self::Outcome => f.write_str("afkd.Outcome"),
             Self::WebhookRequest => f.write_str("webhook.Request"),
             Self::Time => f.write_str("time.Time"),
-            Self::HttpResponse => f.write_str("http.Response"),
+            Self::HttpResponse => f.write_str("net.Http_Response"),
             Self::FsStat => f.write_str("fs.Stat"),
             Self::Handle { install, name } | Self::PluginStruct { install, name } => {
                 write!(f, "{}.{name}", leaf(install))
@@ -1083,6 +1086,7 @@ impl fmt::Display for Type {
             Self::Struct { name, .. } | Self::Schema { name, .. } => f.write_str(name),
             Self::Error(ErrorOf::Process) => f.write_str("afkd.Process_Error"),
             Self::Error(ErrorOf::Daemon) => f.write_str("afkd.Daemon_Error"),
+            Self::Error(ErrorOf::Http) => f.write_str("net.Http_Error"),
             Self::Error(of) => write!(f, "{of}.Error"),
             Self::ProcessResult => f.write_str("afkd.Process_Result"),
             Self::Reply(kind) => f.write_str(&kind.type_name("Reply")),
@@ -1120,10 +1124,10 @@ pub(crate) fn with_article(ty: &Type) -> String {
     article(&ty.to_string())
 }
 
-/// `word` with its article: `an agent`, `a service`, `an fs.Error`, `an http.Error`.
+/// `word` with its article: `an agent`, `a service`, `an fs.Error`, `a net.Http_Error`.
 pub(crate) fn article(word: &str) -> String {
     let vowel = word.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']);
-    let article = if vowel || word.starts_with("fs.") || word.starts_with("http.") {
+    let article = if vowel || word.starts_with("fs.") {
         "an"
     } else {
         "a"
@@ -1170,8 +1174,8 @@ pub(crate) const DAEMON_ERROR_FIELDS: [&str; 2] = ["message", "service"];
 pub(crate) const CSV_ERROR_FIELDS: [&str; 3] = ["message", "line", "column"];
 
 /// The fields of a `git.Error`, a `time.Error`, an `int.Error`, a `float.Error`, a
-/// `bool.Error`, a `re.Error`, an `http.Error`, an `afkd.Error`, a vendor's `claude.Error` and
-/// a plugin's `<leaf>.Error` (§5.4).
+/// `bool.Error`, a `re.Error`, a `net.Http_Error`, an `afkd.Error`, a vendor's `claude.Error`
+/// and a plugin's `<leaf>.Error` (§5.4).
 pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
 
 /// The fields of an `afkd.Run` (§14.7).
@@ -1183,7 +1187,7 @@ pub(crate) const OUTCOME_FIELDS: [&str; 2] = ["duration", "error"];
 /// The fields of a `webhook.Request` (§13.6).
 pub(crate) const WEBHOOK_FIELDS: [&str; 4] = ["method", "path", "body", "headers"];
 
-/// The fields of an `http.Response` (§14.17).
+/// The fields of a `net.Http_Response` (§14.17).
 pub(crate) const HTTP_RESPONSE_FIELDS: [&str; 3] = ["status", "headers", "body"];
 
 /// The fields of an `fs.Stat` (§14.3).
@@ -1225,7 +1229,9 @@ pub(crate) fn builtin_field(
             let fields: &[&str] = match of {
                 ErrorOf::Std("fs" | "json") => &FS_ERROR_FIELDS,
                 ErrorOf::Daemon => &DAEMON_ERROR_FIELDS,
-                ErrorOf::Std(_) | ErrorOf::Process | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
+                ErrorOf::Std(_) | ErrorOf::Http | ErrorOf::Process | ErrorOf::Plugin { .. } => {
+                    &ERROR_FIELDS
+                }
             };
             (fields.contains(&name).then_some(Type::String), fields)
         }
@@ -1678,6 +1684,7 @@ mod tests {
             ErrorOf::Std("json"),
             ErrorOf::Std("re"),
             ErrorOf::Std("csv"),
+            ErrorOf::Http,
             kanban,
         ]
         .into_iter()
@@ -1696,6 +1703,7 @@ mod tests {
                 "json.Error",
                 "re.Error",
                 "csv.Error",
+                "net.Http_Error",
                 "kanban.Error"
             ]
         );
@@ -1726,6 +1734,10 @@ mod tests {
         assert_eq!(
             with_article(&Type::optional(Type::Error(ErrorOf::Std("csv")))),
             "a csv.Error?"
+        );
+        assert_eq!(
+            with_article(&Type::Error(ErrorOf::Http)),
+            "a net.Http_Error"
         );
         assert!(!Type::Error(ErrorOf::Std("fs")).comparable());
         assert!(!Type::Error(ErrorOf::Std("fs")).interpolates());
@@ -1961,8 +1973,8 @@ mod tests {
     #[test]
     fn an_http_response_has_a_status_headers_and_a_body() {
         let resp = Type::HttpResponse;
-        assert_eq!(resp.to_string(), "http.Response");
-        assert_eq!(with_article(&resp), "an http.Response");
+        assert_eq!(resp.to_string(), "net.Http_Response");
+        assert_eq!(with_article(&resp), "a net.Http_Response");
         assert!(!resp.comparable() && !resp.interpolates());
         for (field, ty) in [
             ("status", Some(Type::Int)),
@@ -1973,12 +1985,14 @@ mod tests {
             assert_eq!(
                 builtin_field(&resp, field),
                 Some((ty, &HTTP_RESPONSE_FIELDS[..])),
-                "http.Response.{field}"
+                "net.Http_Response.{field}"
             );
         }
+        let error = Type::Error(ErrorOf::Http);
+        assert_eq!(builtin_field(&error, "url").map(|(ty, _)| ty), Some(None));
         assert_eq!(
-            builtin_field(&Type::Error(ErrorOf::Std("http")), "url").map(|(ty, _)| ty),
-            Some(None)
+            builtin_field(&error, "message"),
+            Some((Some(Type::String), &ERROR_FIELDS[..]))
         );
     }
 

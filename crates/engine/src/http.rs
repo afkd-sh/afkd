@@ -1,4 +1,4 @@
-//! The http seam: [`HttpClient`], which sends the requests `std:http` makes (lang-v2
+//! The http seam: [`HttpClient`], which sends the requests `std:net` makes (lang-v2
 //! §14.17). Satisfied in `afkd-system` and faked in tests, so the engine never opens a
 //! socket itself. A request is afkd's own, sent from the daemon rather than from a confined
 //! child, so the client is handed the run's [`SandboxStack`] and applies its network list
@@ -58,7 +58,7 @@ pub struct HttpResponse {
     pub body: String,
 }
 
-/// Why a request got no answer: the `message` of the call's `http.Error` (§14.17).
+/// Why a request got no answer: the `message` of the call's `net.Http_Error` (§14.17).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HttpError {
     /// The run's sandbox does not list where the request goes, so nothing was sent there.
@@ -86,7 +86,7 @@ pub enum HttpError {
     Failed(String),
 }
 
-/// Sends the requests `std:http` makes (§14.17): satisfied in `afkd-system`, faked in tests.
+/// Sends the requests `std:net` makes (§14.17): satisfied in `afkd-system`, faked in tests.
 pub trait HttpClient {
     /// Sends `request` from a run confined by `sandbox`, outermost attachment first, and
     /// returns the response, whatever its status.

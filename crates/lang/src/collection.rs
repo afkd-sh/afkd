@@ -149,7 +149,7 @@ pub const PACKAGES: [StdPackage; 26] = [
     std_package("std:re", "re", &["Error"], true),
     std_package("std:math", "math", &[], true),
     std_package("std:csv", "csv", &["Error"], true),
-    std_package("std:http", "http", &["Error", "Response"], true),
+    std_package("std:net", "net", &["Http_Error", "Http_Response"], true),
     std_package("std:path", "path", &[], true),
     std_package("std:str", "str", &[], true),
     std_package("std:rnd", "rnd", &[], true),
@@ -216,7 +216,7 @@ fn of_kind(kind: &str) -> Option<&'static StdPackage> {
 
 /// The names the std imports bind by default, in the collections' order: `afkd`, `fs`,
 /// `git`, `env`, `time`, `int`, `float`, `bool`, `json`, `io`, `os`, `re`, `math`, `csv`,
-/// `http`, `path`, `str`, `rnd`, `fn`, `interval`, `daily`, `hourly`, `monthly`, `manual`,
+/// `net`, `path`, `str`, `rnd`, `fn`, `interval`, `daily`, `hourly`, `monthly`, `manual`,
 /// `fswatch`, `webhook`, then the kinds `agents` declares.
 #[must_use]
 pub fn std_names(agents: &'static [AgentDecl]) -> Vec<&'static str> {
@@ -237,7 +237,9 @@ pub(crate) fn is_std_path(path: &str) -> bool {
 }
 
 /// The std package import path `path` names, or the error at `span` saying why it names
-/// none: an unknown collection, or no such package in its collection.
+/// none: an unknown collection, or no such package in its collection, whose hint writes the
+/// import of the package whose calls the path's name begins ([`calls_hint`]), else the path
+/// it is nearest.
 pub(crate) fn find(
     path: &str,
     span: Span,
@@ -266,12 +268,42 @@ pub(crate) fn find(
         "ai" => "the agent packages are",
         _ => "the std packages are",
     };
-    let diagnostic = Diagnostic::error(span, unknown_path(path));
-    let diagnostic = match nearest(path, &all) {
-        Some(near) => diagnostic.hint(format!("did you mean import \"{near}\"?")),
-        None => diagnostic.hint("import one of the packages the note lists"),
-    };
-    Err(diagnostic.note(format!("{listed} {}", all.join(", "))))
+    let hint = calls_hint(path, agents).unwrap_or_else(|| match nearest(path, &all) {
+        Some(near) => format!("did you mean import \"{near}\"?"),
+        None => "import one of the packages the note lists".to_owned(),
+    });
+    Err(Diagnostic::error(span, unknown_path(path))
+        .hint(hint)
+        .note(format!("{listed} {}", all.join(", "))))
+}
+
+/// The hint for `path`, which names no package of its collection, when its name and a `_`
+/// begin the calls of exactly one package there: that package's import and those calls,
+/// `write import "std:fs" for fs.remove_file and fs.remove_dir` for `std:remove`. `None` when
+/// they begin no package's calls, or the calls of more than one.
+fn calls_hint(path: &str, agents: &'static [AgentDecl]) -> Option<String> {
+    let (collection, leaf) = path.split_once(':').filter(|(_, leaf)| !leaf.is_empty())?;
+    let word = format!("{leaf}_");
+    let mut begun = all(agents)
+        .filter(|p| p.path().split(':').next() == Some(collection))
+        .filter_map(|package| {
+            let calls: Vec<String> = stdlib::members(package.binds(), agents)
+                .into_iter()
+                .filter(|call| call.starts_with(&word))
+                .map(|call| format!("{}.{call}", package.binds()))
+                .collect();
+            (!calls.is_empty()).then_some((package, calls))
+        });
+    let (package, calls) = begun.next()?;
+    if begun.next().is_some() {
+        return None;
+    }
+    let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
+    Some(format!(
+        "write import \"{}\" for {}",
+        package.path(),
+        crate::resolve::and_list(&calls)
+    ))
 }
 
 /// The headline for import path `path` when it names no std package: its collection is
@@ -928,10 +960,11 @@ fn type_of(package: PackageRef, ty: &str) -> Option<Type> {
         RUNTIME => Type::afkd(ty),
         "svc:webhook" => Some(Type::WebhookRequest),
         "std:time" if ty == "Time" => Some(Type::Time),
-        "std:http" if ty == "Response" => Some(Type::HttpResponse),
+        "std:net" if ty == "Http_Response" => Some(Type::HttpResponse),
+        "std:net" => Some(Type::Error(ErrorOf::Http)),
         "std:fs" if ty == "Stat" => Some(Type::FsStat),
         // git, int, float, json, re and csv, whose one type is their error, and
-        // fs's, time's and http's error.
+        // fs's and time's error.
         _ => Some(Type::Error(ErrorOf::Std(package.binds))),
     }
 }
@@ -1087,7 +1120,7 @@ mod tests {
                 "std:re",
                 "std:math",
                 "std:csv",
-                "std:http",
+                "std:net",
                 "std:path",
                 "std:str",
                 "std:rnd",
@@ -1107,7 +1140,7 @@ mod tests {
             std_names(agents()),
             [
                 "afkd", "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os",
-                "re", "math", "csv", "http", "path", "str", "rnd", "fn", "interval", "daily",
+                "re", "math", "csv", "net", "path", "str", "rnd", "fn", "interval", "daily",
                 "hourly", "monthly", "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
@@ -1168,6 +1201,11 @@ mod tests {
         for package in all(agents()) {
             for ty in package.types() {
                 assert!(type_of(package, ty).is_some(), "{}.{ty}", package.path());
+                assert!(
+                    crate::naming::Case::Ada.fits(ty),
+                    "{}.{ty} is Ada_Case, as every package type is",
+                    package.path()
+                );
             }
         }
         assert_eq!(PACKAGES[0].types, AFKD_TYPES);
@@ -1198,6 +1236,15 @@ mod tests {
             type_of(pkg("std:time"), "Error").map(|t| t.to_string()),
             Some("time.Error".into())
         );
+        assert_eq!(
+            type_of(pkg("std:net"), "Http_Response").map(|t| t.to_string()),
+            Some("net.Http_Response".into())
+        );
+        assert_eq!(
+            type_of(pkg("std:net"), "Http_Error").map(|t| t.to_string()),
+            Some("net.Http_Error".into())
+        );
+        assert_eq!(type_of(pkg("std:net"), "Response"), None);
         for (path, ty, shown) in [
             ("ai:claude", "Agent", "claude.Agent"),
             ("ai:claude", "Session", "claude.Session"),
@@ -1231,7 +1278,7 @@ mod tests {
         assert_eq!(
             near.labels[1].message,
             "the std packages are std:fs, std:git, std:env, std:time, std:int, std:float, \
-             std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:http, std:path, \
+             std:bool, std:json, std:io, std:os, std:re, std:math, std:csv, std:net, std:path, \
              std:str, std:rnd, std:fn"
         );
         // Hashing is `str`'s and `fs`'s, so `std:hash` is a path like any other unknown one.
@@ -1293,6 +1340,45 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_package_named_for_one_packages_calls_hints_its_import() {
+        let listed = find("std:gti", Span::default(), agents())
+            .unwrap_err()
+            .labels[1]
+            .message
+            .clone();
+        let remove = find("std:remove", Span::default(), agents()).unwrap_err();
+        assert_eq!(remove.message, "unknown std package \"std:remove\"");
+        assert_eq!(
+            remove.labels[0].message,
+            "write import \"std:fs\" for fs.remove_file and fs.remove_dir"
+        );
+        assert_eq!(
+            remove.labels[1].message, listed,
+            "the note any unknown one has"
+        );
+        // A word that begins a package's calls is an exact match, so it wins over a path a
+        // couple of edits away.
+        assert_eq!(nearest("std:make", &paths(agents())), Some("std:math"));
+        let make = find("std:make", Span::default(), agents()).unwrap_err();
+        assert_eq!(
+            make.labels[0].message,
+            "write import \"std:fs\" for fs.make_dir"
+        );
+        // `from_` begins calls of four packages, so no one import is the fix.
+        let from = find("std:from", Span::default(), agents()).unwrap_err();
+        assert_eq!(
+            from.labels[0].message,
+            "import one of the packages the note lists"
+        );
+        // A call's whole name, `fs.glob`'s, is no word its calls begin with.
+        let glob = find("std:glob", Span::default(), agents()).unwrap_err();
+        assert_eq!(
+            glob.labels[0].message,
+            "import one of the packages the note lists"
+        );
+    }
+
+    #[test]
     fn a_service_kind_imported_from_core_means_its_service_package() {
         for kind in [
             "interval", "daily", "hourly", "monthly", "manual", "fswatch", "webhook",
@@ -1340,7 +1426,7 @@ mod tests {
     fn a_library_package_imported_from_core_means_its_std_package() {
         for leaf in [
             "fs", "git", "env", "time", "int", "float", "bool", "json", "io", "os", "re", "math",
-            "csv", "http", "path", "str", "rnd", "fn",
+            "csv", "net", "path", "str", "rnd", "fn",
         ] {
             let package = moved_std(&format!("core:{leaf}")).unwrap();
             assert_eq!(package.path, format!("std:{leaf}"));
