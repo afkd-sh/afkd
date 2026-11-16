@@ -578,8 +578,8 @@ pub(crate) const CHIP_RIGHT_CAP: &str = "\u{E0B4}";
 /// A square chip end: one blank cell the shell paints in the chip colour.
 pub(crate) const CHIP_SQUARE_CAP: &str = " ";
 
-/// The eighths ladder all four lanes draw on. A zero reading draws `▁`, never a blank, so a
-/// blank cell means only one thing: no history yet.
+/// The eighths ladder all four lanes draw on, through [`trend_glyph`]. A zero reading draws
+/// `▁`, never a blank, so a blank cell means only one thing: no history yet.
 const TREND_LADDER: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// The narrowest a trend lane may be. Below four of these the whole trend group sheds at
@@ -594,10 +594,17 @@ pub(crate) const TREND_MAX_CELLS: usize = 256;
 /// keepalives cannot paint a saturated lane.
 const NET_SCALE_MIN: u64 = 16 * 1024;
 
-/// The ladder index of a `0..=100` reading, on the absolute scale cpu and mem share: a box
-/// at 28% memory all day must look flat. Clamped, since the reading is a peer's `u8`.
-fn pct_level(pct: u8) -> usize {
-    ((pct as usize * 7 + 50) / 100).min(TREND_LADDER.len() - 1)
+/// The glyph a share `part / whole` draws on every lane: the eighth of the cell nearest the
+/// share, rounded half up, so 43% draws `▃` and a half `▄`. A share under one eighth, zero and
+/// an empty `whole` included, draws the floor `▁`, and one past the whole tops out at `█`,
+/// since both are a peer's numbers. Through `u128`, where `part * 16` cannot overflow.
+fn trend_glyph(part: u64, whole: u64) -> char {
+    if whole == 0 {
+        return TREND_LADDER[0];
+    }
+    // Take twice the eighths, floored, and halve it up: half up on the exact fraction.
+    let eighths = (u128::from(part) * 16 / u128::from(whole)).div_ceil(2);
+    TREND_LADDER[eighths.clamp(1, TREND_LADDER.len() as u128) as usize - 1]
 }
 
 /// The scale both net lanes index against: the next power of two at or above the largest
@@ -615,29 +622,18 @@ fn net_scale(window: &[HostLoad], cells: usize) -> u64 {
         .max(NET_SCALE_MIN)
 }
 
-/// The ladder index of a rate against [`net_scale`]. Through `u128`: the rate is a peer's,
-/// and `v * 14` overflows a `u64`.
-fn rate_level(v: u64, scale: u64) -> usize {
-    let scale = u128::from(scale.max(1));
-    // Half up.
-    ((u128::from(v) * 14) / scale)
-        .div_ceil(2)
-        .min((TREND_LADDER.len() - 1) as u128) as usize
-}
-
 /// The newest `cells` readings of `window`, oldest first.
 fn trend_tail(window: &[HostLoad], cells: usize) -> &[HostLoad] {
     &window[window.len().saturating_sub(cells)..]
 }
 
-/// One lane, `cells` wide, between its `chips` caps: the newest `cells` levels, newest cell
+/// One lane, `cells` wide, between its `chips` caps: the newest `cells` glyphs, newest cell
 /// lit and hard against its number, left-padded with blanks when the history is shorter.
 /// The one renderer behind all four lanes. Never an empty span, since the spans are what the
 /// width measures.
-fn trend_spans(levels: &[usize], cells: usize, lane: LoadLane, chips: LoadChips) -> Vec<LoadSpan> {
-    let glyph = |level: &usize| TREND_LADDER[(*level).min(TREND_LADDER.len() - 1)];
+fn trend_spans(glyphs: &[char], cells: usize, lane: LoadLane, chips: LoadChips) -> Vec<LoadSpan> {
     let bars = LoadPart::Bars(lane);
-    let drawn = &levels[levels.len().saturating_sub(cells)..];
+    let drawn = &glyphs[glyphs.len().saturating_sub(cells)..];
     let [left, right] = chips.caps().map_or([None, None], |caps| caps.map(Some));
     let mut spans: Vec<LoadSpan> = left.into_iter().collect();
     if drawn.len() < cells {
@@ -645,9 +641,9 @@ fn trend_spans(levels: &[usize], cells: usize, lane: LoadLane, chips: LoadChips)
     }
     if let Some((newest, older)) = drawn.split_last() {
         if !older.is_empty() {
-            spans.push(dim_span(bars, older.iter().map(glyph).collect::<String>()));
+            spans.push(dim_span(bars, older.iter().collect::<String>()));
         }
-        spans.push(lit_span(bars, glyph(newest).to_string()));
+        spans.push(lit_span(bars, newest.to_string()));
     }
     spans.extend(right);
     spans
@@ -669,16 +665,6 @@ fn lit_span(part: LoadPart, text: impl Into<String>) -> LoadSpan {
         lit: true,
         part,
     }
-}
-
-/// The memory share, `0..=100`, for the trend lane; a zero total reads the floor rather than
-/// dividing by zero.
-fn mem_pct(load: &HostLoad) -> u8 {
-    if load.mem_total == 0 {
-        return 0;
-    }
-    let share = (200 * u128::from(load.mem_used) / u128::from(load.mem_total)).div_ceil(2);
-    share.min(100) as u8
 }
 
 /// Plans the load strip at `width` over `window`, oldest first; the last reading's numbers
@@ -796,21 +782,23 @@ fn trend_row(
     let cpu = (share + usize::from(odd >= 1)).min(TREND_MAX_CELLS);
     let mem = (share + usize::from(odd >= 2)).min(TREND_MAX_CELLS);
 
+    // cpu and mem are shares of an absolute whole, so a box at 28% memory all day looks flat;
+    // the net lanes are shares of the one scale the drawn window sets.
     let scale = net_scale(window, net);
-    let level = |cells: usize, of: fn(&HostLoad) -> usize| -> Vec<usize> {
-        trend_tail(window, cells).iter().map(of).collect()
-    };
-    let rates = |cells: usize, of: fn(&HostLoad) -> u64| -> Vec<usize> {
+    let glyphs = |cells: usize, share: &dyn Fn(&HostLoad) -> (u64, u64)| -> Vec<char> {
         trend_tail(window, cells)
             .iter()
-            .map(|load| rate_level(of(load), scale))
+            .map(|load| {
+                let (part, whole) = share(load);
+                trend_glyph(part, whole)
+            })
             .collect()
     };
 
     let mut spans = Vec::new();
     spans.push(dim_span(LoadPart::Label, LOAD_CPU_LABEL));
     spans.extend(trend_spans(
-        &level(cpu, |load| pct_level(load.cpu_pct)),
+        &glyphs(cpu, &|load| (u64::from(load.cpu_pct), 100)),
         cpu,
         LoadLane::Cpu,
         chips,
@@ -819,7 +807,7 @@ fn trend_row(
     spans.push(dim_span(LoadPart::Sep, " · "));
     spans.push(dim_span(LoadPart::Label, LOAD_MEM_LABEL));
     spans.extend(trend_spans(
-        &level(mem, |load| pct_level(mem_pct(load))),
+        &glyphs(mem, &|load| (load.mem_used, load.mem_total)),
         mem,
         LoadLane::Mem,
         chips,
@@ -828,7 +816,7 @@ fn trend_row(
     spans.push(dim_span(LoadPart::Sep, " · "));
     spans.push(dim_span(LoadPart::Label, LOAD_NET_LABEL));
     spans.extend(trend_spans(
-        &rates(net, |load| load.rx_bps),
+        &glyphs(net, &|load| (load.rx_bps, scale)),
         net,
         LoadLane::Net,
         chips,
@@ -836,7 +824,7 @@ fn trend_row(
     spans.push(lit_span(LoadPart::Value, rx_value));
     spans.push(dim_span(LoadPart::Label, " ↑"));
     spans.extend(trend_spans(
-        &rates(net, |load| load.tx_bps),
+        &glyphs(net, &|load| (load.tx_bps, scale)),
         net,
         LoadLane::Net,
         chips,
@@ -5684,7 +5672,7 @@ mod tests {
             .expect("a wide pane draws the full strip");
         assert_eq!(
             strip_text(&strip),
-            "CPU ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s"
+            "CPU ▂▃▃▂▃▃▃▃▃▃▃▂▃  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▅▅▅▅▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s"
         );
         // The trends took every cell the text left bar one: the fixed-width text leaves the
         // pane an odd cell that four equal lanes cannot divide, and it goes undrawn on the
@@ -5707,7 +5695,7 @@ mod tests {
         assert_eq!(
             strip_lit(&strip),
             [
-                "▄",
+                "▃",
                 "  38%",
                 "▅",
                 " 9.7G/16G",
@@ -5730,7 +5718,7 @@ mod tests {
         // The guard/zero-output case: an idle box with no traffic and no memory reading at all
         // (a peer could send one). Every lane draws the ladder's floor rather than a blank —
         // a blank cell means "no history yet" and nothing else — and nothing divides by zero,
-        // neither `mem_pct`'s ratio nor the net lanes' scale (`0u64` has no next power of two
+        // neither the memory share nor the net lanes' scale (`0u64` has no next power of two
         // above it, so the floor is what they land on).
         let idle = HostLoad {
             cpu_pct: 0,
@@ -5748,7 +5736,7 @@ mod tests {
         );
         // 1% reads the floor too: the ladder's bottom rung is already a visible mark, which
         // makes a never-round-a-live-reading-down-to-empty rule unnecessary.
-        assert_eq!(pct_level(0), pct_level(1));
+        assert_eq!(trend_glyph(0, 100), trend_glyph(1, 100));
         // …and a pegged box tops the ladder out rather than overshooting it. `█` now means
         // "top rung", never "the bar is full".
         let pegged = HostLoad {
@@ -5771,10 +5759,107 @@ mod tests {
         };
         let strip = plan_load_strip(&vec![flat; TREND_MAX_CELLS], 100, LoadChips::Bare).unwrap();
         assert!(
-            strip_text(&strip).starts_with("CPU ▃▃▃▃▃▃▃▃▃▃▃▃▃  28% · Mem ▃▃▃▃▃▃▃▃▃▃▃▃▃ 4.0G/16G"),
+            strip_text(&strip).starts_with("CPU ▂▂▂▂▂▂▂▂▂▂▂▂▂  28% · Mem ▂▂▂▂▂▂▂▂▂▂▂▂▂ 4.0G/16G"),
             "an absolute scale draws a flat box flat and low: {:?}",
             strip_text(&strip)
         );
+    }
+
+    #[test]
+    fn a_reading_draws_the_eighth_nearest_its_share_on_every_lane() {
+        // A reading draws as many eighths of the cell as lie nearest its share, rounded half
+        // up, read off the drawn row over a window that holds it throughout, so every cell of
+        // the lane is that one glyph. Lanes in drawn order: cpu, mem, net down, net up.
+        const GIB: u64 = 1024 * 1024 * 1024;
+        const MIB: u64 = 1024 * 1024;
+        let drawn = |reading: HostLoad, lane: usize| -> String {
+            let strip = plan_load_strip(&vec![reading; TREND_MAX_CELLS], 100, LoadChips::Bare)
+                .expect("a wide pane draws the full strip");
+            lanes(&strip).remove(lane)
+        };
+        let all = |lane: &str, glyph: char| !lane.is_empty() && lane.chars().all(|c| c == glyph);
+
+        // cpu and mem alike: 43% is 3.44 eighths and draws `▃`, half draws `▄`, all of it
+        // `█`, and under one eighth, zero included, is the floor `▁`, never a blank. Memory is
+        // its exact share of the total, 13G of 30G being 43%.
+        for (pct, used, glyph) in [
+            (0u8, 0, '▁'),
+            (5, 3 * GIB / 2, '▁'),
+            (43, 13 * GIB, '▃'),
+            (50, 15 * GIB, '▄'),
+            (100, 30 * GIB, '█'),
+        ] {
+            let reading = HostLoad {
+                cpu_pct: pct,
+                mem_used: used,
+                mem_total: 30 * GIB,
+                ..load()
+            };
+            let (cpu, mem) = (drawn(reading, 0), drawn(reading, 1));
+            assert!(all(&cpu, glyph), "cpu at {pct}% drew {cpu:?}, not {glyph}");
+            assert!(all(&mem, glyph), "mem at {pct}% drew {mem:?}, not {glyph}");
+        }
+        // Half up on the exact fraction: 3/16 is one and a half eighths and draws `▂`, a byte
+        // under it `▁`. A peer's cpu past 100% tops the ladder out rather than overrunning it.
+        for (used, glyph) in [(3 * GIB, '▂'), (3 * GIB - 1, '▁')] {
+            let reading = HostLoad {
+                mem_used: used,
+                mem_total: 16 * GIB,
+                ..load()
+            };
+            let mem = drawn(reading, 1);
+            assert!(
+                all(&mem, glyph),
+                "mem at {used} of 16G drew {mem:?}, not {glyph}"
+            );
+        }
+        let past = drawn(
+            HostLoad {
+                cpu_pct: u8::MAX,
+                ..load()
+            },
+            0,
+        );
+        assert!(all(&past, '█'), "cpu at 255% drew {past:?}");
+        // Every cpu reading a peer can send, against the rule worked in floating point: no
+        // whole percent sits on a half eighth, so rounding there cannot tip either way.
+        for pct in 0..=u8::MAX {
+            let eighths = (f64::from(pct) * 8.0 / 100.0).round().clamp(1.0, 8.0) as usize;
+            let cpu = drawn(
+                HostLoad {
+                    cpu_pct: pct,
+                    ..load()
+                },
+                0,
+            );
+            assert!(
+                all(&cpu, TREND_LADDER[eighths - 1]),
+                "cpu at {pct}% drew {cpu:?}"
+            );
+        }
+
+        // A net rate is its share of the one scale both lanes draw against, the power of two
+        // at or above the window's peak: up at 2 MiB/s sets a 2 MiB/s scale, so up draws `█`,
+        // down at half of it `▄`, at 3/16 of it `▂` and a byte under that `▁`, and a silent
+        // lane the floor.
+        for (rx, glyph) in [
+            (MIB, '▄'),
+            (3 * MIB / 8, '▂'),
+            (3 * MIB / 8 - 1, '▁'),
+            (0, '▁'),
+        ] {
+            let reading = HostLoad {
+                rx_bps: rx,
+                tx_bps: 2 * MIB,
+                ..load()
+            };
+            let (down, up) = (drawn(reading, 2), drawn(reading, 3));
+            assert!(
+                all(&down, glyph),
+                "down at {rx} B/s drew {down:?}, not {glyph}"
+            );
+            assert!(all(&up, '█'), "up at the scale drew {up:?}");
+        }
     }
 
     #[test]
@@ -6043,9 +6128,10 @@ mod tests {
 
     #[test]
     fn the_net_lanes_share_one_scale_at_the_windows_peak_octave() {
-        // **One** scale over rx and tx together: a download ten times its upload is drawn ten
-        // times taller. Scaling the lanes apart would draw a 2 MiB/s download and a 200 KiB/s
-        // upload at the same height, throwing away the asymmetry the split exists to show.
+        // **One** scale over rx and tx together: a download ten times its upload tops the
+        // ladder while the upload draws its floor. Scaling the lanes apart would draw a 2 MiB/s
+        // download and a 200 KiB/s upload at the same height, throwing away the asymmetry the
+        // split exists to show.
         let asymmetric = HostLoad {
             rx_bps: 2_000_000,
             tx_bps: 200_000,
@@ -6055,7 +6141,7 @@ mod tests {
             plan_load_strip(&vec![asymmetric; TREND_MAX_CELLS], 100, LoadChips::Bare).unwrap();
         let text = strip_text(&strip);
         assert!(
-            text.contains("↓████████████ 1.9M/s") && text.contains("↑▂▂▂▂▂▂▂▂▂▂▂▂ 195k/s"),
+            text.contains("↓████████████ 1.9M/s") && text.contains("↑▁▁▁▁▁▁▁▁▁▁▁▁ 195k/s"),
             "the two lanes did not share one scale: {text:?}"
         );
 
@@ -6146,7 +6232,7 @@ mod tests {
         // group-shed floor, where it has scrolled off. Both are one column up on what they
         // were: the values are fixed-width now, so the text is 49 rather than 48.
         let window = window();
-        for (w, glyph) in [(177usize, '▃'), (73, '▅')] {
+        for (w, glyph) in [(177usize, '▂'), (73, '▅')] {
             let strip = plan_load_strip(&window, w, LoadChips::Bare).unwrap();
             let cells = lane_widths(&strip);
             let scale = net_scale(&window, cells[2]);
@@ -6154,12 +6240,12 @@ mod tests {
             // with the number beside it *at the scale the row drew with*.
             assert_eq!(
                 lanes(&strip)[2].chars().last(),
-                Some(TREND_LADDER[rate_level(load().rx_bps, scale)]),
+                Some(trend_glyph(load().rx_bps, scale)),
                 "the newest down cell disagrees with 1.2M/s at {w} columns"
             );
             assert_eq!(
                 lanes(&strip)[3].chars().last(),
-                Some(TREND_LADDER[rate_level(load().tx_bps, scale)]),
+                Some(trend_glyph(load().tx_bps, scale)),
                 "the newest up cell disagrees with 88k/s at {w} columns"
             );
             assert_eq!(
@@ -6189,7 +6275,7 @@ mod tests {
         assert_eq!(
             lanes(&first),
             vec![
-                "            ▄".to_owned(),
+                "            ▃".to_owned(),
                 "            ▅".to_owned(),
                 "           ▅".to_owned(),
                 "           ▁".to_owned()
@@ -6217,7 +6303,7 @@ mod tests {
         let cut = view(&m, now).load.expect("the post-hole samples draw");
         assert_eq!(
             lanes(&cut)[0],
-            "          ▄▄▄",
+            "          ▃▃▃",
             // Ten blanks and the three seconds since the hole — nothing older is drawn.
             "the walk drew across a ten-second hole"
         );
@@ -6250,7 +6336,7 @@ mod tests {
         assert_eq!(lane_widths(&full), vec![TREND_MAX_CELLS; 4]);
         assert_eq!(
             lanes(&full)[0],
-            "▃".repeat(TREND_MAX_CELLS),
+            "▂".repeat(TREND_MAX_CELLS),
             "the sample past the ring's depth did not evict the oldest"
         );
     }
@@ -6277,7 +6363,7 @@ mod tests {
         let before = view(&m, now).load.expect("five readings draw a strip");
         assert_eq!(
             lanes(&before)[0],
-            "        ▃▃▃▃▃",
+            "        ▂▂▂▂▂",
             "five seconds of history in a thirteen-cell lane"
         );
 
@@ -6315,7 +6401,7 @@ mod tests {
             .expect("the rolled clock draws");
         assert_eq!(
             lanes(&rolled)[0],
-            "       ▃▃▃▃▃█",
+            "       ▂▂▂▂▂█",
             "a reading stamped exactly at the render instant was not drawn"
         );
 
@@ -6325,7 +6411,7 @@ mod tests {
         let stepped = view(&m, now + Duration::from_secs(1))
             .load
             .expect("the next heartbeat draws");
-        assert_eq!(lanes(&stepped)[0], "       ▃▃▃▃▃█");
+        assert_eq!(lanes(&stepped)[0], "       ▂▂▂▂▂█");
         assert_ne!(
             lanes(&stepped),
             lanes(&before),
@@ -6474,7 +6560,7 @@ mod tests {
         assert_eq!(
             lanes(&seed),
             [
-                "            ▄",
+                "            ▃",
                 "            ▅",
                 "           ▅",
                 "           ▁"
@@ -6524,7 +6610,7 @@ mod tests {
         let line = strip_text(&strip);
         assert_eq!(
             line,
-            "CPU ▂▂▂▂▃▃▃▄▃▃▃▄▃  34% · Mem ▄▄▄▄▄▄▄▄▄▄▄▄▄ 5.9G/16G · Net ↓▁▁▁▂▃▅▆▆▆▆▅▆ 1.4M/s ↑▁▁▁▁▂▃▃▃▃▃▃▃ 620k/s"
+            "CPU ▁▁▁▂▂▂▃▃▃▃▃▃▃  34% · Mem ▃▃▃▃▃▃▃▃▃▃▃▃▃ 5.9G/16G · Net ↓▁▁▁▁▂▅▅▆▆▆▅▆ 1.4M/s ↑▁▁▁▁▁▂▂▂▂▂▂▂ 620k/s"
         );
         // One cell short of the frame it sits in, whose title row is a hundred cells: this
         // text leaves the pane an odd cell that four equal lanes cannot divide, and it is left

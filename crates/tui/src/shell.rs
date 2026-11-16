@@ -11079,7 +11079,7 @@ mod tests {
         // the right, where it is the pane's own background.
         assert_eq!(
             row_text(buf, 1, w).trim_end(),
-            "CPU ▃▄▃▃▄▃▄▄▃▄▃▃▄  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▆▆▆▆▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s",
+            "CPU ▂▃▃▂▃▃▃▃▃▃▃▂▃  38% · Mem ▅▅▅▅▅▅▅▅▅▅▅▅▅ 9.7G/16G · Net ↓▅▅▅▅▅▅▅▅▅▅▅▅ 1.2M/s ↑▁▁▁▁▁▁▁▁▁▁▁▁  88k/s",
             "row 1 is the host-load strip",
         );
         assert_eq!(
@@ -11212,7 +11212,7 @@ mod tests {
             .filter_map(|&x| colored.chars().nth(x as usize))
             .collect();
         assert_eq!(
-            lit_glyphs, "▄  38%▅ 9.7G/16G▅ 1.2M/s▁  88k/s",
+            lit_glyphs, "▃  38%▅ 9.7G/16G▅ 1.2M/s▁  88k/s",
             "the lit cells are each lane's newest mark and the number beside it"
         );
     }

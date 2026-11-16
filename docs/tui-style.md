@@ -48,7 +48,7 @@ Their *labels* are not exempt: `trigger_rows` runs each config key through
 
 The host-load strip's `CPU` / `Mem` / `Net` (ADR-0080) are **field labels** and
 take Title Case like every other label on the surface. Each one *precedes* the
-reading it names (`CPU ▃▃▄  38%`), which is what a label does; the header's `tok`
+reading it names (`CPU ▂▃▃  38%`), which is what a label does; the header's `tok`
 is a **unit**, and a unit *follows* its number (`15.8M tok`) — so `tok` stays
 lowercase and the old exemption that grouped the strip with it is withdrawn.
 `CPU` is uppercase throughout because it is an **initialism**, not a word: an
