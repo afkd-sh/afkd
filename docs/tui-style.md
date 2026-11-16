@@ -230,8 +230,10 @@ The marks are one set at every depth: fill carries activity, and the shell's sty
 baseline, as a badge's is, so `NO_COLOR` still tells a troubled mark from a clean
 one, and the 16-colour hue, the nearest named colour of the mark's 24-bit hue,
 layers on top; at 24-bit the hue alone carries it. A mark is one cell at every depth.
-`◇`, `◆` and `▫` are East Asian Ambiguous, under the same single-width caveat
-`Badge::glyph` documents for `●`/`▶`, and so is the `≡` lane lead.
+`◇` and `◆` are East Asian Ambiguous, under the same single-width caveat
+`Badge::glyph` documents for `●`/`▶`, and so is the `≡` lane lead. A lane's held
+and waiting runs draw these same two marks, so a CJK-wide terminal draws a
+lane's diamonds as it draws a row's. `▫` is Neutral.
 
 The `?` legend's two **mark notes** are one set for every depth: `◆` *Executing
 now* and `◇` *Failed runs or crashed*, styled as the list styles the same marks —
@@ -244,14 +246,19 @@ restyling a mark moves the list and the legend together. The 🪦/🕸️ notes 
 their glyph and the base tone.
 
 The `Queues` section's `Usage` field **borrows** that vocabulary rather than
-owning a palette of its own: a lane's bar pictures its members, so a held `▮` is
-the accent a `▶ Busy` lane-mate wears, a waiting `∙` the pre-run step a
-`▷ Queued` one wears, and a free `▯` is nothing, so it takes the muted recede —
-as does the `╎` fence between the two runs. At 24-bit the free run takes a
+owning a palette of its own: a lane's bar pictures its members as services. A run
+holding the lane is `◆`, the executing mark (`Mark::Executing`), in the accent a
+`▶ Busy` lane-mate wears; a run waiting at the door is `◇`, the parked mark
+(`Mark::Parked`), in the pre-run step a `▷ Queued` one wears; so a lane reads as
+that many services running and that many waiting. The diamonds take the lane's
+hues and not `shell::mark_style`'s, so a waiting `◇` is never a parked row's mark
+blue or a troubled one's red. A free `▯` is nothing and no diamond, so it never
+reads as a service, and it takes the muted recede — as does the `╎` fence
+between the two runs. At 24-bit the free run takes a
 darker tone of its own (`free`), the fence and the `≡` lead are faint, and a
 `Held` or `Waiting` count above 0 takes its run's hue, the accent or the pre-run
 purple; a zero stays in the ground. On the selection bar the free run, the fence
-and the lead keep the recede, since a dark tone sinks into the bar. A held `▮` is drawn once per
+and the lead keep the recede, since a dark tone sinks into the bar. A held `◆` is drawn once per
 **holder**, the ones past the lane's declared capacity included (a narrowing never
 evicts a live guard, so a draining lane holds more than it is wide), and every
 one of them takes `▶ Busy`'s accent: the field gains no fourth glyph and no hue
@@ -263,8 +270,8 @@ and `recede_style` for the quiet ones, so re-hueing a badge moves the bar with i
 `Color` decision leaves `tui::palette`. A held cell is deliberately
 undifferentiated between `Busy` and `Checking` — the bar is a count, not a census
 (ADR-0025). Nothing else on the line moves, and `NO_COLOR` gains no new posture:
-the glyph shapes and the one-space gap between bar and pips still carry the
-distinction on their own, with `BOLD` on held and `DIM` on the pips beneath them.
+the filled and outline diamonds and the door between them carry the distinction
+on their own, with `BOLD` on held and `DIM` on the waiting run.
 
 A `hint_line` footer's key cells, the run view's and the info view's, carry a
 **third weight** below its two, on the
@@ -568,7 +575,7 @@ and its lane lines):
 | Column | Width | Content |
 |---|---|---|
 | `Queue` | the section's own lane names: the widest plus the lead and its space (2 cells behind `≡`), floor 6, capped by what the width leaves | `≡`, one space, the lane name |
-| `Usage` | the width's slack, floor 16 | the bar: `▮` per run **holding** the lane, past the declared capacity included, then `▯` for each unit of free capacity the lane leaves, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with neither a holder nor a declared capacity (a paused `capacity 0` holding nothing) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
+| `Usage` | the width's slack, floor 16 | the bar: `◆` per run **holding** the lane, past the declared capacity included, then `▯` for each unit of free capacity the lane leaves, the `╎` fence, then one `◇` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with neither a holder nor a declared capacity (a paused `capacity 0` holding nothing) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
 | `Capacity` | 8 | the lane's capacity, `0` for a paused lane |
 | `Held` | 4 | the count |
 | `Waiting` | 7 | the count |

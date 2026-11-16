@@ -8769,16 +8769,16 @@ mod tests {
             assert_cells(buf, (x, y), 1, muted, none, "the `Queues` header");
         }
 
-        // 7. A lane's faint `≡` lead, its held `▮` run in the accent, its free `▯` run dark,
-        // its faint fence and its waiting `∙` purple, and a `Held` or `Waiting` count above 0
+        // 7. A lane's faint `≡` lead, its held `◆` run in the accent, its free `▯` run dark,
+        // its faint fence and its waiting `◇` purple, and a `Held` or `Waiting` count above 0
         // in its run's hue; a lane in no use keeps its zeros in the ground.
         let y = row("≡ ops.gpu");
         assert_eq!(col(y, "≡ ops.gpu"), 0, "the lane leads its line");
         assert_cells(buf, (0, y), 1, faint, none, "the lane lead");
-        assert_cells(buf, (col(y, "▮▮▯"), y), 2, accent, bold, "the held run");
+        assert_cells(buf, (col(y, "◆◆▯"), y), 2, accent, bold, "the held run");
         assert_cells(buf, (col(y, "▯"), y), 1, free, none, "the free run");
         assert_cells(buf, (col(y, "╎"), y), 1, faint, none, "the fence");
-        assert_cells(buf, (col(y, "∙"), y), 1, pre_run, none, "the waiting run");
+        assert_cells(buf, (col(y, "◇"), y), 1, pre_run, none, "the waiting run");
         let count_col = |y: u16, name: &str, pick: fn(&UsageRanges) -> Range<usize>| {
             let lane = view
                 .rows
@@ -12593,6 +12593,15 @@ mod tests {
         m
     }
 
+    /// The queue fixture whose stock `ops.gpu` lane is **crowded**: three wide, two runs
+    /// holding it and four waiting at its door. The section reads the daemon's lane table and
+    /// not the badges, so the cards need no change.
+    fn crowded_lane_board(w: u16) -> DashboardModel {
+        let mut m = stamped_queue_board(w);
+        crate::model::testkit::set_lane(&mut m, "ops.gpu", 3, 2, 4);
+        m
+    }
+
     /// The row index and row of `lane`'s **lane** row in `view` — matched by identity **and**
     /// kind, never `row_index_of`, whose `service.contains` would land on the `ops.gpu-render`
     /// *service* row first.
@@ -12686,17 +12695,17 @@ mod tests {
     #[test]
     fn a_painted_lane_row_hues_its_held_free_and_waiting_runs() {
         // Read off the **buffer**: the four runs inside a lane's `Usage` field take
-        // the roles the badges two rows above already state — a held `▮` is a lane-mate badged
-        // `▶ Busy`, a waiting `∙` one badged `▷ Queued`, and a free `▯` is nothing, so it
+        // the roles the badges two rows above already state — a held `◆` is a lane-mate badged
+        // `▶ Busy`, a waiting `◇` one badged `▷ Queued`, and a free `▯` is nothing, so it
         // recedes; the `╎` fence between the two runs is nothing either, so it recedes with
         // them. Every expectation is **asked** from `usage_roles`, never re-typed as a colour,
         // and the looks that must differ are asserted pairwise-distinct in the same row so a
         // whole-line tint cannot pass. One row per lane shape: a package-qualified and a
-        // separator-less lane, one narrowed under its holders (its extra `▮` paints like the one
+        // separator-less lane, one narrowed under its holders (its extra `◆` paints like the one
         // beside it), a paused one with a waiter (the door and its pip, nothing inside), a paused
         // one holding nothing (no hue at all), and the selected lane on its bar.
         let (w, h) = (110u16, 21u16);
-        let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
+        let run = |glyph: &str, n: usize| glyph.repeat(n);
         let held = run(layout::QUEUE_CELL_HELD, 2);
         let free = run(layout::QUEUE_CELL_FREE, 1);
         let pip = run(layout::QUEUE_PIP_WAITING, 1);
@@ -12927,6 +12936,57 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_draws_its_runs_as_the_service_marks_in_every_palette() {
+        // Read off the **buffer** in all four palettes: a lane three wide with two runs holding
+        // it and four waiting draws two executing `◆`, one free `▯`, the door and four parked
+        // `◇`, the marks a service row wears running and parked. The diamonds keep the lane's
+        // own hues, `▶ Busy`'s and `▷ Queued`'s as `usage_roles` asks for them and not a row
+        // mark's, and the free cell recedes, so it never reads as a service. The adversarial
+        // board, with its wide-CJK and long service names, rides along.
+        let (w, h) = (110u16, 21u16);
+        let board = crowded_lane_board(w);
+        let want = "◆◆▯ ╎ ◇◇◇◇";
+        for palette in [Palette::Plain, Palette::Ansi, Palette::Night, Palette::Day] {
+            let at = format!("ops.gpu ({palette:?})");
+            let view = list_view(&stamped_depth(&board, palette), board.started, stock());
+            let (index, row) = lane_row(&view, "ops.gpu");
+            assert_ne!(
+                view.selected,
+                Some(index),
+                "{at}: the lane is off the cursor"
+            );
+            assert_eq!(lane_counts(row), (2, 4), "{at}: the counts");
+            let usage = lane_usage(row);
+            let terminal = render_list_buf(&board, w, h, palette);
+            let buf = terminal.backend().buffer();
+            let y = LIST_TITLE_ROWS + 1 + index as u16;
+            // The field as painted, cell by cell from the column the held run starts at.
+            let start = row.service[..usage.held.start].width() as u16;
+            let field: String = (start..start + want.width() as u16)
+                .map(|col| glyph(buf, col, y))
+                .collect();
+            assert_eq!(field, want, "{at}: the field: {:?}", row_text(buf, y, w));
+            let row_look = row_style(false, palette).patch(tone_style(palette, Tone::Text));
+            let ranges = [&usage.held, &usage.free, &usage.fence, &usage.waiting];
+            let looks: Vec<(Color, Modifier)> = usage_roles(false, palette)
+                .into_iter()
+                .zip(ranges)
+                .map(|((what, style), range)| {
+                    let at = format!("{at} {what}");
+                    assert_usage_run(buf, y, &row.service, range, style, row_look, &at)
+                })
+                .collect();
+            let [held, free, _, waiting] = looks[..] else {
+                unreachable!("four runs")
+            };
+            assert!(
+                held != waiting && free != held && free != waiting,
+                "{at}: two runs paint alike: {looks:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_queues_section_renders_its_own_table() {
         // On a real backend over the adversarial fixture: the section paints its own
         // five-column table from the table's **column 0** — a bold header row of Title-case
@@ -13005,7 +13065,7 @@ mod tests {
         // field. Read off the buffer: the one-cell `≡` lead and its single space are two
         // columns, exactly as the layout composes them.
         for (i, want) in [
-            "≡ ops.gpu   ▮▮▯ ╎ ∙                                                                  3          2      1",
+            "≡ ops.gpu   ◆◆▯ ╎ ◇                                                                  3          2      1",
             "≡ ops.io    ▯                                                                        1          0      0",
             "≡ wide      ▯▯▯▯▯▯▯▯▯▯▯▯                                                             12         0      0",
         ]
@@ -13280,8 +13340,8 @@ mod tests {
         let spans = || {
             vec![
                 Span::raw("≡ 監視.gpu   ".to_owned()),
-                Span::styled("▮▮", styled),
-                Span::raw("▯ ╎ ∙".to_owned()),
+                Span::styled("◆◆", styled),
+                Span::raw("▯ ╎ ◇".to_owned()),
             ]
         };
         let whole: String = spans().iter().map(|s| s.content.to_string()).collect();
@@ -13319,7 +13379,7 @@ mod tests {
             // Every surviving span keeps its own style — the held run stays hued wherever it
             // still paints.
             for span in &cut {
-                if span.content.contains('▮') {
+                if span.content.contains('◆') {
                     assert_eq!(
                         span.style, styled,
                         "budget {budget}: the held run's style was flattened"
@@ -13377,7 +13437,7 @@ mod tests {
                 "◆ harbour.夜 間 _backup ×1         ▶ Busy 2m 10s         Every 1h",
                 "",
                 "Queue    Usage              Capacity   Held   Waiting",
-                "≡ sel…   ▮▮                 2          2      0",
+                "≡ sel…   ◆◆                 2          2      0",
                 "",
                 "",
             ]

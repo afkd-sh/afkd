@@ -210,21 +210,21 @@ pub enum RowKind {
 }
 
 /// The byte ranges a lane's line hues: its lead, the four runs its `Usage` field paints, and
-/// its two counts. Composed by construction, since a lane name could spell `▮` or `╎` itself.
+/// its two counts. Composed by construction, since a lane name could spell `◆` or `╎` itself.
 /// The ranges are ascending and disjoint; the four runs are contiguous, and an absent run is
 /// an empty range at the field's offset, so a `get` never panics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageRanges {
     /// The lane's lead glyph, before its name.
     pub lead: Range<usize>,
-    /// The `▮` run: the runs holding the lane.
+    /// The `◆` run: the runs holding the lane.
     pub held: Range<usize>,
     /// The `▯` run, overflow mark included: the lane's free capacity.
     pub free: Range<usize>,
     /// The lane's door, drawn only when somebody waits outside it, so two marks in one row
     /// never read as one.
     pub fence: Range<usize>,
-    /// The `∙` run, overflow mark included: the runs waiting outside the door.
+    /// The `◇` run, overflow mark included: the runs waiting outside the door.
     pub waiting: Range<usize>,
     /// The `Held` count.
     pub held_count: Range<usize>,
@@ -1348,7 +1348,7 @@ impl Mark {
     /// The mark's one-cell text glyph: a filled diamond while executing, an outline one while
     /// parked, a small outline square while stopped. The trouble is the style the shell gives
     /// it, so the shape alone carries activity.
-    pub(crate) fn glyph(self) -> &'static str {
+    pub(crate) const fn glyph(self) -> &'static str {
         match self {
             Self::Parked | Self::Troubled => "◇",
             Self::Executing | Self::ExecutingTroubled => "◆",
@@ -1407,18 +1407,22 @@ fn group_row_label(collapsed: bool, display: &str) -> (String, Range<usize>) {
 /// terminal draws it two cells wide.
 pub(crate) const QUEUE_LANE_GLYPH: char = '≡';
 
-/// A held cell in a lane's bar: one run holding the lane.
-pub(crate) const QUEUE_CELL_HELD: char = '\u{25AE}';
+/// A held cell in a lane's bar: one run holding the lane, drawn as the mark of an executing
+/// service, so a lane reads as that many services running. The lane hues it as its own and not
+/// as a row mark. East Asian Ambiguous, like the parked mark its waiters wear, so a CJK-wide
+/// terminal draws a lane's diamonds two cells wide, as it draws a row's.
+pub(crate) const QUEUE_CELL_HELD: &str = Mark::Executing.glyph();
 
-/// A free cell in a lane's bar, one cell like its filled twin so a bar never reflows.
-pub(crate) const QUEUE_CELL_FREE: char = '\u{25AF}';
+/// A free cell in a lane's bar, one cell like a held one so a bar never reflows. A hollow
+/// rectangle and none of [`Mark`]'s glyphs, so free capacity never reads as a service.
+pub(crate) const QUEUE_CELL_FREE: &str = "\u{25AF}";
 
-/// A waiting run's pip behind the bar: a round dot a size class smaller, so a waiter never
-/// reads as one more bar cell. `•` and `●` are East Asian Ambiguous, which a CJK-wide
-/// terminal draws two cells wide.
-pub(crate) const QUEUE_PIP_WAITING: char = '\u{2219}';
+/// A waiting run's pip behind the bar, drawn as the mark of a parked service, so a lane reads
+/// as that many services waiting. The door, not the glyph, keeps a pip from reading as one
+/// more bar cell.
+pub(crate) const QUEUE_PIP_WAITING: &str = Mark::Parked.glyph();
 
-/// The pips the field's floor pays for; past these a floor-width lane's dots overflow into
+/// The pips the field's floor pays for; past these a floor-width lane's pips overflow into
 /// [`queue_overflow_mark`], and the `Waiting` count stays exact.
 const QUEUE_WAIT_MAX: usize = 4;
 
@@ -1644,9 +1648,8 @@ pub(crate) fn queue_lane_line(
     let (cells, bar_hidden) = queue_bar_cells(capacity, held, bar_budget);
     let filled = held.min(cells);
     // Every bar glyph and the mark is one cell, so `cells == 0` makes the field all pad.
-    let mut bar: String = std::iter::repeat_n(QUEUE_CELL_HELD, filled)
-        .chain(std::iter::repeat_n(QUEUE_CELL_FREE, cells - filled))
-        .collect();
+    let mut bar = QUEUE_CELL_HELD.repeat(filled);
+    bar.push_str(&QUEUE_CELL_FREE.repeat(cells - filled));
     let mut bar_w = cells;
     if let Some(n) = bar_hidden {
         let mark = queue_overflow_mark(n);
@@ -1666,7 +1669,7 @@ pub(crate) fn queue_lane_line(
         cols.usage.saturating_sub(bar_w + QUEUE_FENCE_W)
     };
     let (dots, pip_hidden) = queue_run(waiting, pip_budget);
-    let mut pips: String = std::iter::repeat_n(QUEUE_PIP_WAITING, dots).collect();
+    let mut pips = QUEUE_PIP_WAITING.repeat(dots);
     if let Some(n) = pip_hidden {
         pips.push_str(&queue_overflow_mark(n));
     }
@@ -1695,7 +1698,7 @@ pub(crate) fn queue_lane_line(
     );
     // `waiting` is written from the field's end, so it lands right whatever the bar did.
     let start = starts[QUEUE_USAGE_COL];
-    let held_end = start + filled * QUEUE_CELL_HELD.len_utf8();
+    let held_end = start + filled * QUEUE_CELL_HELD.len();
     let fence_start = start + bar_len;
     let fence_len = if pips_len == 0 { 0 } else { door.len() };
     let (held_at, waiting_at) = (starts[QUEUE_HELD_COL], starts[QUEUE_WAITING_COL]);
@@ -6675,7 +6678,7 @@ mod tests {
     }
 
     /// The **display column** `needle` starts at inside a composed section line — the offsets
-    /// every alignment assertion here is written in. `≡`/`▮`/`▯`/`╎`/`∙` are multi-byte, so
+    /// every alignment assertion here is written in. `≡`/`◆`/`▯`/`╎`/`◇` are multi-byte, so
     /// `str::find` returns a byte index and the prefix has to be measured, never counted.
     #[track_caller]
     fn cell_at(line: &str, needle: &str) -> usize {
@@ -6842,7 +6845,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "≡ ops.gpu   ▮▮▯ ╎ ∙            3          2      1",
+                "≡ ops.gpu   ◆◆▯ ╎ ◇            3          2      1",
                 "≡ ops.io    ▯                  1          0      0",
                 "≡ wide      ▯▯▯▯▯ +7           12         0      0",
             ]
@@ -7723,20 +7726,20 @@ mod tests {
         assert_eq!(drawn + hidden.unwrap_or(0), u32::MAX as usize);
         for (capacity, held, want) in [
             (1, 0usize, "▯"),
-            (3, 2, "▮▮▯"),
-            (8, 8, "▮▮▮▮▮▮▮▮"),
+            (3, 2, "◆◆▯"),
+            (8, 8, "◆◆◆◆◆◆◆◆"),
             // A lane still **draining a narrow** holds more runs than its new capacity: the
             // bar grows past the capacity rather than clamping to it, so its solid run is the
             // `Held` count and the two can never disagree.
-            (2, 4, "▮▮▮▮"),
+            (2, 4, "◆◆◆◆"),
             // The same at a capacity of `0`: a paused lane's still-running run draws what it
             // holds.
-            (0, 1, "▮"),
+            (0, 1, "◆"),
             // Past what this field holds the bar is cut, not dropped: four cells and the
             // twenty-eight it could not draw. At the section's floor that costs the bar half
             // its cells — accepted, the exact number stands two columns right.
             (12, 0, "▯▯▯▯▯ +7"),
-            (32, 3, "▮▮▮▯ +28"),
+            (32, 3, "◆◆◆▯ +28"),
             // A paused lane holding nothing, with nobody waiting either: the column is still
             // there, blank — no door standing on its own.
             (0, 0, ""),
@@ -7750,34 +7753,34 @@ mod tests {
         // The pips ride in the same cell, behind the bar's own door — so where they start is
         // where the row's own capacity put the bar's last cell, and they count for as far as the
         // field reaches. (The lane is full throughout, so nobody waiting is the bare
-        // `▮`: no fence, no pips, and no trailing space either.)
+        // `◆`: no fence, no pips, and no trailing space either.)
         for (capacity, held, waiting, want) in [
-            (1, 1usize, 0usize, "▮"),
-            (1, 1, 1, "▮ ╎ ∙"),
-            (1, 1, QUEUE_WAIT_MAX, "▮ ╎ ∙∙∙∙"),
-            // Past four pips the dots simply keep counting, as far as the field goes.
-            (1, 1, QUEUE_WAIT_MAX + 1, "▮ ╎ ∙∙∙∙∙"),
-            (1, 1, 9, "▮ ╎ ∙∙∙∙∙∙∙∙∙"),
-            (1, 1, 12, "▮ ╎ ∙∙∙∙∙∙∙∙∙∙∙∙"),
+            (1, 1usize, 0usize, "◆"),
+            (1, 1, 1, "◆ ╎ ◇"),
+            (1, 1, QUEUE_WAIT_MAX, "◆ ╎ ◇◇◇◇"),
+            // Past four pips the run simply keeps counting, as far as the field goes.
+            (1, 1, QUEUE_WAIT_MAX + 1, "◆ ╎ ◇◇◇◇◇"),
+            (1, 1, 9, "◆ ╎ ◇◇◇◇◇◇◇◇◇"),
+            (1, 1, 12, "◆ ╎ ◇◇◇◇◇◇◇◇◇◇◇◇"),
             // …and past the field, the run ends in the count it could not draw.
-            (1, 1, 13, "▮ ╎ ∙∙∙∙∙∙∙∙∙ +4"),
-            (1, 1, 40, "▮ ╎ ∙∙∙∙∙∙∙∙ +32"),
+            (1, 1, 13, "◆ ╎ ◇◇◇◇◇◇◇◇◇ +4"),
+            (1, 1, 40, "◆ ╎ ◇◇◇◇◇◇◇◇ +32"),
             // Both runs cut in the **same** row: the fence is what keeps the two counts from
             // reading as one run.
-            (12, 1, 40, "▮▯▯▯▯ +7 ╎ ∙ +39"),
+            (12, 1, 40, "◆▯▯▯▯ +7 ╎ ◇ +39"),
             // A lane with neither capacity nor a holder has no bar for the door to stand after,
             // so it **opens** the field with it — `╎ `, no leading space — and stacks its
-            // waiters behind it. The door is what says those dots are not bar cells.
-            (0, 0, 5, "╎ ∙∙∙∙∙"),
+            // waiters behind it. The door is what says those pips are not bar cells.
+            (0, 0, 5, "╎ ◇◇◇◇◇"),
             // …and the run is fitted like any other: the two-cell door leaves 14 of the
             // floor's 16, so a queue past that ends in the count it could not draw. This one is
             // the budget's own guard — under a three-cell door it would read
-            // `╎ ∙∙∙∙∙∙∙∙ +992`.
-            (0, 0, 1_000, "╎ ∙∙∙∙∙∙∙∙∙ +991"),
+            // `╎ ◇◇◇◇◇◇◇◇ +992`.
+            (0, 0, 1_000, "╎ ◇◇◇◇◇◇◇◇◇ +991"),
             // One holder is all it takes to put a bar back under it, and the door moves to its
             // after-bar spelling — three cells, so the pips lose one to it.
-            (0, 1, 5, "▮ ╎ ∙∙∙∙∙"),
-            (0, 1, 1_000, "▮ ╎ ∙∙∙∙∙∙∙ +993"),
+            (0, 1, 5, "◆ ╎ ◇◇◇◇◇"),
+            (0, 1, 1_000, "◆ ╎ ◇◇◇◇◇◇◇ +993"),
         ] {
             assert_eq!(
                 cells(capacity, held, waiting, QueueColumn::Usage),
@@ -7907,10 +7910,10 @@ mod tests {
             usage: 32 + QUEUE_FENCE_W + 40,
         };
         let (line, _, usage) = queue_lane_line(cols, "bulk", 32, 5, 40);
-        assert_eq!(&line[usage.held.clone()], "▮".repeat(5));
+        assert_eq!(&line[usage.held.clone()], "◆".repeat(5));
         assert_eq!(&line[usage.free.clone()], "▯".repeat(27));
         assert_eq!(&line[usage.fence.clone()], QUEUE_FENCE);
-        assert_eq!(&line[usage.waiting.clone()], "∙".repeat(40));
+        assert_eq!(&line[usage.waiting.clone()], "◇".repeat(40));
         assert!(
             !line.contains('+'),
             "nothing was hidden, so nothing is marked: {line:?}"
@@ -7930,20 +7933,20 @@ mod tests {
         let (draining, _, _) = queue_lane_line(cols, "ops.gpu", 2, 4, 1);
         assert_eq!(
             draining,
-            "≡ ops.gpu   ▮▮▮▮ ╎ ∙           2          4      1"
+            "≡ ops.gpu   ◆◆◆◆ ╎ ◇           2          4      1"
         );
         // Paused at `0` and still holding one: the run is visible on the row, and the
         // three-cell door after it is what says the pips are not bar cells.
         let (held_paused, _, _) = queue_lane_line(cols, "ops.gpu", 0, 1, 5);
         assert_eq!(
             held_paused,
-            "≡ ops.gpu   ▮ ╎ ∙∙∙∙∙          0          1      5"
+            "≡ ops.gpu   ◆ ╎ ◇◇◇◇◇          0          1      5"
         );
         // A capacity of zero, with five waiting on it: the number is the capacity, the `Usage`
         // field is the door and five pips with nothing inside it, and `Waiting` still carries the
         // whole count.
         let (zero, _, _) = queue_lane_line(cols, "ops.gpu", 0, 0, 5);
-        assert_eq!(zero, "≡ ops.gpu   ╎ ∙∙∙∙∙            0          0      5");
+        assert_eq!(zero, "≡ ops.gpu   ╎ ◇◇◇◇◇            0          0      5");
         assert_eq!(
             queue_number(&zero, cols, QueueColumn::Capacity),
             "0",
@@ -7951,7 +7954,7 @@ mod tests {
         );
         assert_eq!(
             queue_cell(&zero, cols, QueueColumn::Usage).trim_end(),
-            "╎ ∙∙∙∙∙",
+            "╎ ◇◇◇◇◇",
             "a paused lane holding nothing draws the door and one pip per waiter, and no bar cell"
         );
         assert!(
@@ -7975,10 +7978,67 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_reads_as_its_services_running_and_waiting() {
+        // A lane three wide with two runs holding it and four waiting at its door draws two
+        // executing `◆`, one free `▯`, the door and four parked `◇`: the marks a service row
+        // wears running and parked, so the lane reads at a glance as two services running and
+        // four waiting. The free cell is no diamond, so it never reads as a service, and the
+        // counts beside the field stay the daemon's. A wide-CJK lane name rides along, so the
+        // ranges are read past a double-width prefix too.
+        for lane in ["ops.gpu", "監視サービス"] {
+            let cols = QueueCols {
+                name: queue_prefix_w() + UnicodeWidthStr::width(lane),
+                usage: QUEUE_USAGE_MIN,
+            };
+            let (line, _, usage) = queue_lane_line(cols, lane, 3, 2, 4);
+            assert_eq!(
+                queue_cell(&line, cols, QueueColumn::Usage).trim_end(),
+                "◆◆▯ ╎ ◇◇◇◇",
+                "{lane}: the field: {line:?}"
+            );
+            assert_eq!(
+                [
+                    &line[usage.held.clone()],
+                    &line[usage.free.clone()],
+                    &line[usage.fence.clone()],
+                    &line[usage.waiting.clone()],
+                ],
+                [
+                    Mark::Executing.glyph().repeat(2).as_str(),
+                    "▯",
+                    QUEUE_FENCE,
+                    Mark::Parked.glyph().repeat(4).as_str(),
+                ],
+                "{lane}: the runs: {line:?}"
+            );
+            for (col, want) in [
+                (QueueColumn::Capacity, "3"),
+                (QueueColumn::Held, "2"),
+                (QueueColumn::Waiting, "4"),
+            ] {
+                assert_eq!(
+                    queue_number(&line, cols, col),
+                    want,
+                    "{lane}: the {col:?} count: {line:?}"
+                );
+            }
+        }
+        // At the section's floor the whole line is pinned, counts and all.
+        let cols = QueueCols {
+            name: 9,
+            usage: QUEUE_USAGE_MIN,
+        };
+        assert_eq!(
+            queue_lane_line(cols, "ops.gpu", 3, 2, 4).0,
+            "≡ ops.gpu   ◆◆▯ ╎ ◇◇◇◇         3          2      4"
+        );
+    }
+
+    #[test]
     fn a_lane_lines_capacity_ranges_address_its_glyph_runs() {
         // The data half, pure: the four ranges `queue_lane_line` composes slice exactly the held
         // cells, the free cells (its own `+N` included), the fence and the pips (ditto) out of the
-        // line it composed them against — never a `find('▮')` on the rendered text, which a lane
+        // line it composed them against — never a `find('◆')` on the rendered text, which a lane
         // name spelling a bar glyph would fool. The expectations are **built** from the constants
         // and the case's own numbers, so a re-typed literal cannot agree with a wrong composition.
         // The lead and the two counts are sliced the same way.
@@ -7986,7 +8046,7 @@ mod tests {
             name: queue_prefix_w() + UnicodeWidthStr::width("監視サービス"),
             usage: QUEUE_USAGE_MIN,
         };
-        let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
+        let run = |glyph: &str, n: usize| glyph.repeat(n);
         let fence = QUEUE_FENCE.to_owned();
         let lead = QUEUE_FENCE_LEAD.to_owned();
         let none = String::new();
@@ -8317,7 +8377,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "≡ ops…   ▮▮▯ ╎ ∙            3          2      1",
+                "≡ ops…   ◆◆▯ ╎ ◇            3          2      1",
                 "≡ ops…   ▯                  1          0      0",
                 "≡ wide   ▯▯▯▯▯ +7           12         0      0",
             ]
@@ -8327,17 +8387,19 @@ mod tests {
     #[test]
     fn the_section_glyphs_measure_the_cells_their_columns_budget() {
         // ADR-0025's glyph-width discipline, split by what each glyph is *counted* for. The
-        // three **lane** glyphs are EAW Narrow/Neutral with no emoji presentation, so a bar's
-        // length is its cell count and a pip run's is its waiter count — which matters more now
-        // that either run can be forty long. Measured, not read off a table: the pip's round
-        // neighbours `•` (U+2022) and `●` (U+25CF) are *Ambiguous* and would take two cells in a
-        // CJK-wide terminal, smearing the field; so is the solid `│` (U+2502) the fence is not.
+        // three **lane** glyphs are counted one cell each, a single `char` with no emoji
+        // presentation, so a bar's length is its cell count and a pip run's is its waiter count,
+        // either of which can be forty long. The held and waiting glyphs are the service marks
+        // `◆` and `◇`, East Asian Ambiguous and measured one cell as the marks are; the free
+        // `▯` is Neutral, and so is the dashed `╎` of the fence, where the solid `│` (U+2502)
+        // is Ambiguous.
         for glyph in [QUEUE_CELL_HELD, QUEUE_CELL_FREE, QUEUE_PIP_WAITING] {
             assert_eq!(
-                UnicodeWidthStr::width(glyph.to_string().as_str()),
+                UnicodeWidthStr::width(glyph),
                 1,
                 "{glyph:?} must hold one cell"
             );
+            assert_eq!(glyph.chars().count(), 1, "{glyph:?}: one char, no VS16");
         }
         // The **fence** is counted for the three cells the field's floor pays it.
         assert_eq!(
@@ -8366,28 +8428,49 @@ mod tests {
                 "a bar-less field no longer fits the pips the floor pays for"
             );
         }
-        // The pip and the **stopped-service mark** are different glyphs: the mark keeps its
-        // small outline square, so a search-and-replace aimed at the pip that also hit the mark
-        // would be caught here rather than on an operator's board.
-        let stopped = Mark::Stopped.glyph();
-        assert_eq!(
-            stopped, "\u{25AB}",
-            "the stopped mark is still the small square"
-        );
-        assert!(
-            !stopped.starts_with(QUEUE_PIP_WAITING),
-            "the waiting pip and the stopped mark must be different glyphs"
-        );
-        // The **lane lead** is counted for nothing — it is a budgeted constant the section pads
-        // by — so it is a text mark like the service marks above it, and it measures what they
-        // do: **one** cell.
-        for mark in [
+        // A lane's runs, read off a composed line: each held cell measures what the executing
+        // mark measures and each pip what the parked one does, at one cell and on a CJK-wide
+        // terminal alike, so a lane's diamonds widen there exactly as a row's do. Every free
+        // cell is none of the five marks, so free capacity never reads as a service.
+        let marks = [
             Mark::Parked,
             Mark::Executing,
             Mark::Troubled,
             Mark::ExecutingTroubled,
             Mark::Stopped,
+        ];
+        let cols = QueueCols {
+            name: 9,
+            usage: QUEUE_USAGE_MIN,
+        };
+        let (line, _, usage) = queue_lane_line(cols, "ops.gpu", 3, 2, 4);
+        for (what, range, mark) in [
+            ("held", &usage.held, Mark::Executing),
+            ("waiting", &usage.waiting, Mark::Parked),
         ] {
+            let run = &line[range.clone()];
+            assert!(!run.is_empty(), "{what}: the run is empty: {line:?}");
+            for cell in run.chars().map(String::from) {
+                assert_eq!(
+                    (cell.width(), cell.width_cjk()),
+                    (mark.glyph().width(), mark.glyph().width_cjk()),
+                    "{what}: {cell:?} does not measure {mark:?}'s {:?}",
+                    mark.glyph()
+                );
+            }
+        }
+        let free = &line[usage.free.clone()];
+        assert_eq!(free.chars().count(), 1, "one free cell: {line:?}");
+        for mark in marks {
+            assert!(
+                !free.contains(mark.glyph()),
+                "a free cell draws {mark:?}'s mark: {line:?}"
+            );
+        }
+        // The **lane lead** is counted for nothing — it is a budgeted constant the section pads
+        // by — so it is a text mark like the service marks above it, and it measures what they
+        // do: **one** cell.
+        for mark in marks {
             assert_eq!(
                 UnicodeWidthStr::width(QUEUE_LANE_GLYPH.to_string().as_str()),
                 UnicodeWidthStr::width(mark.glyph()),

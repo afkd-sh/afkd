@@ -610,25 +610,25 @@ Service       State                 Trigger
 ◆ render      ▶ Busy 12s            Every 1h
 
 Queue       Usage              Capacity   Held   Waiting
-≡ ops.gpu   ▮▮▯ ╎ ∙            3          2      1
-≡ ops.cpu   ▮▮ ╎ ∙∙∙∙∙         1          2      5
-≡ ops.io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1          1      9
-≡ ops.nfs   ╎ ∙∙∙∙∙            0          0      5
+≡ ops.gpu   ◆◆▯ ╎ ◇            3          2      1
+≡ ops.cpu   ◆◆ ╎ ◇◇◇◇◇         1          2      5
+≡ ops.io    ◆ ╎ ◇◇◇◇◇◇◇◇◇      1          1      9
+≡ ops.nfs   ╎ ◇◇◇◇◇            0          0      5
 ≡ bulk      ▯▯▯▯ +28           32         0      0
 ```
 
-Under `Usage`, a tall solid cell is a run or a `with queue(…)` block **holding** a place on
-the lane and a tall hollow one free capacity; past the `╎` fence — the lane's door, drawn
-only when somebody is standing at it — each round `∙` is one run or block **waiting**. The
-counts are the daemon's own, sent when they change and at most once a second, so the table
-can trail the service rows above it by up to a second. There is one solid cell per place
-held, so the bar can run past the lane's own number while a narrowed lane drains — the second row above is of
-capacity 1 and holding two — and the solid run always matches the `Held` count beside it. Both
-runs are fitted to the column, and a run the field cannot hold whole ends in ` +N` naming
-exactly how many it could not draw (the last row). The numbers to the right are never fitted
-and always exact. A **paused** lane holding nothing draws no bar but still opens the field
-with its door and stacks its waiters behind it, as the fourth row does; the field is blank only
-when there is no bar **and** nobody waiting.
+Under `Usage`, a `◆`, the mark a running service wears, is a run or a `with queue(…)` block
+**holding** a place on the lane, and a hollow `▯` is free capacity; past the `╎` fence — the
+lane's door, drawn only when somebody is standing at it — each `◇`, the mark of a parked
+service, is one run or block **waiting**. The counts are the daemon's own, sent when they
+change and at most once a second, so the table can trail the service rows above it by up to a
+second. There is one `◆` per place held, so the bar can run past the lane's own number while a
+narrowed lane drains — the second row above is of capacity 1 and holding two — and the `◆` run
+always matches the `Held` count beside it. Both runs are fitted to the column, and a run the
+field cannot hold whole ends in ` +N` naming exactly how many it could not draw (the last row).
+The numbers to the right are never fitted and always exact. A **paused** lane holding nothing
+draws no bar but still opens the field with its door and stacks its waiters behind it, as the
+fourth row does; the field is blank only when there is no bar **and** nobody waiting.
 
 The table is laid out on its own: its `Usage` column takes whatever the terminal's width
 leaves past the other four, a lane name sizes only its first column, and nothing in it moves

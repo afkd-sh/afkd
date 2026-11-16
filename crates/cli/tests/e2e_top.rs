@@ -1337,10 +1337,11 @@ fn top_wears_the_troubled_mark_after_a_failed_run_it_did_not_watch() {
 /// card stranded in `Queued` or `Checking` forever is what a missing close looks
 /// like; the slow route is what makes the check's dwell observable rather than a sub-frame
 /// blink. The row must read `▷ Queued` with the outline `◇` and a blanked `Next Run` behind a
-/// keyless holder, `afkd status` must name the lane (`queued … [queue heavy]`), then — once
-/// the lane frees — `◎ Checking` with a dwell that visibly advances, and finally a plain
-/// `● Idle` with a **live** `Next Run`, the reappearing countdown being the only announcement
-/// the close gets. The transcript is read at teardown for its one `queued` line.
+/// keyless holder, the lane's own row must draw that holder as an executing `◆` and the waiter
+/// as a parked `◇` behind its door, `afkd status` must name the lane (`queued … [queue heavy]`),
+/// then — once the lane frees — `◎ Checking` with a dwell that visibly advances, and finally a
+/// plain `● Idle` with a **live** `Next Run`, the reappearing countdown being the only
+/// announcement the close gets. The transcript is read at teardown for its one `queued` line.
 ///
 /// The tail then re-enters the window with a second `[t]` and takes the whole teardown
 /// **inside** it — the stop-during-the-window leg: `afkd status` is read daemon-side between
@@ -1438,6 +1439,17 @@ waiter :: service(inbox) {{
             && l.contains("▷ Queued"))
             && tui.column_cell("Next Run", "waiter").as_deref() == Some("")),
         "the waiter row never rendered `▷ Queued` with an outline ◇ and a blanked countdown; \
+         last screen:\n{}",
+        tui.screen()
+    );
+    // The lane's own row pictures the same two runs in the services' marks: the holder holds
+    // the one-wide lane as an executing ◆, and the waiter stands behind its door as a parked ◇.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.lines().any(|l| {
+            let l = l.trim_start();
+            l.starts_with("≡ heavy") && l.contains("◆ ╎ ◇")
+        })),
+        "the `heavy` lane row never drew its holder as ◆ and its waiter as ◇ behind the door; \
          last screen:\n{}",
         tui.screen()
     );
