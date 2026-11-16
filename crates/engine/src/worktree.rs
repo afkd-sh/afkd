@@ -116,19 +116,23 @@ impl WorktreeError {
 
 /// Creates and tears down isolated working copies (real impl: `git worktree`).
 pub trait Worktrees {
-    /// Cuts a fresh private copy off `from` on a per-run branch named from
-    /// `token` (resetting an existing same-named branch rather than colliding), in the
-    /// repository at `repo`, or in the adapter's own when `repo` is `None`.
+    /// Cuts a fresh private copy off `from` on a per-run branch named from `token`, in the
+    /// repository at `repo`, or in the adapter's own when `repo` is `None`. `enclosing` are
+    /// the copies whose blocks this one stands in. A copy of that name left over from a
+    /// crashed run is removed and a branch of that name reset, rather than colliding.
     ///
     /// # Errors
     ///
     /// Returns a [`WorktreeError`] when the copy or its branch cannot be made, a `repo` that
-    /// is no checkout among the reasons.
+    /// is no checkout among the reasons, and when one of `enclosing` is a copy of the same
+    /// repository on the same branch: the reason names that copy, and the copy is left as it
+    /// is.
     fn create(
         &self,
         from: &str,
         repo: Option<&Path>,
         token: &RunToken,
+        enclosing: &[Worktree],
     ) -> Result<Worktree, WorktreeError>;
     /// Removes a copy and deletes its branch, in the repository it was cut in. Best-effort:
     /// never throws and never masks the body's outcome.

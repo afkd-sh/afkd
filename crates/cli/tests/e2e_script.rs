@@ -2835,6 +2835,15 @@ fn repo_state(dir: &Path) -> String {
     format!("{refs}{head}{sha}{worktrees}{status}")
 }
 
+/// Makes `dir` a repository whose `main` holds one commit, of a `README.md`.
+fn committed_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).expect("mk the repository's dir");
+    git_in(dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("README.md"), "ここ ✓\n").expect("write the README");
+    git_in(dir, &["add", "."]);
+    git_in(dir, &["commit", "-q", "-m", "init"]);
+}
+
 /// Starts a rebase onto `onto` in `dir` that stops on a conflict, as a `$ git rebase` would.
 fn stopped_rebase(dir: &Path, onto: &str) {
     let out = Command::new("git")
@@ -3224,6 +3233,163 @@ main :: proc(args: list[str]) {
         "nothing made in the plain dir"
     );
     assert!(!gone.exists(), "the missing dir stays missing");
+}
+
+/// A `git` put ahead of the real one on `PATH`, for afkd's own git to run: it notes in
+/// `$WITNESS` what each `git -C <repo> worktree remove --force <dir>` finds of the outer
+/// worktree's file, then runs the git after it on `PATH`.
+const WITNESS_GIT: &str = r#"#!/bin/sh
+if [ "$3" = worktree ] && [ "$4" = remove ]; then
+  if [ -f "$6/outer — 日本.txt" ]; then
+    printf '%s\t%s\n' "$6" "$(cat "$6/outer — 日本.txt")" >> "$WITNESS"
+  else
+    printf '%s\tmissing\n' "$6" >> "$WITNESS"
+  fi
+fi
+PATH=${PATH#*:}
+exec git "$@"
+"#;
+
+#[test]
+fn a_worktree_of_the_same_repository_inside_another_fails_at_the_inner_with() {
+    // Inside a worktree it has written a file in, a script opens a `with git.worktree` of the
+    // same repository: by default, by the repository's path, and as the outer worktree's `.`.
+    // Each fails the run at the inner `with`, naming the outer, and neither the inner block
+    // nor the line after it runs. The witness git finds the outer's file whole at the outer's
+    // teardown, with no removal of it before, and the repository is left as it was.
+    let place = Place::new();
+    let root = place.files.path();
+    let here = root.join("here — 日本 it's");
+    committed_repo(&here);
+    let before = repo_state(&here);
+    let shim = place.write_executable("shims/git", WITNESS_GIT);
+    let path = format!(
+        "{}:{}",
+        shim.parent().unwrap().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let script = place.write(
+        "nest.afk",
+        r#"import "std:fs"
+import "std:git"
+import "std:io"
+
+main :: proc(args: list[str]) {
+  with git.worktree("HEAD") {
+    $ pwd > #{args[0]}
+    _ = fs.write_file("outer — 日本.txt", "outer ✓")
+    if args[1] == "default" {
+      with git.worktree("HEAD") { io.println("» inner ran") }
+    } else {
+      with git.worktree("HEAD", repo=args[1]) { io.println("» inner ran") }
+    }
+    io.println("» after the inner")
+  }
+}
+"#,
+    );
+    let script = script.to_str().unwrap();
+
+    for (n, (repo, line)) in [("default", 10), (here.to_str().unwrap(), 12), (".", 12)]
+        .into_iter()
+        .enumerate()
+    {
+        let pwd = root.join(format!("outer-pwd-{n}"));
+        let witness = root.join(format!("witness-{n}"));
+        let out = place
+            .command(
+                &here,
+                &[script, pwd.to_str().unwrap(), repo],
+                &[("PATH", &path), ("WITNESS", witness.to_str().unwrap())],
+            )
+            .output()
+            .expect("run the script");
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{repo}: stderr=\n{stderr}");
+        let outer = PathBuf::from(std::fs::read_to_string(&pwd).unwrap().trim_end());
+        assert_eq!(
+            outer.parent().unwrap(),
+            here.join(".afkd/worktrees/nest"),
+            "{repo}"
+        );
+        let reason = format!(
+            "afkd: {script}:{line}: could not create worktree from 'HEAD': the run is inside the \
+             worktree {} of the same repository; a parallel branch can cut one of its own",
+            outer.display()
+        );
+        assert!(
+            stderr.lines().any(|l| l == reason),
+            "{repo}: stderr=\n{stderr}"
+        );
+        assert_eq!(
+            marked(&out.stdout),
+            Vec::<String>::new(),
+            "{repo}: stdout=\n{}",
+            text(&out.stdout)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&witness).unwrap(),
+            format!("{o}\tmissing\n{o}\touter ✓\n", o = outer.display()),
+            "{repo}: the outer's own clear, then its teardown"
+        );
+        assert!(!outer.exists(), "{repo}: the outer is removed");
+        assert_eq!(repo_state(&here), before, "{repo}: here is left as it was");
+    }
+}
+
+#[test]
+fn each_parallel_branch_inside_a_worktree_cuts_one_of_its_own() {
+    // Inside a worktree, each branch of a `parallel` cuts a worktree of the same repository
+    // under its own token, and every one is gone after the run.
+    let place = Place::new();
+    let root = place.files.path();
+    let here = root.join("here — 日本 it's");
+    committed_repo(&here);
+    let before = repo_state(&here);
+    let out_dir = root.join("out");
+    std::fs::create_dir(&out_dir).unwrap();
+    let script = place.write(
+        "fan.afk",
+        r#"import "std:git"
+
+main :: proc(args: list[str]) {
+  with git.worktree("HEAD") {
+    $ pwd > #{args[0]}/outer
+    parallel {
+      with git.worktree("HEAD") {
+        $ pwd > #{args[0]}/branch-1
+      }
+      with git.worktree("HEAD") {
+        $ pwd > #{args[0]}/branch-2
+      }
+    }
+  }
+}
+"#,
+    );
+    let out = place
+        .command(
+            &here,
+            &[script.to_str().unwrap(), out_dir.to_str().unwrap()],
+            &[],
+        )
+        .output()
+        .expect("run the script");
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let read = |name: &str| {
+        PathBuf::from(
+            std::fs::read_to_string(out_dir.join(name))
+                .unwrap()
+                .trim_end(),
+        )
+    };
+    let outer = read("outer");
+    let token = outer.file_name().unwrap().to_str().unwrap().to_owned();
+    let worktrees = here.join(".afkd/worktrees/fan");
+    assert_eq!(outer, worktrees.join(&token));
+    assert_eq!(read("branch-1"), worktrees.join(format!("{token}+1")));
+    assert_eq!(read("branch-2"), worktrees.join(format!("{token}+2")));
+    assert_eq!(repo_state(&here), before, "here is left as it was");
 }
 
 #[test]

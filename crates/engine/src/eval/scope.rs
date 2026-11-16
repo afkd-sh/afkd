@@ -224,7 +224,9 @@ impl Interpreter<'_> {
     /// Runs `body` inside a worktree cut from `rev` for `with git.worktree(rev, ~repo)`
     /// (lang-v2 §15.2), of the checkout at `repo` when it names one: a `Worktree` node, its
     /// narration and teardown. The node closes by `body`'s signal; the signal returned is
-    /// `body`'s, or the fault that kept it from running.
+    /// `body`'s, or the fault that kept it from running. A worktree inside another of the
+    /// same repository, with no `parallel` branch or tool call between the two, fails at the
+    /// `with`, `body` not run.
     pub(super) fn in_worktree(
         &self,
         rev: &str,
@@ -442,14 +444,21 @@ impl Interpreter<'_> {
         Self::narrate(ctx, "wt", &format!("enter in_worktree {rev}"));
         // A relative checkout starts at the current directory, as a command's path does.
         let repo = repo.map(|repo| ctx.working_dir.join(repo));
-        let worktree = match self.worktrees.create(rev, repo.as_deref(), &ctx.run_token) {
+        // Cut the copy knowing the ones the run has open around it, so one of the same
+        // repository is refused rather than cleared.
+        let created =
+            self.worktrees
+                .create(rev, repo.as_deref(), &ctx.run_token, &ctx.worktrees_held);
+        let worktree = match created {
             Ok(worktree) => worktree,
             Err(err) => return Flow::of(Signal::Fault(err.to_string())),
         };
         // The scratch dir still points outside the copy.
         let inner = RunContext {
             working_dir: worktree.path().to_path_buf(),
-            ..ctx.with_backing_store(worktree.backing_store().clone())
+            ..ctx
+                .with_backing_store(worktree.backing_store().clone())
+                .with_worktree_held(&worktree)
         };
         let flow = body(&inner);
         // Teardown always runs and never masks the body's outcome.

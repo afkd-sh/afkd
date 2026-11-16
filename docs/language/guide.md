@@ -1715,7 +1715,7 @@ with git.worktree("HEAD") {
 - `with git.worktree(rev, repo=dir)` cuts the worktree from the repository at `dir`, under that repository's `.afkd/worktrees/`, and leaves the current directory's repository as it is. At teardown it is removed from there. So it can stand inside a worktree of the run's own, as above: each is cut and removed in its own repository.
 - Every other `git` call but `git.clone` takes `repo` too, as in `git.is_clean(repo="/srv/afkd-plugins")`. A relative path starts at the current directory, and one that is no checkout gives git's own error.
 
-A `with git.worktree` inside another one cannot cut its worktree, and fails the run. Each branch of a `parallel` (chapter 9) can cut one of its own.
+A `with git.worktree` of the same repository inside another, whether it leaves `repo` out or names the repository or the outer worktree, fails the run at the inner `with`, and its block does not run. The outer worktree keeps its files, and its teardown removes it as usual. Each branch of a `parallel` (chapter 9) can cut one of its own.
 
 Full rules: [`with`](reference.md#412-with), [`git`](reference.md#144-git).
 

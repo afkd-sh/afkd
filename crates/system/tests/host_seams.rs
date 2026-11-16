@@ -251,7 +251,9 @@ fn git_worktree_write_does_not_leak_into_the_main_checkout() {
 
     let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
     let token = RunToken::new("iso123");
-    let wt = wts.create("main", None, &token).expect("create worktree");
+    let wt = wts
+        .create("main", None, &token, &[])
+        .expect("create worktree");
 
     // A file created inside the copy must not appear in the main checkout.
     std::fs::write(wt.path().join("only-in-copy.txt"), "copy").unwrap();

@@ -5670,9 +5670,9 @@ main :: proc(args: list[str]) {
 - **`git.push(remote, ref)`** pushes `ref`, one word that may be a refspec: `"HEAD:refs/heads/main"`. `force=true` pushes with `--force`.
 - **`git.clone(url, dir)`** clones into `dir`, relative to the current directory, which must be missing or empty.
 - **Anything else git does** is a `$ git …` line, with options where it needs them (§4.10).
-- **`with git.worktree(rev)`** checks `rev` out into a throwaway worktree of the current directory's repository, under its `.afkd/worktrees/`, on the branch `afkd/run/<identity>/<token>` (§12.7), and moves the current directory into it for the block. A branch of that name left over from a crashed run is reset rather than refused. At teardown the worktree is force-removed and its branch deleted, however the block ended (§4.12).
+- **`with git.worktree(rev)`** checks `rev` out into a throwaway worktree of the current directory's repository, under its `.afkd/worktrees/`, on the branch `afkd/run/<identity>/<token>` (§12.7), and moves the current directory into it for the block. A worktree a crashed run left in its place is removed and a branch of that name reset, rather than refused. At teardown the worktree is force-removed and its branch deleted, however the block ended (§4.12).
 - **`with git.worktree(rev, repo=dir)`** cuts the worktree from the repository at `dir` instead, under that repository's `.afkd/worktrees/`, on the same branch name in that repository, and moves the current directory into it. Teardown removes the worktree and its branch from that repository, and the current directory's repository is left as it is. One of another repository may stand inside a `with git.worktree` of the run's own: each is cut and removed in its own repository.
-- A `with git.worktree` inside another, with no `parallel` branch between the two, cannot cut its worktree, and fails the run at the inner `with`. Each `parallel` branch can cut one of its own.
+- A `with git.worktree` inside another of the same repository, with no `parallel` branch or tool call between the two, fails the run at the inner `with`, and its block does not run. It is the same repository however the inner one names it: by default, by the repository's path, or by a directory in the outer worktree, such as `repo="."`. The outer worktree, its files and its branch are left as they are, and its teardown removes them as usual. Each `parallel` branch can cut one of its own, and so can a proc an agent calls as a tool (§7.6).
 
 ```afk
 import "std:fs"
@@ -5812,6 +5812,7 @@ bump_plugins :: service(manual) {
 - Warning: `the result[afkd.Process_Result, afkd.Process_Error] that git.fetch returns is never used` (§4.2).
 - Warning: `the result[nil, git.Error] that git.commit returns is never used`. Hint: `match it, as in match git.commit(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = git.commit(…)` (§4.2).
 - Warning: `this sh command duplicates git.fetch` (§14.2).
+- Fails the run: `could not create worktree from '<rev>': the run is inside the worktree <dir> of the same repository; a parallel branch can cut one of its own`, for a `with git.worktree` inside another of the same repository, and `could not create worktree from '<rev>': <git's message>`, for one git cannot cut, as from an unknown revision or in a `repo` that is no checkout.
 
 ### 14.5 `env`
 

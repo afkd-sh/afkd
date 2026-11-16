@@ -65,6 +65,7 @@ use crate::tools::ToolHost;
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
 use crate::wallclock::UnixTime;
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
+use crate::worktree::Worktree;
 
 use super::frame::Frame;
 use super::tools::{LiveTool, ToolCalls as _, PROGRESS_EVERY};
@@ -2809,6 +2810,37 @@ fn a_worktree_of_another_checkout_is_cut_where_repo_names_it() {
         ]
     );
     assert_eq!(h.worktrees.teardown_count(), 4);
+}
+
+/// A worktree is cut knowing the copies whose blocks it stands in: an inner one is told of the
+/// outer, a `parallel` branch's too, under its own token, and one after the outer's block is
+/// told of none.
+#[test]
+fn a_worktree_is_cut_knowing_the_worktrees_around_it() {
+    let h = Harness::new(
+        "with git.worktree(\"main\") {\n  with git.worktree(\"origin/main\", repo=\"../plugins — 日本\") {\n    sh(\"bump\")\n  }\n  parallel {\n    with git.worktree(\"main\") {\n      sh(\"make\")\n    }\n  }\n}\nwith git.worktree(\"main\") {\n  sh(\"make\")\n}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let outer = Worktree::new("/work", "/wt/run1", "run/run1");
+    assert_eq!(
+        h.worktrees.enclosing(),
+        [vec![], vec![outer.clone()], vec![outer], vec![]]
+    );
+    let dirs: Vec<PathBuf> = h
+        .commands
+        .shells()
+        .into_iter()
+        .map(|call| call.working_dir)
+        .collect();
+    assert_eq!(
+        dirs,
+        [
+            PathBuf::from("/wt/run1"),
+            PathBuf::from("/wt/run1+1"),
+            PathBuf::from("/wt/run1"),
+        ]
+    );
 }
 
 // --- §7.7 `parallel` -------------------------------------------------------------------

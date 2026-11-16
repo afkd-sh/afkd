@@ -23,7 +23,7 @@ use crate::sandbox::{SandboxPolicy, SandboxStack};
 use crate::secret::Mask;
 use crate::sync::StopToken;
 use crate::trace::TraceHandle;
-use crate::worktree::BackingStore;
+use crate::worktree::{BackingStore, Worktree};
 
 /// A unique token naming one run, or one `parallel` branch of it (`<run>+<n>`): the
 /// per-run worktree branch, the key its process groups are registered under, and its
@@ -143,6 +143,10 @@ pub struct RunContext {
     /// enclosing `with fs.lock(…)` block. A block on one of them takes no second lock; a
     /// `parallel` branch's context is a clone, so it holds them too.
     pub locks_held: Vec<PathBuf>,
+    /// The worktrees this run has open, through every enclosing `with git.worktree(…)` block,
+    /// innermost last. A `parallel` branch's context is a clone, so it holds them too, and
+    /// cuts its own under its own token.
+    pub worktrees_held: Vec<Worktree>,
     /// The proc calls open on the run's path to the code this context runs, that code's own
     /// call included: 0 in a slot's or `main`'s own code. A `parallel` branch's context and a
     /// tool call's are its caller's, so a branch or a tool counts on from its caller.
@@ -184,6 +188,7 @@ impl std::fmt::Debug for RunContext {
             .field("mask", &self.mask)
             .field("lanes_held", &self.lanes_held)
             .field("locks_held", &self.locks_held)
+            .field("worktrees_held", &self.worktrees_held)
             .field("calls", &self.calls)
             .field("branch_seq", &self.branch_seq)
             .field("session_seq", &self.session_seq)
@@ -223,6 +228,7 @@ impl RunContext {
             mask: Mask::default(),
             lanes_held: Vec::new(),
             locks_held: Vec::new(),
+            worktrees_held: Vec::new(),
             calls: 0,
             branch_seq: Arc::new(AtomicUsize::new(0)),
             session_seq: Arc::new(AtomicUsize::new(0)),
@@ -351,6 +357,18 @@ impl RunContext {
     #[must_use]
     pub fn holds_lock(&self, path: &Path) -> bool {
         self.locks_held.iter().any(|held| held == path)
+    }
+
+    /// A copy of this context holding the worktree `worktree` open, so a
+    /// `with git.worktree(…)` inside is cut knowing it.
+    #[must_use]
+    pub fn with_worktree_held(&self, worktree: &Worktree) -> Self {
+        let mut worktrees_held = self.worktrees_held.clone();
+        worktrees_held.push(worktree.clone());
+        Self {
+            worktrees_held,
+            ..self.clone()
+        }
     }
 
     /// A copy of this context with `id` as the current trace node, the parent of every node

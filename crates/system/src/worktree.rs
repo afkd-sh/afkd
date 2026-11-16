@@ -1,7 +1,9 @@
 //! The real [`Worktrees`] adapter over `git worktree`: each run gets a private checkout
 //! off a base revision on a per-run branch, in the adapter's repository or another one the
-//! run names, a leftover branch from a crashed run is reset rather than colliding, and
-//! teardown never throws. All git path knowledge lives here.
+//! run names, a leftover copy from a crashed run is removed and a leftover branch reset
+//! rather than colliding, a copy the run already holds of the same repository on the same
+//! branch is refused rather than removed, and teardown never throws. All git path knowledge
+//! lives here.
 
 use std::ffi::OsString;
 use std::io;
@@ -231,6 +233,25 @@ impl GitWorktrees {
 
         BackingStore::new(read_write, read_only)
     }
+
+    /// Whether the checkouts at `a` and `b` are of one repository: the same path, or two whose
+    /// common dirs git reports as one, so a linked worktree, a directory inside one and a path
+    /// through a symlink are of the repository they belong to.
+    fn same_repository(&self, a: &Path, b: &Path) -> bool {
+        a == b || matches!((self.common_dir(a), self.common_dir(b)), (Some(x), Some(y)) if x == y)
+    }
+
+    /// The absolute common dir of the repository at `cwd`, as git resolves it, or `None` when
+    /// git finds no repository there.
+    fn common_dir(&self, cwd: &Path) -> Option<PathBuf> {
+        self.git_lines_in(
+            cwd,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?
+        .into_iter()
+        .next()
+        .map(PathBuf::from)
+    }
 }
 
 impl Worktrees for GitWorktrees {
@@ -239,15 +260,32 @@ impl Worktrees for GitWorktrees {
         from: &str,
         repo: Option<&Path>,
         token: &RunToken,
+        enclosing: &[Worktree],
     ) -> Result<Worktree, WorktreeError> {
         let repo = repo.unwrap_or(&self.repo);
         let branch = self.branch_for(token);
+        // Refuse a copy of a repository the run already holds one of on this branch, before
+        // the leftover-clear below would remove it: only a copy no enclosing block holds is a
+        // leftover.
+        if let Some(outer) = enclosing
+            .iter()
+            .find(|outer| outer.branch() == branch && self.same_repository(outer.repo(), repo))
+        {
+            return Err(WorktreeError::new(
+                from,
+                format!(
+                    "the run is inside the worktree {} of the same repository; a parallel branch \
+                     can cut one of its own",
+                    outer.path().display()
+                ),
+            ));
+        }
         let dir = self.dir_for(repo, token);
         let dir_arg = path_str(&dir);
         let key = token.as_str();
 
-        // Clear a leftover copy from a crashed run; not narrated, since it exits non-zero
-        // on every clean run and would look alarming.
+        // Clear a leftover copy from a crashed run, one no enclosing block holds; not
+        // narrated, since it exits non-zero on every clean run and would look alarming.
         let _ = self.git(key, repo, &["worktree", "remove", "--force", &dir_arg]);
 
         // `worktree add` makes the copy's leading dirs itself, and only once it has found the
@@ -289,6 +327,7 @@ mod tests {
     use super::*;
     use afkd_engine::testutil::RecordingSink;
     use std::process::Command;
+    use std::slice;
     use tempfile::TempDir;
 
     /// Asserts real `git check-ref-format --branch` accepts `branch` — the oracle every
@@ -305,18 +344,27 @@ mod tests {
         );
     }
 
+    /// Runs `git -C <dir> <args>`, asserting it succeeds; its stdout.
+    fn git_stdout(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} in {dir:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
     /// Makes a tiny git repo with one commit on `main`; returns its dir.
     fn init_repo() -> TempDir {
         let dir = TempDir::new().unwrap();
         let run = |args: &[&str]| {
-            let ok = Command::new("git")
-                .arg("-C")
-                .arg(dir.path())
-                .args(args)
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "git {args:?}");
+            git_stdout(dir.path(), args);
         };
         run(&["init", "-q", "-b", "main"]);
         run(&["config", "user.email", "t@t"]);
@@ -336,7 +384,9 @@ mod tests {
         let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
         let token = RunToken::new("abc123");
 
-        let wt = wts.create("main", None, &token).expect("create worktree");
+        let wt = wts
+            .create("main", None, &token, &[])
+            .expect("create worktree");
         assert!(wt.path().exists(), "copy dir exists");
         assert!(wt.path().join("seed.txt").exists(), "copy has the commit");
         assert_eq!(wt.branch(), "afkd/run/abc123");
@@ -394,36 +444,215 @@ mod tests {
             );
         }
 
-        // Creating again with the same token resets rather than colliding.
-        let wt2 = wts.create("main", None, &token).expect("recreate resets");
-        assert_eq!(wt2.path(), wt.path());
-
-        wts.teardown(wt2);
+        wts.teardown(wt);
         assert!(!repo.path().join(WORKTREE_DIR).join("abc123").exists());
+        assert!(!branch_exists(repo.path(), "afkd/run/abc123"));
     }
 
     /// The abbreviated branch `HEAD` currently resolves to inside a worktree copy.
     fn head_branch(dir: &Path) -> String {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["rev-parse", "--abbrev-ref", "HEAD"])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "rev-parse HEAD in {dir:?}");
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        git_stdout(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .trim()
+            .to_owned()
     }
 
     /// Whether `repo` still holds a branch named exactly `branch`.
     fn branch_exists(repo: &Path, branch: &str) -> bool {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["branch", "--list", branch])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git branch --list {branch}");
-        !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+        !git_stdout(repo, &["branch", "--list", branch])
+            .trim()
+            .is_empty()
+    }
+
+    /// `repo`'s worktrees as git lists them, each with its head and branch.
+    fn worktree_list(repo: &Path) -> String {
+        git_stdout(repo, &["worktree", "list", "--porcelain"])
+    }
+
+    /// The `afkd/` branches `repo` holds, one ref per line.
+    fn afkd_branches(repo: &Path) -> String {
+        git_stdout(repo, &["for-each-ref", "refs/heads/afkd/"])
+    }
+
+    #[test]
+    fn a_worktree_inside_another_of_the_same_repository_is_refused_and_the_outer_kept() {
+        // However the inner one names the repository, by default, by its path, through a
+        // symlink, as the outer copy's own `.` or by a directory inside the outer copy, it is
+        // the outer's repository on the outer's branch: refused before git removes or cuts
+        // anything, naming the outer, which keeps its file, its branch and its place in the
+        // worktree list until its own teardown.
+        let repo = init_repo();
+        let mut wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+        wts.set_namespace(Some("nest".into()));
+        let token = RunToken::new("261116-163000");
+        let outer = wts
+            .create("main", None, &token, &[])
+            .expect("the outer worktree");
+        let file = outer.path().join("outer — 日本.txt");
+        std::fs::write(&file, "outer ✓").unwrap();
+        let sub = outer.path().join("sub — 日本");
+        std::fs::create_dir(&sub).unwrap();
+        let links = TempDir::new().unwrap();
+        let link = links.path().join("link — 日本");
+        std::os::unix::fs::symlink(repo.path(), &link).unwrap();
+        let dot = outer.path().join(".");
+        let listed = worktree_list(repo.path());
+        let reason = format!(
+            "the run is inside the worktree {} of the same repository; a parallel branch can cut \
+             one of its own",
+            outer.path().display()
+        );
+
+        for inner in [
+            None,
+            Some(repo.path()),
+            Some(link.as_path()),
+            Some(dot.as_path()),
+            Some(sub.as_path()),
+        ] {
+            let err = wts
+                .create("HEAD", inner, &token, slice::from_ref(&outer))
+                .expect_err("a worktree of the same repository inside the outer");
+            assert_eq!(err.from, "HEAD", "{inner:?}");
+            assert_eq!(err.reason, reason, "{inner:?}");
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                "outer ✓",
+                "{inner:?}"
+            );
+            assert_eq!(head_branch(outer.path()), outer.branch(), "{inner:?}");
+            assert_eq!(worktree_list(repo.path()), listed, "{inner:?}");
+            for dir in [outer.path(), sub.as_path()] {
+                assert!(
+                    !dir.join(WORKTREE_DIR).exists(),
+                    "{inner:?} cut nothing in {dir:?}"
+                );
+            }
+        }
+
+        let (path, branch) = (outer.path().to_path_buf(), outer.branch().to_owned());
+        wts.teardown(outer);
+        assert!(!path.exists(), "the outer is removed at its teardown");
+        assert!(!branch_exists(repo.path(), &branch), "{branch} is deleted");
+    }
+
+    #[test]
+    fn each_parallel_branch_cuts_a_worktree_of_its_own_inside_another() {
+        // A `parallel` branch runs under a token of its own, so inside a worktree it cuts one
+        // of its own beside the outer, which keeps its file and its branch.
+        let repo = init_repo();
+        let mut wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+        wts.set_namespace(Some("fan".into()));
+        let token = RunToken::new("261116-163000");
+        let listed = worktree_list(repo.path());
+        let outer = wts
+            .create("main", None, &token, &[])
+            .expect("the outer worktree");
+        let file = outer.path().join("outer — 日本.txt");
+        std::fs::write(&file, "outer ✓").unwrap();
+
+        let mut branches = Vec::new();
+        for n in [1, 2] {
+            let wt = wts
+                .create("main", None, &token.branch(n), slice::from_ref(&outer))
+                .unwrap_or_else(|e| panic!("branch {n} cuts a worktree of its own: {e}"));
+            let leaf = format!("261116-163000+{n}");
+            assert_eq!(
+                wt.path(),
+                repo.path().join(WORKTREE_DIR).join("fan").join(&leaf)
+            );
+            assert_eq!(head_branch(wt.path()), format!("afkd/run/fan/{leaf}"));
+            branches.push(wt);
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "outer ✓");
+        assert_eq!(head_branch(outer.path()), outer.branch());
+
+        for wt in branches.into_iter().chain([outer]) {
+            wts.teardown(wt);
+        }
+        assert_eq!(worktree_list(repo.path()), listed, "every worktree removed");
+        assert_eq!(afkd_branches(repo.path()), "", "every branch deleted");
+    }
+
+    #[test]
+    fn a_worktree_of_another_repository_nests_inside_one_of_the_own() {
+        // Another repository is cut on the same branch name inside a worktree of the own one:
+        // each copy is cut and removed in its own repository, and the own one's file, branch
+        // and worktree list are untouched by the inner one.
+        let own = init_repo();
+        let other = init_repo();
+        let mut wts = GitWorktrees::new(own.path(), ChildProcessGroups::new());
+        wts.set_namespace(Some("selfdev.develop".into()));
+        let token = RunToken::new("261116-163000");
+        let (own_listed, other_listed) = (worktree_list(own.path()), worktree_list(other.path()));
+        let outer = wts
+            .create("main", None, &token, &[])
+            .expect("the own worktree");
+        let file = outer.path().join("outer — 日本.txt");
+        std::fs::write(&file, "outer ✓").unwrap();
+        let own_with_outer = worktree_list(own.path());
+
+        let inner = wts
+            .create("main", Some(other.path()), &token, slice::from_ref(&outer))
+            .expect("a worktree of the other repository inside the own");
+        assert_eq!(
+            inner.path(),
+            other
+                .path()
+                .join(WORKTREE_DIR)
+                .join("selfdev.develop")
+                .join(token.as_str())
+        );
+        assert_eq!(inner.branch(), outer.branch(), "the same branch name");
+        assert_eq!(head_branch(inner.path()), inner.branch());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "outer ✓");
+        assert_eq!(head_branch(outer.path()), outer.branch());
+        assert_eq!(worktree_list(own.path()), own_with_outer);
+
+        wts.teardown(inner);
+        wts.teardown(outer);
+        for (repo, listed) in [(&own, own_listed), (&other, other_listed)] {
+            assert_eq!(worktree_list(repo.path()), listed, "worktree removed");
+            assert_eq!(afkd_branches(repo.path()), "", "branch deleted");
+        }
+    }
+
+    #[test]
+    fn a_leftover_copy_from_a_crashed_run_is_cleared_before_a_new_one_is_cut() {
+        // A copy no enclosing block holds is a crashed run's leftover, even on this run's dir
+        // and branch: its files go, its branch is reset to the base, and a fresh copy is cut
+        // in its place.
+        let repo = init_repo();
+        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+        let token = RunToken::new("abc123");
+        let listed = worktree_list(repo.path());
+        let crashed = wts
+            .create("main", None, &token, &[])
+            .expect("the crashed run's copy");
+        std::fs::write(crashed.path().join("half-done — 日本.txt"), "half ✓").unwrap();
+        git_stdout(
+            crashed.path(),
+            &["commit", "-q", "--allow-empty", "-m", "wip"],
+        );
+        // The crashed run never tears its copy down.
+        let path = crashed.path().to_path_buf();
+
+        let wt = wts
+            .create("main", None, &token, &[])
+            .expect("the leftover is cleared");
+        assert_eq!(wt.path(), path);
+        assert!(
+            !wt.path().join("half-done — 日本.txt").exists(),
+            "the leftover's file is gone"
+        );
+        assert_eq!(
+            git_stdout(wt.path(), &["rev-parse", "HEAD"]),
+            git_stdout(repo.path(), &["rev-parse", "main"]),
+            "the branch is reset to the base"
+        );
+
+        wts.teardown(wt);
+        assert_eq!(worktree_list(repo.path()), listed, "worktree removed");
+        assert_eq!(afkd_branches(repo.path()), "", "branch deleted");
     }
 
     #[test]
@@ -444,8 +673,12 @@ mod tests {
         let token = RunToken::new("260722-145032-card-4iCkOmPk-1");
         let raw = token.as_str().to_owned();
 
-        let wt_a = a.create("main", None, &token).expect("packaged create (a)");
-        let wt_b = b.create("main", None, &token).expect("packaged create (b)");
+        let wt_a = a
+            .create("main", None, &token, &[])
+            .expect("packaged create (a)");
+        let wt_b = b
+            .create("main", None, &token, &[])
+            .expect("packaged create (b)");
 
         // The identity is the branch's service segment exactly as written, so the branch
         // is `afkd/run/<service>/<token>`.
@@ -590,7 +823,7 @@ bosse :: service(interval) {
         let mut wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
         wts.set_namespace(Some(develop[1].clone()));
         let wt = wts
-            .create("main", None, &token)
+            .create("main", None, &token, &[])
             .unwrap_or_else(|e| panic!("an instance copy `{}` must cut a branch: {e}", develop[1]));
         let expected = format!("afkd/run/selfdev.develop.1/{raw}");
         assert_eq!(wt.branch(), expected);
@@ -618,7 +851,7 @@ bosse :: service(interval) {
         let mut pascal = GitWorktrees::new(repo.path(), Arc::clone(&pg));
         pascal.set_namespace(Some("Afkd.Develop".into()));
         let wt = pascal
-            .create("main", None, &token)
+            .create("main", None, &token, &[])
             .expect("a PascalCase packaged service cuts a branch");
         assert_eq!(wt.branch(), expected);
         assert_check_ref_format(wt.branch());
@@ -631,7 +864,7 @@ bosse :: service(interval) {
         let mut lower = GitWorktrees::new(repo.path(), Arc::clone(&pg));
         lower.set_namespace(Some("afkd.develop".into()));
         let wt = lower
-            .create("main", None, &token)
+            .create("main", None, &token, &[])
             .expect("the lowercase twin too");
         assert_eq!(wt.branch(), expected);
         lower.teardown(wt);
@@ -641,7 +874,7 @@ bosse :: service(interval) {
         let mut wide = GitWorktrees::new(repo.path(), Arc::clone(&pg));
         wide.set_namespace(Some("MÜNCHEN.Bereitstellung".into()));
         let wt = wide
-            .create("main", None, &token)
+            .create("main", None, &token, &[])
             .expect("a wide name cuts a branch");
         assert_eq!(
             wt.branch(),
@@ -680,7 +913,7 @@ bosse :: service(interval) {
         let repo = init_repo();
         let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
         let err = wts
-            .create("no-such-rev", None, &RunToken::new("x"))
+            .create("no-such-rev", None, &RunToken::new("x"), &[])
             .expect_err("bad revision must fault");
         assert_eq!(err.from, "no-such-rev");
     }
@@ -699,7 +932,7 @@ bosse :: service(interval) {
         let branch = format!("afkd/run/selfdev.develop/{}", token.as_str());
 
         let wt = wts
-            .create("main", Some(other.path()), &token)
+            .create("main", Some(other.path()), &token, &[])
             .expect("a worktree of the other repository");
         assert_eq!(wt.repo(), other.path());
         assert_eq!(
@@ -756,7 +989,7 @@ bosse :: service(interval) {
             (gone.as_path(), "fatal: cannot change to"),
         ] {
             let err = wts
-                .create("main", Some(repo), &RunToken::new("x"))
+                .create("main", Some(repo), &RunToken::new("x"), &[])
                 .expect_err("no checkout to cut in");
             assert_eq!(err.from, "main");
             assert!(err.reason.contains(said), "{err}");
@@ -788,7 +1021,9 @@ bosse :: service(interval) {
         ));
         let token = RunToken::new("narr");
 
-        let wt = wts.create("main", None, &token).expect("create worktree");
+        let wt = wts
+            .create("main", None, &token, &[])
+            .expect("create worktree");
         wts.teardown(wt);
 
         let lines = captured.trimmed();

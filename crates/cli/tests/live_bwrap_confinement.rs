@@ -537,7 +537,9 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
     let groups: Arc<ChildProcessGroups> = ChildProcessGroups::with_confiner(Box::new(confiner()));
     let wts = GitWorktrees::new(repo.path(), Arc::clone(&groups));
     let token = RunToken::new("escape-test");
-    let wt = wts.create("main", None, &token).expect("create worktree");
+    let wt = wts
+        .create("main", None, &token, &[])
+        .expect("create worktree");
     let store = wt.backing_store();
     assert!(
         !store.is_empty(),
@@ -653,7 +655,9 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
     let groups: Arc<ChildProcessGroups> = ChildProcessGroups::with_confiner(Box::new(confiner()));
     let wts = GitWorktrees::new(repo.path(), Arc::clone(&groups));
     let token = RunToken::new("cfgwt-escape");
-    let wt = wts.create("main", None, &token).expect("create worktree");
+    let wt = wts
+        .create("main", None, &token, &[])
+        .expect("create worktree");
     let store = wt.backing_store();
 
     // The carve-out the adapter must produce: a read-only `config.worktree` in the

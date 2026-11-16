@@ -911,6 +911,7 @@ pub struct MockWorktrees {
     backing_store: crate::worktree::BackingStore,
     created: Mutex<Vec<String>>,
     created_in: Mutex<Vec<Option<PathBuf>>>,
+    enclosing: Mutex<Vec<Vec<Worktree>>>,
     torn_down: Mutex<Vec<Worktree>>,
 }
 
@@ -951,6 +952,11 @@ impl MockWorktrees {
         lock(&self.created_in).clone()
     }
 
+    /// The copies each `create` was told enclose it, in order.
+    pub fn enclosing(&self) -> Vec<Vec<Worktree>> {
+        lock(&self.enclosing).clone()
+    }
+
     /// How many worktrees were torn down.
     pub fn teardown_count(&self) -> usize {
         lock(&self.torn_down).len()
@@ -963,12 +969,14 @@ impl Worktrees for MockWorktrees {
         from: &str,
         repo: Option<&Path>,
         token: &crate::context::RunToken,
+        enclosing: &[Worktree],
     ) -> Result<Worktree, WorktreeError> {
         if self.fail {
             return Err(WorktreeError::new(from, "mock failure"));
         }
         lock(&self.created).push(from.to_owned());
         lock(&self.created_in).push(repo.map(Path::to_path_buf));
+        lock(&self.enclosing).push(enclosing.to_vec());
         Ok(Worktree::new(
             repo.unwrap_or(Path::new("/work")),
             format!("/wt/{}", token.as_str()),
