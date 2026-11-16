@@ -880,7 +880,8 @@ fn rendered_errors(outcome: &LoadOutcome) -> String {
 
 #[test]
 fn an_8000_list_alias_cycle_is_one_error_at_its_first_alias() {
-    // On the old search each alias of the cycle walked every alias after it: about 6 s here.
+    // A search from every alias of the cycle would read about n * n / 2 aliases: seconds for
+    // these 8 000. The 2 s bound fails when the cycle's report stops being linear in its length.
     let text = alias_chain("C", "list[_]", 7999, "list[C0]");
     assert_eq!(text.lines().count(), 15_999, "the cycle is 15 999 lines");
     let began = Instant::now();
