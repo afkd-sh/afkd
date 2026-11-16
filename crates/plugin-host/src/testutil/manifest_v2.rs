@@ -1946,7 +1946,7 @@ mod tests {
             "State_Type",
             words(&["backlog", "started", "completed"]),
         );
-        let p = || ValueType::PluginEnum(Arc::clone(&priority));
+        let p = || ValueType::DeclaredEnum(Arc::clone(&priority));
         let text = |t: &str| Value::Str(t.into());
         let int = || ValueType::Int {
             min: i64::MIN,
@@ -2000,7 +2000,7 @@ mod tests {
             BTreeMap::from([
                 ("title".to_owned(), ValueType::string()),
                 ("priority".to_owned(), p()),
-                ("state_type".to_owned(), ValueType::PluginEnum(state)),
+                ("state_type".to_owned(), ValueType::DeclaredEnum(state)),
                 (
                     "weights".to_owned(),
                     ValueType::Map(Box::new(p()), MapKeys::Any)
@@ -2193,7 +2193,7 @@ mod tests {
             min: i64::MIN,
             max: i64::MAX,
         };
-        let priority = || ValueType::PluginEnum(Arc::clone(&schema.enums["Priority"]));
+        let priority = || ValueType::DeclaredEnum(Arc::clone(&schema.enums["Priority"]));
         let window = || ValueType::PluginStruct(Arc::clone(&schema.structs["Window"]));
         let issue = handle_type("Issue");
 

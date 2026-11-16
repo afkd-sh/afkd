@@ -32,7 +32,7 @@ production :: Target {
 
 canary :: Target {
   host "canary.example.com"
-  mode ship // error: mode takes a bare word // hint: write one of fast or safe
+  mode ship // error: expected Mode, found proc() // note: setting "mode" takes a Mode // hint: write one of fast or safe
 }
 
 check :: proc(t: Target) -> bool {

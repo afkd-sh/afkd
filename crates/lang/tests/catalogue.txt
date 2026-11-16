@@ -2667,11 +2667,6 @@ daemon.afk:6:12: error: priority has no value "urgent"
            ^^^^^^
   hint: write one of its words, such as priority low
   note: priority takes low, normal or high
-== settings/dotted_enum_word ==
-daemon.afk:6:12: error: .high is written bare in a setting
-  priority .high
-           ^^^^^
-  hint: write priority high
 == settings/quoted_enum_word ==
 daemon.afk:6:12: error: high is a bare word here
   priority "high"

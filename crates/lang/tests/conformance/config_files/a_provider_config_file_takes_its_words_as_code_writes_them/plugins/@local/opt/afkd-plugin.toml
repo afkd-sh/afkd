@@ -1,0 +1,41 @@
+# A provider `@local/opt` whose settings file takes its enum's members in every shape a config
+# setting holds them: `floor`, a `Priority?`; `mode`, an `enum?` of its words; `level`, a
+# `list[Priority]?`; and `weights`, a `map[Priority]`.
+name = "@local/opt"
+version = "0.1.0"
+source = "https://example.com/afkd-opt"
+proto = 2
+shape = "provider"
+exec = "afkd-opt"
+
+[[enum]]
+name = "Priority"
+values = ["urgent", "high", "normal", "low"]
+
+[[action]]
+name = "rank"
+
+  [[action.param]]
+  name = "priority"
+  type = "Priority"
+  required = true
+
+[config]
+
+[[config.setting]]
+name = "floor"
+type = "Priority?"
+
+[[config.setting]]
+name = "mode"
+type = "enum?"
+values = ["fast", "safe"]
+
+[[config.setting]]
+name = "level"
+type = "list[Priority]?"
+
+[[config.setting]]
+name = "weights"
+type = "map[Priority]"
+default = {}

@@ -621,10 +621,65 @@ fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
     use afkd_lang::schema::{HandleSchema, MapKeys};
-    use afkd_lang::Entries;
+    use afkd_lang::{Entries, PluginShape};
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn a_settings_files_word_reaches_the_plugin_as_its_name_however_it_is_written() {
+        // A provider's settings file (lang-v2 §5.2, §16.4): a word written bare or as code
+        // writes it, in an optional key, an `enum?`, an optional list and a map's entries,
+        // is sent as the member's name, and a lone item of the list as a list of one.
+        const DAEMON: &str = include_str!(
+            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_its_words_as_code_writes_them/daemon.afk"
+        );
+        const MANIFEST: &str = include_str!(
+            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_its_words_as_code_writes_them/plugins/@local/opt/afkd-plugin.toml"
+        );
+        let config = afkd_lang::manifest::read(MANIFEST, "@local/opt", PluginShape::Provider)
+            .expect("the manifest reads")
+            .schema
+            .config;
+        let opt = StandIn {
+            install: "@local/opt".into(),
+            shape: PluginShape::Provider,
+            manifest: MANIFEST.to_owned(),
+            skills: Vec::new(),
+        };
+        let plugins = Plugins::new(&[opt], &[]).expect("the stand-in installs");
+        let sent = |file: &str| {
+            let files = [
+                (ENTRY_FILE.to_owned(), DAEMON.to_owned()),
+                ("plugins/@local/opt.afk".to_owned(), file.to_owned()),
+            ];
+            let (found, program) = build_tree(&files, &plugins, &|_| None);
+            let program = program.unwrap_or_else(|| panic!("{file}: {found:#?}"));
+            let written: Vec<_> = program.provider_configs[0]
+                .settings
+                .entries
+                .iter()
+                .map(|setting| (setting.key.clone(), setting.value.clone()))
+                .collect();
+            typed_settings(config.as_ref(), &written)
+        };
+        let both = json!({
+            "floor": "high",
+            "mode": "fast",
+            "level": ["high", "low"],
+            "weights": { "web": "urgent", "docs — 日本": "low" },
+        });
+        for file in [
+            "floor high\nmode fast\nlevel high, low\nweights { web: urgent, \"docs — 日本\": low }\n",
+            "floor .high\nmode .fast\nlevel [ .high, .low ]\nweights { web: .urgent, \"docs — 日本\": .low }\n",
+        ] {
+            assert_eq!(sent(file), both, "{file}");
+        }
+        for file in ["level high\n", "level .high\n", "level [ high ]\n"] {
+            assert_eq!(sent(file)["level"], json!(["high"]), "{file}");
+        }
+    }
 
     /// The fixture manifest's `move_to`: the `kanban.Card` it acts on and a `list`, both
     /// required positionals, and two named-only params, `at` an enum defaulted to `top` and
@@ -1171,7 +1226,7 @@ mod tests {
         afkd_lang::manifest::read(
             include_str!("../../lang/tests/conformance_plugins/@test/tracker/afkd-plugin.toml"),
             "@test/tracker",
-            afkd_lang::PluginShape::Provider,
+            PluginShape::Provider,
         )
         .expect("the @test/tracker stand-in reads")
         .schema

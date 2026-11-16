@@ -141,10 +141,11 @@ pub enum ValueType {
     /// A `time.Time`, which only a plugin's manifest types (§16.3): unix milliseconds on the
     /// wire.
     Time,
-    /// One of these bare words (§5.2).
+    /// One of these words of afkd's or a plugin's, which no type names (§5.2): bare in a
+    /// setting, `priority high`, or as code writes it, `priority .high`.
     Enum(Vec<String>),
-    /// A value of the type, or one of these bare words: `instances auto`, a monthly day
-    /// token.
+    /// A value of the type, or one of these words, bare or `.word`: `instances auto`, a
+    /// monthly day token.
     Or(Box<Self>, Vec<String>),
     /// A `list` of the type: a list literal, a bare comma list, a lone item, or a value
     /// that already is a list (§4.3).
@@ -170,9 +171,10 @@ pub enum ValueType {
     /// reported: it takes whatever it is set to, walked for its own consistency only,
     /// and is never missing.
     Unread,
-    /// A member of an enum a plugin declares (§16.3): a bare word in a setting, `.member` in
-    /// code, its name as a JSON string on the wire.
-    PluginEnum(Arc<EnumType>),
+    /// A member of an enum a config or a plugin declares (§5.2, §16.3): in a setting the bare
+    /// word or any value of the enum as code writes it, `.member` in code, its name as a JSON
+    /// string on the wire.
+    DeclaredEnum(Arc<EnumType>),
     /// A value of a struct a plugin declares (§16.3): a literal or a constant of it in code
     /// and in a setting, an object holding every field on the wire.
     PluginStruct(Arc<StructSchema>),
@@ -198,7 +200,7 @@ impl ValueType {
     }
 
     /// The checked type a value of this key has, for typing it; `None` for what only
-    /// bare words or a body make.
+    /// afkd's or a plugin's words or a body make.
     #[must_use]
     pub fn ty(&self) -> Option<Type> {
         Some(match self {
@@ -216,7 +218,7 @@ impl ValueType {
             Self::Sandbox => Type::Sandbox,
             Self::Queue => Type::Queue,
             Self::Unread => Type::Unknown,
-            Self::PluginEnum(e) => Type::Enum(Arc::clone(e)),
+            Self::DeclaredEnum(e) => Type::Enum(Arc::clone(e)),
             Self::PluginStruct(of) => Type::PluginStruct {
                 install: of.install.clone(),
                 name: of.name.clone(),
@@ -240,17 +242,6 @@ impl ValueType {
             Self::Map(item, _) => Type::Map(Box::new(item.checked())),
             Self::Optional(item, _) => Type::optional(item.checked()),
             ty => ty.ty().unwrap_or(Type::Unknown),
-        }
-    }
-
-    /// The bare words a setting of this type is written as: an `enum`'s words, or the
-    /// members of a plugin's enum (§5.2, §16.3); `None` for any other type.
-    #[must_use]
-    pub fn bare_words(&self) -> Option<&[String]> {
-        match self {
-            Self::Enum(words) => Some(words),
-            Self::PluginEnum(e) => Some(&e.members),
-            _ => None,
         }
     }
 }
@@ -1341,9 +1332,10 @@ fn jitter<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, lo: &'a Expr, hi: &'a Ex
     }
 }
 
-/// `expr`, a setting's value or an item or entry of one, against `ty`. A hint writes
-/// `write` ahead of a word: the key for a whole value or a list item, and the entry's
-/// `key:` for a map entry.
+/// `expr`, a setting's value or an item or entry of one, against `ty`. A word is written
+/// bare or as code writes it, `.word`, and any other value of a declared enum is typed as
+/// code types it (§5.2). A hint writes `write` ahead of a word: the key for a whole value or
+/// a list item, and the entry's `key:` for a map entry.
 fn check_value<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     key: &Key,
@@ -1353,11 +1345,16 @@ fn check_value<'a, C: SettingsCx<'a>>(
 ) {
     let name = key.name.as_str();
     match ty {
-        ValueType::Enum(words) | ValueType::Or(_, words)
-            if dotted_word(cx, name, expr, words, write) => {}
-        ValueType::PluginEnum(e) if dotted_word(cx, name, expr, &e.members, write) => {}
-        ValueType::Enum(words) => enum_word(cx, name, expr, words, write),
-        ValueType::PluginEnum(e) => enum_word(cx, name, expr, &e.members, write),
+        ValueType::Enum(words) => {
+            if !word_spelling(cx, name, expr, words, write) {
+                not_a_word(cx, name, expr, words);
+            }
+        }
+        ValueType::DeclaredEnum(e) => {
+            if !word_spelling(cx, name, expr, &e.members, write) {
+                scalar(cx, key, expr, ty, &[]);
+            }
+        }
         ValueType::Or(base, words) => {
             if !or_word(cx, name, expr, base, words, write) {
                 scalar(cx, key, expr, base, words);
@@ -1385,7 +1382,7 @@ fn check_value<'a, C: SettingsCx<'a>>(
             }
             _ => scalar(cx, key, expr, ty, &[]),
         },
-        // Ahead of a list of bare words, which would take `nil` for an item.
+        // Ahead of a list of words, which would take `nil` for an item.
         ValueType::Optional(..) if is_nil(expr) => {
             cx.ty(expr, ty.ty().as_ref());
         }
@@ -1396,7 +1393,19 @@ fn check_value<'a, C: SettingsCx<'a>>(
             (ValueType::Map(..), kind) if !matches!(kind, ExprKind::Map(_)) => {
                 scalar(cx, key, expr, ty, &[]);
             }
-            _ => check_value(cx, key, expr, inner, write),
+            (ValueType::DeclaredEnum(e), _) => {
+                if !word_spelling(cx, name, expr, &e.members, write) {
+                    optional_scalar(cx, key, expr, inner);
+                }
+            }
+            // Words, and a list or map literal item by item.
+            (
+                ValueType::Enum(_) | ValueType::Or(..) | ValueType::List(_) | ValueType::Map(..),
+                _,
+            ) => {
+                check_value(cx, key, expr, inner, write);
+            }
+            _ => optional_scalar(cx, key, expr, inner),
         },
         ValueType::Password => password(cx, key, expr),
         _ => scalar(cx, key, expr, ty, &[]),
@@ -1413,23 +1422,24 @@ fn list_value<'a, C: SettingsCx<'a>>(
     item: &ValueType,
     optional: bool,
 ) {
-    // A list of bare words holds nothing else, so a lone value is an item; a lone `nil`
-    // is the list's value, not an item's, as for any `list[T?]`.
-    let words = match item {
-        ValueType::Enum(_) | ValueType::PluginEnum(_) => true,
-        ValueType::Optional(words, _) => matches!(**words, ValueType::Enum(_)) && !is_nil(expr),
+    // A list of afkd's or a plugin's words holds nothing else, so a lone value is an item.
+    // A declared enum's word is an item too, and any other value is typed below, as the list
+    // or as an item; a lone `nil` is the list's value, not an item's, as for any `list[T?]`.
+    let settled = match item {
+        ValueType::Enum(_) => {
+            check_value(cx, key, expr, item, &key.name);
+            true
+        }
+        ValueType::DeclaredEnum(e) => word_spelling(cx, &key.name, expr, &e.members, &key.name),
+        ValueType::Optional(inner, _) if !is_nil(expr) => match &**inner {
+            ValueType::DeclaredEnum(e) => word_spelling(cx, &key.name, expr, &e.members, &key.name),
+            _ => false,
+        },
+        ValueType::Or(base, words) => or_word(cx, &key.name, expr, base, words, &key.name),
         _ => false,
     };
-    if words {
-        check_value(cx, key, expr, item, &key.name);
+    if settled {
         return;
-    }
-    if let ValueType::Or(base, words) = item {
-        if dotted_word(cx, &key.name, expr, words, &key.name)
-            || or_word(cx, &key.name, expr, base, words, &key.name)
-        {
-            return;
-        }
     }
     if let ExprKind::Name(word) = &expr.kind {
         if !cx.resolves(word, expr.span) {
@@ -1462,8 +1472,8 @@ fn list_value<'a, C: SettingsCx<'a>>(
     }
 }
 
-/// The bare-word spellings of a value of setting `key`, which takes a `base` value or
-/// one of `words`, before it is typed: whether one settled it, valid or reported.
+/// The word spellings of a value of setting `key`, which takes a `base` value or one of
+/// `words`, before it is typed: whether one settled it, valid or reported.
 fn or_word<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     key: &str,
@@ -1472,28 +1482,46 @@ fn or_word<'a, C: SettingsCx<'a>>(
     words: &[String],
     write: &str,
 ) -> bool {
-    if let ExprKind::Name(word) = &expr.kind {
-        if words.contains(word) {
-            return true;
-        }
-        if !cx.resolves(word, expr.span) {
-            let base = base.ty().map_or_else(String::new, |ty| format!("{ty} or "));
-            let takes = format!("{key} takes {base}{}", or_list(words));
-            cx.push(word_error(expr.span, key, word, words, takes, write));
-            return true;
-        }
-    }
-    base.ty() != Some(Type::String) && quoted_word(cx, expr, words)
+    let takes = || {
+        let base = base.ty().map_or_else(String::new, |ty| format!("{ty} or "));
+        format!("{key} takes {base}{}", or_list(words))
+    };
+    known_word(cx, key, expr, words, takes, write)
+        || (base.ty() != Some(Type::String) && quoted_word(cx, expr, words))
 }
 
-/// A value of a key or item that takes no bare words (beyond `words`): typed against
-/// `ty`, then judged by its value.
+/// A value of a key or item that takes no words (beyond `words`), or that is no word of a
+/// declared enum: typed against `ty`, then judged by its value.
 fn scalar<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     key: &Key,
     expr: &'a Expr,
     ty: &ValueType,
     words: &[String],
+) {
+    typed_scalar(cx, key, expr, ty, words, false);
+}
+
+/// A value of an optional key that is neither `nil` nor one of its words: judged as a value
+/// of `inner`, the type it holds, with that type's hints, where a value that may be `nil`,
+/// such as a constant of `str?`, fits too (§5.7).
+fn optional_scalar<'a, C: SettingsCx<'a>>(
+    cx: &mut C,
+    key: &Key,
+    expr: &'a Expr,
+    inner: &ValueType,
+) {
+    typed_scalar(cx, key, expr, inner, &[], true);
+}
+
+/// [`scalar`], where a value of `ty`'s optional fits too when `or_nil`.
+fn typed_scalar<'a, C: SettingsCx<'a>>(
+    cx: &mut C,
+    key: &Key,
+    expr: &'a Expr,
+    ty: &ValueType,
+    words: &[String],
+    or_nil: bool,
 ) {
     if let ExprKind::Name(word) = &expr.kind {
         if !cx.resolves(word, expr.span) {
@@ -1506,7 +1534,8 @@ fn scalar<'a, C: SettingsCx<'a>>(
     }
     let want = ty.ty().unwrap_or(Type::Unknown);
     let found = cx.ty(expr, Some(&want));
-    if !found.fits(&want) {
+    let fits = found.fits(&want) || (or_nil && found.fits(&Type::optional(want.clone())));
+    if !fits {
         cx.mismatch(expr, key, &want, &found);
         return;
     }
@@ -1753,88 +1782,124 @@ pub(crate) fn listed_scratch(expr: &Expr) -> bool {
         && matches!(member, Member::Name(field) if field.name == "scratch_dir")
 }
 
-/// `expr`, an item of a list of `item`, when it is one of the key's bare words: any bare
-/// name where `item` is an enum, even one a constant has, and one of its words where
-/// `item` takes a value or words (§5.2, §17.1).
-pub(crate) fn item_word<'e>(item: &ValueType, expr: &'e Expr) -> Option<&'e str> {
-    match (item, &expr.kind) {
-        (ValueType::Enum(_) | ValueType::PluginEnum(_), ExprKind::Name(word)) => Some(word),
-        (ValueType::Or(_, words), ExprKind::Name(word)) if words.contains(word) => Some(word),
+/// The hint under a mismatch where a value of `want` goes, when `want` is a declared enum of
+/// plain members and the two types call for no hint of their own: the members, which a
+/// setting writes bare (§5.2). An enum with a member that carries values is set only as code
+/// writes it, so it gets none.
+pub(crate) fn members_hint(want: &Type) -> Option<String> {
+    match want {
+        Type::Enum(e) if !e.carries => Some(format!("write one of {}", or_list(&e.members))),
         _ => None,
     }
 }
 
-/// The value of a list key written as something other than a list or one of its bare
-/// words (§4.3), `value`, as the list it means: a list as itself, anything else as the
-/// list of it, shaped as a list of words is where `item` takes words.
-pub(crate) fn lone_value(item: &ValueType, value: Value) -> ir::SettingValue {
-    match value {
-        list @ Value::List(_) => ir::SettingValue::Value(list),
-        one if matches!(
-            item,
-            ValueType::Enum(_) | ValueType::PluginEnum(_) | ValueType::Or(..)
-        ) =>
+/// The word `expr` spells where a setting takes words (§5.2): a bare name, or a member as
+/// code writes it, `.word`.
+pub(crate) fn written_word(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Name(word) => Some(word),
+        ExprKind::EnumValue(member) => Some(&member.name),
+        _ => None,
+    }
+}
+
+/// The word `expr` is, a setting's value or an item of one, where a key or item of type
+/// `ty` takes words (§5.2, §17.1): one of them, bare or `.word`. Any other value, a
+/// constant's name included, is `None`.
+pub(crate) fn setting_word<'e>(ty: &ValueType, expr: &'e Expr) -> Option<&'e str> {
+    let words = match ty {
+        ValueType::Enum(words) | ValueType::Or(_, words) => words,
+        ValueType::DeclaredEnum(e) => &e.members,
+        _ => return None,
+    };
+    written_word(expr).filter(|word| words.iter().any(|w| w == word))
+}
+
+/// `value`, a setting folded at load, as a key of type `ty` takes it (§5.2, §9.2): an enum
+/// member is its word, and a list of them a list of words.
+pub(crate) fn shaped(ty: &ValueType, value: Value) -> ir::SettingValue {
+    match (ty, value) {
+        (ValueType::Enum(_) | ValueType::DeclaredEnum(_), Value::Str(word)) => {
+            ir::SettingValue::Word(word)
+        }
+        (ValueType::List(item), Value::List(items))
+            if matches!(**item, ValueType::Enum(_) | ValueType::DeclaredEnum(_)) =>
         {
+            ir::SettingValue::List(items.into_iter().map(|v| shaped(item, v)).collect())
+        }
+        (_, value) => ir::SettingValue::Value(value),
+    }
+}
+
+/// The value of a list key written as something other than a list or one of its words
+/// (§4.3), `value`, as the list it means: a list as itself, anything else as the list of
+/// it, each member of an enum item as its word.
+pub(crate) fn lone_value(item: &ValueType, value: Value) -> ir::SettingValue {
+    let words = matches!(item, ValueType::Enum(_) | ValueType::DeclaredEnum(_));
+    match value {
+        Value::List(items) if words => {
+            ir::SettingValue::List(items.into_iter().map(|v| shaped(item, v)).collect())
+        }
+        list @ Value::List(_) => ir::SettingValue::Value(list),
+        one if words => ir::SettingValue::List(vec![shaped(item, one)]),
+        one if matches!(item, ValueType::Or(..)) => {
             ir::SettingValue::List(vec![ir::SettingValue::Value(one)])
         }
         one => ir::SettingValue::Value(Value::List(vec![one])),
     }
 }
 
-/// Whether `expr` is a `.word`, the code spelling of an enum value, where setting `key`
-/// takes a bare word: reported once, with the bare spelling when it is one of `words`.
-/// The hint writes `write` ahead of the bare word: the key for a whole value or a list
-/// item, and the entry's `key:` for a map entry.
-fn dotted_word<'a, C: SettingsCx<'a>>(
-    cx: &mut C,
-    key: &str,
-    expr: &Expr,
-    words: &[String],
-    write: &str,
-) -> bool {
-    let ExprKind::EnumValue(member) = &expr.kind else {
-        return false;
-    };
-    let word = member.name.as_str();
-    let diag = if words.iter().any(|w| w == word) {
-        Diagnostic::error(expr.span, format!(".{word} is written bare in a setting"))
-            .hint(format!("write {write} {word}"))
-    } else {
-        let takes = format!("{key} takes {}", or_list(words));
-        word_error(expr.span, key, word, words, takes, write)
-            .note("a setting's word is written bare, without the leading dot")
-    };
-    cx.push(diag);
-    true
-}
-
-/// A value that must be one of `words`, written bare.
-fn enum_word<'a, C: SettingsCx<'a>>(
+/// Whether `expr`, a value of setting `key` that takes one of `words`, is written as a
+/// word, which settles it: one of them, bare or as code writes it, `.word`, is valid; a
+/// quoted one is reported; a `.word` none of them is, and a bare name that names nothing,
+/// are `key`'s word error. Any other value is the caller's. A hint writes `write` ahead of
+/// a word: the key for a whole value or a list item, and the entry's `key:` for a map
+/// entry.
+fn word_spelling<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     key: &str,
     expr: &'a Expr,
     words: &[String],
     write: &str,
-) {
-    match &expr.kind {
-        ExprKind::Name(word) if words.contains(word) => {}
-        ExprKind::Name(word) if !cx.resolves(word, expr.span) => {
-            let takes = format!("{key} takes {}", or_list(words));
-            cx.push(word_error(expr.span, key, word, words, takes, write));
-        }
-        _ => {
-            if quoted_word(cx, expr, words) {
-                return;
-            }
-            if !matches!(expr.kind, ExprKind::Name(_)) {
-                cx.ty(expr, None);
-            }
-            cx.push(
-                Diagnostic::error(expr.span, format!("{key} takes a bare word"))
-                    .hint(format!("write one of {}", or_list(words))),
-            );
-        }
+) -> bool {
+    let takes = || format!("{key} takes {}", or_list(words));
+    known_word(cx, key, expr, words, takes, write) || quoted_word(cx, expr, words)
+}
+
+/// Whether `expr` is written as a word, bare or `.word`, that settles it: one of `words` is
+/// valid, and a `.word` none of them is, or a bare name that names nothing, is reported as
+/// `key`'s word error with the note `takes` gives.
+fn known_word<'a, C: SettingsCx<'a>>(
+    cx: &mut C,
+    key: &str,
+    expr: &'a Expr,
+    words: &[String],
+    takes: impl FnOnce() -> String,
+    write: &str,
+) -> bool {
+    let Some(word) = written_word(expr) else {
+        return false;
+    };
+    if words.iter().any(|w| w == word) {
+        return true;
     }
+    if matches!(expr.kind, ExprKind::Name(_)) && cx.resolves(word, expr.span) {
+        return false;
+    }
+    cx.push(word_error(expr.span, key, word, words, takes(), write));
+    true
+}
+
+/// A value of `key`, which takes one of afkd's or a plugin's `words`, that is no word: no
+/// type names those words, so no constant or call holds one (§5.2).
+fn not_a_word<'a, C: SettingsCx<'a>>(cx: &mut C, key: &str, expr: &'a Expr, words: &[String]) {
+    if !matches!(expr.kind, ExprKind::Name(_)) {
+        cx.ty(expr, None);
+    }
+    cx.push(
+        Diagnostic::error(expr.span, format!("{key} takes a bare word"))
+            .hint(format!("write one of {}", or_list(words))),
+    );
 }
 
 /// Bare `word`, which names nothing, where a value of `ty` is wanted.
@@ -1930,7 +1995,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Enum(words) | ValueType::Or(_, words) => {
             words.first().cloned().unwrap_or_else(|| "…".into())
         }
-        ValueType::PluginEnum(e) => e.members.first().cloned().unwrap_or_else(|| "…".into()),
+        ValueType::DeclaredEnum(e) => e.members.first().cloned().unwrap_or_else(|| "…".into()),
         ValueType::PluginStruct(of) => format!("{}{{ … }}", of.shown()),
         ValueType::List(item) | ValueType::Optional(item, _) => example(item),
         ValueType::Map(..) => "{ … }".into(),
@@ -1989,7 +2054,8 @@ pub(crate) fn or_list(words: &[String]) -> String {
 }
 
 /// Reads settings-only `file`, which checked clean against `schema`, as what it sets: a
-/// bare word as a word, every other value evaluated, `env.get(…)` read from `env` (§16.4).
+/// word, bare or `.word`, as a word, every other value evaluated, `env.get(…)` read from
+/// `env` (§16.4).
 pub(crate) fn file_settings(
     file: &SettingsFile,
     schema: &Schema,
@@ -2220,8 +2286,8 @@ enum Keys<'k> {
 }
 
 impl FileCx<'_> {
-    /// `settings`, which checked clean against `keys`, evaluated: a bare word as a word,
-    /// a nested body as a tree, empty braces as an empty tree, a list key's lone value as
+    /// `settings`, which checked clean against `keys`, evaluated: a word as a word, a
+    /// nested body as a tree, empty braces as an empty tree, a list key's lone value as
     /// the list it means, every other value as its value.
     fn settings<'s>(
         &self,
@@ -2258,35 +2324,74 @@ impl FileCx<'_> {
         Ok(ir::Settings { entries })
     }
 
-    /// `expr`, the value of a key taking `ty`, as `build.rs` shapes a setting: a bare
-    /// word as a word, a list of words item by item, a list key's lone value as the list
-    /// it means, anything else evaluated.
+    /// `expr`, the value of a key taking `ty`, as [`Self::setting`] shapes it, or of a key
+    /// nothing types: a bare name as a word, anything else evaluated.
     fn value(&self, ty: Option<&ValueType>, expr: &Expr) -> Result<ir::SettingValue, Diagnostic> {
         let read = match (ty, &expr.kind) {
-            (Some(ValueType::List(item)), ExprKind::List(items))
-                if matches!(
-                    **item,
-                    ValueType::Enum(_) | ValueType::PluginEnum(_) | ValueType::Or(..)
-                ) =>
-            {
-                let items = items.iter().map(|value| match item_word(item, value) {
-                    Some(word) => Some(ir::SettingValue::Word(word.to_owned())),
-                    None => self.evaluate(value).map(ir::SettingValue::Value),
-                });
-                items.collect::<Option<_>>().map(ir::SettingValue::List)
-            }
-            (Some(ValueType::List(item)), kind) if !matches!(kind, ExprKind::List(_)) => {
-                match item_word(item, expr) {
-                    Some(word) => Some(ir::SettingValue::List(vec![ir::SettingValue::Word(
-                        word.to_owned(),
-                    )])),
-                    None => self.evaluate(expr).map(|value| lone_value(item, value)),
-                }
-            }
-            (_, ExprKind::Name(word)) => Some(ir::SettingValue::Word(word.clone())),
-            _ => self.evaluate(expr).map(ir::SettingValue::Value),
+            (Some(ty), _) => self.setting(ty, expr),
+            (None, ExprKind::Name(name)) => Some(ir::SettingValue::Word(name.clone())),
+            (None, _) => self.evaluate(expr).map(ir::SettingValue::Value),
         };
         read.ok_or_else(|| Diagnostic::error(expr.span, "cannot read this value at load"))
+    }
+
+    /// `expr`, the value of a key taking `ty`, as `build.rs` shapes a setting: a word, bare
+    /// or `.word`, as a word, an optional key's value as the type it holds, a list of words
+    /// item by item, a list key's lone value as the list it means, anything else read by
+    /// [`Self::typed_value`]; `None` when it cannot be read.
+    fn setting(&self, ty: &ValueType, expr: &Expr) -> Option<ir::SettingValue> {
+        let word = |word: &str| ir::SettingValue::Word(word.to_owned());
+        if let Some(found) = setting_word(ty, expr) {
+            return Some(word(found));
+        }
+        match (ty, &expr.kind) {
+            (ValueType::Optional(inner, _), _) => self.setting(inner, expr),
+            (ValueType::List(item), ExprKind::List(items))
+                if matches!(
+                    **item,
+                    ValueType::Enum(_) | ValueType::DeclaredEnum(_) | ValueType::Or(..)
+                ) =>
+            {
+                let items = items.iter().map(|value| self.setting(item, value));
+                items.collect::<Option<_>>().map(ir::SettingValue::List)
+            }
+            (ValueType::List(item), kind) if !matches!(kind, ExprKind::List(_)) => {
+                match setting_word(item, expr) {
+                    Some(found) => Some(ir::SettingValue::List(vec![word(found)])),
+                    None => self.typed_value(item, expr).map(|v| lone_value(item, v)),
+                }
+            }
+            (_, ExprKind::Name(name)) => Some(word(name)),
+            _ => self.typed_value(ty, expr).map(ir::SettingValue::Value),
+        }
+    }
+
+    /// `expr`, a value of `ty`, evaluated: a word, bare or `.word`, as its name, where `ty`
+    /// takes it, an optional's as the type it holds, and a list or map literal item by item
+    /// as its item type takes them, so a word in an entry reads as its name (§5.2).
+    fn typed_value(&self, ty: &ValueType, expr: &Expr) -> Option<Value> {
+        if let Some(found) = setting_word(ty, expr) {
+            return Some(Value::Str(found.to_owned()));
+        }
+        match (ty, &expr.kind) {
+            (ValueType::Optional(inner, _), _) => self.typed_value(inner, expr),
+            (ValueType::List(item), ExprKind::List(items)) => items
+                .iter()
+                .map(|value| self.typed_value(item, value))
+                .collect::<Option<_>>()
+                .map(Value::List),
+            (ValueType::Map(item, _), ExprKind::Map(entries)) => entries
+                .iter()
+                .map(|entry| {
+                    Some((
+                        entry.key.name.clone(),
+                        self.typed_value(item, &entry.value)?,
+                    ))
+                })
+                .collect::<Option<_>>()
+                .map(Value::Map),
+            _ => self.evaluate(expr),
+        }
     }
 }
 
@@ -2329,7 +2434,7 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
                 let x = snippet(shown);
                 Some(format!("{x} may be nil: give a fallback with {x} ?? …"))
             }
-            _ => mismatch_hint(shown, expr, want, found, false),
+            _ => mismatch_hint(shown, expr, want, found, false).or_else(|| members_hint(want)),
         };
         if let Some(hint) = hint {
             diag = diag.hint(hint);
@@ -2421,7 +2526,7 @@ mod tests {
             | (ValueType::Str(_), Value::Str(_))
             | (ValueType::Duration, Value::Duration(_)) => true,
             (ValueType::Enum(words), Value::Str(word)) => words.contains(word),
-            (ValueType::PluginEnum(e), Value::Str(word)) => e.has(word),
+            (ValueType::DeclaredEnum(e), Value::Str(word)) => e.has(word),
             (ValueType::Or(base, words), value) => {
                 matches!(value, Value::Str(w) if words.contains(w)) || admits(base, value)
             }

@@ -333,22 +333,6 @@ fn poisoned() -> Value {
     Value::List(Vec::new())
 }
 
-/// `value`, an agent's setting folded at load, as a key of type `ty` takes it (§9.2): an
-/// enum member is its word, and a list of them a list of words.
-fn shaped(ty: &ValueType, value: Value) -> SettingValue {
-    match (ty, value) {
-        (ValueType::Enum(_) | ValueType::PluginEnum(_), Value::Str(word)) => {
-            SettingValue::Word(word)
-        }
-        (ValueType::List(item), Value::List(items))
-            if matches!(**item, ValueType::Enum(_) | ValueType::PluginEnum(_)) =>
-        {
-            SettingValue::List(items.into_iter().map(|v| shaped(item, v)).collect())
-        }
-        (_, value) => SettingValue::Value(value),
-    }
-}
-
 /// `value`, a local constant's (§4.4), with each local proc it holds by place named by
 /// its hidden identity; `None` when one is not in `hoisted` for `file`, which the
 /// checker should have kept from happening.
@@ -763,7 +747,7 @@ impl<'a> Builder<'a> {
             let value = self.fold(cx, &arg.value);
             entries.push(Setting {
                 key: name.name.clone(),
-                value: shaped(&key.ty, value),
+                value: schema::shaped(&key.ty, value),
                 line,
             });
         }
@@ -1002,33 +986,35 @@ impl<'a> Builder<'a> {
     }
 
     /// `expr`, a setting's value or an item of one, as a key of type `ty` takes it: a
-    /// bare word stays a word where `ty` takes one (§5.2, §17.1), a sandbox or queue is
-    /// a reference, and anything else is evaluated.
+    /// word, bare or as code writes it, stays a word where `ty` takes one (§5.2, §17.1), any
+    /// other value of an enum is folded to the member it is, a sandbox or queue is a
+    /// reference, and anything else is evaluated.
     fn typed(&mut self, cx: &mut Cx<'_>, ty: &ValueType, expr: &ast::Expr) -> SettingValue {
+        // A word, bare or `.word`, is a word. A key that takes a value or words, such as
+        // `instances`, reads only a written one so: a quoted "auto", a constant holding it or
+        // an `env.get(…)` reading it is a string (§12.1).
+        if let Some(word) = schema::setting_word(ty, expr) {
+            return SettingValue::Word(word.to_owned());
+        }
         match (ty, &expr.kind) {
-            // The word even when a constant has its name (schema.rs).
-            (ValueType::Enum(_) | ValueType::PluginEnum(_), ExprKind::Name(word)) => {
-                SettingValue::Word(word.clone())
-            }
-            // Only a bare name is the word: a quoted "auto", a constant holding it or an
-            // `env.get(…)` reading it is a string (§12.1).
-            (ValueType::Or(_, words), ExprKind::Name(word)) if words.contains(word) => {
-                SettingValue::Word(word.clone())
-            }
             (ValueType::List(item), ExprKind::List(items))
                 if matches!(
                     **item,
-                    ValueType::Enum(_) | ValueType::PluginEnum(_) | ValueType::Or(..)
+                    ValueType::Enum(_) | ValueType::DeclaredEnum(_) | ValueType::Or(..)
                 ) =>
             {
                 SettingValue::List(items.iter().map(|i| self.typed(cx, item, i)).collect())
             }
             // A lone item is a list of one; a value that already is a list is that list.
             (ValueType::List(item), kind) if !matches!(kind, ExprKind::List(_)) => {
-                match schema::item_word(item, expr) {
+                match schema::setting_word(item, expr) {
                     Some(word) => SettingValue::List(vec![SettingValue::Word(word.to_owned())]),
                     None => schema::lone_value(item, self.fold(cx, expr)),
                 }
+            }
+            // A member in full, a constant or a call at load: the member's word.
+            (ValueType::Enum(_) | ValueType::DeclaredEnum(_), _) => {
+                schema::shaped(ty, self.fold(cx, expr))
             }
             (ValueType::Sandbox | ValueType::Queue, _) => {
                 if let Expr::Def(def) = self.expr(cx, expr, VALUE) {
@@ -1481,14 +1467,14 @@ impl<'a> Builder<'a> {
             match self.expr(cx, &arg.value, VALUE) {
                 Expr::Value(value) => entries.push(Setting {
                     key: key_name.name.clone(),
-                    value: shaped(&key.ty, value),
+                    value: schema::shaped(&key.ty, value),
                     line,
                 }),
                 value => args.push(MadeArg {
                     key: key_name.name.clone(),
                     line,
                     value,
-                    word: matches!(key.ty, ValueType::Enum(_) | ValueType::PluginEnum(_)),
+                    word: matches!(key.ty, ValueType::Enum(_) | ValueType::DeclaredEnum(_)),
                 }),
             }
         }

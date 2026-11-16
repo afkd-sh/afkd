@@ -168,7 +168,7 @@ fn blank(ty: &ValueType) -> Value {
         ValueType::List(_) => Value::List(Vec::new()),
         ValueType::Map(..) => Value::Map(Entries::new()),
         ValueType::Or(base, _) => blank(base),
-        ValueType::PluginEnum(members) => {
+        ValueType::DeclaredEnum(members) => {
             Value::Str(members.members.first().cloned().unwrap_or_default())
         }
         ValueType::PluginStruct(of) => Value::Map(

@@ -602,8 +602,8 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
-- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.high` (§7.2). A setting in a body writes the bare word, `keep_runs on_fail`, because a setting's value is never a variable; a member of a config's own enum is a bare word in a schema instance's settings too (§5.5).
-- **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above: `.urgent` where its type is known and `desk.Priority.urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority high`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.urgent` beside `Prio :: desk.Priority` (§2.14).
+- **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.high` (§7.2). A setting in a body takes the bare word, `keep_runs on_fail`, or the member as code writes it, `keep_runs .on_fail`, and both load to the same value; so does a member of a config's own enum in a schema instance's settings (§5.5).
+- **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above: `.urgent` where its type is known and `desk.Priority.urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority high`, or any value of it as code writes it, `min_priority .high`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.urgent` beside `Prio :: desk.Priority` (§2.14).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
 
 **Members that carry values.** A member may declare the types of values it carries, in order: `failed(str, int)`.
@@ -614,7 +614,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - **Comparing.** Two values compare with `==` and `!=`, member and values both, when every place's type compares, as a struct's fields do (§2.5). A member that carries nothing is unequal to one that carries values.
 - **Text and keys.** An enum with a member that carries values does not interpolate and is no map key; match it first and use what an arm reads. It is still a list item.
 - **Descriptions.** `///` lines above a member describe it (§1.2), which is where it says what its places mean. A typed reply's schema carries them (§7.4).
-- **Settings.** Only an enum of plain members is a bare word in a schema instance's settings (§5.5). One with a member that carries values is set as code writes it, `.running(2)` or `.queued`.
+- **Settings.** An enum of plain members is set in a schema instance's settings bare, `stage canary`, or as code writes it, `stage .canary`, `stage Stage.canary` or a constant of it (§5.5). One with a member that carries values is set only as code writes it, `.running(2)` or `.queued`.
 - **`ok` and `err`.** A member named `ok` or `err` carries no values: `.ok(…)` and `.err(…)` build a result (§2.13), wherever they stand. A plain `ok` member, as in `Verdict :: enum { ok, no }`, is an ordinary member, written `.ok`.
 
 <!-- validate: decl -->
@@ -695,7 +695,6 @@ release :: service(kanban) {
 - `cannot order Target`. Hint: `enum values are not ordered: compare them with == or !=`.
 - `enum "Target" is a type, not a value`. Hint: `write one of its members: Target.staging`. For a plugin's own enum it is `desk.Priority is an enum of plugin desk, not a value`, hint `use it as a type: desk.Priority, or a member: desk.Priority.urgent`.
 - `a Target cannot be built from a literal`. Hint: `an enum value is Name.member, or .member where its type is known`.
-- `.high is written bare in a setting`, for a member in a settings body. Hint: `write priority high`.
 - `unknown name "<word>"`, for a bare word as a plugin action's enum argument, with the note `an enum value is written with a leading dot`. Hint: `write .top`, or `did you mean .top?`.
 - `expected enum { top, bottom }, found str`. Hint: `write .bottom`.
 - `a type is not a set of strings`. Hint: ``declare an enum and name it here: `Target :: enum { staging, production }` ``, named after the parameter, field or proc.
@@ -2499,16 +2498,16 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
-- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, an interpolated string, a list or map literal, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
-- **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `keep_runs on_fail`, `priority high`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
-- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`.
+- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, an interpolated string, a list or map literal, an enum's member as code writes it, `.high` or `Stage.canary`, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
+- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs on_fail`, `priority high`, or as code writes it, `priority .high`. A key or field of a declared enum, a config's own or a plugin's, takes its member either way, `stage canary` or `stage .canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A quoted word is an error, and `afkd fmt` keeps a member as it is written.
+- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`. A word among them may be written as code writes it, `events .create, .modify`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
   - A line that ends in `,` carries the list onto the next line (§1.3), so a long list is one item per line.
   - The empty list keeps its brackets: `ignore [ ]`.
   - Brackets stay legal, and `afkd fmt` drops them, writing one item per line under the first when the list does not fit on one.
   - Only a setting drops them. In code and in a constant, a list literal keeps its brackets.
-- **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, a bare word included.
+- **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, as a bare word or as code writes it.
 - **Slots.** A key that the schema makes a code slot takes a proc, `proc`, a parameter list and a block: `on_start proc() { … }`, `on_run proc(run) { … }`. Or it takes the name of a proc of its type: `on_run build` (§10.3).
 - **Each key once.** An unknown key, and a key written twice, are errors. A required key left out is an error at the definition's name.
 - `afkd fmt` lines up the values of consecutive one-line settings, and sets each slot apart with a blank line.
@@ -2535,6 +2534,40 @@ docs :: service(fswatch) {
 
   on_run proc(run, changes) {
     $ ./build-docs.sh #{len(changes)}
+  }
+}
+```
+
+A word written as code writes it loads to what its bare spelling does, and a schema's enum field takes a member in full or a constant of it too:
+
+```afk
+import "svc:fswatch"
+
+Stage :: enum { canary, stable }
+
+Target :: schema {
+  stage: Stage,
+  order: list[Stage],
+}
+
+LIVE :: Stage.canary
+
+staging :: Target {
+  stage .canary
+  order Stage.stable, LIVE
+}
+
+heavy :: queue { capacity 2 }
+
+docs :: service(fswatch) {
+  paths     "docs"
+  events    .create, .modify
+  queue     heavy
+  priority  .high
+  keep_runs .always
+
+  on_run proc(run, changes) {
+    $ ./build-docs.sh #{len(changes)} #{staging.stage}
   }
 }
 ```
@@ -2569,11 +2602,10 @@ repo_jail :: sandbox {
 - `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `queue`, `sandbox` or `instance of Target`. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near.
 - `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
 - `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run) { … }`.
-- `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`.
+- `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afk:2)`. A value of another type where a declared enum's member goes is the same error, `expected Stage, found Rollout`, with the note `setting "stage" takes a Stage` and, where the two types call for no other hint, the hint `write one of canary or stable`.
 - `<key> has no value "<word>"`, with the note `priority takes low, normal or high`. Hint: `did you mean "high"?`, or `write one of its words, such as priority low`.
-- `<key> takes a bare word`, for a value that is not one. Hint: `write one of low, normal or high`.
+- `<key> takes a bare word`, for a value of a key of afkd's or a plugin's words that is no word: no type names those words, so no constant or call holds one. Hint: `write one of low, normal or high`.
 - `<word> is a bare word here`, for a quoted word. Hint: `write high, without quotes`.
-- `.<word> is written bare in a setting`. Hint: `write priority high`.
 - `unknown name "<word>"`, for a bare word that names nothing. Hint: `a string is quoted: "opus"` where the key takes a string, `did you mean "true"?` for a bool, `did you mean "heavy" (daemon.afk:2)?` for a name near one in scope, and `declare it: lane :: queue { … }` or `declare it: jail :: sandbox { … }` where the key takes a definition.
 - `<key> must be <min> to <max>, not <n>`, as in `capacity must be 0 to 32, not 33`, or `<key> must be at least 1, not 0` for a key with no upper bound.
 - `<key> takes an absolute path, not "<path>"`. Hint: `start it with /; a relative path, "." included, is an error here`.
@@ -2644,7 +2676,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 **Filling one in.**
 
 - `name :: Schema { … }`, at the top level only. An instance's name is `lower_snake`. The schema is one of the file's package, `Target`, or of a package it imports, `deploy.Target`.
-- The body follows every rule of §5.3. A field of a config's enum of plain members takes its member bare, `stage stable`, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) is set as code writes it, `.running(2)` or `.queued`.
+- The body follows every rule of §5.3. A field of a config's enum of plain members takes its member bare, `stage stable`, or as code writes it, `.stable`, `Stage.stable` or a constant of it, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one. A field of an enum with a member that carries values (§2.4) is set as code writes it, `.running(2)` or `.queued`.
 - A field with no default that is not a `T?` must be written. A defaulted field left out takes its default, and a `T?` left out is `nil`, which may also be written.
 - A slot is written as a service's slot is (§10.3), naming the schema's parameters: `on_done proc() { … }`, `pick proc(hosts) { … }`. Every parameter is named in order, the names are free, and `_` skips one. A parameter's type may be left out, and is then the schema's; one that is written must be the schema's. The return type is the schema's and is not written again.
 - Or a slot names a proc of the slot's whole type, its return type included: `pick first_host`, with `first_host :: proc(hosts: list[str]) -> str`. The parameter names are free, as in §10.3.

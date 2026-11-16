@@ -6890,7 +6890,7 @@ impl<'a> Checker<'a> {
             }
             let shown = match (&param.ty, default) {
                 (
-                    ParamType::Value(ValueType::Enum(_) | ValueType::PluginEnum(_)),
+                    ParamType::Value(ValueType::Enum(_) | ValueType::DeclaredEnum(_)),
                     Value::Str(word),
                 ) => format!(".{word}"),
                 (_, default) => default.to_string(),

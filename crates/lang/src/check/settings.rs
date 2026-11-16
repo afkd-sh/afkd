@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    and_list, key, param_local, Checker, Code, FieldKind, Local, Node, Owner, PerItem,
-    SchemaFieldOf, Scope, Site, Slot, To, Why, Words, VALUE,
+    and_list, key, mismatch_hint, param_local, Checker, Code, FieldKind, Local, Node, Owner,
+    PerItem, SchemaFieldOf, Scope, Site, Slot, To, Why, Words, VALUE,
 };
 use crate::agent::{self, AgentDecl};
 use crate::ast::{
@@ -133,7 +133,15 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
             key: &key.name,
             takes: &takes,
         };
-        self.checker.mismatch(self.sc, expr, want, found, &why);
+        // A declared enum's value of another type is pointed at its members, as a setting
+        // writes them, where the two types call for no hint of their own.
+        let shown = self.checker.text(self.sc.file, expr.span);
+        let hint = match mismatch_hint(shown, expr, want, found, false) {
+            Some(_) => None,
+            None => schema::members_hint(want),
+        };
+        self.checker
+            .mismatch_hinted(self.sc, expr, want, found, &why, hint);
     }
 
     fn near(&self, name: &str, ty: &ValueType) -> Option<String> {
@@ -440,15 +448,15 @@ fn unread(field: &ast::SchemaField) -> bool {
 }
 
 /// What a schema field of type `ty` takes in an instance's body: a list's items as
-/// their type takes them, a user enum's members as bare words when none carries values
-/// (§4.3, §5.2), a
-/// `list[T]?`, `map[T]?` or enum `E?` as nil or what the non-optional type takes
-/// (§5.11), anything else as a value of the type.
+/// their type takes them, an enum's members as words, bare or as code writes them, when
+/// none carries values, the enum keeping its type so any other value of it is typed as code
+/// types it (§4.3, §5.2), a `list[T]?`, `map[T]?` or enum `E?` as nil or what the
+/// non-optional type takes (§5.11), anything else as a value of the type.
 fn field_value_type(ty: &Type) -> ValueType {
     match ty {
         Type::List(item) => ValueType::list(field_value_type(item)),
         Type::Map(item) => ValueType::Map(Box::new(field_value_type(item)), MapKeys::Any),
-        Type::Enum(e) if e.name.is_some() && !e.carries => ValueType::Enum(e.members.clone()),
+        Type::Enum(e) if e.name.is_some() && !e.carries => ValueType::DeclaredEnum(Arc::clone(e)),
         Type::Optional(inner) => match field_value_type(inner) {
             ValueType::Typed(_) => ValueType::Typed(ty.clone()),
             shaped => ValueType::Optional(Box::new(shaped), ty.clone()),
@@ -457,9 +465,9 @@ fn field_value_type(ty: &Type) -> ValueType {
     }
 }
 
-/// Whether `expr` is bare word `word`.
+/// Whether `expr` is word `word` as a setting writes it, bare or `.word` (§5.2).
 fn is_word(expr: &Expr, word: &str) -> bool {
-    matches!(&expr.kind, ExprKind::Name(name) if name == word)
+    schema::written_word(expr) == Some(word)
 }
 
 /// Whether `expr` is the enum member `.member` (§5.2), parentheses stripped.
@@ -1130,7 +1138,7 @@ impl<'a> Checker<'a> {
         }
         let item = |expr: &Expr, ty: Option<&ValueType>| -> String {
             match (ty, &expr.kind) {
-                (Some(ValueType::Enum(_) | ValueType::PluginEnum(_)), ExprKind::Name(word)) => {
+                (Some(ValueType::Enum(_) | ValueType::DeclaredEnum(_)), ExprKind::Name(word)) => {
                     format!(".{word}")
                 }
                 _ => self.text(file, expr.span).to_owned(),
@@ -1531,8 +1539,8 @@ impl<'a> Checker<'a> {
             "Saturdays",
             "Sundays",
         ];
-        let message = match &day.kind {
-            ExprKind::Name(word) => {
+        let message = match schema::written_word(day) {
+            Some(word) => {
                 let Some((_, days)) = word
                     .strip_prefix("fifth_")
                     .and_then(|d| WEEKDAY_TOKENS.iter().zip(PLURALS).find(|(w, _)| **w == d))
@@ -1541,7 +1549,7 @@ impl<'a> Checker<'a> {
                 };
                 format!("{word} never runs in a month with only four {days}")
             }
-            _ => match self.load_value(sc, day) {
+            None => match self.load_value(sc, day) {
                 Some(Value::Int(n @ 29..=31)) => {
                     format!("day {n} never runs in a month shorter than {n} days")
                 }

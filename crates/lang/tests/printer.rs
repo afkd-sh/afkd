@@ -3375,6 +3375,64 @@ go :: proc() {
     assert_format_keeps_values(src, src);
 }
 
+#[test]
+fn fmt_keeps_a_settings_member_as_written() {
+    // A member in a setting keeps the spelling it is written in (§5.2): fmt reads no types,
+    // and a member of an enum whose members carry values has no bare spelling. A list of
+    // them drops its brackets as any settings list does.
+    let before = r#"import "afkd"
+import "svc:fswatch"
+
+Stage :: enum { canary, stable }
+
+Target :: schema {
+  stage: Stage,
+  order: list[Stage],
+}
+
+staging :: Target {
+  stage Stage.canary
+  order [ .canary, Stage.stable ]
+}
+
+docs :: service(fswatch) {
+  paths    "docs — 日本"
+  priority .high
+  events   [ .create, .modify ]
+
+  on_run proc(run: afkd.Run, changes: list[str]) {
+    $ make docs
+  }
+}
+"#;
+    let after = r#"import "afkd"
+import "svc:fswatch"
+
+Stage :: enum { canary, stable }
+
+Target :: schema {
+  stage: Stage,
+  order: list[Stage],
+}
+
+staging :: Target {
+  stage Stage.canary
+  order .canary, Stage.stable
+}
+
+docs :: service(fswatch) {
+  paths    "docs — 日本"
+  priority .high
+  events   .create, .modify
+
+  on_run proc(run: afkd.Run, changes: list[str]) {
+    $ make docs
+  }
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
 // --- Settings files and safety ---------------------------------------------------------
 
 #[test]

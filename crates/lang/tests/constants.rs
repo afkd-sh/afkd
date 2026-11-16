@@ -678,12 +678,10 @@ daemon.afk:13:12: error: may has no value "redd"
 }
 
 #[test]
-fn a_dotted_member_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_key() {
-    // A `.word` where a setting takes a bare word is one error whose hint is the bare word
-    // (§4.3, §5.2). For an entry value of a map the hint wrote the setting's key, `write
-    // dot red`, which writes a word where a map is expected; it now writes the entry,
-    // `write b: red`, with its key as written. A whole value and a list item keep `write
-    // one red`.
+fn a_dotted_member_is_its_word_whole_as_a_list_item_and_as_a_map_entry() {
+    // A `.word` is the member its bare word is (§4.3, §5.2): as a whole value, as an item of a
+    // list beside a bare one, and as the value of a map entry, an optional item's and an
+    // optional map's included, its key quoted or not.
     let dir = config_dir(&[(
         "daemon.afk",
         r#"
@@ -704,49 +702,89 @@ big :: Batch {
   dot  { a: green, b: .red }
   opt  { a: .green }
   may  { a: .red }
-  q    { "x-y": .red }
+  q    { "x-y — 日本": .red }
 }
+
+ONE  :: big.one
+DAYS :: big.days
+DOT  :: big.dot
+OPT  :: big.opt
+MAY  :: big.may
+Q    :: big.q
 "#,
+    )]);
+    assert_typecheck(dir.path(), &[], &[], "");
+    let values = evaluated(dir.path(), &[], &[], "main");
+    for (name, value) in [
+        ("ONE", r#""red""#),
+        ("DAYS", r#"[ "red", "green" ]"#),
+        ("DOT", r#"{ a: "green", b: "red" }"#),
+        ("OPT", r#"{ a: "green" }"#),
+        ("MAY", r#"{ a: "red" }"#),
+        ("Q", r#"{ "x-y — 日本": "red" }"#),
+    ] {
+        assert_eq!(value_of(&values, name), value, "{name}");
+    }
+}
+
+#[test]
+fn only_an_enum_of_plain_members_hints_its_members_under_a_mismatch() {
+    // A value of another type where a member goes is the mismatch, hinted with the members a
+    // setting writes bare only where the enum's members carry nothing (§5.2). A field of an
+    // enum with a member that carries values takes code's spelling alone, so its mismatch,
+    // through a constant or written in place, has no such hint.
+    let dir = config_dir(&[(
+        "daemon.afk",
+        r"
+Stage :: enum { canary, stable }
+Build :: enum { queued, running(int) }
+
+Target :: schema {
+  stage: Stage,
+  state: Build,
+}
+
+THREE :: 3
+
+one :: Target {
+  stage 3
+  state THREE
+}
+
+two :: Target {
+  stage canary
+  state 3
+}
+",
     )]);
     assert_typecheck(
         dir.path(),
         &[],
         &[],
-        r#"daemon.afk:14:8: error: .red is written bare in a setting
-  one  .red
-       ^^^^
-  hint: write one red
-daemon.afk:15:8: error: .red is written bare in a setting
-  days .red, green
-       ^^^^
-  hint: write days red
-daemon.afk:16:23: error: .red is written bare in a setting
-  dot  { a: green, b: .red }
-                      ^^^^
-  hint: write b: red
-daemon.afk:17:13: error: .green is written bare in a setting
-  opt  { a: .green }
-            ^^^^^^
-  hint: write a: green
-daemon.afk:18:13: error: .red is written bare in a setting
-  may  { a: .red }
-            ^^^^
-  hint: write a: red
-daemon.afk:19:17: error: .red is written bare in a setting
-  q    { "x-y": .red }
-                ^^^^
-  hint: write "x-y": red
+        r#"daemon.afk:13:9: error: expected Stage, found int
+  stage 3
+        ^
+  note: setting "stage" takes a Stage
+  hint: write one of canary or stable
+daemon.afk:14:9: error: expected Build, found int
+  state THREE
+        ^^^^^
+  note: setting "state" takes a Build
+  note: "THREE" is an int, declared here (daemon.afk:10)
+daemon.afk:19:9: error: expected Build, found int
+  state 3
+        ^
+  note: setting "state" takes a Build
 "#,
     );
 }
 
 #[test]
 fn an_unknown_word_in_a_map_entry_is_hinted_as_the_entry_and_elsewhere_as_the_key() {
-    // A word a setting does not take, with no near member, is one error whose hint writes
-    // one it does take (§4.3, §5.2). For an entry value of a map, bare or dotted, the hint
-    // wrote the setting's key, `such as bad red`, which writes a word where a map is
-    // expected; it now writes the entry, `such as a: red`, with its key as written. A
-    // whole value and a list item keep `such as one red`.
+    // A word a setting does not take, bare or dotted, with no near member, is one error
+    // whose hint writes one it does take (§4.3, §5.2): for an entry value of a map, the entry
+    // with its key as written, `such as a: red`, since the setting's key would write a word
+    // where a map is expected; for a whole value and a list item, the key, `such as one red`.
     let dir = config_dir(&[(
         "daemon.afk",
         r#"
@@ -797,7 +835,6 @@ daemon.afk:18:23: error: dot has no value "blue"
                       ^^^^^
   hint: write one of its words, such as b: red
   note: dot takes red or green
-  note: a setting's word is written bare, without the leading dot
 daemon.afk:19:13: error: opt has no value "blue"
   opt  { a: blue }
             ^^^^
@@ -808,7 +845,6 @@ daemon.afk:20:13: error: may has no value "blue"
             ^^^^^
   hint: write one of its words, such as a: red
   note: may takes red or green
-  note: a setting's word is written bare, without the leading dot
 daemon.afk:21:17: error: q has no value "blue"
   q    { "x-y": blue }
                 ^^^^
@@ -816,6 +852,130 @@ daemon.afk:21:17: error: q has no value "blue"
   note: q takes red or green
 "#,
     );
+}
+
+#[test]
+fn an_instance_set_as_code_writes_it_holds_what_its_bare_words_hold() {
+    // One schema filled four ways (§4.3, §5.2, §5.11): `bare` in a setting's own spelling,
+    // `dotted` with each member as `.member`, `full` as `Stage.member`, and `named` through
+    // constants. Each field of the last three holds what `bare`'s does.
+    const FIELDS: [&str; 11] = [
+        "stage", "hue", "order", "one", "by", "repo", "note", "retries", "wait", "name", "tags",
+    ];
+    const SPELLINGS: [&str; 3] = ["dotted", "full", "named"];
+    let mut src = r#"
+Stage :: enum { canary, stable }
+
+Repo :: struct {
+  name:  str,
+  stage: Stage,
+}
+
+Target :: schema {
+  stage:   Stage,
+  hue:     Stage?,
+  order:   list[Stage],
+  one:     list[Stage],
+  by:      map[Stage],
+  repo:    Repo,
+  note:    str?,
+  retries: int,
+  wait:    duration,
+  name:    str,
+  tags:    list[str],
+}
+
+LIVE     :: Stage.canary
+LANES    :: [ Stage.canary, Stage.stable ]
+BY       :: { web: Stage.canary, "docs — 日本": Stage.stable }
+WEB_REPO :: Repo{ name: "web — ウェブ", stage: .canary }
+NOTE     :: "note — 日本"
+RETRIES  :: 3
+WAIT     :: 5m
+NAME     :: "名前 ✓"
+TAGS     :: [ "a — α", "b" ]
+
+bare :: Target {
+  stage   canary
+  hue     canary
+  order   canary, stable
+  one     canary
+  by      { web: canary, "docs — 日本": stable }
+  repo    Repo{ name: "web — ウェブ", stage: .canary }
+  note    "note — 日本"
+  retries 3
+  wait    5m
+  name    "名前 ✓"
+  tags    "a — α", "b"
+}
+
+dotted :: Target {
+  stage   .canary
+  hue     .canary
+  order   .canary, .stable
+  one     .canary
+  by      { web: .canary, "docs — 日本": .stable }
+  repo    Repo{ name: "web — ウェブ", stage: .canary }
+  note    "note — 日本"
+  retries 3
+  wait    5m
+  name    "名前 ✓"
+  tags    [ "a — α", "b" ]
+}
+
+full :: Target {
+  stage   Stage.canary
+  hue     Stage.canary
+  order   [ Stage.canary, Stage.stable ]
+  one     Stage.canary
+  by      { web: Stage.canary, "docs — 日本": Stage.stable }
+  repo    WEB_REPO
+  note    NOTE
+  retries RETRIES
+  wait    WAIT
+  name    NAME
+  tags    TAGS
+}
+
+named :: Target {
+  stage   LIVE
+  hue     LIVE
+  order   LANES
+  one     LIVE
+  by      BY
+  repo    WEB_REPO
+  note    NOTE
+  retries RETRIES
+  wait    WAIT
+  name    NAME
+  tags    TAGS
+}
+"#
+    .to_owned();
+    for instance in ["bare"].iter().chain(&SPELLINGS) {
+        for field in FIELDS {
+            let constant = format!("{instance}_{field}").to_uppercase();
+            let _ = writeln!(src, "{constant} :: {instance}.{field}");
+        }
+    }
+    let dir = config_dir(&[("daemon.afk", src.as_str())]);
+    assert_typecheck(dir.path(), &[], &[], "");
+    let values = evaluated(dir.path(), &[], &[], "main");
+    assert_eq!(value_of(&values, "BARE_STAGE"), r#""canary""#);
+    assert_eq!(value_of(&values, "BARE_ORDER"), r#"[ "canary", "stable" ]"#);
+    assert_eq!(value_of(&values, "BARE_ONE"), r#"[ "canary" ]"#);
+    for field in FIELDS {
+        let bare = value_of(&values, &format!("BARE_{}", field.to_uppercase()));
+        assert_ne!(bare, "-", "bare.{field} has a value");
+        for instance in SPELLINGS {
+            let constant = format!("{instance}_{field}").to_uppercase();
+            assert_eq!(
+                value_of(&values, &constant),
+                bare,
+                "{instance}.{field} holds what bare.{field} holds"
+            );
+        }
+    }
 }
 
 /// `files`' config loaded, resolved and checked on a 2 MiB thread, the default for a

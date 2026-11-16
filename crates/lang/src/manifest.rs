@@ -611,7 +611,7 @@ impl Types<'_> {
         in_list: bool,
     ) -> Option<Result<ValueType, String>> {
         if let Some(members) = self.enums.get(word) {
-            return Some(Ok(ValueType::PluginEnum(Arc::clone(members))));
+            return Some(Ok(ValueType::DeclaredEnum(Arc::clone(members))));
         }
         if self.struct_names.contains(word) {
             let noun = if in_list {
@@ -1580,7 +1580,7 @@ fn default_value(default: &toml::Value, ty: &ValueType) -> Option<Value> {
         (ValueType::Enum(words), toml::Value::String(s)) if words.contains(s) => {
             Value::Str(s.clone())
         }
-        (ValueType::PluginEnum(members), toml::Value::String(s)) if members.has(s) => {
+        (ValueType::DeclaredEnum(members), toml::Value::String(s)) if members.has(s) => {
             Value::Str(s.clone())
         }
         (ValueType::PluginStruct(of), toml::Value::Table(entries)) => {

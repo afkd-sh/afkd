@@ -1,0 +1,33 @@
+// case: fail
+// spec: 5.2, 3.5
+// Code keeps its own spelling where a setting takes either: a bare word where code wants an
+// enum value is an unknown name, whether it is an agent's setting, a plugin action's
+// argument, a proc's argument, a typed local or a struct field. Where the enum is an agent's
+// or a plugin's, the hint writes it with its leading dot.
+import "afkd"; import "svc:manual"; import "@test/kanban"; import "ai:claude"
+
+Stage :: enum { canary, stable }
+
+Repo :: struct {
+  name:  str,
+  stage: Stage,
+}
+
+promote :: proc(stage: Stage) { }
+
+builder :: claude.agent(
+  effort=high, // error: unknown name "high" // note: an enum value is written with a leading dot // hint: write .high
+)
+
+tidy :: proc(card: kanban.Card) {
+  _ = kanban.move_to(card, "Review — 日本", at=bottom) // error: unknown name "bottom" // note: an enum value is written with a leading dot // hint: write .bottom
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    promote(canary) // error: unknown name "canary"
+    s: Stage = canary // error: unknown name "canary"
+    r := Repo{ name: "web — ウェブ", stage: canary } // error: unknown name "canary"
+    $ echo "#{s} #{r.name}"
+  }
+}

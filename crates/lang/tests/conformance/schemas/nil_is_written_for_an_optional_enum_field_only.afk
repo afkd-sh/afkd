@@ -15,5 +15,5 @@ staging :: Target {
   stage  nil
   backup stable
   order  [ nil, canary ]
-  pinned nil // error: nil has no type here // hint: nil is a value only where a T? is expected // error: pinned takes a bare word // hint: write one of canary or stable
+  pinned nil // error: expected Stage, found nil // hint: only a Stage? holds nil; a Stage never does
 }

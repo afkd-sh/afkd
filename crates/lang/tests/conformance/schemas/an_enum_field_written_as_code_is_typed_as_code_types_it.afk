@@ -1,0 +1,53 @@
+// case: fail
+// spec: 4.3, 5.2, 5.11
+// A field of a config's own enum written as code writes it is judged as code judges it: a
+// member the enum lacks, in full, is the enum's error, and a value of another type is the
+// mismatch any typed setting gives, in a list or a map too, hinted with the enum's members.
+// A dotted word the enum lacks is the error its bare word gives, and a quoted member is still
+// pointed at its bare word. A field of an enum whose member carries values takes only code's
+// spelling, so its mismatch names no bare members.
+Stage :: enum { canary, stable }
+Rollout :: enum { canary, rolled }
+
+Target :: schema {
+  stage: Stage,
+  order: list[Stage],
+  by:    map[Stage],
+}
+
+PICKED :: Rollout.canary
+WORDS  :: { web: "x — 日本" }
+
+typo :: Target {
+  stage .cnary // error: stage has no value "cnary" // hint: did you mean "canary"? // note: stage takes canary or stable
+  order [ Stage.cnary ] // error: Stage has no member "cnary" // hint: did you mean Stage.canary?
+  by    { web: canary }
+}
+
+foreign :: Target {
+  stage Rollout.canary // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // hint: write one of canary or stable
+  order [ .canary, Rollout.rolled ] // error: expected Stage, found Rollout // note: setting "order" takes a list[Stage] // hint: write one of canary or stable
+  by    WORDS // error: expected map[Stage], found map[str] // note: setting "by" takes a map[Stage] // note: "WORDS" is a map[str], declared here (daemon.afk:19)
+}
+
+named :: Target {
+  stage PICKED // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // note: "PICKED" is a Rollout, declared here (daemon.afk:18) // hint: write one of canary or stable
+  order canary
+  by    { web: "canary" } // error: canary is a bare word here // hint: write canary, without quotes
+}
+
+quoted :: Target {
+  stage "canary" // error: canary is a bare word here // hint: write canary, without quotes
+  order canary
+  by    { web: stable }
+}
+
+Build :: enum { queued, running(int) }
+
+Job :: schema {
+  state: Build,
+}
+
+nightly :: Job {
+  state 3 // error: expected Build, found int // note: setting "state" takes a Build
+}

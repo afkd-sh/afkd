@@ -407,10 +407,10 @@ impl<'p> Given<'p> {
 }
 
 /// What the evaluator needs to know of a value's type to take a setting as that type
-/// takes it (§4.3): an enum, which takes a bare word, a list, which takes a lone item, a
-/// map, and an optional. A struct or an instance is there only so a read of one of its
-/// fields finds the field's. A part is shared, so a constant's shape costs one node over
-/// the shape of the constant it wraps.
+/// takes it (§4.3): an enum, which takes a bare word beside every value code writes of it,
+/// a list, which takes a lone item, a map, and an optional. A struct or an instance is
+/// there only so a read of one of its fields finds the field's. A part is shared, so a
+/// constant's shape costs one node over the shape of the constant it wraps.
 #[derive(Debug, Clone)]
 enum Shape<'p> {
     Enum,
@@ -1542,11 +1542,12 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// `expr`, the value an instance writes for a field of shape `shape`, as a settings
-    /// body takes it (§4.3): a bare word of an enum field is that member, a bare word
-    /// that names nothing is the settings check's to report, a lone value of a list field
-    /// is the list of it, a value that already is a list is that list, a map field's
-    /// entry values are each as its item takes them, and `nil` for a `list[T]?` field is
-    /// `nil`.
+    /// body takes it (§4.3): a bare word of an enum field is that member, and any other
+    /// value of it, a constant's name included, is evaluated as code reads it (§5.2); a
+    /// bare word that names nothing is the settings check's to report, a lone value of a
+    /// list field is the list of it, a value that already is a list is that list, a map
+    /// field's entry values are each as its item takes them, and `nil` for a `list[T]?`
+    /// field is `nil`.
     fn eval_field(&mut self, cx: Cx, expr: &'p Expr, shape: &Shape<'p>) -> Option<Value> {
         let (shape, optional) = match shape {
             Shape::Optional(inner) => (&**inner, true),
@@ -1579,12 +1580,24 @@ impl<'p> Resolver<'p, '_> {
                 ok.then(|| Value::Map(Entries::first_wins(map)))
             }
             // The checker reports a word that is not one of the enum's members.
-            (Shape::Enum, ExprKind::Name(word)) => Some(Value::Str(word.clone())),
+            (Shape::Enum, ExprKind::Name(word)) if !self.names_constant(cx.file, word) => {
+                Some(Value::Str(word.clone()))
+            }
             (_, ExprKind::Name(word)) if word != "_" && self.lookup(cx.file, word).is_none() => {
                 None
             }
             _ => self.eval(cx, expr),
         }
+    }
+
+    /// Whether bare `name`, read from `file`, names a constant: a member is `lower_snake` and
+    /// a constant `UPPER_SNAKE` (§1.5), so a name that is a member never is, and a member
+    /// sharing another definition's name, such as an instance's, stays the member.
+    fn names_constant(&self, file: FileId, name: &str) -> bool {
+        matches!(
+            self.lookup(file, name),
+            Some(Target::Decl { decl, .. }) if matches!(decl.value, DeclValue::Const(_))
+        )
     }
 
     /// The member `callee` names when the call it is the callee of builds an enum's member

@@ -63,7 +63,7 @@ pub fn to_json(value: &Value, ty: &ValueType) -> Option<Json> {
         (ValueType::Or(_, words), Value::Str(word)) if words.contains(word) => {
             Json::String(word.clone())
         }
-        (ValueType::PluginEnum(members), Value::Str(word)) if members.has(word) => {
+        (ValueType::DeclaredEnum(members), Value::Str(word)) if members.has(word) => {
             Json::String(word.clone())
         }
         // Every field, a field the value lacks its default: a struct built in code holds
@@ -119,7 +119,7 @@ pub fn from_json(json: &Json, ty: &ValueType) -> Option<Value> {
         (ValueType::Or(_, words), Json::String(word)) if words.contains(word) => {
             Value::Str(word.clone())
         }
-        (ValueType::PluginEnum(members), Json::String(word)) if members.has(word) => {
+        (ValueType::DeclaredEnum(members), Json::String(word)) if members.has(word) => {
             Value::Str(word.clone())
         }
         // Every field it declares and no other, each of its type, an optional one as `null`

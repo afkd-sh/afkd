@@ -15,6 +15,8 @@
 //! setting calls runs there too, `doctor` reporting its failure as `validate` does, and a
 //! `work_dir` it gives is judged against the sandbox's binds by `afkd lint` alone. A chain of
 //! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
+//! A setting takes a word as code writes it, `priority .high`, and a schema's enum field a
+//! member in full or a constant of it, while code keeps its own spelling.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -1046,4 +1048,93 @@ fn a_chain_of_8000_type_aliases_is_one_error_not_a_crash() {
         took < Duration::from_secs(30),
         "validate took {took:?} on the chain"
     );
+}
+
+#[test]
+fn a_setting_takes_codes_spelling_and_code_keeps_its_own() {
+    // A setting takes a word as code writes it beside its own spelling, `.high` for `high`,
+    // and an enum field of a schema takes a member in full or a constant of it (lang-v2 §5.2);
+    // code keeps its own, so a bare word for an agent's `effort` is still an unknown name
+    // hinted with its dot.
+    let lane = "heavy :: queue { capacity 2 }\n";
+    let ship = service(
+        "ship",
+        "manual",
+        "  queue     heavy\n  priority  .high\n  keep_runs .always",
+        "    $ echo \"出荷 — ship ✓\"\n",
+    );
+    let docs = service(
+        "docs",
+        "fswatch",
+        "  paths  \"docs — 日本\"\n  events [ .create ]",
+        "    $ echo \"#{len(changes)}\"\n",
+    );
+    let stages = "Stage :: enum { canary, stable }\n\nTarget :: schema {\n  stage: Stage,\n  order: list[Stage],\n}\n\nLIVE :: Stage.canary\n\nstaging :: Target {\n  stage Stage.canary\n  order [ .canary, LIVE ]\n}\n";
+    let dir = dir_with_config(&main(&format!("{lane}\n{ship}\n{docs}\n{stages}")));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("error: "), "{stderr}");
+    assert_eq!(
+        stdout,
+        format!("✓ {}: valid\n", daemon_afk(dir.path()).display()),
+        "{stderr}"
+    );
+
+    let dir = dir_with_config(&main(&format!(
+        "critic :: claude.agent(model=\"sonnet\", effort=high)\n\n{}",
+        service(
+            "review",
+            "manual",
+            "",
+            "    _ = critic(\"レビュー — review ✓\")\n"
+        )
+    )));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    for line in [
+        "error: unknown name \"high\"",
+        "note: an enum value is written with a leading dot",
+        "hint: write .high",
+    ] {
+        assert!(stderr.contains(line), "{line}:\n{stderr}");
+    }
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+}
+
+#[test]
+fn a_provider_settings_file_takes_each_word_as_code_writes_it() {
+    // A provider's settings file takes `.word` wherever it takes the bare word, and loads it
+    // (lang-v2 §5.2, §16.4): an optional key of the plugin's enum or of an `enum` of words, an
+    // optional list of the enum, lone, bare or in brackets, and a map's entries.
+    const OPT: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../lang/tests/conformance/config_files/",
+        "a_provider_config_file_takes_its_words_as_code_writes_them/plugins/@local/opt/afkd-plugin.toml"
+    ));
+    let config = main(&format!(
+        "import \"@local/opt\"\n\n{}",
+        service("site", "manual", "", "    _ = opt.rank(.high)\n")
+    ));
+    for line in [
+        "floor high",
+        "floor .high",
+        "mode fast",
+        "mode .fast",
+        "level high",
+        "level .high",
+        "level high, low",
+        "level .high, .low",
+        "level [ high ]",
+        "level [ .high, .low ]",
+        "weights { web: urgent }",
+        "weights { web: .urgent, \"docs — 日本\": .low }",
+    ] {
+        let dir = dir_with_config(&config);
+        write_sibling(dir.path(), "plugins/@local/opt/afkd-plugin.toml", OPT);
+        write_sibling(dir.path(), "plugins/@local/opt.afk", &format!("{line}\n"));
+        let (stdout, stderr, code) = validate(dir.path());
+        assert_eq!(code, Some(0), "{line}:\n{stdout}{stderr}");
+        assert!(!stderr.contains("error: "), "{line}:\n{stderr}");
+        assert!(stdout.contains(": valid"), "{line}:\n{stdout}");
+    }
 }

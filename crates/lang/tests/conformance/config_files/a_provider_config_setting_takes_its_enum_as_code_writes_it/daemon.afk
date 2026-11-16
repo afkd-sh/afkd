@@ -1,0 +1,13 @@
+// case: check
+// spec: 16.4, 16.3
+// A provider's config setting of one of the plugin's own enums takes the member as code
+// writes it too: its settings file writes `.high`, which reads as `high` does.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.create(tracker.Workspace{ api_key: "lin_api_夜" }, "nightly — 夜間")
+  }
+}

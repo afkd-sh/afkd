@@ -11,7 +11,7 @@ use afkd_lang::ir::{
     Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, Pattern, PluginConfig, Program,
     Setting, SettingValue, Settings, ShellLine, Stmt, StmtKind,
 };
-use afkd_lang::{Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
+use afkd_lang::{Entries, Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 
 use crate::support::{self, build_ir, companion, config_dir, provider};
 
@@ -2193,6 +2193,306 @@ fn a_settings_file_reads_bare_and_lone_lists_as_its_bracketed_ones() {
         read("token env.get(\"WEB_UI_TOKEN\") ?? \"\"\npanels runs\n").get("panels"),
         Some(&SettingValue::List(vec![SettingValue::Word("runs".into())]))
     );
+}
+
+#[test]
+fn a_settings_file_reads_a_word_written_as_code_writes_it_as_its_bare_word() {
+    // A companion's word key, a list of words and a lone word, each written `.word`, read as
+    // their bare spellings do (§5.2, §16.4): words all.
+    let read = |file: &str| {
+        let dir = config_dir(&[("daemon.afk", "\n"), ("plugins/@examples/web_ui.afk", file)]);
+        let installed = [companion(dir.path(), "@examples/web_ui")];
+        let program = build_ir(dir.path(), &installed, &[("WEB_UI_TOKEN", "監視 — 日本")])
+            .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+        program.companions[0].settings.clone()
+    };
+    let token = "token  env.get(\"WEB_UI_TOKEN\") ?? \"\"\n";
+    for (bare, coded) in [
+        (
+            "theme  dark\npanels board, runs\n",
+            "theme  .dark\npanels [ .board, .runs ]\n",
+        ),
+        ("theme  light\npanels log\n", "theme  .light\npanels .log\n"),
+    ] {
+        assert_eq!(
+            read(&format!("{token}{coded}")),
+            read(&format!("{token}{bare}")),
+            "{coded}"
+        );
+    }
+    let coded = read(&format!("{token}theme  .dark\npanels [ .board, .runs ]\n"));
+    assert_eq!(coded.get("theme"), Some(&SettingValue::Word("dark".into())));
+    assert_eq!(
+        coded.get("panels"),
+        Some(&SettingValue::List(vec![
+            SettingValue::Word("board".into()),
+            SettingValue::Word("runs".into()),
+        ]))
+    );
+    assert_eq!(
+        read(&format!("{token}panels .log\n")).get("panels"),
+        Some(&SettingValue::List(vec![SettingValue::Word("log".into())]))
+    );
+}
+
+#[test]
+fn a_provider_config_file_reads_each_word_written_as_code_writes_it_as_its_bare_word() {
+    // The conformance case's provider `@local/opt` takes its enum's members in an optional
+    // key, an `enum?`, an optional list and a map (§5.2, §16.4). Each line written as code
+    // writes it builds the settings its bare spelling builds, and a word reads as a word, a
+    // list of them as a list of words, and a map's entry as the member's name.
+    const CASE: &str =
+        "tests/conformance/config_files/a_provider_config_file_takes_its_words_as_code_writes_them";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(CASE);
+    let read = |path: &str| {
+        fs::read_to_string(root.join(path)).unwrap_or_else(|err| panic!("{path}: {err}"))
+    };
+    let opt = StandIn {
+        install: "@local/opt".into(),
+        shape: PluginShape::Provider,
+        manifest: read("plugins/@local/opt/afkd-plugin.toml"),
+        skills: Vec::new(),
+    };
+    let plugins = Plugins::new(&[opt], support::agents()).unwrap_or_else(|err| panic!("{err}"));
+    let daemon = read("daemon.afk");
+    let settings = |file: &str| {
+        let files = [
+            (ENTRY_FILE.into(), daemon.clone()),
+            ("plugins/@local/opt.afk".into(), file.to_owned()),
+        ];
+        let (found, program) = build_tree(&files, &plugins, &|_| None);
+        let Some(program) = program else {
+            panic!("{file}: expected a clean build, got:\n{found:#?}");
+        };
+        program.provider_configs[0].settings.clone()
+    };
+    for (bare, coded) in [
+        ("floor high\n", "floor .high\n"),
+        ("mode fast\n", "mode .fast\n"),
+        ("level high\n", "level .high\n"),
+        ("level high, low\n", "level .high, .low\n"),
+        ("level [ high, low ]\n", "level [ .high, .low ]\n"),
+        ("level high, low\n", "level [ .high, .low ]\n"),
+        ("weights { web: urgent }\n", "weights { web: .urgent }\n"),
+    ] {
+        assert_eq!(settings(coded), settings(bare), "{coded}");
+    }
+    let word = |w: &str| SettingValue::Word(w.into());
+    let file = settings(
+        "floor   .high\nmode    .fast\nlevel   [ .high, .low ]\nweights { web: .urgent, \"docs — 日本\": .low }\n",
+    );
+    assert_eq!(file.get("floor"), Some(&word("high")));
+    assert_eq!(file.get("mode"), Some(&word("fast")));
+    assert_eq!(
+        file.get("level"),
+        Some(&SettingValue::List(vec![word("high"), word("low")]))
+    );
+    let weights = Entries::from([
+        ("web".to_owned(), text("urgent")),
+        ("docs — 日本".to_owned(), text("low")),
+    ]);
+    assert_eq!(
+        file.get("weights"),
+        Some(&SettingValue::Value(Value::Map(weights)))
+    );
+    // A lone member of the optional list is the list of it.
+    assert_eq!(
+        settings("level .high\n").get("level"),
+        Some(&SettingValue::List(vec![word("high")]))
+    );
+}
+
+/// What every row of `a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling`
+/// declares above the definition it sets: a constant, a proc and a struct for each value code
+/// writes in place of a setting's own spelling.
+const SPELLED_HEADER: &str = r#"import "afkd"; import "std:env"
+import "svc:manual"; import "svc:fswatch"; import "svc:daily"; import "svc:monthly"; import "svc:interval"
+import "@test/tracker"
+
+PRIO   :: tracker.Priority.urgent
+PRIOS  :: [ tracker.Priority.urgent, tracker.Priority.high ]
+KEY    :: "lin_api_鍵 — 日本"
+WS     :: tracker.Workspace{ api_key: KEY, watch: [ .urgent ] }
+ENV    :: { LOG: "info — 日本" }
+DESC   :: "日本 ✓"
+CAP    :: 2
+EVERY  :: 5m
+OFF    :: false
+NOBODY :: env.get("AFKD_NO_SUCH_VAR")
+OPS    :: env.get("AFKD_OPS")
+
+top_priority :: proc() -> tracker.Priority {
+  .urgent
+}
+
+heavy :: queue
+"#;
+
+#[test]
+fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
+    // Each row sets one key of one definition, `@` in its body, in a setting's own spelling
+    // and in each way code writes the same value. Every tree differs from the first in that
+    // line alone, so the definition's settings and the lowered config are equal when the two
+    // mean the same (§4.3, §5.2).
+    let manual =
+        "site :: service(manual) {\n  @\n  queue heavy\n  on_run proc(run: afkd.Run) { }\n}\n";
+    let fswatch = "site :: service(fswatch) {\n  paths \"src\"\n  @\n  on_run proc(run: afkd.Run, changes: list[str]) { }\n}\n";
+    let paths = "site :: service(fswatch) {\n  @\n  on_run proc(run: afkd.Run, changes: list[str]) { }\n}\n";
+    let daily =
+        "site :: service(daily) {\n  at \"09:00\"\n  @\n  on_run proc(run: afkd.Run) { }\n}\n";
+    let monthly =
+        "site :: service(monthly) {\n  at \"09:00\"\n  @\n  on_run proc(run: afkd.Run) { }\n}\n";
+    let interval = "site :: service(interval) {\n  @\n  on_run proc(run: afkd.Run) { }\n}\n";
+    let tracker = "site :: service(tracker) {\n  team \"ENG — 開発\"\n  @\n  on_run proc(run, workspace, issue) { }\n}\n";
+    let queue = "lane :: queue {\n  @\n}\nsite :: service(manual) {\n  queue lane\n  on_run proc(run: afkd.Run) { }\n}\n";
+    let rows: [(&str, &str, &str, &[&str]); 19] = [
+        ("afkd's word", manual, "priority high", &["priority .high"]),
+        (
+            "afkd's word",
+            manual,
+            "keep_runs always",
+            &["keep_runs .always"],
+        ),
+        (
+            "a word beside a value",
+            manual,
+            "instances auto",
+            &["instances .auto"],
+        ),
+        (
+            "a list of afkd's words",
+            fswatch,
+            "events create, modify",
+            &["events [ .create, .modify ]"],
+        ),
+        ("a lone word of a list", daily, "day mon", &["day .mon"]),
+        (
+            "words beside values",
+            monthly,
+            "day 1, first_mon, last",
+            &["day [ 1, .first_mon, .last ]"],
+        ),
+        (
+            "a plugin enum's member",
+            tracker,
+            "min_priority urgent",
+            &[
+                "min_priority .urgent",
+                "min_priority tracker.Priority.urgent",
+                "min_priority PRIO",
+                "min_priority top_priority()",
+            ],
+        ),
+        (
+            "a list of a plugin enum",
+            tracker,
+            "only urgent, high",
+            &["only [ .urgent, tracker.Priority.high ]", "only PRIOS"],
+        ),
+        (
+            "a lone member of a list",
+            tracker,
+            "only urgent",
+            &["only PRIO", "only .urgent"],
+        ),
+        (
+            "a list in brackets",
+            paths,
+            "paths \"docs\", \"README.md\"",
+            &["paths [ \"docs\", \"README.md\" ]"],
+        ),
+        (
+            "a map",
+            manual,
+            "env { LOG: \"info — 日本\" }",
+            &["env ENV"],
+        ),
+        (
+            "a struct",
+            tracker,
+            "workspace tracker.Workspace{ api_key: KEY, watch: [ .urgent ] }",
+            &["workspace WS"],
+        ),
+        (
+            "a string",
+            manual,
+            "description \"日本 ✓\"",
+            &["description DESC"],
+        ),
+        ("a number", queue, "capacity 2", &["capacity CAP"]),
+        ("a duration", interval, "every 5m", &["every EVERY"]),
+        ("a bool", manual, "autostart false", &["autostart OFF"]),
+        ("nil", tracker, "assignee nil", &["assignee NOBODY"]),
+        (
+            "an optional string",
+            tracker,
+            "assignee \"ops — 運用\"",
+            &["assignee OPS"],
+        ),
+        (
+            "a lone item of a list",
+            paths,
+            "paths \"docs\"",
+            &["paths [ \"docs\" ]"],
+        ),
+    ];
+    // One directory for every tree, so the code each one holds is read from the same path.
+    let dir = config_dir(&[]);
+    let installed = [provider(dir.path(), "@test/tracker")];
+    let build = |body: &str, line: &str| {
+        let src = format!("{SPELLED_HEADER}\n{}", body.replace('@', line));
+        fs::write(dir.path().join("daemon.afk"), src).expect("write daemon.afk");
+        let program = build_ir(dir.path(), &installed, &[("AFKD_OPS", "ops — 運用")])
+            .unwrap_or_else(|errors| panic!("{line}: expected a clean build, got:\n{errors}"));
+        let config = afkd_lang::lower(&program)
+            .unwrap_or_else(|errors| panic!("{line}: expected it to lower, got {errors:?}"));
+        let settings = if body.starts_with("lane") {
+            program
+                .queues
+                .iter()
+                .find(|q| q.origin.identity == "lane")
+                .expect("the lane queue")
+                .settings
+                .clone()
+        } else {
+            service(&program, "site").clone()
+        };
+        (settings, config)
+    };
+    for (kind, body, bare, coded) in rows {
+        let (settings, config) = build(body, bare);
+        for line in coded {
+            let (coded_settings, coded_config) = build(body, line);
+            assert_eq!(coded_settings, settings, "{kind}: {line} builds as {bare}");
+            assert_eq!(coded_config, config, "{kind}: {line} lowers as {bare}");
+        }
+    }
+    // Written as code writes it, a word is a word, and a list of them a list of words.
+    let word = |word: &str| SettingValue::Word(word.into());
+    for (body, line, key, value) in [
+        (manual, "priority .high", "priority", word("high")),
+        (
+            tracker,
+            "min_priority tracker.Priority.urgent",
+            "min_priority",
+            word("urgent"),
+        ),
+        (tracker, "min_priority PRIO", "min_priority", word("urgent")),
+        (
+            tracker,
+            "only PRIOS",
+            "only",
+            SettingValue::List(vec![word("urgent"), word("high")]),
+        ),
+        (
+            tracker,
+            "only PRIO",
+            "only",
+            SettingValue::List(vec![word("urgent")]),
+        ),
+    ] {
+        assert_eq!(build(body, line).0.get(key), Some(&value), "{line}");
+    }
 }
 
 #[test]

@@ -1,0 +1,37 @@
+// case: run
+// spec: 5.11, 5.2
+// An instance whose enum fields are set as code writes them runs as one set with their bare
+// words: a member, a list of them and a map of them hold the same values, and each field of
+// the two compares equal.
+import "afkd"; import "svc:manual"
+
+Stage :: enum { canary, stable }
+
+Target :: schema {
+  stage: Stage,
+  order: list[Stage],
+  by:    map[Stage],
+}
+
+LIVE :: Stage.canary
+
+bare :: Target {
+  stage canary
+  order stable, canary
+  by    { web: stable, "docs — 日本": canary }
+}
+
+coded :: Target {
+  stage LIVE
+  order [ .stable, Stage.canary ]
+  by    { web: Stage.stable, "docs — 日本": .canary }
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    for t in [ bare, coded ] {
+      $ echo #{t.stage} #{t.order[0]} #{t.order[1]} #{t.by["web"] ?? .canary} #{t.by["docs — 日本"] ?? .stable}
+    }
+    $ echo #{bare.stage == coded.stage} #{bare.order == coded.order} #{bare.by == coded.by}
+  }
+}

@@ -1,0 +1,22 @@
+// case: fail
+// spec: 16.3, 5.7
+// `@test/tracker`'s kind setting `assignee` is a `str?`: a value that is not `nil` is judged
+// as a `str`, so an unquoted name is pointed at its quotes and a number at its string.
+import "afkd"
+import "@test/tracker"
+
+WS :: tracker.Workspace{ api_key: "lin_api_eng" }
+
+triage :: service(tracker) {
+  team      "ENG"
+  assignee  ana // error: unknown name "ana" // hint: a string is quoted: "ana"
+  workspace WS
+  on_run proc(run, workspace, issue) { }
+}
+
+backlog :: service(tracker) {
+  team      "OPS"
+  assignee  3 // error: expected str, found int // note: setting "assignee" takes a str? // hint: write "3"
+  workspace WS
+  on_run proc(run, workspace, issue) { }
+}
