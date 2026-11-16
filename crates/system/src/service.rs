@@ -18,6 +18,7 @@ use afkd_engine::eval::Interpreter;
 use afkd_engine::filesystem::FileSystem;
 use afkd_engine::log::{JsonlTraceSink, RunFileLog, RunFileTee};
 use afkd_engine::logclock::LogClock;
+use afkd_engine::narrate::NarrationLevel;
 use afkd_engine::queue::{Lane, QueueRegistry};
 use afkd_engine::run_id::{run_id, RunKind};
 use afkd_engine::sandbox::SandboxPolicy;
@@ -330,9 +331,14 @@ impl ServiceRunner {
     }
 
     /// Sets the narration channel, stamped onto every run's context and handed to the
-    /// worktree adapter.
+    /// worktree adapter, and its level to the command runner, so the three narrators show the
+    /// same lines.
     #[must_use]
     pub fn with_narration(mut self, narration: Option<afkd_engine::log::CapturedOutput>) -> Self {
+        let level = narration
+            .as_ref()
+            .map_or_else(NarrationLevel::default, |channel| channel.level);
+        self.commands = self.commands.with_narration_level(level);
         self.worktrees = self.worktrees.with_narration(narration.clone());
         self.narration = narration;
         self
@@ -1010,6 +1016,7 @@ mod tests {
                 sink: Arc::clone(&sink),
                 prefix: Arc::from(&b"[probe] "[..]),
                 node: None,
+                level: NarrationLevel::Every,
             }))
             .with_run_log(Some(Arc::clone(&tee)))
             .with_trace_sink(Some(Arc::clone(&trace_sink)));
@@ -1078,6 +1085,7 @@ mod tests {
                 sink: Arc::clone(&sink),
                 prefix: Arc::from(&b"[probe] "[..]),
                 node: None,
+                level: NarrationLevel::Every,
             }))
             .with_run_log(Some(Arc::clone(&tee)))
             .with_trace_sink(Some(Arc::clone(&trace_sink)));
@@ -1498,19 +1506,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn narration_reaches_the_sink_on_every_trigger() {
-        // A `run_cmd`'s start + exit narration rides the command runner's
-        // per-service sink — the field that streams child output — and the
-        // interpreter's tagged step narration the channel `with_narration` stamps, so
-        // both cover EVERY trigger, not just the caller-prepared one: the `PerRunSubdir`
-        // arm IS the interval/daily/hourly/fswatch path that rebuilds a fresh context,
-        // the one a `ctx.log` route would drop on. Headless wires the same `Arc` sink to
-        // the console, so the same lines flow there.
-        use afkd_engine::log::LogSink;
-        use afkd_engine::testutil::RecordingSink;
-
-        let remove = call_stmt(
+    /// `fs.remove_file("absent — 不在.lock", force: true)`, a file call that goes well on a
+    /// file that is not there.
+    fn remove_absent_file() -> afkd_lang::ir::Stmt {
+        call_stmt(
             "fs",
             "remove_file",
             vec![
@@ -1525,7 +1524,22 @@ mod tests {
                     value: afkd_lang::ir::Expr::Value(afkd_lang::Value::Bool(true)),
                 },
             ],
-        );
+        )
+    }
+
+    #[test]
+    fn narration_reaches_the_sink_on_every_trigger() {
+        // A `run_cmd`'s start + exit narration rides the command runner's
+        // per-service sink — the field that streams child output — and the
+        // interpreter's tagged step narration the channel `with_narration` stamps, so
+        // both cover EVERY trigger, not just the caller-prepared one: the `PerRunSubdir`
+        // arm IS the interval/daily/hourly/fswatch path that rebuilds a fresh context,
+        // the one a `ctx.log` route would drop on. Headless wires the same `Arc` sink to
+        // the console, so the same lines flow there.
+        use afkd_engine::log::LogSink;
+        use afkd_engine::testutil::RecordingSink;
+
+        let remove = remove_absent_file();
         for (label, scratch) in [
             ("per-run", ScratchPolicy::PerRunSubdir { manual: false }),
             ("caller-prepared", ScratchPolicy::CallerPrepared),
@@ -1551,6 +1565,7 @@ mod tests {
                 sink,
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
+                level: NarrationLevel::Every,
             }));
             assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
             let lines = captured.texts();
@@ -1565,6 +1580,62 @@ mod tests {
                     "{label}: {text}: {lines:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_failures_channel_quiets_the_interpreter_and_the_command_runner_alike() {
+        // A script without `-v`: the channel's level reaches the command runner too, so a
+        // command and a file call that went well narrate nothing, the command that fails
+        // narrates its `[ERR]` line, and the run's closing `[fail]` is left to the script's
+        // own last line.
+        use afkd_engine::log::LogSink;
+        use afkd_engine::testutil::RecordingSink;
+
+        let remove = remove_absent_file();
+        for (label, scratch) in [
+            ("per-run", ScratchPolicy::PerRunSubdir { manual: false }),
+            ("caller-prepared", ScratchPolicy::CallerPrepared),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let captured = RecordingSink::shared();
+            let sink = Arc::clone(&captured) as Arc<dyn LogSink>;
+            let runner = ServiceRunner::new(
+                Arc::new(RecordingWorker::new()),
+                ChildProcessGroups::new(),
+                dir.path(),
+                ServiceDef {
+                    on_trigger: code_body(vec![
+                        shell_stmt("true"),
+                        remove.clone(),
+                        shell_stmt("exit 4"),
+                    ]),
+                    workflows: Vec::new(),
+                    agents: Vec::new(),
+                    env: Vec::new(),
+                },
+                scratch,
+                LinePrefix::plain("svc"),
+            )
+            .with_sink(Arc::clone(&sink))
+            .with_narration(Some(afkd_engine::log::CapturedOutput {
+                sink,
+                prefix: Arc::from(&b"[svc] "[..]),
+                node: None,
+                level: NarrationLevel::Failures,
+            }));
+            assert!(
+                matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
+                "{label}"
+            );
+            let lines = captured.texts();
+            let [line] = &lines[..] else {
+                panic!("{label}: one line, the failed command's: {lines:?}");
+            };
+            assert!(
+                line.starts_with("[svc] [ERR] run_cmd: exit 4 (exit 4, "),
+                "{label}: {line:?}"
+            );
         }
     }
 
@@ -1668,6 +1739,7 @@ mod tests {
             sink: Arc::clone(&sink),
             prefix: Arc::from(&b"[svc] "[..]),
             node: None,
+            level: NarrationLevel::Every,
         }))
         .with_worktree_namespace(name);
         // A refused ref would be `Signal::Fault`: the create error becomes a fault.
@@ -1812,6 +1884,7 @@ mod tests {
                 sink: Arc::clone(&sink),
                 prefix: Arc::from(&b"[site] "[..]),
                 node: None,
+                level: NarrationLevel::Every,
             }))
             .with_run_log(Some(Arc::clone(&tee)))
             .with_trace_sink(Some(Arc::clone(&trace_sink)));
@@ -2012,6 +2085,7 @@ mod tests {
             sink: Arc::clone(&sink),
             prefix: Arc::from(&b"[site] "[..]),
             node: None,
+            level: NarrationLevel::Every,
         }))
         .with_run_log(Some(Arc::clone(&tee)))
         .with_trace_sink(Some(Arc::clone(&trace_sink)))
@@ -2110,6 +2184,7 @@ mod tests {
                     sink: Arc::clone(narration) as Arc<dyn afkd_engine::log::LogSink>,
                     prefix: Arc::from(&b"[site] "[..]),
                     node: None,
+                    level: NarrationLevel::Every,
                 }))
                 .with_trace_sink(Some(Arc::clone(trace)))
         };

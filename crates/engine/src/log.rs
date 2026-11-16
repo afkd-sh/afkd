@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::logclock::LogClock;
 use crate::logtext::{is_format_char, sanitize_console_bytes};
+use crate::narrate::{tag, NarrationLevel};
 use crate::secret::Mask;
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceSink};
@@ -685,7 +686,7 @@ impl Drop for RunFileLog<'_> {
 /// A service's log sink plus the rendered `[name]` prefix to stamp on each line. It
 /// carries a worker's captured child output into the service's scrollback, framed as the
 /// `run_cmd` path frames it, and the interpreter's tagged narration lines through
-/// [`emit`](Self::emit).
+/// [`narrate`](Self::narrate).
 #[derive(Clone)]
 pub struct CapturedOutput {
     /// The destination for the run's captured stdout/stderr lines.
@@ -695,6 +696,9 @@ pub struct CapturedOutput {
     /// The trace node these lines belong to, or `None` for narration; a `run_agent` capture
     /// is tagged with its agent node via [`with_node`](Self::with_node).
     pub node: Option<u64>,
+    /// Which narration lines [`narrate`](Self::narrate) shows. A worker's captured output is
+    /// not narration: [`emit`](Self::emit) writes it whatever the level.
+    pub level: NarrationLevel,
 }
 
 impl CapturedOutput {
@@ -704,6 +708,15 @@ impl CapturedOutput {
         Self {
             node,
             ..self.clone()
+        }
+    }
+
+    /// Emits one narration line, the `tag_label` tag then `text`, on `Stderr`, unless this
+    /// channel's [`level`](Self::level) hides the tag. A multi-line `text` is shown or hidden
+    /// whole, each physical line framed as [`emit`](Self::emit) frames it.
+    pub fn narrate(&self, tag_label: &str, text: &str) {
+        if self.level.shows(tag_label) {
+            self.emit(LogStream::Stderr, &format!("{} {text}", tag(tag_label)));
         }
     }
 
@@ -1001,6 +1014,7 @@ mod tests {
             sink: Arc::clone(&rec) as _,
             prefix: Arc::from(&b"[svc] "[..]),
             node: None,
+            level: NarrationLevel::Every,
         };
         capture.emit(LogStream::Stderr, "[ RUN ] run_cmd: true");
         capture.emit(LogStream::Stderr, "[ OK  ] sleep 1s (0ms)\n");
@@ -1014,6 +1028,63 @@ mod tests {
                 b"[svc] tool result: 167-a\n".to_vec(),
                 b"[svc] 168-b\n".to_vec(),
                 b"[svc] 169-c\n".to_vec(),
+            ]
+        );
+    }
+
+    /// `CapturedOutput::narrate` writes `[TAG] text` on stderr as `emit` frames it, every
+    /// physical line of a multi-line record wearing the prefix. At `Failures` a step that
+    /// went well and the run's closing `fail` write nothing, and each failure record is
+    /// written whole, its continuation lines included.
+    #[test]
+    fn narrate_writes_whole_the_records_its_level_shows() {
+        let records = [
+            ("RUN", "run_cmd: printf '%s' \"日本\n✓\""),
+            ("ERR", "run_cmd: printf '%s' \"日本\n✓\" (exit 1, 5ms)"),
+            ("OK", "run_agent: bot (1 turns, 7.23s)"),
+            ("wf", "run_agent: bot timed out after 5s - sending SIGKILL"),
+            ("SIG", "run_agent: bot (killed by SIGKILL)"),
+            ("fail", "s.afk:3: boom ✗"),
+        ];
+        let narrated = |level: NarrationLevel| {
+            let rec = RecordingSink::shared();
+            let capture = CapturedOutput {
+                sink: Arc::clone(&rec) as _,
+                prefix: Arc::from(&b"[svc] "[..]),
+                node: None,
+                level,
+            };
+            for (tag_label, text) in records {
+                capture.narrate(tag_label, text);
+            }
+            rec.lines()
+                .into_iter()
+                .map(|(stream, line)| {
+                    assert_eq!(stream, LogStream::Stderr, "narration rides stderr");
+                    String::from_utf8(line).unwrap()
+                })
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            narrated(NarrationLevel::Every),
+            [
+                "[svc] [RUN] run_cmd: printf '%s' \"日本\n",
+                "[svc] ✓\"\n",
+                "[svc] [ERR] run_cmd: printf '%s' \"日本\n",
+                "[svc] ✓\" (exit 1, 5ms)\n",
+                "[svc] [OK] run_agent: bot (1 turns, 7.23s)\n",
+                "[svc] [wf] run_agent: bot timed out after 5s - sending SIGKILL\n",
+                "[svc] [SIG] run_agent: bot (killed by SIGKILL)\n",
+                "[svc] [fail] s.afk:3: boom ✗\n",
+            ]
+        );
+        assert_eq!(
+            narrated(NarrationLevel::Failures),
+            [
+                "[svc] [ERR] run_cmd: printf '%s' \"日本\n",
+                "[svc] ✓\" (exit 1, 5ms)\n",
+                "[svc] [wf] run_agent: bot timed out after 5s - sending SIGKILL\n",
+                "[svc] [SIG] run_agent: bot (killed by SIGKILL)\n",
             ]
         );
     }

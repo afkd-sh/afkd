@@ -3254,6 +3254,7 @@ impl Harness {
                 sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
                 prefix: Arc::from(&b"[site] "[..]),
                 node: None,
+                level: crate::narrate::NarrationLevel::Every,
             }));
         let signal = self.run_body(&self.commands, body, &ctx);
         let events = trace
@@ -3314,6 +3315,7 @@ fn an_empty_body_proceeds_and_records_nothing() {
         sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
         prefix: Arc::from(&b"[site] "[..]),
         node: None,
+        level: crate::narrate::NarrationLevel::Every,
     }));
     for body in [Body::default(), Body::default().confined(Some("jail"))] {
         let facts = h.interp(&h.commands).run(&body, &ctx);
@@ -3342,6 +3344,7 @@ fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
         sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
         prefix: Arc::from(&b"[site] "[..]),
         node: None,
+        level: crate::narrate::NarrationLevel::Every,
     }));
     let facts = h.interp(&h.commands).run(&body, &ctx);
     let fault = h.fault("fail(", "boom — 失敗");
@@ -4821,6 +4824,7 @@ fn a_reply_that_does_not_fit_is_a_failed_send_that_keeps_its_usage() {
             sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
             prefix: Arc::from(&b"[site] "[..]),
             node: None,
+            level: crate::narrate::NarrationLevel::Every,
         }));
         let facts = h.interp(&h.commands).run(&body, &ctx);
         assert_eq!(facts.outcome, Signal::Proceed, "{message}");
@@ -10331,6 +10335,7 @@ fn narrated(
             sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
             prefix: Arc::from(&b"[site] "[..]),
             node: None,
+            level: crate::narrate::NarrationLevel::Every,
         }));
     (ctx, sink)
 }
@@ -10834,6 +10839,7 @@ fn masked_run(h: &Harness, calls: &(dyn PluginCalls + Sync)) -> (Signal, String,
         sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
         prefix: Arc::from(&b"[site] "[..]),
         node: None,
+        level: crate::narrate::NarrationLevel::Every,
     });
     let mut ctx = h.ctx().with_narration(capture.clone());
     ctx.captured_output = capture;

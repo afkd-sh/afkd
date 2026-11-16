@@ -1011,6 +1011,7 @@ mod tests {
                 sink: Arc::clone(&captured) as Arc<dyn LogSink>,
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
+                level: afkd_engine::narrate::NarrationLevel::Every,
             }),
             ..WorkerTask::new("selfdev_critic", "claude", "go", dir.path())
         };

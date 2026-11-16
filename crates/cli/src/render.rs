@@ -85,7 +85,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "  afkd FILE [ARGS...]      Run a script once, in the foreground (a file with a main proc)."
+        "  afkd [-v] FILE [ARGS...] Run a script once, in the foreground (a file with a main proc)."
     )?;
     writeln!(
         out,
@@ -220,8 +220,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "Name the daemon to aim at, anywhere in the arguments; the port defaults to 8788.",
         ),
         (
+            "-v, --verbose",
+            "Before a script's path: narrate every step on stderr, not only what went wrong.",
+        ),
+        (
             "--log-format",
-            "console (default) or json: afkd's own log records, or validate/doctor/lint diagnostics.",
+            "console (default) or json: afkd's own log records, a script's narration, or validate/doctor/lint diagnostics.",
         ),
         (
             "--install FILE",
@@ -378,10 +382,13 @@ fn script_kept(kept: &Path) {
     eprintln!("afkd: the run's scratch dir is kept: {}", kept.display());
 }
 
-/// The run-mode refusal for a script, which runs only as `afkd PATH [ARGS...]`.
+/// The run-mode refusal for a script, which runs only as `afkd [-v] [--log-format json] PATH
+/// [ARGS...]`.
 pub(crate) fn script_needs_bare(path: &str) {
     eprintln!("afkd: {path} is a script");
-    eprintln!("  → run it as afkd {path} [ARGS...], with nothing before the path");
+    eprintln!(
+        "  → run it as afkd [-v] [--log-format json] {path} [ARGS...], with no other word before the path"
+    );
 }
 
 /// The run-mode refusal when no runnable service is configured.
@@ -789,18 +796,41 @@ pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
     )
 }
 
+/// The stream a findings card's verdict goes to; its findings always go to stderr.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerdictTo {
+    /// Stdout, apart from the findings: every card but a script's.
+    Stdout,
+    /// Stderr, after the findings: a script's, whose stdout is what the script prints.
+    Stderr,
+}
+
 /// Renders the local `validate` report of the config at `path` through [`validate_card`].
-pub(crate) fn validate_report(path: &str, report: &ValidationReport, json: bool) {
-    validate_card(&afkd_wire::card::validate_card(path, report), json);
+pub(crate) fn validate_report(path: &str, report: &ValidationReport, json: bool, to: VerdictTo) {
+    validate_card(&afkd_wire::card::validate_card(path, report), json, to);
 }
 
 /// Renders one composed findings card, the one renderer both transports end at, so a config's
-/// faults cannot be worded twice. The findings go to stderr, the verdict to stdout; under
-/// `json` each row is its JSON object instead.
-pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
+/// faults cannot be worded twice. The findings go to stderr, the verdict where `to` says;
+/// under `json` each row is its JSON object instead.
+pub(crate) fn validate_card(card: &ValidateCard, json: bool, to: VerdictTo) {
     let mut err = stderr_buffered();
     let _ = write_findings(&mut err, &card.rows, json);
-    let _ = err.flush();
+    match to {
+        VerdictTo::Stdout => {
+            let _ = err.flush();
+            let _ = write_verdict(&mut stdout_stream(), card);
+        }
+        VerdictTo::Stderr => {
+            let _ = write_verdict(&mut err, card);
+            let _ = err.flush();
+        }
+    }
+}
+
+/// Writes a findings card's verdict: the invalid line when it holds an error, else the valid
+/// line and the files it covered.
+fn write_verdict(out: &mut dyn WriteColor, card: &ValidateCard) -> io::Result<()> {
     if card.n_errors > 0 {
         // The verdict names the files the errors live in, never a clean root: an
         // include-only break must not brand the main config.
@@ -810,19 +840,18 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
             card.stopped_early,
             card.k_files,
         );
-        let _ = write_invalid_verdict(&mut stdout_stream(), &verdict, card.n_errors);
-        return;
+        return write_invalid_verdict(out, &verdict, card.n_errors);
     }
 
     let verdict = afkd_wire::card::valid_verdict(&card.config_path);
-    let mut out = stdout_stream();
-    let _ = write_severity_line(&mut out, &verdict);
+    write_severity_line(out, &verdict)?;
     // The closure the verdict covered, relative to the root config's directory.
     let root_dir = Path::new(&card.config_path).parent();
     let files: Vec<PathBuf> = card.files.iter().map(PathBuf::from).collect();
     for line in afkd_wire::card::checked_files_lines(&files, card.stopped_early, root_dir) {
-        let _ = writeln!(out, "{line}");
+        writeln!(out, "{line}")?;
     }
+    Ok(())
 }
 
 /// The shared `location` / `body` column widths, in terminal columns: a quoted service name
@@ -1150,9 +1179,10 @@ fn config_message(err: &dyn Display) {
     let _ = writeln!(out, " {err}");
 }
 
-/// Renders a single `ConfigError` from the run or doctor path on the findings card: the
-/// fallback for the rare fault the strict load raises that the collecting pass recovered from.
-pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool) {
+/// Renders a single `ConfigError` from the run, script or doctor path on the findings card,
+/// its verdict where `to` says: the fallback for the rare fault the strict load raises that the
+/// collecting pass recovered from.
+pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool, to: VerdictTo) {
     let finding = Finding {
         file: path.to_path_buf(),
         error: err,
@@ -1166,7 +1196,7 @@ pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool) {
         // This fallback ran no collecting walk, so empty is the honest value.
         files: Vec::new(),
     };
-    validate_report(&path.display().to_string(), &report, json);
+    validate_report(&path.display().to_string(), &report, json, to);
 }
 
 /// Writes `text` in bold red (best effort), then reset.

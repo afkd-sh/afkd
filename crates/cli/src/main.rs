@@ -25,6 +25,7 @@ use anyhow::Result;
 
 use crate::args::Route;
 use crate::progress::Progress;
+use crate::render::VerdictTo;
 
 mod args;
 mod progress;
@@ -123,9 +124,9 @@ fn network_mode(words: &[OsString]) -> Option<i32> {
 /// the pre-config faults reach `main`'s banner.
 fn run() -> Result<Outcome> {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if let Some((path, args)) = args::script_candidate(&words) {
-        if afkd_app::declares_main(Path::new(&path)) {
-            return Ok(script_mode(&path, args));
+    if let Some(call) = args::script_candidate(&words) {
+        if afkd_app::declares_main(Path::new(&call.path)) {
+            return Ok(script_mode(call));
         }
     }
     match args::parse(words)? {
@@ -148,12 +149,7 @@ fn run() -> Result<Outcome> {
         } => {
             // `--log-format` governs afkd's own records, on stdout and in `daemon.log`; child
             // output is passed through as-is, so `run.log` ignores it.
-            let format = if json {
-                afkd_app::LogFormat::Json
-            } else {
-                afkd_app::LogFormat::Console
-            };
-            run_mode(path, format, managed)
+            run_mode(path, log_format(json), managed)
         }
         Route::Validate { path, target, json } => validate_mode(path, target, json),
         Route::Doctor { path, target, json } => doctor_mode(path, target, json),
@@ -190,6 +186,15 @@ fn run() -> Result<Outcome> {
             dry_run,
         } => self_uninstall_mode(yes, config, dry_run),
         Route::SelfUpdate { channel } => Ok(self_update_mode(channel)),
+    }
+}
+
+/// The format `--log-format` named: JSON records for `json`, else the console's lines.
+fn log_format(json: bool) -> afkd_app::LogFormat {
+    if json {
+        afkd_app::LogFormat::Json
+    } else {
+        afkd_app::LogFormat::Console
     }
 }
 
@@ -540,7 +545,12 @@ fn install_file_mode(file: Option<String>) -> Result<Outcome> {
         }
         Err(err) => {
             if let afkd_app::InstallFileError::Invalid { entry, report } = &err {
-                render::validate_report(&entry.display().to_string(), report, false);
+                render::validate_report(
+                    &entry.display().to_string(),
+                    report,
+                    false,
+                    VerdictTo::Stdout,
+                );
             }
             render::fault("afkd --install", err);
             Ok(Outcome::Failure)
@@ -620,7 +630,7 @@ fn validate_mode(path: Option<String>, target: Option<String>, json: bool) -> Re
     if let Some(host) = target {
         return Ok(match afkd_client::query_validate(host) {
             afkd_client::ValidateAnswer::Card(card) => {
-                render::validate_card(&card, json);
+                render::validate_card(&card, json, VerdictTo::Stdout);
                 verdict(card.n_errors == 0)
             }
             afkd_client::ValidateAnswer::Unanswered(message) => {
@@ -634,7 +644,12 @@ fn validate_mode(path: Option<String>, target: Option<String>, json: bool) -> Re
     // A broken plugin manifest is a finding spliced ahead of the config's own errors: the
     // environment is broken before the config is read.
     let (report, _providers) = afkd_app::validate_report_installed(&path);
-    render::validate_report(&path.display().to_string(), &report, json);
+    render::validate_report(
+        &path.display().to_string(),
+        &report,
+        json,
+        VerdictTo::Stdout,
+    );
     Ok(verdict(report.errors.is_empty()))
 }
 
@@ -659,7 +674,12 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
     let path = resolve_config_path(path)?;
     let (report, providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
-        render::validate_report(&path.display().to_string(), &report, json);
+        render::validate_report(
+            &path.display().to_string(),
+            &report,
+            json,
+            VerdictTo::Stdout,
+        );
         return Ok(Outcome::Failure);
     }
     // The collecting pass can recover from a fault the strict load raises; render that one
@@ -669,7 +689,7 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
         match afkd_app::doctor(&path, &providers, &afkd_app::MemoryCeilings::unmanaged()) {
             Ok(readiness) => readiness,
             Err(err) => {
-                render::config_fault(&path, err, json);
+                render::config_fault(&path, err, json, VerdictTo::Stdout);
                 return Ok(Outcome::Failure);
             }
         };
@@ -685,7 +705,7 @@ fn lint_mode(path: Option<String>, json: bool) -> Result<Outcome> {
     let display = path.display().to_string();
     let (report, providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
-        render::validate_report(&display, &report, json);
+        render::validate_report(&display, &report, json, VerdictTo::Stdout);
         return Ok(Outcome::Failure);
     }
     match afkd_app::lint_files(&path, &report, &providers) {
@@ -700,21 +720,34 @@ fn lint_mode(path: Option<String>, json: bool) -> Result<Outcome> {
     }
 }
 
-/// The script mode, `afkd FILE [ARGS...]`: load the script alone, as `afkd validate` would,
-/// and run its `main` once in the foreground. No lock and no home: it is not the daemon.
-/// Exit 0 when it returns, 1 when it fails, does not load (a file that also declares a
-/// service included) or is given arguments its `main` does not take, 130 when interrupted.
-fn script_mode(path: &str, args: Vec<String>) -> Outcome {
-    let path = Path::new(path);
+/// The script mode, `afkd [-v] [--log-format FORMAT] FILE [ARGS...]`: load the script alone,
+/// as `afkd validate` would, and run its `main` once in the foreground. No lock and no home: it
+/// is not the daemon. Its stdout is the script's own, so a load error's card goes to stderr
+/// whole, its verdict too. Exit 0 when it returns, 1 when it fails, does not load (a file that
+/// also declares a service included) or is given arguments its `main` does not take, 130 when
+/// interrupted.
+fn script_mode(call: args::ScriptCall) -> Outcome {
+    let args::ScriptCall {
+        path,
+        args,
+        verbose,
+        json,
+    } = call;
+    let path = Path::new(&path);
     let (report, providers) = afkd_app::validate_script_installed(path);
     if !report.errors.is_empty() {
-        render::validate_report(&path.display().to_string(), &report, false);
+        render::validate_report(
+            &path.display().to_string(),
+            &report,
+            json,
+            VerdictTo::Stderr,
+        );
         return Outcome::Failure;
     }
     let config = match afkd_app::load_script(path, &providers) {
         Ok(config) => config,
         Err(err) => {
-            render::config_fault(path, err, false);
+            render::config_fault(path, err, json, VerdictTo::Stderr);
             return Outcome::Failure;
         }
     };
@@ -740,7 +773,11 @@ fn script_mode(path: &str, args: Vec<String>) -> Outcome {
         );
         return Outcome::Failure;
     }
-    match afkd_app::run_script(&config, path, args, &providers, Arc::new(Dialer)) {
+    let output = afkd_app::ScriptOutput {
+        verbose,
+        format: log_format(json),
+    };
+    match afkd_app::run_script(&config, path, args, output, &providers, Arc::new(Dialer)) {
         Ok(afkd_app::ScriptEnd::Succeeded) => Outcome::Success,
         Ok(afkd_app::ScriptEnd::Failed { reason, kept }) => {
             render::script_failed(&reason, &kept);
@@ -751,7 +788,7 @@ fn script_mode(path: &str, args: Vec<String>) -> Outcome {
             Outcome::Interrupted
         }
         Err(err) => {
-            render::config_fault(path, err, false);
+            render::config_fault(path, err, json, VerdictTo::Stderr);
             Outcome::Failure
         }
     }
@@ -759,8 +796,8 @@ fn script_mode(path: &str, args: Vec<String>) -> Outcome {
 
 /// The working mode: the only path that bootstraps the home and supervises.
 fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) -> Result<Outcome> {
-    // A script runs from `afkd PATH [ARGS...]` alone; a flag before it would have to mean
-    // something to the script or to the daemon.
+    // A script runs from `afkd [-v] [--log-format FORMAT] PATH [ARGS...]` alone; any other
+    // flag before it would have to mean something to the script or to the daemon.
     if let Some(script) = path
         .as_deref()
         .filter(|path| afkd_app::is_script(Path::new(path)))
@@ -804,7 +841,12 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     let json = matches!(format, afkd_app::LogFormat::Json);
     let (report, providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
-        render::validate_report(&path.display().to_string(), &report, json);
+        render::validate_report(
+            &path.display().to_string(),
+            &report,
+            json,
+            VerdictTo::Stdout,
+        );
         return Ok(Outcome::Failure);
     }
     // The collecting pass is not a provable superset of the strict `load`: where it
@@ -812,7 +854,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     let config = match afkd_app::load(&path, &providers) {
         Ok(config) => config,
         Err(err) => {
-            render::config_fault(&path, err, json);
+            render::config_fault(&path, err, json, VerdictTo::Stdout);
             return Ok(Outcome::Failure);
         }
     };

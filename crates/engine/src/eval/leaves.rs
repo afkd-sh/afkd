@@ -413,6 +413,7 @@ mod tests {
                 sink: Arc::clone(&captured) as Arc<dyn LogSink>,
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
+                level: narrate::NarrationLevel::Every,
             }));
         let outcome = p.interp().lifecycle(action, name, wait, TIMEOUT, &c);
         drop(c);

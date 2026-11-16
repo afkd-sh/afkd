@@ -74,7 +74,7 @@ pub use fileinstall::{install_file, InstallFileError, InstalledFile};
 pub use fmt::{format_paths, format_text, STDIN_NAME};
 pub use headless::run_headless;
 pub use lint::lint_files;
-pub use script::{run_script, ScriptEnd};
+pub use script::{run_script, ScriptEnd, ScriptOutput};
 pub use selfuninstall::{
     remove_item, stop_daemon, survey_self_uninstall, sweep_state_dir, Item, ItemKind, Removal,
     StopRefusal, Survey,
@@ -628,13 +628,15 @@ pub fn plan_run(config: &Config) -> RunPlan {
 /// since the in-process front-end went.
 pub(crate) type SinkFor<'a> = &'a dyn Fn(&str) -> Arc<dyn afkd_engine::log::LogSink>;
 
-/// How a headless run renders each service's log line (`--log-format`).
+/// How afkd renders each of its own log lines (`--log-format`): a headless run's service
+/// lines, and a script run's narration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LogFormat {
     /// The console stream `yymmdd hh:mm:ss.sss [service] [TAG] msg` (the default).
     #[default]
     Console,
-    /// One JSON object per line on stdout, for journald/Loki; `[service]` becomes a field.
+    /// One JSON object per line, for journald/Loki, on stdout for a headless run and on
+    /// stderr for a script; `[service]` becomes a field.
     Json,
 }
 
@@ -1239,6 +1241,7 @@ fn build_service(
         prefix: Arc::from(prefix.as_bytes()),
         // The interpreter stamps each `run_agent`'s own node onto the clone it hands over.
         node: None,
+        level: afkd_engine::narrate::NarrationLevel::Every,
     });
 
     // The narration channel, built unconditionally like `captured_output`, so the tagged
@@ -1247,6 +1250,7 @@ fn build_service(
         sink: Arc::clone(&sink),
         prefix: Arc::from(prefix.as_bytes()),
         node: None,
+        level: afkd_engine::narrate::NarrationLevel::Every,
     };
 
     // The service's program: its bodies and the registries its code resolves against.

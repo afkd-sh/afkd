@@ -1,9 +1,12 @@
 //! A script run (lang-v2 §3.7): a `.afk` file with a `main` proc, run once in the
 //! foreground with no daemon. Its `main` runs through the daemon's own runner as one
 //! caller-prepared run, its arguments the run's payload, under a fresh scratch dir in the
-//! temp dir. Its commands write to the terminal as they would from a shell; afkd's
-//! narration goes to stderr in the daemon console's format. `io.read_line` reads the
-//! terminal's stdin, and `io.print`, `io.println` and `io.eprintln` write to it.
+//! temp dir. Its commands write to the terminal as they would from a shell, so stdout holds
+//! only what the script prints. afkd narrates on stderr only what went wrong, a failed or
+//! refused call, unless the run is verbose (`-v`): then every step and an agent's live
+//! output are narrated there too, as the daemon's console or its JSON records write them.
+//! `io.read_line` reads the terminal's stdin, and `io.print`, `io.println` and `io.eprintln`
+//! write to it.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -20,8 +23,9 @@ use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::daemoncall::{DaemonDialer, DaemonReply, DaemonRequest, DaemonTarget};
 use afkd_engine::eval::RUN_STACK;
 use afkd_engine::interrupt::SignalSource;
-use afkd_engine::log::{stdio_sink, CapturedOutput, LogSink, LogStream, StampingSink};
+use afkd_engine::log::{stdio_sink, CapturedOutput, JsonSink, LogSink, LogStream, StampingSink};
 use afkd_engine::logclock::LogClock;
+use afkd_engine::narrate::NarrationLevel;
 use afkd_engine::payload::Payload;
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::report::{ReportHandle, Reporter};
@@ -37,7 +41,7 @@ use afkd_system::{
 };
 
 use crate::factories::{self, build_worker_router, ProviderRegistry};
-use crate::{bwrap_available, checked_sandbox_registry, resolved_agents, skill_prep_at};
+use crate::{bwrap_available, checked_sandbox_registry, resolved_agents, skill_prep_at, LogFormat};
 use afkd_plugin_host::plugincall::{PluginCallAdapter, ProviderSettings};
 
 /// The temp-dir leaf a script's scratch dirs live under, one dir per script by its stem.
@@ -66,9 +70,21 @@ pub enum ScriptEnd {
     },
 }
 
+/// What a script run writes on stderr beside the script's own output: which narration lines,
+/// and in which form.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScriptOutput {
+    /// Whether every step and an agent's live output are narrated (`-v`), or only what went
+    /// wrong.
+    pub verbose: bool,
+    /// The form of each narration line: the console's, or one JSON record per line.
+    pub format: LogFormat,
+}
+
 /// Runs the script `config`, loaded from `path`, once with `args`, in the process's current
-/// directory. An interrupt stops it as a service stop does: the running step's groups are
-/// signalled and its `with` scopes tear down. Its daemon calls go out through `dialer`.
+/// directory, narrating on stderr as `output` says. An interrupt stops it as a service stop
+/// does: the running step's groups are signalled and its `with` scopes tear down. Its daemon
+/// calls go out through `dialer`.
 ///
 /// # Errors
 ///
@@ -77,6 +93,7 @@ pub fn run_script(
     config: &Config,
     path: &Path,
     args: Vec<String>,
+    output: ScriptOutput,
     providers: &ProviderRegistry,
     dialer: Arc<dyn DaemonDialer>,
 ) -> Result<ScriptEnd, ConfigError> {
@@ -104,13 +121,37 @@ pub fn run_script(
             .unwrap_or_default(),
     );
 
-    let prefix = LinePrefix::plain(&stem);
-    let narration: Arc<dyn LogSink> = Arc::new(StampingSink::new(clock, stdio_sink()));
+    // Every narration line goes to stderr, since stdout is the script's own. A JSON record
+    // names the script in its `service` field, so its message carries no `[name]` label, as
+    // the daemon's records do; an agent's live text keeps its origin in the `stream` field.
+    let (prefix, narration, live): (LinePrefix, Arc<dyn LogSink>, Arc<dyn LogSink>) =
+        match output.format {
+            LogFormat::Console => {
+                let narration: Arc<dyn LogSink> = Arc::new(StampingSink::new(clock, stdio_sink()));
+                // The workers stream an agent's text on stdout.
+                let live = Arc::new(ToStderr(Arc::clone(&narration)));
+                (LinePrefix::plain(&stem), narration, live)
+            }
+            LogFormat::Json => {
+                let narration: Arc<dyn LogSink> = Arc::new(JsonSink::with_sink(
+                    &stem,
+                    clock,
+                    Arc::new(ToStderr(stdio_sink())),
+                ));
+                (LinePrefix::empty(), Arc::clone(&narration), narration)
+            }
+        };
+    let level = if output.verbose {
+        NarrationLevel::Every
+    } else {
+        NarrationLevel::Failures
+    };
     let channel = |sink: Arc<dyn LogSink>| CapturedOutput {
         sink,
         prefix: Arc::from(prefix.as_bytes()),
         // The interpreter stamps each send's own node onto the clone it hands over.
         node: None,
+        level,
     };
     let provider_settings = ProviderSettings::new(factories::provider_settings(providers, config));
     let runner = ServiceRunner::new(
@@ -136,8 +177,9 @@ pub fn run_script(
     .with_sink(Arc::clone(&narration))
     .with_output_sink(Arc::new(TerminalSink))
     .with_untagged_output()
-    // The workers stream an agent's text on stdout, which is the script's own.
-    .with_worker_capture(Some(channel(Arc::new(ToStderr(Arc::clone(&narration))))))
+    // An agent's live output is narration: streamed with `-v`, and drained unseen without,
+    // where an agent that does not finish still says why on stderr.
+    .with_worker_capture(output.verbose.then(|| channel(live)))
     .with_narration(Some(channel(narration)))
     .with_worktree_namespace(&stem)
     .with_secrets(config.secrets.clone());

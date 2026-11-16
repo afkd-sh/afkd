@@ -3429,7 +3429,7 @@ main :: proc(args: list[str]) {
 ```
 
 - `main` takes nothing, `main :: proc()`, or its arguments, `main :: proc(args: list[str])`. It never takes the run.
-- `args` is every word after the file's path, as typed, flags included. A script whose `main` takes nothing refuses any: `afkd hello.afk x` exits 1 before its first line, with `afkd: hello.afk takes no arguments, given 1`.
+- `args` is every word after the file's path, as typed, flags included, so `afkd do_something.afk -v` hands `main` the `-v`. A script whose `main` takes nothing refuses any: `afkd hello.afk x` exits 1 before its first line, with `afkd: hello.afk takes no arguments, given 1`.
 - `$AFKD_SCRATCH_DIR` is a fresh directory for this run, as in a service, which every command and agent sees. It is removed when `main` returns, and kept when the script fails.
 - The file may declare services too. Run by hand, it still runs as a script: each service is skipped, which `afkd lint` reports. Loaded by the daemon, by `afkd validate` or by `afkd reload`, the same file is a daemon config: its services load, and `main` is a proc nobody calls.
 
@@ -3443,7 +3443,8 @@ afkd do_something.afk feature/x
 
 Or make it executable, `chmod +x do_something.afk`, and run `./do_something.afk feature/x`: the `#!` line does the same.
 
-- The commands' output goes to the terminal as from a shell. afkd's own lines, and the agent's live output, go to stderr.
+- The commands' output goes to the terminal as from a shell, so stdout holds only what the script prints. afkd writes on stderr only what went wrong: a command or a call that failed, and the error a failed run ends with.
+- `afkd -v do_something.afk feature/x` adds afkd's narration on stderr: each step the run takes, and the agent's live output as it works. `--log-format json` before the path writes each of afkd's lines as a JSON record instead.
 - The current directory is where you ran it, so `git.worktree` checks the branch out of that repository.
 - Ctrl-C stops it: the running command is stopped, the worktree is removed, and it exits with 130.
 
@@ -3451,7 +3452,6 @@ Run without a branch, it fails at its first line, exits 1, and says where its sc
 
 ```text
 $ afkd do_something.afk
-261023 11:33:40.555 [do_something] [fail] do_something.afk:11: usage: do_something.afk <branch>
 afkd: do_something.afk:11: usage: do_something.afk <branch>
 afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```

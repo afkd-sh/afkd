@@ -223,21 +223,63 @@ pub(crate) fn parse(words: Vec<OsString>) -> Result<Route> {
     parse_from(lexopt::Parser::from_args(words))
 }
 
-/// The script run `words` would be, when the first names a file (ADR-0029, amended
-/// 2026-10-23): it is not a flag, an `@` word or a command word, which is the shape a `#!`
-/// line gives. Its path, and every later word verbatim, flags included, as its arguments.
-/// Whether the file is a script is the caller's to ask.
-pub(crate) fn script_candidate(words: &[OsString]) -> Option<(String, Vec<String>)> {
-    let (first, rest) = words.split_first()?;
-    let path = first.to_string_lossy().into_owned();
+/// A script run as typed: the options before its path, the path, and the script's own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScriptCall {
+    /// The script's path, as typed.
+    pub(crate) path: String,
+    /// Every word after the path, verbatim, flags included.
+    pub(crate) args: Vec<String>,
+    /// Whether `-v` or `--verbose` came before the path: every step is narrated on stderr.
+    pub(crate) verbose: bool,
+    /// Whether `--log-format json` came before the path: the narration is JSON records.
+    pub(crate) json: bool,
+}
+
+/// The script run `words` would be, when they name a file after a script's own options
+/// (ADR-0029, as amended 2026-10-23 and 2026-11-16). The options are `-v` or `--verbose`, and
+/// `--log-format` with `console` or `json`, attached by `=` or as the next word, each at most
+/// once and in any order. The path is the first other word, which is not a flag, an `@` word
+/// or a command word, the shape a `#!` line gives, and every later word is the script's own,
+/// verbatim, flags included. Any other word before the path leaves `words` to [`parse`],
+/// which refuses it. Whether the file is a script is the caller's to ask.
+pub(crate) fn script_candidate(words: &[OsString]) -> Option<ScriptCall> {
+    let mut words = words.iter().map(|word| word.to_string_lossy().into_owned());
+    let mut verbose = false;
+    let mut json = None;
+    let path = loop {
+        let word = words.next()?;
+        if matches!(word.as_str(), "-v" | "--verbose") && !verbose {
+            verbose = true;
+        } else if word == "--log-format" && json.is_none() {
+            json = Some(log_format_is_json(&words.next()?)?);
+        } else if let Some(value) = word
+            .strip_prefix("--log-format=")
+            .filter(|_| json.is_none())
+        {
+            json = Some(log_format_is_json(value)?);
+        } else {
+            break word;
+        }
+    };
     if path.starts_with(['-', '@']) || command_word(&path).is_some() {
         return None;
     }
-    let args = rest
-        .iter()
-        .map(|word| word.to_string_lossy().into_owned())
-        .collect();
-    Some((path, args))
+    Some(ScriptCall {
+        path,
+        args: words.collect(),
+        verbose,
+        json: json.unwrap_or(false),
+    })
+}
+
+/// Whether a `--log-format` value asks for JSON: `None` for a value that is neither format.
+fn log_format_is_json(value: &str) -> Option<bool> {
+    match value {
+        "json" => Some(true),
+        "console" => Some(false),
+        _ => None,
+    }
 }
 
 fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
@@ -274,6 +316,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let mut dry_run_seen = false;
     let mut nightly_seen = false;
     let mut stable_seen = false;
+    // `-v` or `--verbose`, always refused here, since a script's options never reach this.
+    let mut verbose_seen = false;
     let mut unrecognized: Vec<String> = Vec::new();
 
     loop {
@@ -304,13 +348,12 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 // on the error: lexopt's error would become the unexpected-error banner
                 // (exit 1), not a usage refusal (exit 2).
                 if let Ok(value) = parser.value() {
-                    match value.to_string_lossy().as_ref() {
-                        "json" => json = true,
-                        "console" => json = false,
-                        other => {
-                            unrecognized.push(format!("--log-format={other}"));
-                            log_format_seen = None;
-                        }
+                    let value = value.to_string_lossy();
+                    if let Some(is_json) = log_format_is_json(&value) {
+                        json = is_json;
+                    } else {
+                        unrecognized.push(format!("--log-format={value}"));
+                        log_format_seen = None;
                     }
                 } else {
                     unrecognized.push("--log-format".to_owned());
@@ -318,6 +361,19 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 }
             }
             Long("managed") => managed |= bare(&mut parser, "--managed", &mut unrecognized),
+            // A script's option, which [`script_candidate`] takes before its path: reaching
+            // here, it stands beside no script it could belong to, so it is refused by the word
+            // as typed, with a hint.
+            Short('v') => {
+                unrecognized.push("-v".to_owned());
+                verbose_seen = true;
+            }
+            Long("verbose") => {
+                if bare(&mut parser, "--verbose", &mut unrecognized) {
+                    unrecognized.push("--verbose".to_owned());
+                }
+                verbose_seen = true;
+            }
             Long("install") => {
                 // A second `--install` is refused by name; a missing file is the usage
                 // refusal [`Route::InstallFile`] carries, with no `?` for the same reason as
@@ -561,7 +617,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     }
 
     if !unrecognized.is_empty() {
-        let hint = host_local.or(stdin_alone).or(cloud_action).or(one_channel);
+        let script_option =
+            verbose_seen.then_some("-v belongs to a script: afkd -v FILE [ARGS...]");
+        let hint = host_local
+            .or(stdin_alone)
+            .or(cloud_action)
+            .or(one_channel)
+            .or(script_option);
         return Ok(match hint {
             Some(hint) => Route::Unrecognized {
                 words: unrecognized,
@@ -714,26 +776,44 @@ mod tests {
         args.iter().map(OsString::from).collect()
     }
 
+    /// The script call of `path` with `args`, `verbose` and `json`.
+    fn call(path: &str, args: &[&str], verbose: bool, json: bool) -> ScriptCall {
+        ScriptCall {
+            path: path.to_owned(),
+            args: args.iter().map(|&arg| arg.to_owned()).collect(),
+            verbose,
+            json,
+        }
+    }
+
     #[test]
     fn script_candidate_takes_only_a_leading_path() {
         // The first word names the file, the shape a `#!` line gives; every later word is
-        // the script's own, verbatim, flags, targets and an empty word included.
-        let tail = ["a", "--b", "-c", "@x", "", "日本 語"];
+        // the script's own, verbatim, flags, targets, its own `-v` and an empty word included.
+        let tail = [
+            "a",
+            "--b",
+            "-c",
+            "@x",
+            "",
+            "日本 語",
+            "-v",
+            "--log-format=json",
+        ];
         let mut typed = vec!["s.afk"];
         typed.extend(tail);
         assert_eq!(
             script_candidate(&words(&typed)),
-            Some(("s.afk".into(), tail.map(String::from).to_vec()))
+            Some(call("s.afk", &tail, false, false))
         );
         assert_eq!(
             script_candidate(&words(&["./validate", "x"])),
-            Some(("./validate".into(), vec!["x".into()]))
+            Some(call("./validate", &["x"], false, false))
         );
-        // Anything before the path, or no path, is the routes these words take as typed.
+        // Any other word before the path, or no path, is the routes these words take as typed.
         for typed in [
             &[][..],
             &["--managed", "s.afk", "x"],
-            &["--log-format=json", "s.afk"],
             &["@orion", "s.afk"],
             &["-", "s.afk"],
             &["--", "s.afk"],
@@ -1236,6 +1316,7 @@ mod tests {
         const STDIN: &str = "stdin is formatted alone: afkd fmt -";
         const LINT: &str = "lint reads this host's own files: run it on that host instead";
         const ONE_CHANNEL: &str = "self-update moves to one channel: --nightly or --stable";
+        const VERBOSE: &str = "-v belongs to a script: afkd -v FILE [ARGS...]";
         let rows: Vec<(&[&str], Route)> = vec![
             // Unknown switches — `-i` among them since ADR-0060 removed it — and a surplus
             // value refuse, even beside valid words. Only the first bare value is a command
@@ -1401,9 +1482,92 @@ mod tests {
             (&["--log-format", "json", "--install", "a.afk"], refused(&["--log-format"])),
             (&["@h", "--install", "a.afk"], refused(&["@h"])),
             (&["--install", "a.afk", "--install", "b.afk"], refused(&["--install"])),
+            // `-v` belongs to a script, which never reaches this parse: anywhere here it is
+            // refused by the word as typed, with the spelling, a misused target's rule first.
+            (&["-v"], hinted(&["-v"], VERBOSE)),
+            (&["--verbose"], hinted(&["--verbose"], VERBOSE)),
+            (&["-v", "validate", "x.afk"], hinted(&["-v"], VERBOSE)),
+            (&["status", "--verbose"], hinted(&["--verbose"], VERBOSE)),
+            (&["-v", "daemon.afk"], hinted(&["-v"], VERBOSE)),
+            (&["-v", "--help"], hinted(&["-v"], VERBOSE)),
+            (&["-v", "--verbose"], hinted(&["-v", "--verbose"], VERBOSE)),
+            (&["-v=1"], hinted(&["-v=1"], VERBOSE)),
+            (&["--verbose=日本"], hinted(&["--verbose=日本"], VERBOSE)),
+            (&["-hv"], hinted(&["-v"], VERBOSE)),
+            (&["-v", "--managed", "s.afk"], hinted(&["-v"], VERBOSE)),
+            (&["@orion", "-v", "lint"], hinted(&["-v", "@orion"], LINT)),
         ];
         for (argv, want) in rows {
             assert_eq!(route(argv), want, "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn a_scripts_options_come_before_its_path() {
+        // `-v` or `--verbose`, and `--log-format` in either spelling, each once and in any
+        // order, then the path; a word after the path is the script's, however it reads.
+        let rows: Vec<(&[&str], ScriptCall)> = vec![
+            (&["-v", "s.afk"], call("s.afk", &[], true, false)),
+            (
+                &["--verbose", "s.afk", "a"],
+                call("s.afk", &["a"], true, false),
+            ),
+            (
+                &["--log-format", "json", "s.afk"],
+                call("s.afk", &[], false, true),
+            ),
+            (
+                &["--log-format=json", "s.afk"],
+                call("s.afk", &[], false, true),
+            ),
+            (
+                &["--log-format", "console", "s.afk"],
+                call("s.afk", &[], false, false),
+            ),
+            (
+                &["--log-format=console", "-v", "s.afk"],
+                call("s.afk", &[], true, false),
+            ),
+            (
+                &["-v", "--log-format=json", "s.afk", "-v", "--verbose"],
+                call("s.afk", &["-v", "--verbose"], true, true),
+            ),
+            (
+                &[
+                    "--log-format",
+                    "json",
+                    "--verbose",
+                    "./日本 語.afk",
+                    "",
+                    "@x",
+                ],
+                call("./日本 語.afk", &["", "@x"], true, true),
+            ),
+        ];
+        for (argv, want) in rows {
+            assert_eq!(script_candidate(&words(argv)), Some(want), "{argv:?}");
+        }
+        // Any other word before the path, a repeated option or a format afkd has not got
+        // leaves the words to the parse, which refuses them.
+        for typed in [
+            &["-v"][..],
+            &["-v", "-v", "s.afk"],
+            &["-v", "--verbose", "s.afk"],
+            &["--log-format=json", "--log-format", "json", "s.afk"],
+            &["--log-format=yaml", "s.afk"],
+            &["--log-format", "s.afk"],
+            &["--log-format"],
+            &["-v", "--managed", "s.afk"],
+            &["-v", "@orion", "s.afk"],
+            &["-v", "validate", "s.afk"],
+            &["-v", "--", "s.afk"],
+            &["-v", "-", "s.afk"],
+            &["-vh", "s.afk"],
+            &["-v=1", "s.afk"],
+            &["--verbose=1", "s.afk"],
+            &["--log-format=json", "-x", "s.afk"],
+        ] {
+            assert_eq!(script_candidate(&words(typed)), None, "{typed:?}");
         }
     }
 }

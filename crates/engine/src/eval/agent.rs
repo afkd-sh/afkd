@@ -792,6 +792,7 @@ mod tests {
             sink: Arc::clone(&captured) as Arc<dyn LogSink>,
             prefix: Arc::from(&b"[svc] "[..]),
             node: None,
+            level: narrate::NarrationLevel::Every,
         }));
         let sent = p
             .interp_with(&SlowWorker)
@@ -926,6 +927,7 @@ mod tests {
             sink: crate::log::stdio_sink(),
             prefix: Arc::from(&b"[svc] "[..]),
             node: None,
+            level: narrate::NarrationLevel::Every,
         });
         p.interp_with(&worker)
             .send("planner", "plan".into(), None, None, None, &c.with_node(7));

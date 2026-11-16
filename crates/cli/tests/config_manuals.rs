@@ -5024,6 +5024,9 @@ fn every_option_the_cli_pages_name_is_accepted() {
     // beside it, so the probe hands such a flag its owning command words first, and its own
     // value, if it takes one, in place of the trailing value: `self-uninstall` and
     // `self-update` refuse any positional at all, and `cloud join` any beyond its action word.
+    // A script's own option comes before its path, so the probe runs it before a script,
+    // which must run.
+    const SCRIPT_SCOPED_FLAGS: &[&str] = &["-v", "--verbose"];
     const COMMAND_SCOPED_FLAGS: &[(&str, &[&str], Option<&str>)] = &[
         ("--abandon", &["stop"], None),
         ("--check", &["fmt"], None),
@@ -5035,7 +5038,15 @@ fn every_option_the_cli_pages_name_is_accepted() {
         ("--key", &["cloud", "join"], Some("afk_join_probe")),
     ];
     let dir = dir_with_config(NEUTRAL);
+    let script = dir.path().join("probe.afk");
+    std::fs::write(&script, "main :: proc() {\n}\n").expect("write the probe script");
+    let script = script.to_str().expect("a UTF-8 script path");
     let probe = |flag: &str| {
+        if SCRIPT_SCOPED_FLAGS.contains(&flag) {
+            return run_subcommand_args(dir.path(), &[flag, script])
+                .status
+                .code();
+        }
         let scoped = COMMAND_SCOPED_FLAGS
             .iter()
             .find(|(scoped, _, _)| *scoped == flag);
@@ -5083,6 +5094,15 @@ fn every_option_the_cli_pages_name_is_accepted() {
             "`{scoped}` without its command must refuse"
         );
     }
+    for scoped in SCRIPT_SCOPED_FLAGS {
+        assert_eq!(
+            run_subcommand_args(dir.path(), &["--help", scoped, PROBE_VALUE])
+                .status
+                .code(),
+            Some(2),
+            "`{scoped}` without a script must refuse"
+        );
+    }
 
     let mut names = BTreeSet::new();
     for (name, doc) in CLI_PAGES {
@@ -5101,6 +5121,7 @@ fn every_option_the_cli_pages_name_is_accepted() {
         "--log-format",
         "--managed",
         "--abandon",
+        "--verbose",
         "--help",
         "--version",
     ] {

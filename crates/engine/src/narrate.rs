@@ -1,9 +1,33 @@
-//! The format of a service log's tagged narration lines. The interpreter, the shell
-//! command runner and the worktree adapter each narrate around their own spawns, so the
-//! format lives here, below all three, to keep the tag column and duration form
-//! byte-identical. Format only: no sink, and no time measured.
+//! The format of a service log's tagged narration lines, and which of them a channel shows.
+//! The interpreter, the shell command runner and the worktree adapter each narrate around
+//! their own spawns, so the format and the [`NarrationLevel`] live here, below all three, to
+//! keep the tag column and duration form byte-identical and the three agreed on what a quiet
+//! channel shows. No sink, and no time measured.
 
 use std::time::Duration;
+
+/// Which of its narration lines a channel shows, decided by each line's tag.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NarrationLevel {
+    /// Every line: a service's log, and a script run with `-v`.
+    #[default]
+    Every,
+    /// Only what went wrong: an `ERR` or `SIG` line, and the `wf` line that says an agent ran
+    /// past its deadline, the cause of the `SIG` after it. A script run without `-v`, whose
+    /// failed run ends with its own reason, so its `fail` line is not shown twice.
+    Failures,
+}
+
+impl NarrationLevel {
+    /// Whether a line tagged `tag_label` (`RUN`, `ERR`, …) is shown at this level.
+    #[must_use]
+    pub fn shows(self, tag_label: &str) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Failures => matches!(tag_label, "ERR" | "SIG" | "wf"),
+        }
+    }
+}
 
 /// Renders `label` as its natural-width tag, `[RUN]`, `[OK]`, with no padding (ADR-0042).
 #[must_use]
@@ -64,6 +88,40 @@ mod tests {
         for label in ["RUN", "OK", "ERR", "SIG", "wf", "sbox", "wt", "if", "fail"] {
             assert_eq!(tag(label).len(), label.len() + 2, "{label}");
         }
+    }
+
+    /// Every tag is shown at `Every`; `Failures` shows only the lines that say what went
+    /// wrong, the deadline's `wf` with them, and hides the steps that went well and the run's
+    /// closing `fail`, which a script prints as its own last line.
+    #[test]
+    fn a_level_shows_the_tags_it_names() {
+        let shown = ["ERR", "SIG", "wf"];
+        let hidden = [
+            "RUN", "OK", "BG", "fail", "queue", "lock", "wt", "sbox", "if",
+        ];
+        for label in shown.iter().chain(&hidden) {
+            assert!(NarrationLevel::Every.shows(label), "Every hides {label}");
+        }
+        for label in shown {
+            assert!(
+                NarrationLevel::Failures.shows(label),
+                "Failures hides {label}"
+            );
+        }
+        for label in hidden {
+            assert!(
+                !NarrationLevel::Failures.shows(label),
+                "Failures shows {label}"
+            );
+        }
+        // A tag is matched whole and case and all.
+        for label in ["err", "ERRR", "[ERR]", "", "Sig"] {
+            assert!(
+                !NarrationLevel::Failures.shows(label),
+                "Failures shows {label:?}"
+            );
+        }
+        assert_eq!(NarrationLevel::default(), NarrationLevel::Every);
     }
 
     /// A duration renders in the largest unit that keeps the number small.

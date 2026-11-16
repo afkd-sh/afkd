@@ -161,6 +161,7 @@ mod tests {
                 sink: Arc::clone(&captured) as Arc<dyn LogSink>,
                 prefix: Arc::from(&b"[groom] "[..]),
                 node: None,
+                level: afkd_engine::narrate::NarrationLevel::Every,
             }),
             ..WorkerTask::new("レビュアー", "claude", "review the diff", dir.path())
         };

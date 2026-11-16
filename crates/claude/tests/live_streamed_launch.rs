@@ -44,6 +44,7 @@ fn a_message_delivered_mid_run_changes_what_the_live_agent_does() {
             sink: Arc::clone(&sink) as Arc<dyn LogSink>,
             prefix: Arc::from(b"[live] ".as_slice()),
             node: None,
+            level: afkd_engine::narrate::NarrationLevel::Every,
         }),
         ..WorkerTask::new(
             "planner",

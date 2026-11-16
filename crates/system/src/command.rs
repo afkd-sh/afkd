@@ -14,6 +14,7 @@ use afkd_engine::command::{
 };
 use afkd_engine::context::RunContext;
 use afkd_engine::log::{stdio_sink, LogSink, LogStream, MaskedSink};
+use afkd_engine::narrate::NarrationLevel;
 use afkd_engine::trace::OutSize;
 
 use crate::cgroup::OomKill;
@@ -41,6 +42,9 @@ pub struct ShellCommandRunner {
     /// Whether the child's lines go out bare, with no service or source tag: a script's
     /// commands write to its terminal as they would from a shell.
     untagged: bool,
+    /// Which of its narration lines this runner writes: the service's narration channel's
+    /// level, so the three narrators agree on what a quiet channel shows.
+    level: NarrationLevel,
 }
 
 impl std::fmt::Debug for ShellCommandRunner {
@@ -50,6 +54,7 @@ impl std::fmt::Debug for ShellCommandRunner {
             .field("prefix", &self.prefix)
             .field("kill_grace", &self.kill_grace)
             .field("untagged", &self.untagged)
+            .field("level", &self.level)
             .finish_non_exhaustive()
     }
 }
@@ -65,6 +70,7 @@ impl ShellCommandRunner {
             output_sink: None,
             kill_grace: SH_KILL_GRACE,
             untagged: false,
+            level: NarrationLevel::Every,
         }
     }
 
@@ -92,12 +98,24 @@ impl ShellCommandRunner {
         self
     }
 
+    /// Writes only the narration lines `level` shows; the child's output is written whatever
+    /// the level.
+    #[must_use]
+    pub fn with_narration_level(mut self, level: NarrationLevel) -> Self {
+        self.level = level;
+        self
+    }
+
     /// Narrates one tagged line into this service's log, through the same prefix and sink as
     /// the child's output, on `Stderr` so it stays distinct from the command's stdout. Two
     /// bounded lines per step cannot flood the ring, and the tag format is shared with the
     /// interpreter's and the worktree adapter's. Each secret `ctx`'s run holds shows as
-    /// `***`, though the command itself ran with it.
+    /// `***`, though the command itself ran with it. A tag the runner's level hides writes
+    /// nothing.
     fn narrate(&self, tag_label: &str, text: &str, ctx: &RunContext) {
+        if !self.level.shows(tag_label) {
+            return;
+        }
         let line = format!(
             "{} {}\n",
             afkd_engine::narrate::tag(tag_label),
@@ -670,6 +688,51 @@ mod tests {
                 .iter()
                 .any(|(_, l)| l.contains("[RUN]") && l.contains("run_cmd:")),
             "the `[RUN]` narration stayed on the narrate sink: {narrate:?}",
+        );
+    }
+
+    #[test]
+    fn a_failures_level_narrates_only_a_command_that_went_wrong() {
+        // A script without `-v`: a command that passes narrates nothing, one that fails
+        // narrates its `[ERR]` record whole, a multi-line command's every line included,
+        // and each command's own output reaches the output sink either way.
+        let dir = TempDir::new().unwrap();
+        let narrate = RecordingSink::shared();
+        let output = RecordingSink::shared();
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
+            .with_sink(Arc::clone(&narrate) as Arc<dyn LogSink>)
+            .with_output_sink(Arc::clone(&output) as Arc<dyn LogSink>)
+            .with_untagged_output()
+            .with_narration_level(NarrationLevel::Failures);
+        let ctx = ctx_in(&dir);
+        assert!(runner
+            .run("printf '%s\\n' 日本", None, &ctx)
+            .status
+            .succeeded());
+        assert_eq!(
+            narrate.stream_texts(),
+            [],
+            "a command that passes narrates nothing"
+        );
+
+        let failing = "printf '%s\\n' ✓\nexit 3";
+        assert!(!runner.run(failing, None, &ctx).status.succeeded());
+        let lines = narrate.stream_texts();
+        let [(stream, record)] = &lines[..] else {
+            panic!("one record for the failed command: {lines:?}");
+        };
+        assert_eq!(*stream, LogStream::Stderr, "{record}");
+        assert!(
+            record.starts_with("[svc] [ERR] run_cmd: printf '%s\\n' ✓\nexit 3 (exit 3, ")
+                && record.ends_with(")\n"),
+            "{record:?}"
+        );
+        assert_eq!(
+            output.stream_texts(),
+            [
+                (LogStream::Stdout, "日本\n".to_owned()),
+                (LogStream::Stdout, "✓\n".to_owned()),
+            ]
         );
     }
 

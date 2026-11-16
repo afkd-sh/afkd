@@ -6,8 +6,6 @@ use std::time::Duration;
 
 use super::{Interpreter, Usage};
 use crate::context::RunContext;
-use crate::log::LogStream;
-use crate::narrate;
 use crate::signal::Signal;
 use crate::trace::{NodeKind, NodeStatus};
 
@@ -128,14 +126,12 @@ impl Interpreter<'_> {
         (flow, elapsed)
     }
 
-    /// Emits one afkd-narrated line, the aligned tag then `text`, on the run's narration
-    /// channel; a no-op without one. Narration rides stderr and is never indented.
+    /// Emits one afkd-narrated line, the tag then `text`, on the run's narration channel; a
+    /// no-op without one, or when the channel's level hides the tag. Narration rides stderr
+    /// and is never indented.
     pub(super) fn narrate(ctx: &RunContext, tag_label: &str, text: &str) {
         if let Some(narration) = &ctx.narration {
-            narration.emit(
-                LogStream::Stderr,
-                &format!("{} {text}", narrate::tag(tag_label)),
-            );
+            narration.narrate(tag_label, text);
         }
     }
 }

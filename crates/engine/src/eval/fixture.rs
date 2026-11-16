@@ -118,6 +118,7 @@ impl Parts {
             sink: Arc::clone(&captured) as Arc<dyn LogSink>,
             prefix: Arc::from(&b"[svc] "[..]),
             node: None,
+            level: crate::narrate::NarrationLevel::Every,
         }));
         f(&self.interp(), &c);
         captured.trimmed()

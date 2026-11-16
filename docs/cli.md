@@ -22,7 +22,7 @@ run; this page is the reference.
 | Invocation | Takes | What it does |
 |---|---|---|
 | `afkd [PATH]` | an optional config path | Supervises the services, headlessly. The default action, and the only mode that seeds a missing config. |
-| `afkd FILE [ARGS...]` | a script, then its arguments | Runs a script once, in the foreground, with no daemon: a `.afk` file with a `main` proc. Any service it declares is skipped, and `afkd lint` names it. |
+| `afkd FILE [ARGS...]` | a script, then its arguments | Runs a script once, in the foreground, with no daemon: a `.afk` file with a `main` proc. Stdout is what the script prints and stderr only what went wrong; `-v` before the path adds afkd's narration. Any service it declares is skipped, and `afkd lint` names it. |
 | `afkd --install FILE` | one `.afk` file | Copies the file into the daemon's config folder, validates the config with it there, reloads a running daemon and starts the file's services. |
 | `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No agents. With an `@host` target, asks that daemon whether the config on *its* disk still loads — the dry run a reload is not. |
 | `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
@@ -130,7 +130,7 @@ log, and one directory per run.
 ### `afkd FILE [ARGS...]` — run a script
 
 A script is a `.afk` file that declares a `main` proc. When the first word on the
-command line names one, afkd loads that file alone and runs its `main` once, in the
+command line names one, after `-v` or `--log-format` if either is given, afkd loads that file alone and runs its `main` once, in the
 foreground, in the current directory, then exits. A file that also declares services
 still runs this way: each service is skipped, and nothing is printed about it: `afkd lint`
 reports each one as `skipped-service`. Loaded by the daemon or by `afkd validate`, the same file is a daemon config, and its `main` is
@@ -161,29 +161,37 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 ```
 
 - **Arguments.** Every word after the path reaches `main`'s `args` verbatim, including
-  words afkd would otherwise read as its own options or a target. So only the path
-  may come first: with an option before it, the line is the supervising mode's, which
-  refuses a script with exit `2` and the line to type instead. A script whose `main`
-  takes nothing, `main :: proc()`, refuses any word after its path: it exits `1` before
-  its first line with `afkd: <file> takes no arguments, given <n>`.
+  words afkd would otherwise read as its own options or a target, `-v` among them. So
+  only the script's own options, `-v` and `--log-format`, may come before the path: with
+  any other word before it, the line is the supervising mode's, which refuses a script
+  with exit `2` and the line to type instead. A script whose `main` takes nothing,
+  `main :: proc()`, refuses any word after its path: it exits `1` before its first line
+  with `afkd: <file> takes no arguments, given <n>`.
 - **The `#!` line.** Executing the file runs `afkd FILE ARGS...`, so a script with
   `#!/usr/bin/env afkd` as its first line and its execute bit set runs on its own.
-- **Output.** The commands write to the terminal as from a shell. afkd's narration, and
-  an agent's live output, go to stderr in the supervising mode's format.
+- **Output.** The commands write to the terminal as from a shell, so stdout holds only
+  what the script prints. On stderr afkd writes only what went wrong: a failed or refused
+  call's `[ERR]` or `[SIG]` line, and before an agent's `[SIG]` the `[wf]` line naming
+  the deadline it ran past; an agent's own stderr when it did not finish; and the error
+  a failed run ends with. `-v` (`--verbose`) adds afkd's narration, each step the run
+  takes and an agent's live output, in the supervising mode's format.
+  `--log-format json` writes each of those lines as one JSON object,
+  `{"ts","service","stream","message"}`, with the script's name as its `service`; the
+  closing `afkd:` lines stay plain text.
 - **The scratch directory.** Each run gets a fresh one under the system's temp
   directory, `afkd/scripts/<script name>/<run id>`, which every command and agent sees
   as `$AFKD_SCRATCH_DIR`. It is removed when the script returns, and kept when it
   fails, its path printed last.
 - **Exit codes.** `0` when `main` returns; `1` when the run fails, when it is given
   arguments its `main` does not take, or when the file does not load, which prints
-  exactly what `afkd validate` prints for it; `130` on `Ctrl-C`,
-  after the running command is stopped and every open `with` scope has torn down.
+  what `afkd validate` prints for it, all of it on stderr, its verdict line too; `130`
+  on `Ctrl-C`, after the running command is stopped and every open `with` scope has
+  torn down.
 
 Run with no branch, the script above fails at its first line:
 
 ```text
 $ afkd do_something.afk
-261023 11:33:40.555 [do_something] [fail] do_something.afk:11: usage: do_something.afk <branch>
 afkd: do_something.afk:11: usage: do_something.afk <branch>
 afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```
@@ -248,8 +256,9 @@ but may be a mistake, such as a model afkd does not know or `day 31`, is a guess
 code.
 
 Findings go to stderr and the verdict to stdout, so a script can keep the two
-apart. Unknown keys are rejected with a "did you mean …?" hint rather than
-silently ignored. Exit `0` when valid, `1` when not.
+apart. A script run that does not load prints the same card all on stderr, since its
+stdout is what the script prints. Unknown keys are rejected with a "did you mean …?"
+hint rather than silently ignored. Exit `0` when valid, `1` when not.
 
 ```sh
 afkd @orion validate
@@ -1910,7 +1919,8 @@ WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 | Option | Where | What it does |
 |---|---|---|
 | `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `lint`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `self-update`, `cloud`, `trace`, `tool-proxy`, or the bare run — it is unrecognised input. The four verbs that read and write this host's own plugins root, `plugins`, `install`, `update` and `uninstall`, then `lint`, which reads this host's config files, `self-uninstall` and `self-update`, and `cloud`, which joins this machine to an organization, say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
-| `--log-format console\|json` | the bare run, `afkd validate`, `afkd doctor` and `afkd lint` | For the run, the format of afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate`, `doctor` and `lint`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
+| `-v`, `--verbose` | a script, before its path | Narrates each step of the script's run on stderr, in the supervising mode's format, with an agent's live output. Without it, stderr holds only what went wrong: [Output](#afkd-file-args--run-a-script). |
+| `--log-format console\|json` | the bare run, a script before its path, `afkd validate`, `afkd doctor` and `afkd lint` | For the run, the format of afkd's **own** records — the console stream and the daemon log. For a script, the format of afkd's lines on stderr, its narration and what went wrong; stdout stays the script's own. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate`, `doctor` and `lint`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
 | `--install FILE` | alone | Copies a `.afk` file into the daemon's config folder and hands it to a running daemon: [`afkd --install FILE`](#afkd---install-file--hand-a-files-services-to-the-daemon). Beside a command word, a config path, a target or another run option it is unrecognised input. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
@@ -1921,8 +1931,8 @@ WezTerm, Windows Terminal) and square ends elsewhere, eight columns in all.
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
 | `-V`, `--version` | anywhere | Prints the version string and exits `0`: `0.2.600`, or on a nightly release binary `0.2.600 (nightly <commit>)` with the full commit hash it was built from. |
 
-`--managed` is run-only, `--log-format` belongs to the run, `validate`, `doctor` and `lint`,
-`--check` to `fmt`, `--key` to `cloud join`, `--yes`, `--config` and `--dry-run` to
+`--managed` is run-only, `--log-format` belongs to the run, a script, `validate`, `doctor`
+and `lint`, `-v` to a script, `--check` to `fmt`, `--key` to `cloud join`, `--yes`, `--config` and `--dry-run` to
 `self-uninstall`, and `--nightly` and `--stable` to `self-update`:
 given alongside any other command word they are unrecognised input, refused by name. Any unknown switch, or a switch given a value it does not take (`--managed=1`), is refused the same way,
 even when the rest of the invocation is valid:
@@ -2034,7 +2044,7 @@ prints that transcript where you can see it.
 |---|---|
 | `0` | Success — a script whose `main` returned, a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, a `self-update` that replaced the binary or found it already the newest, or a run that drained gracefully. |
 | `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a tool server could not be reached, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a `self-update` refused (a source build, a package manager's binary, a directory it cannot write) or one whose download could not be fetched, matched its checksum or ran, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, a `lint` that found a rule broken, a `cloud` join or leave that was refused or failed, a server `cloud` could not reach or that removed this machine, a run or a reload on a machine whose credential file cannot be read, or an unexpected fault escaped. |
-| `2` | Usage error — a script after an option, an unknown switch or one given a value it does not take, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a `tool-proxy` with no socket, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, a config path given to the run on a machine joined to an organization, an action word `cloud` does not take, `--key` beside anything but `cloud join`, a `self-update` given both `--nightly` and `--stable`, or a `self-uninstall` off a terminal without `--yes`. |
+| `2` | Usage error — a script after an option other than its own `-v` and `--log-format`, a `-v` with no script after it, an unknown switch or one given a value it does not take, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a `tool-proxy` with no socket, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, an `@host` target beside `lint`, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, a config path given to the run on a machine joined to an organization, an action word `cloud` does not take, `--key` beside anything but `cloud join`, a `self-update` given both `--nightly` and `--stable`, or a `self-uninstall` off a terminal without `--yes`. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain, or a script stopped by `Ctrl-C`. |
 

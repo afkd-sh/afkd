@@ -949,6 +949,7 @@ role = "worker"
                 sink: Arc::clone(&sink) as Arc<dyn afkd_engine::log::LogSink>,
                 prefix: Arc::from(b"[cards] ".as_slice()),
                 node: None,
+                level: afkd_engine::narrate::NarrationLevel::Every,
             }),
             ..adversarial_task(tmp.path())
         };

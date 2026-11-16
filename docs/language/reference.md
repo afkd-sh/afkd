@@ -7410,7 +7410,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 
 - `main` takes its arguments, `main :: proc(args: list[str])`, or nothing, `main :: proc()`. The parameter name is free.
 - `main` takes no run. The run's scratch directory is `$AFKD_SCRATCH_DIR` in every command and agent (§18.3).
-- `args` holds every word after the file's path on the command line, verbatim: flags, `@` words and empty words included.
+- `args` holds every word after the file's path on the command line, verbatim: flags, `-v` among them, `@` words and empty words included. Only `-v` and `--log-format` may come before the path (§18.3).
 - A script whose `main` takes nothing refuses words after its path, so a mistyped call is not silently ignored. It exits 1 before its first statement with `afkd: <file> takes no arguments, given <n>`.
 - `main` returns nothing. Its parameter takes no default and no `~`.
 
@@ -7418,9 +7418,9 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 
 - **One run.** Each invocation is one run, with a fresh run id in the same form as an `interval` run's (§17.2). Its scratch directory is `<temp>/afkd/scripts/<file stem>/<run id>`, under the system's temp directory. `$AFKD_SCRATCH_DIR` holds it for every command and agent, as in a service run (§17.4), so a `$` line writes there.
 - **The current directory** is the one afkd was started in. Relative paths, `git.worktree`'s repository and the project's `.afkd/skills` all start there (§17.3).
-- **Output.** `$` lines and `sh` calls write to the terminal untagged, their stdout to stdout and their stderr to stderr, as from a shell. `io.print` and `io.println` write to stdout and `io.eprintln` to stderr (§14.11). Once stdout is closed, as when the script is piped into `head`, the next print ends the script with exit 0. afkd's step narration and an agent's live output go to stderr, in the daemon console's format.
+- **Output.** `$` lines and `sh` calls write to the terminal untagged, their stdout to stdout and their stderr to stderr, as from a shell. `io.print` and `io.println` write to stdout and `io.eprintln` to stderr (§14.11). Once stdout is closed, as when the script is piped into `head`, the next print ends the script with exit 0. So stdout holds only what the script prints. afkd writes on stderr only what went wrong: a failed or refused call's `[ERR]` or `[SIG]` line, with the `[wf]` line before an agent's `[SIG]` that names the deadline it ran past, an agent's own stderr when it did not finish, and the error a failed run ends with. `afkd -v FILE` (`--verbose`) adds the step narration and an agent's live output, in the daemon console's format. `--log-format json` before the path writes each of afkd's lines as a JSON record naming the script as its `service`, the closing `afkd:` lines aside.
 - **Input.** `io.read_line` reads a line the user types, or one piped in, after showing its prompt on stderr (§14.11). In a service run, which has no user, it is `nil`.
-- **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, and exits 1. So do words after the path of a script whose `main` takes nothing, which print `afkd: <file> takes no arguments, given <n>` (§18.2).
+- **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, all of them on stderr, the verdict line too, and exits 1. So do words after the path of a script whose `main` takes nothing, which print `afkd: <file> takes no arguments, given <n>` (§18.2).
 - **Interrupting.** Ctrl-C (SIGINT), or SIGTERM, stops the script. The running step's commands and agents get SIGTERM, then SIGKILL 10 seconds later, or at once on a second interrupt. The run then stops: the signalled step fails, or the next statement fails with `stopped`. Every open `with` scope tears down innermost first (§17.6). The exit code is 130, and the scratch directory is kept. SIGHUP is not caught, so closing the terminal ends the script.
 - **Confinement.** None, unless the script opens `with sandbox(…)` (§8.2). The sandbox binds the scratch directory, as everywhere.
 
@@ -7428,7 +7428,6 @@ A script run with no argument fails at its first statement:
 
 ```text
 $ afkd do_something.afk
-261023 11:33:40.555 [do_something] [fail] do_something.afk:11: usage: do_something.afk <branch>
 afkd: do_something.afk:11: usage: do_something.afk <branch>
 afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
 ```

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use afkd_engine::context::RunToken;
-use afkd_engine::log::{CapturedOutput, LogStream};
+use afkd_engine::log::CapturedOutput;
 use afkd_engine::worktree::{BackingStore, Worktree, WorktreeError, Worktrees};
 
 use afkd_engine::sandbox::SandboxStack;
@@ -78,13 +78,11 @@ impl GitWorktrees {
         self.namespace = namespace.map(|ns| afkd_lang::name_segment(&ns));
     }
 
-    /// Emits one tagged narration line for a real git command; a no-op without a channel.
+    /// Emits one tagged narration line for a real git command; a no-op without a channel, or
+    /// when the channel's level hides the tag.
     fn narrate(&self, tag_label: &str, text: &str) {
         if let Some(narration) = &self.narration {
-            narration.emit(
-                LogStream::Stderr,
-                &format!("{} {text}", afkd_engine::narrate::tag(tag_label)),
-            );
+            narration.narrate(tag_label, text);
         }
     }
 
@@ -785,6 +783,7 @@ bosse :: service(interval) {
                 sink: Arc::clone(&captured) as _,
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
+                level: afkd_engine::narrate::NarrationLevel::Every,
             },
         ));
         let token = RunToken::new("narr");
