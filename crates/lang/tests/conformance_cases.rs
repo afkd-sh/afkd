@@ -73,7 +73,8 @@ pub(crate) const WEB_UI_MANIFEST: &str =
 /// - `@test/tracker`, a provider that declares types of its own: the enums `Priority` and
 ///   `State_Type` and the struct `Workspace`, with a secret field and defaulted ones, which
 ///   its `Issue` handle, its claiming main kind `issue`, its slots, its actions and its config
-///   setting take;
+///   setting take; and optional and time types where a manifest writes a type, an `Issue?`
+///   parameter and an `Issue?` result among them;
 /// - `@test/linear`, a provider whose `issues` and `comments` return a list of its `Issue`
 ///   and `Comment` handles, and whose other actions take a handle in any parameter;
 /// - `@acme/ghost`, a provider whose manifest declares nothing;

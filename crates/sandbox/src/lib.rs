@@ -392,7 +392,7 @@ fn tree_names_run_path(tree: &SettingsTree) -> bool {
             Some(SettingsValue::List(values)) => {
                 values.iter().any(|v| afkd_lang::has_context_ref(v))
             }
-            None => false,
+            Some(SettingsValue::Nil) | None => false,
         };
         in_value || entry.block.as_ref().is_some_and(tree_names_run_path)
     })

@@ -1,0 +1,14 @@
+// case: fail
+// spec: 16.3, 5.7
+// refused: declares field `estimate` on handle `Issue` with type `int??`; a type is optional once: write `int?`
+// A type is optional once: `int??` would read the same as `int?`, so a manifest writing
+// it is refused at install and at load, with the type it means.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .urgent, .high ])
+  }
+}

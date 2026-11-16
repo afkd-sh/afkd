@@ -1637,7 +1637,8 @@ fn container_words_are_types_and_only_the_listed_quotes_pass() {
         3
     );
     let quote = "``declares setting `labels` on kind `issue` with type `List[str]`; a type is \
-                 int, float, bool, str, duration, enum, list[T] or map[T]; write `list[str]` ``.";
+                 int, float, bool, str, duration, enum, list[T], map[T] or T?; write \
+                 `list[str]` ``.";
     let page = format!("# Manifests\n\n{quote}\nA type is `List[str]` no more.\n");
     let read = container_word_lines("docs/plugins.md", page_lines("docs/plugins.md", &page));
     assert_eq!(

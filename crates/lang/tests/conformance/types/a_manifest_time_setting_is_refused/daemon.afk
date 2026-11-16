@@ -1,0 +1,15 @@
+// case: fail
+// spec: 16.3, 14.8
+// refused: declares setting `since` on kind `issue` with type `time`; a setting is read at load, when no time.Time exists
+// A `time.Time` exists only in a run, read off the clock or sent by a plugin, so a setting,
+// which is read at load, cannot be one: a manifest typing a setting `time` is refused at
+// install and at load.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .urgent, .high ])
+  }
+}

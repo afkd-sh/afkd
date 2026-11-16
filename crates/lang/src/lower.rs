@@ -389,9 +389,10 @@ impl Lowering {
             Value::Int(_) | Value::Float(_) | Value::Bool(_) => value.interp_text()?,
             Value::Duration(_) => value.to_string(),
             // No schema type admits an enum's member that carries values, a std error, an
-            // instance or a proc, bound, composed or plain, so none reaches a setting; a struct
-            // is a block of its own and a list of structs one block each.
-            Value::List(_)
+            // instance, a time or a proc, bound, composed or plain, so none reaches a setting; a
+            // struct is a block of its own and a list of structs one block each.
+            Value::Time(_)
+            | Value::List(_)
             | Value::Map(_)
             | Value::Struct { .. }
             | Value::Member { .. }
@@ -407,7 +408,7 @@ impl Lowering {
                 return None;
             }
             // The checker refuses `nil` for every setting but the daemon's `password`, which
-            // `daemon` lowers itself.
+            // `daemon` lowers itself, and a plugin's optional one, which `entry` lowers.
             Value::Nil => {
                 self.error(at, format!("{key}: nil is not a setting value"));
                 return None;
@@ -464,6 +465,8 @@ impl Lowering {
                     .collect::<Option<Vec<_>>>()?;
                 (None, Some(SettingsTree::from_entries(entries)))
             }
+            // A plugin's `T?` setting or struct field written `nil` (§16.3).
+            ir::SettingValue::Value(Value::Nil) => (Some(SettingsValue::Nil), None),
             ir::SettingValue::Value(value) => {
                 (Some(atoms_value(self.atoms(at, key, value)?)), None)
             }
@@ -964,7 +967,8 @@ fn bind_scratch(policy: &SettingsTree, line: usize) -> SettingsTree {
             let mut paths = match entry.value.take() {
                 Some(SettingsValue::Scalar(path)) => vec![path],
                 Some(SettingsValue::List(paths)) => paths,
-                None => Vec::new(),
+                // A sandbox's setting is never a plugin's, so never `nil`.
+                Some(SettingsValue::Nil) | None => Vec::new(),
             };
             if !paths.iter().any(|path| path == SCRATCH_BIND) {
                 paths.push(SCRATCH_BIND.to_owned());

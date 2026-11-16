@@ -1,0 +1,24 @@
+// case: run
+// spec: 16.3, 5.7, 7.4
+// `@test/tracker`'s `Issue` declares `estimate` an `int?`. An issue the plugin sends with
+// `"estimate": null` reads `nil`, and one sent `0` reads `0`, so the two print apart once a
+// check narrows the field, copied into a local, to an `int`; `??` reads past the `nil`.
+import "afkd"; import "svc:manual"
+import "@test/tracker"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    unsized := tracker.lookup("1", "tracker:ENG-1", estimate=nil) ?? fail("no issue")
+    zero := tracker.lookup("2", "tracker:ENG-2", estimate=0) ?? fail("no issue")
+    for issue in [ unsized, zero ] {
+      e := issue.estimate
+      if e != nil {
+        n: int = e
+        $ echo #{issue.key}: estimate #{n}
+      } else {
+        $ echo #{issue.key}: no estimate — 見積なし
+      }
+    }
+    $ echo points #{(unsized.estimate ?? 5) + (zero.estimate ?? 5)}
+  }
+}

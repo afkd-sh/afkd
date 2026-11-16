@@ -8888,7 +8888,7 @@ fn plugin_sig(call: &CallSchema, ret: Type) -> Signature {
         .map(|param| SigParam {
             name: param.name.clone(),
             ty: ParamTy::Is(match &param.ty {
-                ParamType::Value(ty) => value_type(ty),
+                ParamType::Value(ty) => ty.checked(),
                 ParamType::Handle(ty) => ty.clone(),
             }),
             named_only: param.named_only,
@@ -8907,21 +8907,6 @@ fn plugin_sig(call: &CallSchema, ret: Type) -> Signature {
         at: None,
         other: None,
         vars: Vec::new(),
-    }
-}
-
-/// The checked type of a plugin parameter of type `ty`: an enum is an enum of its words.
-fn value_type(ty: &ValueType) -> Type {
-    match ty {
-        ValueType::Enum(words) => Type::Enum(Arc::new(EnumType {
-            name: None,
-            local: None,
-            members: words.clone(),
-            carries: false,
-        })),
-        ValueType::List(item) => Type::List(Box::new(value_type(item))),
-        ValueType::Map(item, _) => Type::Map(Box::new(value_type(item))),
-        ty => ty.ty().unwrap_or(Type::Unknown),
     }
 }
 

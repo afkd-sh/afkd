@@ -29,6 +29,12 @@
 //! and the config stores a second token into the field by assignment, so every place afkd
 //! prints a value, the console, the daemon log, the run log, the trace and `afkd runs`,
 //! `trace` and `top`, is checked to show `***` and neither token.
+//!
+//! A fifth, `@test/desk`, declares a handle whose `estimate` is an `int?` and whose `due` is
+//! a `time`: its `fetch` answers with `"estimate": null` and a due time in unix
+//! milliseconds, which the config reads as `nil` and as a `time.Time` it prints and compares
+//! with `time.now()`, and its `touch` takes a named-only `int?`, left out in one call and
+//! passed `nil` in the other.
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
@@ -1032,5 +1038,168 @@ fn a_secret_field_is_never_printed_even_by_a_failed_call() {
     assert!(
         run_logs.contains("using ***") && run_logs.contains("now ***"),
         "the echoes' output:\n{run_logs}"
+    );
+}
+
+/// `@test/desk`'s proto 2 manifest: the handle type `Ticket`, whose `estimate` is an `int?`
+/// and whose `due` is a `time`, `fetch(id)`, which returns the `Ticket` it found, and
+/// `touch(ticket, ~estimate)`, whose named-only `estimate` is an `int?`.
+const DESK_MANIFEST: &str = r#"name = "@test/desk"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-desk"
+exec = "afkd-desk"
+
+[[handle]]
+name = "Ticket"
+field = [ { name = "estimate", type = "int?" }, { name = "due", type = "time" } ]
+
+[[action]]
+name = "fetch"
+returns = "Ticket"
+param = [ { name = "id", type = "str", required = true } ]
+
+[[action]]
+name = "touch"
+
+  [[action.param]]
+  name = "ticket"
+  type = "Ticket"
+  required = true
+
+  [[action.param]]
+  name = "estimate"
+  type = "int?"
+  named_only = true
+"#;
+
+/// The `due` `@test/desk` sends, in unix milliseconds: 2026-01-01T12:00:00.123Z, which afkd
+/// reads to the whole second.
+const DUE_MS: i64 = 1_767_268_800_123;
+
+/// `@test/desk`'s executable. Every request is logged to `calls.jsonl` as `{"request":…}`
+/// before it is answered. A `fetch` answers with ticket `desk:T-1`, whose `estimate` is
+/// `null` and whose `due` is [`DUE_MS`]; everything else is ok.
+fn desk_exec(home: &Path) -> String {
+    let fetched = serde_json::json!({"ok": true, "handle": {"id": "T-1", "key": "desk:T-1",
+        "fields": {"estimate": null, "due": DUE_MS}}});
+    format!(
+        r#"#!/bin/sh
+dir='{dir}'
+reply() {{ printf '%s\n' "$1"; }}
+while IFS= read -r request; do
+  printf '{{"request":%s}}\n' "$request" >> "$dir/calls.jsonl"
+  case "$request" in
+    *'"action":"fetch"'*) reply '{fetched}' ;;
+    *) reply '{{"ok":true}}' ;;
+  esac
+done
+"#,
+        dir = home.display(),
+    )
+}
+
+/// The config over `@test/desk`: `triage`, an interval service that keeps its runs, fetches
+/// ticket `T-1` once, behind a sentinel, prints its estimate, narrowed after a check, and its
+/// due time against `time.now()`, then touches it once leaving `estimate` out and once
+/// passing `nil`.
+fn desk_config(home: &Path) -> String {
+    format!(
+        r#"import "afkd"; import "std:fs"; import "std:time"; import "svc:interval"
+
+import "@test/desk"
+
+triage :: service(interval) {{
+  every     200ms
+  keep_runs always
+
+  on_run proc(run: afkd.Run) {{
+    if fs.is_file("{sentinel}") {{ return }}
+    $ touch '{sentinel}'
+    ticket := desk.fetch("T-1") ?? fail("not fetched")
+    estimate := ticket.estimate
+    if estimate == nil {{
+      $ echo estimate: none
+    }} else {{
+      points: int = estimate
+      $ echo estimate: #{{points}}
+    }}
+    if ticket.due < time.now() {{
+      $ echo due #{{ticket.due}} past
+    }} else {{
+      $ echo due #{{ticket.due}} ahead
+    }}
+    desk.touch(ticket)
+    desk.touch(ticket, estimate=nil)
+  }}
+}}
+"#,
+        sentinel = home.join("triage.sentinel").display(),
+    )
+}
+
+#[test]
+fn a_returned_handle_reads_a_null_optional_field_and_a_time() {
+    // A plugin's handle field typed `int?` and sent `null` reads `nil`, and one typed `time`
+    // crosses as unix milliseconds and reads as a `time.Time`, interpolated in the daemon's
+    // zone; a named-only `int?` parameter left out sends no key, and passed `nil` sends
+    // `null`, so a plugin tells "keep it" from "clear it".
+    let home = tempfile::TempDir::new().expect("tempdir");
+    let dir = home.path();
+    std::fs::create_dir_all(config_dir(dir)).expect("mk the config dir");
+    std::fs::write(daemon_afk(dir), desk_config(dir)).expect("write config");
+    let plugin = plugins_root(dir).join("@test").join("desk");
+    std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), DESK_MANIFEST).expect("write the manifest");
+    write_executable(&plugin.join("afkd-desk"), desk_exec(dir));
+    let env = [("TZ", "UTC")];
+    let out = run_subcommand_args_with_env(dir, &["validate"], &env);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the config loads:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let touches = || -> Vec<serde_json::Value> {
+        recorded(dir)
+            .into_iter()
+            .filter(|l| l["request"]["action"] == "touch")
+            .map(|l| l["request"]["args"].clone())
+            .collect()
+    };
+    let daemon = spawn_headless_with_env(dir, &[], &env);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while touches().len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, Duration::from_secs(10));
+    let said = String::from_utf8_lossy(&out.stderr);
+    let log: String = run_logs(dir, "triage")
+        .iter()
+        .map(|path| std::fs::read_to_string(path).unwrap_or_default())
+        .collect();
+
+    // The `null` estimate read `nil`, and the time read to its whole second, which is past.
+    assert!(
+        log.contains("estimate: none"),
+        "run.log=\n{log}\nstderr=\n{said}"
+    );
+    assert!(
+        log.contains("due 2026-01-01T12:00:00+00:00 past"),
+        "run.log=\n{log}\nstderr=\n{said}"
+    );
+    // The ticket crosses back as its id and key; `estimate` left out is no key, `nil` is
+    // `null`.
+    let ticket = serde_json::json!({"id": "T-1", "key": "desk:T-1"});
+    assert_eq!(
+        touches(),
+        [
+            serde_json::json!({"ticket": ticket}),
+            serde_json::json!({"ticket": ticket, "estimate": null}),
+        ],
+        "run.log=\n{log}\nstderr=\n{said}"
     );
 }

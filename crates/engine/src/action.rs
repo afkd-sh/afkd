@@ -43,8 +43,9 @@ pub enum Made {
     /// made, in its order, or `.err` of its `<leaf>.Error`. `Some` only when the call was ok.
     Handles(Option<Vec<Item>>),
     /// The action returns a value of one of the plugin's enums or structs, or a list or map
-    /// of them: the call gives `.ok` of the value the plugin answered, or `.err` of its
-    /// `<leaf>.Error`. `Some` only when the call was ok.
+    /// of them, or a `T?` that came back `nil`, a handle's among them: the call gives `.ok` of
+    /// the value the plugin answered, or `.err` of its `<leaf>.Error`. `Some` only when the
+    /// call was ok.
     Value(Option<Value>),
 }
 

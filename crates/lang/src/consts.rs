@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use crate::agent::AgentDecl;
@@ -37,6 +38,10 @@ mod entries;
 mod library;
 mod run;
 
+/// The whole seconds since the epoch a `time.Time` can hold, about the years -9999 to 9999:
+/// the range a run's calendar reads.
+pub const UNIX_SECONDS: RangeInclusive<i64> = -377_705_023_201..=253_402_207_200;
+
 /// A value known at load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
@@ -50,6 +55,9 @@ pub enum Value {
     Str(String),
     /// A `duration`, in milliseconds.
     Duration(i64),
+    /// A `time.Time` a plugin sent (§16.3), in whole seconds since the epoch, within
+    /// [`UNIX_SECONDS`]. No time is known at load, so only a run holds one.
+    Time(i64),
     /// A `list`.
     List(Vec<Self>),
     /// A `map`, in byte-wise key order.
@@ -165,7 +173,9 @@ impl Value {
             Self::Float(value) => Some(value.to_string()),
             Self::Bool(value) => Some(value.to_string()),
             Self::Duration(ms) => Some(interp_duration(*ms)),
-            Self::List(_)
+            // A time's text is in the daemon's zone, which only a run reads.
+            Self::Time(_)
+            | Self::List(_)
             | Self::Map(_)
             | Self::Struct { .. }
             | Self::Member { .. }
@@ -259,6 +269,7 @@ impl fmt::Display for Value {
                 f.write_str("\"")
             }
             Self::Duration(ms) => f.write_str(&duration_text(*ms)),
+            Self::Time(seconds) => write!(f, "time.from_unix({seconds})"),
             Self::List(items) if items.is_empty() => f.write_str("[ ]"),
             Self::List(items) => {
                 f.write_str("[ ")?;

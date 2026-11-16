@@ -6,7 +6,10 @@
 //! golden `<name>.out` beside it. `AFKD_BLESS=1` writes the goldens instead.
 //!
 //! No plugin runs: [`StandInCalls`] answers a case's plugin actions, making the handle an
-//! action's arguments spell, so a case can hold handles (`@test/items`).
+//! action's arguments spell, so a case can hold handles (`@test/items`). Each field crosses
+//! as the JSON a plugin would send and is typed back as the plugin host types it
+//! ([`afkd_lang::schema::wire`]), so `nil` is `null`, a time is its unix milliseconds, and
+//! `null` for a field that is not optional is malformed.
 //!
 //! The runner lives here, not beside the lang crate's, because this is where the
 //! evaluator ([`afkd_engine`], which depends on the language) and the real shell are both
@@ -32,6 +35,7 @@ use afkd_engine::testutil::{MockWorktrees, RecordingWorker};
 use afkd_lang::fence::{build_tree, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
 use afkd_lang::ir;
 use afkd_lang::manifest;
+use afkd_lang::schema::wire::{to_json, typed_fields, FieldFault};
 use afkd_lang::schema::{ParamType, PluginSchema, Secrets};
 use afkd_lang::types::Type;
 use afkd_lang::{Config, QueuePriority, Value};
@@ -87,8 +91,10 @@ impl LogSink for Discard {
 /// The plugins a run case calls, standing in for each one's child: an action that names
 /// `returns` and is passed an `id` and a `key` ends ok, making the handle its arguments
 /// spell, those two and each field its handle type declares from the argument of that
-/// name, a field none spells left unsent. Every other call faults as [`NoPluginCalls`]
-/// does, so no case passes over a call that nothing answered.
+/// name, a field none spells left unsent. A field that does not type as its handle declares
+/// it, such as `null` for a `str`, ends the call not ok, as a malformed reply does. Every
+/// other call faults as [`NoPluginCalls`] does, so no case passes over a call that nothing
+/// answered.
 struct StandInCalls {
     /// Each plugin a case sees, by install name.
     schemas: BTreeMap<String, PluginSchema>,
@@ -107,14 +113,15 @@ impl StandInCalls {
         Ok(Self { schemas })
     }
 
-    /// The handle `args` spell for a call of `action` of plugin `install`: `None` when the
-    /// action names no `returns`, or its arguments spell no `id` or `key`.
+    /// The handle `args` spell for a call of `action` of plugin `install`, or why the
+    /// fields they spell do not type as the handle's: `None` when the action names no
+    /// `returns`, or its arguments spell no `id` or `key`.
     fn made(
         &self,
         install: &str,
         action: &str,
         args: Vec<(Option<String>, Value)>,
-    ) -> Option<Item> {
+    ) -> Option<Result<Item, String>> {
         let schema = self.schemas.get(install)?;
         let call = schema.actions.get(action)?;
         let Some(ParamType::Handle(Type::Handle { name, .. })) = &call.returns else {
@@ -135,19 +142,45 @@ impl StandInCalls {
             Some(Value::Str(text)) => Some(text.clone()),
             _ => None,
         };
-        Some(Item {
-            id: text("id")?,
-            key: text("key")?,
-            fields: schema
-                .handles
-                .get(name)?
-                .fields
+        let (id, key) = (text("id")?, text("key")?);
+        let declared = &schema.handles.get(name)?.fields;
+        // Write each field an argument spells as the plugin would, by its parameter's type.
+        let mut sent = serde_json::Map::new();
+        for param in &call.params {
+            let (Some(value), ParamType::Value(ty)) = (spelled.get(&param.name), &param.ty) else {
+                continue;
+            };
+            if declared.contains_key(&param.name) {
+                sent.insert(param.name.clone(), to_json(value, ty)?);
+            }
+        }
+        let mut typed = match typed_fields(&sent, declared) {
+            Ok(typed) => typed,
+            Err(FieldFault::Mistyped {
+                name: field,
+                json,
+                ty,
+            }) => {
+                return Some(Err(format!(
+                    "it answered `{action}` with a handle whose field `{field}` is {json}, and \
+                     its manifest declares it {}",
+                    ty.checked()
+                )))
+            }
+            Err(FieldFault::Undeclared(field)) => {
+                unreachable!("only a declared field `{field}` is sent")
+            }
+        };
+        Some(Ok(Item {
+            id,
+            key,
+            fields: declared
                 .keys()
-                .map(|field| (field.clone(), spelled.get(field).cloned()))
+                .map(|field| (field.clone(), typed.remove(field)))
                 .collect(),
             plugin: install.to_owned(),
             handle: name.clone(),
-        })
+        }))
     }
 }
 
@@ -159,16 +192,18 @@ impl PluginCalls for StandInCalls {
         args: Vec<(Option<String>, Value)>,
         ctx: &RunContext,
     ) -> Result<ActionEnd, String> {
-        match self.made(install, action, args) {
-            Some(item) => Ok(ActionEnd {
-                ok: true,
-                error: String::new(),
-                made: Made::Handle(Some(item)),
-                duration: Duration::ZERO,
-                secrets: Secrets::default(),
-            }),
-            None => NoPluginCalls.call(install, action, Vec::new(), ctx),
-        }
+        let (ok, error, made) = match self.made(install, action, args) {
+            Some(Ok(item)) => (true, String::new(), Made::Handle(Some(item))),
+            Some(Err(malformed)) => (false, malformed, Made::Handle(None)),
+            None => return NoPluginCalls.call(install, action, Vec::new(), ctx),
+        };
+        Ok(ActionEnd {
+            ok,
+            error,
+            made,
+            duration: Duration::ZERO,
+            secrets: Secrets::default(),
+        })
     }
 
     fn enter(

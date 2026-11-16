@@ -39,6 +39,8 @@ ureq.workspace = true
 afkd-engine = { workspace = true, features = ["testutil"] }
 # A loopback port held bound but never listening, for `http`'s refused-connect test.
 nix = { version = "0.31", features = ["net"] }
+# The fields a run case's stand-in plugin sends, as JSON (tests/conformance_run.rs).
+serde_json.workspace = true
 
 [[test]]
 name = "system_tests"

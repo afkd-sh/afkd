@@ -237,7 +237,7 @@ fn sandbox_paths<'a>(sandbox: &'a Sandbox, key: &str) -> BTreeSet<&'a str> {
         .flat_map(|e| match &e.value {
             Some(SettingsValue::Scalar(s)) => vec![s.as_str()],
             Some(SettingsValue::List(items)) => items.iter().map(String::as_str).collect(),
-            None => Vec::new(),
+            Some(SettingsValue::Nil) | None => Vec::new(),
         })
         .filter(|atom| *atom != SCRATCH_BIND)
         .collect()

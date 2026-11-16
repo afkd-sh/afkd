@@ -433,12 +433,14 @@ A `type` is one of:
 |---|---|
 | `int`, `float`, `bool`, `str` | a value of that type; a `float` crosses the wire as a JSON number, and its `default` is a TOML float, `1.5`, never `1` |
 | `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
+| `time` | a `time.Time`, `time.now()`: a parameter's, a field's or a reply field's, never a setting's; it crosses the wire as an integer of unix milliseconds, read to the whole second, and has no `default` |
 | `enum` | one of `values`, written bare in a setting, `discuss_with anyone`, and `.anyone` as an action's argument |
 | `list[T]` | `[ a, b ]` of `T`, a scalar, `enum`, or one of your enums or structs |
 | `map[T]` | `{ key: v }` of `T`, a scalar or one of your enums |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
 | an enum's name, `Priority` | one of its members: a bare word in a setting, `priority urgent`, and `.urgent` in code; a `default` is the member's name, `"normal"` |
 | a struct's name, `Account` | a value of it: a constant or a literal, `helpdesk.Account{ token: KEY }`; a `default` is a table of its fields |
+| `T?`, `int?`, `Card?` | a value of `T` or `nil`, which crosses the wire as `null`; a `default` is a value of `T` |
 
 Your enums and structs are types wherever a `type` is written, with four limits: a handle's
 field and a struct's field are never a struct, a struct's field is never a handle either, a
@@ -450,14 +452,27 @@ type's name, or one of your enums or structs: the manifest's own spelling of wha
 writes `afkd.Run` and `afkd.Outcome`, and of a [slot value](#slot-values). A `default` must
 be a value of its type, and a key with one is never `required`.
 
+A `?` makes the whole type optional, once, wherever a type is written: `int?`, `list[str]?`,
+`Priority?`, `time?`, and `Card?` on a parameter or a `returns`. `int??` is refused, and so is
+an optional item, `list[int?]`, which is no type. Code reads a `T?` as lang-v2 §5.7's: it
+compares it with `nil`, narrows it with a check, and reads past `nil` with `??`. A struct's
+`T?` field with no `default` may be left out of a literal, and is then `nil`. A slot's run,
+outcome and item are never optional, since afkd always passes them; a slot value may be.
+
+`time` is a type wherever a value crosses at run time, and no setting's, since a setting is
+read at load, when no `time.Time` exists. A `time` is whole seconds in a config, so a time you
+send loses its milliseconds, and one afkd sends you is a whole second's.
+
 The text type is `str` ([lang-v2 §22.68](lang-v2.md)). A field typed `string`,
 `list[string]` or `map[string]` is refused by `afkd install` and `afkd update`, and an
 installed one is a load fault at its manifest, the refusal any type that is none gets,
 with the type it means written after:
-``declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T] or map[T]; write `str` ``.
+``declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T], map[T] or T?; write `str` ``.
 A list and a map are `list` and `map` ([lang-v2 §22.98](lang-v2.md)), and a field typed
 with `List` or `Map` is refused and faults the same way, with a fix that writes the type:
-``declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T] or map[T]; write `list[str]` ``.
+``declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T], map[T] or T?; write `list[str]` ``.
+A setting's list names no `time`; any other site's names it,
+``a type is int, float, bool, str, duration, time, enum, list[T], map[T] or T?``.
 
 **Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
 `~`: the caller writes `at=.top`. A positional parameter is `required` or has a `default`,
@@ -485,8 +500,10 @@ plugin's own id for the item, and `key`, afkd's claim key for it, both strings; 
 an argument, in any parameter, positional or named-only, of any handle type the manifest
 declares, with no `default` or `values`: `kanban.move_to(card, "Review", at=.top)` acts on
 the card passed, never on an implied current one, and passing another handle type is a load
-error. An action that names a handle type as its `returns` hands back one it made, of the
-same type your triggers hand over, and one that names `list[<Type>]` hands back many
+error. A parameter typed `Card?` takes a card or `nil`: `kanban.link(card, ~parent: Card?)`
+clears a card's parent when called `parent=nil` and keeps it when `parent` is left out. An
+action that names a handle type as its `returns` hands back one it made, of the same type
+your triggers hand over, and one that names `list[<Type>]` hands back many
 ([An action that returns a handle](#an-action-that-returns-a-handle),
 [a list of handles](#an-action-that-returns-a-list-of-handles)).
 
@@ -516,7 +533,7 @@ anything is placed, and names the rule.
   handle types or different values.
 - **A type the manifest does not declare**, named wherever a `type` is written. The refusal
   lists what it does declare:
-  ``declares parameter `priority` on action `open` with type `Prio`; a type is int, float, bool, str, duration, enum, list[T], map[T] or a type it declares (Priority, Ticket)``.
+  ``declares parameter `priority` on action `open` with type `Prio`; a type is int, float, bool, str, duration, time, enum, list[T], map[T], T? or a type it declares (Priority, Ticket)``.
 - **A struct where none may be**: a handle's or a struct's field typed as a struct, a
   struct's field typed as a handle, a `[config]` setting typed as a struct, a worker's reply
   field of a struct with a `secret` field, and a `map` of a struct anywhere:
@@ -533,6 +550,12 @@ anything is placed, and names the rule.
 - **A handle parameter with a `default` or `values`**: its argument is a handle the config
   passes. A positional one is `required`, as every positional parameter without a `default`
   is.
+- **A type optional twice**:
+  ``declares field `estimate` on handle `Issue` with type `int??`; a type is optional once: write `int?` ``.
+- **A setting that holds a time**, itself, as an item or as a struct's field:
+  ``declares setting `since` on kind `issue` with type `time`; a setting is read at load, when no time.Time exists``.
+- **An optional run, outcome or item in a slot**:
+  ``declares parameter `issue` on slot `on_run` on kind `issue` with type `Issue?`; afkd always passes a slot its run, its outcome and its item, so none of them is optional``.
 - **A handle field `id` or `key`**, which every handle has.
 - **A handle type, enum or struct named `Error`**: afkd provides `<leaf>.Error` for every
   provider, the type its actions' failures have, so a config always reads `inbox.Error` as
@@ -687,7 +710,7 @@ The last two are the service's `on_done` hook calling the plugin's two actions, 
 | `thread` | no | the run's thread — the key an agent session is resumed under across runs. Same limits as `key`, and defaults to it. Set it when your `key` changes per claim but the work item does not |
 | `seen` | no | the ids of the comments your `task.md` already carries, so the mid-run watch does not deliver them again |
 | `self` | no | the author id afkd's own comments are posted as, so the mid-run watch never hands them back to the agent |
-| `fields` | no | the item's [handle](#the-tables) fields beyond `id` and `key`, by name, each a value of the `type` its `[[handle.field]]` declares: what `item.title` reads in every slot the item reaches. A name the handle type does not declare, or a value of another type, is a malformed reply. They are fixed when the unit is handed over, and afkd never asks again. A declared field you leave out (or send as `null`) is not delivered: code reading it fails its run, `@local/inbox sent no title for this item` |
+| `fields` | no | the item's [handle](#the-tables) fields beyond `id` and `key`, by name, each a value of the `type` its `[[handle.field]]` declares: what `item.title` reads in every slot the item reaches. A name the handle type does not declare, or a value of another type, is a malformed reply. They are fixed when the unit is handed over, and afkd never asks again. A field typed `T?` sent as `null` reads `nil`, and one typed `T` sent as `null` is a malformed reply. A declared field you leave out is not delivered: code reading it fails its run, `@local/inbox sent no title for this item` |
 | `args` | when the kind's slots are passed values | the [slot values](#slot-values) every slot of your kind is passed, by the slot param's name, each a value of its type: a member as its name, a struct as an object holding every field. One missing, of another type, or that no slot is passed is a malformed reply |
 | `env` | no | environment bindings the run carries; each name must be a legal environment variable name and no value may hold a NUL |
 | `files` | no | the attempt's scratch layout, as `{"path":…,"text":…}` pairs. Each path is relative and may not climb out of the scratch directory |
@@ -970,8 +993,9 @@ A `finished` envelope also carries the reply the config reads:
   `-> T` (lang-v2 §9.3).
 - `fields` is an object holding your [`[[kind.reply]]`](#the-tables) fields, each read as
   its declared type, spelled as `settings` are. A field you leave out reads as its type's
-  zero — `""`, `0`, `false`, `0s`, `[]`, `{}`; one of the wrong type is a malformed
-  envelope; a member you did not declare is ignored.
+  zero — `""`, `0`, `false`, `0s`, `[]`, `{}`, `nil` for a `T?` and the epoch for a
+  `time`; a `T?` field sent as `null` reads `nil`; one of the wrong type, `null` for a `T`
+  included, is a malformed envelope; a member you did not declare is ignored.
 
 Both are read only beside `"outcome":"finished"`. Every other outcome is the call's `.err`,
 an `echoer.Error` whose `message` is afkd's own words for why the run did not finish — so
@@ -1116,9 +1140,14 @@ answers it.
 - **`args` is an object keyed by parameter name**, bound by afkd against the manifest:
   positionals in declaration order, named ones by name, an absent parameter its default or
   left out. A string or an enum value (`at=.top`) is a JSON string, the member's name, an
-  `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `list` an array, a
-  `map` an object, and one of your structs an object holding every field, a field the config
-  left out its `default` — so `labels`, written `labels=[ "triaged" ]`, is an array.
+  `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `time` an integer of
+  unix milliseconds, a `list` an array, a `map` an object, `nil` `null`, and one of your
+  structs an object holding every field, a field the config left out its `default` — so
+  `labels`, written `labels=[ "triaged" ]`, is an array.
+- **`null` and a missing key differ.** A `T?` parameter passed `nil` is in `args` as `null`,
+  while a named-only one the call leaves out, with no `default`, is not in `args` at all. So
+  `update(issue, ~estimate: int?)` called `estimate=nil` asks you to clear the estimate, and
+  called without it to keep it.
 - **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
   the unit your `poll` returned, or of a handle an action of yours returned. It crosses so
   in any parameter, and an absent named-only one is left out of `args`. The request has no
@@ -1284,13 +1313,15 @@ message, then edits it:
 - **`handle` is the item you made**, written as [the unit you hand
   over](#the-unit-you-hand-over) is, with three of its members: `id`, your own id for it;
   `key`, which defaults to the `id`; and `fields`, each a value of the `type` its
-  `[[handle.field]]` declares. A declared field you leave out, or send as `null`, is not
-  delivered: code reading it fails its run, `@local/telegram sent no body for this
-  message`. The `id` and the `key` are each at most 256 characters, with no control
+  `[[handle.field]]` declares. A field typed `T?` sent as `null` reads `nil`. A declared
+  field you leave out is not delivered: code reading it fails its run, `@local/telegram
+  sent no body for this message`. The `id` and the `key` are each at most 256 characters, with no control
   character. The `id` names no run directory, so a unit's 64-character rule does not apply.
 - **An ok reply that breaks the manifest is malformed**: one with no `handle`, or a handle
-  with a field its type does not declare, a value of another type, or an empty `id`
-  ([failure and version skew](#failure-and-version-skew)).
+  with a field its type does not declare, a value of another type, `null` for a field
+  not typed `T?`, or an empty `id` ([failure and version skew](#failure-and-version-skew)).
+  An action whose `returns` is `Message?` may answer ok with no `handle`, or `null`, which is
+  its `.ok(nil)`.
 - **A refusal makes nothing.** `{"ok":false,"error":…}` is the call's `.err`, and a `handle`
   beside it is ignored, as one is from an action that names no `returns`.
 - **The handle is the type your triggers hand over.** A `telegram.Message` the plugin sent
@@ -1869,7 +1900,8 @@ kind.
   `str.upper(account.token)`, is a new string the field never held, and is not masked.
 - **A struct you send must hold every field** it declares, each of its type, and no other: a
   reply short of one is malformed, since a default fills only what a config's literal left
-  out. The fault names the field and never quotes the value, so it cannot print a secret.
+  out. A `T?` field is sent, and read, as `null` when it is `nil`. The fault names the field
+  and never quotes the value, so it cannot print a secret.
 
 #### Slot values
 
@@ -1894,7 +1926,8 @@ reply carries the `value`, typed as an argument of that type is:
 ← {"ok":true,"value":{"token":"dsk_live_0123456789","base_url":"https://desk.example.com"}}
 ```
 
-An ok reply with no `value`, or one that is not of the type, is malformed.
+An ok reply with no `value`, or one that is not of the type, is malformed. A `returns` of
+`T?`, `"Account?"`, reads an ok reply whose `value` is `null` or left out as `nil`.
 
 ## Plugin withables
 
@@ -2109,8 +2142,8 @@ as. On a machine joined to an organization, each configuration it runs starts a 
 of its own, each told the same `name` and that configuration's settings, so a companion that
 takes a port takes it from its settings. `settings` is your file **typed** by your manifest's `[config]`, the same table a
 proto 2 action's arguments cross by: a string or an enum value is a string, an int a
-number, a bool a bool, a duration its whole milliseconds, a list an array and a map an
-object. afkd fills in the default of every setting the file leaves out, and a setting with
+number, a bool a bool, a duration its whole milliseconds, a list an array, a map an
+object and a `T?` setting written `nil` `null`. afkd fills in the default of every setting the file leaves out, and a setting with
 no default that the file leaves out is absent. A companion that declares no `[config]`
 gets `{}`.
 

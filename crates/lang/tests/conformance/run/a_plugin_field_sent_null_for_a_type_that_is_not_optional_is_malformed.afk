@@ -1,0 +1,18 @@
+// case: run
+// spec: 16.3
+// `@test/tracker`'s `lookup` takes a `title` that may be `nil`, but its `Issue` declares
+// `title` a `str`. The plugin's `"title": null` is then no `str`: the reply is malformed, and
+// the call gives an error naming the field and its declared type.
+import "afkd"; import "svc:manual"
+import "@test/tracker"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    match tracker.lookup("7", "tracker:ENG-7", title=nil) {
+      .ok(issue) => $ echo made #{issue.key}
+      .err(e) => $ echo #{e.message}
+    }
+    named := tracker.lookup("8", "tracker:ENG-8", title="Fix the login — ログイン") ?? fail("no issue")
+    $ echo #{named.title}
+  }
+}

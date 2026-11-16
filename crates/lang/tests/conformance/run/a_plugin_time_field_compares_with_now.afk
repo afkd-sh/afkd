@@ -1,0 +1,31 @@
+// case: run
+// spec: 16.3, 14.8
+// `@test/tracker`'s `Issue` declares `due` a `time?`. A time passed to the plugin crosses as
+// its unix milliseconds and comes back in its handle as the same whole second, a
+// `time.Time` that compares with `time.now()` and with another time, and a `due` sent as
+// `null` is `nil`.
+import "afkd"; import "std:time"; import "svc:manual"
+import "@test/tracker"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    start := time.now()
+    soon := tracker.lookup("3", "tracker:ENG-3", due=start) ?? fail("no issue")
+    later := tracker.lookup("4", "tracker:ENG-4", due=time.add(start, 48h)) ?? fail("no issue")
+    open := tracker.lookup("5", "tracker:ENG-5", due=nil) ?? fail("no issue")
+    for issue in [ soon, later, open ] {
+      d := issue.due
+      if d == nil {
+        $ echo #{issue.key}: no due date
+      } else if d <= time.now() {
+        $ echo #{issue.key}: due, the same second #{time.to_unix(d) == time.to_unix(start)}
+      } else {
+        $ echo #{issue.key}: due in 48h #{time.to_unix(d) - time.to_unix(start) == 172800}
+      }
+    }
+    when := time.from_unix(1767268800)
+    fixed := tracker.lookup("6", "tracker:ENG-6", due=when) ?? fail("no issue")
+    back := fixed.due ?? fail("no due date")
+    $ echo #{time.to_unix(back)} #{back == when}
+  }
+}

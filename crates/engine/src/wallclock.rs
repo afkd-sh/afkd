@@ -4,7 +4,7 @@
 //! `afkd-system` and faked in tests, so the engine names no tz library and does no calendar
 //! rendering itself.
 
-use std::ops::RangeInclusive;
+pub use afkd_lang::consts::UNIX_SECONDS;
 
 /// A broken-down civil date-time in some named zone, as [`WallClock`] returns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,10 +122,6 @@ pub trait WallClock {
     /// is resolved as [`Self::civil_now`] resolves it.
     fn first_instant(&self, tz: &str, at: CivilMinute) -> i64;
 }
-
-/// The whole seconds since the epoch a wall reading can hold, about the years -9999 to 9999:
-/// the range a [`UnixClock`]'s calendar reads.
-pub const UNIX_SECONDS: RangeInclusive<i64> = -377_705_023_201..=253_402_207_200;
 
 /// One reading of the real-time clock for `time.now`, or a second `std:time` made: whole
 /// seconds since the epoch, and the same second as RFC 3339 in the system zone.

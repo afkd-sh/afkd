@@ -65,6 +65,7 @@ use afkd_engine::step::{Body, RunFacts, StepsRunner};
 use afkd_engine::sync::{lock, StopToken};
 use afkd_engine::trigger::{DriveOutcome, Trigger};
 use afkd_lang::schema::typed_secrets;
+use afkd_lang::schema::wire::{from_json, typed_fields, FieldFault};
 use afkd_lang::types::Type;
 use afkd_lang::{
     instance_base, DurationSpec, PluginSchema, Secrets, SettingsEntry, SettingsError, SettingsTree,
@@ -75,8 +76,8 @@ use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec,
 use afkd_wire::proto::MAX_LINE;
 
 use crate::pluginaction::{
-    check_key, from_json, mistyped, spelled, typed_fields, unmade, with_article, CallReply,
-    FieldFault, Returns, ScopeRequest, ENTER, EXIT,
+    check_key, mistyped, spelled, unmade, with_article, CallReply, Returns, ScopeRequest, ENTER,
+    EXIT,
 };
 use crate::plugins::{ensure_state_dir, PluginKind};
 
@@ -242,14 +243,18 @@ type SlotValues = Vec<(String, ValueType)>;
 
 /// The text of each `secret` field the struct-typed settings of trigger kind `kind` of
 /// `schema` hold in `tree`, the service's block as it lowered: a struct is a block of its
-/// fields, and a list of them one block each.
+/// fields, and a list of them one block each, optional or not.
 fn settings_secrets(schema: &PluginSchema, kind: &str, tree: &SettingsTree) -> Secrets {
     let mut secrets = Secrets::default();
     let Some(kind) = schema.triggers.get(kind) else {
         return secrets;
     };
     for key in &kind.settings.keys {
-        let of = match &key.ty {
+        let ty = match &key.ty {
+            ValueType::Optional(item, _) => item,
+            ty => ty,
+        };
+        let of = match ty {
             ValueType::PluginStruct(of) => of,
             ValueType::List(item) => match &**item {
                 ValueType::PluginStruct(of) => of,
@@ -336,7 +341,8 @@ fn tree_json(
     let mut object = serde_json::Map::new();
     for entry in tree.entries() {
         let value = entry_json(entry);
-        if repeatable.contains(&entry.key) {
+        // A list written `nil` is `null`, never a list holding it.
+        if repeatable.contains(&entry.key) && !value.is_null() {
             match object.get_mut(&entry.key) {
                 Some(serde_json::Value::Array(held)) => held.push(value),
                 _ => {
@@ -356,6 +362,7 @@ fn entry_json(entry: &SettingsEntry) -> serde_json::Value {
     let inline = |value: &SettingsValue| match value {
         SettingsValue::Scalar(atom) => serde_json::Value::String(atom.clone()),
         SettingsValue::List(atoms) => atoms.iter().map(String::as_str).collect(),
+        SettingsValue::Nil => serde_json::Value::Null,
     };
     match (&entry.value, &entry.block) {
         (Some(value), None) => inline(value),
@@ -3107,6 +3114,27 @@ main = true
             serde_json::json!({}),
             "an empty block is an empty object"
         );
+        // An optional setting written `nil` is `null`, a list's too, and a struct's field.
+        let nil = SettingsTree::from_entries(vec![
+            entry("assignee", Some(SettingsValue::Nil), None),
+            entry("label", Some(SettingsValue::Nil), None),
+            entry(
+                "workspace",
+                None,
+                Some(SettingsTree::from_entries(vec![
+                    scalar("api_key", "lin_api_abc123"),
+                    entry("team", Some(SettingsValue::Nil), None),
+                ])),
+            ),
+        ]);
+        assert_eq!(
+            settings_json(&repeatable, &nil),
+            serde_json::json!({
+                "assignee": null,
+                "label": null,
+                "workspace": {"api_key": "lin_api_abc123", "team": null},
+            })
+        );
     }
 
     /// The settings block every test arms with unless it is testing the block itself.
@@ -5425,7 +5453,7 @@ main = true
         let title = "カード ✓ — \"q\" `$(id)`\nsecond line";
         let reply = serde_json::json!({
             "fire": true,
-            "unit": {"id": "7", "key": "kanban:7", "fields": {"title": title, "url": null}},
+            "unit": {"id": "7", "key": "kanban:7", "fields": {"title": title}},
         })
         .to_string();
         let plugin = Plugin::kanban_named("kanban", &[], &[("poll", &[&reply, IDLE])]);
@@ -5435,7 +5463,7 @@ main = true
 
         assert!(run_next(&armed, &runner), "a clean run did work");
         assert_eq!(runner.ran(), ["on_claim", "attempt", "on_done"]);
-        // `null` is left out, not a type error; the title crosses byte for byte.
+        // The `url` left out is unsent; the title crosses byte for byte.
         let item = Some(item_of(
             "@local/kanban",
             "kanban:7",
@@ -5472,6 +5500,11 @@ main = true
             (
                 serde_json::json!({"url": ["https://kanban.example/c/7", "日本 ✓"]}),
                 &["field `url` is [\"https://kanban.example/c/7\",\"日本 ✓\"]"][..],
+            ),
+            // `null` is no `str`: only a field declared `str?` takes it.
+            (
+                serde_json::json!({"title": "ok", "url": null}),
+                &["field `url` is null", "its manifest declares it str"][..],
             ),
             (
                 serde_json::json!({"title": "ok", "labels": ["x"]}),
@@ -5589,7 +5622,7 @@ main = true
         let title = "カード ✓ — \"q\" `$(id)`\nsecond line";
         let made = serde_json::json!({
             "ok": true,
-            "handle": {"id": "9", "key": "kanban:9", "fields": {"title": title, "url": null}},
+            "handle": {"id": "9", "key": "kanban:9", "fields": {"title": title}},
         })
         .to_string();
         let plugin = Plugin::kanban(
@@ -5659,7 +5692,7 @@ main = true
         let listed = serde_json::json!({
             "ok": true,
             "handles": [
-                {"id": "9", "key": "kanban:9", "fields": {"title": title, "url": null}},
+                {"id": "9", "key": "kanban:9", "fields": {"title": title}},
                 {"id": "10", "key": "kanban:10", "fields": {"title": ""}},
             ],
         })
@@ -6175,11 +6208,12 @@ main = true
         }
     }
 
-    /// A `tracker.Workspace` as JSON on the wire: every field.
+    /// A `tracker.Workspace` as JSON on the wire: every field, its optional `team` `null`.
     fn workspace_json(key: &str) -> serde_json::Value {
         serde_json::json!({
             "api_key": key,
             "base_url": "https://eu.tracker.example.com",
+            "team": null,
             "watch": ["urgent", "high"],
         })
     }
@@ -6240,6 +6274,7 @@ main = true
                     "base_url".to_owned(),
                     text("https://eu.tracker.example.com")
                 ),
+                ("team".to_owned(), Value::Nil),
                 (
                     "watch".to_owned(),
                     Value::List(vec![text("urgent"), text("high")])
@@ -6403,6 +6438,36 @@ main = true
             plugin.calls_named("call")[0]["args"]["workspace"]["api_key"],
             ODD,
             "the plugin itself gets the key"
+        );
+    }
+
+    #[test]
+    fn an_optional_struct_settings_secret_is_found_as_a_plain_ones_is() {
+        // A kind setting typed `Workspace?` or `list[Workspace]?` holds its secret as
+        // `Workspace` and `list[Workspace]` do: the run's mask learns it from the block.
+        let manifest = TRACKER.replace(
+            "  [[kind.setting]]\n  name = \"assignee\"\n",
+            "  [[kind.setting]]\n  name = \"backup\"\n  type = \"Workspace?\"\n\n  \
+             [[kind.setting]]\n  name = \"archives\"\n  type = \"list[Workspace]?\"\n\n  \
+             [[kind.setting]]\n  name = \"assignee\"\n",
+        );
+        let schema =
+            afkd_lang::manifest::read(&manifest, "@test/tracker", afkd_lang::PluginShape::Provider)
+                .expect("the tracker with optional struct settings reads")
+                .schema;
+        let block = |key: &str| Some(SettingsTree::from_entries(vec![scalar("api_key", key)]));
+        let tree = SettingsTree::from_entries(vec![
+            entry("backup", None, block("lin_api_backup")),
+            entry("archives", None, block("lin_api_archive_1")),
+            entry("archives", None, block("lin_api_archive_2")),
+            scalar("assignee", "lin_api_not_a_secret"),
+        ]);
+        let secrets = settings_secrets(&schema, "issue", &tree);
+        let mut found: Vec<&str> = secrets.iter().collect();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            ["lin_api_archive_1", "lin_api_archive_2", "lin_api_backup"]
         );
     }
 }

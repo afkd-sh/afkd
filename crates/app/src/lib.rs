@@ -475,7 +475,7 @@ fn collect_claim_refs(
         let atoms: &[String] = match &entry.value {
             Some(SettingsValue::Scalar(s)) => std::slice::from_ref(s),
             Some(SettingsValue::List(items)) => items,
-            None => &[],
+            Some(SettingsValue::Nil) | None => &[],
         };
         if atoms.iter().any(|a| run_ref::mentions_pre_run(a)) {
             errors.push(ConfigError::InvalidSetting {

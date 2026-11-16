@@ -588,7 +588,7 @@ impl Evaluator<'_, '_> {
                 Ok(Val::Time(Box::new(Time {
                     mono: Some(mono),
                     unix: wall.seconds,
-                    text: wall.rfc3339,
+                    text: Some(wall.rfc3339),
                 })))
             }
             (Some("time"), "since") => {
@@ -1010,7 +1010,7 @@ impl Evaluator<'_, '_> {
         Val::Time(Box::new(Time {
             mono,
             unix: wall.seconds,
-            text: wall.rfc3339,
+            text: Some(wall.rfc3339),
         }))
     }
 

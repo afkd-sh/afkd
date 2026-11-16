@@ -102,7 +102,7 @@ pub(crate) struct ActionProvider {
 
 impl PluginKind {
     /// Trigger or, when `worker`, worker kind `kind` of plugin `name`, off its typed `schema`:
-    /// a `list`-typed key is repeatable, and a hook slot is code, not a key.
+    /// a `list`-typed key is repeatable, optional or not, and a hook slot is code, not a key.
     fn of(
         name: &str,
         kind: &str,
@@ -122,7 +122,10 @@ impl PluginKind {
                 .settings
                 .keys
                 .iter()
-                .filter(|key| matches!(key.ty, ValueType::List(_)))
+                .filter(|key| match &key.ty {
+                    ValueType::Optional(item, _) => matches!(**item, ValueType::List(_)),
+                    ty => matches!(ty, ValueType::List(_)),
+                })
                 .map(|key| key.name.clone())
                 .collect(),
             schema: Arc::clone(schema),
@@ -996,6 +999,25 @@ exec = "webui"
         for hook in ["on_claim", "on_done", "on_park", "on_fail"] {
             assert!(!card.repeatable.iter().any(|key| key == hook));
         }
+        // A `list[T]?` key is repeatable as a `list[T]` one is.
+        let optional = afkd_lang::manifest::read(
+            &crate::testutil::manifest_v2::kanban_fixture("@acme/kanban")
+                .replace("type = \"list[enum]\"", "type = \"list[enum]?\""),
+            "@acme/kanban",
+            PluginShape::Provider,
+        )
+        .expect("the fixture with an optional list reads")
+        .schema;
+        let optional = Arc::new(optional);
+        let kind = PluginKind::of(
+            "@acme/kanban",
+            "card",
+            &exec,
+            &optional.triggers["card"],
+            &optional,
+            false,
+        );
+        assert_eq!(kind.repeatable, ["labels"]);
         assert!(plugins.trigger("@acme/kanban.pr").is_some());
         assert!(
             plugins.trigger("@acme/kanban.fast").is_none(),
@@ -1261,7 +1283,7 @@ exec = "webui"
                 ),
                 Says::Exactly(
                     "declares field `url` on handle `Card` with type `string`; a type is int, \
-                     float, bool, str, duration, list[T] or map[T]; write `str`"
+                     float, bool, str, duration, time, list[T], map[T] or T?; write `str`"
                         .into(),
                 ),
             ),
@@ -1276,7 +1298,8 @@ exec = "webui"
                 ),
                 Says::Exactly(
                     "declares field `titles` on handle `Card` with type `List[str]`; a type is \
-                     int, float, bool, str, duration, list[T] or map[T]; write `list[str]`"
+                     int, float, bool, str, duration, time, list[T], map[T] or T?; write \
+                     `list[str]`"
                         .into(),
                 ),
             ),

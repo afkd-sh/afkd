@@ -1,0 +1,46 @@
+// case: check
+// spec: 16.3, 5.7, 7.4
+// `@test/tracker`'s `relate` takes the issue it acts on and a named-only `parent`, an
+// `Issue?`: `nil` clears it, a handle sets it, an `Issue?` passes either, and leaving it out
+// leaves it alone. `find` returns an `Issue?`, `nil` when the tracker has no such issue, so
+// its `.ok` value is read after a check. The handle's `estimate` is an `int?` and its `due`
+// a `time?`: each narrows once copied into a local, and `lookup` takes either or `nil`.
+import "afkd"; import "std:time"; import "svc:interval"
+import "@test/tracker"
+
+WS :: tracker.Workspace{ api_key: "lin_api_日本 ✓" }
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    issue := tracker.lookup("1", "ENG-1", title="Fix the login — ログイン") ?? fail("no issue")
+    parent := tracker.lookup("2", "ENG-2", estimate=nil, due=time.now()) ?? fail("no parent")
+    _ = tracker.relate(issue, parent=nil)
+    _ = tracker.relate(issue, parent=parent)
+    _ = tracker.relate(issue)
+    maybe: tracker.Issue? = nil
+    if run.id != "" {
+      maybe = parent
+    }
+    _ = tracker.relate(issue, parent=maybe)
+    match tracker.find(WS, "ENG-1") {
+      .ok(found) => {
+        if found != nil {
+          $ echo "#{found.key}"
+        }
+      }
+      .err(e) => fail(e.message)
+    }
+    estimate := issue.estimate
+    if estimate != nil {
+      n: int = estimate
+      $ echo "estimate #{n + 1}"
+    }
+    due := parent.due
+    if due != nil && due <= time.now() {
+      $ echo "due #{due}"
+    }
+    points: int = issue.estimate ?? 0
+    $ echo "#{points}"
+  }
+}

@@ -19,6 +19,6 @@ nightly :: service(interval) {
     // error-next: cannot interpolate a tracker.Workspace // hint: interpolate one of its fields: #{real.<field>}
     $ echo "#{real}"
     _ = json.encode(real) // error: json.encode writes JSON data, not a tracker.Workspace
-    n := real.port // error: tracker.Workspace has no field "port" // hint: its fields are api_key, base_url and watch
+    n := real.port // error: tracker.Workspace has no field "port" // hint: its fields are api_key, base_url, watch and team
   }
 }

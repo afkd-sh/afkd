@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use afkd_engine::log::LogStream;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
+use afkd_lang::schema::wire::from_json;
 use afkd_lang::schema::ValueType;
 use afkd_lang::{Entries, Float, Value};
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
@@ -138,7 +139,7 @@ impl PluginWorker {
         for (name, ty) in &self.reply {
             let value = match reported.get(name) {
                 None => blank(ty),
-                Some(json) => pluginaction::from_json(json, ty).ok_or_else(|| {
+                Some(json) => from_json(json, ty).ok_or_else(|| {
                     self.fault(format!(
                         "it wrote a malformed outcome envelope: it reported reply field \
                          `{name}` as {}, and its manifest declares it {}",
@@ -153,14 +154,17 @@ impl PluginWorker {
     }
 }
 
-/// What an unreported reply field of type `ty` reads as: its type's zero, a plugin enum's
-/// first member, and a plugin struct with each field its default or its type's zero.
+/// What an unreported reply field of type `ty` reads as: its type's zero, `nil` for an
+/// optional type, the epoch for a time, a plugin enum's first member, and a plugin struct
+/// with each field its default or its type's zero.
 fn blank(ty: &ValueType) -> Value {
     match ty {
         ValueType::Int { .. } => Value::Int(0),
         ValueType::Float => Value::Float(Float::from_int(0)),
         ValueType::Bool => Value::Bool(false),
         ValueType::Duration => Value::Duration(0),
+        ValueType::Time => Value::Time(0),
+        ValueType::Optional(..) => Value::Nil,
         ValueType::List(_) => Value::List(Vec::new()),
         ValueType::Map(..) => Value::Map(Entries::new()),
         ValueType::Or(base, _) => blank(base),
@@ -1429,6 +1433,61 @@ main = true
             match run(&format!(
                 r#"{{"outcome":"finished","proto":2,"text":"ok","fields":{fields}}}"#
             )) {
+                Err(WorkerError::Unavailable(sentence)) => {
+                    assert!(sentence.ends_with(problem), "{sentence}");
+                }
+                other => panic!("{fields} must be a malformed envelope, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_optional_or_time_reply_field_reads_null_as_nil_and_left_out_as_its_zero() {
+        // A `T?` reply field reads `null` as `nil`, and left out it is `nil` too; a `time` is
+        // unix milliseconds, read to the second, and left out it is the epoch. `null` for a
+        // field that is not optional is a malformed envelope.
+        let manifest = MANIFEST_V2.to_owned()
+            + "\n  [[kind.reply]]\n  name = \"due\"\n  type = \"time?\"\n\n  \
+               [[kind.reply]]\n  name = \"seen\"\n  type = \"time\"\n\n  \
+               [[kind.reply]]\n  name = \"estimate\"\n  type = \"int?\"\n";
+        let run = |fields: &str| {
+            let root = tempfile::tempdir().expect("tempdir");
+            let decl = v2_plugin_dir_of(
+                root.path(),
+                &answering(&format!(
+                    r#"{{"outcome":"finished","proto":2,"text":"ok","fields":{fields}}}"#
+                )),
+                &manifest,
+            );
+            worker(&decl).run(&v2_task(root.path()))
+        };
+        let read = |fields: &str| {
+            let Ok(RunOutcome::Finished { fields: read, .. }) = run(fields) else {
+                panic!("{fields} reads");
+            };
+            [&read["due"], &read["seen"], &read["estimate"]].map(Clone::clone)
+        };
+        assert_eq!(
+            read(r#"{"due":1767268800123,"seen":-1500,"estimate":0}"#),
+            [Value::Time(1_767_268_800), Value::Time(-2), Value::Int(0)]
+        );
+        assert_eq!(
+            read(r#"{"due":null,"estimate":null}"#),
+            [Value::Nil, Value::Time(0), Value::Nil]
+        );
+        assert_eq!(read("{}"), [Value::Nil, Value::Time(0), Value::Nil]);
+        for (fields, problem) in [
+            (
+                r#"{"seen":null}"#,
+                "it reported reply field `seen` as null, and its manifest declares it time.Time",
+            ),
+            (
+                r#"{"due":"2026-01-01T12:00:00Z"}"#,
+                "it reported reply field `due` as \"2026-01-01T12:00:00Z\", and its manifest \
+                 declares it time.Time?",
+            ),
+        ] {
+            match run(fields) {
                 Err(WorkerError::Unavailable(sentence)) => {
                     assert!(sentence.ends_with(problem), "{sentence}");
                 }

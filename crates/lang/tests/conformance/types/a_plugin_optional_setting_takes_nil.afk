@@ -1,0 +1,32 @@
+// case: check
+// spec: 16.3, 5.7
+// `@test/tracker`'s kind setting `assignee` is a `str?`: a service sets it to a name, to
+// `nil`, or leaves it out. Its struct's `team` is a `str?` too, and a workspace leaves it
+// out, which is `nil`, or writes it, `nil` included.
+import "afkd"
+import "@test/tracker"
+
+ENG :: tracker.Workspace{ api_key: "lin_api_eng", team: "ENG — エンジ" }
+ANY :: tracker.Workspace{ api_key: "lin_api_any", team: nil }
+
+triage :: service(tracker) {
+  team      "ENG"
+  assignee  "ana — アナ"
+  workspace ENG
+  on_run proc(run, workspace, issue) {
+    $ echo "#{issue.title}"
+  }
+}
+
+backlog :: service(tracker) {
+  team      "OPS"
+  assignee  nil
+  workspace ANY
+  on_run proc(run, workspace, issue) { }
+}
+
+inbox :: service(tracker) {
+  team      "SUP"
+  workspace tracker.Workspace{ api_key: "lin_api_sup" }
+  on_run proc(run, workspace, issue) { }
+}

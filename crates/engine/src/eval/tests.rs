@@ -10161,6 +10161,75 @@ site :: service(manual) {
     );
 }
 
+#[test]
+fn a_time_a_plugin_sent_reads_as_a_time_and_a_time_reaches_a_plugin_as_one() {
+    // `lookup` hands back an issue whose `due` is a time and whose `estimate` is `nil`. The
+    // time orders against `time.now()`, which has a monotonic reading it lacks, by its wall
+    // second, and `#{…}` writes it through the calendar seam, as a time `time.from_unix`
+    // made. A time passed to an action reaches the plugin as its wall second, `nil` as `nil`.
+    let program = r#"import "afkd"; import "std:time"; import "svc:manual"
+
+import "@test/tracker"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    issue := tracker.lookup("ENG-1", "tracker:ENG-1") ?? fail("no issue")
+    due := issue.due
+    if due != nil && due < time.now() {
+      $ echo due #{due} #{time.to_unix(due)} #{time.format(due, "%F — 日本")}
+    }
+    estimate := issue.estimate
+    if estimate == nil {
+      $ echo no estimate
+    }
+    _ = tracker.lookup("ENG-2", "tracker:ENG-2", due=time.now(), estimate=nil)
+    _ = tracker.lookup("ENG-3", "tracker:ENG-3", due=due)
+  }
+}
+"#;
+    let text = |t: &str| Some(Value::Str(t.into()));
+    let issue = Item {
+        id: "ENG-1".into(),
+        key: "tracker:ENG-1".into(),
+        fields: BTreeMap::from([
+            ("title".to_owned(), text("Fix login — ログイン")),
+            ("priority".to_owned(), text("urgent")),
+            ("state_type".to_owned(), None),
+            ("weights".to_owned(), None),
+            ("estimate".to_owned(), Some(Value::Nil)),
+            ("due".to_owned(), Some(Value::Time(1_767_268_800))),
+        ]),
+        plugin: "@test/tracker".into(),
+        handle: "Issue".into(),
+    };
+    let h = Harness::files(&[("daemon.afk", program)]).with_plugin_calls(RecordingCalls {
+        made: BTreeMap::from([("lookup".to_owned(), issue)]),
+        ..RecordingCalls::default()
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo due '@1767268800' '1767268800' '%F — 日本@1767268800'",
+            "echo no estimate",
+        ]
+    );
+    let args: Vec<Vec<(Option<String>, Value)>> = h
+        .per_calls()
+        .into_iter()
+        .map(|(_, _, args, _)| args)
+        .collect();
+    let named = |name: &str, value: Value| (Some(name.to_owned()), value);
+    assert_eq!(
+        args[1][2..],
+        [
+            named("due", Value::Time(1_791_551_760)),
+            named("estimate", Value::Nil),
+        ]
+    );
+    assert_eq!(args[2][2..], [named("due", Value::Time(1_767_268_800))]);
+}
+
 // --- §15.2 plugin withables -------------------------------------------------------------
 
 /// The card every plugin-scope test's run is handed: a multi-line, wide title, no url.
@@ -10848,7 +10917,7 @@ site :: service(manual) {
         }
     }
     assert!(
-        reason.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", watch: [ \"urgent\" ] })"),
+        reason.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", team: nil, watch: [ \"urgent\" ] })"),
         "{reason}"
     );
     assert!(
@@ -11084,7 +11153,7 @@ site :: service(manual) {
         "{labels:?}"
     );
     assert!(
-        reason.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", watch: [ \"urgent\" ] })"),
+        reason.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", team: nil, watch: [ \"urgent\" ] })"),
         "{reason}"
     );
 }

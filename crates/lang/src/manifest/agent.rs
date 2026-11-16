@@ -449,12 +449,12 @@ type = "list[str]"
         assert_eq!(
             setting("name = \"model\"\ntype = \"string\"\n"),
             "declares setting `model` on agent kind `mock` with type `string`; a type is int, \
-             float, bool, str, duration, enum, list[T] or map[T]; write `str`"
+             float, bool, str, duration, enum, list[T], map[T] or T?; write `str`"
         );
         assert_eq!(
             setting("name = \"model\"\ntype = \"strng\"\n"),
             "declares setting `model` on agent kind `mock` with type `strng`; a type is int, \
-             float, bool, str, duration, enum, list[T] or map[T]"
+             float, bool, str, duration, enum, list[T], map[T] or T?"
         );
         assert_eq!(
             setting("name = \"my-model\"\ntype = \"str\"\n"),

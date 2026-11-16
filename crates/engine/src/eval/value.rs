@@ -225,16 +225,18 @@ impl PartialEq for Session {
 /// A `time.Time` (§14.8): a wall reading, and a monotonic one when the time was read off
 /// the clock by `time.now` or moved from such a time by `time.add`. `time.since` and the
 /// comparisons read the monotonic one when it is there, so a change to the system clock
-/// moves neither; the wall one is what `time.to_unix`, `time.format` and `#{…}` give.
+/// moves neither; the wall one is what `time.to_unix`, `time.format` and `#{…}` give, and
+/// what a plugin is sent.
 #[derive(Debug, Clone)]
 pub(crate) struct Time {
     /// The monotonic reading; `None` for a time `time.from_unix`, `time.today` or
-    /// `time.parse` made.
+    /// `time.parse` made, or a plugin sent.
     pub(crate) mono: Option<Instant>,
     /// Whole seconds since 1970-01-01 UTC.
     pub(crate) unix: i64,
-    /// The wall reading as RFC 3339 in the daemon's zone, which `#{…}` inserts.
-    pub(crate) text: String,
+    /// The wall reading as RFC 3339 in the daemon's zone, which `#{…}` inserts; `None` for a
+    /// time a plugin sent, which `#{…}` reads off the clock's calendar instead.
+    pub(crate) text: Option<String>,
 }
 
 impl Time {
@@ -314,6 +316,11 @@ impl Val {
             Value::Bool(v) => Self::Bool(*v),
             Value::Str(v) => Self::Str(v.clone()),
             Value::Duration(v) => Self::Duration(*v),
+            Value::Time(unix) => Self::Time(Box::new(Time {
+                mono: None,
+                unix: *unix,
+                text: None,
+            })),
             Value::Nil => Self::Nil,
             Value::List(items) => Self::List(items.iter().map(Self::from_value).collect()),
             // A struct is a map at run time (§5.8): the checker keeps the two apart.
@@ -369,15 +376,16 @@ impl Val {
     }
 
     /// The load-time form of a value that holds only data, for the operators lang
-    /// shares; `None` for a result, a reply, a definition, a session, a reading of the
-    /// clock, a proc, bound or not, or nothing. A handle is the map of its `id`, its `key`
-    /// and the fields its plugin sent.
+    /// shares and a plugin's arguments; `None` for a result, a reply, a definition, a
+    /// session, a proc, bound or not, or nothing. A handle is the map of its `id`, its `key`
+    /// and the fields its plugin sent, and a time its wall second.
     pub(crate) fn to_data(&self) -> Option<Value> {
         self.data(HandleAs::Sent)
     }
 
     /// [`Self::to_data`] as `==` and `!=` read it (§6.3): a handle is the item it names, so
-    /// two handles of one item are equal whatever their plugin sent of it each time.
+    /// two handles of one item are equal whatever their plugin sent of it each time, and a
+    /// time is no data, so two times compare as one moment ([`Time::moment_cmp`]).
     fn compared(&self) -> Option<Value> {
         self.data(HandleAs::Item)
     }
@@ -423,6 +431,10 @@ impl Val {
                 ])),
             },
             Self::Instance(instance) => Value::Instance(instance.clone()),
+            Self::Time(time) => match handle {
+                HandleAs::Sent => Value::Time(time.unix),
+                HandleAs::Item => return None,
+            },
             Self::Result(_)
             | Self::Error(_)
             | Self::Ok(_)
@@ -431,7 +443,6 @@ impl Val {
             | Self::Made(_)
             | Self::Session(_)
             | Self::Daemon(_)
-            | Self::Time(_)
             | Self::Proc(_)
             | Self::Bound(_)
             | Self::Composed(_)
@@ -442,11 +453,10 @@ impl Val {
 
     /// The text `#{…}` inserts (§2.6): a string as is, an int in decimal, a float as
     /// its shortest round-trip decimal with a `.`, a bool as `true` or `false`, a
-    /// duration in at most its two largest units, a reading of the clock as RFC 3339 in
-    /// the daemon's zone with whole seconds.
+    /// duration in at most its two largest units. A time's is the interpreter's to write,
+    /// since only it reads the clock's calendar.
     pub(crate) fn interp_text(&self) -> Result<String, String> {
         match self {
-            Self::Time(time) => Ok(time.text.clone()),
             Self::Int(_) | Self::Float(_) | Self::Bool(_) | Self::Str(_) | Self::Duration(_) => {
                 self.to_data()
                     .and_then(|value| value.interp_text())

@@ -1,10 +1,14 @@
 # The made-up issue tracker the conformance cases import as `@test/tracker`: a plugin that
 # declares types of its own beside its handle. Its enums `Priority` and `State_Type` type a
 # handle field, a map's values, a kind setting, a config setting, action parameters and a
-# `returns`; its struct `Workspace` holds a secret `api_key` and two defaulted fields, and
-# is a kind setting, a list of it another, every slot's value and the first parameter of
-# each action that reaches the tracker. A separate plugin keeps the other stand-ins' types
-# unchanged.
+# `returns`; its struct `Workspace` holds a secret `api_key`, two defaulted fields and an
+# optional `team`, and is a kind setting, a list of it another, every slot's value and the
+# first parameter of each action that reaches the tracker. Its optional and time types
+# stand where a manifest writes a type: the handle's `estimate` and `due`, the struct's
+# `team`, the kind setting `assignee`, the parameters of `lookup` and `relate`, `relate`'s
+# `parent` an optional handle, and the `returns` of `find`. `lookup` makes the handle its
+# arguments spell, as `@test/items`' actions do. A separate plugin keeps the other
+# stand-ins' types unchanged.
 name = "@test/tracker"
 version = "0.1.0"
 proto = 2
@@ -37,6 +41,10 @@ name = "Workspace"
   type = "list[Priority]"
   default = ["urgent"]
 
+  [[struct.field]]
+  name = "team"
+  type = "str?"
+
 [[handle]]
 name = "Issue"
 
@@ -55,6 +63,14 @@ name = "Issue"
   [[handle.field]]
   name = "weights"
   type = "map[Priority]"
+
+  [[handle.field]]
+  name = "estimate"
+  type = "int?"
+
+  [[handle.field]]
+  name = "due"
+  type = "time?"
 
 [[kind]]
 name = "issue"
@@ -83,6 +99,10 @@ claims = true
   [[kind.setting]]
   name = "mirrors"
   type = "list[Workspace]"
+
+  [[kind.setting]]
+  name = "assignee"
+  type = "str?"
 
   [[kind.slot]]
   name = "on_run"
@@ -193,6 +213,62 @@ name = "weigh"
   [[action.param]]
   name = "weights"
   type = "map[Priority]"
+  required = true
+
+[[action]]
+name = "lookup"
+returns = "Issue"
+
+  [[action.param]]
+  name = "id"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "key"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "title"
+  type = "str?"
+  named_only = true
+
+  [[action.param]]
+  name = "estimate"
+  type = "int?"
+  named_only = true
+
+  [[action.param]]
+  name = "due"
+  type = "time?"
+  named_only = true
+
+[[action]]
+name = "relate"
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+  [[action.param]]
+  name = "parent"
+  type = "Issue?"
+  named_only = true
+
+[[action]]
+name = "find"
+returns = "Issue?"
+
+  [[action.param]]
+  name = "workspace"
+  type = "Workspace"
+  required = true
+
+  [[action.param]]
+  name = "key"
+  type = "str"
   required = true
 
 [config]

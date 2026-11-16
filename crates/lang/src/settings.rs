@@ -42,6 +42,9 @@ pub enum SettingsValue {
     Scalar(#[strip_spans(keep)] String),
     /// A key with many space-separated atoms: `skills code/review git/commit`.
     List(#[strip_spans(keep)] Vec<String>),
+    /// A plugin's optional setting, or a field of its struct, set to `nil` (lang-v2 §16.3),
+    /// which its plugin is sent as `null`.
+    Nil,
 }
 
 /// A provider-validation fault against a [`SettingsTree`]: the key, its source line and
@@ -256,7 +259,7 @@ impl SettingsTree {
     }
 
     /// Every occurrence of `key`, concatenated in source order, so a list may span several
-    /// lines; a scalar contributes itself and a value-less entry nothing.
+    /// lines; a scalar contributes itself and a value-less or `nil` entry nothing.
     ///
     /// The scalar accessors stay first-wins, which is sound: [`Self::reject_unknown`] already
     /// faulted any repeat of a key the block does not read as a sequence.
@@ -267,7 +270,7 @@ impl SettingsTree {
             match &entry.value {
                 Some(SettingsValue::List(items)) => out.extend(items.iter().cloned()),
                 Some(SettingsValue::Scalar(s)) => out.push(s.clone()),
-                None => {}
+                Some(SettingsValue::Nil) | None => {}
             }
         }
         out

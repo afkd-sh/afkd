@@ -1523,6 +1523,7 @@ site :: service(manual) {
                     "base_url".into(),
                     Expr::Value(text("https://tracker.example.com"))
                 ),
+                ("team".into(), Expr::Value(Value::Nil)),
             ]),
         }
     );

@@ -872,7 +872,7 @@ impl Evaluator<'_, '_> {
                 Part::Text(text) => line.push_str(text),
                 Part::Interp(expr) => {
                     let value = self.eval(frame, expr, ctx)?;
-                    let text = value.interp_text().map_err(|m| frame.fault(m))?;
+                    let text = self.interp(frame, &value)?;
                     line.push_str(&shell_quote(&text));
                 }
             }
@@ -1240,6 +1240,19 @@ impl Evaluator<'_, '_> {
             Some(Ok(reason)) => frame.fault(reason),
             Some(Err(fault)) => fault,
             None => frame.fault("failed"),
+        }
+    }
+
+    /// The text `#{…}` inserts for `value` (§2.6): [`Val::interp_text`], and a time as RFC 3339
+    /// in the daemon's zone with whole seconds, read off the clock's calendar for a time a
+    /// plugin sent.
+    fn interp(&self, frame: &Frame, value: &Val) -> Result<String, Fault> {
+        match value {
+            Val::Time(time) => Ok(time
+                .text
+                .clone()
+                .unwrap_or_else(|| self.seams.unix.at(time.unix).rfc3339)),
+            value => value.interp_text().map_err(|m| frame.fault(m)),
         }
     }
 

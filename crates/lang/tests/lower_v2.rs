@@ -873,8 +873,8 @@ groom :: service(kanban) {
 fn a_plugin_struct_setting_lowers_to_a_block_of_every_field_and_a_list_of_them_to_one_each() {
     // A setting of a plugin's struct (lang-v2 §16.3) lowers as the block of its fields, each
     // left out its default, as `hello` sends it; a list of them is one block per struct
-    // under the one key, a member of its enum a bare word. The secret a constant holds is
-    // one the config's runs mask.
+    // under the one key, a member of its enum a bare word, and an optional field or setting
+    // `nil` a `nil` entry. The secret a constant holds is one the config's runs mask.
     let dir = tempfile::tempdir().expect("a temp dir");
     let tracker = InstalledPlugin {
         name: "@test/tracker".into(),
@@ -892,6 +892,7 @@ WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "", watch: [ .urgent
 triage :: service(tracker) {
   team         "ENG — エンジニア"
   min_priority high
+  assignee     nil
   workspace    WS
   mirrors      [ tracker.Workspace{ api_key: "lin_api_eu", base_url: "https://eu.example.com" }, WS ]
 
@@ -917,6 +918,7 @@ triage :: service(tracker) {
                 let value = match &field.value {
                     Some(SettingsValue::Scalar(atom)) => atom.clone(),
                     Some(SettingsValue::List(atoms)) => format!("[{}]", atoms.join(", ")),
+                    Some(SettingsValue::Nil) => "nil".to_owned(),
                     None => String::new(),
                 };
                 (field.key.clone(), value)
@@ -934,9 +936,17 @@ triage :: service(tracker) {
     let ws = vec![
         pair("api_key", "lin_api_秘密0123"),
         pair("base_url", "https://tracker.example.com"),
+        pair("team", "nil"),
         pair("watch", "[urgent, high]"),
     ];
     assert_eq!(settings.opt_scalar("min_priority"), Some("high"));
+    assert_eq!(
+        entries("assignee")
+            .iter()
+            .map(|entry| &entry.value)
+            .collect::<Vec<_>>(),
+        [&Some(SettingsValue::Nil)]
+    );
     let blocks = |key: &str| entries(key).into_iter().map(block).collect::<Vec<_>>();
     assert_eq!(blocks("workspace"), std::slice::from_ref(&ws));
     assert_eq!(
@@ -945,6 +955,7 @@ triage :: service(tracker) {
             vec![
                 pair("api_key", "lin_api_eu"),
                 pair("base_url", "https://eu.example.com"),
+                pair("team", "nil"),
                 pair("watch", "urgent"),
             ],
             ws,

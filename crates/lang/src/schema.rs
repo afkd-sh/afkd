@@ -24,6 +24,8 @@ use crate::suggest::{boolean_spelling, nearest, null_word, snippet, NO_NULL};
 use crate::triggers::{DAY_CLASS_TOKENS, EVENT_TOKENS, ORDINAL_TOKENS, WEEKDAY_TOKENS};
 use crate::types::{with_article, EnumType, Type, INTERPOLATES_HINT};
 
+pub mod wire;
+
 /// The longest `description`, in characters (§12.1).
 pub const MAX_DESCRIPTION_LEN: usize = 200;
 /// A webhook `secret` shorter than this warns (§13.6).
@@ -136,6 +138,9 @@ pub enum ValueType {
     Str(StrRule),
     /// A `duration`.
     Duration,
+    /// A `time.Time`, which only a plugin's manifest types (§16.3): unix milliseconds on the
+    /// wire.
+    Time,
     /// One of these bare words (§5.2).
     Enum(Vec<String>),
     /// A value of the type, or one of these bare words: `instances auto`, a monthly day
@@ -203,6 +208,7 @@ impl ValueType {
             // What a password is written as; the daemon's `nil` is checked apart.
             Self::Str(_) | Self::Password => Type::String,
             Self::Duration => Type::Duration,
+            Self::Time => Type::Time,
             Self::Or(base, _) => return base.ty(),
             Self::List(item) => Type::List(Box::new(item.ty().unwrap_or(Type::Unknown))),
             Self::Map(item, _) => Type::Map(Box::new(item.ty().unwrap_or(Type::Unknown))),
@@ -217,6 +223,24 @@ impl ValueType {
             },
             Self::Enum(_) | Self::Slot(_) => return None,
         })
+    }
+
+    /// The checked type of a plugin's parameter or field of this type (§16.3): [`Self::ty`],
+    /// where an enum's words are an enum of its own.
+    #[must_use]
+    pub fn checked(&self) -> Type {
+        match self {
+            Self::Enum(words) => Type::Enum(Arc::new(EnumType {
+                name: None,
+                local: None,
+                members: words.clone(),
+                carries: false,
+            })),
+            Self::List(item) => Type::List(Box::new(item.checked())),
+            Self::Map(item, _) => Type::Map(Box::new(item.checked())),
+            Self::Optional(item, _) => Type::optional(item.checked()),
+            ty => ty.ty().unwrap_or(Type::Unknown),
+        }
     }
 
     /// The bare words a setting of this type is written as: an `enum`'s words, or the
@@ -629,6 +653,7 @@ pub fn secrets_in(value: &Value, schemas: &dyn Schemas, out: &mut Secrets) {
         | Value::Bool(_)
         | Value::Str(_)
         | Value::Duration(_)
+        | Value::Time(_)
         | Value::Proc(_)
         | Value::Composed(_)
         | Value::Nil => {}
@@ -643,9 +668,11 @@ fn plugin_struct<'s>(schemas: &'s dyn Schemas, identity: &str) -> Option<&'s Str
 }
 
 /// Adds to `out` the text of each `secret` field `value` holds, a value of `ty`: a plugin
-/// struct, as a struct or as the map of its fields, or a list or map of them.
+/// struct, as a struct or as the map of its fields, or a list or map of them, each of them
+/// optional or not.
 pub fn typed_secrets(value: &Value, ty: &ValueType, out: &mut Secrets) {
     match (ty, value) {
+        (ValueType::Optional(item, _), value) => typed_secrets(value, item, out),
         (ValueType::PluginStruct(of), Value::Struct { fields, .. } | Value::Map(fields)) => {
             for field in of.fields.iter().filter(|field| field.secret) {
                 if let Some(Value::Str(text)) = fields.get(&field.name) {
@@ -672,7 +699,9 @@ pub fn typed_secrets(value: &Value, ty: &ValueType, out: &mut Secrets) {
 pub fn holds_secrets(ty: &ValueType) -> bool {
     match ty {
         ValueType::PluginStruct(of) => of.fields.iter().any(|field| field.secret),
-        ValueType::List(item) | ValueType::Map(item, _) => holds_secrets(item),
+        ValueType::List(item) | ValueType::Map(item, _) | ValueType::Optional(item, _) => {
+            holds_secrets(item)
+        }
         _ => false,
     }
 }
@@ -708,8 +737,8 @@ pub struct ParamSchema {
 pub enum ParamType {
     /// A value of the type.
     Value(ValueType),
-    /// A handle of the plugin's: a [`Type::Handle`], or a [`Type::List`] of one as what an
-    /// action returns.
+    /// A handle of the plugin's: a [`Type::Handle`], an optional one, `Issue?`, or a
+    /// [`Type::List`] of one as what an action returns.
     Handle(Type),
 }
 
@@ -1897,6 +1926,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Str(StrRule::EnvName) => "\"HOME\"".into(),
         ValueType::Str(_) | ValueType::Password => "\"…\"".into(),
         ValueType::Duration => "5m".into(),
+        ValueType::Time => "time.now()".into(),
         ValueType::Enum(words) | ValueType::Or(_, words) => {
             words.first().cloned().unwrap_or_else(|| "…".into())
         }

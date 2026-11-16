@@ -21,6 +21,14 @@
 //! A plugin's enum member crosses as its name, and its struct as an object holding every
 //! field, defaults filled (lang-v2 §16.3). A fault about a value whose type holds a struct
 //! names the field that is wrong and never quotes the value, so it cannot print a secret.
+//!
+//! `nil` crosses as `null`, and only where the manifest writes the type `T?`: an argument
+//! `nil` is sent as `null`, while a named-only parameter the call leaves out, with no
+//! `default`, is no key of `args` at all, so a plugin tells a field to clear from a field to
+//! keep. A handle field sent as `null` reads `nil` when its type is optional and is malformed
+//! otherwise; one left out is unsent. An action that returns a `T?` answers `nil` with a
+//! `null` or absent `handle` or `value`. A `time.Time` crosses as an integer of unix
+//! milliseconds ([`afkd_lang::schema::wire`]).
 
 use std::collections::BTreeMap;
 
@@ -28,9 +36,10 @@ use serde::{Deserialize, Serialize};
 
 use afkd_engine::action::Made;
 use afkd_engine::payload::Item;
+use afkd_lang::schema::wire::{from_json, to_json, typed_fields, FieldFault};
 use afkd_lang::schema::{holds_secrets, typed_secrets, CallSchema, ParamSchema, ParamType};
 use afkd_lang::types::Type;
-use afkd_lang::{Entries, Float, PluginSchema, Secrets, Value, ValueType};
+use afkd_lang::{PluginSchema, Secrets, Value, ValueType};
 
 use crate::pluginworker::clipped;
 
@@ -151,6 +160,8 @@ pub(crate) enum Returns<'a> {
         fields: &'a BTreeMap<String, ValueType>,
         /// The action returns a list of the handle type, so it answers with `handles`.
         many: bool,
+        /// Whether it is `Message?`, so an ok reply with no `handle` is `nil`.
+        optional: bool,
     },
     /// One of the plugin's enums or structs, a list of either or a map of an enum: the
     /// reply's `value`.
@@ -164,10 +175,11 @@ impl<'a> Returns<'a> {
     /// What `action` of `schema`, installed as `install`, returns: `None` for an action that
     /// names no `returns`, or that `schema` does not declare.
     pub(crate) fn of(install: &'a str, schema: &'a PluginSchema, action: &str) -> Option<Self> {
-        let (handle, many) = match schema.actions.get(action)?.returns.as_ref()? {
-            ParamType::Handle(Type::List(item)) => (&**item, true),
-            ParamType::Handle(handle) => (handle, false),
+        let (handle, many, optional) = match schema.actions.get(action)?.returns.as_ref()? {
             ParamType::Value(ty) => return Some(Self::Value { ty }),
+            ParamType::Handle(Type::List(item)) => (&**item, true, false),
+            ParamType::Handle(Type::Optional(handle)) => (&**handle, false, true),
+            ParamType::Handle(handle) => (handle, false, false),
         };
         let Type::Handle { name, .. } = handle else {
             return None;
@@ -177,6 +189,7 @@ impl<'a> Returns<'a> {
             name,
             fields: &schema.handles.get(name)?.fields,
             many,
+            optional,
         })
     }
 
@@ -262,11 +275,15 @@ impl CallReply {
         let made = match returns {
             None => Made::Nothing,
             Some(returns) if !ok => unmade(Some(returns)),
+            Some(Returns::Handle { optional: true, .. }) if handle.is_none() => {
+                Made::Value(Some(Value::Nil))
+            }
             Some(Returns::Handle {
                 install,
                 name,
                 fields,
                 many,
+                ..
             }) => {
                 let missing = |field| {
                     format!(
@@ -294,6 +311,9 @@ impl CallReply {
                     )?))
                 }
             }
+            Some(Returns::Value {
+                ty: ValueType::Optional(..),
+            }) if value.is_none() => Made::Value(Some(Value::Nil)),
             Some(Returns::Value { ty }) => {
                 let json = value.ok_or_else(|| {
                     format!(
@@ -344,41 +364,6 @@ impl CallReply {
             ),
         }
     }
-}
-
-/// Why a handle's `fields`, as a plugin sent them, do not fit its declared type.
-#[derive(Debug)]
-pub(crate) enum FieldFault<'a> {
-    /// A field the handle type does not declare, by name.
-    Undeclared(&'a str),
-    /// A field whose value is not of its declared type.
-    Mistyped {
-        name: &'a str,
-        json: &'a serde_json::Value,
-        ty: &'a ValueType,
-    },
-}
-
-/// `sent`, a handle's `fields` as a plugin wrote them, typed against `declared`: each field
-/// it sent, by name, a `null` one left out as unsent.
-///
-/// # Errors
-///
-/// Returns the first field, in `sent`'s order, that `declared` does not take.
-pub(crate) fn typed_fields<'a>(
-    sent: &'a serde_json::Map<String, serde_json::Value>,
-    declared: &'a BTreeMap<String, ValueType>,
-) -> Result<BTreeMap<String, Value>, FieldFault<'a>> {
-    let mut fields = BTreeMap::new();
-    for (name, json) in sent {
-        if json.is_null() {
-            continue;
-        }
-        let ty = declared.get(name).ok_or(FieldFault::Undeclared(name))?;
-        let value = from_json(json, ty).ok_or(FieldFault::Mistyped { name, json, ty })?;
-        fields.insert(name.clone(), value);
-    }
-    Ok(fields)
 }
 
 /// The rule a handed-over `key` and `thread` share, and a made handle's `id` and `key`:
@@ -462,9 +447,12 @@ fn param_secrets(param: &ParamSchema, value: &Value, out: &mut Secrets) {
 /// `value` as `param`'s JSON, or why it is not one. A value of a type that may hold a secret
 /// is never quoted.
 fn arg_json(param: &ParamSchema, value: &Value) -> Result<serde_json::Value, String> {
-    let (json, takes) = match &param.ty {
-        ParamType::Value(ty) => (to_json(value, ty), spelled(ty)),
-        ParamType::Handle(ty) => (handle_json(value), ty.to_string()),
+    let (json, takes) = match (&param.ty, value) {
+        (ParamType::Value(ty), value) => (to_json(value, ty), spelled(ty)),
+        (ParamType::Handle(ty @ Type::Optional(_)), Value::Nil) => {
+            (Some(serde_json::Value::Null), ty.to_string())
+        }
+        (ParamType::Handle(ty), value) => (handle_json(value), ty.to_string()),
     };
     json.ok_or_else(|| match &param.ty {
         ParamType::Value(ty) if holds_secrets(ty) => format!(
@@ -491,113 +479,6 @@ fn handle_json(value: &Value) -> Option<serde_json::Value> {
     Some(serde_json::json!({"id": text("id")?, "key": text("key")?}))
 }
 
-/// `value` as JSON of type `ty`, or `None` when it is not a value of `ty`.
-pub(crate) fn to_json(value: &Value, ty: &ValueType) -> Option<serde_json::Value> {
-    use serde_json::Value as Json;
-    Some(match (ty, value) {
-        (ValueType::Str(_), Value::Str(text)) => Json::String(text.clone()),
-        (ValueType::Enum(words), Value::Str(word)) if words.contains(word) => {
-            Json::String(word.clone())
-        }
-        (ValueType::Or(_, words), Value::Str(word)) if words.contains(word) => {
-            Json::String(word.clone())
-        }
-        (ValueType::PluginEnum(members), Value::Str(word)) if members.has(word) => {
-            Json::String(word.clone())
-        }
-        // Every field, a field the value lacks its default: a struct built in code holds
-        // them all, and one read at load may hold only the written ones.
-        (ValueType::PluginStruct(of), Value::Struct { fields, .. } | Value::Map(fields)) => {
-            if fields.keys().any(|name| of.field(name).is_none()) {
-                return None;
-            }
-            Json::Object(
-                of.fields
-                    .iter()
-                    .map(|field| {
-                        let value = fields.get(&field.name).or(field.default.as_ref())?;
-                        Some((field.name.clone(), to_json(value, &field.ty)?))
-                    })
-                    .collect::<Option<_>>()?,
-            )
-        }
-        (ValueType::Or(base, _), value) => to_json(value, base)?,
-        (ValueType::Int { min, max }, Value::Int(n)) if (min..=max).contains(&n) => Json::from(*n),
-        (ValueType::Float, Value::Float(f)) => Json::Number(serde_json::Number::from_f64(f.get())?),
-        (ValueType::Bool, Value::Bool(b)) => Json::Bool(*b),
-        (ValueType::Duration, Value::Duration(ms)) => Json::from(*ms),
-        (ValueType::List(item), Value::List(items)) => Json::Array(
-            items
-                .iter()
-                .map(|value| to_json(value, item))
-                .collect::<Option<_>>()?,
-        ),
-        (ValueType::Map(item, _), Value::Map(entries)) => Json::Object(
-            entries
-                .iter()
-                .map(|(key, value)| Some((key.clone(), to_json(value, item)?)))
-                .collect::<Option<_>>()?,
-        ),
-        _ => return None,
-    })
-}
-
-/// `json` read back as a value of type `ty`, [`to_json`]'s inverse.
-pub(crate) fn from_json(json: &serde_json::Value, ty: &ValueType) -> Option<Value> {
-    use serde_json::Value as Json;
-    Some(match (ty, json) {
-        (ValueType::Str(_), Json::String(text)) => Value::Str(text.clone()),
-        (ValueType::Enum(words), Json::String(word)) if words.contains(word) => {
-            Value::Str(word.clone())
-        }
-        (ValueType::Or(_, words), Json::String(word)) if words.contains(word) => {
-            Value::Str(word.clone())
-        }
-        (ValueType::PluginEnum(members), Json::String(word)) if members.has(word) => {
-            Value::Str(word.clone())
-        }
-        // Every field it declares and no other, each of its type: a default fills only a
-        // literal in code, never what a plugin left out.
-        (ValueType::PluginStruct(of), Json::Object(entries)) => {
-            if entries.keys().any(|name| of.field(name).is_none()) {
-                return None;
-            }
-            Value::Map(
-                of.fields
-                    .iter()
-                    .map(|field| {
-                        let json = entries.get(&field.name)?;
-                        Some((field.name.clone(), from_json(json, &field.ty)?))
-                    })
-                    .collect::<Option<Entries>>()?,
-            )
-        }
-        (ValueType::Or(base, _), json) => from_json(json, base)?,
-        (ValueType::Int { min, max }, Json::Number(n)) => {
-            Value::Int(n.as_i64().filter(|n| (min..=max).contains(&n))?)
-        }
-        // JSON has one number type, so a whole number reads as a float too: `4` is `4.0`.
-        (ValueType::Float, Json::Number(n)) => Value::Float(Float::new(n.as_f64()?)?),
-        (ValueType::Bool, Json::Bool(b)) => Value::Bool(*b),
-        (ValueType::Duration, Json::Number(n)) => {
-            Value::Duration(n.as_i64().filter(|ms| *ms >= 0)?)
-        }
-        (ValueType::List(item), Json::Array(items)) => Value::List(
-            items
-                .iter()
-                .map(|json| from_json(json, item))
-                .collect::<Option<_>>()?,
-        ),
-        (ValueType::Map(item, _), Json::Object(entries)) => Value::Map(
-            entries
-                .iter()
-                .map(|(key, json)| Some((key.clone(), from_json(json, item)?)))
-                .collect::<Option<Entries>>()?,
-        ),
-        _ => return None,
-    })
-}
-
 /// What is wrong with `json` as a value of `ty`, a type that holds one of the plugin's
 /// structs, named without quoting any of it, so a fault cannot print a secret: ``a
 /// tracker.Workspace missing field `api_key` ``, or for a list or map of them answered with
@@ -606,6 +487,8 @@ pub(crate) fn from_json(json: &serde_json::Value, ty: &ValueType) -> Option<Valu
 pub(crate) fn struct_fault(json: &serde_json::Value, ty: &ValueType) -> Option<String> {
     use serde_json::Value as Json;
     match (ty, json) {
+        (ValueType::Optional(..), Json::Null) => None,
+        (ValueType::Optional(item, _), json) => struct_fault(json, item),
         (ValueType::PluginStruct(of), Json::Object(entries)) => {
             let shown = with_article(&of.shown());
             for field in &of.fields {
@@ -654,7 +537,9 @@ pub(crate) fn struct_fault(json: &serde_json::Value, ty: &ValueType) -> Option<S
 fn holds_struct(ty: &ValueType) -> bool {
     match ty {
         ValueType::PluginStruct(_) => true,
-        ValueType::List(item) | ValueType::Map(item, _) => holds_struct(item),
+        ValueType::List(item) | ValueType::Map(item, _) | ValueType::Optional(item, _) => {
+            holds_struct(item)
+        }
         _ => false,
     }
 }
@@ -671,10 +556,15 @@ pub(crate) fn with_article(text: &str) -> String {
     format!("{} {text}", if vowel { "an" } else { "a" })
 }
 
-/// How a fault names type `ty`: `str`, `list[int]`, `one of top, bottom`, `tracker.Priority`.
+/// How a fault names type `ty`: `str`, `list[int]`, `one of top, bottom`, `tracker.Priority`,
+/// `time.Time?`, `nil or one of top, bottom`.
 pub(crate) fn spelled(ty: &ValueType) -> String {
     let words = |words: &[String]| format!("one of {}", words.join(", "));
     match ty {
+        ValueType::Optional(item, _) => match &**item {
+            ValueType::Enum(_) | ValueType::Or(..) => format!("nil or {}", spelled(item)),
+            item => format!("{}?", spelled(item)),
+        },
         ValueType::Enum(values) => words(values),
         ValueType::Or(base, values) => format!("{} or {}", spelled(base), words(values)),
         ValueType::List(item) => format!("list[{}]", spelled(item)),
@@ -732,6 +622,7 @@ fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<Value> {
 mod tests {
     use super::*;
     use afkd_lang::schema::{HandleSchema, MapKeys};
+    use afkd_lang::Entries;
     use serde_json::json;
     use std::sync::Arc;
 
@@ -1101,11 +992,23 @@ mod tests {
                     message("4711", "chat:-100/4711", Some("-100"), Some(body)),
                 )),
             ),
-            // An absent `key` is the `id`; a field left out or sent `null` is unsent.
+            // An absent `key` is the `id`; a field left out is unsent.
+            (
+                "send",
+                json!({"ok": true, "handle": {"id": "4711", "fields": {"body": body}}}),
+                Ok((
+                    true,
+                    String::new(),
+                    message("4711", "4711", None, Some(body)),
+                )),
+            ),
+            // `null` is `nil` only to a field typed `T?`, and `chat` is a `str`.
             (
                 "send",
                 json!({"ok": true, "handle": {"id": "4711", "fields": {"chat": null}}}),
-                Ok((true, String::new(), message("4711", "4711", None, None))),
+                Err(format!(
+                    "{send} whose field `chat` is null, and its manifest declares it str"
+                )),
             ),
             (
                 "send",
@@ -1261,61 +1164,6 @@ mod tests {
         assert_eq!(unmade_by("delete"), Made::Nothing, "not declared");
     }
 
-    #[test]
-    fn each_type_has_one_json_spelling_that_reads_back() {
-        let int = ValueType::Int { min: 0, max: 10 };
-        let float = |value| Value::Float(Float::new(value).unwrap());
-        let cases = [
-            (ValueType::string(), text("看板 ✓"), json!("看板 ✓")),
-            (ValueType::string(), text(""), json!("")),
-            (int.clone(), Value::Int(7), json!(7)),
-            (ValueType::Bool, Value::Bool(false), json!(false)),
-            (ValueType::Float, float(0.92), json!(0.92)),
-            (ValueType::Float, float(-1250.5), json!(-1250.5)),
-            (
-                ValueType::list(ValueType::Float),
-                Value::List(vec![float(0.1 + 0.2), float(1e21)]),
-                json!([0.300_000_000_000_000_04, 1e21]),
-            ),
-            // Whole milliseconds, never a spelled duration.
-            (
-                ValueType::Duration,
-                Value::Duration(90 * 60_000),
-                json!(5_400_000),
-            ),
-            (
-                ValueType::list(ValueType::words(&["bug", "chore"])),
-                Value::List(vec![text("chore"), text("bug")]),
-                json!(["chore", "bug"]),
-            ),
-            (
-                ValueType::list(int.clone()),
-                Value::List(Vec::new()),
-                json!([]),
-            ),
-            (
-                ValueType::Map(Box::new(int.clone()), MapKeys::Any),
-                Value::Map(Entries::from([
-                    ("in review".into(), Value::Int(1)),
-                    ("open".into(), Value::Int(3)),
-                ])),
-                json!({"in review": 1, "open": 3}),
-            ),
-        ];
-        for (ty, value, want) in cases {
-            assert_eq!(to_json(&value, &ty), Some(want.clone()), "{value}");
-            assert_eq!(from_json(&want, &ty), Some(value), "{want}");
-        }
-        assert_eq!(to_json(&Value::Int(11), &int), None, "out of range");
-        assert_eq!(from_json(&json!(42), &ValueType::string()), None);
-        assert_eq!(from_json(&json!(-1), &ValueType::Duration), None);
-        assert_eq!(from_json(&json!(1.5), &int), None);
-        // JSON has one number type: a whole number reads as a float, a string does not.
-        assert_eq!(from_json(&json!(4), &ValueType::Float), Some(float(4.0)));
-        assert_eq!(from_json(&json!("0.92"), &ValueType::Float), None);
-        assert_eq!(to_json(&Value::Int(4), &ValueType::Float), None);
-    }
-
     /// `@test/tracker`, the conformance cases' tracker: its enums `Priority` and
     /// `State_Type`, its struct `Workspace` with a secret `api_key`, and actions that take and
     /// return them.
@@ -1332,11 +1180,12 @@ mod tests {
     /// A key no fault may print: what a secret field holds.
     const KEY: &str = "lin_api_秘密0123456789";
 
-    /// A `tracker.Workspace` as code holds it at run time: a map of every field.
+    /// A `tracker.Workspace` as code holds it at run time: a map of every field, `team` `nil`.
     fn workspace(key: &str) -> Value {
         Value::Map(Entries::from([
             ("api_key".to_owned(), text(key)),
             ("base_url".to_owned(), text("https://tracker.example.com")),
+            ("team".to_owned(), Value::Nil),
             ("watch".to_owned(), Value::List(vec![text("urgent")])),
         ]))
     }
@@ -1368,6 +1217,7 @@ mod tests {
                 "workspace": {
                     "api_key": KEY,
                     "base_url": "https://tracker.example.com",
+                    "team": null,
                     "watch": ["urgent"],
                 },
                 "title": "Fix the login — ログイン\n`$(id)`",
@@ -1476,7 +1326,7 @@ mod tests {
         let schema = tracker();
         let me = "it answered `me` with a tracker.Workspace";
         let good = json!({"api_key": KEY, "base_url": "https://eu.tracker.example.com",
-            "watch": ["urgent", "high"]});
+            "team": "ENG — エンジ", "watch": ["urgent", "high"]});
         let cases: Vec<(&str, serde_json::Value, Result<Ended, String>)> =
             vec![
             (
@@ -1491,6 +1341,7 @@ mod tests {
                             "base_url".to_owned(),
                             text("https://eu.tracker.example.com"),
                         ),
+                        ("team".to_owned(), text("ENG — エンジ")),
                         (
                             "watch".to_owned(),
                             Value::List(vec![text("urgent"), text("high")]),
@@ -1506,7 +1357,7 @@ mod tests {
             (
                 "me",
                 json!({"ok": true, "value": {"api_key": KEY, "base_url": "https://x",
-                    "watch": [], "token": KEY}}),
+                    "watch": [], "team": null, "token": KEY}}),
                 Err(format!("{me} with field `token`, which it does not declare")),
             ),
             (
@@ -1521,6 +1372,19 @@ mod tests {
                 Err(format!(
                     "{me} whose field `watch` is not a list[tracker.Priority]"
                 )),
+            ),
+            // `null` is no `str`, and an optional field is no `int`.
+            (
+                "me",
+                json!({"ok": true, "value": {"api_key": null, "base_url": "https://x",
+                    "watch": [], "team": null}}),
+                Err(format!("{me} whose field `api_key` is not a str")),
+            ),
+            (
+                "me",
+                json!({"ok": true, "value": {"api_key": KEY, "base_url": "https://x",
+                    "watch": [], "team": 3}}),
+                Err(format!("{me} whose field `team` is not a str?")),
             ),
             (
                 "me",
@@ -1593,6 +1457,165 @@ mod tests {
         assert_eq!(
             unmade(Returns::of("@test/tracker", &schema, "ranks")),
             Made::Value(None)
+        );
+    }
+
+    /// `issue`, a `tracker.Issue` as a slot is passed it.
+    fn issue(id: &str) -> Value {
+        card(&[("id", text(id)), ("key", text(&format!("tracker:{id}")))])
+    }
+
+    #[test]
+    fn a_named_only_optional_parameter_left_out_sends_no_key_and_nil_sends_null() {
+        let schema = tracker();
+        let bound = |action: &str, args: Vec<(Option<String>, Value)>| {
+            let (bound, _) = bind("@test/tracker", action, &schema.actions[action], args)
+                .unwrap_or_else(|fault| panic!("{action} binds: {fault}"));
+            serde_json::Value::Object(bound)
+        };
+        let named = |name: &str, value: Value| (Some(name.to_owned()), value);
+        // Left out, `parent` is no key: the plugin keeps the parent the issue has.
+        assert_eq!(
+            bound("relate", vec![(None, issue("ENG-1"))]),
+            json!({"issue": {"id": "ENG-1", "key": "tracker:ENG-1"}})
+        );
+        // `nil` is `null`, to clear it; a handle is the item, to set it.
+        assert_eq!(
+            bound(
+                "relate",
+                vec![(None, issue("ENG-1")), named("parent", Value::Nil)]
+            ),
+            json!({"issue": {"id": "ENG-1", "key": "tracker:ENG-1"}, "parent": null})
+        );
+        assert_eq!(
+            bound(
+                "relate",
+                vec![(None, issue("ENG-1")), named("parent", issue("ENG-2 — 親"))]
+            ),
+            json!({"issue": {"id": "ENG-1", "key": "tracker:ENG-1"},
+                "parent": {"id": "ENG-2 — 親", "key": "tracker:ENG-2 — 親"}})
+        );
+        // An optional value parameter the same way: left out, `nil`, or a value, `0` and a
+        // time in unix milliseconds among them.
+        let key = |id: &str| vec![(None, text(id)), (None, text(&format!("tracker:{id}")))];
+        assert_eq!(
+            bound("lookup", key("ENG-3")),
+            json!({"id": "ENG-3", "key": "tracker:ENG-3"})
+        );
+        let mut args = key("ENG-3");
+        args.extend([
+            named("title", Value::Nil),
+            named("estimate", Value::Nil),
+            named("due", Value::Nil),
+        ]);
+        assert_eq!(
+            bound("lookup", args),
+            json!({"id": "ENG-3", "key": "tracker:ENG-3", "title": null, "estimate": null,
+                "due": null})
+        );
+        let mut args = key("ENG-3");
+        args.extend([
+            named("estimate", Value::Int(0)),
+            named("due", Value::Time(1_767_268_800)),
+        ]);
+        assert_eq!(
+            bound("lookup", args),
+            json!({"id": "ENG-3", "key": "tracker:ENG-3", "estimate": 0,
+                "due": 1_767_268_800_000_i64})
+        );
+        // `nil` to a handle parameter without `?` is still no handle.
+        assert_eq!(
+            bind(
+                "@test/tracker",
+                "relate",
+                &schema.actions["relate"],
+                vec![(None, Value::Nil)]
+            )
+            .expect_err("no handle"),
+            "@test/tracker.relate: parameter issue takes tracker.Issue, and was given nil"
+        );
+    }
+
+    #[test]
+    fn an_optional_struct_arguments_secret_is_masked() {
+        let schema = tracker();
+        let ws = ValueType::PluginStruct(Arc::clone(&schema.structs["Workspace"]));
+        let checked = Type::optional(ws.checked());
+        let call = CallSchema {
+            params: vec![ParamSchema {
+                name: "workspace".into(),
+                ty: ParamType::Value(ValueType::Optional(Box::new(ws), checked)),
+                named_only: true,
+                required: false,
+                default: None,
+            }],
+            returns: None,
+        };
+        let (bound, secrets) = bind(
+            "@test/tracker",
+            "sync",
+            &call,
+            vec![(Some("workspace".into()), workspace(KEY))],
+        )
+        .expect("binds");
+        assert_eq!(bound["workspace"]["api_key"], json!(KEY));
+        assert_eq!(secrets.iter().collect::<Vec<_>>(), [KEY]);
+        let (bound, secrets) = bind(
+            "@test/tracker",
+            "sync",
+            &call,
+            vec![(Some("workspace".into()), Value::Nil)],
+        )
+        .expect("binds");
+        assert_eq!(bound["workspace"], json!(null));
+        assert_eq!(secrets.iter().count(), 0);
+    }
+
+    #[test]
+    fn an_optional_result_reads_nil_from_null_or_nothing() {
+        let schema = tracker();
+        let ended = |returns: Option<Returns<'_>>, reply: serde_json::Value| {
+            let decoded: CallReply = serde_json::from_value(reply).expect("a reply");
+            decoded.ended("find", returns)
+        };
+        let find = || Returns::of("@test/tracker", &schema, "find");
+        let nil = Ok((true, String::new(), Made::Value(Some(Value::Nil))));
+        assert_eq!(ended(find(), json!({"ok": true})), nil);
+        assert_eq!(ended(find(), json!({"ok": true, "handle": null})), nil);
+        // A handle found is typed as any made one: an optional field sent `null` is `nil`,
+        // a time read to the second, a field left out unsent.
+        let Ok((true, _, Made::Handle(Some(found)))) = ended(
+            find(),
+            json!({"ok": true, "handle": {"id": "ENG-1", "key": "tracker:ENG-1",
+                "fields": {"title": "Fix the login — ログイン", "estimate": null,
+                    "due": 1_767_268_800_123_i64}}}),
+        ) else {
+            panic!("an ok reply with a handle makes it");
+        };
+        assert_eq!(found.fields["estimate"], Some(Value::Nil));
+        assert_eq!(found.fields["due"], Some(Value::Time(1_767_268_800)));
+        assert_eq!(found.fields["priority"], None);
+        // A refusal is no `nil`: the call gives its error.
+        assert_eq!(
+            ended(find(), json!({"ok": false, "error": "no such issue"})),
+            Ok((false, "no such issue".to_owned(), Made::Handle(None)))
+        );
+        // A struct result the same way; one that is not optional answered `null` has none.
+        let ws = ValueType::PluginStruct(Arc::clone(&schema.structs["Workspace"]));
+        let maybe = ValueType::Optional(Box::new(ws.clone()), Type::optional(ws.checked()));
+        let optional = Some(Returns::Value { ty: &maybe });
+        assert_eq!(ended(optional, json!({"ok": true})), nil);
+        assert_eq!(ended(optional, json!({"ok": true, "value": null})), nil);
+        assert_eq!(
+            ended(
+                Some(Returns::Value { ty: &ws }),
+                json!({"ok": true, "value": null})
+            ),
+            Err(
+                "it answered `find` with no `value`, and its manifest says it returns a \
+                 tracker.Workspace"
+                    .to_owned()
+            )
         );
     }
 }

@@ -4,10 +4,10 @@
 //! config, so each is an install refusal too: every declared name must be spellable in a
 //! config, a trigger kind owns the signatures of its run slots, an action's `returns` names
 //! a type the manifest declares or a list of a handle type, a type names only what the
-//! manifest declares and its site takes, and a plugin's kinds, actions, withables, handle
-//! types, enums and structs share one namespace. It names no tracker. [`read_agent`] reads
-//! the manifest of an agent kind, a plugin's header with an `[agent]` table, into its
-//! declaration.
+//! manifest declares and its site takes, optional once and a time only where no setting reads
+//! it, and a plugin's kinds, actions, withables, handle types, enums and structs share one
+//! namespace. It names no tracker. [`read_agent`] reads the manifest of an agent kind, a
+//! plugin's header with an `[agent]` table, into its declaration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -163,7 +163,8 @@ struct CallDecl {
     #[serde(default)]
     param: Vec<SettingDecl>,
     /// What the action gives back: a handle type by its bare name, or one of the plugin's
-    /// enums or structs, a list of either or a map of an enum.
+    /// enums or structs, a list of either or a map of an enum, each optional by a trailing
+    /// `?`.
     #[serde(default)]
     returns: Option<String>,
 }
@@ -186,7 +187,7 @@ pub struct Manifest {
 }
 
 /// The `type` spellings, for the fault naming them.
-const TYPES: &str = "int, float, bool, str, duration, enum, list[T] or map[T]";
+const TYPES: &str = "int, float, bool, str, duration, time, enum, list[T], map[T] or T?";
 
 /// Reads the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
 /// header declares `shape`, or returns the one-line problem that refuses it.
@@ -528,6 +529,11 @@ impl Site {
         matches!(self, Self::Param | Self::KindSetting | Self::ConfigSetting)
     }
 
+    /// Whether a value here is read at load, when no `time.Time` exists: a setting's.
+    fn reads_at_load(self) -> bool {
+        matches!(self, Self::KindSetting | Self::ConfigSetting)
+    }
+
     /// Why a struct the plugin declares is no type here, if it is not.
     fn refuses_structs(self) -> Option<&'static str> {
         match self {
@@ -585,8 +591,9 @@ impl Types<'_> {
     }
 
     /// Whether type `ty` names one of the plugin's enums or structs, bare or as the item of a
-    /// `list[…]` or a `map[…]`.
+    /// `list[…]` or a `map[…]`, optional or not.
     fn names_value(&self, ty: &str) -> bool {
+        let ty = ty.trim_end_matches('?');
         let word = match ty.strip_suffix(']').and_then(|t| t.split_once('[')) {
             Some((_, inner)) => inner,
             None => ty,
@@ -726,7 +733,11 @@ fn read_struct(decl: &StructDecl, types: &Types<'_>) -> Result<StructSchema, Str
         }
         let ty = value_type(&field.ty, None, Site::StructField, types)
             .map_err(|problem| format!("declares field `{}`{owner} with {problem}", field.name))?;
-        if field.secret && !matches!(ty, ValueType::Str(_)) {
+        let text = match &ty {
+            ValueType::Optional(item, _) => item,
+            ty => ty,
+        };
+        if field.secret && !matches!(text, ValueType::Str(_)) {
             return Err(format!(
                 "declares field `{}`{owner} with `secret`, but its type is not `str`; only a \
                  str field is secret",
@@ -734,6 +745,8 @@ fn read_struct(decl: &StructDecl, types: &Types<'_>) -> Result<StructSchema, Str
             ));
         }
         let default = match &field.default {
+            // A literal that leaves out an optional field holds `nil` there.
+            None if matches!(ty, ValueType::Optional(..)) => Some(Value::Nil),
             None => None,
             Some(default) => Some(default_value(default, &ty).ok_or_else(|| {
                 format!(
@@ -1012,6 +1025,18 @@ fn read_slot(
         let ty = match param.ty.as_str() {
             "afkd.Run" => Type::Run,
             "afkd.Outcome" => Type::Outcome,
+            other
+                if other.strip_suffix('?').is_some_and(|ty| {
+                    matches!(ty, "afkd.Run" | "afkd.Outcome") || types.handle(ty).is_some()
+                }) =>
+            {
+                return Err(format!(
+                    "declares parameter `{}`{param_owner} with type `{other}`; afkd always \
+                     passes a slot its run, its outcome and its item, so none of them is \
+                     optional",
+                    param.name
+                ))
+            }
             other if types.names_value(other) => {
                 let value = value_type(other, None, Site::SlotParam, types).map_err(|problem| {
                     format!(
@@ -1135,10 +1160,10 @@ fn param_name(name: &str, owner: &str) -> Result<(), String> {
 
 /// One `[[action]]`'s or `[[withable]]`'s parameters, held to §8.1's order: required
 /// positionals, then defaulted ones, then the named-only ones. A handle param may sit at any
-/// place in that order, as any parameter: a handle the config passes. An action's `returns`
-/// names a handle type the manifest declares or a list of one, or one of its enums or
-/// structs, a list of either or a map of an enum; a withable returns an `afkd.Scope`, so it
-/// names none.
+/// place in that order, as any parameter: a handle the config passes, or `nil` too when it is
+/// optional, `Issue?`. An action's `returns` names a handle type the manifest declares or a
+/// list of one, or one of its enums or structs, a list of either or a map of an enum; a
+/// withable returns an `afkd.Scope`, so it names none.
 fn read_call(decl: &CallDecl, what: &str, types: &Types<'_>) -> Result<CallSchema, String> {
     let returns = match &decl.returns {
         None => None,
@@ -1164,7 +1189,12 @@ fn read_call(decl: &CallDecl, what: &str, types: &Types<'_>) -> Result<CallSchem
         if params.iter().any(|p| p.name == param.name) {
             return Err(format!("declares parameter `{}`{owner} twice", param.name));
         }
-        let schema = if let Some(handle) = types.handle(&param.ty) {
+        // An optional handle, `Issue?`, is a handle parameter that takes `nil` too.
+        let handle = types.handle(&param.ty).or_else(|| {
+            let handle = param.ty.strip_suffix('?').and_then(|ty| types.handle(ty))?;
+            Some(Type::optional(handle))
+        });
+        let schema = if let Some(handle) = handle {
             handle_param(param, handle, &owner)?
         } else {
             let key = typed(param, Site::Param, types).map_err(|problem| {
@@ -1185,7 +1215,8 @@ fn read_call(decl: &CallDecl, what: &str, types: &Types<'_>) -> Result<CallSchem
 }
 
 /// What `what` `decl` returns, written `name`: a handle type the manifest declares or
-/// `list[…]` of one, or one of its enums or structs, a list of either or a map of an enum.
+/// `list[…]` of one, or one of its enums or structs, a list of either or a map of an enum, a
+/// handle type and a value optional or not.
 fn read_returns(
     decl: &CallDecl,
     name: &str,
@@ -1195,7 +1226,10 @@ fn read_returns(
     if let Some(handle) = types.handle(name) {
         return Ok(ParamType::Handle(handle));
     }
-    if types.names_value(name) {
+    if let Some(handle) = name.strip_suffix('?').and_then(|ty| types.handle(ty)) {
+        return Ok(ParamType::Handle(Type::optional(handle)));
+    }
+    if name.ends_with("??") || types.names_value(name) {
         return value_type(name, None, Site::Returns, types)
             .map(ParamType::Value)
             .map_err(|problem| format!("declares {what} `{}` with {problem}", decl.name));
@@ -1350,7 +1384,64 @@ fn setting_type(ty: &str, values: Option<&[String]>) -> Result<ValueType, String
 /// The fault listing what a type may be names the declared types the site takes
 /// ([`Types::listed`]).
 fn value_type(
+    written: &str,
+    values: Option<&[String]>,
+    site: Site,
+    types: &Types<'_>,
+) -> Result<ValueType, String> {
+    // A trailing `?` makes the whole type optional, once.
+    let (ty, optional) = match written.strip_suffix('?') {
+        Some(inner) if inner.ends_with('?') => {
+            return Err(format!(
+                "type `{written}`; a type is optional once: write `{}?`",
+                inner.trim_end_matches('?')
+            ))
+        }
+        Some(inner) => (inner, true),
+        None => (written, false),
+    };
+    let read = bare_type(ty, written, values, site, types)?;
+    if site.reads_at_load() {
+        if let Some(why) = time_in(&read, written) {
+            return Err(format!(
+                "{why}; a setting is read at load, when no time.Time exists"
+            ));
+        }
+    }
+    Ok(if optional {
+        let checked = Type::optional(read.checked());
+        ValueType::Optional(Box::new(read), checked)
+    } else {
+        read
+    })
+}
+
+/// How the type written `written`, read as `ty`, holds a time, as the fault refusing it says:
+/// ``type `time?` `` for a time itself, optional or an item, and ``type `Workspace`, whose
+/// field `due` holds a time`` for a struct's field. `None` when it holds none.
+fn time_in(ty: &ValueType, written: &str) -> Option<String> {
+    match ty {
+        ValueType::Time => Some(format!("type `{written}`")),
+        ValueType::List(item) | ValueType::Map(item, _) | ValueType::Optional(item, _) => {
+            time_in(item, written)
+        }
+        ValueType::PluginStruct(of) => of.fields.iter().find_map(|field| {
+            time_in(&field.ty, written).map(|_| {
+                format!(
+                    "type `{written}`, whose field `{}` holds a time",
+                    field.name
+                )
+            })
+        }),
+        _ => None,
+    }
+}
+
+/// The [`ValueType`] `ty`, a type with no trailing `?`, spells at `site` as [`value_type`]
+/// reads it; each fault names the type as `written`.
+fn bare_type(
     ty: &str,
+    written: &str,
     values: Option<&[String]>,
     site: Site,
     types: &Types<'_>,
@@ -1386,21 +1477,24 @@ fn value_type(
             "bool" => ValueType::Bool,
             "str" => ValueType::string(),
             "duration" => ValueType::Duration,
+            "time" => ValueType::Time,
             _ => return None,
         })
     };
     let words = site.takes_words();
     let unknown = || {
-        let mut takes = if words {
-            TYPES.to_owned()
-        } else {
-            TYPES.replace(", enum", "")
-        };
+        let mut takes = TYPES.to_owned();
+        if !words {
+            takes = takes.replace(", enum", "");
+        }
+        if site.reads_at_load() {
+            takes = takes.replace(", time", "");
+        }
         let listed = types.listed(site);
         if !listed.is_empty() {
-            takes = takes.replace(" or map[T]", ", map[T]") + &listed;
+            takes = takes.replace(" or T?", ", T?") + &listed;
         }
-        format!("type `{ty}`; a type is {takes}")
+        format!("type `{written}`; a type is {takes}")
     };
     if let Some(meant) = meant {
         return Err(format!("{}; write `{meant}`", unknown()));
@@ -1409,7 +1503,7 @@ fn value_type(
         let words = values.unwrap_or_default();
         if words.is_empty() {
             return Err(format!(
-                "type `{ty}` and no `values`; an enum lists its words"
+                "type `{written}` and no `values`; an enum lists its words"
             ));
         }
         for (i, word) in words.iter().enumerate() {
@@ -1429,18 +1523,18 @@ fn value_type(
         let named = inner.unwrap_or(outer);
         if types.enums.contains_key(named) {
             return Err(format!(
-                "`values`, but its type `{ty}` is not `enum`; a declared enum's members are \
-                 its `[[enum]]`'s `values`"
+                "`values`, but its type `{written}` is not `enum`; a declared enum's members \
+                 are its `[[enum]]`'s `values`"
             ));
         }
-        return Err(format!("`values`, but its type `{ty}` is not an enum"));
+        return Err(format!("`values`, but its type `{written}` is not an enum"));
     }
     match (outer, inner) {
         ("enum", None) if words => enum_of(values),
         ("list", Some("enum")) if words => Ok(ValueType::list(enum_of(values)?)),
         ("list", Some(item)) => match scalar(item) {
             Some(item) => Ok(ValueType::list(item)),
-            None => match types.value(item, site, ty, true) {
+            None => match types.value(item, site, written, true) {
                 Some(item) => Ok(ValueType::list(item?)),
                 None => Err(unknown()),
             },
@@ -1450,10 +1544,10 @@ fn value_type(
                 Some(item) => item,
                 None if types.struct_names.contains(item) => {
                     return Err(format!(
-                        "type `{ty}`; a map's values are scalars or an enum's members"
+                        "type `{written}`; a map's values are scalars or an enum's members"
                     ))
                 }
-                None => match types.value(item, site, ty, false) {
+                None => match types.value(item, site, written, false) {
                     Some(item) => item?,
                     None => return Err(unknown()),
                 },
@@ -1463,7 +1557,7 @@ fn value_type(
         (word, None) => match scalar(word) {
             Some(scalar) => Ok(scalar),
             None => types
-                .value(word, site, ty, false)
+                .value(word, site, written, false)
                 .unwrap_or_else(|| Err(unknown())),
         },
         _ => Err(unknown()),
@@ -1471,10 +1565,13 @@ fn value_type(
 }
 
 /// `default` as a value of `ty`, if it is one. A duration is a v2 duration literal in a
-/// string (`"90s"`), with no jitter range; an enum default is its word, and a struct's a
-/// table of its fields, each left out its own default.
+/// string (`"90s"`), with no jitter range; an enum default is its word, a struct's a table of
+/// its fields, each left out its own default, and an optional's a value of its type. A time
+/// has none.
 fn default_value(default: &toml::Value, ty: &ValueType) -> Option<Value> {
     Some(match (ty, default) {
+        // TOML has no null, so an optional's default is a value of its type.
+        (ValueType::Optional(item, _), default) => default_value(default, item)?,
         (ValueType::Int { .. }, toml::Value::Integer(n)) => Value::Int(*n),
         (ValueType::Float, toml::Value::Float(f)) => Value::Float(Float::new(*f)?),
         (ValueType::Bool, toml::Value::Boolean(b)) => Value::Bool(*b),

@@ -331,6 +331,12 @@ mod tests {
         }
     }
 
+    /// `ty?`, as a manifest's type reads.
+    fn optional(ty: ValueType) -> ValueType {
+        let checked = Type::optional(ty.checked());
+        ValueType::Optional(Box::new(ty), checked)
+    }
+
     /// A required handle parameter `name` of `@acme/kanban`'s handle type `ty`.
     fn handle_param(name: &str, ty: &str) -> ParamSchema {
         ParamSchema {
@@ -892,7 +898,7 @@ mod tests {
                 kanban,
                 Provider,
                 no("declares reply field `summary` on kind `fast` with type `list[string]`; a \
-                    type is int, float, bool, str, duration, list[T] or map[T]; write \
+                    type is int, float, bool, str, duration, time, list[T], map[T] or T?; write \
                     `list[str]`"),
             ),
             // A list is `list`: a reply field typed `List` is refused with the rename, whose
@@ -906,7 +912,7 @@ mod tests {
                 kanban,
                 Provider,
                 no("declares reply field `summary` on kind `fast` with type `List[string]`; a \
-                    type is int, float, bool, str, duration, list[T] or map[T]; write \
+                    type is int, float, bool, str, duration, time, list[T], map[T] or T?; write \
                     `list[str]`"),
             ),
             (
@@ -1110,7 +1116,7 @@ mod tests {
                 kanban,
                 Provider,
                 no("declares parameter `card` on action `move_to` with type `kanban.Card`; a \
-                    type is int, float, bool, str, duration, enum, list[T], map[T] or a \
+                    type is int, float, bool, str, duration, time, enum, list[T], map[T], T? or a \
                     handle type it declares (Card, Pull_Request)"),
             ),
             (
@@ -1120,8 +1126,8 @@ mod tests {
                 kanban,
                 Provider,
                 no("declares parameter `card` on withable `lock` with type `Issue`; a type is \
-                    int, float, bool, str, duration, enum, list[T], map[T] or a handle type \
-                    it declares (Card, Pull_Request)"),
+                    int, float, bool, str, duration, time, enum, list[T], map[T], T? or a \
+                    handle type it declares (Card, Pull_Request)"),
             ),
             // With no handle type declared, the slot names none and a param's types are the
             // value types.
@@ -1142,14 +1148,15 @@ mod tests {
                 kanban,
                 Provider,
                 no("declares parameter `list` on action `move_to` with type `string`; a type is \
-                    int, float, bool, str, duration, enum, list[T] or map[T]; write `str`"),
+                    int, float, bool, str, duration, time, enum, list[T], map[T] or T?; write \
+                    `str`"),
             ),
             (
                 action("move_to", &param("weights", "type = \"Map[int]\"\nrequired = true")),
                 kanban,
                 Provider,
                 no("declares parameter `weights` on action `move_to` with type `Map[int]`; a type \
-                    is int, float, bool, str, duration, enum, list[T] or map[T]; write \
+                    is int, float, bool, str, duration, time, enum, list[T], map[T] or T?; write \
                     `map[int]`"),
             ),
             (
@@ -1157,7 +1164,7 @@ mod tests {
                 kanban,
                 Provider,
                 no("declares parameter `card` on action `move_to` with type `Card`; a type is \
-                    int, float, bool, str, duration, enum, list[T] or map[T]"),
+                    int, float, bool, str, duration, time, enum, list[T], map[T] or T?"),
             ),
             // A handle parameter sits anywhere a parameter may, positional or named-only, a
             // withable's as an action's, and follows a parameter's rules.
@@ -1537,17 +1544,17 @@ mod tests {
             (
                 handle("Card", &[("title", "string")]),
                 "declares field `title` on handle `Card` with type `string`; a type is int, \
-                 float, bool, str, duration, list[T] or map[T]; write `str`",
+                 float, bool, str, duration, time, list[T], map[T] or T?; write `str`",
             ),
             (
                 handle("Card", &[("labels", "List[str]")]),
                 "declares field `labels` on handle `Card` with type `List[str]`; a type is int, \
-                 float, bool, str, duration, list[T] or map[T]; write `list[str]`",
+                 float, bool, str, duration, time, list[T], map[T] or T?; write `list[str]`",
             ),
             (
                 handle("Card", &[("list", "enum")]),
                 "declares field `list` on handle `Card` with type `enum`; a type is int, float, \
-                 bool, str, duration, list[T] or map[T]",
+                 bool, str, duration, time, list[T], map[T] or T?",
             ),
             (
                 handle("for", &[]),
@@ -1750,7 +1757,7 @@ mod tests {
             (
                 "type = \"text\"",
                 "declares setting `pick_from` on kind `card` with type `text`; a type is int, \
-                 float, bool, str, duration, enum, list[T] or map[T]",
+                 float, bool, str, duration, enum, list[T], map[T] or T?",
             ),
             (
                 "type = \"map[enum]\"\nvalues = [\"a\"]",
@@ -1760,7 +1767,7 @@ mod tests {
             (
                 "type = \"list[list[int]]\"",
                 "declares setting `pick_from` on kind `card` with type `list[list[int]]`; a \
-                 type is int, float, bool, str, duration, enum, list[T] or map[T]",
+                 type is int, float, bool, str, duration, enum, list[T], map[T] or T?",
             ),
             (
                 "type = \"enum\"",
@@ -1789,47 +1796,47 @@ mod tests {
             (
                 "type = \"string\"",
                 "declares setting `pick_from` on kind `card` with type `string`; a type is int, \
-                 float, bool, str, duration, enum, list[T] or map[T]; write `str`",
+                 float, bool, str, duration, enum, list[T], map[T] or T?; write `str`",
             ),
             (
                 "type = \"list[string]\"\ndefault = [\"Backlog — 未着手\"]",
                 "declares setting `pick_from` on kind `card` with type `list[string]`; a type is \
-                 int, float, bool, str, duration, enum, list[T] or map[T]; write `list[str]`",
+                 int, float, bool, str, duration, enum, list[T], map[T] or T?; write `list[str]`",
             ),
             (
                 "type = \"map[string]\"",
                 "declares setting `pick_from` on kind `card` with type `map[string]`; a type is \
-                 int, float, bool, str, duration, enum, list[T] or map[T]; write `map[str]`",
+                 int, float, bool, str, duration, enum, list[T], map[T] or T?; write `map[str]`",
             ),
             (
                 "type = \"List[str]\"\ndefault = [\"Backlog — 未着手\"]",
                 "declares setting `pick_from` on kind `card` with type `List[str]`; a type is \
-                 int, float, bool, str, duration, enum, list[T] or map[T]; write `list[str]`",
+                 int, float, bool, str, duration, enum, list[T], map[T] or T?; write `list[str]`",
             ),
             (
                 "type = \"List[enum]\"\nvalues = [\"top\"]",
                 "declares setting `pick_from` on kind `card` with type `List[enum]`; a type is \
-                 int, float, bool, str, duration, enum, list[T] or map[T]; write `list[enum]`",
+                 int, float, bool, str, duration, enum, list[T], map[T] or T?; write `list[enum]`",
             ),
             (
                 "type = \"Map[string]\"",
                 "declares setting `pick_from` on kind `card` with type `Map[string]`; a type is \
-                 int, float, bool, str, duration, enum, list[T] or map[T]; write `map[str]`",
+                 int, float, bool, str, duration, enum, list[T], map[T] or T?; write `map[str]`",
             ),
             (
                 "type = \"list[list[int]]\"",
                 "declares setting `pick_from` on kind `card` with type `list[list[int]]`; a \
-                 type is int, float, bool, str, duration, enum, list[T] or map[T]",
+                 type is int, float, bool, str, duration, enum, list[T], map[T] or T?",
             ),
             (
                 "type = \"Result[int, str]\"",
                 "declares setting `pick_from` on kind `card` with type `Result[int, str]`; a \
-                 type is int, float, bool, str, duration, enum, list[T] or map[T]",
+                 type is int, float, bool, str, duration, enum, list[T], map[T] or T?",
             ),
             (
                 "type = \"string\"\nvalues = [\"top\"]",
                 "declares setting `pick_from` on kind `card` with type `string`; a type is int, \
-                 float, bool, str, duration, enum, list[T] or map[T]; write `str`",
+                 float, bool, str, duration, enum, list[T], map[T] or T?; write `str`",
             ),
             (
                 "type = \"str\"\njitter = true",
@@ -1941,6 +1948,10 @@ mod tests {
         );
         let p = || ValueType::PluginEnum(Arc::clone(&priority));
         let text = |t: &str| Value::Str(t.into());
+        let int = || ValueType::Int {
+            min: i64::MIN,
+            max: i64::MAX,
+        };
         let workspace = Arc::new(StructSchema {
             install: "@test/tracker".into(),
             name: "Workspace".into(),
@@ -1961,6 +1972,12 @@ mod tests {
                     name: "watch".into(),
                     ty: ValueType::list(p()),
                     default: Some(Value::List(vec![text("urgent")])),
+                    secret: false,
+                },
+                StructField {
+                    name: "team".into(),
+                    ty: optional(ValueType::string()),
+                    default: Some(Value::Nil),
                     secret: false,
                 },
             ],
@@ -1988,6 +2005,8 @@ mod tests {
                     "weights".to_owned(),
                     ValueType::Map(Box::new(p()), MapKeys::Any)
                 ),
+                ("estimate".to_owned(), optional(int())),
+                ("due".to_owned(), optional(ValueType::Time)),
             ])
         );
         let issue = &schema.triggers["issue"];
@@ -2022,10 +2041,41 @@ mod tests {
         );
         assert_eq!(issue.settings.key("only").unwrap().ty, ValueType::list(p()));
         assert_eq!(issue.settings.key("workspace").unwrap().ty, ws());
+        assert_eq!(
+            issue.settings.key("assignee"),
+            Some(&Key::new("assignee", optional(ValueType::string())))
+        );
         // An action takes the plugin's types and returns them: a handle, a struct, a list of
-        // an enum.
+        // an enum, a handle or `nil`.
         let returns = |action: &str| schema.actions[action].returns.clone();
-        assert_eq!(returns("create"), Some(ParamType::Handle(issue_type)));
+        assert_eq!(
+            returns("create"),
+            Some(ParamType::Handle(issue_type.clone()))
+        );
+        assert_eq!(
+            returns("find"),
+            Some(ParamType::Handle(Type::optional(issue_type.clone())))
+        );
+        // An optional parameter is named-only and neither required nor defaulted, so a call
+        // that leaves it out sends nothing; an optional handle is one of them.
+        assert_eq!(
+            schema.actions["lookup"].params[2..],
+            [
+                param_schema("title", optional(ValueType::string()), true, false, None),
+                param_schema("estimate", optional(int()), true, false, None),
+                param_schema("due", optional(ValueType::Time), true, false, None),
+            ]
+        );
+        assert_eq!(
+            schema.actions["relate"].params[1],
+            ParamSchema {
+                name: "parent".into(),
+                ty: ParamType::Handle(Type::optional(issue_type)),
+                named_only: true,
+                required: false,
+                default: None,
+            }
+        );
         assert_eq!(returns("me"), Some(ParamType::Value(ws())));
         assert_eq!(
             returns("ranks"),
@@ -2057,8 +2107,338 @@ mod tests {
                 "action tracker.me",
                 "action tracker.ranks",
                 "action tracker.weigh",
+                "action tracker.lookup",
+                "action tracker.relate",
+                "action tracker.find",
             ]
         );
+    }
+
+    /// The types the optional and time tests declare: an enum, a struct holding a time, and
+    /// a handle.
+    const OPTIONAL_TYPES: &str =
+        "[[enum]]\nname = \"Priority\"\nvalues = [\"urgent\", \"low\"]\n\n\
+         [[struct]]\nname = \"Window\"\nfield = [\n\
+           { name = \"start\", type = \"time\" },\n\
+           { name = \"end\", type = \"time?\" },\n\
+           { name = \"label\", type = \"str?\", default = \"Sprint — スプリント\" },\n\
+           { name = \"token\", type = \"str?\", secret = true },\n\
+         ]\n\n\
+         [[handle]]\nname = \"Issue\"\nfield = [\n\
+           { name = \"estimate\", type = \"int?\" },\n\
+           { name = \"due\", type = \"time\" },\n\
+           { name = \"seen\", type = \"list[time]?\" },\n\
+           { name = \"priority\", type = \"Priority?\" },\n\
+         ]\n";
+
+    #[test]
+    fn optional_and_time_types_read_where_a_manifest_writes_a_type() {
+        // `T?` is a type wherever a manifest writes one, and `time` wherever a value is not read
+        // at load: a handle's field, a struct's, a reply's, a parameter and a `returns`.
+        let tables = format!(
+            "{OPTIONAL_TYPES}\
+             [[kind]]\nname = \"issue\"\nrole = \"trigger\"\nmain = true\nclaims = true\n\
+             setting = [\n\
+               {{ name = \"owner\", type = \"str?\" }},\n\
+               {{ name = \"labels\", type = \"list[str]?\", default = [\"bug\"] }},\n\
+               {{ name = \"mode\", type = \"enum?\", values = [\"fast\", \"slow\"] }},\n\
+             ]\n\
+             {}\
+             [[kind]]\nname = \"scribe\"\nrole = \"worker\"\n\
+             reply = [ {{ name = \"when\", type = \"time?\" }}, \
+                       {{ name = \"ranks\", type = \"list[Priority]?\" }} ]\n\
+             {}{}{}\
+             [config]\n[[config.setting]]\nname = \"limit\"\ntype = \"int?\"\n",
+            slot(
+                "on_run",
+                "",
+                &[
+                    ("run", "afkd.Run"),
+                    ("priority", "Priority?"),
+                    ("issue", "Issue")
+                ]
+            ),
+            action(
+                "plan",
+                &format!(
+                    "returns = \"Window?\"\n{}{}{}",
+                    param("issue", "type = \"Issue\"\nrequired = true"),
+                    param("at", "type = \"time\"\nrequired = true"),
+                    param("parent", "type = \"Issue?\"\nnamed_only = true"),
+                )
+            ),
+            action(
+                "find",
+                &format!(
+                    "returns = \"Issue?\"\n{}",
+                    param("key", "type = \"str\"\nrequired = true")
+                )
+            ),
+            action(
+                "rank",
+                &format!(
+                    "returns = \"list[Priority]?\"\n{}",
+                    param("parent", "type = \"Issue?\"\nrequired = true")
+                )
+            ),
+        );
+        let read = read(
+            &format!("{HEADER}{tables}"),
+            "@acme/kanban",
+            PluginShape::Provider,
+        )
+        .unwrap_or_else(|problem| panic!("{tables} was refused: {problem}"));
+        let schema = &read.schema;
+        let int = || ValueType::Int {
+            min: i64::MIN,
+            max: i64::MAX,
+        };
+        let priority = || ValueType::PluginEnum(Arc::clone(&schema.enums["Priority"]));
+        let window = || ValueType::PluginStruct(Arc::clone(&schema.structs["Window"]));
+        let issue = handle_type("Issue");
+
+        // An optional's checked type is the optional of its own, so `nil`, a check and `??`
+        // apply to it as to any `T?`.
+        let checked = |ty: &ValueType| ty.ty().map(|ty| ty.to_string());
+        assert_eq!(
+            checked(&optional(ValueType::Time)).as_deref(),
+            Some("time.Time?")
+        );
+        assert_eq!(
+            checked(&optional(ValueType::list(ValueType::string()))).as_deref(),
+            Some("list[str]?")
+        );
+
+        assert_eq!(
+            schema.handles["Issue"].fields,
+            BTreeMap::from([
+                ("estimate".to_owned(), optional(int())),
+                ("due".to_owned(), ValueType::Time),
+                (
+                    "seen".to_owned(),
+                    optional(ValueType::list(ValueType::Time))
+                ),
+                ("priority".to_owned(), optional(priority())),
+            ])
+        );
+        // A struct's optional field defaults to `nil`, or to the value its `default` writes; a
+        // secret one may be optional.
+        let fields: Vec<(&str, &ValueType, Option<&Value>, bool)> = schema.structs["Window"]
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), &f.ty, f.default.as_ref(), f.secret))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("start", &ValueType::Time, None, false),
+                ("end", &optional(ValueType::Time), Some(&Value::Nil), false),
+                (
+                    "label",
+                    &optional(ValueType::string()),
+                    Some(&Value::Str("Sprint — スプリント".into())),
+                    false
+                ),
+                (
+                    "token",
+                    &optional(ValueType::string()),
+                    Some(&Value::Nil),
+                    true
+                ),
+            ]
+        );
+        let kind = &schema.triggers["issue"];
+        assert_eq!(
+            kind.settings.key("owner"),
+            Some(&Key::new("owner", optional(ValueType::string())))
+        );
+        assert_eq!(
+            kind.settings.key("labels"),
+            Some(
+                &Key::new("labels", optional(ValueType::list(ValueType::string())))
+                    .default(Value::List(vec![Value::Str("bug".into())]))
+            )
+        );
+        assert_eq!(
+            kind.settings.key("mode"),
+            Some(&Key::new(
+                "mode",
+                optional(ValueType::words(&["fast", "slow"]))
+            ))
+        );
+        // A slot's value may be optional; its run and its item never are.
+        assert_eq!(
+            kind.slot_values,
+            [("priority".to_owned(), optional(priority()))]
+        );
+        assert_eq!(
+            kind.on_run[1],
+            SlotParam::new("priority", optional(priority()).ty().unwrap())
+        );
+        assert_eq!(
+            schema.workers["scribe"].reply,
+            BTreeMap::from([
+                ("when".to_owned(), optional(ValueType::Time)),
+                ("ranks".to_owned(), optional(ValueType::list(priority()))),
+            ])
+        );
+        let plan = &schema.actions["plan"];
+        assert_eq!(plan.returns, Some(ParamType::Value(optional(window()))));
+        assert_eq!(
+            plan.params,
+            [
+                handle_param("issue", "Issue"),
+                param_schema("at", ValueType::Time, false, true, None),
+                ParamSchema {
+                    name: "parent".into(),
+                    ty: ParamType::Handle(Type::optional(issue.clone())),
+                    named_only: true,
+                    required: false,
+                    default: None,
+                },
+            ]
+        );
+        assert_eq!(
+            schema.actions["find"].returns,
+            Some(ParamType::Handle(Type::optional(issue.clone())))
+        );
+        // An optional handle is an ordinary parameter: it may be the first, by position.
+        let rank = &schema.actions["rank"];
+        assert_eq!(
+            rank.returns,
+            Some(ParamType::Value(optional(ValueType::list(priority()))))
+        );
+        assert_eq!(
+            rank.params,
+            [ParamSchema {
+                name: "parent".into(),
+                ty: ParamType::Handle(Type::optional(issue)),
+                named_only: false,
+                required: true,
+                default: None,
+            }]
+        );
+        assert_eq!(
+            schema
+                .config
+                .as_ref()
+                .and_then(|config| config.key("limit")),
+            Some(&Key::new("limit", optional(int())))
+        );
+    }
+
+    #[test]
+    fn a_manifest_refuses_an_optional_or_a_time_where_none_can_stand() {
+        let claiming = |params: &[(&str, &str)]| {
+            kind(
+                "issue",
+                "trigger",
+                &format!("main = true\nclaims = true\n{}", slot("on_run", "", params)),
+            )
+        };
+        let cases: Vec<(String, &str)> = vec![
+            (
+                handle("Card", &[("estimate", "int??")]),
+                "declares field `estimate` on handle `Card` with type `int??`; a type is optional \
+                 once: write `int?`",
+            ),
+            (
+                handle("Card", &[("estimate", "list[int]???")]),
+                "declares field `estimate` on handle `Card` with type `list[int]???`; a type is \
+                 optional once: write `list[int]?`",
+            ),
+            // `?` ends the whole type, never a container's item.
+            (
+                handle("Card", &[("estimates", "list[int?]")]),
+                "declares field `estimates` on handle `Card` with type `list[int?]`; a type is \
+                 int, float, bool, str, duration, time, list[T], map[T], T? or a type it declares \
+                 (Priority)",
+            ),
+            (
+                trigger("card", &setting("since", "type = \"time\"")),
+                "declares setting `since` on kind `card` with type `time`; a setting is read at \
+                 load, when no time.Time exists",
+            ),
+            (
+                trigger("card", &setting("window", "type = \"Window?\"")),
+                "declares setting `window` on kind `card` with type `Window?`, whose field \
+                 `start` holds a time; a setting is read at load, when no time.Time exists",
+            ),
+            (
+                "[config]\n[[config.setting]]\nname = \"since\"\ntype = \"list[time]?\"\n"
+                    .to_owned(),
+                "declares config setting `since` with type `list[time]?`; a setting is read at \
+                 load, when no time.Time exists",
+            ),
+            // A setting's type list leaves out the time it cannot be.
+            (
+                trigger("card", &setting("since", "type = \"timestamp\"")),
+                "declares setting `since` on kind `card` with type `timestamp`; a type is int, \
+                 float, bool, str, duration, enum, list[T], map[T], T? or a type it declares \
+                 (Priority, Window)",
+            ),
+            (
+                action(
+                    "relate",
+                    &param(
+                        "parent",
+                        "type = \"Issue?\"\nnamed_only = true\ndefault = \"ENG-1\"",
+                    ),
+                ),
+                "declares handle parameter `parent` on action `relate` with a `default`; a \
+                 handle parameter takes no `default` or `values`: its argument is a handle the \
+                 config passes",
+            ),
+            (
+                action("relate", &param("parent", "type = \"Issue?\"")),
+                "declares positional parameter `parent` on action `relate` with neither \
+                 `required` nor a `default`; only a named-only parameter may be optional",
+            ),
+            (
+                action(
+                    "relate",
+                    &format!(
+                        "{}{}",
+                        param("parent", "type = \"Issue?\"\nnamed_only = true"),
+                        param("title", "type = \"str\"\nrequired = true"),
+                    ),
+                ),
+                "declares positional parameter `title` on action `relate` after named-only \
+                 parameter `parent`; named-only parameters come last",
+            ),
+            (
+                action("plan", "returns = \"time\"\n"),
+                "declares action `plan` returning `time`, a type plugin @acme/kanban does not \
+                 declare; the types it declares are Issue, Priority and Window",
+            ),
+            (
+                action("plan", "returns = \"Issue??\"\n"),
+                "declares action `plan` with type `Issue??`; a type is optional once: write \
+                 `Issue?`",
+            ),
+            (
+                "[[struct]]\nname = \"Due\"\n\
+                 field = [ { name = \"at\", type = \"time\", default = 0 } ]\n"
+                    .to_owned(),
+                "declares field `at` on struct `Due` with a `default` that is not of type `time`",
+            ),
+            (
+                claiming(&[("run", "afkd.Run?"), ("issue", "Issue")]),
+                "declares parameter `run` on slot `on_run` on kind `issue` with type \
+                 `afkd.Run?`; afkd always passes a slot its run, its outcome and its item, so \
+                 none of them is optional",
+            ),
+            (
+                claiming(&[("run", "afkd.Run"), ("issue", "Issue?")]),
+                "declares parameter `issue` on slot `on_run` on kind `issue` with type `Issue?`; \
+                 afkd always passes a slot its run, its outcome and its item, so none of them is \
+                 optional",
+            ),
+        ];
+        for (tables, expected) in cases {
+            let tables = format!("{OPTIONAL_TYPES}{tables}");
+            assert_eq!(problem(&tables), expected, "{tables}");
+        }
     }
 
     #[test]

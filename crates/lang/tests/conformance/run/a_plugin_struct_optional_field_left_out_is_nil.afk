@@ -1,0 +1,22 @@
+// case: run
+// spec: 16.3, 5.8
+// `@test/tracker`'s struct `Workspace` declares `team` a `str?` with no `default`: a literal
+// that leaves it out holds `nil`, a field assigned a name reads it back, and one assigned
+// `nil` is `nil` again.
+import "afkd"; import "svc:manual"
+import "@test/tracker"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    ws := tracker.Workspace{ api_key: "lin_api_秘密" }
+    t := ws.team
+    if t == nil {
+      $ echo no team
+    }
+    ws.team = "ENG — エンジ"
+    $ echo team #{ws.team ?? "none"}
+    ws.team = nil
+    fresh := tracker.Workspace{ api_key: "lin_api_秘密" }
+    $ echo team #{ws.team ?? "none"}, equal to one left out #{ws == fresh}
+  }
+}

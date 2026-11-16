@@ -357,7 +357,7 @@ impl Evaluator<'_, '_> {
                 Part::Text(t) => text.push_str(t),
                 Part::Interp(expr) => {
                     let value = self.eval(frame, expr, ctx)?;
-                    text.push_str(&value.interp_text().map_err(|m| frame.fault(m))?);
+                    text.push_str(&self.interp(frame, &value)?);
                 }
             }
         }
