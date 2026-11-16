@@ -634,7 +634,7 @@ triage :: service(kanban) {
 }
 
 note :: proc(card: kanban.Card) {
-  match kanban.comment(card, "Picked up #{card.title}") {
+  match kanban.comment(card, "On it: #{card.key}") {
     .ok(_) => { }
     .err(err) => fail(err.message)
   }
@@ -1511,16 +1511,17 @@ review :: service(manual) {
 
   on_run proc(run) {
     match critic(`
-      Is the diff in #{run.scratch_dir}/change.diff safe to ship?
+      Is #{run.scratch_dir}/change.diff safe to ship?
       Answer with exactly yes or no.
       `
     ) {
       .ok(said) => {
-        $ echo #{critic.cost} #{critic.turns} #{critic.duration} \
+        $ echo #{critic.cost} #{critic.turns} \
+          #{critic.duration} \
           >> #{run.scratch_dir}/critic.log
-        if said != "yes" { fail("the critic said: #{said}") }
+        if said != "yes" { fail("it said: #{said}") }
       }
-      .err(e) => fail("the critic did not answer: #{e.message}")
+      .err(e) => fail("no answer: #{e.message}")
     }
     $ ./ship
   }
