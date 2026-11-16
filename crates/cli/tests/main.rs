@@ -4,6 +4,7 @@
 mod adversarial;
 mod afk_extension;
 mod bcx;
+mod ci_trigger;
 mod cli;
 mod commit_msg_hook;
 mod common;
