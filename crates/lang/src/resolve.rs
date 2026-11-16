@@ -623,8 +623,9 @@ pub(crate) struct Resolver<'p, 'o> {
     namespace_roots: HashMap<(FileId, usize), Option<&'static str>>,
     /// Each top-level type alias's end (§5.12), indexed once the tables are built.
     alias_ends: AliasEnds<'p>,
-    /// The top-level type aliases on a cycle, by file and their name's start.
-    alias_cycles: HashSet<(FileId, usize)>,
+    /// The top-level type aliases a cycle report can start at, by file and their name's start:
+    /// each on a cycle and named by itself or by an alias of its cycle declared after it.
+    alias_cycle_starts: HashSet<(FileId, usize)>,
     /// Each import of a gone path, by file: its span and path.
     gone_imports: Vec<(FileId, Span, &'p str)>,
     /// The std namespaces whose `from_str` replaces a call each file reads off a gone package.
@@ -664,7 +665,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             load_calls: HashMap::new(),
             namespace_roots: HashMap::new(),
             alias_ends: AliasEnds::new(),
-            alias_cycles: HashSet::new(),
+            alias_cycle_starts: HashSet::new(),
             gone_imports: Vec::new(),
             gone_uses: HashMap::new(),
         }

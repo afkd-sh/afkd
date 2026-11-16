@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use afkd_lang::{
     load_v2, load_v2_from, AgentDecl, ConfigError, ImportEdge, Lint, LintFinding, LoadOutcome,
@@ -863,4 +864,56 @@ fn a_chain_of_8000_bare_aliases_loads_as_its_last_type() {
         panic!("a lang error: {:?}", finding.error);
     };
     assert!(rendered.contains("Step0 is list[int]"), "{rendered}");
+}
+
+/// Every lang error `outcome` gives, rendered, one after another.
+fn rendered_errors(outcome: &LoadOutcome) -> String {
+    outcome
+        .errors
+        .iter()
+        .map(|finding| match &finding.error {
+            ConfigError::Lang { rendered, .. } => rendered.as_str(),
+            other => panic!("a lang error: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn an_8000_list_alias_cycle_is_one_error_at_its_first_alias() {
+    // On the old search each alias of the cycle walked every alias after it: about 6 s here.
+    let text = alias_chain("C", "list[_]", 7999, "list[C0]");
+    assert_eq!(text.lines().count(), 15_999, "the cycle is 15 999 lines");
+    let began = Instant::now();
+    let outcome = load_memory(&[("daemon.afk", &text)], "daemon.afk");
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(2), "the cycle took {took:?}");
+    assert!(outcome.config.is_none(), "the cycle is refused");
+    let rendered = rendered_errors(&outcome);
+    assert_eq!(rendered.matches("alias cycle:").count(), 1, "{rendered}");
+    let chain: Vec<String> = (0..8000).chain([0]).map(|i| format!("C{i}")).collect();
+    let report = format!(":1:1: error: alias cycle: {}\n", chain.join(" -> "));
+    assert!(rendered.contains(&report), "{rendered}");
+    assert!(
+        rendered.contains(
+            "an alias names a type that already exists; declare a struct for a type that holds \
+             itself"
+        ),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn nested_alias_cycles_are_each_reported_at_their_first_alias() {
+    // `Inner` starts a cycle of its own inside `Outer`'s, and `Back`, named only by the
+    // earlier `Inner`, starts none.
+    let text = "Outer :: list[Inner]\n\nInner :: map[Back]\n\nBack :: proc(a: Inner) -> Outer\n";
+    let outcome = load_memory(&[("daemon.afk", text)], "daemon.afk");
+    let rendered = rendered_errors(&outcome);
+    assert_eq!(rendered.matches("alias cycle:").count(), 2, "{rendered}");
+    for report in [
+        ":1:1: error: alias cycle: Outer -> Inner -> Back -> Outer\n",
+        ":3:1: error: alias cycle: Inner -> Back -> Inner\n",
+    ] {
+        assert!(rendered.contains(report), "{rendered}");
+    }
 }

@@ -30,7 +30,8 @@ struct AliasPath<'r> {
 impl<'p> Resolver<'p, '_> {
     /// Indexes every package's top-level aliases once the tables are built: the end each one
     /// stands for, so a chain of aliases is walked once, not once per alias on it, and the
-    /// aliases on a cycle, which alone need [`alias_cycle`](Self::alias_cycle)'s search.
+    /// aliases a cycle report can start at, which alone need
+    /// [`alias_cycle`](Self::alias_cycle)'s search.
     pub(super) fn index_aliases(&mut self) {
         let mut ends = std::mem::take(&mut self.alias_ends);
         let mut nodes: HashMap<(FileId, usize), usize> = HashMap::new();
@@ -78,9 +79,17 @@ impl<'p> Resolver<'p, '_> {
                     .collect()
             })
             .collect();
-        self.alias_cycles = on_cycles(&edges)
-            .into_iter()
-            .map(|node| aliases[node].0)
+        let cycle = on_cycles(&edges);
+        // A report starts at an alias only where the search back to it can end: at itself, or
+        // at an alias of its cycle declared after it, since `reaches` stops at any earlier one.
+        self.alias_cycle_starts = edges
+            .iter()
+            .enumerate()
+            .flat_map(|(from, to)| to.iter().map(move |&to| (from, to)))
+            .filter(|&(from, to)| {
+                cycle[to].is_some() && cycle[from] == cycle[to] && aliases[from].0 >= aliases[to].0
+            })
+            .map(|(_, to)| aliases[to].0)
             .collect();
     }
 
@@ -165,9 +174,10 @@ impl<'p> Resolver<'p, '_> {
             return;
         };
         let start = (file, decl.name.span.start);
-        // A top-level alias on no cycle reaches no cycle through itself.
+        // A top-level alias that neither it nor a later alias of its cycle names starts no
+        // report: the search back to it would pass an earlier alias.
         let indexed = self.scope.is_none() && self.top_file(pkg, decl) == Some(file);
-        if indexed && !self.alias_cycles.contains(&start) {
+        if indexed && !self.alias_cycle_starts.contains(&start) {
             return;
         }
         let mut chain = vec![decl];
@@ -359,16 +369,18 @@ fn literal_end<'r>(
     }
 }
 
-/// The nodes of graph `edges`, each node's edges by index, that lie on a cycle: those of a
-/// strongly connected component of more than one node, and each with an edge to itself.
-/// Tarjan's search, with a stack of its own: one frame per node it is inside, with how many
-/// of that node's edges it has followed.
-fn on_cycles(edges: &[Vec<usize>]) -> Vec<usize> {
+/// Each node of graph `edges`, each node's edges by index, numbered by the strongly connected
+/// component it is in when it lies on a cycle: when the component has more than one node, or
+/// it is one node with an edge to itself; `None` otherwise. Tarjan's search, with a stack of
+/// its own: one frame per node it is inside, with how many of that node's edges it has
+/// followed.
+fn on_cycles(edges: &[Vec<usize>]) -> Vec<Option<usize>> {
     let mut order: Vec<Option<usize>> = vec![None; edges.len()];
     let mut low = vec![0; edges.len()];
     let mut open = vec![false; edges.len()];
     let mut stack = Vec::new();
-    let mut cyclic = Vec::new();
+    let mut cycle = vec![None; edges.len()];
+    let mut components = 0;
     let mut next = 0;
     for root in 0..edges.len() {
         if order[root].is_some() {
@@ -414,11 +426,14 @@ fn on_cycles(edges: &[Vec<usize>]) -> Vec<usize> {
                 }
             }
             if component.len() > 1 || edges[node].contains(&node) {
-                cyclic.extend(component);
+                for member in component {
+                    cycle[member] = Some(components);
+                }
+                components += 1;
             }
         }
     }
-    cyclic
+    cycle
 }
 
 /// The names type `ty` holds, in the order written.
