@@ -138,6 +138,7 @@ const PAGES: &[&str] = &[
     "docs/plugins.md",
     "docs/ai-clients.md",
     "docs/glossary.md",
+    "docs/compared.md",
     "llms.txt",
     "README.md",
     SPEC,
@@ -166,6 +167,24 @@ const ALLOWED_LINES: &[(&str, &str)] = &[
     (
         "docs/language/reference.md",
         "inits       = init { ',' init } [ ',' ]",
+    ),
+    // Other tools' word for their own unit, in the URLs of their docs on the page that sets
+    // afkd beside them, not a proc.
+    (
+        "docs/compared.md",
+        "([events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)).",
+    ),
+    (
+        "docs/compared.md",
+        "([`schedule`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)).",
+    ),
+    (
+        "docs/compared.md",
+        "([tutorial](https://docs.n8n.io/build-your-first-workflow)).",
+    ),
+    (
+        "docs/compared.md",
+        "([code steps](https://help.zapier.com/hc/en-us/articles/8496310939021-Use-JavaScript-code-in-Zap-workflows)).",
     ),
 ];
 
