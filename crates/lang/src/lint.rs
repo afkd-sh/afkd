@@ -115,6 +115,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "No `sh` or `exec` command does what a std call does.",
     ),
     load_rule(
+        Lint::ShInterpolation,
+        "No `sh` command holds a `#{…}`, written in the call or given to a local the call runs.",
+    ),
+    load_rule(
         Lint::RedundantAs,
         "No `as` renames an import to the name it binds without it.",
     ),
@@ -510,15 +514,15 @@ mod tests {
     fn lint_verdict_counts_findings_rules_and_files() {
         assert_eq!(
             lint_verdict("/h/daemon.afk", 0, 1),
-            "✓ /h/daemon.afk: no findings — 20 rules over 1 file"
+            "✓ /h/daemon.afk: no findings — 21 rules over 1 file"
         );
         assert_eq!(
             lint_verdict("/h/daemon.afk", 1, 3),
-            "✗ /h/daemon.afk: 1 finding — 20 rules over 3 files"
+            "✗ /h/daemon.afk: 1 finding — 21 rules over 3 files"
         );
         assert_eq!(
             lint_verdict("daemon.afk", 2, 2),
-            "✗ daemon.afk: 2 findings — 20 rules over 2 files"
+            "✗ daemon.afk: 2 findings — 21 rules over 2 files"
         );
     }
 }

@@ -506,7 +506,7 @@ $(timeout=1m) cp target/release/app #{archive}
 
 - **The `(` follows the `$` at once.** `$ (cd web && make)`, with a blank after the `$`, is a command that starts with a subshell.
 - **The line is still a `$` line.** `#{archive}` reaches `cp` as one argument, its space included, and a line that fails still fails the run. As the right side of `:=`, `tests := $(timeout=30m) cargo test`, it gives the result instead, as in §3.3.
-- **`sh(cmd)`** runs a command held in a string, such as a constant or a script built in code, and takes the same options as named arguments: `sh(CHECK, timeout=10m)`. Unlike a `$` line, `#{x}` in its string is not quoted: it inserts shell text. `sh` never fails the run by itself, even as a statement on its own: read its result, or drop it on purpose with `_ = sh(…)`.
+- **`sh(cmd)`** runs a command held in a string, such as a constant or a script built in code, and takes the same options as named arguments: `sh(CHECK, timeout=10m)`. Unlike a `$` line, `#{x}` in its string is not quoted: it inserts shell text, and `afkd lint` warns at it, with the `$` line to write instead. `sh` never fails the run by itself, even as a statement on its own: read its result, or drop it on purpose with `_ = sh(…)`.
 - **`exec`** takes a list: a program and its arguments, `exec([ "cp", from, to ])`, with the same options and result, and no shell reads any item, for a command built from data.
 
 Full rules: [shell lines](reference.md#410-shell-lines), [prelude](reference.md#142-prelude).
@@ -2194,7 +2194,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 20 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 21 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).

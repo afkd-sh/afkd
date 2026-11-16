@@ -19,7 +19,7 @@ use crate::ast::{
     UnaryOp,
 };
 use crate::diag::Span;
-use crate::lexer::{is_identifier, Keyword};
+use crate::lexer::{is_identifier, reads_back_as_a_dollar_line, Keyword};
 use crate::parser::{type_like, MATCH};
 
 /// Sorts the imports, std packages first, then packages and plugins, each by path, and
@@ -532,15 +532,7 @@ fn command(expr: &Expr) -> Option<StrLit> {
 
 /// Whether a `$` line written as `$ {text}` reads back as exactly `text`.
 fn fits_a_dollar_line(text: &str) -> bool {
-    !text.is_empty()
-        // The lexer drops the blanks after `$`, and trailing ones would be invisible.
-        && !text.starts_with(' ')
-        && !text.ends_with(' ')
-        // A trailing `\` continues a `$` line onto the next.
-        && !text.ends_with('\\')
-        // A `$` line ends at its line, and a `\r` or any other control character is
-        // not written in one.
-        && !text.contains(char::is_control)
+    reads_back_as_a_dollar_line(text)
         // A `$` line interpolates `#{`; the call keeps a literal one as it is written.
         && !text.contains("#{")
 }

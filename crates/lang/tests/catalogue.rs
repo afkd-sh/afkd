@@ -7,7 +7,7 @@
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the twenty-two sources, so a new one cannot land without its case.
+//! diagnostic sites in the twenty-four sources, so a new one cannot land without its case.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -3218,6 +3218,16 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  _ = sh(\"mkdir -p /srv/キャッシュ\")\n}\n",
         ),
         main_case(
+            "warn/sh_interpolation",
+            "sh pastes #{branch} into the command unquoted",
+            "go :: proc(branch: str) {\n  _ = sh(\"git checkout '日本 #{branch}' — 確認\", timeout=1h)\n}\n",
+        ),
+        main_case(
+            "warn/sh_interpolation_in_a_local",
+            "sh pastes #{dir} into the command unquoted",
+            "go :: proc(dir: str) {\n  base := \"git -C #{dir}\"\n  line := base + \" status — 日本\"\n  _ = sh(line)\n}\n",
+        ),
+        main_case(
             "warn/code_after_match",
             "code after match never runs",
             "half :: proc(n: int) -> result[int, str] {\n  return .ok(n / 2)\n}\n\ngo :: proc(n: int) -> int {\n  match half(n) {\n    .ok(v) => return v\n    .err(e) => fail(\"半分 — #{e}\")\n  }\n  return 0\n}\n",
@@ -3553,7 +3563,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the twenty-three in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the twenty-four in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -3570,7 +3580,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 460;
+const SITES: usize = 461;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -3595,6 +3605,7 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/check/members.rs"),
         include_str!("../src/check/reply.rs"),
         include_str!("../src/check/settings.rs"),
+        include_str!("../src/check/sh_interp.rs"),
         include_str!("../src/check/tools.rs"),
         include_str!("../src/check/value.rs"),
         include_str!("../src/schema.rs"),

@@ -967,10 +967,14 @@ fn proc_values_run_as_their_own_calls_from_every_position() {
     // holds: in the run tree, each is its own proc's call node (§8.5).
     let h = Harness::new(r#"run_all("/srv/リポ")"#, PROC_CHECKS);
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.shell_lines(),
-        ["cd /srv/リポ && make lint", "cd /srv/リポ && cargo test"]
-    );
+    assert_eq!(h.shell_lines(), ["make lint", "cargo test"]);
+    for call in h.commands.shells() {
+        assert_eq!(
+            call.req.cwd.as_deref(),
+            Some(Path::new("/srv/リポ")),
+            "each check runs in the directory it is given"
+        );
+    }
     assert_eq!(
         h.calls(),
         ["run_all", "retry_with", "lint", "retry_with", "run_tests"]
@@ -9216,7 +9220,7 @@ $ echo #{show_ints(t, "pages[][]")} #{show_ints(t, "pages")}"#,
     );
 }
 
-/// The §14.10 example, run with `catalog` as the `sh` call's answer.
+/// The §14.10 example, run with `catalog` as the answer of its `$` value.
 fn json_example(catalog: &str) -> Harness {
     let h = Harness::case(include_str!(
         "../../../lang/tests/conformance/calls/json_spec_example.afk"

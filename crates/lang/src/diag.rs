@@ -71,6 +71,8 @@ pub enum Lint {
     NeverRuns,
     /// An `sh` or `exec` command that does what a std call does.
     ShDuplicatesStd,
+    /// A `#{…}` in a string an `sh` call runs, which `sh` pastes into the shell line unquoted.
+    ShInterpolation,
     /// An `as` that renames an import to the name it binds anyway.
     RedundantAs,
     /// A type's name written in `PascalCase`, which loads, rather than `Ada_Case`.
@@ -105,12 +107,13 @@ pub enum Lint {
 
 impl Lint {
     /// Every rule, in the order `afkd lint` prints their findings within a file.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::LineLength,
         Self::FmtMarker,
         Self::UnusedValue,
         Self::NeverRuns,
         Self::ShDuplicatesStd,
+        Self::ShInterpolation,
         Self::RedundantAs,
         Self::PascalCase,
         Self::TooManyPositionals,
@@ -137,6 +140,7 @@ impl Lint {
             Self::UnusedValue => "unused-value",
             Self::NeverRuns => "never-runs",
             Self::ShDuplicatesStd => "sh-duplicates-std",
+            Self::ShInterpolation => "sh-interpolation",
             Self::RedundantAs => "redundant-as",
             Self::PascalCase => "pascal-case",
             Self::TooManyPositionals => "too-many-positionals",

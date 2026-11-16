@@ -871,6 +871,33 @@ fn size() -> Vec<Adversary> {
         format!("write {} :: 1", ada.to_ascii_uppercase()),
     ));
     let many = |line: fn(usize) -> String| (0..100_000).map(line).collect::<String>();
+    // A ring of 50,000 locals, each built from the one before and the first from the last,
+    // which gives them all its `#{…}`, each run by `sh` from the last down to the first.
+    let ring = {
+        let mut body = "    a0 := \"make\"\n".to_owned();
+        for i in 1..50_000 {
+            let _ = writeln!(body, "    a{i} := a{} + \" x\"", i - 1);
+        }
+        body.push_str("    a0 = a49999 + \" #{run.id}\"\n");
+        for i in (0..50_000).rev() {
+            let _ = writeln!(body, "    _ = sh(a{i})");
+        }
+        body
+    };
+    // One local given 2,000 `#{…}`, run by 2,000 calls: one warning per call, at lines 2,003
+    // to 4,002, and the body's 4,001 lines one `too-many-lines` warning at the proc's name.
+    let calls = {
+        let mut text = "go :: proc(t: str) {\n  cmd := \"make\"\n".to_owned();
+        text.push_str(&"  cmd += \" #{t}\"\n".repeat(2_000));
+        text.push_str(&"  _ = sh(cmd)\n".repeat(2_000));
+        text.push_str("}\n");
+        let pasted = "sh pastes #{t} into the command unquoted";
+        let mut marked: Vec<(String, Marker)> = (0..2_000)
+            .map(|i| (ENTRY.to_owned(), warning(2_003 + i, pasted)))
+            .collect();
+        marked.push((ENTRY.to_owned(), warning(1, "`go` is 4001 lines long")));
+        (text, Expect::Marked(marked))
+    };
     vec![
         Adversary::new(
             "size/a_file_of_exactly_4_mib",
@@ -937,6 +964,27 @@ fn size() -> Vec<Adversary> {
             "size/100000_locals_each_reading_the_first",
             entry(on_run(&many(|i| format!("    x{i} := {i}\n    _ = x0\n")))),
             Expect::Clean,
+        ),
+        // An `sh` call that runs a local reads one index of its body's assignments, built
+        // once, so following each local costs a probe and not a scan of the statements
+        // around it; and a ring of locals is followed once, as a whole, on a stack of its
+        // own, not again at each call and not by recursion 50,000 deep.
+        Adversary::new(
+            "size/100000_locals_each_run_by_sh",
+            entry(on_run(&many(|i| {
+                format!("    x{i} := \"make\"\n    _ = sh(x{i})\n")
+            }))),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "size/50000_locals_in_a_ring_run_by_sh_in_reverse",
+            entry(on_run(&ring)),
+            Expect::Clean,
+        ),
+        Adversary::new(
+            "size/2000_calls_of_a_local_given_2000_interpolations",
+            entry(calls.0),
+            calls.1,
         ),
         // Every service's trigger build reads the daemon's roster of services.
         Adversary::new(

@@ -1659,7 +1659,7 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that review
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match reviewer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 20 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 21 rules over 1 file
 ```
 
 **Errors**
@@ -2017,7 +2017,7 @@ A line that starts with `$` runs the rest of the line as a shell command. It is 
 - **Quoted interpolation.** `#{x}` on a `$` line inserts its value shell-quoted, as exactly one argument, whatever it holds: spaces, a `;`, quotes, line breaks, nothing at all. Shell syntax the command needs, such as globs, pipes and `$VAR`, goes in the line's own text.
 - **Continuation.** A `$` line that ends in `\` continues on the next line, and the `\` and the line break reach the shell as they are. It is still one command in one shell, so a `cd` holds for its continued lines but not for the next `$` line.
 - **Options.** `$(name=value, …)`, its `(` right after the `$` with nothing between, gives the line `sh`'s named options (§14.2): `timeout`, `detached`, `capture`, `cwd` and `env`, as in `$(timeout=1h, cwd="web") cargo test`. They are checked as the named arguments of an `sh` call are (§3.7), each value any expression of its parameter's type, evaluated when the line runs, before the command's `#{…}`, and `detached=true` takes no `timeout`. They close at the `)` that balances their `(`, on the `$`'s line. The command after them keeps every rule here, its quoted `#{…}` included. A statement with options still fails the run on its command's failure; with `detached=true` it returns once the command is spawned, and `capture` changes nothing on it, as a statement keeps no result. A value with options runs as `sh` runs a call with them. `$ (cd web && make)`, with a blank after the `$`, is a command that starts with a subshell.
-- **`sh` for the rest.** A command held in a string, whether a constant, a script over several lines or one built in code, and a command where a value stands, in a condition or an argument, are `sh(…)`'s (§14.2), with the same options. A command built from data takes its arguments as a list, `exec([ "rm", path ])`, in which each item is exactly one argument. `sh` does not quote: `sh("rm #{path}")` inserts `path` as shell text.
+- **`sh` for the rest.** A command held in a string, whether a constant, a script over several lines or one built in code, and a command where a value stands, in a condition or an argument, are `sh(…)`'s (§14.2), with the same options. A command built from data takes its arguments as a list, `exec([ "rm", path ])`, in which each item is exactly one argument. `sh` does not quote: `sh("rm #{path}")` inserts `path` as shell text, and `afkd lint` warns at each such `#{…}`, with the `$` line to write instead (§16.4).
 - **`afkd fmt`** writes an `sh("…")` call as a `$` value wherever the two run the same command: the call is the whole right side of `:=`, `=` or a one-value `return`, and its one argument is a plain, one-line string with no `#{…}`. `r := sh("cargo test --workspace")` becomes `r := $ cargo test --workspace`. A bare `sh("…")` statement stays as written, since a `$` line would fail the run where the call does not, and so does a call with options. A `$` line is kept as written, its options included.
 
 ```afk
@@ -5409,7 +5409,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 | Signature | Does | At load |
 | --- | --- | --- |
-| `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `cmd` in the shell | no |
+| `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` warns at each (§16.4) | no |
 | `exec(argv: list[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `argv[0]` with each further item as one argument, and no shell | no |
 | `sandbox(s: afkd.Sandbox) -> afkd.Scope` | a withable: confines its block to `s` (§8.2) | no |
 | `queue(q: afkd.Queue) -> afkd.Scope` | a withable: runs its block on one place of lane `q` (§9.4) | no |
@@ -7184,6 +7184,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `too-many-positionals` | `` `<name>` takes <n> positional parameters, and at most 3 read at a call ``, at a proc's name or the name a proc type is the type of, and `a proc type takes <n> positional parameters, and at most 3 read at a call` for one with no name, with the hint `make the rest named-only with ~, or pass them as one struct` | §6.2, §6.4 |
 | `too-many-lines` | `` `<name>` is <n> lines long, and a proc reads best at 100 or fewer ``, at a proc's name or a slot's key, when its body holds more than 100 lines of code between its braces: a blank line and a line of nothing but a comment are not counted, a string counts as the line it opens on, and a proc declared inside another counts toward it and is held on its own, with the hint `split it into procs that each do one step` | §6.1, §10.3 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
+| `sh-interpolation` | `sh pastes #{<expr>} into the command unquoted`, at each `#{…}` of a string literal an `sh` call's command is made of, the whole argument or joined by `+` (one under `??`, an `if` or a call is not read), and at the call for a `:=` local the command is made of the same way that is given one, with the note `<local> is given #{<expr>} here (daemon.afk:4)`, and the hint that writes the `$` line or `exec` list that runs the same, or names the safe form | §4.10, §14.2 |
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |
 | `unknown-model` | `` unrecognized model `<model>` in agent `<agent>` — forwarded to the worker as written `` | §7.2 |
 | `scratch-dir-bound` | `the run's scratch dir is bound automatically` | §8.1 |

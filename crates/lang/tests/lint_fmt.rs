@@ -1,10 +1,10 @@
 //! `afkd lint` and `afkd fmt` over a config tree held in memory (`afkd_lang::lint`,
 //! `afkd_lang::fmt`), as a caller with no disk runs them.
 
-use afkd_lang::fence::{Found, Plugins};
+use afkd_lang::fence::{build_tree, Found, Plugins};
 use afkd_lang::fmt::{format_tree, FmtFault, FmtOutcome};
 use afkd_lang::lint::lint_tree;
-use afkd_lang::{format, format_settings};
+use afkd_lang::{format, format_settings, LabelKind, Lint, Severity};
 
 use crate::support;
 
@@ -93,6 +93,86 @@ fn lint_tree_takes_skipped_service_from_the_by_hand_pass() {
         found[0].diagnostic.message,
         "tick is a service and is skipped when the file runs as a script"
     );
+}
+
+#[test]
+fn every_sh_interpolation_hint_that_writes_code_loads_and_does_not_warn() {
+    // Each proc runs one command whose hint writes code: a `$` line with options and a
+    // `#{…}` lifted out of its quotes, one reading a field, one for a local given one string,
+    // and an `exec` list for a local built up by `+=`, with a `str`, an `int` and a field.
+    let daemon = "import \"afkd\"\n\n\
+        literal :: proc(branch: str, dir: str) {\n  \
+          _ = sh(\"git -C #{dir} checkout '日本 #{branch}'\", timeout=1h, cwd=dir)\n}\n\n\
+        quoted :: proc(name: str) {\n  \
+          _ = sh(\"notify \\\"Zoë: #{name} ✓\\\" --tag='#{name}'\")\n}\n\n\
+        field :: proc(run: afkd.Run) {\n  \
+          _ = sh(\"ls #{run.scratch_dir}/日本\")\n}\n\n\
+        held :: proc(branch: str) {\n  \
+          line := \"git checkout #{branch} — 確認\"\n  \
+          _ = sh(line, timeout=5m)\n}\n\n\
+        built :: proc(pkg: str) {\n  \
+          args := \"cargo test\"\n  \
+          args += \" -p #{pkg}\"\n  \
+          _ = sh(args, timeout=30m)\n}\n\n\
+        counted :: proc(jobs: int) {\n  \
+          cmd := \"make\"\n  \
+          cmd += \" -j #{jobs} --message='日本 ✓'\"\n  \
+          _ = sh(cmd)\n}\n\n\
+        scratch :: proc(run: afkd.Run) {\n  \
+          cmd := \"ls\"\n  \
+          cmd += \" -la #{run.scratch_dir}\"\n  \
+          _ = sh(cmd)\n}\n";
+    let found = lint(&[("daemon.afk", daemon)]);
+    // The code each hint writes, by the line of the call it stands in for.
+    let mut written: Vec<(usize, String)> = found
+        .iter()
+        .filter(|f| f.diagnostic.lint == Some(Lint::ShInterpolation))
+        .map(|f| {
+            let hint = f
+                .diagnostic
+                .labels
+                .iter()
+                .find(|label| label.kind == LabelKind::Hint)
+                .expect("an sh-interpolation finding has a hint");
+            let (_, code) = hint.message.split_once(": ").expect("the hint writes code");
+            (
+                f.file.position(f.diagnostic.span.start).line,
+                code.to_owned(),
+            )
+        })
+        .collect();
+    written.dedup();
+    let codes: Vec<&str> = written.iter().map(|(_, code)| code.as_str()).collect();
+    assert_eq!(
+        codes,
+        [
+            "$(timeout=1h, cwd=dir) git -C #{dir} checkout '日本 '#{branch}",
+            "$ notify \"Zoë: \"#{name}\" ✓\" --tag=#{name}",
+            "$ ls #{run.scratch_dir}/日本",
+            "$(timeout=5m) git checkout #{branch} — 確認",
+            "exec([ \"cargo\", \"test\", \"-p\", pkg ], timeout=30m)",
+            "exec([ \"make\", \"-j\", \"#{jobs}\", \"--message=日本 ✓\" ])",
+            "exec([ \"ls\", \"-la\", \"#{run.scratch_dir}\" ])",
+        ],
+        "{found:#?}"
+    );
+    let mut lines: Vec<String> = daemon.lines().map(str::to_owned).collect();
+    for (line, code) in &written {
+        lines[line - 1] = format!("  _ = {code}");
+    }
+    let fixed = lines.join("\n") + "\n";
+    let plugins = Plugins::new(&[], support::agents()).expect("no stand-in to read");
+    let (checked, _) = build_tree(&tree(&[("daemon.afk", &fixed)]), &plugins, &|_| None);
+    let errors: Vec<&Found> = checked
+        .iter()
+        .filter(|f| f.diagnostic.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{fixed}\n{errors:#?}");
+    let warned: Vec<Found> = lint(&[("daemon.afk", &fixed)])
+        .into_iter()
+        .filter(|f| f.diagnostic.lint == Some(Lint::ShInterpolation))
+        .collect();
+    assert!(warned.is_empty(), "{fixed}\n{warned:#?}");
 }
 
 #[test]

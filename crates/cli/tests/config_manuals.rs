@@ -1967,6 +1967,36 @@ fn no_repo_afk_file_or_fence_has_a_proc_over_100_lines() {
 }
 
 #[test]
+fn no_repo_afk_file_or_fence_pastes_a_value_into_sh() {
+    // No fence, example, gallery lesson or fixture runs an `sh` string holding a `#{…}`, in
+    // the call or through a local (lang-v2 §18.3): what a reader copies passes `afkd lint`. A
+    // call that does, checked the same way, is found, so the scan is not vacuous.
+    fn pastes(diagnostic: &afkd_lang::Diagnostic) -> bool {
+        diagnostic.lint == Some(afkd_lang::Lint::ShInterpolation)
+    }
+    let probe = fence::Input::Block {
+        shape: Shape::Complete,
+        source: "go :: proc(branch: str) {\n  _ = sh(\"git checkout #{branch} — 日本\")\n}\n"
+            .to_owned(),
+    };
+    let found = found_in_process("probe.afk", &probe, &in_process_plugins(), pastes);
+    assert_eq!(
+        found.len(),
+        1,
+        "an sh string holding #{{…}} is found: {found:?}"
+    );
+
+    let pasted = found_in_repo(pastes);
+    assert!(
+        pasted.is_empty(),
+        "{} `sh` command(s) paste a value unquoted: write each as the $ line or the exec list \
+         the hint gives:\n\n{}",
+        pasted.len(),
+        pasted.join("\n")
+    );
+}
+
+#[test]
 fn every_conf_fence_is_in_afkd_fmt_style() {
     // The formatting leg of the snippet gate: every validated fence of every snippet page
     // is exactly what `afkd fmt` prints for it, formatted in the frame its shape is checked

@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -69,6 +70,7 @@ mod instance;
 mod members;
 mod reply;
 mod settings;
+mod sh_interp;
 mod shown;
 mod tools;
 mod value;
@@ -440,6 +442,11 @@ struct Checker<'a> {
     generic_sites: GenericSites<'a>,
     /// The instances [`Checker::instantiate`] made.
     proc_instances: ProcInstances,
+    /// Each code body's assignments and `:=` locals, indexed once, by its file and span: what
+    /// an `sh` call that runs a local follows it through (§18.3).
+    sh_bodies: HashMap<(FileId, Span), Rc<sh_interp::BodyIndex<'a>>>,
+    /// What each local an `sh` call runs is given, by its file and declaration.
+    sh_locals: HashMap<(FileId, Span), Rc<sh_interp::Given<'a>>>,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -560,6 +567,9 @@ struct Scope<'a> {
     /// the span from its base's end to the key's end, and the key; `None` outside a path
     /// (§6.5).
     key_dots: Option<Vec<(Span, String)>>,
+    /// The code body the walk is in: the first block it entered since [`Checker::in_code`],
+    /// whose assignments an `sh` call that runs a local looks through (§18.3).
+    body: Option<&'a Block>,
 }
 
 impl<'a> Scope<'a> {
@@ -574,6 +584,7 @@ impl<'a> Scope<'a> {
             loops: vec![0],
             narrowed: Vec::new(),
             key_dots: None,
+            body: None,
         }
     }
 
@@ -913,6 +924,8 @@ impl<'a> Checker<'a> {
             held_itself: RefCell::default(),
             generic_sites: GenericSites::default(),
             proc_instances: ProcInstances::default(),
+            sh_bodies: HashMap::new(),
+            sh_locals: HashMap::new(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -1409,6 +1422,7 @@ impl<'a> Checker<'a> {
         let loops = std::mem::replace(&mut sc.loops, vec![0]);
         let narrowed = std::mem::take(&mut sc.narrowed);
         let key_dots = sc.key_dots.take();
+        let body = sc.body.take();
         let out = f(self, sc);
         sc.site = site;
         sc.code = code;
@@ -1416,6 +1430,7 @@ impl<'a> Checker<'a> {
         sc.loops = loops;
         sc.narrowed = narrowed;
         sc.key_dots = key_dots;
+        sc.body = body;
         out
     }
 
@@ -2771,6 +2786,11 @@ impl<'a> Checker<'a> {
     /// `block`'s statements, in a frame of their own, and what it gives when `want` asks
     /// for its value (§7.1): its last statement is then walked as that value.
     fn block_as(&mut self, sc: &mut Scope<'a>, block: &'a Block, want: Want<'_>) -> Gives<'a> {
+        // Take the first block a code walk enters as its body.
+        let body = sc.body.is_none();
+        if body {
+            sc.body = Some(block);
+        }
         sc.frames.push(Vec::new());
         let narrowed = sc.narrowed.len();
         // What ended every path, until the first statement after it is reported.
@@ -2798,6 +2818,9 @@ impl<'a> Checker<'a> {
         }
         sc.narrowed.truncate(narrowed);
         sc.frames.pop();
+        if body {
+            sc.body = None;
+        }
         gives
     }
 
@@ -7715,6 +7738,10 @@ impl<'a> Checker<'a> {
                 if let Some(cmd) = arg("cmd").or_else(|| arg("argv")) {
                     self.sh_duplicate(sc, callee, &cmd.value);
                 }
+                // A `$` line binds no `cmd`: its `#{…}` are quoted.
+                if let Some(cmd) = arg("cmd").filter(|_| callee == "sh") {
+                    self.sh_interpolation(sc, &cmd.value, sig, bound);
+                }
             }
             (Some("afkd"), name @ ("start" | "stop" | "restart" | "run")) => {
                 let service = arg("s");
@@ -9181,66 +9208,105 @@ fn names_for(n: usize) -> String {
 /// first `=`, `+=`, `-=` or destructuring that does, a statement's own before the blocks
 /// inside it.
 fn assignment(stmts: &[Stmt], name: &str) -> Option<Span> {
-    stmts.iter().find_map(|stmt| stmt_assignment(stmt, name))
+    let target = |t: &&Expr| matches!(&t.kind, ExprKind::Name(n) if n == name);
+    assignments(stmts, None, &mut |stmt, _| {
+        let found = match &stmt.kind {
+            StmtKind::Assign { target: t, .. } => Some(t).filter(target),
+            StmtKind::AssignMany { targets, .. } => targets.iter().find(target),
+            _ => None,
+        };
+        found.map_or(ControlFlow::Continue(()), |t| ControlFlow::Break(t.span))
+    })
+    .break_value()
 }
 
-fn stmt_assignment(stmt: &Stmt, name: &str) -> Option<Span> {
-    let target = |t: &&Expr| matches!(&t.kind, ExprKind::Name(n) if n == name);
-    let own = match &stmt.kind {
-        StmtKind::Assign { target: t, .. } => Some(t).filter(target),
-        StmtKind::AssignMany { targets, .. } => targets.iter().find(target),
-        _ => None,
-    };
-    if let Some(t) = own {
-        return Some(t.span);
+/// Hands `visit` each `=`, `+=`, `-=`, destructuring and `:=` of `stmts`, the statements of
+/// `block`, with the block it is a statement of (`None` for a `match` arm's statement), in
+/// the order they are written: a statement's own before the blocks inside it, the blocks of
+/// an `if`, `match` or `with` value included, a local definition's not entered. Stops at
+/// the first `visit` that breaks, with its value.
+fn assignments<'s, B>(
+    stmts: &'s [Stmt],
+    block: Option<&'s Block>,
+    visit: &mut impl FnMut(&'s Stmt, Option<&'s Block>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    for stmt in stmts {
+        stmt_assignments(stmt, block, visit)?;
     }
-    if let Some(at) = stmt
-        .exprs()
-        .into_iter()
-        .find_map(|value| expr_assignment(value, name))
-    {
-        return Some(at);
+    ControlFlow::Continue(())
+}
+
+fn block_assignments<'s, B>(
+    block: &'s Block,
+    visit: &mut impl FnMut(&'s Stmt, Option<&'s Block>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    assignments(&block.stmts, Some(block), visit)
+}
+
+fn stmt_assignments<'s, B>(
+    stmt: &'s Stmt,
+    block: Option<&'s Block>,
+    visit: &mut impl FnMut(&'s Stmt, Option<&'s Block>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    if matches!(
+        stmt.kind,
+        StmtKind::Assign { .. } | StmtKind::AssignMany { .. } | StmtKind::Let { .. }
+    ) {
+        visit(stmt, block)?;
+    }
+    for value in stmt.exprs() {
+        expr_assignments(value, visit)?;
     }
     match &stmt.kind {
-        StmtKind::If(stmt) => if_assignment(stmt, name),
-        StmtKind::Match(stmt) => stmt
-            .arms
-            .iter()
-            .find_map(|arm| stmt_assignment(&arm.body, name)),
-        StmtKind::For(stmt) => assignment(&stmt.body.stmts, name),
+        StmtKind::If(stmt) => if_assignments(stmt, visit),
+        StmtKind::Match(stmt) => arm_assignments(stmt, visit),
+        StmtKind::For(stmt) => block_assignments(&stmt.body, visit),
         StmtKind::Parallel { body, .. } => match body {
-            ParallelBody::Block(block) => assignment(&block.stmts, name),
-            ParallelBody::For(stmt) => assignment(&stmt.body.stmts, name),
+            ParallelBody::Block(block) => block_assignments(block, visit),
+            ParallelBody::For(stmt) => block_assignments(&stmt.body, visit),
         },
-        StmtKind::With { body, .. } | StmtKind::Block(body) => assignment(&body.stmts, name),
-        _ => None,
+        StmtKind::With { body, .. } | StmtKind::Block(body) => block_assignments(body, visit),
+        _ => ControlFlow::Continue(()),
     }
 }
 
-/// Where a block of an `if`, `match` or `with` value in `expr` first assigns local `name`.
-fn expr_assignment(expr: &Expr, name: &str) -> Option<Span> {
-    let here = match &expr.kind {
-        ExprKind::If(stmt) => if_assignment(stmt, name),
-        ExprKind::Match(stmt) => stmt
-            .arms
-            .iter()
-            .find_map(|arm| stmt_assignment(&arm.body, name)),
-        ExprKind::With(with) => assignment(&with.body.stmts, name),
-        _ => None,
-    };
-    here.or_else(|| {
-        expr.subexprs()
-            .into_iter()
-            .find_map(|inner| expr_assignment(inner, name))
-    })
+/// [`assignments`] in the blocks of each `if`, `match` or `with` value in `expr`.
+fn expr_assignments<'s, B>(
+    expr: &'s Expr,
+    visit: &mut impl FnMut(&'s Stmt, Option<&'s Block>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    match &expr.kind {
+        ExprKind::If(stmt) => if_assignments(stmt, visit)?,
+        ExprKind::Match(stmt) => arm_assignments(stmt, visit)?,
+        ExprKind::With(with) => block_assignments(&with.body, visit)?,
+        _ => {}
+    }
+    for inner in expr.subexprs() {
+        expr_assignments(inner, visit)?;
+    }
+    ControlFlow::Continue(())
 }
 
-fn if_assignment(stmt: &IfStmt, name: &str) -> Option<Span> {
-    assignment(&stmt.then.stmts, name).or_else(|| match &stmt.else_ {
-        Some(Else::If(next)) => if_assignment(next, name),
-        Some(Else::Block(block)) => assignment(&block.stmts, name),
-        None => None,
-    })
+fn if_assignments<'s, B>(
+    stmt: &'s IfStmt,
+    visit: &mut impl FnMut(&'s Stmt, Option<&'s Block>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    block_assignments(&stmt.then, visit)?;
+    match &stmt.else_ {
+        Some(Else::If(next)) => if_assignments(next, visit),
+        Some(Else::Block(block)) => block_assignments(block, visit),
+        None => ControlFlow::Continue(()),
+    }
+}
+
+fn arm_assignments<'s, B>(
+    stmt: &'s MatchStmt,
+    visit: &mut impl FnMut(&'s Stmt, Option<&'s Block>) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    for arm in &stmt.arms {
+        stmt_assignments(&arm.body, None, visit)?;
+    }
+    ControlFlow::Continue(())
 }
 
 /// Whether `expr` is `nil`, parentheses aside.

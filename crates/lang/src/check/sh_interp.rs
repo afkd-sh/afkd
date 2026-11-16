@@ -1,0 +1,1309 @@
+//! The `sh-interpolation` rule (lang-v2 §7.11, §14.1, §18.3). `sh` runs its string as the
+//! shell reads it, so a `#{…}` in it pastes its value into the command unquoted, where the
+//! same `#{…}` on a `$` line passes it as exactly one argument. The rule warns at each `#{…}`
+//! of a string written in an `sh` call. Moving the string into a local changes nothing, so it
+//! also warns at the call for each `:=` local the call runs that is given a `#{…}`: by its
+//! `:=`, by an `=` or a `+=` anywhere in its body, or through a `+`, directly or through
+//! another such local. Parameters, fields, what a call returns and the rest are commands
+//! held as data, which is what `sh` is for, and are not followed.
+//!
+//! The hint writes the safe form where it runs the same command: the call as a `$` line with
+//! the same options, each `#{…}` written inside shell quotes lifted out of them, since a `$`
+//! line quotes it as a word of its own; and for a local built up by `+=` in straight-line
+//! code, the `exec` list of its words. Where neither spells the same command, it names the
+//! safe form without writing it.
+//!
+//! Following a local reads one index of its body's assignments, built once per body, and
+//! each local is followed once in a load: the locals a local reaches are walked depth first
+//! on a stack of their own, and a ring of locals that reach one another is cached whole,
+//! since each of them is given what all of them are given (Tarjan's lowlink bookkeeping).
+
+use std::collections::HashMap;
+use std::ops::ControlFlow;
+use std::rc::Rc;
+
+use super::{block_assignments, strip_parens, Checker, Declared, Local, Scope};
+use crate::ast::{
+    Arg, AssignOp, BinaryOp, Block, Expr, ExprKind, Member, Stmt, StmtKind, StrLit, StrPart,
+};
+use crate::diag::{Diagnostic, Lint, Span};
+use crate::lexer::{is_identifier, reads_back_as_a_dollar_line};
+use crate::package::FileId;
+use crate::suggest::{cut_to, snippet};
+use crate::types::{Signature, Type};
+
+/// The most characters of code a hint writes, so a file of huge commands cannot make a
+/// load's hints grow with the product of their sizes.
+const HINT_CHARS: usize = 200;
+
+/// The hint for a command no `$` line or `exec` list spells the same way.
+const ENV_HINT: &str = "pass each value in env, as in env={ NAME: value }, and read it in the \
+                        command as \"$NAME\"";
+
+/// The characters a word outside shell quotes may hold for its `exec` item to be the word
+/// itself, beside every letter and digit, and every character that is not ASCII.
+const PLAIN: &str = "_./:@%+,-=";
+
+/// A code body's `:=` locals and assignments, indexed once, so following a local is a
+/// lookup and a binary search, never a scan of the statements around it.
+#[derive(Debug, Default)]
+pub(super) struct BodyIndex<'a> {
+    /// Each assigning statement, under the name its target is rooted at, by where it starts.
+    assigns: HashMap<&'a str, Vec<Assigned<'a>>>,
+    /// Each `:=` that is a statement of a block, by its name's span.
+    lets: HashMap<Span, Let<'a>>,
+    /// The first `:=` of each name in each block, by the name and the block's span, as its
+    /// name's span.
+    top_lets: HashMap<(&'a str, Span), Span>,
+}
+
+/// An assigning statement, as [`BodyIndex::assigns`] keeps it.
+#[derive(Debug)]
+struct Assigned<'a> {
+    /// The statement.
+    at: Span,
+    /// What it does to the name its target is rooted at.
+    change: Change<'a>,
+    /// The span of the block it is a statement of, `None` for a `match` arm's statement.
+    block: Option<Span>,
+}
+
+/// What an assigning statement does to the name its target is rooted at.
+#[derive(Debug, Clone, Copy)]
+enum Change<'a> {
+    /// `name = value`.
+    Set(&'a Expr),
+    /// `name += value`.
+    Add(&'a Expr),
+    /// `name -= value`, or `name` among a destructuring's targets.
+    Other,
+    /// An assignment to a field or an item of it.
+    Part,
+}
+
+/// A `:=` local, as [`BodyIndex::lets`] keeps it.
+#[derive(Debug)]
+struct Let<'a> {
+    name: &'a str,
+    value: &'a Expr,
+    /// The `:=` statement.
+    at: Span,
+    /// The block it is a statement of.
+    block: Span,
+}
+
+impl Let<'_> {
+    /// The statements after it in its block, where it is given its other values.
+    fn rest(&self) -> Span {
+        Span::new(self.at.end, self.block.end.max(self.at.end))
+    }
+}
+
+impl<'a> BodyIndex<'a> {
+    /// The index of `body`, built in one walk of its statements.
+    fn new(body: &'a Block) -> Self {
+        let mut index = Self::default();
+        let _ = block_assignments(body, &mut |stmt, block| {
+            index.record(stmt, block);
+            ControlFlow::<()>::Continue(())
+        });
+        for entries in index.assigns.values_mut() {
+            entries.sort_by_key(|entry| entry.at.start);
+        }
+        index
+    }
+
+    fn record(&mut self, stmt: &'a Stmt, block: Option<&'a Block>) {
+        match &stmt.kind {
+            StmtKind::Let { name, value, .. } => {
+                let Some(block) = block else {
+                    return;
+                };
+                let local = Let {
+                    name: &name.name,
+                    value,
+                    at: stmt.span,
+                    block: block.span,
+                };
+                self.lets.insert(name.span, local);
+                self.top_lets
+                    .entry((&name.name, block.span))
+                    .or_insert(name.span);
+            }
+            StmtKind::Assign { target, op, value } => {
+                let change = match (&target.kind, op) {
+                    (ExprKind::Name(_), AssignOp::Set) => Change::Set(value),
+                    (ExprKind::Name(_), AssignOp::Add) => Change::Add(value),
+                    (ExprKind::Name(_), AssignOp::Sub) => Change::Other,
+                    _ => Change::Part,
+                };
+                self.assigned(target, stmt.span, change, block);
+            }
+            StmtKind::AssignMany { targets, .. } => {
+                for target in targets {
+                    let change = match target.kind {
+                        ExprKind::Name(_) => Change::Other,
+                        _ => Change::Part,
+                    };
+                    self.assigned(target, stmt.span, change, block);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn assigned(&mut self, target: &'a Expr, at: Span, change: Change<'a>, block: Option<&Block>) {
+        let Some(root) = root_name(target).filter(|root| *root != "_") else {
+            return;
+        };
+        self.assigns.entry(root).or_default().push(Assigned {
+            at,
+            change,
+            block: block.map(|block| block.span),
+        });
+    }
+
+    /// The statements that assign `name`, or a field or an item of it, starting in `range`.
+    fn assigned_in(&self, name: &str, range: Span) -> &[Assigned<'a>] {
+        let Some(entries) = self.assigns.get(name) else {
+            return &[];
+        };
+        let from = entries.partition_point(|entry| entry.at.start < range.start);
+        let to = entries.partition_point(|entry| entry.at.start < range.end);
+        &entries[from..to]
+    }
+
+    /// The local that `name`, read in a value of `of`'s statement `at`, names, by its
+    /// name's span: a `:=` of `of`'s own block before that statement, or a `:=` local the
+    /// scope holds that was declared before `of`'s block, which every call `of` is run by
+    /// sees alike. `of` itself and the rest are not followed.
+    fn resolve(&self, sc: &Scope<'a>, of: &Let<'a>, name: &'a str, at: Span) -> Option<Span> {
+        if name == of.name {
+            return None;
+        }
+        if let Some(span) = self.top_lets.get(&(name, of.block)) {
+            if self
+                .lets
+                .get(span)
+                .is_some_and(|named| named.at.end <= at.start)
+            {
+                return Some(*span);
+            }
+        }
+        match sc.local(name) {
+            Some(Local {
+                declared: Declared::Let { .. },
+                span,
+                ..
+            }) if span.start < of.block.start => Some(*span),
+            _ => None,
+        }
+    }
+}
+
+/// What a local an `sh` call runs is given, followed through the locals it reads.
+#[derive(Debug)]
+pub(super) struct Given<'a> {
+    found: Found<'a>,
+    form: Form,
+}
+
+/// The two earliest `#{…}` a local is given, by their place in the file, each with its
+/// source text: the one its note points at, and whether there are more.
+#[derive(Debug, Clone, Copy, Default)]
+struct Found<'a> {
+    first: Option<(Span, &'a str)>,
+    second: Option<(Span, &'a str)>,
+}
+
+impl<'a> Found<'a> {
+    fn add(&mut self, at: Span, text: &'a str) {
+        match self.first {
+            None => self.first = Some((at, text)),
+            Some((first, _)) if first == at => {}
+            Some(first) if at.start < first.0.start => {
+                self.second = Some(first);
+                self.first = Some((at, text));
+            }
+            Some(_) => match self.second {
+                Some((second, _)) if second.start <= at.start => {}
+                _ => self.second = Some((at, text)),
+            },
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (at, text) in [other.first, other.second].into_iter().flatten() {
+            self.add(at, text);
+        }
+    }
+}
+
+/// How a local is given its strings, which decides what its hint can write.
+#[derive(Debug, Clone)]
+enum Form {
+    /// By its `:=` alone: the `$` command that runs the same, when one does.
+    Fixed(Option<String>),
+    /// By its `:=` and `+=`: the items of the `exec` list that runs the same, when one
+    /// does, and where its last `+=` ends, which a call must come after for that list to
+    /// hold.
+    Built {
+        items: Option<String>,
+        last_add: usize,
+    },
+    /// Any other way: by an `=`, a `-=` or a destructuring.
+    Chosen,
+}
+
+/// One [`Checker::given`] walk: depth first over the locals a local reaches, on a stack of
+/// its own, since a chain of locals may be as long as the file.
+#[derive(Default)]
+struct Walk<'a> {
+    /// The locals being followed, the one the walk started at first.
+    frames: Vec<Frame<'a>>,
+    /// The locals followed whose answer waits on a local below them, each with its form.
+    ring: Vec<(Span, Form)>,
+    /// The place in the walk of each local on the ring.
+    on_ring: HashMap<Span, usize>,
+    /// The place the next local entered takes.
+    order: usize,
+}
+
+impl<'a> Walk<'a> {
+    /// Starts following the local at `at`, which its own statements give `followed`.
+    fn enter(&mut self, at: Span, followed: (Found<'a>, Vec<Span>, Form)) {
+        let (found, next, form) = followed;
+        self.on_ring.insert(at, self.order);
+        self.frames.push(Frame {
+            next,
+            taken: 0,
+            order: self.order,
+            low: self.order,
+            ring_at: self.ring.len(),
+            found,
+        });
+        self.ring.push((at, form));
+        self.order += 1;
+    }
+}
+
+/// One local on a [`Walk`].
+struct Frame<'a> {
+    /// The locals its values read, and how many of them the walk has taken.
+    next: Vec<Span>,
+    taken: usize,
+    /// Its place in the walk, and the lowest place of a local still on the walk's ring it
+    /// reaches.
+    order: usize,
+    low: usize,
+    /// Its place on the walk's ring.
+    ring_at: usize,
+    /// What it and the locals it reaches are given, so far.
+    found: Found<'a>,
+}
+
+/// A piece of the command a value spells, through parentheses and `+`.
+enum Piece<'a> {
+    Literal(&'a StrLit),
+    /// A name, with where it is read.
+    Name(&'a str, Span),
+    Other,
+}
+
+/// A piece of a command's text: decoded text, or a `#{…}` as its source writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bit<'s> {
+    Text(&'s str),
+    Interp(&'s str),
+}
+
+/// One character of a command's text, or a `#{…}`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Atom<'s> {
+    Char(char),
+    Interp(&'s str),
+}
+
+/// A piece of an `exec` item: text, or a `#{…}` as its source writes it.
+enum Part<'s> {
+    Text(String),
+    Interp(&'s str),
+}
+
+impl<'a> Checker<'a> {
+    /// §18.3: each `#{…}` of a string `cmd`, the command of an `sh` call bound as `bound`
+    /// to `sig`, holds, and each `:=` local it runs that is given one.
+    pub(super) fn sh_interpolation(
+        &mut self,
+        sc: &Scope<'a>,
+        cmd: &'a Expr,
+        sig: &Signature,
+        bound: &[Option<&'a Arg>],
+    ) {
+        let source = self.program.source(sc.file).text();
+        let pieces = pieces(cmd);
+        // Make the hint of every `#{…}` written in the call once for the call.
+        let mut written: Option<String> = None;
+        for piece in &pieces {
+            match *piece {
+                Piece::Literal(lit) => {
+                    for value in lit.interps() {
+                        let at = interp_span(source, value.span);
+                        let hint = written
+                            .get_or_insert_with(|| self.written_hint(sc.file, &pieces, sig, bound))
+                            .clone();
+                        let text = &source[at.start..at.end];
+                        self.interpolation_warning(sc.file, at, text, None, hint);
+                    }
+                }
+                Piece::Name(name, at) => {
+                    let Some(given) = self.run_local(sc, name) else {
+                        continue;
+                    };
+                    let Some((first, text)) = given.found.first else {
+                        continue;
+                    };
+                    let more = if given.found.second.is_some() {
+                        ", and more #{…} after it"
+                    } else {
+                        ""
+                    };
+                    let note = format!(
+                        "{name} is given {} here {}{more}",
+                        snippet(text),
+                        self.at(sc.file, first)
+                    );
+                    // A local's own hint holds only where the call runs it alone.
+                    let hint = match &given.form {
+                        _ if pieces.len() > 1 => ENV_HINT.to_owned(),
+                        Form::Fixed(Some(command)) => {
+                            dollar_hint(&self.written_options(sc.file, sig, bound), command)
+                        }
+                        Form::Fixed(None) => ENV_HINT.to_owned(),
+                        Form::Built {
+                            items: Some(items),
+                            last_add,
+                        } if *last_add <= cmd.span.start => {
+                            list_hint(&self.written_options(sc.file, sig, bound), items)
+                        }
+                        Form::Built { .. } | Form::Chosen => format!(
+                            "build {name} as a list, adding items with {name} += [ … ], and run \
+                             it with exec({name}), which passes each item as one argument"
+                        ),
+                    };
+                    self.interpolation_warning(sc.file, at, text, Some(note), hint);
+                }
+                Piece::Other => {}
+            }
+        }
+    }
+
+    /// The hint of each `#{…}` written in a call whose command is `pieces`: the `$` line that
+    /// runs the same, with the options the call binds as `bound` to `sig`, when one does.
+    fn written_hint(
+        &self,
+        file: FileId,
+        pieces: &[Piece<'a>],
+        sig: &Signature,
+        bound: &[Option<&'a Arg>],
+    ) -> String {
+        let source = self.program.source(file).text();
+        let bits: Option<Vec<Bit<'_>>> = pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Literal(lit) => Some(bits(source, lit)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|bits| bits.concat());
+        match bits.and_then(|bits| dollar_command(&bits)) {
+            Some(command) => dollar_hint(
+                &self.written_options(file, sig, bound),
+                &cut_to(&command, HINT_CHARS),
+            ),
+            None => ENV_HINT.to_owned(),
+        }
+    }
+
+    /// What the `:=` local `name`, run by an `sh` call, is given; `None` when `name` is no
+    /// such local, or one outside the body the walk is in, which is not followed.
+    fn run_local(&mut self, sc: &Scope<'a>, name: &str) -> Option<Rc<Given<'a>>> {
+        let Some(Local {
+            declared: Declared::Let { .. },
+            span,
+            ..
+        }) = sc.local(name)
+        else {
+            return None;
+        };
+        let local = *span;
+        let index = self.body_index(sc)?;
+        self.given(sc, &index, local)
+    }
+
+    /// The `sh-interpolation` warning at `at` for the `#{…}` `text`, with its note and hint.
+    fn interpolation_warning(
+        &mut self,
+        file: FileId,
+        at: Span,
+        text: &str,
+        note: Option<String>,
+        hint: String,
+    ) {
+        let message = format!("sh pastes {} into the command unquoted", snippet(text));
+        let mut warning = Diagnostic::warning(Lint::ShInterpolation, at, message);
+        if let Some(note) = note {
+            warning = warning.note(note);
+        }
+        self.push(file, warning.hint(hint));
+    }
+
+    /// The named arguments of a call bound as `bound` to `sig`, its command aside, as the
+    /// call writes them, in written order and joined by `, `; one written over several
+    /// lines is `name=…`.
+    fn written_options(&self, file: FileId, sig: &Signature, bound: &[Option<&'a Arg>]) -> String {
+        let mut written: Vec<(&str, &Arg)> = sig
+            .params
+            .iter()
+            .zip(bound)
+            .filter(|(param, _)| param.name != "cmd")
+            .filter_map(|(param, arg)| Some((param.name.as_str(), (*arg)?)))
+            .collect();
+        written.sort_by_key(|(_, arg)| arg.span.start);
+        let written: Vec<String> = written
+            .into_iter()
+            .map(|(name, arg)| match self.text(file, arg.span) {
+                text if text.contains('\n') => format!("{name}=…"),
+                text => text.to_owned(),
+            })
+            .collect();
+        cut_to(&written.join(", "), HINT_CHARS)
+    }
+
+    /// The index of the code body the walk is in, built on its first use; `None` outside a
+    /// body.
+    fn body_index(&mut self, sc: &Scope<'a>) -> Option<Rc<BodyIndex<'a>>> {
+        let body = sc.body?;
+        let index = self
+            .sh_bodies
+            .entry((sc.file, body.span))
+            .or_insert_with(|| Rc::new(BodyIndex::new(body)));
+        Some(Rc::clone(index))
+    }
+
+    /// What the `:=` local whose name is at `local` is given, followed through every local it
+    /// reaches and cached with each of them; `None` when `index` does not hold it, so it is
+    /// not followed.
+    fn given(
+        &mut self,
+        sc: &Scope<'a>,
+        index: &BodyIndex<'a>,
+        local: Span,
+    ) -> Option<Rc<Given<'a>>> {
+        let file = sc.file;
+        if let Some(given) = self.sh_locals.get(&(file, local)) {
+            return Some(Rc::clone(given));
+        }
+        let of = index.lets.get(&local)?;
+        let mut walk = Walk::default();
+        walk.enter(local, self.follow(sc, index, of));
+        while let Some(top) = walk.frames.last_mut() {
+            if let Some(&next) = top.next.get(top.taken) {
+                top.taken += 1;
+                if let Some(given) = self.sh_locals.get(&(file, next)) {
+                    top.found.merge(&given.found);
+                } else if let Some(&at) = walk.on_ring.get(&next) {
+                    top.low = top.low.min(at);
+                } else if let Some(of) = index.lets.get(&next) {
+                    walk.enter(next, self.follow(sc, index, of));
+                }
+                continue;
+            }
+            let done = walk.frames.pop().expect("the walk's top frame");
+            // A local that reaches no local above it on the ring closes a ring of its own:
+            // each local on it reaches every other, so each is given what all are.
+            if done.low == done.order {
+                for (at, form) in walk.ring.drain(done.ring_at..) {
+                    walk.on_ring.remove(&at);
+                    let given = Given {
+                        found: done.found,
+                        form,
+                    };
+                    self.sh_locals.insert((file, at), Rc::new(given));
+                }
+            }
+            if let Some(parent) = walk.frames.last_mut() {
+                parent.low = parent.low.min(done.low);
+                parent.found.merge(&done.found);
+            }
+        }
+        self.sh_locals.get(&(file, local)).map(Rc::clone)
+    }
+
+    /// What local `of` is given by its own statements: their `#{…}`, the locals their
+    /// values read, and how it is given its strings.
+    fn follow(
+        &self,
+        sc: &Scope<'a>,
+        index: &BodyIndex<'a>,
+        of: &Let<'a>,
+    ) -> (Found<'a>, Vec<Span>, Form) {
+        let source = self.program.source(sc.file).text();
+        let rest = of.rest();
+        let mut values = vec![(of.at, of.value)];
+        let mut chosen = false;
+        let mut adds_inline = true;
+        let mut last_add = None;
+        for assigned in index.assigned_in(of.name, rest) {
+            match assigned.change {
+                Change::Set(value) => {
+                    chosen = true;
+                    values.push((assigned.at, value));
+                }
+                Change::Add(value) => {
+                    adds_inline &= assigned.block == Some(of.block);
+                    last_add = last_add.max(Some(assigned.at.end));
+                    values.push((assigned.at, value));
+                }
+                Change::Other => chosen = true,
+                Change::Part => {}
+            }
+        }
+        let mut found = Found::default();
+        let mut next = Vec::new();
+        for &(at, value) in &values {
+            for piece in pieces(value) {
+                match piece {
+                    Piece::Literal(lit) => {
+                        for value in lit.interps() {
+                            let span = interp_span(source, value.span);
+                            found.add(span, &source[span.start..span.end]);
+                        }
+                    }
+                    Piece::Name(name, _) => next.extend(index.resolve(sc, of, name, at)),
+                    Piece::Other => {}
+                }
+            }
+        }
+        // Spell the values' text only when each is string literals whose every `#{…}` reads a
+        // name that nothing assigns again, so a hint reading it at the call reads the same.
+        let spelled = |values: &[(Span, &'a Expr)]| -> Option<Vec<Bit<'a>>> {
+            let mut out = Vec::new();
+            for (_, value) in values {
+                for piece in pieces(value) {
+                    let Piece::Literal(lit) = piece else {
+                        return None;
+                    };
+                    let stable = lit.interps().all(|value| {
+                        read_name(value)
+                            .is_some_and(|name| index.assigned_in(name, rest).is_empty())
+                    });
+                    if !stable {
+                        return None;
+                    }
+                    out.extend(bits(source, lit));
+                }
+            }
+            Some(out)
+        };
+        let form = match last_add {
+            _ if chosen => Form::Chosen,
+            None => Form::Fixed(
+                spelled(&values)
+                    .and_then(|bits| dollar_command(&bits))
+                    .map(|command| cut_to(&command, HINT_CHARS)),
+            ),
+            Some(last_add) => {
+                let is_str = |name: &str| {
+                    is_identifier(name) && sc.local(name).is_some_and(|l| l.ty == Type::String)
+                };
+                let items = adds_inline
+                    .then(|| spelled(&values))
+                    .flatten()
+                    .and_then(|bits| exec_items(&bits, is_str))
+                    .map(|items| cut_to(&items, HINT_CHARS));
+                Form::Built { items, last_add }
+            }
+        };
+        (found, next, form)
+    }
+}
+
+/// The hint that writes a command as the `$` line `command` with the options `options`.
+fn dollar_hint(options: &str, command: &str) -> String {
+    let line = if options.is_empty() {
+        format!("$ {command}")
+    } else {
+        format!("$({options}) {command}")
+    };
+    format!("write it as a $ line, which passes each #{{…}} as one argument: {line}")
+}
+
+/// The hint that writes a command as an `exec` call of `items`, with the options `options`.
+fn list_hint(options: &str, items: &str) -> String {
+    let options = if options.is_empty() {
+        String::new()
+    } else {
+        format!(", {options}")
+    };
+    format!(
+        "build it as a list for exec, which passes each item as one argument: exec([ {items} \
+         ]{options})"
+    )
+}
+
+/// The pieces of the command `value` spells, in written order, through parentheses and `+`.
+fn pieces(value: &Expr) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
+    let mut todo = vec![value];
+    while let Some(value) = todo.pop() {
+        let value = strip_parens(value);
+        match &value.kind {
+            ExprKind::Binary {
+                op: BinaryOp::Add,
+                lhs,
+                rhs,
+                ..
+            } => {
+                todo.push(rhs);
+                todo.push(lhs);
+            }
+            ExprKind::Str(lit) => pieces.push(Piece::Literal(lit)),
+            ExprKind::Name(name) => pieces.push(Piece::Name(name, value.span)),
+            _ => pieces.push(Piece::Other),
+        }
+    }
+    pieces
+}
+
+/// The name a target is rooted at: the name itself, or the one its fields and items are
+/// read off.
+fn root_name(mut target: &Expr) -> Option<&str> {
+    loop {
+        match &target.kind {
+            ExprKind::Name(name) => return Some(name),
+            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => target = base,
+            ExprKind::Paren(inner) => target = inner,
+            _ => return None,
+        }
+    }
+}
+
+/// The name `value` reads, when it is a name or a name read through fields:
+/// `branch`, `run.scratch_dir`.
+fn read_name(mut value: &Expr) -> Option<&str> {
+    loop {
+        match &value.kind {
+            ExprKind::Name(name) => return Some(name),
+            ExprKind::Field {
+                base,
+                member: Member::Name(_),
+            } => value = base,
+            _ => return None,
+        }
+    }
+}
+
+/// The `#{…}` around the interpolated expression at `value` in `source`: back from its start
+/// over blanks to the `#{`, and on past its end over blanks to the `}`; `value` itself when
+/// either is not there.
+fn interp_span(source: &str, value: Span) -> Span {
+    let blank = [' ', '\t'];
+    let before = source[..value.start].trim_end_matches(blank);
+    let after = &source[value.end..];
+    let close = value.end + (after.len() - after.trim_start_matches(blank).len());
+    if before.ends_with("#{") && source[close..].starts_with('}') {
+        Span::new(before.len() - 2, close + 1)
+    } else {
+        value
+    }
+}
+
+/// The bits of `lit`: its decoded text, and each `#{…}` as `source` writes it.
+fn bits<'a>(source: &'a str, lit: &'a StrLit) -> Vec<Bit<'a>> {
+    lit.parts
+        .iter()
+        .map(|part| match part {
+            StrPart::Text(text) => Bit::Text(text),
+            StrPart::Interp(value) => {
+                let at = interp_span(source, value.span);
+                Bit::Interp(&source[at.start..at.end])
+            }
+        })
+        .collect()
+}
+
+/// `bits` as one character or one `#{…}` each, so each step sees the next across them.
+fn atoms<'s>(bits: &[Bit<'s>]) -> Vec<Atom<'s>> {
+    let mut atoms = Vec::new();
+    for bit in bits {
+        match *bit {
+            Bit::Text(text) => atoms.extend(text.chars().map(Atom::Char)),
+            Bit::Interp(text) => atoms.push(Atom::Interp(text)),
+        }
+    }
+    atoms
+}
+
+/// Whether the `#{…}` at `atoms[i]` stands where a hint can write it: written as one, and not
+/// right after a `\`, which would escape the quote a `$` line puts around its value, a `$`,
+/// which would read it as the shell's, or a `#`, which would read back as `##{`.
+fn placed(atoms: &[Atom<'_>], i: usize) -> bool {
+    let Atom::Interp(text) = atoms[i] else {
+        return false;
+    };
+    let prev = i.checked_sub(1).map(|j| atoms[j]);
+    text.starts_with("#{")
+        && text.ends_with('}')
+        && !matches!(prev, Some(Atom::Char('\\' | '$' | '#')))
+}
+
+/// Whether text character `c`, followed by `next`, opens a nested shell context a hint does
+/// not place: a backtick, `$(` or `${`.
+fn nests(c: char, next: Option<&Atom<'_>>) -> bool {
+    c == '`' || (c == '$' && matches!(next, Some(Atom::Char('(' | '{'))))
+}
+
+/// The `$` command that runs what `bits`, an `sh` call's string, runs, with each `#{…}` one
+/// argument: each `#{…}` written inside shell quotes is lifted out of them, the quote closed
+/// before it and opened again before the text after it, and a pair left empty dropped. `None`
+/// when no `$` line spells it so: a control character, a backtick, `$(` or `${` outside
+/// single quotes, a `#{…}` right after a `\`, `$` or `#`, a quote left open, or text a `$`
+/// line does not read back as itself.
+fn dollar_command(bits: &[Bit<'_>]) -> Option<String> {
+    let atoms = atoms(bits);
+    let mut out = String::new();
+    // Track the quote the text is in, whether `out` has it open, and whether the last thing
+    // written opened it.
+    let mut quote: Option<char> = None;
+    let mut open = false;
+    let mut opened = false;
+    // Track a `\` outside single quotes, which escapes the next character.
+    let mut escaped = false;
+    for (i, atom) in atoms.iter().enumerate() {
+        let next = atoms.get(i + 1);
+        let c = match *atom {
+            Atom::Interp(text) => {
+                if escaped || !placed(&atoms, i) {
+                    return None;
+                }
+                if let Some(q) = quote.filter(|_| open) {
+                    if opened {
+                        out.pop();
+                    } else {
+                        out.push(q);
+                    }
+                    open = false;
+                }
+                out.push_str(text);
+                opened = false;
+                continue;
+            }
+            Atom::Char(c) if c.is_control() => return None,
+            Atom::Char(c) => c,
+        };
+        match quote {
+            Some(q) if c == q && !escaped => {
+                if open {
+                    out.push(c);
+                }
+                quote = None;
+                opened = false;
+                continue;
+            }
+            Some(q) => {
+                if !open {
+                    out.push(q);
+                    open = true;
+                }
+                if q == '"' && !escaped {
+                    if nests(c, next) {
+                        return None;
+                    }
+                    escaped = c == '\\';
+                } else {
+                    escaped = false;
+                }
+            }
+            None if escaped => escaped = false,
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    out.push(c);
+                    open = true;
+                    opened = true;
+                    continue;
+                }
+                _ if nests(c, next) => return None,
+                _ => escaped = c == '\\',
+            },
+        }
+        // Write a `#` that opens a `#{` in the text as `##{`, which a `$` line reads as it.
+        if c == '#' && next == Some(&Atom::Char('{')) {
+            out.push('#');
+        }
+        out.push(c);
+        opened = false;
+    }
+    if quote.is_some() || escaped {
+        return None;
+    }
+    let command = out.trim();
+    reads_back_as_a_dollar_line(command).then(|| command.to_owned())
+}
+
+/// The items of the `exec` list that runs what `bits`, an `sh` call's string, runs: its
+/// words split at blanks outside shell quotes, the quotes and escapes taken off as the shell
+/// takes them, joined by `, `. A word that is exactly one `#{e}` is `e` when `is_str` holds
+/// for it, else `"#{e}"`, and any other word is a string. `None` when the shell would read
+/// more than words: a character outside quotes that is not a letter, a digit, one of
+/// [`PLAIN`] or escaped, a `$` or a backtick inside `"…"`, a `=` in the first word, a control
+/// character, a quote left open, or a `#{…}` right after a `\`, `$` or `#`.
+fn exec_items(bits: &[Bit<'_>], is_str: impl Fn(&str) -> bool) -> Option<String> {
+    let atoms = atoms(bits);
+    let mut words: Vec<Vec<Part<'_>>> = Vec::new();
+    let mut word: Option<Vec<Part<'_>>> = None;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, atom) in atoms.iter().enumerate() {
+        let c = match *atom {
+            Atom::Interp(text) => {
+                if escaped || !placed(&atoms, i) {
+                    return None;
+                }
+                word.get_or_insert_with(Vec::new).push(Part::Interp(text));
+                continue;
+            }
+            Atom::Char(c) if c.is_control() => return None,
+            Atom::Char(c) => c,
+        };
+        let kept: &[char] = match quote {
+            None if escaped => {
+                escaped = false;
+                &[c]
+            }
+            None => match c {
+                ' ' => {
+                    words.extend(word.take());
+                    continue;
+                }
+                '\\' => {
+                    escaped = true;
+                    &[]
+                }
+                '\'' | '"' => {
+                    quote = Some(c);
+                    &[]
+                }
+                _ if !c.is_ascii() || c.is_ascii_alphanumeric() || PLAIN.contains(c) => &[c],
+                _ => return None,
+            },
+            Some('\'') if c == '\'' => {
+                quote = None;
+                &[]
+            }
+            Some('\'') => &[c],
+            Some(_) if escaped => {
+                escaped = false;
+                // Inside `"…"`, a `\` escapes only these, and stays before any other.
+                if matches!(c, '$' | '`' | '"' | '\\') {
+                    &[c]
+                } else {
+                    &['\\', c]
+                }
+            }
+            Some(_) => match c {
+                '"' => {
+                    quote = None;
+                    &[]
+                }
+                '\\' => {
+                    escaped = true;
+                    &[]
+                }
+                '$' | '`' => return None,
+                _ => &[c],
+            },
+        };
+        let word = word.get_or_insert_with(Vec::new);
+        for &c in kept {
+            match word.last_mut() {
+                Some(Part::Text(text)) => text.push(c),
+                _ => word.push(Part::Text(c.to_string())),
+            }
+        }
+    }
+    if quote.is_some() || escaped {
+        return None;
+    }
+    words.extend(word);
+    let first = words.first()?;
+    if first
+        .iter()
+        .any(|part| matches!(part, Part::Text(text) if text.contains('=')))
+    {
+        return None;
+    }
+    let items: Vec<String> = words.iter().map(|word| exec_item(word, &is_str)).collect();
+    Some(items.join(", "))
+}
+
+/// `word` as an `exec` item: the name a lone `#{name}` reads when `is_str` holds for it, else
+/// an afk string.
+fn exec_item(word: &[Part<'_>], is_str: impl Fn(&str) -> bool) -> String {
+    if let [Part::Interp(text)] = word {
+        let inner = text["#{".len()..text.len() - 1].trim_matches([' ', '\t']);
+        if is_str(inner) {
+            return inner.to_owned();
+        }
+    }
+    let mut item = String::from("\"");
+    for part in word {
+        match part {
+            Part::Text(text) => {
+                for (i, c) in text.char_indices() {
+                    match c {
+                        '\\' | '"' => item.push('\\'),
+                        '#' if text[i + 1..].starts_with('{') => item.push('#'),
+                        _ => {}
+                    }
+                    item.push(c);
+                }
+            }
+            Part::Interp(text) => item.push_str(text),
+        }
+    }
+    item.push('"');
+    item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::{DeclValue, Item};
+    use crate::parser::parse;
+
+    /// The bits of `text`, where each `#{…}` is an interpolation as written.
+    fn of(text: &str) -> Vec<Bit<'_>> {
+        let mut bits = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find("#{") {
+            let end = start + rest[start..].find('}').expect("a closed #{…}") + 1;
+            if start > 0 {
+                bits.push(Bit::Text(&rest[..start]));
+            }
+            bits.push(Bit::Interp(&rest[start..end]));
+            rest = &rest[end..];
+        }
+        if !rest.is_empty() {
+            bits.push(Bit::Text(rest));
+        }
+        bits
+    }
+
+    /// The statements of proc `p`, whose body is `body`, which must parse clean.
+    fn parsed(body: &str) -> (String, Vec<Stmt>) {
+        let src = format!("p :: proc() {{\n  {body}\n}}\n");
+        let parsed = parse(&src, crate::agent::fixture());
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{body:?} parses clean: {:?}",
+            parsed.diagnostics
+        );
+        let Some(Item::Decl(decl)) = parsed.file.items.into_iter().next() else {
+            panic!("{body:?} declares p");
+        };
+        let DeclValue::Proc(proc) = decl.value else {
+            panic!("p is a proc");
+        };
+        (src, proc.body.stmts)
+    }
+
+    /// `lit`'s text as the language reads it, each `#{…}` written `«#{…}»`.
+    fn shown(src: &str, lit: &StrLit) -> String {
+        lit.parts
+            .iter()
+            .map(|part| match part {
+                StrPart::Text(text) => text.clone(),
+                StrPart::Interp(value) => {
+                    let at = interp_span(src, value.span);
+                    format!("«{}»", &src[at.start..at.end])
+                }
+            })
+            .collect()
+    }
+
+    /// What `$ {command}` reads back as.
+    fn read_back(command: &str) -> String {
+        let (src, stmts) = parsed(&format!("$ {command}"));
+        let [Stmt {
+            kind: StmtKind::Shell(line),
+            ..
+        }] = stmts.as_slice()
+        else {
+            panic!("$ {command} is one $ line");
+        };
+        shown(&src, &line.command)
+    }
+
+    /// The items `exec([ {items} ])` reads back as: a name as itself, a string as
+    /// [`shown`] writes it, in quotes.
+    fn items_read_back(items: &str) -> Vec<String> {
+        let (src, stmts) = parsed(&format!("_ = exec([ {items} ])"));
+        let [Stmt {
+            kind: StmtKind::Assign { value, .. },
+            ..
+        }] = stmts.as_slice()
+        else {
+            panic!("one assignment");
+        };
+        let ExprKind::Call { args, .. } = &value.kind else {
+            panic!("a call");
+        };
+        let ExprKind::List(items) = &args[0].value.kind else {
+            panic!("a list");
+        };
+        items
+            .iter()
+            .map(|item| match &item.kind {
+                ExprKind::Name(name) => name.clone(),
+                ExprKind::Str(lit) => format!("\"{}\"", shown(&src, lit)),
+                other => panic!("an item {other:?}"),
+            })
+            .collect()
+    }
+
+    /// Asserts that `sh` text `text` gives the `$` command `command`, which reads back as
+    /// `shell`, each `#{…}` written `«#{…}»`.
+    fn lifts(text: &str, command: &str, shell: &str) {
+        assert_eq!(
+            dollar_command(&of(text)).as_deref(),
+            Some(command),
+            "the $ command of {text:?}"
+        );
+        assert_eq!(read_back(command), shell, "what $ {command} reads back as");
+    }
+
+    #[test]
+    fn a_dollar_command_lifts_each_interpolation_out_of_its_quotes() {
+        lifts(
+            "git checkout #{branch}",
+            "git checkout #{branch}",
+            "git checkout «#{branch}»",
+        );
+        lifts("echo '日本 #{x}'", "echo '日本 '#{x}", "echo '日本 '«#{x}»");
+        lifts("test -n '#{x}'", "test -n #{x}", "test -n «#{x}»");
+        lifts("echo '#{x} ✓'", "echo #{x}' ✓'", "echo «#{x}»' ✓'");
+        lifts(
+            "printf '[%s]\\n' \"hej #{name} då\"",
+            "printf '[%s]\\n' \"hej \"#{name}\" då\"",
+            "printf '[%s]\\n' \"hej \"«#{name}»\" då\"",
+        );
+        lifts("echo \"#{a}#{b}\"", "echo #{a}#{b}", "echo «#{a}»«#{b}»");
+        lifts(
+            "git push --branch=#{b} Zoë",
+            "git push --branch=#{b} Zoë",
+            "git push --branch=«#{b}» Zoë",
+        );
+        lifts(
+            "notify \"say \\\"#{msg}\\\" \\\\ ok\"",
+            "notify \"say \\\"\"#{msg}\"\\\" \\\\ ok\"",
+            "notify \"say \\\"\"«#{msg}»\"\\\" \\\\ ok\"",
+        );
+        lifts(
+            "  echo #{ run.id }  ",
+            "echo #{ run.id }",
+            "echo «#{ run.id }»",
+        );
+    }
+
+    #[test]
+    fn a_dollar_command_writes_a_text_interpolation_doubled() {
+        let bits = [Bit::Text("echo #{literal} "), Bit::Interp("#{x}")];
+        assert_eq!(
+            dollar_command(&bits).as_deref(),
+            Some("echo ##{literal} #{x}"),
+            "a text #{{ is written ##{{"
+        );
+        assert_eq!(read_back("echo ##{literal} #{x}"), "echo #{literal} «#{x}»");
+        let long = format!("make {} #{{t}}", "日本".repeat(300));
+        let command = dollar_command(&of(&long)).expect("a long command lifts");
+        assert_eq!(command, long, "a long command is written whole");
+    }
+
+    #[test]
+    fn a_dollar_command_refuses_what_no_dollar_line_spells() {
+        for text in [
+            "echo `id` #{x}",
+            "echo $(date) #{x}",
+            "echo ${HOME} #{x}",
+            "echo \"$(date) #{x}\"",
+            "echo \\#{x}",
+            "echo $#{x}",
+            "echo ##{x}",
+            "echo '#{x}",
+            "echo \"#{x}",
+            "echo #{x} \\",
+            "",
+            "   ",
+            "echo\t#{x}",
+            "echo #{x}\nmake",
+            "echo #{x}\r",
+        ] {
+            assert_eq!(dollar_command(&of(text)), None, "{text:?} has no $ command");
+        }
+        // Hold the texts fmt keeps as calls, a `#{…}` beside them: a blank at either end is the
+        // shell's to drop, and a `$` line cannot hold a tab or end in a `\`.
+        for (text, command) in [
+            ("make\tall #{x}", None),
+            (" make #{x}", Some("make #{x}")),
+            ("make #{x} ", Some("make #{x}")),
+            ("make #{x} \\", None),
+        ] {
+            assert_eq!(dollar_command(&of(text)).as_deref(), command, "{text:?}");
+        }
+        assert_eq!(
+            dollar_command(&[Bit::Interp("x")]),
+            None,
+            "an interpolation not written as #{{…}} has no $ command"
+        );
+    }
+
+    /// Asserts that `sh` text `text` gives the `exec` items `items`, which read back as
+    /// `shown`.
+    fn splits(text: &str, items: &str, shown: &[&str]) {
+        let is_str = |name: &str| matches!(name, "pkg" | "branch");
+        assert_eq!(
+            exec_items(&of(text), is_str).as_deref(),
+            Some(items),
+            "the items of {text:?}"
+        );
+        assert_eq!(
+            items_read_back(items),
+            shown,
+            "what exec([ {items} ]) reads"
+        );
+    }
+
+    #[test]
+    fn exec_items_are_the_words_the_shell_reads() {
+        splits(
+            "cargo test -p #{pkg}",
+            "\"cargo\", \"test\", \"-p\", pkg",
+            &["\"cargo\"", "\"test\"", "\"-p\"", "pkg"],
+        );
+        splits(
+            "make -j #{jobs}",
+            "\"make\", \"-j\", \"#{jobs}\"",
+            &["\"make\"", "\"-j\"", "\"«#{jobs}»\""],
+        );
+        splits(
+            "git commit -m 'fix: 日本 ✓' --author=\"Zoë #{who}\"",
+            "\"git\", \"commit\", \"-m\", \"fix: 日本 ✓\", \"--author=Zoë #{who}\"",
+            &[
+                "\"git\"",
+                "\"commit\"",
+                "\"-m\"",
+                "\"fix: 日本 ✓\"",
+                "\"--author=Zoë «#{who}»\"",
+            ],
+        );
+        splits(
+            "echo '' a\\ b \"q\\\"x\\y\" '#{branch}' #{literal}x",
+            "\"echo\", \"\", \"a b\", \"q\\\"x\\\\y\", branch, \"#{literal}x\"",
+            &[
+                "\"echo\"",
+                "\"\"",
+                "\"a b\"",
+                "\"q\"x\\y\"",
+                "branch",
+                "\"«#{literal}»x\"",
+            ],
+        );
+        let bits = [Bit::Text("printf 'a #{b}' ")];
+        assert_eq!(
+            exec_items(&bits, |_| false).as_deref(),
+            Some("\"printf\", \"a ##{b}\""),
+            "a text #{{ is written ##{{ in its item"
+        );
+        assert_eq!(
+            items_read_back("\"printf\", \"a ##{b}\""),
+            ["\"printf\"", "\"a #{b}\""]
+        );
+    }
+
+    #[test]
+    fn exec_items_refuse_what_the_shell_reads_as_more_than_words() {
+        for text in [
+            "make | tee log #{x}",
+            "make; rm #{x}",
+            "make && rm #{x}",
+            "make > log #{x}",
+            "rm *.o #{x}",
+            "FOO=1 make #{x}",
+            "echo \"$HOME\" #{x}",
+            "echo \"`id`\" #{x}",
+            "echo 'open #{x}",
+            "echo \\#{x}",
+            "echo #{x}\tmake",
+            "echo ~ #{x}",
+            "echo #comment #{x}",
+            "",
+        ] {
+            assert_eq!(
+                exec_items(&of(text), |_| true),
+                None,
+                "{text:?} has no items"
+            );
+        }
+    }
+
+    #[test]
+    fn interp_span_takes_the_braces_and_the_blanks_inside_them() {
+        let src = "x := \"a #{  name } b #{ f(\"}\") }\"";
+        let at = |needle: &str| {
+            let start = src.find(needle).expect("the needle");
+            Span::new(start, start + needle.len())
+        };
+        let name = interp_span(src, at("name"));
+        assert_eq!(&src[name.start..name.end], "#{  name }");
+        let call = interp_span(src, at("f(\"}\")"));
+        assert_eq!(&src[call.start..call.end], "#{ f(\"}\") }");
+        assert_eq!(
+            interp_span(src, at("a")),
+            at("a"),
+            "no #{{ before it, no braces"
+        );
+    }
+
+    #[test]
+    fn found_keeps_the_two_earliest_whatever_the_order() {
+        let at = |start| Span::new(start, start + 4);
+        let mut forward = Found::default();
+        let mut backward = Found::default();
+        for start in [10, 30, 20, 30, 40] {
+            forward.add(at(start), "#{a}");
+        }
+        for start in [40, 30, 20, 10, 10] {
+            backward.add(at(start), "#{a}");
+        }
+        for found in [forward, backward] {
+            assert_eq!(found.first.map(|f| f.0), Some(at(10)), "the earliest first");
+            assert_eq!(found.second.map(|s| s.0), Some(at(20)), "the next second");
+        }
+    }
+
+    #[test]
+    fn a_hint_body_is_cut_at_its_limit() {
+        let wide = "日".repeat(HINT_CHARS + 5);
+        let cut = cut_to(&wide, HINT_CHARS);
+        assert_eq!(cut.chars().count(), HINT_CHARS + 1, "200 characters and …");
+        assert!(cut.ends_with('…'), "a cut body ends in …");
+        let fits = "x".repeat(HINT_CHARS);
+        assert_eq!(
+            cut_to(&fits, HINT_CHARS),
+            fits,
+            "a body that fits stays whole"
+        );
+    }
+}

@@ -3,7 +3,7 @@
 import "afkd"
 
 build :: proc(target: str, maybe: str?) -> bool {
-  r := sh("cargo build --release -p #{target} 2>&1 | tee build.log")
+  r := sh("cargo build --release -p \"$TARGET\" 2>&1 | tee build.log", env={ TARGET: target })
   _ = sh("make test — 日本", timeout=30m, capture=false, cwd="/srv/日本", env={K: "v ü"})
   _ = sh("./server --port 8788", detached=true)
   _ = sh(maybe ?? "true", timeout=1m)

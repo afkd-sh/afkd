@@ -1471,6 +1471,21 @@ pub fn is_identifier(name: &str) -> bool {
         && bytes.iter().all(|&b| is_word_byte(b))
 }
 
+/// Whether a `$` line written as `$ {text}` reads back as exactly `text` (§7.11), each `#{`
+/// in it read as a `#{…}` and each `##{` as a literal `#{`: the formatter's rewrite of an
+/// `sh` call and the hint that writes one as a `$` line both hold their text to it.
+pub(crate) fn reads_back_as_a_dollar_line(text: &str) -> bool {
+    !text.is_empty()
+        // The lexer drops the blanks after `$`, and trailing ones would be invisible.
+        && !text.starts_with(' ')
+        && !text.ends_with(' ')
+        // A trailing `\` continues a `$` line onto the next.
+        && !text.ends_with('\\')
+        // A `$` line ends at its line, and a `\r` or any other control character is
+        // not written in one.
+        && !text.contains(char::is_control)
+}
+
 /// The offset in `text` of the first run of exactly `n` backticks.
 fn run_of(text: &str, n: usize) -> Option<usize> {
     let bytes = text.as_bytes();

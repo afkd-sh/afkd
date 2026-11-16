@@ -36,7 +36,8 @@ pick :: proc(name: str, tries := TRIES, target: Target = .staging, ~hint: str? =
 pick_one :: service(manual) {
   on_run proc(run: afkd.Run) {
     chosen := pick("Zoë", 2, .production, hint="ヒント")
-    match sh("test -n '#{chosen}'") {
+    found := $ test -n #{chosen}
+    match found {
       .ok(_) => $ echo #{chosen}
       .err(_) => { }
     }

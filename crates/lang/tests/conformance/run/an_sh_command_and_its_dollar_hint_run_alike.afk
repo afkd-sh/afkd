@@ -1,0 +1,18 @@
+// case: run
+// spec: 7.11, 14.1, 18.3
+// An `sh` call and the `$` line its warning's hint writes print the same line through the
+// real shell, a `#{…}` in single and in double quotes lifted out of them; and the `$` line
+// passes a hostile value as data, quotes and `;` included.
+import "afkd"; import "svc:manual"
+
+pair :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    name := "Zoë 日本 ✓"
+    _ = sh("printf '[%s]\\n' 'hej #{name} då'") // warning: sh pastes #{name} into the command unquoted // hint: $ printf '[%s]\n' 'hej '#{name}' då'
+    $ printf '[%s]\n' 'hej '#{name}' då'
+    _ = sh("printf '[%s]\\n' \"hej #{name} då\"") // warning: sh pastes #{name} into the command unquoted // hint: $ printf '[%s]\n' "hej "#{name}" då"
+    $ printf '[%s]\n' "hej "#{name}" då"
+    hostile := "a'; echo injected; '"
+    $ printf '[%s]\n' 'x '#{hostile}' y'
+  }
+}

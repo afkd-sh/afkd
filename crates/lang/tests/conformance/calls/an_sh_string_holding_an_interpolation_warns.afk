@@ -1,0 +1,129 @@
+// case: fail
+// spec: 7.11, 14.1, 18.3
+// `sh` pastes a `#{…}` into its command unquoted, so each one in a string the call runs
+// warns, with the call written as the `$` line that passes it as one argument. A string
+// moved into a local still warns, at the call, with a note at the `#{…}` the local is given,
+// by `:=`, `=`, `+=` or a `+`, through other locals and rings of them. A local declared in a
+// nested block is not followed.
+import "afkd"
+
+SITE :: "/srv/日本"
+
+checkout :: proc(branch: str) {
+  _ = sh("git checkout #{branch}") // warning: sh pastes #{branch} into the command unquoted // hint: write it as a $ line, which passes each #{…} as one argument: $ git checkout #{branch}
+  _ = sh("ls #{SITE}") // warning: sh pastes #{SITE} into the command unquoted // hint: $ ls #{SITE}
+}
+
+copy :: proc(from: str, to: str, dir: str) {
+  _ = sh("cp #{from} #{to}", timeout=1h, cwd=dir) // warning: sh pastes #{from} // hint: $(timeout=1h, cwd=dir) cp #{from} #{to} // warning: sh pastes #{to} // hint: $(timeout=1h, cwd=dir) cp #{from} #{to}
+}
+
+quoted :: proc(name: str) -> bool {
+  _ = sh("echo '日本 #{name}'") // warning: sh pastes #{name} // hint: $ echo '日本 '#{name}
+  _ = sh("notify \"Zoë: #{name} ✓\"") // warning: sh pastes #{name} // hint: $ notify "Zoë: "#{name}" ✓"
+  match sh("test -n '#{name}'") { // warning: sh pastes #{name} // hint: $ test -n #{name}
+    .ok(_) => true
+    .err(_) => false
+  }
+}
+
+scripts :: proc(dir: str) {
+  _ = sh(`
+    // warning-next: sh pastes // hint: pass each value in env, as in env={ NAME: value }, and read it in the command as "$NAME"
+    cd #{dir} && make
+    `
+  )
+  _ = sh("echo $(date +%F) #{dir}") // warning: sh pastes #{dir} // hint: pass each value in env
+}
+
+local :: proc(branch: str) {
+  line := "git checkout #{branch}"
+  _ = sh(line) // warning: sh pastes #{branch} into the command unquoted // note: line is given #{branch} here (daemon.afk:40) // hint: $ git checkout #{branch}
+  _ = sh(line + " --quiet") // warning: sh pastes #{branch} // note: line is given #{branch} here (daemon.afk:40) // hint: pass each value in env
+}
+
+built :: proc(pkg: str, jobs: int) {
+  args := "cargo test"
+  args += " -p #{pkg}"
+  _ = sh(args, timeout=30m) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:47) // hint: build it as a list for exec, which passes each item as one argument: exec([ "cargo", "test", "-p", pkg ], timeout=30m)
+  cmd := "make"
+  cmd += " -j #{jobs}"
+  _ = sh(cmd) // warning: sh pastes #{jobs} // note: cmd is given #{jobs} here (daemon.afk:50) // hint: exec([ "make", "-j", "#{jobs}" ])
+}
+
+conditional :: proc(pkg: str, all: bool) {
+  args := "cargo test"
+  if !all {
+    args += " -p #{pkg}"
+  }
+  _ = sh(args) // warning: sh pastes #{pkg} // note: args is given #{pkg} here (daemon.afk:57) // hint: build args as a list, adding items with args += [ … ], and run it with exec(args), which passes each item as one argument
+}
+
+looped :: proc(tags: list[str]) {
+  cmd := "make"
+  for t in tags {
+    _ = sh(cmd) // warning: sh pastes #{t} // note: cmd is given #{t} here (daemon.afk:66) // hint: build cmd as a list
+    cmd = "make release VERSION=#{t}"
+  }
+}
+
+summed :: proc(from: str, to: str) {
+  mirror := "rsync -a " + "#{from}/ #{to}/"
+  _ = sh(mirror) // warning: sh pastes #{from} // note: mirror is given #{from} here (daemon.afk:71), and more #{…} after it // hint: $ rsync -a #{from}/ #{to}/
+}
+
+reassigned :: proc(branch: str) {
+  b := branch
+  line := "git checkout #{b}"
+  b = "main"
+  _ = sh(line) // warning: sh pastes #{b} // note: line is given #{b} here (daemon.afk:77) // hint: pass each value in env
+}
+
+through :: proc(dir: str) {
+  base := "git -C #{dir}"
+  cmd := base + " status"
+  _ = sh(cmd) // warning: sh pastes #{dir} // note: cmd is given #{dir} here (daemon.afk:83) // hint: pass each value in env
+}
+
+grown :: proc(t: str) {
+  x := "make #{t}"
+  x = x + " -v"
+  _ = sh(x) // warning: sh pastes #{t} // note: x is given #{t} here (daemon.afk:89) // hint: build x as a list
+}
+
+pair :: proc(p: str) {
+  a := "x #{p}"
+  b := a + " y"
+  a = b + " z"
+  _ = sh(b) // warning: sh pastes #{p} // note: b is given #{p} here (daemon.afk:95) // hint: pass each value in env
+  _ = sh(a) // warning: sh pastes #{p} // note: a is given #{p} here (daemon.afk:95) // hint: build a as a list
+}
+
+ring :: proc(t: str) {
+  r0 := "make"
+  r1 := r0 + " x"
+  r2 := r1 + " y"
+  r0 = r2 + " #{t}"
+  _ = sh(r2) // warning: sh pastes #{t} // note: r2 is given #{t} here (daemon.afk:106)
+  _ = sh(r1) // warning: sh pastes #{t} // note: r1 is given #{t} here (daemon.afk:106)
+  _ = sh(r0) // warning: sh pastes #{t} // note: r0 is given #{t} here (daemon.afk:106)
+}
+
+nested :: proc(x: str, v: bool) {
+  cmd := "make"
+  if v {
+    flag := " #{x}"
+    cmd += flag
+  }
+  _ = sh(cmd)
+}
+
+// A call before the locals that give the `#{…}` warns as the one after them does.
+before_its_locals :: proc(x: str) {
+  cmd := "make"
+  _ = sh(cmd) // warning: sh pastes #{x} // note: cmd is given #{x} here (daemon.afk:125) // hint: build cmd as a list
+  n := " #{x}"
+  m := "all" + n
+  cmd = m
+  _ = sh(cmd) // warning: sh pastes #{x} // note: cmd is given #{x} here (daemon.afk:125) // hint: build cmd as a list
+}

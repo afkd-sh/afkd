@@ -12,7 +12,10 @@ researcher :: claude.agent()
 
 catalog :: service(manual) {
   on_run proc(run) {
-    page := match sh("curl -fsS -H 'Authorization: Bearer #{KEY}' '#{BASE}?missing=true&limit=50'") {
+    auth := "Authorization: Bearer #{KEY}"
+    url := "#{BASE}?missing=true&limit=50"
+    page_ran := $ curl -fsS -H #{auth} #{url}
+    page := match page_ran {
       .ok(p) => p
       .err(e) => fail("catalog: #{e.message}")
     }

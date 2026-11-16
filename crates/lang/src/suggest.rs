@@ -65,8 +65,12 @@ pub(crate) fn habit_hint(word: &str) -> Option<String> {
 
 /// `text` cut to its first 60 characters, ending in `…` if it was longer.
 pub(crate) fn shortened(text: &str) -> String {
-    const MAX: usize = 60;
-    match text.char_indices().nth(MAX) {
+    cut_to(text, 60)
+}
+
+/// `text` cut to its first `max` characters, ending in `…` if it was longer.
+pub(crate) fn cut_to(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_owned(),
     }

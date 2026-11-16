@@ -20,7 +20,8 @@ site :: service(manual) {
       $ echo after #{i}
     }
     for code in [ "0", "1", "0" ] {
-      match sh("exit #{code}") {
+      exited := $ exit #{code}
+      match exited {
         .ok(_) => { }
         .err(_) => continue
       }

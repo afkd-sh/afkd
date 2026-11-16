@@ -151,6 +151,14 @@ fn cases() -> Vec<Case> {
                        git.fetch",
         },
         Case {
+            rule: "sh-interpolation",
+            tree: entry(main(&manual(
+                "    branch := \"feature/日本-ü\"\n    _ = sh(\"git checkout #{branch} — 確認\")\n",
+            ))),
+            headline: "daemon.afk:6:26: warning: sh-interpolation: sh pastes #{branch} into the \
+                       command unquoted",
+        },
+        Case {
             rule: "redundant-as",
             tree: entry(main(&format!(
                 "import \"std:fs\" as fs\n\n{}",

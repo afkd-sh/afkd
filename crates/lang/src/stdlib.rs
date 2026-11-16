@@ -596,7 +596,8 @@ static FUNCTIONS: &[StdFn] = &[
                 named_default("env", StdTy::Env, "{ }"),
             ],
             Some(StdTy::ProcessResult),
-            "runs `cmd` in the shell",
+            "runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` \
+             warns at each (§16.4)",
         )
     },
     StdFn {
