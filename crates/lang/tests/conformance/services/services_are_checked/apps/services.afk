@@ -32,7 +32,6 @@ quoted :: service(manual) {
 
 empty :: service(manual) {
   description "" // error: description is empty // hint: describe the service, or drop the setting
-  icon        "" // error: icon is empty // hint: write an emoji or a short word, or drop the setting
   on_run proc(run: afkd.Run) {
     $ make
   }
@@ -40,7 +39,6 @@ empty :: service(manual) {
 
 wordy :: service(manual) {
   description "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé" // error: description is 201 characters long, over the 200 allowed
-  icon        "🔹🔹🔹🔹🔹" // error: icon is 10 cells wide, over the 8 allowed
   on_run proc(run: afkd.Run) {
     $ make
   }
@@ -48,7 +46,6 @@ wordy :: service(manual) {
 
 tabbed :: service(manual) {
   description "builds\tand ships" // error: description holds the control character \t // hint: remove it: a description is one line of text
-  icon        "\t🚀" // error: icon holds the control character \t
   on_run proc(run: afkd.Run) {
     $ make
   }
@@ -56,7 +53,13 @@ tabbed :: service(manual) {
 
 fine :: service(manual) {
   description "ビルドして出荷する: builds and ships 🚀"
-  icon        "🚀 ok"
+  on_run proc(run: afkd.Run) {
+    $ make
+  }
+}
+
+iconic :: service(manual) {
+  icon "🚀" // error: unknown setting "icon" for service(manual) // hint: its settings are on_run, on_start, on_stop, work_dir
   on_run proc(run: afkd.Run) {
     $ make
   }

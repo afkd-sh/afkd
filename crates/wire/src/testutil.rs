@@ -242,7 +242,7 @@ pub fn set_mtime(dir: &std::path::Path, secs_since_epoch: u64) {
 }
 
 /// The service the two drop surfaces below pull, and the fixture's orphan: namespaced,
-/// wide-unicode-iconed, and — the adversarial part — sharing its leaf name with
+/// wide-unicode-named, and — the adversarial part — sharing its leaf name with
 /// `gamlaste.rutin` and its *prefix* with `older.chore_backup`, so a drop that matched on
 /// a segment or a prefix instead of the whole name would take a neighbour with it.
 pub const STOPPED_ORPHAN: &str = "older.chore";
@@ -256,58 +256,48 @@ pub const STOPPED_ORPHAN: &str = "older.chore";
 /// list — so the daemon-side prune and the client-side fold are asserted over one fixture.
 #[must_use]
 pub fn orphan_group_snapshot() -> Vec<ServiceState> {
-    let entry = |name: &str, group: &str, icon: &str, label: &str, state: &str, orphan: bool| {
-        ServiceState {
-            name: name.to_owned(),
-            state: state.to_owned(),
-            trigger_label: label.to_owned(),
-            trigger_detail: format!("{label} · seeded by the parity fixture"),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: group.to_owned(),
-            icon: icon.to_owned(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            waiting_on: None,
-            orphan,
-            stale: false,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            faulted_since_arm: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
-        }
+    let entry = |name: &str, group: &str, label: &str, state: &str, orphan: bool| ServiceState {
+        name: name.to_owned(),
+        state: state.to_owned(),
+        trigger_label: label.to_owned(),
+        trigger_detail: format!("{label} · seeded by the parity fixture"),
+        trigger_fields: Vec::new(),
+        confined: false,
+        busy_ms: 0,
+        group: group.to_owned(),
+        description: String::new(),
+        queue: String::new(),
+        queue_priority: String::new(),
+        queue_capacity: None,
+        waiting_on: None,
+        orphan,
+        stale: false,
+        is_poller: false,
+        tokens: 0,
+        cost: 0.0,
+        turns: 0,
+        poisoned: false,
+        faulted_since_arm: false,
+        next_ms: None,
+        last_activity_ms: None,
+        state_ms: None,
+        runs_total: 0,
+        run_failures_total: 0,
+        run_time_total_ms: 0,
+        ok_run_time_total_ms: 0,
     };
     vec![
         // The orphan: removed from the config, still running until the stop edge, so it
         // carries the 🪦 bit the daemon folded in at the reload that orphaned it.
-        entry(
-            STOPPED_ORPHAN,
-            "gamla",
-            "🗄️",
-            "Every 1h..2h",
-            "stopped",
-            true,
-        ),
+        entry(STOPPED_ORPHAN, "gamla", "Every 1h..2h", "stopped", true),
         // Its prefix-sharing sibling, still configured — it must survive the drop.
-        entry("older.chore_backup", "gamla", "🔹", "Daily", "idle", false),
+        entry("older.chore_backup", "gamla", "Daily", "idle", false),
         // A third member, wide unicode leaf: `gamla`'s count has to roll it up.
-        entry("gamla.清理", "gamla", "🧹", "Filesystem", "idle", false),
+        entry("gamla.清理", "gamla", "Filesystem", "idle", false),
         // A different group that has `gamla` as a *name prefix*, holding the orphan's leaf.
-        entry("gamlaste.rutin", "gamlaste", "📦", "Manual", "idle", false),
+        entry("gamlaste.rutin", "gamlaste", "Manual", "idle", false),
         // A bare, un-namespaced service: a root peer row under no header.
-        entry("solo", "", "", "Every 5m", "idle", false),
+        entry("solo", "", "Every 5m", "idle", false),
     ]
 }
 

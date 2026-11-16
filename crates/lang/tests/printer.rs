@@ -1051,7 +1051,7 @@ fn trailing_comments_align_in_a_run() {
     let before = r#"labels :: service(interval) {
   every 1h // hourly
   description "名前 🦀" // shown in afkd top
-  icon "🧩" /* one glyph */
+  tint "🧩" /* one glyph */
 }
 "#;
     // The widest commented line is the description's, 21 columns once its key is
@@ -1059,7 +1059,7 @@ fn trailing_comments_align_in_a_run() {
     let after = r#"labels :: service(interval) {
   every       1h        // hourly
   description "名前 🦀" // shown in afkd top
-  icon        "🧩"      /* one glyph */
+  tint        "🧩"      /* one glyph */
 }
 "#;
     assert_format_keeps_values(before, after);
@@ -1081,7 +1081,7 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   env {
     LANG: "ja_JP.UTF-8", // i
   }
-  icon "🌙" // j
+  tint "🌙" // j
 }
 "#;
     let after = r#"svc :: service(interval) {
@@ -1100,7 +1100,7 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   env {
     LANG: "ja_JP.UTF-8", // i
   }
-  icon "🌙" // j
+  tint "🌙" // j
 }
 "#;
     assert_format_keeps_values(before, after);

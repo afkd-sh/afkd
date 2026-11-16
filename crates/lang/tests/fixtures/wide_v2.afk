@@ -57,7 +57,6 @@ nightly :: service(monthly) {
   keep_runs    on_fail
   stop_on_fail true
   autostart    false
-  icon         "🧩🧩"
   description  "Nightly rebuild · 夜間ビルド — ünïcödé"
   env          { OUT: "/srv/runs/nightly/出力", STAMP: "run-#{NIGHTLY_LABEL}", LANG: "ja_JP.UTF-8" }
 

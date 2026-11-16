@@ -286,7 +286,6 @@ mod tests {
             confined: false,
             busy_ms: 0,
             group: String::new(),
-            icon: String::new(),
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),

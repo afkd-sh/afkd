@@ -4102,14 +4102,13 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `keep_runs` | `always` or `on_fail` | `on_fail` | which run directories are kept (§10.5) |
 | `stop_on_fail` | `bool` | `false` | `true` stops the service after its first faulted run |
 | `instances` | `int` from 1 to 10, or `auto` | `1` | copies of the service (§10.6) |
-| `icon` | `str` | `🔹` | the service's icon in `afkd top`, at most 8 display cells |
 | `description` | `str` | none | what the service is for: 1 to 200 characters, no control characters |
 
 - Every other key of the body belongs to the trigger kind (§11.1). An unknown key is an error whose did-you-mean looks at both sets.
 - `env` is the service's layer of the environment its commands and agents get, over the daemon's own and under any `env.vars(…)` (§4.12). Inside a sandbox the daemon's own is only the variables the sandbox's `env` lists, and the service's `env` reaches a confined step whatever that list names (§8.1). `env.get(…)` in code reads the daemon's environment only.
 - `autostart false` applies at boot only: a service a reload adds is stopped regardless.
 - `stop_on_fail true` lets the faulted run finish and `on_stop` run, then stops the service as `afkd.stop(self)` would. A faulted `on_start` stops the service in any case.
-- `icon` and `description` are cosmetic: changing them and reloading repaints the dashboard without a restart.
+- `description` is cosmetic: changing it and reloading repaints the dashboard without a restart.
 
 **Errors**
 
@@ -4118,8 +4117,6 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 - `"GH-TOKEN" is not an environment variable name` (§5.3).
 - `instances must be 1 to 10 or auto, not 11`, and `auto is a bare word here`, hint `write auto, without quotes`.
 - `keep_runs has no value "never"`, with the note `keep_runs takes always or on_fail`. Hint: `write one of its words, such as keep_runs always`.
-- `icon is empty`. Hint: `write an emoji or a short word, or drop the setting`.
-- `icon is 10 cells wide, over the 8 allowed`, and `icon holds the control character \t`.
 - `description is empty`. Hint: `describe the service, or drop the setting`.
 - `description is 202 characters long, over the 200 allowed`.
 - `description holds the control character \t`. Hint: `remove it: a description is one line of text`.
@@ -7057,7 +7054,7 @@ The checks, by what they are about, and the sections whose **Errors** lists quot
 | Settings | unknown, repeated and missing keys; values of the wrong type or word; bare words; lists; absolute paths; ranges; run data in a setting; slots in a settings body | §5.3, §5.5, §10.2, §10.3 |
 | Agents | an agent declared as a definition; arguments of another kind; `timeout`; `session=.per_item` under a trigger that claims nothing; reply fields of another kind; sessions | §7 |
 | Sandboxes and queues | a sandbox that sets nothing; relative paths; capacity; `priority` without a lane | §8, §9 |
-| Services | kinds and their imports; `on_run`; slot signatures; `instances`, `icon` and `description`; `self` | §10, §11 |
+| Services | kinds and their imports; `on_run`; slot signatures; `instances` and `description`; `self` | §10, §11 |
 | Calls | unknown functions, actions and parameters; arguments by position and name; `sh`; `afkd.*` on the running service, `wait` and `timeout`; a service or lane named by its value, and a literal one the config does not declare; `self` with a `daemon`, and a literal endpoint that is not a `host[:port]`; capacities; plugin values and members | §3.7, §13.5 to §13.7, §14 |
 | Habits | words and spellings of other languages | §1.6, §3.3 |
 | Daemon and plugins | the `daemon` block and its password; plugin config files | §13.9, §15 |

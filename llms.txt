@@ -804,7 +804,6 @@ the trigger's first, a blank line, the service's, then the slots.
 | `keep_runs`    | `always` or `on_fail`             | `on_fail`                |
 | `stop_on_fail` | `bool`                            | `false`                  |
 | `instances`    | `int` 1 to 10, or `auto`          | `1`                      |
-| `icon`         | `str`, at most 8 display cells    | 🔹                       |
 | `description`  | `str`, 1 to 200 characters        | none                     |
 
 No trigger kind may declare one of these keys; every other key in the block is the
@@ -817,11 +816,8 @@ kind's (§8), and an unknown key is an error with a did-you-mean over both sets.
 - `autostart false` boots the service stopped: it waits for `s`.
 - `stop_on_fail true` stops the service after its **first** faulted run: that run
   finishes, `on_stop` runs, and the service stops as `afkd.stop(self)` would.
-- `icon` sets the `afkd top` icon, `<icon> <name>`. Omitted, it is 🔹, drawn as the mark
-  `◇` (`◆` while it runs code), red while the service has failed or crashed since it
-  started, and `▫` while it is stopped.
 - `description` says in one sentence what the service is for, shown as the `About` band
-  of its info page (`i`). Like `icon`, editing it and reloading needs no restart.
+  of its info page (`i`). Editing it and reloading needs no restart.
 
 **Lifecycle.** `on_start proc()` runs once when the service starts (at boot, on `s`, on a
 restart); if it faults no run happens and `on_stop proc()` still runs. `on_run proc(…)` runs once
@@ -942,7 +938,6 @@ nightly :: service(daily) {
   keep_runs    always
   stop_on_fail true
   instances    1
-  icon         "🚢"
   description  "Ships the widgets to production every weekday night"
   env          { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 

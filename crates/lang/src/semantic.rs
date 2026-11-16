@@ -90,17 +90,14 @@ impl StripSpans for Service {
             // Not a span: the namespace is part of the qualified identity, so it can never
             // differ across a reconcile; a re-namespaced service is an orphan and an add.
             group: _,
-            // Cosmetic, not identity, so zeroed: a recolour is never stale, and the reload's
-            // wire-metadata diff carries the new glyph to the card.
-            icon,
-            // Zeroed for the same reason as `icon`.
+            // Cosmetic, not identity, so zeroed: a re-wording is never stale, and the reload's
+            // wire-metadata diff carries the new sentence to the card.
             description,
             // Not a span: `instances 3 → auto` changes when copies exist.
             pool: _,
         } = self;
         *line = 0;
         *file = PathBuf::new();
-        *icon = String::new();
         *description = String::new();
         trigger.strip_spans();
         env.strip_spans();

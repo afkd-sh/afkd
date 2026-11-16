@@ -938,8 +938,8 @@ fn headless_reload(
             let lanes = reassert_lanes(queues, &new.queues, host, log_detail, reassert);
 
             // No-op only if the config behaves the same and every card renders the same:
-            // an `icon` change or a respelled duration is invisible to the first and visible
-            // to the second, so it falls through to the applied arm.
+            // a `description` change or a respelled duration is invisible to the first and
+            // visible to the second, so it falls through to the applied arm.
             if behaves_the_same(&new, &cor.config, &schema)
                 && wire_drift(&cor.config, &new, &[], &providers).is_empty()
             {
@@ -1047,8 +1047,8 @@ fn headless_reload(
                 if result.changed.contains(&svc.name) {
                     continue;
                 }
-                // No restage: the engine's recipe carries no icon or rendered cadence, so the
-                // card is all that changed.
+                // No restage: the engine's recipe carries no description or rendered cadence,
+                // so the card is all that changed.
                 log_detail(&format!(
                     "Service `{}` display changed; applied (no restart needed)",
                     svc.name
@@ -1447,7 +1447,6 @@ pub(crate) fn service_state(
         trigger_fields: trigger_fields(svc),
         confined: uses_in_sandbox(config, svc, registry),
         group: svc.group.clone(),
-        icon: svc.icon.clone(),
         // `""` is the info view's "no `About` band" key.
         description: svc.description.clone(),
         // Stored resolved by `validate`; `""` is the "no `Queue` row" key.
@@ -1478,15 +1477,14 @@ fn is_poller(kind: &str, providers: &ProviderRegistry) -> bool {
 }
 
 /// A service's wire metadata: the config-derived fields a card renders. A reload's card drift
-/// keys on these, so an icon recolour pushes a `Changed` and a state-only flip does not; the
-/// lane and its level are in, or the `Queue` row would freeze on a client's boot seed.
-fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str, &str) {
+/// keys on these, so a re-worded description pushes a `Changed` and a state-only flip does
+/// not; the lane and its level are in, or the `Queue` row would freeze on a client's boot seed.
+fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str) {
     (
         &ss.trigger_label,
         &ss.trigger_detail,
         ss.confined,
         &ss.group,
-        &ss.icon,
         &ss.description,
         &ss.queue,
         &ss.queue_priority,
@@ -1495,7 +1493,7 @@ fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str, &s
 
 /// The surviving services whose [`wire_meta`] drifted, each as its fresh [`ServiceState`]:
 /// the cards a reload must push. This is where the drift the reconcile cannot see lives: a
-/// recolour, a re-wording, a respelled cadence. Call it while `old` is still the config of
+/// re-wording, a respelled cadence. Call it while `old` is still the config of
 /// record. An add is not a drift; `exclude` skips the added names.
 fn wire_drift(
     old: &Config,
@@ -2492,7 +2490,7 @@ mod tests {
     #[test]
     fn wire_meta_drifts_on_card_metadata_not_live_state() {
         // A card edit is a `Changed` metadata drift (not an orphan+re-add): `wire_meta`
-        // carries the icon, the lane and the level, so two `ServiceState`s differing only in
+        // carries the description, the lane and the level, so two `ServiceState`s differing only in
         // one of them compare unequal and the reload's changed-set picks the service up.
         // Without the lane and the level the info view's `Queue` row would freeze on an
         // already-attached client's boot seed — which is exactly the fact that explains a
@@ -2508,7 +2506,6 @@ mod tests {
             confined: false,
             busy_ms: 0,
             group: "ops".into(),
-            icon: "🔹".into(),
             description: String::new(),
             queue: "ops.heavy".into(),
             queue_priority: "normal".into(),
@@ -2532,9 +2529,9 @@ mod tests {
         };
         let drifts = [
             (
-                "an icon recolour",
+                "a re-worded description",
                 ServiceState {
-                    icon: "🚀".into(),
+                    description: "mails the 每日 digest ✓".into(),
                     ..base.clone()
                 },
             ),
@@ -2588,15 +2585,14 @@ mod tests {
         }
     }
 
-    /// The cosmetic-edit fixture, parameterised on the two things a card renders that a
-    /// **stripped** definition cannot see: a service's `icon` and its `description` (both
-    /// zeroed by `StripSpans`). Three services across packages, so the one that drifted is
-    /// picked out of a set — and the two that must not drift are the awkward ones:
-    /// `lun.sweep` names a wide emoji and sits in another package's queue lane, and `keeper`
-    /// names **no** icon and **no** description at all, so it renders the 🔹 default (and no
-    /// `About` band) a real config is mostly made of.
-    fn cosmetic_fixture(icon: Option<&str>, description: Option<&str>) -> Tree {
-        let icon_line = icon.map(|i| format!(r#"icon "{i}""#)).unwrap_or_default();
+    /// The cosmetic-edit fixture, parameterised on the thing a card renders that a
+    /// **stripped** definition cannot see: a service's `description` (zeroed by
+    /// `StripSpans`). Three services across packages, so the one that drifted is picked out
+    /// of a set — and the two that must not drift are the awkward ones: `lun.sweep` names a
+    /// wide emoji and sits in another package's queue lane, and `keeper` names **no**
+    /// description at all, so it renders the no-`About`-band card a real config is mostly
+    /// made of.
+    fn cosmetic_fixture(description: Option<&str>) -> Tree {
         let description_line = description
             .map(|d| format!(r#"description "{d}""#))
             .unwrap_or_default();
@@ -2628,7 +2624,6 @@ mod tests {
                     refine :: service(interval) {{
                       every    1m
                       work_dir "/repo"
-                      {icon_line}
                       {description_line}
                       on_run proc(run: afkd.Run) {{
                         $ mongosh --quiet --eval 'db.serverStatus().uptime'
@@ -2636,10 +2631,10 @@ mod tests {
                     }}
 
                     sweep :: service(daily) {{
-                      at       [ "02:00" ]
-                      work_dir "/repo"
-                      icon     "🧹"
-                      queue    ops.heavy
+                      at          [ "02:00" ]
+                      work_dir    "/repo"
+                      description "{SWEEP_DESCRIPTION}"
+                      queue       ops.heavy
                       on_run proc(run: afkd.Run) {{
                         $ true
                       }}
@@ -2649,6 +2644,9 @@ mod tests {
             ),
         ]
     }
+
+    /// The sentence [`cosmetic_fixture`]'s `lun.sweep` writes, which no edit there touches.
+    const SWEEP_DESCRIPTION: &str = "掃除 🧹 — the wide one";
 
     /// The names [`wire_drift`] picked out, for an assertion that reads as a set.
     fn drifted_names(drift: &[ServiceState]) -> Vec<String> {
@@ -2664,24 +2662,25 @@ mod tests {
     fn a_cosmetic_only_edit_behaves_the_same_but_drifts_the_wire() {
         // The second question is the whole fix: the card really did change, and
         // `wire_drift` is what sees it, which is what keeps a re-worded service off the 🕸️
-        // stale path. The other direction pins what the *absent* side renders: the 🔹
-        // default, and the empty string that is the info view's "no `About` band" key.
+        // stale path. The other direction pins what the earlier side renders: the empty
+        // string that is the info view's "no `About` band" key, or the sentence it
+        // carried.
         let rows = [
             (
-                "an added icon",
-                cosmetic_fixture(None, None),
-                cosmetic_fixture(Some("🚀"), None),
+                "an added description",
+                cosmetic_fixture(None),
+                cosmetic_fixture(Some(ADVERSARIAL_DESCRIPTION)),
             ),
             (
-                "an added description",
-                cosmetic_fixture(Some("🚀"), None),
-                cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION)),
+                "a re-worded description",
+                cosmetic_fixture(Some("ships nightly")),
+                cosmetic_fixture(Some(ADVERSARIAL_DESCRIPTION)),
             ),
         ];
-        let card = |state: &ServiceState| (state.icon.clone(), state.description.clone());
+        let card = |state: &ServiceState| state.description.clone();
         let expected = [
-            (("🚀", ""), ("🔹", "")),
-            (("🚀", ADVERSARIAL_DESCRIPTION), ("🚀", "")),
+            (ADVERSARIAL_DESCRIPTION, ""),
+            (ADVERSARIAL_DESCRIPTION, "ships nightly"),
         ];
         for ((what, old, new), (fresh, back)) in rows.iter().zip(expected) {
             let (old, new) = (load_tree(old), load_tree(new));
@@ -2698,15 +2697,15 @@ mod tests {
             );
             assert_eq!(
                 card(&drift[0]),
-                (fresh.0.to_owned(), fresh.1.to_owned()),
+                fresh,
                 "{what}: the fresh card carries the value verbatim — untrimmed, with its \
                  doubled interior space intact",
             );
             let reverse = wire_drift(&new, &old, &[], &ProviderRegistry::builtin());
             assert_eq!(
                 card(&reverse[0]),
-                (back.0.to_owned(), back.1.to_owned()),
-                "{what}: a service naming none renders the default",
+                back,
+                "{what}: the card goes back to the earlier sentence, or to none",
             );
         }
     }
@@ -4110,8 +4109,8 @@ mod tests {
         //    `SocketHost` hands a client that connects after the reload — the cosmetic edit
         //    has to land there and not merely on the broadcast frame, which a fast path
         //    returning before any broadcast at all would deny it.
-        let old_src = cosmetic_fixture(Some("🚀"), None);
-        let new_src = cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION));
+        let old_src = cosmetic_fixture(None);
+        let new_src = cosmetic_fixture(Some(ADVERSARIAL_DESCRIPTION));
 
         let broadcast = wire_drift(
             &load_tree(&old_src),
@@ -4139,14 +4138,14 @@ mod tests {
         // and the wide glyphs survive un-trimmed and un-collapsed on both roads.
         assert_eq!(across, ADVERSARIAL_DESCRIPTION);
 
-        // The controls: neither sibling was described, so both read `""` on the road that
-        // carries them — the untouched siblings never drift at all, so only the registry
-        // (which holds every service) can speak for them.
-        for name in ["lun.sweep", "keeper"] {
+        // The controls: neither sibling's sentence was edited, so each reads what it wrote
+        // on the road that carries it — the untouched siblings never drift at all, so only
+        // the registry (which holds every service) can speak for them.
+        for (name, wrote) in [("lun.sweep", SWEEP_DESCRIPTION), ("keeper", "")] {
             assert_eq!(
                 card(&registry, name).description,
-                "",
-                "`{name}` names no description, so its card draws no band",
+                wrote,
+                "`{name}` keeps the sentence it wrote, or draws no band for none",
             );
         }
         assert_eq!(
@@ -4160,19 +4159,20 @@ mod tests {
     fn a_cosmetic_only_reload_falls_through_the_fast_path_without_staging() {
         // The gate itself, through the real `headless_reload`: a cosmetic-only edit must
         // *stop* taking the fast path — it is applied, counted and named — while restaging
-        // nothing, because the engine's recipe has no icon and no rendered cadence in it.
+        // nothing, because the engine's recipe has no description and no rendered cadence in
+        // it.
         // The running service keeps running on the recipe it was armed with.
         let running = ["lun.refine"];
         for (what, old, new) in [
             (
-                "an added icon",
-                cosmetic_fixture(None, None),
-                cosmetic_fixture(Some("🚀"), None),
+                "an added description",
+                cosmetic_fixture(None),
+                cosmetic_fixture(Some(ADVERSARIAL_DESCRIPTION)),
             ),
             (
-                "an added description",
-                cosmetic_fixture(Some("🚀"), None),
-                cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION)),
+                "a re-worded description",
+                cosmetic_fixture(Some("ships nightly")),
+                cosmetic_fixture(Some(ADVERSARIAL_DESCRIPTION)),
             ),
         ] {
             let (commands, log) = reload_run(&old, &new, &running, |_| {});
@@ -4189,7 +4189,7 @@ mod tests {
             );
             assert!(
                 commands.is_empty(),
-                "{what} must restage nothing: a recolour is not a recipe change; \
+                "{what} must restage nothing: a re-wording is not a recipe change; \
                  commands={commands:?}",
             );
             assert!(
@@ -4200,7 +4200,7 @@ mod tests {
         // The control: a genuine no-op still short-circuits, and says so — a phantom
         // wire drift for a config compared against a comment-only rewrite of itself would
         // break it.
-        let src = cosmetic_fixture(Some("🚀"), None);
+        let src = cosmetic_fixture(None);
         let (commands, log) = reload_run(
             &src,
             &edit_main(&src, |main| {
@@ -4545,9 +4545,9 @@ mod tests {
                 r#"import "afkd"; import "svc:interval"
 
                 refine :: service(interval) {
-                  every    1m~3m
-                  work_dir "/repo"
-                  icon     "🛠️"
+                  every       1m~3m
+                  work_dir    "/repo"
+                  description "lunchbox の再起動 🛠️"
                   on_start proc() {
                     $ docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb -p 27017:27017 -d mongo:7 --replSet rs0
                   }
@@ -4645,7 +4645,7 @@ mod tests {
         // The metadata still crosses whole — the override is `state` alone, not a husk.
         let seed = wire.first().expect("added seed built");
         assert_eq!(seed.name, name);
-        assert_eq!(seed.icon, "🛠️");
+        assert_eq!(seed.description, "lunchbox の再起動 🛠️");
         assert_eq!(seed.group, "lun");
         assert_eq!(seed.trigger_label, "Every 1m..3m");
     }

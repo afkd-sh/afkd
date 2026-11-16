@@ -570,16 +570,14 @@ fn the_before_after_program_lowers() {
 fn a_wide_program_lowers() {
     let after = v2(WIDE_V2, &[]);
 
-    // The cosmetic fields, unstripped: an explicit icon and description, and the default
-    // icon of every service that writes none.
+    // The cosmetic field, unstripped: an explicit description, and the empty one of a
+    // service that writes none.
     let nightly = &after.services[0];
-    assert_eq!(nightly.icon, "🧩🧩");
     assert_eq!(
         nightly.description,
         "Nightly rebuild · 夜間ビルド — ünïcödé"
     );
     assert_eq!(after.services[1].name, "watch.0");
-    assert_eq!(after.services[1].icon, "🔹");
     assert_eq!(after.services[1].description, "");
 
     // The service settings onto the model's fields.

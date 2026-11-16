@@ -2793,19 +2793,6 @@ daemon.afk:3:15: error: description holds the control character \t
   description "builds\tand ships ✓"
               ^^^^^^^^^^^^^^^^^^^^^
   hint: remove it: a description is one line of text
-== settings/icon_empty ==
-daemon.afk:3:8: error: icon is empty
-  icon ""
-       ^^
-  hint: write an emoji or a short word, or drop the setting
-== settings/icon_control_character ==
-daemon.afk:3:8: error: icon holds the control character \t
-  icon "\t🚀"
-       ^^^^^^
-== settings/icon_too_wide ==
-daemon.afk:3:8: error: icon is 10 cells wide, over the 8 allowed
-  icon "🚀🚀🚀🚀🚀"
-       ^^^^^^^^^^^^
 == settings/listen_needs_a_password ==
 daemon.afk:2:3: error: listen needs a password
   listen "0.0.0.0:8788"

@@ -55,12 +55,12 @@ pub(crate) const TREE_CHEVRON_COLLAPSED: &str = "⊞";
 /// The chevron marking an expanded tree row.
 pub(crate) const TREE_CHEVRON_EXPANDED: &str = "⊟";
 
-/// The blank a top-level list row spends before its icon in the grouped tree: as wide as a
-/// group header's chevron lead-in, so every top-of-hierarchy icon shares one column. The
+/// The blank a top-level list row spends before its glyph in the grouped tree: as wide as a
+/// group header's chevron lead-in, so every top-of-hierarchy glyph shares one column. The
 /// flat overview draws no group headers, so it spends none ([`top_level_lead`]).
 pub(crate) const TREE_TOP_LEVEL_INDENT: &str = "  ";
 
-/// The lead a top-level row spends before its icon: nothing when flat, else
+/// The lead a top-level row spends before its glyph: nothing when flat, else
 /// [`TREE_TOP_LEVEL_INDENT`]. The row and its peek both read it, and it keys on the view,
 /// never the content, so they cannot disagree.
 pub(crate) fn top_level_lead(model: &DashboardModel) -> &'static str {
@@ -125,7 +125,7 @@ impl Column {
 /// default is a blank [`RowKind::Spacer`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
-    /// The service cell: connector, icon and name, and a family's copy count; under a group
+    /// The service cell: connector, mark and name, and a family's copy count; under a group
     /// header the name is the leaf.
     pub service: String,
     /// The fully qualified name, or a group header's package: what selection, dispatch and
@@ -134,7 +134,7 @@ pub struct Row {
     pub name: String,
     /// The byte range of the displayed name inside [`service`](Self::service), computed from
     /// the composed prefix's length rather than by searching the cell, so it always lands on a
-    /// char boundary and never mistakes text in a user icon for the name. The shell elides a
+    /// char boundary and never mistakes text in the prefix for the name. The shell elides a
     /// name too wide for its column through it, so only the name is cut.
     pub name_range: Range<usize>,
     /// The trigger·cadence label.
@@ -168,11 +168,11 @@ pub enum RowKind {
         /// The state's elapsed, appended to the badge: a `Busy` run's age, or the dwell in
         /// `Starting`/`Stopping`; `None` for every other badge.
         elapsed: Option<String>,
-        /// The state the default icon shows, or `None` for a custom icon, which takes no hue.
-        mark: Option<Mark>,
-        /// The icon's byte range in [`Row::service`], composed with the row, so the shell hues
+        /// The state the row's mark shows.
+        mark: Mark,
+        /// The mark's byte range in [`Row::service`], composed with the row, so the shell hues
         /// the mark without searching for a glyph a connector or a name could also spell.
-        icon: Range<usize>,
+        mark_range: Range<usize>,
     },
     /// A group header row. A crash is the one state a group surfaces, so it survives a
     /// collapse.
@@ -1001,7 +1001,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
             }
             VisibleRow::Service { card, depth, last } => {
                 // A root row has no connector, only [`top_level_lead`], which in the grouped
-                // tree puts its icon in the group-icon column.
+                // tree puts its mark in the group-icon column.
                 let connector = if depth == 0 {
                     top_level_lead(model).to_owned()
                 } else {
@@ -1016,16 +1016,14 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 service_row(model, card, &connector, style, now)
             }
             // `tree_guides` already folded `depth`/`last` into `guides`.
-            VisibleRow::Peek {
-                line, icon_width, ..
-            } => {
+            VisibleRow::Peek { line, .. } => {
                 // A real peek line spans the full list content width like the run tree, rail
                 // right-flushed; a table cell would clip it, so the shell overpaints it. The
                 // `None` placeholder is a plain dim-italic `empty` within the `Service` column.
                 use unicode_width::UnicodeWidthStr;
                 // The base gutter, then the per-level indent through the shared
                 // `connector_prefix`.
-                let base = peek_gutter(top_level_lead(model), guides, icon_width);
+                let base = peek_gutter(top_level_lead(model), guides);
                 let gutter = match line {
                     Some(pl) => format!(
                         "{base}{}",
@@ -1203,10 +1201,14 @@ pub(crate) fn service_row(
     // Suppressed while quitting, when the rows show drain progress instead.
     let orphan = !model.is_quitting() && card.orphan;
     let stale = !model.is_quitting() && card.stale;
-    // The marker sits between the icon's space and the name, so the icon keeps its column;
+    // The marker sits between the mark's space and the name, so the mark keeps its column;
     // an unmarked row emits nothing there.
-    let icon = card_icon(card);
-    let prefix = format!("{connector}{icon} {}", reconcile_marker(orphan, stale));
+    let mark = card_mark(card);
+    let prefix = format!(
+        "{connector}{} {}",
+        mark.glyph(),
+        reconcile_marker(orphan, stale)
+    );
     // A family follows its name with its live copy count (`develop ×3`).
     let name = displayed_name(card, name_style);
     let copies = card
@@ -1229,8 +1231,8 @@ pub(crate) fn service_row(
             orphan,
             stale,
             elapsed,
-            mark: card_mark(card),
-            icon: connector.len()..connector.len() + icon.len(),
+            mark,
+            mark_range: connector.len()..connector.len() + mark.glyph().len(),
         },
     }
 }
@@ -1317,10 +1319,6 @@ pub(crate) struct NextCell {
     pub far: bool,
 }
 
-/// The default service icon a daemon sends for a service that names none. A card wearing it,
-/// or an older daemon's blank wire value, is drawn as its [`Mark`].
-pub(crate) const DEFAULT_ICON: &str = "🔹";
-
 /// The orphan marker, the tombstone: the service was removed from config but still runs. An
 /// unmarked row reserves no column for it, so a marked row stands out. It must share
 /// [`STALE_MARKER`]'s width class.
@@ -1341,7 +1339,7 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
     }
 }
 
-/// The state a default icon shows: two cues, trouble (a failed run since the arm, or a crash)
+/// The state a service row's mark shows: two cues, trouble (a failed run since the arm, or a crash)
 /// and executing, plus a switched-off card. Each is drawn as a one-cell text mark at every
 /// colour depth; the shell's style carries the trouble and the off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1371,18 +1369,13 @@ impl Mark {
     }
 }
 
-/// The state a card's default icon shows, or `None` for a custom icon, which is drawn
-/// verbatim. Trouble outranks stopped and executing outranks both, so a receding glyph never
-/// swallows an alarm or a live drain. An empty icon from an older daemon counts as the
-/// default.
-pub(crate) fn card_mark(card: &CardModel) -> Option<Mark> {
-    if !card.icon.is_empty() && card.icon != DEFAULT_ICON {
-        return None;
-    }
+/// The mark a card's row opens on. Trouble outranks stopped and executing outranks both, so a
+/// receding glyph never swallows an alarm or a live drain.
+pub(crate) fn card_mark(card: &CardModel) -> Mark {
     // A crash leaves `faulted_since_arm` untouched but is as much a fault; both clear on the
     // next arm.
     let trouble = card.faulted_since_arm || card.badge == Badge::Crashed;
-    Some(match (trouble, card.is_executing()) {
+    match (trouble, card.is_executing()) {
         // A guard on the clean and parked cell, so neither precedence rule depends on arm
         // order.
         (false, false) if card.badge == Badge::Stopped => Mark::Stopped,
@@ -1390,14 +1383,6 @@ pub(crate) fn card_mark(card: &CardModel) -> Option<Mark> {
         (true, false) => Mark::Troubled,
         (false, true) => Mark::Executing,
         (true, true) => Mark::ExecutingTroubled,
-    })
-}
-
-/// A card's icon: a custom icon verbatim, else its [`Mark`]'s glyph.
-pub(crate) fn card_icon(card: &CardModel) -> &str {
-    match card_mark(card) {
-        Some(mark) => mark.glyph(),
-        None => &card.icon,
     }
 }
 
@@ -1777,17 +1762,15 @@ fn tree_guides(rows: &[VisibleRow<'_>]) -> Vec<Vec<Guide>> {
         .collect()
 }
 
-/// The gutter prefixing a peek row, so its `▏` bar descends from the parent's icon: the
-/// guide columns (or the top-level `lead`), then `icon_width − 1` spaces, then the bar. The
-/// peek content then lands exactly under the parent's name. Measured, so a one-cell custom
-/// icon reserves nothing.
-fn peek_gutter(lead: &str, guides: &[Guide], icon_width: usize) -> String {
-    let reserve = " ".repeat(icon_width.saturating_sub(1));
+/// The gutter prefixing a peek row, so its `▏` bar descends from the parent's mark: the
+/// guide columns (or the top-level `lead`), then the bar. A mark is one cell, so the bar hangs
+/// straight under it, and the peek content lands exactly under the parent's name.
+fn peek_gutter(lead: &str, guides: &[Guide]) -> String {
     if guides.is_empty() {
-        return format!("{lead}{reserve}{TREE_BODY_BAR}");
+        return format!("{lead}{TREE_BODY_BAR}");
     }
     format!(
-        "{}{reserve}{TREE_BODY_BAR}",
+        "{}{TREE_BODY_BAR}",
         crate::treeview::connector_prefix(guides, Connector::None)
     )
 }
@@ -2048,7 +2031,7 @@ mod tests {
 
     /// Parks every card to `Badge::Idle` — a normal armed, waiting service. A bare
     /// `CardModel::seed` leaves the card `Badge::Starting`, which renders the filled
-    /// executing diamond `◆` via [`card_icon`]; structural render tests that pin the
+    /// executing diamond `◆` via [`card_mark`]; structural render tests that pin the
     /// outline `◇` in exact strings park their cards so that glyph stands. Applied
     /// per-test rather than in the shared `model()`/`grouped()` helpers, since the
     /// `Starting`-badge/footer assertions elsewhere depend on the seed default.
@@ -2572,7 +2555,7 @@ mod tests {
         // (📜 for a file-derived `.conf` group, 📦 for a package) and its name, nothing after
         // it; its members hang one `├─`…`└─` connector in, each spelling only its leaf while
         // its identity stays qualified; a top-level row spends the chevron's width as blank, so
-        // its icon shares the header's column. A needle force-expands a folded group for
+        // its mark shares the header's column. A needle force-expands a folded group for
         // display. The flat board spells every row qualified, flush, with no header or
         // connector, and a pool's copies fold into one family row with its count. The run
         // view's pinned header, with no group above it, keeps the qualified name.
@@ -2874,8 +2857,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_icon_reads_health_activity_and_off() {
-        // A default-icon service's mark is health × activity — parked, clean or faulted since
+    fn a_service_mark_reads_health_activity_and_off() {
+        // A service's mark is health × activity — parked, clean or faulted since
         // its arm (a failed run or a crash; a re-arm clears it), the same while executing (a
         // run in flight, or a `Stopping` drain's cleanup with or without one), and off once
         // switched off, unless it faulted: trouble outranks off. Each row is driven through
@@ -2975,7 +2958,6 @@ mod tests {
         ];
         for (case, state, events, want) in cases {
             let mut m = grouped();
-            m.cards[0].icon = DEFAULT_ICON.to_owned();
             if let Some((badge, running, faulted)) = state {
                 m.cards[0].badge = badge;
                 m.cards[0].in_flight_since = running.then_some(m.started);
@@ -2984,7 +2966,7 @@ mod tests {
             for event in events {
                 m.apply(event("s1".into()), m.started);
             }
-            assert_eq!(card_mark(&m.cards[0]), Some(want), "{case}: the mark");
+            assert_eq!(card_mark(&m.cards[0]), want, "{case}: the mark");
             for depth in [Palette::Ansi, Palette::Plain, Palette::Night, Palette::Day] {
                 m.set_depth(depth);
                 let v = view(&m, m.started);
@@ -2992,14 +2974,17 @@ mod tests {
                     .into_iter()
                     .find(|r| r.name == "s1")
                     .expect("s1");
-                let RowKind::Service { mark, icon, .. } = &row.kind else {
+                let RowKind::Service {
+                    mark, mark_range, ..
+                } = &row.kind
+                else {
                     unreachable!("a service row")
                 };
-                assert_eq!(*mark, Some(want), "{case} at {depth:?}: the row's mark");
+                assert_eq!(*mark, want, "{case} at {depth:?}: the row's mark");
                 assert_eq!(
-                    &row.service[icon.clone()],
+                    &row.service[mark_range.clone()],
                     want.glyph(),
-                    "{case} at {depth:?}: the icon range"
+                    "{case} at {depth:?}: the mark range"
                 );
                 let prefix = row
                     .service
@@ -3013,14 +2998,14 @@ mod tests {
                 );
                 assert_eq!(
                     row.name_range.start,
-                    icon.end + 1,
+                    mark_range.end + 1,
                     "{case} at {depth:?}: the name follows the mark and its space"
                 );
             }
         }
 
-        // An empty icon (an older daemon's omitted value) reads as the default; a custom icon
-        // is never repainted nor resized, in any state.
+        // A member and the last member alike open on their mark after their connector, in any
+        // state.
         for (badge, running, faulted) in [
             (Badge::Idle, false, true),
             (Badge::Busy, true, true),
@@ -3029,8 +3014,6 @@ mod tests {
             (Badge::Stopped, false, false),
         ] {
             let mut m = grouped();
-            m.cards[0].icon = String::new();
-            m.cards[1].icon = "🤖".to_owned();
             for card in [0, 1] {
                 m.cards[card].badge = badge;
                 m.cards[card].in_flight_since = running.then_some(m.started);
@@ -3045,29 +3028,24 @@ mod tests {
                     .service
                     .clone()
             };
-            let mark = card_mark(&m.cards[0]).expect("a blank icon is the default");
+            let s1 = cell("s1");
+            let mark = card_mark(&m.cards[0]).glyph();
             assert!(
-                cell("s1").starts_with(&format!("{TREE_CONNECTOR_MID}{} ", mark.glyph())),
-                "{badge:?}: {:?}",
-                cell("s1")
+                s1.starts_with(&format!("{TREE_CONNECTOR_MID}{mark} ")),
+                "{badge:?}: {s1:?}"
             );
             let s3 = cell("s3");
+            let mark = card_mark(&m.cards[1]).glyph();
             assert!(
-                s3.starts_with(&format!("{TREE_CONNECTOR_LAST}🤖 ")),
+                s3.starts_with(&format!("{TREE_CONNECTOR_LAST}{mark} ")),
                 "{badge:?}: {s3:?}"
             );
-            assert_eq!(
-                card_mark(&m.cards[1]),
-                None,
-                "{badge:?}: a custom icon's mark"
-            );
-            assert_eq!(card_icon(&m.cards[1]), "🤖", "{badge:?}");
         }
     }
 
     /// The status glyph a named service's rendered list cell carries, asserted to be exactly one
-    /// of the five (so a leak into the wrong cell fails loudly). Shared by the stopped-icon tests
-    /// below, over the real `list_view` — never `card_icon` in isolation.
+    /// of the five (so a leak into the wrong cell fails loudly). Shared by the stopped-mark tests
+    /// below, over the real `list_view` — never `card_mark` in isolation.
     fn only_glyph(v: &ListView, name: &str) -> &'static str {
         let cell = &service_rows(v)
             .into_iter()
@@ -3075,10 +3053,10 @@ mod tests {
             .unwrap_or_else(|| panic!("service {name} rendered"))
             .service;
         let mut found = None;
-        for icon in [Mark::Parked, Mark::Executing, Mark::Stopped].map(Mark::glyph) {
-            if cell.contains(icon) {
+        for glyph in [Mark::Parked, Mark::Executing, Mark::Stopped].map(Mark::glyph) {
+            if cell.contains(glyph) {
                 assert!(found.is_none(), "{name}: two status glyphs in {cell:?}");
-                found = Some(icon);
+                found = Some(glyph);
             }
         }
         found.unwrap_or_else(|| panic!("{name}: no status glyph in {cell:?}"))
@@ -3089,11 +3067,8 @@ mod tests {
         // All three surfaces route through `service_row`, so a stopped card
         // wears ▫ in the grouped list, in flat view (qualified names, no header), and in the run
         // view's pinned header — the seam `the_run_header_row_equals_its_list_row`
-        // pins. Both default-icon spellings are covered: the literal default a current daemon
-        // sends, and the older daemon's blank wire value.
+        // pins. Both stopped cards reach ▫ through the one `card_mark` path.
         let mut m = namespaced();
-        m.cards[0].icon = DEFAULT_ICON.to_owned(); // a current daemon resolves the default
-        m.cards[2].icon = String::new(); // an older daemon's `#[serde(default)]` blank
         for name in ["afkd.self_develop", "afkd.宽字符服务_夜间构建"] {
             for ev in [
                 ServiceEvent::Stopping {
@@ -3108,16 +3083,16 @@ mod tests {
             }
         }
 
-        // (a) the grouped list, both icon spellings.
+        // (a) the grouped list, both stopped cards.
         assert_eq!(
             only_glyph(&view(&m, m.started), "afkd.self_develop"),
             Mark::Stopped.glyph(),
-            "the resolved-default card stops to ▫"
+            "the self-develop card stops to ▫"
         );
         assert_eq!(
             only_glyph(&view(&m, m.started), "afkd.宽字符服务_夜间构建"),
             Mark::Stopped.glyph(),
-            "the blank-icon card stops to ▫ through the same fallback"
+            "the wide-CJK card stops to ▫ through the same path"
         );
         // The armed, idle sibling on the same board still wears ◇ — the column now answers
         // "is anything switched off?" precisely because the two differ.
@@ -3171,9 +3146,9 @@ mod tests {
     #[test]
     fn a_marked_row_puts_the_separator_left_of_the_marker() {
         // The row's one separating space sits *left* of the reconcile marker, so the
-        // icon keeps a column of its own and the marker rides hard against the name it
+        // mark keeps a column of its own and the marker rides hard against the name it
         // qualifies — `◇ 🪦名前` reads as two facts, not one decorated glyph. An unmarked row's
-        // cell stays byte-identical to a marker-free `icon + space + name`. Adversarial members
+        // cell stays byte-identical to a marker-free `mark + space + name`. Adversarial members
         // under one namespace: a wide-CJK leaf (orphan), a long leaf (stale), and an unmarked
         // control whose qualified name repeats the namespace as a substring.
         let now = Instant::now();
@@ -3219,7 +3194,7 @@ mod tests {
                 row.service,
                 format!(
                     "{connector}{} {marker}{}",
-                    card_icon(card),
+                    card_mark(card).glyph(),
                     displayed_name(card, NameStyle::Leaf)
                 ),
                 "the separator sits left of the marker: {:?}",
@@ -3234,10 +3209,10 @@ mod tests {
                 prefix.ends_with(marker),
                 "the marker abuts the name: {prefix:?}"
             );
-            let icon_side = &prefix[..prefix.len() - marker.len()];
+            let mark_side = &prefix[..prefix.len() - marker.len()];
             assert!(
-                icon_side.ends_with(' ') && !icon_side.ends_with("  "),
-                "exactly one space separates the icon from the marker: {icon_side:?}"
+                mark_side.ends_with(' ') && !mark_side.ends_with("  "),
+                "exactly one space separates the mark from the marker: {mark_side:?}"
             );
         }
         // Spelled out on the control: a marker-free composition, byte for byte.
@@ -3269,7 +3244,7 @@ mod tests {
                 header.service,
                 format!(
                     "{} {}{}",
-                    card_icon(card),
+                    card_mark(card).glyph(),
                     reconcile_marker(card.orphan, card.stale),
                     card.name
                 ),
@@ -3347,14 +3322,14 @@ mod tests {
     }
 
     #[test]
-    fn executing_icon_agrees_with_the_in_flight_run() {
-        // Parity (crates/client/src/parity.rs posture — one fixture, two assertions): the default
-        // icon's mark and the run clock read the one `in_flight_since` truth, not a third notion
+    fn executing_mark_agrees_with_the_in_flight_run() {
+        // Parity (crates/client/src/parity.rs posture — one fixture, two assertions): the
+        // service's mark and the run clock read the one `in_flight_since` truth, not a third notion
         // of busyness. The mark is executing ⟺ a run is in flight (any badge) **or** the card is
         // in a transitional phase — `Starting` (init) or `Stopping` (cleanup), whose code
         // executes with no run clock yet — the intentional gap called out in `is_executing`.
         let now = Instant::now();
-        let is_executing = |mark| matches!(mark, Some(Mark::Executing | Mark::ExecutingTroubled));
+        let is_executing = |mark| matches!(mark, Mark::Executing | Mark::ExecutingTroubled);
         let mut m = model();
         for (badge, in_flight, want_executing) in [
             (Badge::Busy, Some(now), true),     // live run
@@ -4013,7 +3988,7 @@ mod tests {
         // and then takes the lane.
         //
         // While it waits it is `▷ Queued <dwell>`, not `▶ Busy`: its `Next` countdown is
-        // gone (the run is due, so there is nothing to count down to), its icon stays the
+        // gone (the run is due, so there is nothing to count down to), its mark stays the
         // outline ◇ (nothing is executing) and the header's busy tally never counts it.
         // At the instant it acquires, the run clock **re-anchors** — `▶ Busy 0s`, not
         // `Busy 10m 12s` — so `Busy <elapsed>` keeps meaning "has been running for".
@@ -4397,14 +4372,14 @@ mod tests {
 
     #[test]
     fn contextual_footer_opens_at_a_key_and_names_nothing() {
-        // The service arm is hotkeys only. It opens on a key — no icon, no qualified
+        // The service arm is hotkeys only. It opens on a key — no mark, no qualified
         // name, no `(orphan)`/`(stale)` word, no state readout, no cursor glyph — because the
         // row it controls carries all of that a line or two above, under a selection bar that
-        // survives every shed rung. Run over every badge, both icon axes (clean/troubled,
+        // survives every shed rung. Run over every badge, both mark axes (clean/troubled,
         // parked/executing) and all three config states, so the no-elapsed shape, the
         // composite (`… 1m 47s`) one and both reconcile words are exercised and no arm may
         // keep a stale copy — with a wide-glyph, non-ASCII, namespace-qualified name.
-        for (badge, faulted, want_icon) in [
+        for (badge, faulted, want_mark) in [
             (Badge::Idle, false, Mark::Parked.glyph()),
             (Badge::Stopped, false, Mark::Stopped.glyph()),
             (Badge::Crashed, false, Mark::Troubled.glyph()),
@@ -4514,7 +4489,7 @@ mod tests {
                 // …and on the rendered footer: nothing of the row's identity or state.
                 let ft = v.footer_text();
                 for absent in [
-                    want_icon.to_owned(),
+                    want_mark.to_owned(),
                     "lunchbox.stäubchen-north".to_owned(),
                     "stäubchen".to_owned(),
                     "(orphan)".to_owned(),
@@ -5369,78 +5344,46 @@ mod tests {
     }
 
     #[test]
-    fn the_peek_bar_sits_under_its_service_icons_last_cell() {
+    fn the_peek_bar_sits_under_its_service_mark() {
         // The peek gutter repeats its service row's lead — the flat board's none, the grouped
-        // board's chevron lead-in for a top-level row, a member's guide column — then reserves
-        // the icon's width less one, so the `▏` bar hangs off the icon's **last** cell at either
-        // icon width; no reconcile-marker slot is reserved. A member's lead is its guides, so
-        // the top-level lead is inert there.
+        // board's chevron lead-in for a top-level row, a member's guide column — then the bar,
+        // so the `▏` hangs straight under the one-cell mark; no reconcile-marker slot is
+        // reserved. A member's lead is its guides, so the top-level lead is inert there.
         let (bar, blank) = (Guide::fixed(true), Guide::fixed(false));
-        // (case, the row's lead, its guides, the icon's width → the gutter).
+        // (case, the row's lead, its guides → the gutter).
         let cases = [
-            (
-                "flat, top level",
-                "",
-                vec![],
-                2,
-                format!(" {TREE_BODY_BAR}"),
-            ),
-            (
-                "flat, a one-cell icon",
-                "",
-                vec![],
-                1,
-                TREE_BODY_BAR.to_owned(),
-            ),
+            ("flat, top level", "", vec![], TREE_BODY_BAR.to_owned()),
             (
                 "grouped, top level",
                 TREE_TOP_LEVEL_INDENT,
                 vec![],
-                2,
-                format!("{TREE_TOP_LEVEL_INDENT} {TREE_BODY_BAR}"),
-            ),
-            (
-                "grouped, a one-cell icon",
-                TREE_TOP_LEVEL_INDENT,
-                vec![],
-                1,
                 format!("{TREE_TOP_LEVEL_INDENT}{TREE_BODY_BAR}"),
             ),
             (
                 "a mid member",
                 TREE_TOP_LEVEL_INDENT,
                 vec![bar],
-                2,
-                format!("{TREE_GUIDE_BAR} {TREE_BODY_BAR}"),
-            ),
-            (
-                "a mid member, one-cell icon",
-                TREE_TOP_LEVEL_INDENT,
-                vec![bar],
-                1,
                 format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}"),
             ),
             (
                 "a last member",
                 TREE_TOP_LEVEL_INDENT,
                 vec![blank],
-                2,
-                format!("{TREE_GUIDE_BLANK} {TREE_BODY_BAR}"),
+                format!("{TREE_GUIDE_BLANK}{TREE_BODY_BAR}"),
             ),
             (
                 "a member ignores the lead",
                 "",
                 vec![bar],
-                2,
-                format!("{TREE_GUIDE_BAR} {TREE_BODY_BAR}"),
+                format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}"),
             ),
         ];
-        for (case, lead, guides, icon_width, want) in cases {
-            assert_eq!(peek_gutter(lead, &guides, icon_width), want, "{case}");
+        for (case, lead, guides, want) in cases {
+            assert_eq!(peek_gutter(lead, &guides), want, "{case}");
         }
 
         // End to end, over a wide-CJK label with a long detail and both views of one model: the
-        // bar column, read off the rendered strings, is the icon's last cell, and the gutter
+        // bar column, read off the rendered strings, is the mark's column, and the gutter
         // ends at the name column — except under a marked row, whose name the marker pushes
         // right while the peek stays put. The mark is one cell at every depth, so the bar hangs
         // straight under it.
@@ -5458,13 +5401,13 @@ mod tests {
                     .clone()
             };
             let (svc, peek) = (row(false), row(true));
-            let icon = card_icon(&m.cards[0]);
+            let mark = card_mark(&m.cards[0]).glyph();
             let col = |s: &str, at: usize| UnicodeWidthStr::width(&s[..at]);
-            let icon_col = col(&svc.service, svc.service.find(icon).expect("the icon"));
+            let mark_col = col(&svc.service, svc.service.find(mark).expect("the mark"));
             let bar_col = col(&peek.service, peek.service.find('▏').expect("the bar"));
             let gutter_end = bar_col + UnicodeWidthStr::width(TREE_BODY_BAR);
             let name_col = col(&svc.service, svc.name_range.start);
-            (icon_col, bar_col - icon_col, name_col - gutter_end)
+            (mark_col, bar_col - mark_col, name_col - gutter_end)
         };
         for depth in [Palette::Ansi, Palette::Plain, Palette::Night, Palette::Day] {
             m.set_depth(depth);
@@ -6915,7 +6858,7 @@ mod tests {
         // No lead: the section is its own table, so nothing about it is keyed to the
         // list's view-dependent top-level indent. Both kinds start at column 0 in either view,
         // and a lane's name sits exactly `queue_prefix_w()` cells in — no
-        // connector, no chevron, no icon. This is what stops a view-keyed lead from creeping
+        // connector, no chevron, no mark. This is what stops a view-keyed lead from creeping
         // in.
         let mut m = stamped_queue_board();
         for view_name in ["grouped", "flat"] {
@@ -8366,7 +8309,7 @@ mod tests {
             );
         }
         // A single `char` (so every `contains`/`starts_with`/`trim_start_matches` call site
-        // keeps compiling) carrying **no VS16** — unlike a VS16 icon such as 🕸️, whose trailing
+        // keeps compiling) carrying **no VS16** — unlike a VS16 glyph such as 🕸️, whose trailing
         // column the shell has to claim in `pin_wide_glyph_widths`.
         assert_eq!(QUEUE_LANE_GLYPH.to_string().chars().count(), 1);
         assert!(

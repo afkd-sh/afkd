@@ -16,7 +16,7 @@ use crate::ir::{self, Kind};
 use crate::model::{
     instance_name, Agent, BindSetting, Config, EnvBinding, PluginConfig, PoolSpec, Queue,
     QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, Trigger, TriggerHook, Workflow,
-    DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
+    ENV_INSTANCE, HOOK_SLOTS,
 };
 use crate::package::MAIN;
 use crate::schema;
@@ -525,7 +525,7 @@ impl Lowering {
         SettingsTree::from_entries(entries)
     }
 
-    /// A setting that must be text: a path, an icon, a lane.
+    /// A setting that must be text: a path, a lane.
     fn text(&mut self, at: At<'_>, key: &str, value: &ir::SettingValue) -> Option<String> {
         if let ir::SettingValue::Value(value @ Value::Str(_)) = value {
             self.atom(at, key, value)
@@ -763,7 +763,6 @@ impl Lowering {
             cleanup: None,
             hooks: Vec::new(),
             group: namespace(origin),
-            icon: DEFAULT_ICON.to_owned(),
             description: String::new(),
             pool: None,
         };
@@ -846,11 +845,6 @@ impl Lowering {
                     ir::SettingValue::Word(word) if word == "auto" => sizing = RawInstances::Auto,
                     _ => self.error(at, "instances: expected a count or auto"),
                 },
-                "icon" => {
-                    if let Some(icon) = self.text(at, key, value) {
-                        lowered.icon = icon;
-                    }
-                }
                 "description" => {
                     if let Some(text) = self.text(at, key, value) {
                         lowered.description = text;

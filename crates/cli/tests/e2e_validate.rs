@@ -498,6 +498,41 @@ fn days_is_unknown_and_day_validates() {
 }
 
 #[test]
+fn icon_is_an_unknown_setting_like_any_other() {
+    // lang-v2 §12.1: a service takes no `icon`, so it is refused the way a word afkd never
+    // knew is, here `logo`, of the same width and with no did-you-mean: the same message,
+    // hint and rendering, with nothing that tells the two words apart.
+    let run = |key: &str| {
+        let dir = dir_with_config(&main(&service(
+            "launch",
+            "manual",
+            &format!("  {key} \"🚀\"\n"),
+            "    $ echo \"打ち上げ — launch ✓\"\n",
+        )));
+        let (stdout, stderr, code) = validate(dir.path());
+        let path = dir.path().display().to_string();
+        (stdout, stderr.replace(&path, "<dir>"), code)
+    };
+
+    let (stdout, icon, code) = run("icon");
+    assert_eq!(code, Some(1), "{stdout}{icon}");
+    assert_eq!(icon.matches("error: ").count(), 1, "{icon}");
+    assert!(
+        icon.contains("error: unknown setting \"icon\" for service(manual)"),
+        "{icon}"
+    );
+
+    let (stdout, logo, code) = run("logo");
+    assert_eq!(code, Some(1), "{stdout}{logo}");
+    assert_eq!(
+        icon.replace("\"icon\"", "\"logo\"")
+            .replace("icon ", "logo "),
+        logo,
+        "icon is refused as logo is"
+    );
+}
+
+#[test]
 fn an_empty_webhook_secret_is_one_error_in_text_and_json() {
     // Reference §11.7: an empty `secret` is the checker's error at its span, so `afkd validate`
     // stops there and never builds the trigger, whose own fault would say it again; and the

@@ -180,17 +180,17 @@ Number tokens format consistently: counts `15.8M tok`, cost `$25.33`.
 
 Coherent single-sourced families: the Badge state glyphs (`Badge::glyph`), the
 kind glyphs, the status (ST) glyphs, the `◇`/`◆`/`▫` row marks
-(`layout::Mark`, resolved by `layout::card_icon`), the 📦/📜 group icons
+(`layout::Mark`, resolved by `layout::card_mark`), the 📦/📜 group icons
 (`layout::group_icon`) and the queue lane's `≡` lead (`layout::QUEUE_LANE_GLYPH`) —
 every identity cell on the list is one of them,
-an icon and **one** space before the name — the eighths ladder `▁▂▃▄▅▆▇█`
+a glyph and **one** space before the name — the eighths ladder `▁▂▃▄▅▆▇█`
 (`layout::TREND_LADDER`) every host-load trend lane draws on, and the `!`/`*`
 sigils. The strip's weight rule is the ladder's companion: below 24-bit each lane's
 **newest** cell and the value it produced are the only lit runs on the row, so the
 eye lands on "now" without a second hue (ADR-0080 §2); at 24-bit each lane sits on
 a chip in a hue of its own instead (the load chips, below). Color means **one** thing (the badge-palette philosophy: restrained,
 earned — red = broken, one accent, a grayscale ladder); a signal is not dyed two
-ways. That rule reaches the icon family too: a glyph that carries **red** in it
+ways. That rule reaches the glyph family too: a glyph that carries **red** in it
 (🚦/🚥 for the lane lead, say) is refused however apt, because a standing red on
 a healthy row reads as an alarm that never clears. Every coherence claim must
 hold under `NO_COLOR` too (bold / dim / glyph carry it).
@@ -213,7 +213,7 @@ take a purple of their own (`#bb9af7`) and drop the DIM, so the tier stops
 resting on an attribute a terminal is free to ignore. Either way `Busy` stays
 the only thing that shouts — at 24-bit by hue *and* weight.
 
-A default-icon service's **row mark** is health × activity (`layout::card_mark`).
+A service's **row mark** is health × activity (`layout::card_mark`).
 Trouble outranks off and executing outranks both, so a receding mark never
 swallows an alarm or a live drain:
 
@@ -229,8 +229,7 @@ The marks are one set at every depth: fill carries activity, and the shell's sty
 (`shell::mark_style`) carries health and off. Below 24-bit the weight is the
 baseline, as a badge's is, so `NO_COLOR` still tells a troubled mark from a clean
 one, and the 16-colour hue, the nearest named colour of the mark's 24-bit hue,
-layers on top; at 24-bit the hue alone carries it. A custom `icon` is drawn as
-given at every depth and takes no style. A mark is one cell at every depth.
+layers on top; at 24-bit the hue alone carries it. A mark is one cell at every depth.
 `◇`, `◆` and `▫` are East Asian Ambiguous, under the same single-width caveat
 `Badge::glyph` documents for `●`/`▶`, and so is the `≡` lane lead.
 
@@ -239,7 +238,7 @@ now* and `◇` *Failed runs or crashed*, styled as the list styles the same mark
 at 16 colours the accent `◆` and a bold red `◇`, under `NO_COLOR` a plain `◆` and a
 bold `◇`, at 24-bit the accent and the alarm red. Each note is a `Hint::Note`
 carrying its `layout::Mark`, so its glyph comes from `Mark::glyph`, the choice
-`card_icon` reads too, and its style from `shell::mark_style`, the list's own
+`card_mark` reads too, and its style from `shell::mark_style`, the list's own
 mapping: a troubled `◇` in the legend reads apart from a clean one, and
 restyling a mark moves the list and the legend together. The 🪦/🕸️ notes are reconcile markers, drawn at every depth, and keep
 their glyph and the base tone.
@@ -549,16 +548,16 @@ can never leave a label flushed one way and its values the other. Which
 formatter fills the two duration cells is §4.
 
 The `Service` cell's **left** edge is keyed on the view. In the **flat**
-overview every row is flush at the column's left edge — its status icon in the
+overview every row is flush at the column's left edge — its mark in the
 same screen column as the `Service` header's own `S` — because flat view draws no
 group headers and so reserves no column for one. In the **grouped** tree a row
 carries its tree lead-in: a group header its `⊟`/`⊞` chevron, a member its
 `├─`/`└─` connector after any ancestor guide columns, and an un-namespaced peer
-row a blank of the chevron's width (`layout::TREE_TOP_LEVEL_INDENT`) so its icon
+row a blank of the chevron's width (`layout::TREE_TOP_LEVEL_INDENT`) so its mark
 shares the group-icon column. One helper (`layout::top_level_lead`) resolves that
 lead from the view flag, and the row and its activity peek both read it, so the
-peek's `▏` bar always descends from the icon it hangs off. The default icon is a
-one-cell text mark at every depth (§5), so the `▏` hangs straight under the mark.
+peek's `▏` bar always descends from the mark it hangs off. A mark is one cell at every
+depth (§5), so the `▏` hangs straight under it.
 
 The **`Queues` section** (under the last service row, ADR-0025's 2026-09-06 amendment) is the
 one part of the list that does **not** ride this grid: it is its own small table, laid from
@@ -663,8 +662,8 @@ the right edge — so the narrow end is byte-identical. The `Trigger` cell elide
 its *stretched* width, so a config-sourced duration that ends in `…` at the floor renders
 whole once the column has grown past it. The `Service` cell elides the same way, against the
 column's render width: only the displayed name is cut, with `…`, while the connector, chevron,
-icon, orphan or stale marker and a family's `×N` stay whole, and a name that fits renders
-unchanged.
+mark or group icon, orphan or stale marker and a family's `×N` stay whole, and a name that fits
+renders unchanged.
 
 *Enforced by* `layout::tests::every_column_declares_its_edge` (the alignment map
 itself, keyed per variant so a new column must choose an edge),

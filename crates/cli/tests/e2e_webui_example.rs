@@ -386,7 +386,6 @@ fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
         busy["group"], "ops",
         "…and its package, beside the qualified name rather than doubled into it"
     );
-    assert_eq!(busy["icon"], "🔹", "…and the icon the board renders");
     service_view(&board, "never");
 
     // The cadence half: a scheduled service carries a countdown, and one with no schedule
@@ -426,7 +425,7 @@ fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
     //   route refuses them; this is the half that keeps a button from appearing. The
     //   retired `fire`/`force` (ADR-0083 §1.4) are on neither.
     assert!(
-        page.contains("+ s.name +") && !page.contains(r#"s.group + "::""#),
+        page.contains("name.textContent = s.name +") && !page.contains(r#"s.group + "::""#),
         "the page must render a qualified name once, not its package and then it again"
     );
     assert!(

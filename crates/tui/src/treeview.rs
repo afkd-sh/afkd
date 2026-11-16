@@ -316,9 +316,9 @@ pub fn flatten(
         if is_collapsed {
             continue;
         }
-        // Fixed columns, not widened by the parent's icon as the peek's are: the chevron
-        // sits between an ancestor's connector and its icon, so a child's elbow descends
-        // from it in a clean `│`→`└` join.
+        // Fixed columns, never widened by the parent's icon: the chevron sits between an
+        // ancestor's connector and its icon, so a child's elbow descends from it in a clean
+        // `│`→`└` join.
         let child_guides = child_guides(&frame.guides, frame.connector);
         let n = node.children.len();
         // Reversed, so children pop in open order.

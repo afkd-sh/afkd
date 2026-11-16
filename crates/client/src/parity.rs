@@ -316,7 +316,6 @@ fn service_state_busy(service: &str, busy_ms: u64) -> ServiceState {
         confined: false,
         busy_ms,
         group: String::new(),
-        icon: String::new(),
         description: String::new(),
         queue: String::new(),
         queue_priority: String::new(),
@@ -957,7 +956,7 @@ fn remote_served_log_equals_local_backfilled_log() {
 
 /// [`orphan_group_snapshot`] folded into a [`DashboardModel`] through the real
 /// `ServiceEvent::Added` reducer — the same fold a reload-added service takes — so the
-/// fixture's cards carry their group, icon and trigger exactly as the client builds them.
+/// fixture's cards carry their group, description and trigger exactly as the client builds them.
 fn orphan_group_model() -> DashboardModel {
     let now = std::time::Instant::now();
     let mut model = DashboardModel::seed("/sock", now, Vec::new());
@@ -971,7 +970,6 @@ fn orphan_group_model() -> DashboardModel {
                     trigger_fields: svc.trigger_fields,
                     confined: svc.confined,
                     group: svc.group,
-                    icon: svc.icon,
                     description: svc.description,
                     is_poller: svc.is_poller,
                     ..afkd_tui::ServiceSpec::default()
@@ -1083,7 +1081,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
 }
 
 /// A minted `instances auto` copy of the fixture's `older.chore_backup` base: namespaced,
-/// `.1`-suffixed, and carrying the base's own group/icon/trigger — the seed the daemon
+/// `.1`-suffixed, and carrying the base's own group and trigger — the seed the daemon
 /// builds through `service_state` and pushes on a spawn.
 fn minted_copy() -> ServiceState {
     let base = orphan_group_snapshot()
@@ -1102,7 +1100,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     // One verdict, two frames: an `instances auto` mint pushes `Meta::Spawned`, while a
     // reload's `added` list rides `Meta::Reloaded`. Both mean "here is a new card with its
     // full seed, and here is where it goes", so they must fold identically — asserted over
-    // one shared adversarial fixture (a namespaced, wide-unicode-iconed base whose leaf
+    // one shared adversarial fixture (a namespaced, wide-unicode-named base whose leaf
     // name is shared by a neighbouring group and whose *prefix* is shared by a sibling),
     // not two hand-written expectations.
     use afkd_engine::log::LogSink;
@@ -1200,7 +1198,6 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
         (
             card.trigger_label.clone(),
             card.trigger_detail.clone(),
-            card.icon.clone(),
             card.group.clone(),
         )
     };
@@ -1210,7 +1207,6 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
         (
             "Daily".to_owned(),
             "Daily · seeded by the parity fixture".to_owned(),
-            "🔹".to_owned(),
             "gamla".to_owned(),
         ),
         "the minted card carries its base's metadata, not a husk",
@@ -1692,7 +1688,7 @@ fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
 /// - `Applied` carries the rich reconcile verdicts a config edit produces — an added
 ///   service, a metadata-changed one, an orphaned and a re-adopted name, a stale and a
 ///   dropped one, plus the post-reload config order — over the adversarial names the
-///   `orphan_group_snapshot` fixture already owns (namespaced, wide-unicode-iconed, one leaf
+///   `orphan_group_snapshot` fixture already owns (namespaced, wide-unicode-named, one leaf
 ///   name shared across two groups), and its summary names five non-zero verdicts.
 /// - `Failed` carries the loader's own single-line fault inside the `Reload failed · … ·
 ///   previous config still active` sentence, with **no** verdicts — the
@@ -2023,7 +2019,6 @@ fn blank_state() -> ServiceState {
         confined: false,
         busy_ms: 0,
         group: String::new(),
-        icon: String::new(),
         description: String::new(),
         queue: String::new(),
         queue_priority: String::new(),

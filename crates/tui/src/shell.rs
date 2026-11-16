@@ -39,7 +39,7 @@ use crate::infoview::{
 };
 use crate::keys::{self, act, Keys};
 use crate::layout::{
-    self, card_icon, list_view, plan_header, Align, Column, HeaderPlan, ListView, LoadLane,
+    self, card_mark, list_view, plan_header, Align, Column, HeaderPlan, ListView, LoadLane,
     LoadPart, LoadSpan, Mark, Row, RowKind, UsageRanges, COLUMN_ORDER, TREE_BODY_BAR,
     TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
 };
@@ -1894,11 +1894,11 @@ fn dialog_item_line(text: &str) -> Line<'static> {
 }
 
 /// A confirm-modal target line: the name behind its status diamond, through the same
-/// [`card_icon`] as the list, a family by its base. A name the model does not hold falls back
+/// [`card_mark`] as the list, a family by its base. A name the model does not hold falls back
 /// to the bare name.
 fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
     match model.row_card(name) {
-        Some(card) => dialog_item_line(&format!("{} {name}", card_icon(card))),
+        Some(card) => dialog_item_line(&format!("{} {name}", card_mark(card).glyph())),
         None => dialog_item_line(name),
     }
 }
@@ -2294,7 +2294,7 @@ fn queue_lane_spans(
 /// content recedes with state. A no-fg guide span would pick up a `Stopped` row's tint
 /// through the cascade, so the guide's weight would wobble down a group of stopped members;
 /// [`connector_style`] resolves it the same for every badge. A top-level row's blank indent
-/// rides the content. A `mark` run, the icon's range and style, follows the connector.
+/// rides the content. A `mark` run, the mark's range and style, follows the connector.
 fn service_prefix_spans(
     service: &str,
     mark: Option<(Range<usize>, Style)>,
@@ -2310,9 +2310,9 @@ fn service_prefix_spans(
 
 /// A `Service` cell's text fitted to the column's `width`: the displayed name elides through
 /// [`treeview::truncate_width`], so the cut shows as `…`, while the lead before it (connector,
-/// chevron, icon, marker) and the copy count after it stay whole. A cell that fits is the
-/// row's own. Where the lead and the count leave the name no cell, the whole cell elides
-/// instead, so it still never outgrows its column.
+/// chevron, mark or group icon, marker) and the copy count after it stay whole. A cell that
+/// fits is the row's own. Where the lead and the count leave the name no cell, the whole cell
+/// elides instead, so it still never outgrows its column.
 fn fit_service_cell(row: &Row, width: u16) -> Cow<'_, str> {
     let width = usize::from(width);
     let service = row.service.as_str();
@@ -2338,7 +2338,7 @@ fn fit_service_cell(row: &Row, width: u16) -> Cow<'_, str> {
     }
 }
 
-/// The style of a default icon's text mark. At 24-bit the hue alone: the parked blue, the
+/// The style of a service row's mark. At 24-bit the hue alone: the parked blue, the
 /// accent while it executes, the alarm while it is troubled, faint while it is stopped. Below
 /// it the weight baseline applies, as a badge's does, so `NO_COLOR` still tells the marks
 /// apart: a troubled mark bold, a stopped one dim. The 16-colour hue layers on top, the accent
@@ -2445,16 +2445,16 @@ fn row_cell(
         // The layout measures the column from these very cells, so a name too wide for it
         // elides here, as the trigger does, against the width the column actually got.
         Column::Service => match &row.kind {
-            RowKind::Service { mark, icon, .. } => {
+            RowKind::Service {
+                mark, mark_range, ..
+            } => {
                 let fitted = fit_service_cell(row, service_w);
-                // The lead is kept whole, so the icon's range still addresses the icon unless
+                // The lead is kept whole, so the mark's range still addresses the mark unless
                 // the whole cell elided through it; then the mark's run is dropped.
                 let kept = fitted
-                    .get(icon.clone())
-                    .is_some_and(|text| row.service.get(icon.clone()) == Some(text));
-                let mark = mark
-                    .filter(|_| kept)
-                    .map(|mark| (icon.clone(), mark_style(mark, selected, palette)));
+                    .get(mark_range.clone())
+                    .is_some_and(|text| row.service.get(mark_range.clone()) == Some(text));
+                let mark = kept.then(|| (mark_range.clone(), mark_style(*mark, selected, palette)));
                 aligned_cell(
                     Line::from(service_prefix_spans(&fitted, mark, palette)),
                     col,
@@ -5163,7 +5163,7 @@ mod tests {
     #[test]
     fn a_long_name_elides_in_its_column_keeping_its_lead_and_count() {
         // A service or group name wider than the `Service` column ends in `…` inside it, as a
-        // trigger does, so the cut shows; the connector, chevron, icon, marker and a family's
+        // trigger does, so the cut shows; the connector, chevron, glyph, marker and a family's
         // `×1` stay whole, and a fitting name renders unchanged. Read off a real `TestBackend`
         // at a shed rung where the board outgrows the column.
         let mut m = long_names();
@@ -6069,17 +6069,17 @@ mod tests {
                 }
                 // `Service` is content-fit, so it has no reserved span at all. Its cell starts
                 // at x 0 and — the board being flat, which draws no group header and so reserves
-                // no chevron column — so does its *content*: the row opens on its status icon
+                // no chevron column — so does its *content*: the row opens on its mark
                 // (pre-existing geometry, nothing to do with alignment).
                 assert!(
                     column_span(buf, w, Column::Service).is_none(),
                     "the content-fit `Service` column reserves no width",
                 );
                 let row = row_text(buf, y, w);
-                let icon = glyph(buf, 0, y);
+                let mark = glyph(buf, 0, y);
                 assert!(
-                    !icon.trim().is_empty(),
-                    "a flat Service cell opens on its status icon at column 0, {w} cols: {row:?}",
+                    !mark.trim().is_empty(),
+                    "a flat Service cell opens on its mark at column 0, {w} cols: {row:?}",
                 );
             }
         }
@@ -6325,8 +6325,8 @@ mod tests {
                 orphan: true,
                 stale: false,
                 elapsed: None,
-                mark: Some(Mark::Parked),
-                icon: 0.."◇".len(),
+                mark: Mark::Parked,
+                mark_range: 0.."◇".len(),
             },
         );
         assert_eq!(service_cell_content_width(&peek), 0);
@@ -6452,7 +6452,7 @@ mod tests {
         // `COLUMN_SPACING` cells past the widest rendered name, which renders whole: the
         // computed width equals the rendered content width, with no dead gap. The width counts
         // the deepest *indented* row, not the bare leaf label: a grouped member sits behind a
-        // connector+icon prefix, so its cell is wider than its name.
+        // connector+mark prefix, so its cell is wider than its name.
         use crate::model::{CardModel, DashboardModel, UiIntent};
         let w = stretch_floor() - 1;
         let flat = DashboardModel::seed(
@@ -7271,7 +7271,7 @@ mod tests {
     }
 
     /// The `(x, y)` of the first painted cell where `needle` begins, scanned top-down in
-    /// **screen columns** — a wide glyph left of it (a CJK name, a custom icon) shifts a byte index
+    /// **screen columns** — a wide glyph left of it (a CJK name, a group icon) shifts a byte index
     /// but not a column one, so a style probe reads the cell it meant to.
     fn find_painted(
         buf: &ratatui::buffer::Buffer,
@@ -7372,17 +7372,17 @@ mod tests {
             screen.contains("noodles_dev"),
             "the modal names the stuck service: {screen}"
         );
-        // (2) the target line carries its status diamond, from the same `card_icon` resolver
+        // (2) the target line carries its status diamond, from the same `card_mark` resolver
         // the tree/list use — so the modal reads identically to the tree (◆ for a running
         // clean service). Asserted same-row.
-        let icon = card_icon(&m.cards[0]);
+        let mark = card_mark(&m.cards[0]).glyph();
         let target_row = (0..height)
             .map(|y| row_text(buf, y, width))
             .find(|line| line.contains("noodles_dev"))
             .expect("the target name renders on some row");
         assert!(
-            target_row.contains(icon),
-            "the target line carries its status diamond {icon}: {target_row:?}"
+            target_row.contains(mark),
+            "the target line carries its status diamond {mark}: {target_row:?}"
         );
         // (2a) the work-killed half — force SIGKILLs the running child, no orphaned agent.
         // Anchored on the capital lead so a lowercase regression fails the render test.
@@ -7538,14 +7538,14 @@ mod tests {
                 screen.contains("2 skipped"),
                 "{verb:?}: the modal shows the bare skipped line: {screen}"
             );
-            // A seeded target carries its status diamond (the same `card_icon` resolver as the
+            // A seeded target carries its status diamond (the same `card_mark` resolver as the
             // tree); the unseeded `reindex` falls back to the bare name.
             let cjk_row = rows
                 .iter()
                 .find(|line| line.contains(&as_painted("監視サービス")))
                 .expect("the wide-CJK target renders on some row");
             assert!(
-                cjk_row.contains(card_icon(&m.cards[1])),
+                cjk_row.contains(card_mark(&m.cards[1]).glyph()),
                 "{verb:?}: a seeded target carries its diamond: {cjk_row:?}"
             );
             let reindex_row = rows
@@ -8391,7 +8391,7 @@ mod tests {
     /// long name, a checking one with a combining mark, an idle wide-CJK one on `Every 1h`
     /// with a fresh `Last Activity` and a soon `Next Run`, an idle one with a stale age and a
     /// far countdown, a starting and a stopping one, a crashed one and a stopped one (two
-    /// down), a custom icon, and two lanes: `ops.gpu` holding, free and waiting, `ops.io`
+    /// down), an idle `Manual` one, and two lanes: `ops.gpu` holding, free and waiting, `ops.io`
     /// all zero. The session has spent `$3.41`.
     fn night_board() -> DashboardModel {
         use crate::model::{testkit, CardModel};
@@ -8436,8 +8436,6 @@ mod tests {
         let mut stale = card("reindex", "Daily at 03:00", Badge::Idle);
         stale.last_activity_at = Some(ago(7_200));
         stale.next_run_at = Some(now + Duration::from_hours(24));
-        let mut crab = card("crab-lint", "Manual", Badge::Idle);
-        crab.icon = "🦀".to_owned();
         let cards = vec![
             intake,
             report,
@@ -8449,7 +8447,7 @@ mod tests {
             card("draining_daemon", "Every 10m", Badge::Stopping),
             card("夜間_backup", "Daily at 04:00", Badge::Crashed),
             card("bravo-stopped", "Every 1h", Badge::Stopped),
-            crab,
+            card("crab-lint", "Manual", Badge::Idle),
             on_lane(card("shipping-sync", "Every 1m", Badge::Idle), "ops.io", 1),
         ];
         let mut m = DashboardModel::seed("afkd.conf", now, cards);
@@ -8597,8 +8595,7 @@ mod tests {
         );
 
         // 2. Each row's mark: (row needle, mark, fg, weight). Shape carries activity and hue
-        // health; a mark is one cell, so the name starts two columns after it. A custom icon
-        // is drawn as given and takes the ground.
+        // health; a mark is one cell, so the name starts two columns after it.
         let marks = [
             ("linear-intake", "◆", accent, bold),
             ("nightly-report", "◆", alarm, none),
@@ -8610,15 +8607,14 @@ mod tests {
             ("draining_daemon", "◆", accent, none),
             ("夜間_backup", "◇", alarm, none),
             ("bravo-stopped", "▫", faint, none),
-            ("crab-lint", "🦀", text, none),
+            ("crab-lint", "◇", mark, none),
         ];
-        for (needle, icon, fg, weight) in marks {
+        for (needle, glyph_want, fg, weight) in marks {
             let y = row(needle);
             let what = format!("{needle}'s mark");
-            assert_eq!(glyph(buf, 0, y), icon, "{what}");
+            assert_eq!(glyph(buf, 0, y), glyph_want, "{what}");
             assert_cells(buf, (0, y), 1, fg, weight, &what);
-            let name_at = if icon.width() == 1 { 2 } else { 3 };
-            assert_eq!(col(y, needle), name_at, "{needle}: the name column");
+            assert_eq!(col(y, needle), 2, "{needle}: the name column");
         }
         // 3. The header: the dot and the up count green, the down count bold red, the cost
         // amber, every `·` faint, and the rest the ground.
@@ -8835,7 +8831,7 @@ mod tests {
                 .iter()
                 .find(|card| card.name == name)
                 .expect("a night-board card");
-            assert_eq!(card_mark(card), Some(mark), "{name}'s mark");
+            assert_eq!(card_mark(card), mark, "{name}'s mark");
         }
 
         let look = |buf: &ratatui::buffer::Buffer, x: u16, y: u16| {
@@ -8847,7 +8843,7 @@ mod tests {
             )
         };
         for palette in [Palette::Night, Palette::Ansi, Palette::Plain] {
-            // 2. The list's look of each mark: its glyph, fg and weight in the icon column.
+            // 2. The list's look of each mark: its glyph, fg and weight in the mark column.
             let list = render_list_buf(&board, w, h, palette);
             let list_buf = list.backend().buffer();
             let looks = notes.map(|(name, ..)| {
@@ -9003,15 +8999,14 @@ mod tests {
                 ("arming_probe", "◆", hue(Color::Cyan), none),
                 ("夜間_backup", "◇", hue(Color::Red), bold),
                 ("bravo-stopped", "▫", hue(Color::DarkGray), dim),
-                ("crab-lint", "🦀", Color::Reset, none),
+                ("crab-lint", "◇", hue(Color::Cyan), none),
             ];
-            for (needle, icon, fg, weight) in marks {
+            for (needle, glyph_want, fg, weight) in marks {
                 let y = row(needle);
                 let what = format!("{at}: {needle}'s mark");
-                assert_eq!(glyph(buf, 0, y), icon, "{what}");
+                assert_eq!(glyph(buf, 0, y), glyph_want, "{what}");
                 assert_cells(buf, (0, y), 1, fg, weight, &what);
-                let name_at = if icon.width() == 1 { 2 } else { 3 };
-                assert_eq!(col(y, needle), name_at, "{at}: {needle}'s name column");
+                assert_eq!(col(y, needle), 2, "{at}: {needle}'s name column");
             }
             let failed = render_list_buf(&stopped_failed, w, h, palette);
             let failed_buf = failed.backend().buffer();
@@ -9559,12 +9554,12 @@ mod tests {
     }
 
     #[test]
-    fn a_peeked_grouped_members_bar_aligns_under_its_icon() {
+    fn a_peeked_grouped_members_bar_aligns_under_its_mark() {
         // Observed through the real list render on the adversarial variant (a **grouped**
-        // member, whose gutter carries the `├─`/`└─` connector *and* the reserved icon width):
-        // the peek's `▏` body bar lands under the parent icon's **last** cell — so the group
-        // guide `│`, the icon, and the bar read as one connected tree down the left edge — while
-        // its content still starts under the parent's name. A whole-buffer column scan proves the
+        // member, whose gutter carries the `├─`/`└─` connector): the peek's `▏` body bar lands
+        // under the parent's one-cell mark — so the group guide `│`, the mark, and the bar read
+        // as one connected tree down the left edge — while its content still starts under the
+        // parent's name. A whole-buffer column scan proves the
         // alignment the gutter math promises, end to end (model → row → gutter → paint).
         use crate::model::{Badge, CardModel, DashboardModel};
         use afkd_engine::logclock::StampTime;
@@ -9616,7 +9611,7 @@ mod tests {
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         // The member row paints the one-cell ◇ mark, a space, then the name; the peek's body
-        // bar (`▏ `) hangs off the icon's last cell. Scan for the mark and the bar in the real
+        // bar (`▏ `) hangs straight under the mark. Scan for the mark and the bar in the real
         // buffer.
         let name_y = (0..h)
             .find(|&y| row_text(buf, y, w).contains("nightly"))
@@ -9625,15 +9620,15 @@ mod tests {
             .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
             .expect("the peek row renders");
         let name_x = text_col(buf, name_y, w, "nightly").expect("the member name renders");
-        let icon_x = first_glyph_col(buf, name_y, w, Mark::Parked.glyph()).expect("the ◇ renders");
-        // The body bar sits under the icon's **last** cell, its only one, which is
+        let mark_x = first_glyph_col(buf, name_y, w, Mark::Parked.glyph()).expect("the ◇ renders");
+        // The body bar sits under the mark's one cell, which is
         // `name_x − 2` — only the separator space sits between the bar's column and the name,
         // so the content just past the 2-cell `▏ ` bar lands exactly on the name.
         let bar_x = first_glyph_col(buf, peek_y, w, "▏").expect("the body bar renders");
         assert_eq!(
             bar_x,
-            icon_x,
-            "the body bar descends from the icon's last cell (icon col {icon_x}, bar col {bar_x}): {:?} / {:?}",
+            mark_x,
+            "the body bar descends from the mark (mark col {mark_x}, bar col {bar_x}): {:?} / {:?}",
             row_text(buf, name_y, w),
             row_text(buf, peek_y, w)
         );
@@ -10646,12 +10641,12 @@ mod tests {
         // An orphan's 🪦 and a stale service's 🕸️ sit hard against the name, one
         // separator right of the run-state mark, which they never mask: an idle row keeps
         // its ◇, an orphan that is also executing its ◆, a stale one that crashed its
-        // troubled ◇. The marker's column is the icon's *measured* width plus the separating space,
+        // troubled ◇. The marker's column is the mark's *measured* width plus the separating space,
         // derived from the glyphs rather than typed. Nothing is reserved for an absent marker,
         // so the marked names sit exactly one marker width right of the normal one, and no
         // retired `!`/`*` sigil or spelled-out word tag appears on a service row. The shapes
         // carry it all, so it holds with colour off too.
-        use crate::layout::{DEFAULT_ICON, ORPHAN_MARKER, STALE_MARKER};
+        use crate::layout::{ORPHAN_MARKER, STALE_MARKER};
         use crate::model::{CardModel, DashboardModel};
         use unicode_width::UnicodeWidthStr;
         let (width, height) = (120u16, 24u16);
@@ -10711,8 +10706,7 @@ mod tests {
                 .collect(),
         );
         for (card, &(_, orphan, stale, badge, executing, ..)) in m.cards.iter_mut().zip(&rows) {
-            // A live daemon sends its literal default icon; the seed would arm it `Starting`.
-            card.icon = DEFAULT_ICON.to_owned();
+            // The seed would arm it `Starting`, so stamp the row's own state.
             (card.orphan, card.stale, card.badge) = (orphan, stale, badge);
             if executing {
                 card.in_flight_since = Some(m.started);
@@ -10725,17 +10719,17 @@ mod tests {
             let normal_x = name_start(&term, width, height, "afkd_selfupdate")
                 .expect("normal")
                 .0;
-            for &(name, .., icon, marker) in &rows {
+            for &(name, .., mark, marker) in &rows {
                 let at = format!("{name} ({palette:?})");
                 let (x, y) = name_start(&term, width, height, name).expect("the row renders");
-                let icon_x = col_in_row(&term, width, y, icon).expect("the mark is never masked");
+                let mark_x = col_in_row(&term, width, y, mark).expect("the mark is never masked");
                 let marker_x = [ORPHAN_MARKER, STALE_MARKER]
                     .into_iter()
                     .find_map(|g| col_in_row(&term, width, y, g).map(|x| (g, x)));
-                let gap = u16::try_from(icon.width()).unwrap() + 1;
+                let gap = u16::try_from(mark.width()).unwrap() + 1;
                 assert_eq!(
                     marker_x,
-                    marker.map(|g| (g, icon_x + gap)),
+                    marker.map(|g| (g, mark_x + gap)),
                     "{at}: the marker"
                 );
                 let want_x = normal_x + if marker.is_some() { shift } else { 0 };
@@ -10880,7 +10874,7 @@ mod tests {
     #[test]
     fn flat_rows_flush_to_column_zero_while_grouped_keeps_the_lead_in() {
         // The flat overview draws no group header, so it reserves no column for one: every
-        // service row opens on its own icon at column 0 — the column the `Service` header's `S`
+        // service row opens on its own mark at column 0 — the column the `Service` header's `S`
         // occupies — while the *grouped* tree keeps the chevron lead-in that aligns an
         // un-namespaced service with the group icons (ADR-0066). Both halves in one test, over
         // one fixture, so a later "unify the two views" fails loudly whichever way it goes.
@@ -10888,7 +10882,7 @@ mod tests {
         // `namespaced_fixture` is the adversarial board: two grouped services (one of them
         // nested two levels), plus a bare, **orphan-marked** service whose name is wide-CJK, so
         // the row that pays the most for a lead-in is the one measured.
-        use crate::layout::{card_icon, RowKind, TREE_CHEVRON_EXPANDED, TREE_TOP_LEVEL_INDENT};
+        use crate::layout::{card_mark, RowKind, TREE_CHEVRON_EXPANDED, TREE_TOP_LEVEL_INDENT};
         use crate::model::UiIntent;
         use unicode_width::UnicodeWidthStr;
         let h = 14u16;
@@ -10941,7 +10935,7 @@ mod tests {
             ] {
                 let (x, painted) = origin(buf, w, needle);
                 assert_eq!(x, 0, "the `{name}` row opens at column 0 at {w} cols");
-                // …and what it opens *on* is that row's own icon, read off the model's row
+                // …and what it opens *on* is that row's own mark, read off the model's row
                 // rather than typed in — the buffer tied to what `list_view` composed.
                 let row = view
                     .rows
@@ -10951,7 +10945,7 @@ mod tests {
                 assert_eq!(
                     painted,
                     row.service.chars().next().unwrap().to_string(),
-                    "the `{name}` row's column 0 carries its icon at {w} cols: {:?}",
+                    "the `{name}` row's column 0 carries its mark at {w} cols: {:?}",
                     row.service,
                 );
             }
@@ -10966,7 +10960,7 @@ mod tests {
         // Grouped (`v`): the same fixture, the same widths' top rung — the tree's geometry is
         // untouched. A group header and a member row open at column 0 on their own structure
         // (chevron / connector), and the un-namespaced peer row steps in by the lead-in so its
-        // icon shares the group-icon column.
+        // mark shares the group-icon column.
         m.apply_intent(UiIntent::ViewToggle);
         let terminal = render_list_buf_at(&m, m.started, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
@@ -11002,8 +10996,8 @@ mod tests {
         );
         assert_eq!(
             peer,
-            card_icon(&m.cards[2]).to_owned(),
-            "…and carries its icon there, in the group-icon column",
+            card_mark(&m.cards[2]).glyph().to_owned(),
+            "…and carries its mark there, in the group-icon column",
         );
 
         // A `v` round trip returns the flat board byte- *and* style-identical, cursor included.
@@ -12284,29 +12278,30 @@ mod tests {
 
     // ---- a VS16 glyph keeps the column afkd measured for it -------------------------
 
-    /// `icon` is stamped on every card. The last row is stale, adding afkd's shipped VS16
-    /// glyph — the 🕸️ [`layout::STALE_MARKER`] — *mid*-row rather than at column 0.
+    /// Every card wears the reconcile `marker`, [`layout::STALE_MARKER`] or
+    /// [`layout::ORPHAN_MARKER`]: the 🕸️ is afkd's shipped VS16 glyph, and the 🪦, of the same
+    /// width with no VS16, is its control.
     ///
-    /// Groups are left empty deliberately: the reported rows sit at top level, which is what
-    /// puts the icon at column 0 — so its trailing column is column 1, which is where the info
-    /// page's `Overview` panel draws its left border in the frame the list is diffed against.
-    fn vs16_board(icon: &str) -> DashboardModel {
+    /// Groups are left empty deliberately: the reported rows sit at top level, which puts the
+    /// one-cell mark at column 0 and the marker at column 2, so its trailing column is column
+    /// 3, inside the info page's `Overview` panel in the frame the list is diffed against.
+    fn vs16_board(marker: &str) -> DashboardModel {
         use crate::model::CardModel;
-        let card = |name: &str, badge: Badge, stale: bool| {
+        let card = |name: &str, badge: Badge| {
             let mut c = CardModel::seed(name, "Kanban", false);
             c.badge = badge;
-            c.stale = stale;
-            c.icon = icon.to_owned();
+            c.orphan = marker == layout::ORPHAN_MARKER;
+            c.stale = marker == layout::STALE_MARKER;
             c
         };
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
             vec![
-                card("autochill.develop", Badge::Queued, false),
-                card("autochill.discuss", Badge::Idle, false),
-                card("watch.監視サービス", Badge::Busy, false),
-                card("watch.café_wörker", Badge::Idle, true),
+                card("autochill.develop", Badge::Queued),
+                card("autochill.discuss", Badge::Idle),
+                card("watch.監視サービス", Badge::Busy),
+                card("watch.café_wörker", Badge::Idle),
             ],
         );
         m.select_initial();
@@ -12410,19 +12405,22 @@ mod tests {
     }
 
     #[test]
-    fn a_vs16_icon_row_prints_where_the_buffer_put_it() {
+    fn a_vs16_marker_row_prints_where_the_buffer_put_it() {
         let (w, h) = (120u16, 24u16);
-        // An operator's custom ❄️ on every row. The twin is the VS16-free row the column check
-        // compares against: a two-cell 🚀, which the resolver hands back verbatim as it does
-        // the snowflake.
-        let what = "custom ❄️";
-        let board = vs16_board("\u{2744}\u{FE0F}");
-        let twin = vs16_board("🚀");
+        // The stale 🕸️ on every row. The twin is the VS16-free board the column check compares
+        // against: every row orphaned, so its 🪦 takes the same two cells.
+        let what = "stale 🕸️";
+        let board = vs16_board(layout::STALE_MARKER);
+        let twin = vs16_board(layout::ORPHAN_MARKER);
+        let names = board
+            .cards
+            .iter()
+            .map(|c| c.name.clone())
+            .collect::<Vec<_>>();
         let (prev, next) = vs16_frames(&board, w, h, true);
 
-        // Precondition 1 — the fixture paints what it claims to: an icon on every service
-        // row *and* the 🕸️ marker mid-row, so the pass is exercised at column 0 and away
-        // from it.
+        // Precondition 1 — the fixture paints what it claims to: the 🕸️ marker on every
+        // service row, and no other VS16 glyph.
         let vs16 = vs16_cells(&next, w, h);
         let rows: std::collections::BTreeSet<u16> = vs16.iter().map(|(_, y, _)| *y).collect();
         assert_eq!(
@@ -12431,8 +12429,8 @@ mod tests {
             "{what}: all four service rows carry a wide VS16 glyph: {vs16:?}"
         );
         assert!(
-            vs16.iter().any(|(_, _, s)| s == layout::STALE_MARKER),
-            "{what}: the stale row paints the 🕸️ marker: {vs16:?}"
+            vs16.iter().all(|(_, _, s)| s == layout::STALE_MARKER),
+            "{what}: every VS16 glyph is the 🕸️ marker: {vs16:?}"
         );
 
         // Precondition 2 — the *mechanism*: the info frame left a non-space at the
@@ -12475,47 +12473,41 @@ mod tests {
             );
         }
 
-        // First half — one space between the icon and the name, as *printed*: the
-        // replay above pins printed == buffered, so the buffer's own spacing is the
-        // terminal's. The icon is the leftmost VS16 cell of its row (the 🕸️ marker sits
-        // right of it, hard against the name).
-        let mut icons: Vec<(u16, u16, String)> = vs16.clone();
-        icons.dedup_by_key(|(_, y, _)| *y);
-        for (x, y, symbol) in &icons {
+        // First half — the marker hard against the name, as *printed*: the replay above
+        // pins printed == buffered, so the buffer's own spacing is the terminal's.
+        for (x, y, symbol) in &vs16 {
             let width = next.cell((*x, *y)).map_or(0, CellWidth::cell_width);
             assert_eq!(
                 width, 2,
-                "{what}: the icon {symbol:?} on row {y} reserves two columns"
+                "{what}: the marker {symbol:?} on row {y} reserves two columns"
             );
             // `x + 1` is the glyph's own trailing column, which is never printed — that
-            // is the width pin — so the *printed* gap is what the cells from `x + 2` hold.
-            let gap = row_from(&next, x + 2, *y, w);
+            // is the width pin — so the next *printed* cell, at `x + 2`, is the name's first
+            // glyph.
+            let first = glyph(&next, x + 2, *y);
             assert!(
-                gap.starts_with(' ') && !gap[1..].starts_with(' '),
-                "{what}: exactly one space between the icon and the name on row {y}: \
-                 {:?}",
+                !first.trim().is_empty() && names.iter().any(|name| name.starts_with(&first)),
+                "{what}: the name follows the marker on row {y}: {:?}",
                 row_from(&next, *x, *y, w)
             );
         }
 
-        // Second half — the rest of the row (State / Trigger / Next Run) sits in the
-        // same columns as the VS16-free twin's. Read off both real renders of one shared
-        // fixture, not two hand-written expectations; the icon's own two columns are
+        // Second half — the rest of each service row (State / Trigger / Next Run) sits in
+        // the same columns as the VS16-free twin's. Read off both real renders of one shared
+        // fixture, not two hand-written expectations; the marker's own two columns are
         // skipped because that is the cell that legitimately differs.
         let (_, twin_next) = vs16_frames(&twin, w, h, true);
-        let icon_at: Vec<(u16, u16)> = icons.iter().map(|(x, y, _)| (*x, *y)).collect();
         assert!(
             vs16_cells(&twin_next, w, h)
                 .iter()
-                .all(|(x, y, _)| !icon_at.contains(&(*x, *y))),
-            "{what}: the twin's icons are VS16-free, so it is a real control (it keeps \
-             the same 🕸️ marker, or the rows would not line up in the first place)"
+                .all(|(_, y, _)| !rows.contains(y)),
+            "{what}: the twin paints no VS16 cell on the service rows, so it is a real control"
         );
-        for y in 0..h {
+        for (x, y, _) in &vs16 {
             assert_eq!(
-                row_from(&next, 2, y, w),
-                row_from(&twin_next, 2, y, w),
-                "{what}: row {y} past the icon sits where the VS16-free twin's does"
+                row_from(&next, x + 2, *y, w),
+                row_from(&twin_next, x + 2, *y, w),
+                "{what}: row {y} past the marker sits where the VS16-free twin's does"
             );
         }
     }

@@ -521,7 +521,7 @@ mod tests {
     fn the_info_view_reads_its_golden() {
         // ADR-0030/0034: the page is five sections in a fixed order. Overview holds the
         // at-a-glance scalars — the `Queue` row only on a lane, verbatim with its level and the
-        // daemon's live capacity, and no `Icon` row (the diamond rides the list row); Trigger
+        // daemon's live capacity, and no `Mark` row (the mark rides the list row); Trigger
         // lays structured config keys on sentence-cased rows (a board URL trimmed to its tail)
         // or degrades to the flat line; Activity projects the wall clock from the launch
         // anchor; Usage derives the success rate and averages successful runs only; Health
@@ -549,7 +549,6 @@ mod tests {
                 at,
             );
             let card = &mut m.cards[0];
-            card.icon = "🚀".to_owned();
             card.description = "mails the 每日 listing summary ✓ to the ops list".to_owned();
             card.trigger_detail = "kanban · board https://kanban.test/b/At7UjH6z/noodles · \
                 pick_from Up for Grabs · require_member self · every 30s"
@@ -850,7 +849,7 @@ i/Esc back  ? help  q quit",
 
     #[test]
     fn restart_leaves_the_cumulative_usage_counters_untouched() {
-        // The warning-diamond fix resets the icon's per-arm `faulted_since_arm` flag on restart,
+        // The warning-diamond fix resets the mark's per-arm `faulted_since_arm` flag on restart,
         // but the info view's `Runs`/`Failures`/`Stats`/`Avg run time` read the **cumulative**
         // `runs`/`fail` window and must survive a re-arm unchanged — else a 4-run/1-fail service,
         // restarted, would render `Runs 4 · Failures 0 · Stats 100% ok`, a user-visible lie. Drive
@@ -880,7 +879,7 @@ i/Esc back  ? help  q quit",
         );
         assert!(
             !m.cards[0].faulted_since_arm,
-            "the re-arm clears the icon's per-arm signal"
+            "the re-arm clears the mark's per-arm signal"
         );
         // …but the cumulative usage rows read the same true since-seed story as before the restart.
         let v = info_view_stock(&m, at).unwrap();
@@ -1254,7 +1253,6 @@ i/Esc back  ? help  q quit",
                     trigger_label: "interval 30s".into(),
                     trigger_detail: "interval · every 30s".into(),
                     group: "ops".into(),
-                    icon: "🔹".into(),
                     queue: lane.to_owned(),
                     queue_priority: priority.to_owned(),
                     queue_capacity: capacity,

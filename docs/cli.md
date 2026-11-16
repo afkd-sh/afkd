@@ -561,7 +561,7 @@ It takes an IPv4 or IPv6 address (bracket a v6 that carries a port,
 pointing at the target spelling.
 
 `q` detaches and leaves the daemon running. Exits `1` if no daemon is reachable.
-Every key, the icon ladder and the run view are in
+Every key, the mark ladder and the run view are in
 [The afkd top dashboard](#the-afkd-top-dashboard) below.
 
 ### The control verbs — drive a daemon from a script
@@ -1796,11 +1796,11 @@ A service in `package main` renders at the top level of the tree, in no bucket;
 `h` / `l` are inert on it — it has no group to fold — but `Enter` / `Space` still
 peeks it, exactly like a grouped service.
 
-A default-icon service's mark carries two cues, health × activity. It **fills** (`◇` →
+A service's mark carries two cues, health × activity. It **fills** (`◇` →
 `◆`) while the service is executing its own code — `on_start` (arming), a run, or
 `on_stop` — and empties again when parked; it turns **red** while the service has had a
 failed run **or** crashed since it started, clearing when the fault does — the fail
-counter resets and the crash re-arms on restart. So the leftmost icon strip alone answers
+counter resets and the crash re-arms on restart. So the leftmost mark strip alone answers
 "is anything running?" and "is anything in trouble?": `◇` parked, `◆` executing, either
 one red while troubled. A crash is terminal (never executing), so it only ever shows a red
 `◇`. A **stopped** service leaves the diamonds entirely and shows a faint `▫`, so the strip
@@ -1810,7 +1810,7 @@ draining one is still executing, so it keeps `◆` until the drain ends. The mar
 same one-cell glyphs at every colour depth. At 16 colours a clean mark is cyan, a troubled
 one bold red and a stopped one dim gray; on a 24-bit terminal the parked `◇` is a deep blue
 and the marks drop the weight; under `NO_COLOR` a troubled mark is bold and a stopped one
-dim. A custom `icon` is left as chosen — never recolored or resized.
+dim.
 
 `Queued` is a run waiting at its lane's door, or a run already running whose
 `with queue(…)` block waits for a place on a lane: its run clock keeps counting, its `i`

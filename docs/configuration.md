@@ -714,7 +714,6 @@ plugin's, may declare one:
 | `keep_runs`    | `always` or `on_fail`                  | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
 | `stop_on_fail` | `bool`                                 | `false`                  | stop the service after its first faulted run |
 | `instances`    | `int` 1 to 10, or `auto`               | `1`                      | copies of the service ([below](#instances)) |
-| `icon`         | `str`                                  | 🔹                       | at most 8 display cells |
 | `description`  | `str`                                  | none                     | 1 to 200 characters, no control characters |
 
 Every other key belongs to the trigger kind in the header ([Triggers](#triggers)), and an
@@ -730,18 +729,10 @@ started with `s`.
 it again with `s`. It covers runs only: a faulted `on_start` already stops the service, and
 a faulted `on_stop` is logged and ignored.
 
-`icon` sets the service's `afkd top` icon, rendered `<icon> <name>`. Omitted, it is 🔹,
-which `afkd top` draws as a one-cell mark: `◇` parked, `◆` while it runs code, either one
-red (bold, under `NO_COLOR`) while the service has had a failed run or crashed since it
-started, and a faint `▫` while it is stopped; a custom icon is left alone. It is any string, measured with
-`unicode-width`, and a value with a control character, measuring zero cells or wider than 8
-is an error. A **VS16** glyph (`⚙️`) is pinned to its measured width; a terminal that
-ignores VS16 paints one cell where afkd reserved two, and ink can linger in the second.
-
 `description` says what the service is **for**, in one sentence. It is shown as the
 full-width `About` band at the top of the service's info page in `afkd top` (`i` from the
-list), wrapped to at most two rows. Like `icon` it is cosmetic: editing either and reloading
-repaints the card with no restart asked for.
+list), wrapped to at most two rows. It is cosmetic: editing it and reloading repaints the
+card with no restart asked for.
 
 ### Lifecycle
 
@@ -1670,7 +1661,7 @@ selfdev/selfdev.afk:112:5: error: unknown name "buidler"
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
 | procs | a path that ends neither on its value nor on `return`, a last line that gives nothing in a proc with `-> T`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, an expression statement that is not a call |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
-| services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
+| services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
 | agents | the retired `agent(kind) { … }` form, an argument invalid for the kind, `session=.per_item` under a trigger that claims nothing, a field the kind's agent lacks, a field read off a call's result |
 
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `afkd.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a declared service or lane written by its name where a daemon call takes it as a string, a literal service or lane name the config does not declare, `self` with a `daemon`, a literal `afkd.connect` endpoint that is not a `host[:port]`, a handle of the wrong type, a proc taking an `afkd.Run` called from `on_start proc()` or `on_stop proc()` |

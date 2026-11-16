@@ -1549,7 +1549,7 @@ rather than refused.
 
 <!-- example: control-transcript -->
 ```text
-← {"type":"meta","meta":"snapshot","services":[{"name":"intake","state":"armed","trigger_label":"@local/inbox.inbox","trigger_detail":"@local/inbox.inbox","confined":false,"busy_ms":0,"group":"","icon":"🔹","queue":"","next_ms":3598364}],"uptime_ms":1656}
+← {"type":"meta","meta":"snapshot","services":[{"name":"intake","state":"armed","trigger_label":"@local/inbox.inbox","trigger_detail":"@local/inbox.inbox","confined":false,"busy_ms":0,"group":"","queue":"","next_ms":3598364}],"uptime_ms":1656}
 → {"type": "command", "command": "run", "service": "intake"}
 ← {"type":"meta","meta":"host_load","cpu_pct":1,"mem_used":1811746816,"mem_total":34359738368,"rx_bps":6634,"tx_bps":49652}
 ← {"type":"event","event":"run_started","service":"intake"}

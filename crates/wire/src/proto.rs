@@ -653,9 +653,6 @@ pub struct ServiceState {
     /// The service's dashboard group, its namespace; empty at the top level.
     #[serde(default)]
     pub group: String,
-    /// The service's `afkd top` icon; empty falls back to 🔹 at render.
-    #[serde(default)]
-    pub icon: String,
     /// The service's `description`, the info page's `About` band, or `""`.
     #[serde(default)]
     pub description: String,
@@ -1131,7 +1128,7 @@ mod tests {
         // catch-all and ignores it — the rows of
         // `every_unknown_spelling_decodes_to_its_catch_all`), and `PROTO_VERSION` does **not**
         // move. The payloads are the shapes each frame was filed against: packaged and dotted
-        // names, a namespaced pool copy, a wide CJK icon, and a status document that is JSON
+        // names, a namespaced pool copy, a wide CJK group, and a status document that is JSON
         // *inside* JSON, so the escaping is not cosmetic.
         let lane = "ops.媒体-gpu";
         let service = "ops.媒体-nightly";
@@ -1142,14 +1139,13 @@ mod tests {
         let minted = ServiceState {
             trigger_label: "Kanban".to_owned(),
             trigger_detail: "poll 30s".to_owned(),
-            icon: "🈶".to_owned(),
             group: "媒体".to_owned(),
             is_poller: true,
             ..bare
         };
         let document = r#"{"pid":8123,"config_path":"/h/.config/afkd/afkd.conf","started_ms":1756900000000,"updated_ms":1756908000000,"exited_ms":null,"exit_reason":null,"services":[{"name":"lunchbox.develop","state":"busy","runs":12,"failures":0,"errors":0,"breadcrumb":"claim card · München","last_error":null,"last_run":null,"tokens":184320,"turns":9,"cost":4.02,"busy_ms":2463000,"run_started_ms":1756907000000},{"name":"noodles.discuss","state":"idle","runs":3,"failures":1,"errors":0,"breadcrumb":null,"last_error":"run_cmd `sh -c \"echo \\\"boom\\\"\"` failed","last_run":{"at_ms":1756907992000,"outcome":"ok","duration_ms":372000},"tokens":0,"turns":0,"cost":0.92,"busy_ms":372000,"run_started_ms":null}]}"#;
         let reloaded = "config reloaded (1 change(s) applied)";
-        let spawned = r#"{"type":"meta","meta":"spawned","service":{"name":"媒体.ingest.1","state":"starting","trigger_label":"Kanban","trigger_detail":"poll 30s","trigger_fields":[],"confined":false,"busy_ms":0,"group":"媒体","icon":"🈶","description":"","queue":"","queue_priority":"","orphan":false,"stale":false,"is_poller":true,"tokens":0,"cost":0.0,"turns":0,"poisoned":false,"faulted_since_arm":false,"runs_total":0,"run_failures_total":0,"run_time_total_ms":0,"ok_run_time_total_ms":0},"order":["媒体.ingest","媒体.ingest.1","zulu"]}"#;
+        let spawned = r#"{"type":"meta","meta":"spawned","service":{"name":"媒体.ingest.1","state":"starting","trigger_label":"Kanban","trigger_detail":"poll 30s","trigger_fields":[],"confined":false,"busy_ms":0,"group":"媒体","description":"","queue":"","queue_priority":"","orphan":false,"stale":false,"is_poller":true,"tokens":0,"cost":0.0,"turns":0,"poisoned":false,"faulted_since_arm":false,"runs_total":0,"run_failures_total":0,"run_time_total_ms":0,"ok_run_time_total_ms":0},"order":["媒体.ingest","媒体.ingest.1","zulu"]}"#;
         for (label, frame, pinned) in [
             (
                 "the drain announcement",
@@ -1628,7 +1624,6 @@ mod tests {
             confined: false,
             busy_ms: 0,
             group: String::new(),
-            icon: String::new(),
             description: String::new(),
             queue: queue.into(),
             queue_priority: "high".into(),
@@ -1715,7 +1710,7 @@ mod tests {
         // `busy_ms` beside them, so no reader can confuse a cumulative with the current
         // run's elapsed. A lane-less service still spells `"queue":""` and
         // `"queue_priority":""`, as an undescribed one spells `"description":""` (the
-        // `group`/`icon` posture: no `skip_serializing_if`): spelling the key rather than
+        // `group` posture: no `skip_serializing_if`): spelling the key rather than
         // omitting it is what keeps `#[serde(default)]` purely additive, so `PROTO_VERSION`
         // stands still (ADR-0060 §3). The level sits directly after the lane it qualifies.
         // The lane's **capacity**, the next run, the idle-since, the state age and the drain
@@ -1731,7 +1726,6 @@ mod tests {
             confined: true,
             busy_ms: 4200,
             group: "web.conf".into(),
-            icon: "🔹".into(),
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
@@ -1762,7 +1756,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","description":"","queue":"","queue_priority":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"faulted_since_arm":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","description":"","queue":"","queue_priority":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false,"faulted_since_arm":false,"runs_total":41,"run_failures_total":3,"run_time_total_ms":9512000,"ok_run_time_total_ms":8930000}],"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1981,7 +1975,6 @@ mod tests {
                     confined: false,
                     busy_ms: 0,
                     group: String::new(),
-                    icon: String::new(),
                     description: String::new(),
                     queue: String::new(),
                     queue_priority: String::new(),

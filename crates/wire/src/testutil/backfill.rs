@@ -37,7 +37,6 @@ pub fn service_state(service: &str, busy_ms: u64) -> ServiceState {
         confined: false,
         busy_ms,
         group: String::new(),
-        icon: String::new(),
         description: String::new(),
         queue: String::new(),
         queue_priority: String::new(),

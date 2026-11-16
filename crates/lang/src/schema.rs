@@ -22,8 +22,6 @@ use crate::suggest::{boolean_spelling, nearest, null_word, snippet, NO_NULL};
 use crate::triggers::{DAY_CLASS_TOKENS, EVENT_TOKENS, ORDINAL_TOKENS, WEEKDAY_TOKENS};
 use crate::types::{with_article, Type, INTERPOLATES_HINT};
 
-/// The widest `icon`, in display cells (§12.1).
-pub const MAX_ICON_WIDTH: usize = 8;
 /// The longest `description`, in characters (§12.1).
 pub const MAX_DESCRIPTION_LEN: usize = 200;
 /// A webhook `secret` shorter than this warns (§13.6).
@@ -638,7 +636,6 @@ pub fn service_reserved() -> Schema {
             ),
         )
         .default(Value::Int(1)),
-        Key::new("icon", ValueType::string()).default(str_value("🔹")),
         Key::new("description", ValueType::string()),
     ])
 }

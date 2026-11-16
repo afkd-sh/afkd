@@ -27,7 +27,7 @@ use crate::resolve::{flatten, member_key, Resolved, Target};
 use crate::schema::{
     self, check_body, check_file, listed_scratch, BodySite, Key, KindSchema, MapKeys, Schema,
     Schemas, SettingsCx, SlotParam, SlotSig, Timing, ValueType, MAX_DESCRIPTION_LEN,
-    MAX_ICON_WIDTH, MIN_SECRET_LEN,
+    MIN_SECRET_LEN,
 };
 use crate::settings::{SettingsEntry, SettingsTree};
 use crate::suggest::nearest;
@@ -1233,11 +1233,6 @@ impl<'a> Checker<'a> {
                 self.description(sc, description.span, &text);
             }
         }
-        if let Some(icon) = expr_of(&set, "icon") {
-            if let Some(Value::Str(text)) = self.load_value(sc, icon) {
-                self.icon(sc, icon.span, &text);
-            }
-        }
         if let Some(instances) = expr_of(&set, "instances").filter(|e| is_word(e, "auto")) {
             self.auto_instances(
                 sc,
@@ -1341,31 +1336,6 @@ impl<'a> Checker<'a> {
                 ),
             )
             .hint("remove it: a description is one line of text")
-        } else {
-            return;
-        };
-        self.push(sc.file, diag);
-    }
-
-    /// §12.1: 1 to 8 display cells, none of them a control character.
-    fn icon(&mut self, sc: &Scope<'a>, span: Span, text: &str) {
-        use unicode_width::UnicodeWidthStr;
-        let diag = if text.is_empty() {
-            Diagnostic::error(span, "icon is empty")
-                .hint("write an emoji or a short word, or drop the setting")
-        } else if let Some(c) = text.chars().find(|c| c.is_control()) {
-            Diagnostic::error(
-                span,
-                format!("icon holds the control character {}", c.escape_debug()),
-            )
-        } else if text.width() > MAX_ICON_WIDTH {
-            Diagnostic::error(
-                span,
-                format!(
-                    "icon is {} cells wide, over the {MAX_ICON_WIDTH} allowed",
-                    text.width()
-                ),
-            )
         } else {
             return;
         };

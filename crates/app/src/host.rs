@@ -643,7 +643,6 @@ impl SocketHost {
                     entry.trigger_fields = svc.trigger_fields;
                     entry.confined = svc.confined;
                     entry.group = svc.group;
-                    entry.icon = svc.icon;
                     entry.description = svc.description;
                     entry.queue = svc.queue;
                     entry.queue_priority = svc.queue_priority;
@@ -2240,7 +2239,6 @@ mod tests {
             confined: false,
             busy_ms: 0,
             group: String::new(),
-            icon: String::new(),
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
@@ -3195,10 +3193,10 @@ mod tests {
             // this word, so a merge that dropped it would leave a late attach reading the
             // level the service booted at while the daemon has already re-ranked the lane.
             web.queue_priority = "low".into();
-            // And the boot-seed icon — the default a service that names none is seeded with.
-            // A recolour is the *only* thing a cosmetic-only reload changes, so a merge that
-            // dropped this field would leave a late attach reading the old glyph forever.
-            web.icon = "🔹".into();
+            // And the boot-seed description. A re-wording is the only thing a cosmetic-only
+            // reload changes, so a merge that dropped this field would leave a late attach
+            // reading the old sentence forever.
+            web.description = "the boot sentence".into();
         }
 
         let changed = ServiceState {
@@ -3211,8 +3209,7 @@ mod tests {
             confined: true,
             busy_ms: 0,
             group: "new".into(),
-            icon: "🚀".into(),
-            description: String::new(),
+            description: "a new sentence".into(),
             queue: "ops.heavy".into(),
             queue_priority: "high".into(),
             queue_capacity: None,
@@ -3276,9 +3273,9 @@ mod tests {
         );
         assert!(web.confined, "the new sandbox flag merged in");
         assert_eq!(
-            web.icon, "🚀",
-            "the new icon merged onto the durable entry — a late attach draws the glyph the \
-             reload repainted, not the boot seed's default"
+            web.description, "a new sentence",
+            "the new description merged onto the durable entry — a late attach reads the \
+             sentence the reload re-worded, not the boot seed's"
         );
         assert_eq!(
             web.queue, "ops.heavy",
@@ -3315,7 +3312,6 @@ mod tests {
             confined: true,
             busy_ms: 0,
             group: "lunchbox".into(),
-            icon: String::new(),
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
@@ -3721,8 +3717,10 @@ mod tests {
             .find(|s| s.name == "older.chore_backup")
             .expect("the parked service keeps its card");
         assert_eq!(entry.state, "stopped", "…settled, not removed");
-        assert_eq!(entry.icon, "🔹", "…with its seed metadata intact");
-        assert_eq!(entry.trigger_label, "Daily");
+        assert_eq!(
+            entry.trigger_label, "Daily",
+            "…with its seed metadata intact"
+        );
         drop(inner);
         drop(fx);
     }
@@ -4479,7 +4477,6 @@ mod tests {
                 confined: false,
                 busy_ms: 0,
                 group: String::new(),
-                icon: String::new(),
                 description: String::new(),
                 queue: String::new(),
                 queue_priority: String::new(),

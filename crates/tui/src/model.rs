@@ -253,8 +253,6 @@ pub struct CardModel {
     pub confined: bool,
     /// The service's namespace; empty for a bare service, shown at the top level.
     pub group: String,
-    /// The service's icon; empty until stamped, rendered as its mark.
-    pub icon: String,
     /// The service's own sentence for the info view's `About` band; empty draws none.
     pub description: String,
     /// The service's `queue NAME` lane, by its canonical name; empty for none.
@@ -399,7 +397,6 @@ impl CardModel {
             trigger_fields,
             confined,
             group,
-            icon,
             description,
             queue,
             queue_priority,
@@ -411,7 +408,6 @@ impl CardModel {
         self.trigger_fields = trigger_fields;
         self.confined = confined;
         self.group = group;
-        self.icon = icon;
         self.description = description;
         self.queue = queue;
         self.queue_priority = queue_priority;
@@ -430,7 +426,6 @@ impl CardModel {
             trigger_fields: Vec::new(),
             confined,
             group: String::new(),
-            icon: String::new(),
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
@@ -479,8 +474,8 @@ impl CardModel {
     }
 
     /// Whether the service is executing its own code right now, `init`, a run or its cleanup,
-    /// which fills the default icon's diamond, `◆`. The run clause is the same one the
-    /// `Liveness` cell reads, so the icon and the `▶ Busy` badge share one truth. Reading only
+    /// which fills the mark's diamond, `◆`. The run clause is the same one the
+    /// `Liveness` cell reads, so the mark and the `▶ Busy` badge share one truth. Reading only
     /// the badge and `in_flight_since`, it cannot flicker between workflow steps.
     pub(crate) fn is_executing(&self) -> bool {
         matches!(self.badge, Badge::Starting | Badge::Stopping) || self.in_flight_since.is_some()
@@ -623,8 +618,6 @@ pub enum VisibleRow<'a> {
         depth: usize,
         /// Whether the parent is its own parent's last visible child, which drops the `│`.
         last: bool,
-        /// The parent's measured icon width, so the peek's `▏` bar descends from its icon.
-        icon_width: usize,
     },
     /// The non-selectable blank row above the `Queues` header, only when a tree row precedes
     /// it: without it the bold `Queues` word reads as one more tree row.
@@ -1892,15 +1885,11 @@ impl DashboardModel {
         if !self.ui.is_peeked(&card.name) {
             return;
         }
-        // Measured once, off the icon the row draws, so every peek line reserves the
-        // same icon width as the row above it.
-        let icon_width = unicode_width::UnicodeWidthStr::width(crate::layout::card_icon(card));
         if card.peek.is_empty() {
             rows.push(VisibleRow::Peek {
                 line: None,
                 depth,
                 last,
-                icon_width,
             });
         } else {
             for line in &card.peek {
@@ -1908,7 +1897,6 @@ impl DashboardModel {
                     line: Some(line),
                     depth,
                     last,
-                    icon_width,
                 });
             }
         }
@@ -3047,7 +3035,7 @@ impl DashboardModel {
                     // Name the lane on a husk entry the seed never saw. The level is config
                     // metadata, so a husk's `Queue` row shows the bare lane.
                     card.queue = queue;
-                    // Nothing else: `in_flight_since` stays `None`, so the icon stays small and
+                    // Nothing else: `in_flight_since` stays `None`, so the mark stays small and
                     // the drain count never counts a card burning nothing.
                     card.enter(Badge::Queued, at);
                 }
@@ -3254,7 +3242,7 @@ impl DashboardModel {
                 self.cards.push(card);
             }
             ServiceEvent::Changed { service, spec } => {
-                // Only the config-derived metadata, all cosmetic, so a regroup or recolour
+                // Only the config-derived metadata, all cosmetic, so a regroup or re-wording
                 // repaints in place; the live state is untouched.
                 if let Some(card) = self.card_mut(&service) {
                     card.set_spec(spec);
@@ -5058,7 +5046,6 @@ mod tests {
                     trigger_detail: "interval · every 5s".into(),
                     confined: true,
                     group: "grp".into(),
-                    icon: "📁".into(),
                     ..ServiceSpec::default()
                 },
             },
@@ -5069,10 +5056,7 @@ mod tests {
             (c.badge, c.trigger_label.as_str(), c.trigger_detail.as_str()),
             (Badge::Stopped, "interval 5s", "interval · every 5s")
         );
-        assert_eq!(
-            (c.confined, c.group.as_str(), c.icon.as_str()),
-            (true, "grp", "📁")
-        );
+        assert_eq!((c.confined, c.group.as_str()), (true, "grp"));
 
         // A log line for a service never seeded is dropped too.
         m.apply_log(log_line("ghost", "x"));
@@ -5332,7 +5316,7 @@ mod tests {
                     trigger_detail: "interval · every 2h".into(),
                     confined: true,
                     group: "new".into(),
-                    icon: "🚀".into(),
+                    description: "a new sentence".into(),
                     ..ServiceSpec::default()
                 },
             },
@@ -5341,7 +5325,10 @@ mod tests {
 
         let c = card(&m, "svc");
         assert_eq!(c.group, "new", "the card moved to its new group");
-        assert_eq!(c.icon, "🚀", "the recolour overwrote the icon in place");
+        assert_eq!(
+            c.description, "a new sentence",
+            "the re-wording overwrote the sentence in place"
+        );
         assert_eq!(c.trigger_label, "interval 2h", "the fresh label landed");
         assert_eq!(c.trigger_detail, "interval · every 2h");
         assert!(c.confined, "the fresh sandbox flag landed");
@@ -5576,7 +5563,7 @@ mod tests {
         // row must never blink back through `Idle` between the two — `Queued` hands
         // directly to `Checking`, each dwell anchored where its own state began — and
         // neither may start a run clock: `in_flight_since` stays `None` throughout, so the
-        // icon strip keeps the outline ◇ and the header's `(n busy)` counts nothing.
+        // mark strip keeps the outline ◇ and the header's `(n busy)` counts nothing.
         let mut m = model();
         let t0 = m.started;
         m.apply(
@@ -9106,9 +9093,9 @@ mod tests {
 
     #[test]
     fn is_executing_means_running_service_code_not_merely_alive() {
-        // The icon-activity predicate (`card_icon` fills the default diamond while this holds):
-        // filled means service code is running now (init/run/cleanup), never just a non-terminal
-        // badge. Walk every state and pin the activity axis the icon draws from.
+        // The mark-activity predicate (`card_mark` fills the diamond while this holds): filled
+        // means service code is running now (init/run/cleanup), never just a non-terminal
+        // badge. Walk every state and pin the activity axis the mark draws from.
 
         // `Starting` — its `init` executes — is filled without any run clock yet.
         let mut c = CardModel::seed("svc", "manual", false);

@@ -1,8 +1,7 @@
 // case: check
 // spec: 12, 12.1, 12.2, 12.4
 // §12's nightly service: trigger settings, then every service setting, then its three
-// code slots; `keep_runs on_fail`, `stop_on_fail`, an icon and a description beside
-// them.
+// code slots; `keep_runs on_fail`, `stop_on_fail` and a description beside them.
 import "afkd"; import "svc:daily"; import "std:fs"
 
 REPO :: "/home/user/Projects/webshop"
@@ -28,7 +27,6 @@ nightly :: service(daily) {
   keep_runs    on_fail
   stop_on_fail true
   instances    1
-  icon         "🌙"
   description  "the nightly ship — 夜間 ✓"
   env {
     LOG_LEVEL:      "info",

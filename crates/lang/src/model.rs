@@ -187,10 +187,6 @@ impl std::fmt::Debug for EnvBinding {
     }
 }
 
-/// The default service icon: 🔹 (U+1F539), inherently emoji with no VS16, so always two
-/// cells. The tui layout mirrors it rather than share a crate for one literal.
-pub(crate) const DEFAULT_ICON: &str = "🔹";
-
 /// A service: a working location, a [`Trigger`], and its code slots: `init` once at
 /// start, the run body each run, `cleanup` once at stop, and the trigger's hooks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,11 +238,8 @@ pub struct Service {
     /// of the qualified identity, so re-namespacing a running service orphans it and adds a
     /// new one rather than marking it stale.
     pub group: String,
-    /// The service's `afkd top` icon; defaults to 🔹. Cosmetic, not identity: a reload that
-    /// changes it repaints the card without restaging.
-    pub icon: String,
     /// The service's own sentence, the `About` band of its info page; empty for none.
-    /// Cosmetic, like [`Self::icon`].
+    /// Cosmetic, not identity: a reload that changes it repaints the card without restaging.
     pub description: String,
     /// The elastic pool this service is copy 0 of (`instances auto`), or `None`; a fixed
     /// count expands at load and leaves nothing here. The one leak of `instances` past

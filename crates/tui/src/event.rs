@@ -220,8 +220,6 @@ pub struct ServiceSpec {
     /// The dashboard group. The real group, not `""`, keeps a reload-added service under
     /// its true header.
     pub group: String,
-    /// The service icon; empty for the 🔹 default.
-    pub icon: String,
     /// The service's own sentence, the info view's `About` band; empty draws none.
     pub description: String,
     /// The resolved `queue NAME` lane; empty renders no `Queue` row.

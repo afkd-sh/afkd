@@ -152,7 +152,6 @@ pub(crate) fn fold_row(row: &mut CardModel, members: &[&CardModel]) {
     row.trigger_fields.clone_from(&anchor.trigger_fields);
     row.confined = anchor.confined;
     row.group.clone_from(&anchor.group);
-    row.icon.clone_from(&anchor.icon);
     row.description.clone_from(&anchor.description);
     row.queue.clone_from(&anchor.queue);
     row.queue_priority.clone_from(&anchor.queue_priority);

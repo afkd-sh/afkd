@@ -952,7 +952,7 @@ mod tests {
         assert_eq!(wrap_hints(&prompt, 8), vec![prompt.clone()]);
 
         // Gluing is a `Bare` contract, not a footer one: an adversarial leading atom (a
-        // wide-glyph icon, a non-ASCII namespaced name) rides the key after it as one unbroken
+        // wide glyph, a non-ASCII namespaced name) rides the key after it as one unbroken
         // run, a trailing one (the `(esc)` affordance) stays welded to the key before it, and
         // no hint is dropped or split in between.
         let leading = Hint::bare("🚀 lunchbox.stäubchen-north · ");

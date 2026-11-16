@@ -3001,23 +3001,6 @@ fn cases() -> Vec<Case> {
             "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  description \"builds\\tand ships ✓\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
-            "settings/icon_empty",
-            "icon is empty",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  icon \"\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
-        ),
-        main_case(
-            "settings/icon_control_character",
-            "icon holds the control character",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  icon \"\\t🚀\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
-        )
-        .bare("the message names the character to remove"),
-        main_case(
-            "settings/icon_too_wide",
-            "cells wide, over the 8 allowed",
-            "import \"afkd\"; import \"svc:manual\"\nsite :: service(manual) {\n  icon \"🚀🚀🚀🚀🚀\"\n  on_run proc(run: afkd.Run) {\n    $ make\n  }\n}\n",
-        )
-        .bare("the message names the limit"),
-        main_case(
             "settings/listen_needs_a_password",
             "listen needs a password",
             "daemon {\n  listen \"0.0.0.0:8788\"\n}\n",
@@ -3552,7 +3535,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 459;
+const SITES: usize = 456;
 
 #[test]
 fn the_catalogue_covers_every_site() {

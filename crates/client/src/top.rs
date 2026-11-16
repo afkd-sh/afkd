@@ -704,7 +704,6 @@ macro_rules! card_event {
                 trigger_fields: svc.trigger_fields,
                 confined: svc.confined,
                 group: svc.group,
-                icon: svc.icon,
                 description: svc.description,
                 queue: svc.queue,
                 queue_priority: svc.queue_priority,
@@ -1477,7 +1476,6 @@ pub(crate) fn seed_from_snapshot(
             card.trigger_detail.clone_from(&svc.trigger_detail);
             card.trigger_fields.clone_from(&svc.trigger_fields);
             card.group.clone_from(&svc.group);
-            card.icon.clone_from(&svc.icon);
             card.description.clone_from(&svc.description);
             card.queue.clone_from(&svc.queue);
             // The level and the live capacity, so a client attaching after somebody's `+`
@@ -1738,7 +1736,6 @@ mod tests {
             confined: false,
             busy_ms: 0,
             group: "web.conf".into(),
-            icon: String::new(),
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
@@ -1886,7 +1883,7 @@ mod tests {
                     trigger_detail: "interval · every 1h".into(),
                     confined: true,
                     group: "fresh.conf".into(),
-                    icon: "📁".into(),
+                    description: "fresh — 新しい".into(),
                     queue: "fresh.lane".into(),
                     queue_priority: "normal".into(),
                     ..seed_service()
@@ -1897,7 +1894,7 @@ mod tests {
                     trigger_detail: "interval · every 45m".into(),
                     confined: true,
                     group: "new".into(),
-                    icon: "🎯".into(),
+                    description: "web — 改名".into(),
                     queue: "ops.heavy".into(),
                     queue_priority: "high".into(),
                     ..seed_service()
@@ -1925,8 +1922,8 @@ mod tests {
                 .clone()
         };
         // The added service is a full card, not a blank husk: its group (never hoisted to
-        // the top level, ADR-0066 amendment), icon and lane crossed the `Added` seam — a lane
-        // *distinct* from the changed service's below, so a copy-paste between the two
+        // the top level, ADR-0066 amendment), description and lane crossed the `Added` seam —
+        // a lane *distinct* from the changed service's below, so a copy-paste between the two
         // `Meta::Reloaded` loops fails here rather than passing.
         let fresh = card_of(&model, "fresh");
         assert_eq!(
@@ -1935,7 +1932,7 @@ mod tests {
                 fresh.trigger_detail.as_str(),
                 fresh.confined,
                 fresh.group.as_str(),
-                fresh.icon.as_str(),
+                fresh.description.as_str(),
                 fresh.queue.as_str(),
                 fresh.queue_priority.as_str(),
             ),
@@ -1944,7 +1941,7 @@ mod tests {
                 "interval · every 1h",
                 true,
                 "fresh.conf",
-                "📁",
+                "fresh — 新しい",
                 "fresh.lane",
                 "normal",
             ),
@@ -1959,7 +1956,7 @@ mod tests {
                 web.trigger_detail.as_str(),
                 web.confined,
                 web.group.as_str(),
-                web.icon.as_str(),
+                web.description.as_str(),
                 web.queue.as_str(),
                 web.queue_priority.as_str(),
             ),
@@ -1968,7 +1965,7 @@ mod tests {
                 "interval · every 45m",
                 true,
                 "new",
-                "🎯",
+                "web — 改名",
                 "ops.heavy",
                 "high",
             ),
@@ -3179,7 +3176,6 @@ mod tests {
                 name: "web".into(),
                 state: "stopped".into(),
                 confined: true,
-                icon: "🚀".into(),
                 queue: "ops.heavy".into(),
                 queue_priority: "high".into(),
                 tokens: 20_000,
@@ -3257,7 +3253,6 @@ mod tests {
                 web.trigger_detail.as_str(),
                 web.confined,
                 web.group.as_str(),
-                web.icon.as_str(),
                 web.queue.as_str(),
                 web.queue_priority.as_str(),
                 web.badge,
@@ -3271,7 +3266,6 @@ mod tests {
                 "interval · every 30s",
                 true,
                 "web.conf",
-                "🚀",
                 "ops.heavy",
                 "high",
                 Badge::Stopped,

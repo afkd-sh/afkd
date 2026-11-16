@@ -30,7 +30,6 @@ Each entry in `services` carries the whole row the page draws:
 |---|---|
 | `name` | the service's fully-qualified name, namespace included |
 | `group` | the namespace alone, or empty for an ungrouped service |
-| `icon` | the glyph the config gave it, or empty |
 | `state` | the coarse word below |
 | `trigger_label` | what runs it, as `afkd top` spells it |
 | `queue` | the queue cell — empty when nothing is waiting |
