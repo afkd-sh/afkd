@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::logclock::LogClock;
 use crate::logtext::{is_format_char, sanitize_console_bytes};
+use crate::secret::Mask;
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceSink};
 
@@ -87,6 +88,57 @@ impl LogSink for StdioSink {
 #[must_use]
 pub fn stdio_sink() -> Arc<dyn LogSink> {
     Arc::new(StdioSink)
+}
+
+/// A sink that shows every secret its run's [`Mask`] holds as `***` before a line reaches
+/// the sink it wraps, whatever stream or tag the line carries (lang-v2 §16.3).
+pub struct MaskedSink {
+    inner: Arc<dyn LogSink>,
+    mask: Mask,
+}
+
+impl MaskedSink {
+    /// `inner`, its lines masked through `mask`, which may learn more secrets later.
+    #[must_use]
+    pub fn new(inner: Arc<dyn LogSink>, mask: Mask) -> Self {
+        Self { inner, mask }
+    }
+
+    /// `inner` wrapped in a masked sink over `mask`, as the `Arc` a context carries.
+    #[must_use]
+    pub fn over(inner: &Arc<dyn LogSink>, mask: &Mask) -> Arc<dyn LogSink> {
+        Arc::new(Self::new(Arc::clone(inner), mask.clone()))
+    }
+}
+
+impl std::fmt::Debug for MaskedSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MaskedSink")
+            .field("inner", &"<log-sink>")
+            .field("mask", &self.mask)
+            .finish()
+    }
+}
+
+impl LogSink for MaskedSink {
+    fn write_line(&self, stream: LogStream, line: &[u8]) {
+        self.inner.write_line(stream, &self.mask.mask_bytes(line));
+    }
+
+    fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
+        self.inner
+            .write_line_tagged(stream, &self.mask.mask_bytes(line), node);
+    }
+
+    fn try_write_line_tagged(
+        &self,
+        stream: LogStream,
+        line: &[u8],
+        node: Option<u64>,
+    ) -> std::io::Result<()> {
+        self.inner
+            .try_write_line_tagged(stream, &self.mask.mask_bytes(line), node)
+    }
 }
 
 /// A structured sink (ADR-0059): one JSON object per line, `{"ts","service","stream",
@@ -962,6 +1014,39 @@ mod tests {
                 b"[svc] tool result: 167-a\n".to_vec(),
                 b"[svc] 168-b\n".to_vec(),
                 b"[svc] 169-c\n".to_vec(),
+            ]
+        );
+    }
+
+    /// A masked sink shows every secret its mask holds as `***`, one registered after the
+    /// sink was made too, on each of the three ways a line reaches a sink, keeping its stream
+    /// and node; a line holding no secret passes byte for byte, a non-UTF-8 one included.
+    #[test]
+    fn a_masked_sink_hides_each_secret_on_every_path_a_line_takes() {
+        let rec = RecordingSink::shared();
+        let mask = Mask::default();
+        mask.add("tok-一");
+        let sink = MaskedSink::over(&(Arc::clone(&rec) as Arc<dyn LogSink>), &mask);
+        sink.write_line(LogStream::Stdout, "[svc] using tok-一\n".as_bytes());
+        mask.add("late-秘密");
+        sink.write_line_tagged(
+            LogStream::Stderr,
+            "[svc] late-秘密 then tok-一\n".as_bytes(),
+            Some(7),
+        );
+        sink.try_write_line_tagged(LogStream::Stderr, b"[svc] \xff plain\n", Some(8))
+            .expect("the recording sink takes every line");
+        let records: Vec<(LogStream, Vec<u8>, Option<u64>)> = rec
+            .records()
+            .into_iter()
+            .map(|r| (r.stream, r.line, r.node))
+            .collect();
+        assert_eq!(
+            records,
+            [
+                (LogStream::Stdout, b"[svc] using ***\n".to_vec(), None),
+                (LogStream::Stderr, b"[svc] *** then ***\n".to_vec(), Some(7)),
+                (LogStream::Stderr, b"[svc] \xff plain\n".to_vec(), Some(8)),
             ]
         );
     }

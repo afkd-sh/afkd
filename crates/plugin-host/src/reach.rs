@@ -146,11 +146,16 @@ fn stmt_refs(
             target,
             op: _,
             value,
+            secret: _,
         } => {
             expr_refs(target, config, refs, seen_workflows);
             expr_refs(value, config, refs, seen_workflows);
         }
-        ir::StmtKind::AssignMany { targets, value } => {
+        ir::StmtKind::AssignMany {
+            targets,
+            value,
+            secret: _,
+        } => {
             for target in targets.iter().flatten() {
                 expr_refs(target, config, refs, seen_workflows);
             }
@@ -267,6 +272,7 @@ fn expr_refs(
         // A local's binding site is walked.
         ir::Expr::Local(_) | ir::Expr::SelfRef => {}
         ir::Expr::EnvGet(inner)
+        | ir::Expr::Secret(inner)
         | ir::Expr::Ok(inner)
         | ir::Expr::Err(inner)
         | ir::Expr::JsonDecode {

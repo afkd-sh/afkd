@@ -1,0 +1,13 @@
+// case: check
+// spec: 16.4, 16.3
+// A provider's config setting may be one of the plugin's own enums: its settings file writes
+// the member bare, as a service writes a kind's enum setting.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.create(tracker.Workspace{ api_key: "lin_api_夜" }, "nightly — 夜間")
+  }
+}

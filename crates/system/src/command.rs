@@ -13,7 +13,7 @@ use afkd_engine::command::{
     CommandOutcome, CommandRunner, CommandStatus, ShellEnd, ShellOutcome, ShellRequest,
 };
 use afkd_engine::context::RunContext;
-use afkd_engine::log::{stdio_sink, LogSink, LogStream};
+use afkd_engine::log::{stdio_sink, LogSink, LogStream, MaskedSink};
 use afkd_engine::trace::OutSize;
 
 use crate::cgroup::OomKill;
@@ -95,9 +95,14 @@ impl ShellCommandRunner {
     /// Narrates one tagged line into this service's log, through the same prefix and sink as
     /// the child's output, on `Stderr` so it stays distinct from the command's stdout. Two
     /// bounded lines per step cannot flood the ring, and the tag format is shared with the
-    /// interpreter's and the worktree adapter's.
-    fn narrate(&self, tag_label: &str, text: &str) {
-        let line = format!("{} {text}\n", afkd_engine::narrate::tag(tag_label));
+    /// interpreter's and the worktree adapter's. Each secret `ctx`'s run holds shows as
+    /// `***`, though the command itself ran with it.
+    fn narrate(&self, tag_label: &str, text: &str, ctx: &RunContext) {
+        let line = format!(
+            "{} {}\n",
+            afkd_engine::narrate::tag(tag_label),
+            ctx.mask.mask(text)
+        );
         emit_line(
             self.sink.as_ref(),
             self.prefix.as_bytes(),
@@ -260,13 +265,13 @@ impl ShellCommandRunner {
         timeout: Option<Duration>,
     ) -> Awaited {
         let spec = Self::shell_spec(args, ctx, SpawnStdio::PipedStreaming);
-        self.narrate("RUN", &format!("{verb}: {cmd}"));
+        self.narrate("RUN", &format!("{verb}: {cmd}"), ctx);
         let started = std::time::Instant::now();
         // Every ending narrates once, here.
         let finish = |exit: Exit, lines: u64, stdout: Vec<u8>, stderr: Vec<u8>| {
             let elapsed = started.elapsed();
             let (tag, text) = result_narration(verb, cmd, &exit, elapsed);
-            self.narrate(tag, &text);
+            self.narrate(tag, &text, ctx);
             Awaited {
                 exit,
                 elapsed,
@@ -306,10 +311,12 @@ impl ShellCommandRunner {
             }
         };
         let (out_prefix, err_prefix) = (tag(LogStream::Stdout), tag(LogStream::Stderr));
-        // The daemon may have diverted child output away from the narration sink.
-        let child_sink = self.output_sink.as_ref().unwrap_or(&self.sink);
-        let out_sink = Arc::clone(child_sink);
-        let err_sink = Arc::clone(child_sink);
+        // The daemon may have diverted child output away from the narration sink. A secret the
+        // run holds shows as `***` in what the child writes, as in the narration.
+        let child_sink =
+            MaskedSink::over(self.output_sink.as_ref().unwrap_or(&self.sink), &ctx.mask);
+        let out_sink = Arc::clone(&child_sink);
+        let err_sink = child_sink;
         // `ctx.trace_node` is this step's `Cmd` node, so every line is tagged with it.
         let node = ctx.trace_node;
         // A read error ends a drain best-effort, keeping what was already read.
@@ -407,11 +414,11 @@ impl ShellCommandRunner {
                 // graceful quit can stop it last.
                 self.process_groups
                     .mark_detached(ctx.service.as_deref(), pgid);
-                self.narrate("BG", &format!("{verb}: {cmd}"));
+                self.narrate("BG", &format!("{verb}: {cmd}"), ctx);
                 Ok(())
             }
             Err(e) => {
-                self.narrate("ERR", &format!("{verb}: {cmd}"));
+                self.narrate("ERR", &format!("{verb}: {cmd}"), ctx);
                 Err(host_error_text(&e))
             }
         }
@@ -495,7 +502,7 @@ impl CommandRunner for ShellCommandRunner {
             sink.as_ref(),
             &prefix,
             stream,
-            text.as_bytes(),
+            ctx.mask.mask(text).as_bytes(),
             ctx.trace_node,
             !self.untagged,
         )

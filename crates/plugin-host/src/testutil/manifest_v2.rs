@@ -195,9 +195,11 @@ pub fn kanban_fixture(name: &str) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
+    use std::sync::Arc;
+
     use afkd_lang::schema::{
-        CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType, SlotParam,
-        SlotSig, Timing,
+        plugin_enum, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType,
+        SlotParam, SlotSig, StructField, StructSchema, Timing,
     };
     use afkd_lang::types::Type;
     use afkd_lang::{Entries, Float, Schema, Value, ValueType};
@@ -390,6 +392,7 @@ mod tests {
             on_run: passed("card", "Card", Timing::Run),
             claims: true,
             reply: BTreeMap::new(),
+            slot_values: Vec::new(),
         };
         let pr = KindSchema {
             settings: Schema::new(vec![
@@ -405,6 +408,7 @@ mod tests {
             on_run: passed("pr", "Pull_Request", Timing::Run),
             claims: true,
             reply: BTreeMap::new(),
+            slot_values: Vec::new(),
         };
         let fast = KindSchema {
             settings: Schema::new(vec![Key::new(
@@ -417,6 +421,7 @@ mod tests {
                 ("labels".into(), ValueType::list(ValueType::string())),
                 ("tokens".into(), int()),
             ]),
+            slot_values: Vec::new(),
         };
         let expected = PluginSchema {
             main: Some("card".into()),
@@ -474,6 +479,8 @@ mod tests {
                     },
                 ),
             ]),
+            enums: BTreeMap::new(),
+            structs: BTreeMap::new(),
         };
         let read = kanban();
         assert_eq!(read.schema, expected);
@@ -578,12 +585,12 @@ mod tests {
         let shared = |name: &str, first: &str, second: &str| {
             no(&format!(
                 "declares `{name}` as both {first} and {second}; a plugin's kinds, actions, \
-                 withables and handle types share one namespace"
+                 withables, handle types, enums and structs share one namespace"
             ))
         };
         let only_provider = no(
-            "declares kinds, actions, withables or handle types, but its shape is `companion`; \
-             only a `provider` provides them",
+            "declares kinds, actions, withables, handle types, enums or structs, but its shape \
+             is `companion`; only a `provider` provides them",
         );
         let not_pre_or_post = |when: &str| {
             no(&format!(
@@ -781,7 +788,7 @@ mod tests {
                 no("marks both kind `card` and kind `fast` main; a plugin has at most one main \
                     kind"),
             ),
-            // Kinds, actions, withables and handle types share one namespace.
+            // Kinds, actions, withables, handle types, enums and structs share one namespace.
             (
                 trigger("move_to", "") + &action("move_to", ""),
                 kanban,
@@ -1287,7 +1294,7 @@ mod tests {
         .unwrap_or_else(|problem| panic!("{tables} was refused: {problem}"));
         assert_eq!(
             read.schema.actions["create"].returns,
-            Some(handle_type("Card"))
+            Some(ParamType::Handle(handle_type("Card")))
         );
         assert_eq!(read.schema.actions["archive"].returns, None);
         assert_eq!(
@@ -1785,5 +1792,304 @@ mod tests {
         for (params, expected) in cases {
             assert_eq!(problem(&action("move_to", &params)), expected, "{params}");
         }
+    }
+
+    /// `@test/tracker`, the conformance cases' tracker, which declares enums and a struct of
+    /// its own: its manifest, as the language's tests read it.
+    const TRACKER: &str =
+        include_str!("../../../lang/tests/conformance_plugins/@test/tracker/afkd-plugin.toml");
+
+    #[test]
+    fn enums_and_structs_are_read_into_the_schema() {
+        // The manifest's `[[enum]]`s and `[[struct]]` are types of their own (lang-v2 §16.3),
+        // which a handle field, a setting, a slot, an action's parameters and its `returns`
+        // all name: one `EnumType` per enum, so every use of it is one type.
+        let read = read(TRACKER, "@test/tracker", PluginShape::Provider)
+            .unwrap_or_else(|problem| panic!("@test/tracker was refused: {problem}"));
+        let words = |words: &[&str]| words.iter().map(ToString::to_string).collect();
+        let priority = plugin_enum(
+            "@test/tracker",
+            "Priority",
+            words(&["urgent", "high", "normal", "low"]),
+        );
+        let state = plugin_enum(
+            "@test/tracker",
+            "State_Type",
+            words(&["backlog", "started", "completed"]),
+        );
+        let p = || ValueType::PluginEnum(Arc::clone(&priority));
+        let text = |t: &str| Value::Str(t.into());
+        let workspace = Arc::new(StructSchema {
+            install: "@test/tracker".into(),
+            name: "Workspace".into(),
+            fields: vec![
+                StructField {
+                    name: "api_key".into(),
+                    ty: ValueType::string(),
+                    default: None,
+                    secret: true,
+                },
+                StructField {
+                    name: "base_url".into(),
+                    ty: ValueType::string(),
+                    default: Some(text("https://tracker.example.com")),
+                    secret: false,
+                },
+                StructField {
+                    name: "watch".into(),
+                    ty: ValueType::list(p()),
+                    default: Some(Value::List(vec![text("urgent")])),
+                    secret: false,
+                },
+            ],
+        });
+        let ws = || ValueType::PluginStruct(Arc::clone(&workspace));
+        let schema = &read.schema;
+        assert_eq!(
+            schema.enums,
+            BTreeMap::from([
+                ("Priority".to_owned(), Arc::clone(&priority)),
+                ("State_Type".to_owned(), Arc::clone(&state)),
+            ])
+        );
+        assert_eq!(
+            schema.structs,
+            BTreeMap::from([("Workspace".to_owned(), Arc::clone(&workspace))])
+        );
+        assert_eq!(
+            schema.handles["Issue"].fields,
+            BTreeMap::from([
+                ("title".to_owned(), ValueType::string()),
+                ("priority".to_owned(), p()),
+                ("state_type".to_owned(), ValueType::PluginEnum(state)),
+                (
+                    "weights".to_owned(),
+                    ValueType::Map(Box::new(p()), MapKeys::Any)
+                ),
+            ])
+        );
+        let issue = &schema.triggers["issue"];
+        let ws_type = Type::PluginStruct {
+            install: "@test/tracker".into(),
+            name: "Workspace".into(),
+        };
+        let issue_type = Type::Handle {
+            install: "@test/tracker".into(),
+            name: "Issue".into(),
+        };
+        // Every slot is passed the workspace, after the run and before the issue.
+        assert_eq!(issue.slot_values, [("workspace".to_owned(), ws())]);
+        assert_eq!(
+            issue.on_run,
+            [
+                SlotParam::new("run", Type::Run),
+                SlotParam::new("workspace", ws_type),
+                SlotParam::new("issue", issue_type.clone()),
+            ]
+        );
+        let ValueType::Slot(on_claim) = &issue.settings.key("on_claim").unwrap().ty else {
+            panic!("on_claim is a slot");
+        };
+        assert_eq!(
+            on_claim.shown(),
+            "(workspace: tracker.Workspace, issue: tracker.Issue)"
+        );
+        assert_eq!(
+            issue.settings.key("min_priority"),
+            Some(&Key::new("min_priority", p()).default(text("normal")))
+        );
+        assert_eq!(issue.settings.key("only").unwrap().ty, ValueType::list(p()));
+        assert_eq!(issue.settings.key("workspace").unwrap().ty, ws());
+        // An action takes the plugin's types and returns them: a handle, a struct, a list of
+        // an enum.
+        let returns = |action: &str| schema.actions[action].returns.clone();
+        assert_eq!(returns("create"), Some(ParamType::Handle(issue_type)));
+        assert_eq!(returns("me"), Some(ParamType::Value(ws())));
+        assert_eq!(
+            returns("ranks"),
+            Some(ParamType::Value(ValueType::list(p())))
+        );
+        assert_eq!(returns("filter"), None);
+        assert_eq!(
+            schema.actions["create"].params[2],
+            param_schema("priority", p(), true, false, Some(text("normal")))
+        );
+        assert_eq!(
+            schema.actions["filter"].params[1],
+            param_schema("priorities", ValueType::list(p()), false, true, None)
+        );
+        assert_eq!(
+            schema
+                .config
+                .as_ref()
+                .and_then(|config| config.key("default_priority")),
+            Some(&Key::new("default_priority", p()).default(text("normal")))
+        );
+        // A type is no service, agent, action or withable: none is listed.
+        assert_eq!(
+            read.listing,
+            [
+                "service tracker",
+                "action tracker.create",
+                "action tracker.filter",
+                "action tracker.me",
+                "action tracker.ranks",
+                "action tracker.weigh",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_manifest_refuses_what_its_own_types_cannot_be() {
+        // The refusals of a plugin's own types that no conformance case reaches, each naming
+        // the table and the rule.
+        let types = format!(
+            "[[enum]]\nname = \"Priority\"\nvalues = [\"urgent\", \"low\"]\n\n\
+             [[struct]]\nname = \"Workspace\"\nfield = [ {}, {} ]\n",
+            "{ name = \"api_key\", type = \"str\", secret = true }",
+            "{ name = \"base_url\", type = \"str\", default = \"https://tracker.example.com\" }"
+        );
+        let claiming = |slots: &str| {
+            format!(
+                "{}{}",
+                handle("Issue", &[("title", "str")]),
+                kind(
+                    "issue",
+                    "trigger",
+                    &format!("main = true\nclaims = true\n{slots}")
+                )
+            )
+        };
+        let worker = |reply: &str| {
+            kind(
+                "scribe",
+                "worker",
+                &format!("main = true\nreply = [ {reply} ]\n"),
+            )
+        };
+        let run_issue_done = [
+            ("run", "afkd.Run"),
+            ("issue", "Issue"),
+            ("outcome", "afkd.Outcome"),
+        ];
+        let cases: Vec<(String, &str)> = vec![
+            (
+                "[config]\n[[config.setting]]\nname = \"workspace\"\ntype = \"Workspace\"\n"
+                    .to_owned(),
+                "declares config setting `workspace` with type `Workspace`, a struct; a plugin's \
+                 settings file imports nothing, so no struct can be written there",
+            ),
+            (
+                action(
+                    "weigh",
+                    &param("weights", "type = \"map[Workspace]\"\nrequired = true"),
+                ),
+                "declares parameter `weights` on action `weigh` with type `map[Workspace]`; a \
+                 map's values are scalars or an enum's members",
+            ),
+            (
+                worker("{ name = \"account\", type = \"Workspace\" }"),
+                "declares reply field `account` on kind `scribe` with type `Workspace`, whose \
+                 field `api_key` is secret; a reply is the agent's answer, never a credential",
+            ),
+            (
+                claiming(&format!(
+                    "{}{}",
+                    slot(
+                        "on_run",
+                        "",
+                        &[
+                            ("run", "afkd.Run"),
+                            ("workspace", "Workspace"),
+                            ("issue", "Issue")
+                        ]
+                    ),
+                    slot("on_done", "post", &run_issue_done),
+                )),
+                "declares slot `on_done` on kind `issue` passed none, and slot `on_run` passed \
+                 (workspace: kanban.Workspace); every slot of a kind is passed the same values",
+            ),
+            (
+                claiming(&slot(
+                    "on_run",
+                    "",
+                    &[
+                        ("workspace", "Workspace"),
+                        ("run", "afkd.Run"),
+                        ("issue", "Issue"),
+                    ],
+                )),
+                "declares slot `on_run` on kind `issue` taking (workspace: kanban.Workspace, run: \
+                 afkd.Run, issue: kanban.Issue); afkd passes a slot its values after the run and \
+                 before its item",
+            ),
+            (
+                claiming(&slot(
+                    "on_run",
+                    "",
+                    &[
+                        ("run", "afkd.Run"),
+                        ("weights", "map[Workspace]"),
+                        ("issue", "Issue"),
+                    ],
+                )),
+                "declares parameter `weights` on slot `on_run` on kind `issue` with type \
+                 `map[Workspace]`; a map's values are scalars or an enum's members",
+            ),
+            (
+                action(
+                    "triage",
+                    &param("p", "type = \"Priority\"\nvalues = [\"urgent\"]\nrequired = true"),
+                ),
+                "declares parameter `p` on action `triage` with `values`, but its type \
+                 `Priority` is not `enum`; a declared enum's members are its `[[enum]]`'s \
+                 `values`",
+            ),
+            (
+                action("count", "returns = \"int\"\n"),
+                "declares action `count` returning `int`, a type plugin @acme/kanban does not \
+                 declare; the types it declares are Priority and Workspace",
+            ),
+            (
+                format!(
+                    "{}{}",
+                    handle("Issue", &[("title", "str")]),
+                    action("open", "returns = \"list[Issue]\"\n")
+                ),
+                "declares action `open` returning `list[Issue]`, a type plugin @acme/kanban does \
+                 not declare; the types it declares are Issue, Priority and Workspace",
+            ),
+            (
+                "[[struct]]\nname = \"Account\"\n\
+                 field = [ { name = \"watch\", type = \"list[Priority]\", default = [\"later\"] } ]\n"
+                    .to_owned(),
+                "declares field `watch` on struct `Account` with a `default` that is not of type \
+                 `list[Priority]`",
+            ),
+            (
+                "[[enum]]\nname = \"Error\"\nvalues = [\"lost\"]\n".to_owned(),
+                "declares enum `Error`, which afkd provides for every plugin as its actions' \
+                 error type; name the enum otherwise",
+            ),
+            (
+                format!(
+                    "[[struct]]\nname = \"Reply\"\nfield = [ {} ]\n{}",
+                    "{ name = \"text\", type = \"str\" }",
+                    worker("{ name = \"verdict\", type = \"str\" }")
+                ),
+                "declares struct `Reply`, which afkd reserves for worker kind `scribe`'s reply \
+                 type; name the struct otherwise",
+            ),
+        ];
+        for (tables, expected) in cases {
+            let tables = format!("{types}{tables}");
+            assert_eq!(problem(&tables), expected, "{tables}");
+        }
+        // Only a provider declares types of its own, as only one declares handle types.
+        assert_eq!(
+            problem_as(&types, "@acme/kanban", PluginShape::Companion),
+            "declares kinds, actions, withables, handle types, enums or structs, but its shape \
+             is `companion`; only a `provider` provides them"
+        );
     }
 }

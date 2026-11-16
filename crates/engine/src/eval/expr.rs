@@ -41,6 +41,14 @@ impl Evaluator<'_, '_> {
             Expr::Match { value, arms } => self.match_value(frame, value, arms, ctx)?,
             Expr::With { scope, body } => self.with_value(frame, scope, body, ctx)?,
             Expr::Ok(value) => Val::Ok(Box::new(self.eval(frame, value, ctx)?)),
+            // A plugin struct's secret field: masked from the moment it holds its value.
+            Expr::Secret(value) => {
+                let value = self.eval(frame, value, ctx)?;
+                if let Val::Str(text) = &value {
+                    ctx.mask.add(text);
+                }
+                value
+            }
             Expr::Member { name, values } => Val::Member(Box::new(MemberVal {
                 name: name.clone(),
                 values: values
@@ -279,8 +287,10 @@ impl Evaluator<'_, '_> {
     /// `install.action(args)` (§16.3), sent over the context's trigger child when it
     /// serves `install`, and to a child of its own through the per-call seam otherwise:
     /// each argument evaluated to data, an enum value as its member's name. The plugin's
-    /// answer is a result: `.ok` of the handle it made, or of `nil` for an action that makes
-    /// none, and otherwise `.err` of its `<leaf>.Error`, whose `message` is the plugin's error.
+    /// answer is a result: `.ok` of the handle or the value it made, or of `nil` for an action
+    /// that makes none, and otherwise `.err` of its `<leaf>.Error`, whose `message` is the
+    /// plugin's error. Each secret the call's arguments and its reply held is masked from then
+    /// on.
     fn plugin_action(
         &self,
         frame: &mut Frame,
@@ -296,10 +306,12 @@ impl Evaluator<'_, '_> {
             self.seams.plugin_calls.call(install, action, values, ctx)
         }
         .map_err(|m| frame.fault(m))?;
+        ctx.mask.extend(&end.secrets);
         Ok(outcome(match (end.made, end.ok) {
             (Made::Nothing, true) => Ok(Val::Nil),
             (Made::Handle(Some(item)), true) => Ok(super::slot::handle(&item)),
-            (Made::Nothing | Made::Handle(_), _) => Err(CallError::new(end.error)),
+            (Made::Value(Some(value)), true) => Ok(Val::from_value(&value)),
+            (Made::Nothing | Made::Handle(_) | Made::Value(_), _) => Err(CallError::new(end.error)),
         }))
     }
 

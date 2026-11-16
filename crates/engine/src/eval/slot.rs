@@ -1,9 +1,10 @@
-//! What a run passes its slot (lang-v2 §12.6, §13.8): the run, except to a hook run
-//! before the run, which none exists for yet; then the trigger's payload; then after the
-//! run the outcome, each the value its built-in or handle type
-//! reads as. A struct is a map at run time, so each built-in is a [`Val::Map`] the
-//! checker keeps apart from the others and from plain maps; a handle is a [`Val::Handle`],
-//! which also knows the declared fields its plugin did not send.
+//! What a run passes its slot (lang-v2 §12.6, §13.8, §16.3): the run, except to a hook run
+//! before the run, which none exists for yet; then the values a plugin trigger's unit hands
+//! its kind's slots; then the trigger's payload; then after the run the outcome, each the
+//! value its built-in, plugin or handle type reads as. A struct is a map at run time, so
+//! each built-in is a [`Val::Map`] the checker keeps apart from the others and from plain
+//! maps; a handle is a [`Val::Handle`], which also knows the declared fields its plugin did
+//! not send.
 
 use std::path::Path;
 
@@ -14,14 +15,16 @@ use crate::payload::{Item, Payload, WebhookRequest};
 use super::value::{record, CallError, Handle, Val};
 
 /// The arguments `ctx`'s run passes its slot, in the order a slot's parameters name
-/// them: `run` when the slot is `passed_run`, the payload when the trigger stamped one,
-/// the outcome when the run is over. A slot names every one, though a forced run may
-/// pass no payload; the base `on_start proc()`/`on_stop proc()` name none.
+/// them: `run` when the slot is `passed_run`, the slot values a plugin trigger's unit
+/// handed over, the payload when the trigger stamped one, the outcome when the run is over.
+/// A slot names every one, though a forced run may pass no payload; the base
+/// `on_start proc()`/`on_stop proc()` name none.
 pub(super) fn slot_args(ctx: &RunContext, passed_run: bool) -> Vec<Val> {
     let mut args = Vec::new();
     if passed_run {
         args.push(run(&ctx.scratch_dir));
     }
+    args.extend(ctx.slot_values.iter().map(Val::from_value));
     args.extend(ctx.payload.as_ref().map(payload));
     args.extend(ctx.post_run.as_ref().map(outcome));
     args

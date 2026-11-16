@@ -532,6 +532,8 @@ const GUIDE_PLUGINS: &[(&str, &str, &[&str])] = &[
     ("@local/inbox", "trigger-manifest", &["triage"]),
     ("@local/echoer", "worker-manifest", &[]),
     ("@local/telegram", "returns-manifest", &[]),
+    ("@local/desk", "enum-manifest", &[]),
+    ("@local/helpdesk", "struct-manifest", &[]),
 ];
 
 /// One stand-in plugin.
@@ -554,12 +556,13 @@ pub struct StandIn {
 /// `web_ui_manifest`, the repo's example plugin's, read rather than retyped, so a setting
 /// the example renames reddens the fence that still writes the old one), and the plugin
 /// guide's own `@local/inbox`, with the `triage` skill its skills fence names, its
-/// `@local/echoer` worker, and its `@local/telegram`, whose `send` returns a handle.
+/// `@local/echoer` worker, its `@local/telegram`, whose `send` returns a handle, its
+/// `@local/desk`, which declares an enum, and its `@local/helpdesk`, which declares a struct.
 ///
-/// The inbox, echoer and `@local/telegram` manifests are **lifted** from `plugins_md`, the guide's
-/// `trigger-manifest`, `worker-manifest` and `returns-manifest` fences, rather than
-/// retyped, so a setting, action or reply field renamed in one fence and not the other
-/// reddens a check.
+/// The guide's manifests are **lifted** from `plugins_md`, its `trigger-manifest`,
+/// `worker-manifest`, `returns-manifest`, `enum-manifest` and `struct-manifest` fences,
+/// rather than retyped, so a setting, action or reply field renamed in one fence and not the
+/// other reddens a check.
 ///
 /// # Errors
 ///

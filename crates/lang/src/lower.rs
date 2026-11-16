@@ -152,6 +152,7 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
             .collect(),
         runs_dir,
         bind,
+        secrets: program.secrets.clone(),
     };
     if lowering.errors.is_empty() {
         Ok(config)
@@ -387,9 +388,9 @@ impl Lowering {
             Value::Str(text) => text.clone(),
             Value::Int(_) | Value::Float(_) | Value::Bool(_) => value.interp_text()?,
             Value::Duration(_) => value.to_string(),
-            // No schema type admits a struct, an enum's member that carries values, a std
-            // error, an instance or a proc, bound, composed or plain, so none reaches a
-            // setting.
+            // No schema type admits an enum's member that carries values, a std error, an
+            // instance or a proc, bound, composed or plain, so none reaches a setting; a struct
+            // is a block of its own and a list of structs one block each.
             Value::List(_)
             | Value::Map(_)
             | Value::Struct { .. }
@@ -447,7 +448,13 @@ impl Lowering {
         word: &dyn Fn(&str) -> String,
     ) -> Option<SettingsEntry> {
         let (value, block) = match value {
-            ir::SettingValue::Value(Value::Map(entries)) => {
+            // A plugin's struct is a block of its fields, as a map is (§16.3).
+            ir::SettingValue::Value(
+                Value::Map(entries)
+                | Value::Struct {
+                    fields: entries, ..
+                },
+            ) => {
                 let entries = entries
                     .iter()
                     .map(|(key, value)| {
@@ -507,21 +514,37 @@ impl Lowering {
         rename: &dyn Fn(&str) -> String,
         word: &dyn Fn(&str) -> String,
     ) -> SettingsTree {
-        let entries = settings
-            .entries
-            .iter()
-            .filter_map(|setting| {
-                let at = At {
-                    file,
-                    line: setting.line,
-                };
-                self.entry(at, &setting.key, &setting.value, word)
-                    .map(|entry| SettingsEntry {
+        let mut entries = Vec::with_capacity(settings.entries.len());
+        for setting in &settings.entries {
+            let at = At {
+                file,
+                line: setting.line,
+            };
+            // A list of a plugin's structs is one block per struct, the key repeated, as a
+            // repeatable key's entries are (§16.3).
+            let values = match &setting.value {
+                ir::SettingValue::Value(Value::List(items))
+                    if !items.is_empty()
+                        && items
+                            .iter()
+                            .all(|item| matches!(item, Value::Struct { .. })) =>
+                {
+                    items
+                        .iter()
+                        .map(|item| ir::SettingValue::Value(item.clone()))
+                        .collect()
+                }
+                value => vec![value.clone()],
+            };
+            for value in &values {
+                if let Some(entry) = self.entry(at, &setting.key, value, word) {
+                    entries.push(SettingsEntry {
                         key: rename(&setting.key),
                         ..entry
-                    })
-            })
-            .collect();
+                    });
+                }
+            }
+        }
         SettingsTree::from_entries(entries)
     }
 

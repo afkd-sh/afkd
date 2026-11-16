@@ -7,11 +7,17 @@
 //! on the handle passed, never an implied claim. A withable binds the same way, once, and is
 //! sent as an [`ENTER`] before its block and an [`EXIT`] after.
 //!
-//! The reply is typed here too. An action whose manifest names what it `returns` answers ok
-//! with the handle it made, `{"ok":true,"handle":{"id":…,"key":…,"fields":{…}}}`, typed
-//! against the handle type as a unit a trigger hands over is. A reply that breaks the
-//! manifest, an ok one with no `handle` or a handle that is not of its type, is malformed. A
-//! `handle` on a refusal or from an action that returns none is ignored.
+//! The reply is typed here too. An action whose manifest names a handle type as what it
+//! `returns` answers ok with the handle it made,
+//! `{"ok":true,"handle":{"id":…,"key":…,"fields":{…}}}`, typed against the handle type as a
+//! unit a trigger hands over is; one that returns one of the plugin's enums or structs, or a
+//! list or map of them, answers with its `value`. A reply that breaks the manifest, an ok one
+//! with no `handle` or `value`, or one that is not of its type, is malformed. A `handle` or a
+//! `value` on a refusal or from an action that returns none is ignored.
+//!
+//! A plugin's enum member crosses as its name, and its struct as an object holding every
+//! field, defaults filled (lang-v2 §16.3). A fault about a value whose type holds a struct
+//! names the field that is wrong and never quotes the value, so it cannot print a secret.
 
 use std::collections::BTreeMap;
 
@@ -19,9 +25,9 @@ use serde::{Deserialize, Serialize};
 
 use afkd_engine::action::Made;
 use afkd_engine::payload::Item;
-use afkd_lang::schema::{CallSchema, ParamSchema, ParamType};
+use afkd_lang::schema::{holds_secrets, typed_secrets, CallSchema, ParamSchema, ParamType};
 use afkd_lang::types::Type;
-use afkd_lang::{Entries, Float, PluginSchema, Value, ValueType};
+use afkd_lang::{Entries, Float, PluginSchema, Secrets, Value, ValueType};
 
 use crate::pluginworker::clipped;
 
@@ -29,15 +35,16 @@ use crate::pluginworker::clipped;
 /// the claim, neither a path.
 pub(crate) const MAX_KEY: usize = 256;
 
-/// The `args` object of a `call` request for `action` of `plugin`, installed as `install`.
-/// `Err` is a config fault: an undeclared action, or arguments that do not [`bind`].
+/// The `args` object of a `call` request for `action` of `plugin`, installed as `install`,
+/// with the secrets it holds. `Err` is a config fault: an undeclared action, or arguments that
+/// do not [`bind`].
 pub(crate) fn call_args(
     install: &str,
     plugin: &str,
     schema: Option<&PluginSchema>,
     action: &str,
     args: Vec<(Option<String>, Value)>,
-) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+) -> Result<Bound, String> {
     let declared = schema
         .and_then(|schema| schema.actions.get(action))
         .ok_or_else(|| {
@@ -72,7 +79,7 @@ pub(crate) fn scope_args(
     schema: Option<&PluginSchema>,
     withable: &str,
     args: Vec<(Option<String>, Value)>,
-) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+) -> Result<Bound, String> {
     let declared = schema
         .and_then(|schema| schema.withables.get(withable))
         .ok_or_else(|| {
@@ -82,15 +89,33 @@ pub(crate) fn scope_args(
 }
 
 /// The `call` reply, also a scope request's: whether the plugin did it, why not, and the
-/// handle a returning action made.
-#[derive(Debug, Deserialize)]
+/// handle or the value a returning action made. Its `Debug` says whether a value came, never
+/// what it holds, which may be a secret.
+#[derive(Deserialize)]
 pub(crate) struct CallReply {
     ok: bool,
     #[serde(default)]
     error: Option<String>,
     #[serde(default)]
     handle: Option<WireHandle>,
+    #[serde(default)]
+    value: Option<serde_json::Value>,
 }
+
+impl std::fmt::Debug for CallReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallReply")
+            .field("ok", &self.ok)
+            .field("error", &self.error)
+            .field("handle", &self.handle)
+            .field("value", &self.value.is_some())
+            .finish()
+    }
+}
+
+/// A call's `args` object, bound against its manifest, and the text of each plugin struct's
+/// `secret` field the arguments hold.
+pub(crate) type Bound = (serde_json::Map<String, serde_json::Value>, Secrets);
 
 /// A handle a returning action made, as the plugin wrote it: the `id`, `key` and `fields` of
 /// a unit a trigger hands over.
@@ -105,43 +130,66 @@ struct WireHandle {
     fields: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The handle type an action names as `returns`, which its reply is typed against.
+/// What an action names as `returns`, which its reply is typed against.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Returns<'a> {
-    /// The plugin's install name, `@acme/chat`: who a field left out was owed by.
-    install: &'a str,
-    /// The handle type's name, `Message`.
-    name: &'a str,
-    /// Its declared fields beyond `id` and `key`.
-    fields: &'a BTreeMap<String, ValueType>,
+pub(crate) enum Returns<'a> {
+    /// A handle type: the reply's `handle`.
+    Handle {
+        /// The plugin's install name, `@acme/chat`: who a field left out was owed by.
+        install: &'a str,
+        /// The handle type's name, `Message`.
+        name: &'a str,
+        /// Its declared fields beyond `id` and `key`.
+        fields: &'a BTreeMap<String, ValueType>,
+    },
+    /// One of the plugin's enums or structs, a list of either or a map of an enum: the
+    /// reply's `value`.
+    Value {
+        /// What the value is.
+        ty: &'a ValueType,
+    },
 }
 
 impl<'a> Returns<'a> {
     /// What `action` of `schema`, installed as `install`, returns: `None` for an action that
     /// names no `returns`, or that `schema` does not declare.
     pub(crate) fn of(install: &'a str, schema: &'a PluginSchema, action: &str) -> Option<Self> {
-        let Some(Type::Handle { name, .. }) = &schema.actions.get(action)?.returns else {
-            return None;
-        };
-        Some(Self {
-            install,
-            name,
-            fields: &schema.handles.get(name)?.fields,
-        })
+        match schema.actions.get(action)?.returns.as_ref()? {
+            ParamType::Handle(Type::Handle { name, .. }) => Some(Self::Handle {
+                install,
+                name,
+                fields: &schema.handles.get(name)?.fields,
+            }),
+            ParamType::Handle(_) => None,
+            ParamType::Value(ty) => Some(Self::Value { ty }),
+        }
+    }
+
+    /// Adds to `out` the text of each `secret` field `made`, what a call of an action
+    /// returning this made, holds.
+    pub(crate) fn secrets(&self, made: &Made, out: &mut Secrets) {
+        if let (Self::Value { ty }, Made::Value(Some(value))) = (self, made) {
+            typed_secrets(value, ty, out);
+        }
     }
 
     /// `wire`, the handle `action` answered with, typed as this handle type: every declared
     /// field `Some` as sent or `None` left out. `Err` names how it breaks the manifest.
-    fn item(&self, action: &str, wire: WireHandle) -> Result<Item, String> {
+    fn item(
+        action: &str,
+        wire: WireHandle,
+        install: &str,
+        name: &str,
+        fields: &BTreeMap<String, ValueType>,
+    ) -> Result<Item, String> {
         let subject = format!("it answered `{action}` with a handle");
         check_key(&subject, "id", &wire.id)?;
         // An absent `key` defaults to the `id`, as a unit's does.
         let key = wire.key.unwrap_or_else(|| wire.id.clone());
         check_key(&subject, "key", &key)?;
-        let mut sent = typed_fields(&wire.fields, self.fields).map_err(|fault| match fault {
-            FieldFault::Undeclared(name) => format!(
-                "{subject} with field `{name}`, which handle type `{}` does not declare",
-                self.name
+        let mut sent = typed_fields(&wire.fields, fields).map_err(|fault| match fault {
+            FieldFault::Undeclared(field) => format!(
+                "{subject} with field `{field}`, which handle type `{name}` does not declare"
             ),
             FieldFault::Mistyped { name, json, ty } => format!(
                 "{subject} whose field `{name}` is {}, and its manifest declares it {}",
@@ -152,13 +200,12 @@ impl<'a> Returns<'a> {
         Ok(Item {
             id: wire.id,
             key,
-            fields: self
-                .fields
+            fields: fields
                 .keys()
                 .map(|name| (name.clone(), sent.remove(name)))
                 .collect(),
-            plugin: self.install.to_owned(),
-            handle: self.name.to_owned(),
+            plugin: install.to_owned(),
+            handle: name.to_owned(),
         })
     }
 }
@@ -168,38 +215,65 @@ impl<'a> Returns<'a> {
 pub(crate) type Ended = (bool, String, Made);
 
 /// What a call of an action returning `returns` made when no reply came, or none that
-/// reads: nothing, and no handle where the action returns one.
+/// reads: nothing, and no handle or value where the action returns one.
 pub(crate) fn unmade(returns: Option<Returns<'_>>) -> Made {
-    returns.map_or(Made::Nothing, |_| Made::Handle(None))
+    match returns {
+        None => Made::Nothing,
+        Some(Returns::Handle { .. }) => Made::Handle(None),
+        Some(Returns::Value { .. }) => Made::Value(None),
+    }
 }
 
 impl CallReply {
     /// The call of `action`, which returns `returns`, as it ended: `(ok, error, made)`, the
-    /// handle typed when the action returns one and did it.
+    /// handle or the value typed when the action returns one and did it.
     ///
     /// # Errors
     ///
     /// Returns, as the message, how the reply breaks the manifest: an ok reply from a
-    /// returning action with no `handle`, or a handle that is not of its type.
+    /// returning action with no `handle` or `value`, or one that is not of its type.
     pub(crate) fn ended(
         mut self,
         action: &str,
         returns: Option<Returns<'_>>,
     ) -> Result<Ended, String> {
         let handle = self.handle.take();
+        let value = self.value.take();
         let (ok, error) = self.verdict();
         let made = match returns {
             None => Made::Nothing,
-            Some(_) if !ok => Made::Handle(None),
-            Some(returns) => {
+            Some(returns) if !ok => unmade(Some(returns)),
+            Some(Returns::Handle {
+                install,
+                name,
+                fields,
+            }) => {
                 let handle = handle.ok_or_else(|| {
                     format!(
                         "it answered `{action}` with no `handle`, and its manifest says it \
-                         returns a {}",
-                        returns.name
+                         returns a {name}"
                     )
                 })?;
-                Made::Handle(Some(returns.item(action, handle)?))
+                Made::Handle(Some(Returns::item(action, handle, install, name, fields)?))
+            }
+            Some(Returns::Value { ty }) => {
+                let json = value.ok_or_else(|| {
+                    format!(
+                        "it answered `{action}` with no `value`, and its manifest says it \
+                         returns {}",
+                        with_article(&spelled(ty))
+                    )
+                })?;
+                let value = from_json(&json, ty).ok_or_else(|| match struct_fault(&json, ty) {
+                    Some(fault) => format!("it answered `{action}` with {fault}"),
+                    None => format!(
+                        "it answered `{action}` with a `value` of {}, and its manifest says it \
+                         returns {}",
+                        clipped(&json),
+                        with_article(&spelled(ty))
+                    ),
+                })?;
+                Made::Value(Some(value))
             }
         };
         Ok((ok, error, made))
@@ -291,16 +365,18 @@ pub(crate) fn check_key(subject: &str, field: &str, value: &str) -> Result<(), S
     Ok(())
 }
 
-/// `args` bound to `schema`'s parameters: the `args` object of `install.action`'s call.
+/// `args` bound to `schema`'s parameters: the `args` object of `install.action`'s call, with
+/// the text of each plugin struct's `secret` field it holds, defaults included.
 pub(crate) fn bind(
     install: &str,
     action: &str,
     schema: &CallSchema,
     args: Vec<(Option<String>, Value)>,
-) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+) -> Result<Bound, String> {
     let fault = |problem: String| format!("{install}.{action}: {problem}");
     let mut positional = schema.params.iter().filter(|param| !param.named_only);
     let mut bound = serde_json::Map::new();
+    let mut secrets = Secrets::default();
     for (name, value) in args {
         let param = match &name {
             None => positional.next().ok_or_else(|| {
@@ -318,6 +394,7 @@ pub(crate) fn bind(
             return Err(fault(format!("parameter {} is passed twice", param.name)));
         }
         bound.insert(param.name.clone(), arg_json(param, &value).map_err(fault)?);
+        param_secrets(param, &value, &mut secrets);
     }
     for param in &schema.params {
         if bound.contains_key(&param.name) {
@@ -326,6 +403,7 @@ pub(crate) fn bind(
         match &param.default {
             Some(default) => {
                 bound.insert(param.name.clone(), arg_json(param, default).map_err(fault)?);
+                param_secrets(param, default, &mut secrets);
             }
             None if param.required => {
                 return Err(fault(format!("parameter {} is required", param.name)))
@@ -333,20 +411,33 @@ pub(crate) fn bind(
             None => {}
         }
     }
-    Ok(bound)
+    Ok((bound, secrets))
 }
 
-/// `value` as `param`'s JSON, or why it is not one.
+/// Adds to `out` the text of each `secret` field `value`, an argument of `param`, holds.
+fn param_secrets(param: &ParamSchema, value: &Value, out: &mut Secrets) {
+    if let ParamType::Value(ty) = &param.ty {
+        typed_secrets(value, ty, out);
+    }
+}
+
+/// `value` as `param`'s JSON, or why it is not one. A value of a type that may hold a secret
+/// is never quoted.
 fn arg_json(param: &ParamSchema, value: &Value) -> Result<serde_json::Value, String> {
     let (json, takes) = match &param.ty {
         ParamType::Value(ty) => (to_json(value, ty), spelled(ty)),
         ParamType::Handle(ty) => (handle_json(value), ty.to_string()),
     };
-    json.ok_or_else(|| {
-        format!(
+    json.ok_or_else(|| match &param.ty {
+        ParamType::Value(ty) if holds_secrets(ty) => format!(
+            "parameter {} takes {}, and was given a value that is not one",
+            param.name,
+            with_article(&takes)
+        ),
+        _ => format!(
             "parameter {} takes {takes}, and was given {value}",
             param.name
-        )
+        ),
     })
 }
 
@@ -372,6 +463,25 @@ pub(crate) fn to_json(value: &Value, ty: &ValueType) -> Option<serde_json::Value
         }
         (ValueType::Or(_, words), Value::Str(word)) if words.contains(word) => {
             Json::String(word.clone())
+        }
+        (ValueType::PluginEnum(members), Value::Str(word)) if members.has(word) => {
+            Json::String(word.clone())
+        }
+        // Every field, a field the value lacks its default: a struct built in code holds
+        // them all, and one read at load may hold only the written ones.
+        (ValueType::PluginStruct(of), Value::Struct { fields, .. } | Value::Map(fields)) => {
+            if fields.keys().any(|name| of.field(name).is_none()) {
+                return None;
+            }
+            Json::Object(
+                of.fields
+                    .iter()
+                    .map(|field| {
+                        let value = fields.get(&field.name).or(field.default.as_ref())?;
+                        Some((field.name.clone(), to_json(value, &field.ty)?))
+                    })
+                    .collect::<Option<_>>()?,
+            )
         }
         (ValueType::Or(base, _), value) => to_json(value, base)?,
         (ValueType::Int { min, max }, Value::Int(n)) if (min..=max).contains(&n) => Json::from(*n),
@@ -405,6 +515,25 @@ pub(crate) fn from_json(json: &serde_json::Value, ty: &ValueType) -> Option<Valu
         (ValueType::Or(_, words), Json::String(word)) if words.contains(word) => {
             Value::Str(word.clone())
         }
+        (ValueType::PluginEnum(members), Json::String(word)) if members.has(word) => {
+            Value::Str(word.clone())
+        }
+        // Every field it declares and no other, each of its type: a default fills only a
+        // literal in code, never what a plugin left out.
+        (ValueType::PluginStruct(of), Json::Object(entries)) => {
+            if entries.keys().any(|name| of.field(name).is_none()) {
+                return None;
+            }
+            Value::Map(
+                of.fields
+                    .iter()
+                    .map(|field| {
+                        let json = entries.get(&field.name)?;
+                        Some((field.name.clone(), from_json(json, &field.ty)?))
+                    })
+                    .collect::<Option<Entries>>()?,
+            )
+        }
         (ValueType::Or(base, _), json) => from_json(json, base)?,
         (ValueType::Int { min, max }, Json::Number(n)) => {
             Value::Int(n.as_i64().filter(|n| (min..=max).contains(&n))?)
@@ -431,7 +560,80 @@ pub(crate) fn from_json(json: &serde_json::Value, ty: &ValueType) -> Option<Valu
     })
 }
 
-/// How a fault names type `ty`: `str`, `list[int]`, `one of top, bottom`.
+/// What is wrong with `json` as a value of `ty`, a type that holds one of the plugin's
+/// structs, named without quoting any of it, so a fault cannot print a secret: ``a
+/// tracker.Workspace missing field `api_key` ``, or for a list or map of them answered with
+/// another JSON value, `a list[tracker.Workspace] that is not a JSON array`. `None` when `ty`
+/// holds no struct or the wrong part is not a struct.
+pub(crate) fn struct_fault(json: &serde_json::Value, ty: &ValueType) -> Option<String> {
+    use serde_json::Value as Json;
+    match (ty, json) {
+        (ValueType::PluginStruct(of), Json::Object(entries)) => {
+            let shown = with_article(&of.shown());
+            for field in &of.fields {
+                match entries.get(&field.name) {
+                    None => return Some(format!("{shown} missing field `{}`", field.name)),
+                    Some(json) if from_json(json, &field.ty).is_none() => {
+                        return Some(format!(
+                            "{shown} whose field `{}` is not {}",
+                            field.name,
+                            with_article(&spelled(&field.ty))
+                        ))
+                    }
+                    Some(_) => {}
+                }
+            }
+            entries
+                .keys()
+                .find(|name| of.field(name).is_none())
+                .map(|name| format!("{shown} with field `{name}`, which it does not declare"))
+        }
+        (ValueType::PluginStruct(of), _) => Some(format!(
+            "{} that is not a JSON object",
+            with_article(&of.shown())
+        )),
+        (ValueType::List(item), Json::Array(items)) => {
+            items.iter().find_map(|json| struct_fault(json, item))
+        }
+        (ValueType::Map(item, _), Json::Object(entries)) => {
+            entries.values().find_map(|json| struct_fault(json, item))
+        }
+        // Another container, whose structs may hold a secret afkd has not met yet: named by
+        // the container it should have been, never quoted.
+        (ValueType::List(item), _) if holds_struct(item) => Some(format!(
+            "{} that is not a JSON array",
+            with_article(&spelled(ty))
+        )),
+        (ValueType::Map(item, _), _) if holds_struct(item) => Some(format!(
+            "{} that is not a JSON object",
+            with_article(&spelled(ty))
+        )),
+        _ => None,
+    }
+}
+
+/// Whether a value of `ty` holds a plugin's struct: it is one, or a list or map of one.
+fn holds_struct(ty: &ValueType) -> bool {
+    match ty {
+        ValueType::PluginStruct(_) => true,
+        ValueType::List(item) | ValueType::Map(item, _) => holds_struct(item),
+        _ => false,
+    }
+}
+
+/// `json`, which is not a value of `ty`, as a fault shows it: what is wrong with it when its
+/// type holds a struct, and the value itself, cut short, otherwise.
+pub(crate) fn mistyped(json: &serde_json::Value, ty: &ValueType) -> String {
+    struct_fault(json, ty).unwrap_or_else(|| clipped(json))
+}
+
+/// `text`, a type as [`spelled`] writes it, with its article: `a str`, `an int`.
+pub(crate) fn with_article(text: &str) -> String {
+    let vowel = text.starts_with(['a', 'e', 'i', 'o', 'u']);
+    format!("{} {text}", if vowel { "an" } else { "a" })
+}
+
+/// How a fault names type `ty`: `str`, `list[int]`, `one of top, bottom`, `tracker.Priority`.
 pub(crate) fn spelled(ty: &ValueType) -> String {
     let words = |words: &[String]| format!("one of {}", words.join(", "));
     match ty {
@@ -493,6 +695,7 @@ mod tests {
     use super::*;
     use afkd_lang::schema::{HandleSchema, MapKeys};
     use serde_json::json;
+    use std::sync::Arc;
 
     /// The fixture manifest's `move_to`: the `kanban.Card` it acts on and a `list`, both
     /// required positionals, and two named-only params, `at` an enum defaulted to `top` and
@@ -561,7 +764,8 @@ mod tests {
                 (None, text("In Progress — 進行中 ✓\n\"quoted\" `$(id)`")),
             ],
         )
-        .expect("binds");
+        .expect("binds")
+        .0;
         assert_eq!(
             serde_json::Value::Object(bound),
             json!({
@@ -582,7 +786,8 @@ mod tests {
                 (Some("list".into()), text("Done")),
             ],
         )
-        .expect("binds");
+        .expect("binds")
+        .0;
         assert_eq!(
             serde_json::Value::Object(bound),
             json!({
@@ -682,7 +887,8 @@ mod tests {
             &move_to(),
             vec![(None, rich), (None, text("Review"))],
         )
-        .expect("binds");
+        .expect("binds")
+        .0;
         assert_eq!(
             bound["card"],
             json!({"id": "42 ✓ — 看板", "key": "kanban:42"})
@@ -708,7 +914,7 @@ mod tests {
                     "send".into(),
                     CallSchema {
                         params: Vec::new(),
-                        returns: Some(message),
+                        returns: Some(ParamType::Handle(message)),
                     },
                 ),
                 ("edit".into(), CallSchema::default()),
@@ -902,5 +1108,285 @@ mod tests {
         assert_eq!(from_json(&json!(4), &ValueType::Float), Some(float(4.0)));
         assert_eq!(from_json(&json!("0.92"), &ValueType::Float), None);
         assert_eq!(to_json(&Value::Int(4), &ValueType::Float), None);
+    }
+
+    /// `@test/tracker`, the conformance cases' tracker: its enums `Priority` and
+    /// `State_Type`, its struct `Workspace` with a secret `api_key`, and actions that take and
+    /// return them.
+    fn tracker() -> PluginSchema {
+        afkd_lang::manifest::read(
+            include_str!("../../lang/tests/conformance_plugins/@test/tracker/afkd-plugin.toml"),
+            "@test/tracker",
+            afkd_lang::PluginShape::Provider,
+        )
+        .expect("the @test/tracker stand-in reads")
+        .schema
+    }
+
+    /// A key no fault may print: what a secret field holds.
+    const KEY: &str = "lin_api_秘密0123456789";
+
+    /// A `tracker.Workspace` as code holds it at run time: a map of every field.
+    fn workspace(key: &str) -> Value {
+        Value::Map(Entries::from([
+            ("api_key".to_owned(), text(key)),
+            ("base_url".to_owned(), text("https://tracker.example.com")),
+            ("watch".to_owned(), Value::List(vec![text("urgent")])),
+        ]))
+    }
+
+    #[test]
+    fn a_plugins_enum_and_struct_cross_as_a_name_and_an_object_of_every_field() {
+        let schema = tracker();
+        let create = &schema.actions["create"];
+        // A struct read at load holds its written fields; the call sends every field, a
+        // default filled, and an enum member as its name.
+        let at_load = Value::Struct {
+            name: "@test/tracker.Workspace".into(),
+            fields: Entries::from([("api_key".to_owned(), text(KEY))]),
+        };
+        let (bound, secrets) = bind(
+            "@test/tracker",
+            "create",
+            create,
+            vec![
+                (None, at_load),
+                (None, text("Fix the login — ログイン\n`$(id)`")),
+                (Some("priority".into()), text("high")),
+            ],
+        )
+        .expect("binds");
+        assert_eq!(
+            serde_json::Value::Object(bound),
+            json!({
+                "workspace": {
+                    "api_key": KEY,
+                    "base_url": "https://tracker.example.com",
+                    "watch": ["urgent"],
+                },
+                "title": "Fix the login — ログイン\n`$(id)`",
+                "priority": "high",
+            })
+        );
+        assert_eq!(secrets.iter().collect::<Vec<_>>(), [KEY]);
+        // A defaulted member is sent too, and the struct built in code reads back as itself.
+        let (bound, _) = bind(
+            "@test/tracker",
+            "create",
+            create,
+            vec![(None, workspace(KEY)), (None, text("x"))],
+        )
+        .expect("binds");
+        assert_eq!(bound["priority"], json!("normal"));
+        let ParamType::Value(ws) = &create.params[0].ty else {
+            panic!("workspace is a value");
+        };
+        assert_eq!(from_json(&bound["workspace"], ws), Some(workspace(KEY)));
+        // A member it lacks, or a struct holding a field it does not declare, binds to nothing,
+        // and the fault never quotes the struct.
+        let fault = bind(
+            "@test/tracker",
+            "create",
+            create,
+            vec![
+                (None, workspace(KEY)),
+                (None, text("x")),
+                (Some("priority".into()), text("critical")),
+            ],
+        )
+        .expect_err("not a member");
+        assert_eq!(
+            fault,
+            "@test/tracker.create: parameter priority takes tracker.Priority, and was given \
+             \"critical\""
+        );
+        let Value::Map(mut fields) = workspace(KEY) else {
+            unreachable!("a workspace is a map");
+        };
+        fields.insert("token".into(), text(KEY));
+        let fault = bind(
+            "@test/tracker",
+            "me",
+            &schema.actions["me"],
+            vec![(None, Value::Map(fields))],
+        )
+        .expect_err("an undeclared field");
+        assert_eq!(
+            fault,
+            "@test/tracker.me: parameter workspace takes a tracker.Workspace, and was given a \
+             value that is not one"
+        );
+    }
+
+    #[test]
+    fn a_container_of_structs_answered_with_the_wrong_json_names_the_container() {
+        // A list or map that holds a struct, answered with another JSON container, is faulted
+        // by the container it should have been, never by quoting the JSON: the struct inside it
+        // may hold a secret afkd has not met yet (lang-v2 §16.3).
+        let schema = tracker();
+        let workspace = ValueType::PluginStruct(Arc::clone(&schema.structs["Workspace"]));
+        let one = json!({"api_key": KEY, "base_url": "https://eu.tracker.example.com",
+            "watch": ["urgent"]});
+        let list = ValueType::list(workspace.clone());
+        let map = ValueType::Map(Box::new(workspace), MapKeys::Any);
+        let cases = [
+            (
+                &one,
+                &list,
+                "a list[tracker.Workspace] that is not a JSON array",
+            ),
+            (
+                &json!([one.clone()]),
+                &map,
+                "a map[tracker.Workspace] that is not a JSON object",
+            ),
+            (
+                &json!(KEY),
+                &list,
+                "a list[tracker.Workspace] that is not a JSON array",
+            ),
+        ];
+        for (json, ty, fault) in cases {
+            let shown = mistyped(json, ty);
+            assert_eq!(shown, fault, "{json}");
+            assert!(!shown.contains("lin_api"), "{shown}");
+        }
+        // A container of scalars is still shown as it was written, cut short.
+        assert_eq!(
+            mistyped(
+                &json!({"a": 1}),
+                &ValueType::list(ValueType::Int { min: 0, max: 10 })
+            ),
+            r#"{"a":1}"#
+        );
+    }
+
+    #[test]
+    fn a_reply_that_breaks_the_plugins_own_types_is_malformed_and_quotes_no_secret() {
+        // The reply of an action that returns one of the plugin's types is typed against it
+        // (lang-v2 §16.3): a member it lacks, a struct short of a field, holding one it does not
+        // declare or one of another type, and an ok reply with no `value`. A fault about a
+        // struct names the field, never the value, so the key never shows.
+        let schema = tracker();
+        let me = "it answered `me` with a tracker.Workspace";
+        let good = json!({"api_key": KEY, "base_url": "https://eu.tracker.example.com",
+            "watch": ["urgent", "high"]});
+        let cases: Vec<(&str, serde_json::Value, Result<Ended, String>)> =
+            vec![
+            (
+                "me",
+                json!({"ok": true, "value": good}),
+                Ok((
+                    true,
+                    String::new(),
+                    Made::Value(Some(Value::Map(Entries::from([
+                        ("api_key".to_owned(), text(KEY)),
+                        (
+                            "base_url".to_owned(),
+                            text("https://eu.tracker.example.com"),
+                        ),
+                        (
+                            "watch".to_owned(),
+                            Value::List(vec![text("urgent"), text("high")]),
+                        ),
+                    ])))),
+                )),
+            ),
+            (
+                "me",
+                json!({"ok": true, "value": {"base_url": "https://x", "watch": [], "nope": KEY}}),
+                Err(format!("{me} missing field `api_key`")),
+            ),
+            (
+                "me",
+                json!({"ok": true, "value": {"api_key": KEY, "base_url": "https://x",
+                    "watch": [], "token": KEY}}),
+                Err(format!("{me} with field `token`, which it does not declare")),
+            ),
+            (
+                "me",
+                json!({"ok": true, "value": {"api_key": KEY, "base_url": 3, "watch": []}}),
+                Err(format!("{me} whose field `base_url` is not a str")),
+            ),
+            (
+                "me",
+                json!({"ok": true, "value": {"api_key": KEY, "base_url": "https://x",
+                    "watch": ["soon"]}}),
+                Err(format!(
+                    "{me} whose field `watch` is not a list[tracker.Priority]"
+                )),
+            ),
+            (
+                "me",
+                json!({"ok": true, "value": KEY}),
+                Err(format!("{me} that is not a JSON object")),
+            ),
+            (
+                "me",
+                json!({"ok": true}),
+                Err(
+                    "it answered `me` with no `value`, and its manifest says it returns a \
+                     tracker.Workspace"
+                        .to_owned(),
+                ),
+            ),
+            (
+                "ranks",
+                json!({"ok": true, "value": ["urgent", "later"]}),
+                Err(
+                    "it answered `ranks` with a `value` of [\"urgent\",\"later\"], and its \
+                     manifest says it returns a list[tracker.Priority]"
+                        .to_owned(),
+                ),
+            ),
+            (
+                "ranks",
+                json!({"ok": true, "value": ["low", "urgent"]}),
+                Ok((
+                    true,
+                    String::new(),
+                    Made::Value(Some(Value::List(vec![text("low"), text("urgent")]))),
+                )),
+            ),
+            // A refusal makes nothing, whatever it carries.
+            (
+                "me",
+                json!({"ok": false, "error": "workspace archived — 保管", "value": good}),
+                Ok((
+                    false,
+                    "workspace archived — 保管".to_owned(),
+                    Made::Value(None),
+                )),
+            ),
+            (
+                "create",
+                json!({"ok": true, "handle": {"id": "ENG-421", "fields": {"priority": "urgnt"}}}),
+                Err(
+                    "it answered `create` with a handle whose field `priority` is \"urgnt\", and \
+                     its manifest declares it tracker.Priority"
+                        .to_owned(),
+                ),
+            ),
+        ];
+        for (action, reply, want) in cases {
+            let returns = Returns::of("@test/tracker", &schema, action);
+            let decoded: CallReply = serde_json::from_value(reply.clone()).expect("a reply");
+            let got = decoded.ended(action, returns);
+            if let Err(fault) = &got {
+                assert!(!fault.contains(KEY), "a fault printed the key: {fault}");
+            }
+            assert_eq!(got, want, "{reply}");
+        }
+        // What a returned struct holds is a secret from then on; a list of members holds none.
+        let mut secrets = Secrets::default();
+        let made = Made::Value(Some(workspace(KEY)));
+        Returns::of("@test/tracker", &schema, "me")
+            .expect("me returns a value")
+            .secrets(&made, &mut secrets);
+        assert_eq!(secrets.iter().collect::<Vec<_>>(), [KEY]);
+        assert_eq!(
+            unmade(Returns::of("@test/tracker", &schema, "ranks")),
+            Made::Value(None)
+        );
     }
 }

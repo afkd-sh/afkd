@@ -26,7 +26,7 @@ use afkd_engine::signal::Signal;
 use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::{lock, StopToken};
 use afkd_engine::trigger::{drive_poll_loop, DriveOutcome, PollBeat, Trigger};
-use afkd_lang::DurationSpec;
+use afkd_lang::{DurationSpec, Secrets, Value};
 
 use crate::brief;
 use crate::claim::CLAIM_RENEW;
@@ -251,6 +251,13 @@ pub trait UnitsHalf: Send + Sync {
     /// handle, for a kind whose slots name one.
     fn unit_payload(&self, _unit: &Self::Unit) -> Option<Payload> {
         None
+    }
+
+    /// The values the unit hands every slot of its kind between the run and the item, in
+    /// the order the slots name them, with each secret they hold, which the unit's runs and
+    /// hooks mask (lang-v2 §16.3). None by default.
+    fn unit_values(&self, _unit: &Self::Unit) -> (Vec<Value>, Secrets) {
+        (Vec::new(), Secrets::default())
     }
 
     /// The running trigger child its own plugin's actions go to, stamped on every attempt's
@@ -829,6 +836,9 @@ impl<U: UnitsHalf> UnitTrigger<U> {
         // Stable across every run of this unit and distinct across units.
         ctx.claim = Some(self.units.unit_claim(unit));
         ctx.payload = self.units.unit_payload(unit);
+        let (values, secrets) = self.units.unit_values(unit);
+        ctx.slot_values = values;
+        ctx.mask.extend(&secrets);
         ctx.actions = self.units.unit_actions();
         // `AFKD_SCRATCH_DIR` is exported centrally by the service runner.
         ctx
@@ -2190,7 +2200,7 @@ mod tests {
             &self,
             install: &str,
             action: &str,
-            _args: Vec<(Option<String>, afkd_lang::Value)>,
+            _args: Vec<(Option<String>, Value)>,
         ) -> Result<afkd_engine::action::ActionEnd, String> {
             Err(format!("{install}.{action}: not called here"))
         }
@@ -2199,7 +2209,7 @@ mod tests {
             &self,
             install: &str,
             withable: &str,
-            _args: Vec<(Option<String>, afkd_lang::Value)>,
+            _args: Vec<(Option<String>, Value)>,
         ) -> Result<Box<dyn afkd_engine::action::PluginScope>, String> {
             Err(format!("{install}.{withable}: not entered here"))
         }

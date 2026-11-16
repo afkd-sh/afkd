@@ -32,7 +32,7 @@ use afkd_engine::testutil::{MockWorktrees, RecordingWorker};
 use afkd_lang::fence::{build_tree, Plugins, StandIn, DOC_HOME, ENTRY_FILE};
 use afkd_lang::ir;
 use afkd_lang::manifest;
-use afkd_lang::schema::PluginSchema;
+use afkd_lang::schema::{ParamType, PluginSchema, Secrets};
 use afkd_lang::types::Type;
 use afkd_lang::{Config, QueuePriority, Value};
 
@@ -117,7 +117,7 @@ impl StandInCalls {
     ) -> Option<Item> {
         let schema = self.schemas.get(install)?;
         let call = schema.actions.get(action)?;
-        let Some(Type::Handle { name, .. }) = &call.returns else {
+        let Some(ParamType::Handle(Type::Handle { name, .. })) = &call.returns else {
             return None;
         };
         // A positional argument is the parameter declared at its place, as a call passes
@@ -165,6 +165,7 @@ impl PluginCalls for StandInCalls {
                 error: String::new(),
                 made: Made::Handle(Some(item)),
                 duration: Duration::ZERO,
+                secrets: Secrets::default(),
             }),
             None => NoPluginCalls.call(install, action, Vec::new(), ctx),
         }

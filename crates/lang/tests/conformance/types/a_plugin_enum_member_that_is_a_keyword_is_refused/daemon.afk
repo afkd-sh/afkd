@@ -1,0 +1,14 @@
+// case: fail
+// spec: 16.3
+// refused: declares member `for` on enum `Priority`, which is a keyword; a keyword cannot name a plugin's member
+// A config writes an enum's member as `.for`, which a keyword cannot be: a plugin's enum
+// listing `for` is refused at install and at load.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .urgent, .high ])
+  }
+}

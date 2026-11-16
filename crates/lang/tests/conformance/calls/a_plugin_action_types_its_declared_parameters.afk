@@ -1,0 +1,29 @@
+// case: fail
+// spec: 16.3, 6.6
+// `@test/tracker`'s actions type each argument of the plugin's own types against its
+// parameter: a member its enum lacks, a string where the enum is wanted, a list of strings
+// where a list of it is, a handle of another plugin where its struct is, and a struct where an
+// enum is.
+import "afkd"; import "svc:interval"
+import "@test/kanban"; import "@test/tracker"
+
+WS :: tracker.Workspace{ api_key: "lin_api_0123456789" }
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.create(WS, "x", priority=.critical) // error: tracker.Priority has no member "critical" // hint: its members are .urgent, .high, .normal and .low
+    _ = tracker.create(WS, "x", priority="high") // error: expected tracker.Priority, found str // note: parameter priority of tracker.create takes a tracker.Priority // hint: write .high
+    labels := [ "urgent", "high" ]
+    _ = tracker.filter(WS, labels) // error: expected list[tracker.Priority], found list[str] // note: parameter priorities of tracker.filter takes a list[tracker.Priority]
+    _ = tracker.filter(WS, [ tracker.State_Type.started ]) // error: expected tracker.Priority, found tracker.State_Type
+  }
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+  on_run proc(run: afkd.Run, card: kanban.Card) {
+    _ = tracker.me(card) // error: expected tracker.Workspace, found kanban.Card // note: parameter workspace of tracker.me takes a tracker.Workspace
+    _ = tracker.create(WS, card.title, priority=WS) // error: expected tracker.Priority, found tracker.Workspace // note: parameter priority of tracker.create takes a tracker.Priority
+  }
+}

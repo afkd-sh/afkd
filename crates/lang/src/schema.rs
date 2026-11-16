@@ -6,7 +6,9 @@
 //! definition, the `daemon` block and a plugin config alike; what needs the rest of the
 //! program is the checker's.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::sync::Arc;
 
 use crate::agent::{AgentDecl, Bypass};
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
@@ -16,11 +18,11 @@ use crate::diag::{Diagnostic, Span};
 use crate::env::{env_name, is_env_name};
 use crate::ir;
 use crate::model::{MAX_INSTANCES, MAX_QUEUE_CAPACITY};
-use crate::package::SettingsFile;
+use crate::package::{leaf, SettingsFile};
 use crate::stdlib;
 use crate::suggest::{boolean_spelling, nearest, null_word, snippet, NO_NULL};
 use crate::triggers::{DAY_CLASS_TOKENS, EVENT_TOKENS, ORDINAL_TOKENS, WEEKDAY_TOKENS};
-use crate::types::{with_article, Type, INTERPOLATES_HINT};
+use crate::types::{with_article, EnumType, Type, INTERPOLATES_HINT};
 
 /// The longest `description`, in characters (§12.1).
 pub const MAX_DESCRIPTION_LEN: usize = 200;
@@ -163,6 +165,12 @@ pub enum ValueType {
     /// reported: it takes whatever it is set to, walked for its own consistency only,
     /// and is never missing.
     Unread,
+    /// A member of an enum a plugin declares (§16.3): a bare word in a setting, `.member` in
+    /// code, its name as a JSON string on the wire.
+    PluginEnum(Arc<EnumType>),
+    /// A value of a struct a plugin declares (§16.3): a literal or a constant of it in code
+    /// and in a setting, an object holding every field on the wire.
+    PluginStruct(Arc<StructSchema>),
 }
 
 impl ValueType {
@@ -202,8 +210,24 @@ impl ValueType {
             Self::Sandbox => Type::Sandbox,
             Self::Queue => Type::Queue,
             Self::Unread => Type::Unknown,
+            Self::PluginEnum(e) => Type::Enum(Arc::clone(e)),
+            Self::PluginStruct(of) => Type::PluginStruct {
+                install: of.install.clone(),
+                name: of.name.clone(),
+            },
             Self::Enum(_) | Self::Slot(_) => return None,
         })
+    }
+
+    /// The bare words a setting of this type is written as: an `enum`'s words, or the
+    /// members of a plugin's enum (§5.2, §16.3); `None` for any other type.
+    #[must_use]
+    pub fn bare_words(&self) -> Option<&[String]> {
+        match self {
+            Self::Enum(words) => Some(words),
+            Self::PluginEnum(e) => Some(&e.members),
+            _ => None,
+        }
     }
 }
 
@@ -365,6 +389,10 @@ pub struct KindSchema {
     pub claims: bool,
     /// A worker's reply fields beyond the core ones, by name: a manifest's.
     pub reply: BTreeMap<String, ValueType>,
+    /// What every slot of a trigger kind is passed between the run and the item, each by its
+    /// manifest name: the values a plugin hands over in a unit's `args` (§16.3). Empty for a
+    /// kind that passes none, and for a worker.
+    pub slot_values: Vec<(String, ValueType)>,
 }
 
 /// What a plugin's manifest declares (§16.3, §16.4).
@@ -386,6 +414,10 @@ pub struct PluginSchema {
     pub withables: BTreeMap<String, CallSchema>,
     /// Its handle types, by name (§5.9).
     pub handles: BTreeMap<String, HandleSchema>,
+    /// The enums it declares, by name (§16.3): `tracker.Priority`.
+    pub enums: BTreeMap<String, Arc<EnumType>>,
+    /// The structs it declares, by name (§16.3): `tracker.Workspace`.
+    pub structs: BTreeMap<String, Arc<StructSchema>>,
 }
 
 /// The fields every handle has, whatever its plugin declares: the plugin's own `id` for the
@@ -399,14 +431,260 @@ pub struct HandleSchema {
     pub fields: BTreeMap<String, ValueType>,
 }
 
+/// A struct a plugin declares (§5.8, §16.3): a value code builds with a literal and passes
+/// whole, `tracker.Workspace{ api_key: KEY }`, each field a scalar, one of the plugin's enums,
+/// or a list or map of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructSchema {
+    /// The plugin's install name, `@scope/name`.
+    pub install: String,
+    /// The type's name: `Workspace`.
+    pub name: String,
+    /// Its fields, in declaration order.
+    pub fields: Vec<StructField>,
+}
+
+/// One field of a [`StructSchema`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructField {
+    /// Its name.
+    pub name: String,
+    /// What it holds.
+    pub ty: ValueType,
+    /// What it holds when a literal leaves it out; `None` for one every literal sets.
+    pub default: Option<Value>,
+    /// Its value is a credential: afkd shows it as `***` in everything a run writes.
+    pub secret: bool,
+}
+
+impl StructSchema {
+    /// The identity a value of it carries (§3.6): `@scope/leaf.Name`, which no package's
+    /// identity can be, since a package's name holds no `@`.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        crate::resolve::identity(&self.install, &self.name)
+    }
+
+    /// The type as a config writes it: `tracker.Workspace`.
+    #[must_use]
+    pub fn shown(&self) -> String {
+        format!("{}.{}", leaf(&self.install), self.name)
+    }
+
+    /// Field `name`, if the struct declares it.
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<&StructField> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+
+    /// A value of this struct built of the fields `written`, each one it leaves out its
+    /// default; `None` when `written` names a field the struct does not declare or leaves out
+    /// one with no default.
+    #[must_use]
+    pub fn filled(&self, mut written: Entries) -> Option<Value> {
+        if written.keys().any(|name| self.field(name).is_none()) {
+            return None;
+        }
+        let mut fields = Entries::new();
+        for field in &self.fields {
+            let value = written
+                .remove(&field.name)
+                .or_else(|| field.default.clone())?;
+            fields.insert(field.name.clone(), value);
+        }
+        Some(Value::Struct {
+            name: self.identity(),
+            fields,
+        })
+    }
+}
+
+/// The one [`EnumType`] of plugin `install`'s enum `name` with `members` (§16.3), named
+/// `<leaf>.<Name>` as a config writes it: every type of it is built here, so two compare
+/// equal.
+#[must_use]
+pub fn plugin_enum(install: &str, name: &str, members: Vec<String>) -> Arc<EnumType> {
+    Arc::new(EnumType {
+        name: Some((install.to_owned(), format!("{}.{name}", leaf(install)))),
+        local: None,
+        members,
+        carries: false,
+    })
+}
+
+/// The texts a run shows as `***` (§16.3): each value a plugin struct's `secret` field
+/// holds. Its `Debug` prints how many it holds, never one of them.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secrets(BTreeSet<String>);
+
+impl Secrets {
+    /// No secrets.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(BTreeSet::new())
+    }
+
+    /// Adds `text`; an empty text is never a secret, since masking it would mask nothing.
+    pub fn add(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.0.insert(text.to_owned());
+        }
+    }
+
+    /// Each text, in byte-wise order.
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
+    /// How many texts it holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether it holds none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Extend<String> for Secrets {
+    fn extend<I: IntoIterator<Item = String>>(&mut self, iter: I) {
+        for text in iter {
+            self.add(&text);
+        }
+    }
+}
+
+impl<'a> Extend<&'a str> for Secrets {
+    fn extend<I: IntoIterator<Item = &'a str>>(&mut self, iter: I) {
+        for text in iter {
+            self.add(text);
+        }
+    }
+}
+
+impl FromIterator<String> for Secrets {
+    fn from_iter<I: IntoIterator<Item = String>>(iter: I) -> Self {
+        let mut secrets = Self::default();
+        secrets.extend(iter);
+        secrets
+    }
+}
+
+impl fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Secrets")
+            .field("len", &self.0.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Adds to `out` the text of each `secret` field of each plugin struct in `value`, a value
+/// known at load, walking its lists, maps, structs and instances; `schemas` says which fields
+/// are secret.
+pub fn secrets_in(value: &Value, schemas: &dyn Schemas, out: &mut Secrets) {
+    match value {
+        Value::Struct { name, fields } => {
+            if let Some(of) = plugin_struct(schemas, name) {
+                for field in of.fields.iter().filter(|field| field.secret) {
+                    if let Some(Value::Str(text)) = fields.get(&field.name) {
+                        out.add(text);
+                    }
+                }
+            }
+            for value in fields.values() {
+                secrets_in(value, schemas, out);
+            }
+        }
+        Value::List(items) => {
+            for item in items {
+                secrets_in(item, schemas, out);
+            }
+        }
+        Value::Map(entries) | Value::Error(entries) => {
+            for value in entries.values() {
+                secrets_in(value, schemas, out);
+            }
+        }
+        Value::Instance(instance) => {
+            for value in instance.fields.values() {
+                secrets_in(value, schemas, out);
+            }
+        }
+        Value::Member { values, .. } => {
+            for value in values {
+                secrets_in(value, schemas, out);
+            }
+        }
+        Value::Bound(bound) => {
+            for value in bound.values.values() {
+                secrets_in(value, schemas, out);
+            }
+        }
+        Value::Int(_)
+        | Value::Float(_)
+        | Value::Bool(_)
+        | Value::Str(_)
+        | Value::Duration(_)
+        | Value::Proc(_)
+        | Value::Composed(_)
+        | Value::Nil => {}
+    }
+}
+
+/// The plugin struct whose values carry the identity `identity`, `@scope/leaf.Name`.
+fn plugin_struct<'s>(schemas: &'s dyn Schemas, identity: &str) -> Option<&'s StructSchema> {
+    let (install, name) = identity.rsplit_once('.')?;
+    let of = schemas.plugin(install)?.structs.get(name)?;
+    Some(of)
+}
+
+/// Adds to `out` the text of each `secret` field `value` holds, a value of `ty`: a plugin
+/// struct, as a struct or as the map of its fields, or a list or map of them.
+pub fn typed_secrets(value: &Value, ty: &ValueType, out: &mut Secrets) {
+    match (ty, value) {
+        (ValueType::PluginStruct(of), Value::Struct { fields, .. } | Value::Map(fields)) => {
+            for field in of.fields.iter().filter(|field| field.secret) {
+                if let Some(Value::Str(text)) = fields.get(&field.name) {
+                    out.add(text);
+                }
+            }
+        }
+        (ValueType::List(item), Value::List(items)) => {
+            for value in items {
+                typed_secrets(value, item, out);
+            }
+        }
+        (ValueType::Map(item, _), Value::Map(entries)) => {
+            for value in entries.values() {
+                typed_secrets(value, item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a value of `ty` may hold a plugin struct's `secret` field.
+#[must_use]
+pub fn holds_secrets(ty: &ValueType) -> bool {
+    match ty {
+        ValueType::PluginStruct(of) => of.fields.iter().any(|field| field.secret),
+        ValueType::List(item) | ValueType::Map(item, _) => holds_secrets(item),
+        _ => false,
+    }
+}
+
 /// The parameters of a plugin's action or withable (§8.1, §16.3), and what an action returns.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CallSchema {
     /// In declaration order: the positional ones, then the named-only ones.
     pub params: Vec<ParamSchema>,
-    /// The handle type an action that names `returns` gives back beside its error: always a
-    /// [`Type::Handle`]. `None` for an action that names none, and for every withable.
-    pub returns: Option<Type>,
+    /// What an action that names `returns` gives back beside its error: a handle of the
+    /// plugin's, or a value of one of its enums or structs, a list of either or a map of an
+    /// enum. `None` for an action that names none, and for every withable.
+    pub returns: Option<ParamType>,
 }
 
 /// One parameter of a [`CallSchema`].
@@ -424,13 +702,24 @@ pub struct ParamSchema {
     pub default: Option<Value>,
 }
 
-/// What a plugin action's or withable's parameter takes.
+/// What a plugin action's or withable's parameter takes, or what an action gives back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParamType {
     /// A value of the type.
     Value(ValueType),
     /// A handle of the plugin's: always a [`Type::Handle`].
     Handle(Type),
+}
+
+impl ParamType {
+    /// The checked type of what it takes or gives.
+    #[must_use]
+    pub fn ty(&self) -> Type {
+        match self {
+            Self::Value(ty) => ty.ty().unwrap_or(Type::Unknown),
+            Self::Handle(ty) => ty.clone(),
+        }
+    }
 }
 
 /// Where the schemas of installed plugins come from: their proto 2 manifests. The app
@@ -736,6 +1025,7 @@ pub fn trigger(kind: &str) -> Option<KindSchema> {
         on_run,
         claims: false,
         reply: BTreeMap::new(),
+        slot_values: Vec::new(),
     })
 }
 
@@ -774,6 +1064,7 @@ pub fn plugin_kind(kind: &KindSchema, worker: bool) -> KindSchema {
         on_run: kind.on_run.clone(),
         claims: kind.claims && !worker,
         reply: kind.reply.clone(),
+        slot_values: kind.slot_values.clone(),
     }
 }
 
@@ -1033,7 +1324,9 @@ fn check_value<'a, C: SettingsCx<'a>>(
     match ty {
         ValueType::Enum(words) | ValueType::Or(_, words)
             if dotted_word(cx, name, expr, words, write) => {}
+        ValueType::PluginEnum(e) if dotted_word(cx, name, expr, &e.members, write) => {}
         ValueType::Enum(words) => enum_word(cx, name, expr, words, write),
+        ValueType::PluginEnum(e) => enum_word(cx, name, expr, &e.members, write),
         ValueType::Or(base, words) => {
             if !or_word(cx, name, expr, base, words, write) {
                 scalar(cx, key, expr, base, words);
@@ -1092,7 +1385,7 @@ fn list_value<'a, C: SettingsCx<'a>>(
     // A list of bare words holds nothing else, so a lone value is an item; a lone `nil`
     // is the list's value, not an item's, as for any `list[T?]`.
     let words = match item {
-        ValueType::Enum(_) => true,
+        ValueType::Enum(_) | ValueType::PluginEnum(_) => true,
         ValueType::Optional(words, _) => matches!(**words, ValueType::Enum(_)) && !is_nil(expr),
         _ => false,
     };
@@ -1434,7 +1727,7 @@ pub(crate) fn listed_scratch(expr: &Expr) -> bool {
 /// `item` takes a value or words (§5.2, §17.1).
 pub(crate) fn item_word<'e>(item: &ValueType, expr: &'e Expr) -> Option<&'e str> {
     match (item, &expr.kind) {
-        (ValueType::Enum(_), ExprKind::Name(word)) => Some(word),
+        (ValueType::Enum(_) | ValueType::PluginEnum(_), ExprKind::Name(word)) => Some(word),
         (ValueType::Or(_, words), ExprKind::Name(word)) if words.contains(word) => Some(word),
         _ => None,
     }
@@ -1446,7 +1739,11 @@ pub(crate) fn item_word<'e>(item: &ValueType, expr: &'e Expr) -> Option<&'e str>
 pub(crate) fn lone_value(item: &ValueType, value: Value) -> ir::SettingValue {
     match value {
         list @ Value::List(_) => ir::SettingValue::Value(list),
-        one if matches!(item, ValueType::Enum(_) | ValueType::Or(..)) => {
+        one if matches!(
+            item,
+            ValueType::Enum(_) | ValueType::PluginEnum(_) | ValueType::Or(..)
+        ) =>
+        {
             ir::SettingValue::List(vec![ir::SettingValue::Value(one)])
         }
         one => ir::SettingValue::Value(Value::List(vec![one])),
@@ -1601,6 +1898,8 @@ fn example(ty: &ValueType) -> String {
         ValueType::Enum(words) | ValueType::Or(_, words) => {
             words.first().cloned().unwrap_or_else(|| "…".into())
         }
+        ValueType::PluginEnum(e) => e.members.first().cloned().unwrap_or_else(|| "…".into()),
+        ValueType::PluginStruct(of) => format!("{}{{ … }}", of.shown()),
         ValueType::List(item) | ValueType::Optional(item, _) => example(item),
         ValueType::Map(..) => "{ … }".into(),
         ValueType::Sandbox => "<sandbox>".into(),
@@ -1933,7 +2232,10 @@ impl FileCx<'_> {
     fn value(&self, ty: Option<&ValueType>, expr: &Expr) -> Result<ir::SettingValue, Diagnostic> {
         let read = match (ty, &expr.kind) {
             (Some(ValueType::List(item)), ExprKind::List(items))
-                if matches!(**item, ValueType::Enum(_) | ValueType::Or(..)) =>
+                if matches!(
+                    **item,
+                    ValueType::Enum(_) | ValueType::PluginEnum(_) | ValueType::Or(..)
+                ) =>
             {
                 let items = items.iter().map(|value| match item_word(item, value) {
                     Some(word) => Some(ir::SettingValue::Word(word.to_owned())),
@@ -2087,6 +2389,7 @@ mod tests {
             | (ValueType::Str(_), Value::Str(_))
             | (ValueType::Duration, Value::Duration(_)) => true,
             (ValueType::Enum(words), Value::Str(word)) => words.contains(word),
+            (ValueType::PluginEnum(e), Value::Str(word)) => e.has(word),
             (ValueType::Or(base, words), value) => {
                 matches!(value, Value::Str(w) if words.contains(w)) || admits(base, value)
             }

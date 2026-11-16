@@ -13,7 +13,7 @@ pub use afkd_lang::stdcore::MAX_TEXT;
 use afkd_lang::ast::{AssignOp, DefKind};
 use afkd_lang::consts;
 use afkd_lang::ir::{self, Arg, Iter, Part, Pattern, ShellLine, StmtKind};
-use afkd_lang::{Agent, Queue, QueuePriority, Value, Workflow};
+use afkd_lang::{Agent, Queue, QueuePriority, Secrets, Value, Workflow};
 
 use crate::action::{NoPluginCalls, PluginCalls};
 use crate::clock::Clock;
@@ -117,7 +117,13 @@ pub struct Interpreter<'a> {
     plugin_calls: &'a (dyn PluginCalls + Sync),
     /// Opens the server of the procs a send hands its agent as tools (lang-v2 §9.8).
     tools: &'a (dyn ToolHost + Sync),
+    /// The text of each plugin struct's `secret` field the config's values known at load
+    /// hold, which every run masks from its start (lang-v2 §16.3).
+    secrets: &'a Secrets,
 }
+
+/// The secrets of an interpreter given none.
+static NO_SECRETS: Secrets = Secrets::new();
 
 impl std::fmt::Debug for Interpreter<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -129,6 +135,7 @@ impl std::fmt::Debug for Interpreter<'_> {
             .field("queues", &self.queues)
             .field("lanes", &self.lanes)
             .field("lane_priority", &self.lane_priority)
+            .field("secrets", &self.secrets)
             .finish_non_exhaustive()
     }
 }
@@ -175,7 +182,16 @@ impl<'a> Interpreter<'a> {
             lane_priority: QueuePriority::Normal,
             plugin_calls: &NoPluginCalls,
             tools: &NoToolHost,
+            secrets: &NO_SECRETS,
         }
+    }
+
+    /// This interpreter masking `secrets`, the config's known at load, in every run from its
+    /// start.
+    #[must_use]
+    pub fn with_secrets(mut self, secrets: &'a Secrets) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     /// This interpreter over the declared queue lanes `queues`.
@@ -213,12 +229,15 @@ impl<'a> Interpreter<'a> {
     /// Runs `body` in `ctx` and returns the [`RunFacts`] it produced: its terminal
     /// [`Signal`] plus the summed usage of its sends. A confined body runs inside its
     /// sandbox's `Sandbox` node. `duration` and `run_id` are left for the `ReportingRunner`
-    /// and the `ServiceRunner`, which own the run span and the run dir.
+    /// and the `ServiceRunner`, which own the run span and the run dir. Every line, trace
+    /// node and fault the run writes shows each secret it meets as `***` (lang-v2 §16.3).
     #[must_use]
     pub fn run(&self, body: &Body, ctx: &RunContext) -> RunFacts {
         let Some(code) = body.code() else {
             return RunFacts::none();
         };
+        ctx.mask.extend(self.secrets);
+        let ctx = &ctx.masked();
         let flow = match body.sandbox() {
             None => run_code(self, code, ctx),
             Some(name) => {
@@ -229,7 +248,10 @@ impl<'a> Interpreter<'a> {
             }
         };
         RunFacts {
-            outcome: flow.signal,
+            outcome: match flow.signal {
+                Signal::Fault(reason) => Signal::Fault(ctx.mask.mask(&reason).into_owned()),
+                signal => signal,
+            },
             duration: Duration::ZERO,
             cost: flow.usage.cost,
             turns: flow.usage.turns,
@@ -322,6 +344,14 @@ enum Ctl {
     Continue,
     /// Leaves the proc or slot, with the proc's value if it returns one.
     Return(Option<Val>),
+}
+
+/// Masks from now on the text the place `root` then `path` holds, a plugin struct's `secret`
+/// field just assigned (lang-v2 §16.3): what it stores, the whole of it after a `+=`.
+fn mask_stored(frame: &Frame, root: &str, path: &[PathStep], ctx: &RunContext) {
+    if let Some(Val::Str(text)) = frame.stored(root, path) {
+        ctx.mask.add(text);
+    }
 }
 
 /// The `n` values a destructuring takes from `value`, a multi-value proc's return; any
@@ -467,13 +497,25 @@ impl Evaluator<'_, '_> {
                     }
                 }
             }
-            StmtKind::Assign { target, op, value } => {
+            StmtKind::Assign {
+                target,
+                op,
+                value,
+                secret,
+            } => {
                 let (root, path) = self.target(frame, target, ctx)?;
                 let value = self.eval(frame, value, ctx)?;
                 frame.assign(root, &path, *op, value)?;
+                if *secret {
+                    mask_stored(frame, root, &path, ctx);
+                }
             }
             // The targets' indexes first, then the value, as a single assignment.
-            StmtKind::AssignMany { targets, value } => {
+            StmtKind::AssignMany {
+                targets,
+                value,
+                secret,
+            } => {
                 let places = targets
                     .iter()
                     .map(|target| match target {
@@ -482,12 +524,16 @@ impl Evaluator<'_, '_> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let values = self.eval(frame, value, ctx)?;
-                for (place, value) in places
+                for ((place, value), secret) in places
                     .into_iter()
                     .zip(unpack(frame, values, targets.len())?)
+                    .zip(secret)
                 {
                     if let Some((root, path)) = place {
                         frame.assign(root, &path, AssignOp::Set, value)?;
+                        if *secret {
+                            mask_stored(frame, root, &path, ctx);
+                        }
                     }
                 }
             }

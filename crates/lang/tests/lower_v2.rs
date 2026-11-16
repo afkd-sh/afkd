@@ -133,9 +133,18 @@ impl TestSchemas {
             ])),
             ..PluginSchema::default()
         };
+        // The conformance cases' tracker, whose struct `Workspace` a setting may hold.
+        let issues = afkd_lang::manifest::read(
+            include_str!("conformance_plugins/@test/tracker/afkd-plugin.toml"),
+            "@test/tracker",
+            PluginShape::Provider,
+        )
+        .expect("the @test/tracker stand-in reads")
+        .schema;
         Self {
             plugins: BTreeMap::from([
                 ("@test/kanban".into(), kanban),
+                ("@test/tracker".into(), issues),
                 ("@acme/webui".into(), webui),
                 ("@acme/tracker".into(), tracker),
             ]),
@@ -205,15 +214,16 @@ fn lower_on(
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     let env = move |name: &str| vars.get(name).cloned();
+    let schemas = TestSchemas::new();
     let resolved = afkd_lang::resolve(
         &program,
         &ResolveOptions {
             installed,
+            schemas: &schemas,
             env: &env,
             hostname: &|| hostname.to_owned(),
         },
     );
-    let schemas = TestSchemas::new();
     let opts = CheckOptions {
         installed,
         schemas: &schemas,
@@ -857,6 +867,91 @@ groom :: service(kanban) {
         Some("https://kanban.example/b/42/看板")
     );
     assert_eq!(trigger.settings.opt_scalar("every"), Some("1m..3m"));
+}
+
+#[test]
+fn a_plugin_struct_setting_lowers_to_a_block_of_every_field_and_a_list_of_them_to_one_each() {
+    // A setting of a plugin's struct (lang-v2 §16.3) lowers as the block of its fields, each
+    // left out its default, as `hello` sends it; a list of them is one block per struct
+    // under the one key, a member of its enum a bare word. The secret a constant holds is
+    // one the config's runs mask.
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let tracker = InstalledPlugin {
+        name: "@test/tracker".into(),
+        dir: dir.path().join("plugins/@test/tracker"),
+        shape: PluginShape::Provider,
+    };
+    fs::write(
+        dir.path().join("daemon.afk"),
+        r#"import "afkd"; import "std:env"
+
+import "@test/tracker"
+
+WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "", watch: [ .urgent, .high ] }
+
+triage :: service(tracker) {
+  team         "ENG — エンジニア"
+  min_priority high
+  workspace    WS
+  mirrors      [ tracker.Workspace{ api_key: "lin_api_eu", base_url: "https://eu.example.com" }, WS ]
+
+  on_run proc(run, workspace, issue) {
+    $ true
+  }
+}
+"#,
+    )
+    .expect("write daemon.afk");
+    let config = lower_installed(
+        dir.path(),
+        &[tracker],
+        &[("TRACKER_KEY", "lin_api_秘密0123")],
+    )
+    .unwrap_or_else(|errors| panic!("it did not lower:\n{errors}"));
+    let settings = &config.services[0].trigger.settings;
+    let block = |entry: &SettingsEntry| -> Vec<(String, String)> {
+        let tree = entry.block.as_ref().expect("a struct is a block");
+        tree.entries()
+            .iter()
+            .map(|field| {
+                let value = match &field.value {
+                    Some(SettingsValue::Scalar(atom)) => atom.clone(),
+                    Some(SettingsValue::List(atoms)) => format!("[{}]", atoms.join(", ")),
+                    None => String::new(),
+                };
+                (field.key.clone(), value)
+            })
+            .collect()
+    };
+    let entries = |key: &str| -> Vec<&SettingsEntry> {
+        settings
+            .entries()
+            .iter()
+            .filter(|entry| entry.key == key)
+            .collect()
+    };
+    let pair = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+    let ws = vec![
+        pair("api_key", "lin_api_秘密0123"),
+        pair("base_url", "https://tracker.example.com"),
+        pair("watch", "[urgent, high]"),
+    ];
+    assert_eq!(settings.opt_scalar("min_priority"), Some("high"));
+    let blocks = |key: &str| entries(key).into_iter().map(block).collect::<Vec<_>>();
+    assert_eq!(blocks("workspace"), std::slice::from_ref(&ws));
+    assert_eq!(
+        blocks("mirrors"),
+        [
+            vec![
+                pair("api_key", "lin_api_eu"),
+                pair("base_url", "https://eu.example.com"),
+                pair("watch", "urgent"),
+            ],
+            ws,
+        ]
+    );
+    let secrets: Vec<&str> = config.secrets.iter().collect();
+    assert_eq!(secrets, ["lin_api_eu", "lin_api_秘密0123"]);
 }
 
 #[test]

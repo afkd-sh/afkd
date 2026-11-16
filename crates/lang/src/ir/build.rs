@@ -35,9 +35,10 @@ use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
 use crate::parser::{self, result_member};
 use crate::reply::ReplyShape;
 use crate::resolve::{
-    flatten, identity, member_key, slot_identity, Declared, LocalDef, Resolved, Target,
+    enums, flatten, identity, member_key, provider_schema, provider_type, slot_identity, structs,
+    Declared, LocalDef, Resolved, Target,
 };
-use crate::schema::{self, listed_scratch, Schema, Timing, ValueType};
+use crate::schema::{self, listed_scratch, PluginSchema, Schema, StructSchema, Timing, ValueType};
 use crate::stdlib;
 use crate::tool::{Tool, ToolDef};
 use crate::types::EFFORT;
@@ -92,6 +93,7 @@ pub fn build<'p>(
         decode_shapes: &checked.decode_shapes,
         encode_shapes: &checked.encode_shapes,
         member_calls: &checked.member_calls,
+        secret_places: &checked.secret_places,
         tools: &checked.tools,
         tool_lists: &checked.tool_lists,
         instances,
@@ -147,6 +149,8 @@ struct Builder<'a> {
     encode_shapes: &'a HashMap<(FileId, Span), ReplyShape>,
     /// The callee of each member build, by file and span, with the member's name.
     member_calls: &'a HashMap<(FileId, Span), String>,
+    /// Each assignment target that ends in a plugin struct's `secret` field, by file and span.
+    secret_places: &'a HashSet<(FileId, Span)>,
     /// The tool each item of an agent's `~tools` is, by the item's file and span.
     tools: &'a HashMap<(FileId, Span), ToolDef>,
     /// Each `~tools` argument taken as an agent's procs, by its file and name's span.
@@ -333,8 +337,12 @@ fn poisoned() -> Value {
 /// enum member is its word, and a list of them a list of words.
 fn shaped(ty: &ValueType, value: Value) -> SettingValue {
     match (ty, value) {
-        (ValueType::Enum(_), Value::Str(word)) => SettingValue::Word(word),
-        (ValueType::List(item), Value::List(items)) if matches!(**item, ValueType::Enum(_)) => {
+        (ValueType::Enum(_) | ValueType::PluginEnum(_), Value::Str(word)) => {
+            SettingValue::Word(word)
+        }
+        (ValueType::List(item), Value::List(items))
+            if matches!(**item, ValueType::Enum(_) | ValueType::PluginEnum(_)) =>
+        {
             SettingValue::List(items.into_iter().map(|v| shaped(item, v)).collect())
         }
         (_, value) => SettingValue::Value(value),
@@ -999,14 +1007,19 @@ impl<'a> Builder<'a> {
     fn typed(&mut self, cx: &mut Cx<'_>, ty: &ValueType, expr: &ast::Expr) -> SettingValue {
         match (ty, &expr.kind) {
             // The word even when a constant has its name (schema.rs).
-            (ValueType::Enum(_), ExprKind::Name(word)) => SettingValue::Word(word.clone()),
+            (ValueType::Enum(_) | ValueType::PluginEnum(_), ExprKind::Name(word)) => {
+                SettingValue::Word(word.clone())
+            }
             // Only a bare name is the word: a quoted "auto", a constant holding it or an
             // `env.get(…)` reading it is a string (§12.1).
             (ValueType::Or(_, words), ExprKind::Name(word)) if words.contains(word) => {
                 SettingValue::Word(word.clone())
             }
             (ValueType::List(item), ExprKind::List(items))
-                if matches!(**item, ValueType::Enum(_) | ValueType::Or(..)) =>
+                if matches!(
+                    **item,
+                    ValueType::Enum(_) | ValueType::PluginEnum(_) | ValueType::Or(..)
+                ) =>
             {
                 SettingValue::List(items.iter().map(|i| self.typed(cx, item, i)).collect())
             }
@@ -1040,8 +1053,16 @@ impl<'a> Builder<'a> {
     }
 
     /// `expr`'s value at load, the direct left side of `??` (§6.4) when `nil_ok`, where
-    /// a missing literal key is `nil`. `None` for a fault, which is reported.
+    /// a missing literal key is `nil`. `None` for a fault, which is reported. Each plugin
+    /// struct's secret field it holds is one every run masks (§16.3).
     fn fold_nil_ok(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Option<Value> {
+        let value = self.fold_unmasked(cx, expr, nil_ok)?;
+        schema::secrets_in(&value, self.opts.schemas, &mut self.out.secrets);
+        Some(value)
+    }
+
+    /// [`fold_nil_ok`](Self::fold_nil_ok), the secrets it holds left to the caller.
+    fn fold_unmasked(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Option<Value> {
         let file = cx.file;
         let value = match &expr.kind {
             ExprKind::Int(value) => Value::Int(*value),
@@ -1154,7 +1175,8 @@ impl<'a> Builder<'a> {
         Some(value)
     }
 
-    /// A struct literal's value at load: its fields, under the struct's identity.
+    /// A struct literal's value at load: its fields, under the struct's identity, and for a
+    /// plugin's struct each field it leaves out its default (§16.3).
     fn fold_struct(
         &mut self,
         cx: &mut Cx<'_>,
@@ -1162,6 +1184,17 @@ impl<'a> Builder<'a> {
         name: &QName,
         fields: &[FieldInit],
     ) -> Option<Value> {
+        if let Some(of) = self.plugin_struct(cx.file, name) {
+            let mut written = Vec::with_capacity(fields.len());
+            for field in fields {
+                written.push((field.name.name.clone(), self.fold_value(cx, &field.value)?));
+            }
+            let filled = of.filled(written.into_iter().collect());
+            if filled.is_none() {
+                self.not_known(cx.file, span);
+            }
+            return filled;
+        }
         let resolved = self.resolved;
         let struct_decl = resolved
             .decl_named(self.program, cx.file, name)
@@ -1455,7 +1488,7 @@ impl<'a> Builder<'a> {
                     key: key_name.name.clone(),
                     line,
                     value,
-                    word: matches!(key.ty, ValueType::Enum(_)),
+                    word: matches!(key.ty, ValueType::Enum(_) | ValueType::PluginEnum(_)),
                 }),
             }
         }
@@ -1540,6 +1573,7 @@ impl<'a> Builder<'a> {
                 target: self.expr(cx, target, VALUE),
                 op: *op,
                 value: self.expr(cx, value, VALUE),
+                secret: self.secret_places.contains(&(cx.file, target.span)),
             },
             ast::StmtKind::AssignMany { targets, value } => StmtKind::AssignMany {
                 targets: targets
@@ -1547,6 +1581,10 @@ impl<'a> Builder<'a> {
                     .map(|target| (!target.is_discard()).then(|| self.expr(cx, target, VALUE)))
                     .collect(),
                 value: self.expr(cx, value, VALUE),
+                secret: targets
+                    .iter()
+                    .map(|target| self.secret_places.contains(&(cx.file, target.span)))
+                    .collect(),
             },
             ast::StmtKind::If(stmt) => StmtKind::If(self.if_stmt(cx, stmt, Tail::None)),
             ast::StmtKind::Match(stmt) => StmtKind::Match {
@@ -1735,13 +1773,16 @@ impl<'a> Builder<'a> {
                     .map(|entry| (entry.key.name.clone(), self.expr(cx, &entry.value, VALUE)))
                     .collect(),
             ),
-            // A struct is a map at run time.
-            ExprKind::StructLit { fields, .. } => Expr::Map(
-                fields
-                    .iter()
-                    .map(|field| (field.name.name.clone(), self.expr(cx, &field.value, VALUE)))
-                    .collect(),
-            ),
+            // A struct is a map at run time, a plugin's one of every field (§16.3).
+            ExprKind::StructLit { name, fields, .. } => match self.plugin_struct(cx.file, name) {
+                Some(of) => self.plugin_struct_lit(cx, of, fields),
+                None => Expr::Map(
+                    fields
+                        .iter()
+                        .map(|field| (field.name.name.clone(), self.expr(cx, &field.value, VALUE)))
+                        .collect(),
+                ),
+            },
             ExprKind::Paren(inner) => self.expr(cx, inner, pos),
             ExprKind::Unary { op, operand } => Expr::Unary {
                 op: *op,
@@ -1865,6 +1906,77 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The manifest of the provider plugin `file` imports as `name`, if it has one.
+    fn plugin_schema(&self, file: FileId, name: &str) -> Option<&'a PluginSchema> {
+        provider_schema(&self.resolved.files, self.opts.schemas, file, name)
+    }
+
+    /// The plugin struct a literal's `name`, written in `file`, builds (§16.3): as the
+    /// resolver's `plugin_struct` finds it, through any aliases (§5.12).
+    fn plugin_struct(&self, file: FileId, name: &QName) -> Option<&'a StructSchema> {
+        let (files, schemas) = (&self.resolved.files, self.opts.schemas);
+        if let Some(of) = provider_type(files, schemas, file, name, structs) {
+            return Some(of);
+        }
+        let (pkg, decl) = self.resolved.decl_written(self.program, file, name)?;
+        let (at, written) = self.resolved.plugin_alias(self.program, file, pkg, decl)?;
+        provider_type(files, schemas, at, written, structs)
+    }
+
+    /// A literal of plugin struct `of`, named or through an alias, written with `fields`: a
+    /// map of every field, those written run in the order written as a config's struct's are,
+    /// then each one the literal leaves out holding its default; the value of a secret one is
+    /// masked from then on (§16.3).
+    fn plugin_struct_lit(
+        &mut self,
+        cx: &mut Cx<'_>,
+        of: &StructSchema,
+        fields: &[FieldInit],
+    ) -> Expr {
+        let secret = |name: &str, value: Expr| {
+            if of.field(name).is_some_and(|declared| declared.secret) {
+                Expr::Secret(Box::new(value))
+            } else {
+                value
+            }
+        };
+        let mut entries: Vec<(String, Expr)> = fields
+            .iter()
+            .map(|field| {
+                let value = self.expr(cx, &field.value, VALUE);
+                (field.name.name.clone(), secret(&field.name.name, value))
+            })
+            .collect();
+        for declared in &of.fields {
+            if !fields.iter().any(|field| field.name.name == declared.name) {
+                let value = Expr::Value(declared.default.clone().unwrap_or_else(poisoned));
+                entries.push((declared.name.clone(), secret(&declared.name, value)));
+            }
+        }
+        Expr::Map(entries)
+    }
+
+    /// Member `member` read off `decl` of `pkg`, found from `file`, when it is an alias of a
+    /// plugin's enum (§5.12, §16.3): the member's name, or the fault of a member it has not;
+    /// `None` for any other declaration.
+    fn plugin_alias_member(
+        &mut self,
+        file: FileId,
+        span: Span,
+        (pkg, decl): (&'a str, &'a ast::Decl),
+        member: &Member,
+    ) -> Option<Expr> {
+        let (at, written) = self.resolved.plugin_alias(self.program, file, pkg, decl)?;
+        let (files, schemas) = (&self.resolved.files, self.opts.schemas);
+        let value = member_key(member);
+        let known = provider_type(files, schemas, at, written, enums)?.has(&value);
+        Some(if known {
+            Expr::Value(Value::Str(value))
+        } else {
+            self.not_a_value(file, span)
+        })
+    }
+
     fn not_a_value(&mut self, file: FileId, span: Span) -> Expr {
         let text = self.text(file, span);
         self.fault(file, span, format!("{text} is not a value"));
@@ -1875,7 +1987,8 @@ impl<'a> Builder<'a> {
     /// constant's or an instance's value, its procs with type parameters named by their
     /// instances, or a definition or proc by identity, one with type parameters by the
     /// instance the checker read there (§8.7). A value is copied whole, a read the checker
-    /// counted against the load's read bound (§4.1).
+    /// counted against the load's read bound (§4.1), and each plugin struct's secret field
+    /// it holds is one every run masks (§16.3).
     fn declared(&mut self, cx: &Cx<'_>, span: Span, declared: &Declared<'_>) -> Expr {
         let file = cx.file;
         match &declared.decl.value {
@@ -1883,7 +1996,10 @@ impl<'a> Builder<'a> {
                 let instances = self.instances;
                 let at = (declared.file, declared.decl.name.span.start);
                 match instances.values.get(&at).or(declared.value.as_ref()) {
-                    Some(value) if !self.unbuilt(file, span, value) => Expr::Value(value.clone()),
+                    Some(value) if !self.unbuilt(file, span, value) => {
+                        schema::secrets_in(value, self.opts.schemas, &mut self.out.secrets);
+                        Expr::Value(value.clone())
+                    }
                     Some(_) => Expr::Value(poisoned()),
                     None => {
                         self.not_known(file, span);
@@ -2024,9 +2140,16 @@ impl<'a> Builder<'a> {
                     match resolved.packages[pkg].names.get(&key) {
                         Some(declared) if members.len() > 1 => {
                             let decl = enum_of(pkg, declared.decl);
+                            let alias = (pkg, declared.decl);
                             match consts::enum_member(decl, members[1].0).map(Expr::Value) {
                                 Some(member) => (member, 2),
-                                None => (self.declared(cx, span, declared), 1),
+                                None => {
+                                    match self.plugin_alias_member(file, span, alias, members[1].0)
+                                    {
+                                        Some(member) => (member, 2),
+                                        None => (self.declared(cx, span, declared), 1),
+                                    }
+                                }
                             }
                         }
                         Some(declared) => (self.declared(cx, span, declared), 1),
@@ -2041,13 +2164,32 @@ impl<'a> Builder<'a> {
                         None => (self.not_a_value(file, span), members.len()),
                     }
                 }
-                Some(Target::Decl { .. } | Target::Prelude(_)) => (self.expr(cx, root, VALUE), 0),
+                Some(Target::Decl { pkg, decl }) => {
+                    match self.plugin_alias_member(file, span, (pkg, decl), first) {
+                        Some(member) => (member, 1),
+                        None => (self.expr(cx, root, VALUE), 0),
+                    }
+                }
+                Some(Target::Prelude(_)) => (self.expr(cx, root, VALUE), 0),
                 Some(Target::Std(ns)) if members.len() > 1 => {
                     let agents = self.program.agents;
                     match consts::std_enum_member(ns, first, members[1].0, agents).map(Expr::Value)
                     {
                         Some(member) => (member, 2),
                         None => (self.not_a_value(file, span), members.len()),
+                    }
+                }
+                // A member of an enum the plugin declares, whose value is its name (§16.3).
+                Some(Target::Plugin) if members.len() > 1 => {
+                    let member = member_key(members[1].0);
+                    let declared = self
+                        .plugin_schema(file, name)
+                        .and_then(|schema| schema.enums.get(&member_key(first)))
+                        .is_some_and(|e| e.has(&member));
+                    if declared {
+                        (Expr::Value(Value::Str(member)), 2)
+                    } else {
+                        (self.not_a_value(file, span), members.len())
                     }
                 }
                 // A std function that is also a value, `int.to_str` (§8.1, §14.9).
@@ -2453,6 +2595,7 @@ mod tests {
             &program,
             &ResolveOptions {
                 installed: &[],
+                schemas: &NoPlugins,
                 env: &env,
                 hostname: &|| "build-01".to_owned(),
             },

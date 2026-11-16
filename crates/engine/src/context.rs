@@ -11,13 +11,16 @@ use std::sync::Arc;
 /// child a step spawns; re-exported from its one home in `afkd-lang`.
 pub use afkd_lang::ENV_SCRATCH_DIR;
 
+use afkd_lang::Value;
+
 use crate::action::{ActionHandle, PostRun};
 use crate::control::ControlHandle;
 use crate::inbox::Inbox;
-use crate::log::{stdio_sink, CapturedOutput, LogSink, LogStream};
+use crate::log::{stdio_sink, CapturedOutput, LogSink, LogStream, MaskedSink};
 use crate::payload::Payload;
 use crate::report::ReportHandle;
 use crate::sandbox::{SandboxPolicy, SandboxStack};
+use crate::secret::Mask;
 use crate::sync::StopToken;
 use crate::trace::TraceHandle;
 use crate::worktree::BackingStore;
@@ -125,6 +128,13 @@ pub struct RunContext {
     /// What the trigger passes its run slots after `run`: an `fswatch`'s changes, a
     /// `webhook`'s request, a tracker's claimed item.
     pub payload: Option<Payload>,
+    /// The values a plugin trigger's unit hands every slot of its kind, between the run and
+    /// the item, in the order the kind's slots name them (lang-v2 §16.3).
+    pub slot_values: Vec<Value>,
+    /// The secrets this run shows as `***`: every value a plugin struct's `secret` field held
+    /// that the run has met. Clones share it, so one registered anywhere in the run is masked
+    /// everywhere from then on.
+    pub mask: Mask,
     /// The lanes this run holds a place on, by identity: its service's own lane while it runs
     /// `on_run`, and every enclosing `with queue(…)` block's. A block on one of them takes no
     /// second place; a `parallel` branch's context is a clone, so it holds them too.
@@ -170,6 +180,8 @@ impl std::fmt::Debug for RunContext {
             .field("actions", &self.actions)
             .field("post_run", &self.post_run)
             .field("payload", &self.payload)
+            .field("slot_values", &self.slot_values.len())
+            .field("mask", &self.mask)
             .field("lanes_held", &self.lanes_held)
             .field("locks_held", &self.locks_held)
             .field("calls", &self.calls)
@@ -207,6 +219,8 @@ impl RunContext {
             actions: ActionHandle::noop(),
             post_run: None,
             payload: None,
+            slot_values: Vec::new(),
+            mask: Mask::default(),
             lanes_held: Vec::new(),
             locks_held: Vec::new(),
             calls: 0,
@@ -242,6 +256,23 @@ impl RunContext {
     pub fn with_narration(mut self, narration: Option<CapturedOutput>) -> Self {
         self.narration = narration;
         self
+    }
+
+    /// A copy of this context whose log, captured output, narration and trace show every
+    /// secret its [`mask`](Self::mask) holds as `***`, those it learns later included
+    /// (lang-v2 §16.3).
+    #[must_use]
+    pub fn masked(&self) -> Self {
+        let mut masked = self.clone();
+        masked.log = MaskedSink::over(&self.log, &self.mask);
+        for capture in [&mut masked.captured_output, &mut masked.narration]
+            .into_iter()
+            .flatten()
+        {
+            capture.sink = MaskedSink::over(&capture.sink, &self.mask);
+        }
+        masked.trace = self.trace.masked(&self.mask);
+        masked
     }
 
     /// Emits one best-effort diagnostic `msg`, newline appended, through the run's

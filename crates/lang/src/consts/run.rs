@@ -1701,6 +1701,14 @@ impl<'p> Resolver<'p, '_> {
                             DeclValue::Enum(_) if members.len() > 1 => {
                                 (enum_member(end, members[1].0).ok_or(Stop::Stuck)?, 2)
                             }
+                            // An alias of a plugin's enum, `shared.Prio.urgent` (§16.3).
+                            _ if members.len() > 1
+                                && self.plugin_enum_alias(frame.file, pkg, decl).is_some() =>
+                            {
+                                let read =
+                                    self.plugin_alias_member(frame.file, pkg, decl, members[1].0);
+                                (read.ok_or(Stop::Stuck)?, 2)
+                            }
                             _ => (self.run_decl(frame.file, pkg, decl)?, 1),
                         }
                     }
@@ -1708,8 +1716,27 @@ impl<'p> Resolver<'p, '_> {
                         let member = std_enum_member(ns, first, members[1].0, self.program.agents);
                         (member.ok_or(Stop::Stuck)?, 2)
                     }
+                    // A member of an enum the plugin declares, whose value is its name (§16.3).
+                    Some(Target::Plugin) if members.len() > 1 => {
+                        let e = self
+                            .plugin_schema(frame.file, name)
+                            .and_then(|schema| schema.enums.get(&member_key(first)))
+                            .ok_or(Stop::Stuck)?;
+                        let value = member_key(members[1].0);
+                        if !e.has(&value) {
+                            return Err(Stop::Stuck);
+                        }
+                        (Value::Str(value), 2)
+                    }
                     Some(Target::Decl { decl, .. }) if matches!(decl.value, DeclValue::Enum(_)) => {
                         (enum_member(decl, first).ok_or(Stop::Stuck)?, 1)
+                    }
+                    // An alias of a plugin's enum, `Prio.urgent` (§16.3).
+                    Some(Target::Decl { pkg, decl })
+                        if self.plugin_enum_alias(frame.file, pkg, decl).is_some() =>
+                    {
+                        let read = self.plugin_alias_member(frame.file, pkg, decl, first);
+                        (read.ok_or(Stop::Stuck)?, 1)
                     }
                     Some(Target::Decl { pkg, decl }) => (self.run_decl(frame.file, pkg, decl)?, 0),
                     _ => return Err(Stop::Stuck),
@@ -1734,13 +1761,26 @@ impl<'p> Resolver<'p, '_> {
         Ok(value)
     }
 
-    /// A struct literal `name{ fields }` (§5.8), every field of its type written once.
+    /// A struct literal `name{ fields }` (§5.8), every field of its type written once, or
+    /// of a plugin's struct, each field it leaves out its default (§16.3).
     fn run_struct(
         &mut self,
         frame: &mut Frame<'p>,
         name: &QName,
         fields: &'p [FieldInit],
     ) -> Flow<Value> {
+        if let Some(of) = self.plugin_struct(frame.file, name) {
+            let mut written = Vec::with_capacity(fields.len());
+            for field in fields {
+                written.push((field.name.name.clone(), self.run_expr(frame, &field.value)?));
+            }
+            let count = written.len();
+            let written = Entries::first_wins(written);
+            if written.len() != count {
+                return Err(Stop::Stuck);
+            }
+            return of.filled(written).ok_or(Stop::Stuck);
+        }
         let (pkg, decl) = self
             .decl_named(frame.file, name)
             .and_then(|(pkg, decl)| self.literal_end(frame.file, pkg, decl))

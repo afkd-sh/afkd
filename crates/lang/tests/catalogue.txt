@@ -1646,6 +1646,17 @@ daemon.afk:3:14: error: Repo is missing field "branch"
 MAIN_REPO :: Repo{
              ^^^^
   hint: add branch: … to the literal; struct fields have no defaults
+== check/plugin_struct_field_set_twice ==
+daemon.afk:3:48: error: field "api_key" is set twice
+WS :: tracker.Workspace{ api_key: "lin_api_a", api_key: "lin_api_秘密" }
+                                               ^^^^^^^
+  note: the first is here (daemon.afk:3)
+  hint: remove one of them
+== check/plugin_struct_missing_field ==
+daemon.afk:3:7: error: tracker.Workspace is missing field "api_key"
+WS :: tracker.Workspace{
+      ^^^^^^^^^^^^^^^^^
+  hint: add api_key: … to the literal
 == check/no_field ==
 daemon.afk:3:52: error: Repo has no field "zzz"
 MAIN_REPO :: Repo{ url: "/srv/リポ", branch: "main", zzz: 1 }
@@ -2420,6 +2431,21 @@ daemon.afk:3:18: error: plugin kanban has no handle type "Crad"
 go :: proc(card: kanban.Crad) {
                  ^^^^^^^^^^^
   hint: did you mean "kanban.Card"?
+== check/plugin_has_no_type ==
+daemon.afk:3:15: error: plugin tracker has no type "Priorty"
+go :: proc(p: tracker.Priorty) {
+              ^^^^^^^^^^^^^^^
+  hint: did you mean "tracker.Priority"?
+== check/plugin_type_read_as_a_value ==
+daemon.afk:3:8: error: tracker.Priority is an enum of plugin tracker, not a value
+ALL :: tracker.Priority
+       ^^^^^^^^^^^^^^^^
+  hint: use it as a type: tracker.Priority, or a member: tracker.Priority.urgent
+== check/plugin_struct_read_as_a_value ==
+daemon.afk:4:9: error: tracker.Workspace is a struct of plugin tracker, not a value
+  ws := tracker.Workspace
+        ^^^^^^^^^^^^^^^^^
+  hint: build it: tracker.Workspace{ … }
 == check/a_script_declares_no_queue ==
 daemon.afk:1:1: error: a script cannot declare a queue
 heavy :: queue { capacity 1 }

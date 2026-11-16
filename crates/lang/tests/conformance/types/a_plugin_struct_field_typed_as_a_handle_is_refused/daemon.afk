@@ -1,0 +1,14 @@
+// case: fail
+// spec: 16.3
+// refused: declares field `issue` on struct `Workspace` with type `Issue`, a handle type; a struct's field is never a handle
+// A struct is a value code builds, and a handle is an item only the plugin hands over, so a
+// plugin's struct with a field of its handle type is refused at install and at load.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .urgent, .high ])
+  }
+}

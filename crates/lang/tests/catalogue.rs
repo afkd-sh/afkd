@@ -1861,6 +1861,18 @@ fn cases() -> Vec<Case> {
             "Repo :: struct { url: str, branch: str }\n\nMAIN_REPO :: Repo{\n  url: \"/srv/リポ\",\n}\n",
         ),
         main_case(
+            "check/plugin_struct_field_set_twice",
+            "field \"api_key\" is set twice",
+            "import \"@test/tracker\"\n\nWS :: tracker.Workspace{ api_key: \"lin_api_a\", api_key: \"lin_api_秘密\" }\n",
+        )
+        .installed(&[("@test/tracker", Provider)]),
+        main_case(
+            "check/plugin_struct_missing_field",
+            "tracker.Workspace is missing field \"api_key\"",
+            "import \"@test/tracker\"\n\nWS :: tracker.Workspace{\n  base_url: \"https://tracker.example.com/ワーク\",\n}\n",
+        )
+        .installed(&[("@test/tracker", Provider)]),
+        main_case(
             "check/no_field",
             "has no field \"zzz\"",
             "Repo :: struct { url: str, branch: str }\n\nMAIN_REPO :: Repo{ url: \"/srv/リポ\", branch: \"main\", zzz: 1 }\n",
@@ -2629,6 +2641,24 @@ fn cases() -> Vec<Case> {
             "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Crad) {\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "check/plugin_has_no_type",
+            "plugin tracker has no type \"Priorty\"",
+            "import \"@test/tracker\"\n\ngo :: proc(p: tracker.Priorty) {\n}\n",
+        )
+        .installed(&[("@test/tracker", Provider)]),
+        main_case(
+            "check/plugin_type_read_as_a_value",
+            "tracker.Priority is an enum of plugin tracker, not a value",
+            "import \"@test/tracker\"\n\nALL :: tracker.Priority\n",
+        )
+        .installed(&[("@test/tracker", Provider)]),
+        main_case(
+            "check/plugin_struct_read_as_a_value",
+            "tracker.Workspace is a struct of plugin tracker, not a value",
+            "import \"@test/tracker\"\n\ngo :: proc() {\n  ws := tracker.Workspace\n}\n",
+        )
+        .installed(&[("@test/tracker", Provider)]),
         main_case(
             "check/a_script_declares_no_queue",
             "a script cannot declare a queue",
@@ -3535,7 +3565,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 456;
+const SITES: usize = 459;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -1329,7 +1329,9 @@ fn build_service(
         // Opened lazily on the first node, beside `run.log`.
         .with_trace_sink(trace_sink)
         // So a force-stop can SIGKILL a wedged service's in-flight child group.
-        .with_active_runs(Arc::clone(active_runs));
+        .with_active_runs(Arc::clone(active_runs))
+        // Every secret a plugin struct's field holds at load, masked in each run from its start.
+        .with_secrets(config.secrets.clone());
 
     Ok(SupervisedService {
         name: service.name.clone(),

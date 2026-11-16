@@ -603,6 +603,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
 - **afkd's and plugins' enums** are the sets afkd or a plugin defines for a setting or an argument. Code writes their values the same way, `at=.bottom`, and so does the call that makes an agent, `effort=.high` (§7.2). A setting in a body writes the bare word, `keep_runs on_fail`, because a setting's value is never a variable; a member of a config's own enum is a bare word in a schema instance's settings too (§5.5).
+- **A plugin's own enum.** A plugin's manifest may declare enums of its own (§13.3), typed `<leaf>.<Enum>`, `desk.Priority`, which its handles' fields, its actions' parameters and what they return may be. Each is an enum of plain members held to every rule above: `.urgent` where its type is known and `desk.Priority.urgent` elsewhere, a constant included, a bare word in a setting of it, `min_priority high`, and a JSON string of the member's name to the plugin. An alias of it names its members as it does, `Prio.urgent` beside `Prio :: desk.Priority` (§2.14).
 - A set of strings is not a type: `target: "staging" | "production"` is an error whose hint is the enum to declare.
 
 **Members that carry values.** A member may declare the types of values it carries, in order: `failed(str, int)`.
@@ -692,7 +693,7 @@ release :: service(kanban) {
 - `expected str, found Target`. Hint: `interpolate it: "#{t}"`.
 - `cannot compare Target with str`. Hint: `write .production`. Between two enums it is `cannot compare Target with Http`, hint `compare values of one type`.
 - `cannot order Target`. Hint: `enum values are not ordered: compare them with == or !=`.
-- `enum "Target" is a type, not a value`. Hint: `write one of its members: Target.staging`.
+- `enum "Target" is a type, not a value`. Hint: `write one of its members: Target.staging`. For a plugin's own enum it is `desk.Priority is an enum of plugin desk, not a value`, hint `use it as a type: desk.Priority, or a member: desk.Priority.urgent`.
 - `a Target cannot be built from a literal`. Hint: `an enum value is Name.member, or .member where its type is known`.
 - `.high is written bare in a setting`, for a member in a settings body. Hint: `write priority high`.
 - `unknown name "<word>"`, for a bare word as a plugin action's enum argument, with the note `an enum value is written with a leading dot`. Hint: `write .top`, or `did you mean .top?`.
@@ -729,6 +730,7 @@ init        = identifier [ ':' expr ]
 - `==` and `!=` compare every field. A struct compares only when all its fields do, so one holding a proc value, an `afkd.Process_Result` or an `afkd.Run` does not compare. An enum whose members carry values compares the same way, member and values, only when every place's type does (§2.4).
 - A struct does not interpolate; interpolate a field. There are no methods or embedding.
 - **Type parameters.** A struct takes them in brackets on its name, `Box[T] :: struct { value: T, seen: list[T] }`, as a proc does (§6.7), and is then written with its types wherever a type is written, `Box[int]`, `list[Box[str]]`: a parameter, a field, a schema field, an agent's reply type, `json.decode[Box[int]]`, whose JSON shape is the struct's with its types written in. A literal reads its types from the brackets after its name, `Bag[int]{ items: [ ] }`, then from the type expected where it stands, such as the annotated local it goes to, then from its fields' values, an empty `[ ]` or `{ }` and a `nil` checked last. Its types are matched exactly, so a `Box[int]` does not stand where a `Box[int?]` is wanted. A struct holds itself only with its own type parameters, `Tree[T] :: struct { value: T, kids: list[Tree[T]] }`, and one with type parameters is declared at the top level.
+- **A plugin's own struct.** A plugin's manifest may declare structs of its own (§13.3), typed `<leaf>.<Struct>`, `helpdesk.Account`, built, read, copied and compared as a config's own struct is, with one difference: the manifest may give a field a default, and a literal may leave that field out, `helpdesk.Account{ token: KEY }`, the value then holding the default. A field with none is required. A field the manifest marks `secret` holds a credential that afkd shows as `***` wherever it prints it (§13.3). An alias of it builds it as its own name does, defaults and secret included, `Acct{ token: KEY }` beside `Acct :: helpdesk.Account` (§2.14). A config's own struct keeps no defaults.
 - A named settings object with defaults, optional fields or code of its own is a schema instance instead (§5.4).
 
 <!-- validate: decl -->
@@ -777,13 +779,13 @@ local_repo :: proc(path: str) -> Repo {
 - `a struct with type parameters is declared at the top level`, for one in a block. Hint: `move Inner to the top level of the file`.
 - `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
 - `struct fields have no defaults`. Hint: `every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER`.
-- `Repo is missing field "checks"`, or `fields "branch" and "checks"`. Hint: `add checks: … to the literal; struct fields have no defaults`.
+- `Repo is missing field "checks"`, or `fields "branch" and "checks"`. Hint: `add checks: … to the literal; struct fields have no defaults`. For a plugin's own struct the hint is `add token: … to the literal`, since its other fields may have defaults.
 - `Repo has no field "<field>"`. Hint: `did you mean "path"?`, or `its fields are path, branch and checks`.
 - `field "<field>" is set twice`, with a note at the first. Hint: `remove one of them`.
 - `a field alone takes a plain name`, for `Repo{ cfg.path }` or `Repo{ pick() }`. Hint: `write path: cfg.path`, or `write name: pick()`. A value with no name of its own, `pick()`, fills no field, so the literal is also missing one.
 - `"<name>" is not declared`, for a field alone with nothing of its name in scope, a constant's value included, where no local is. Hint: `give it a value: path: …`. A field alone that is no field of the struct is `Repo has no field "<field>"`, as a written one is.
 - `expected Repo, found map[str]`, for a map where the struct goes. Hint: `build a Repo with Repo{ … }`.
-- `struct "Repo" is a type, not a value`. Hint: `build one with Repo{ … }`.
+- `struct "Repo" is a type, not a value`. Hint: `build one with Repo{ … }`. For a plugin's own struct it is `helpdesk.Account is a struct of plugin helpdesk, not a value`, hint `build it: helpdesk.Account{ … }`.
 - `int is not a struct`, for a literal of a type that is not one. Hint: `a literal Name{ field: value } builds a struct, declared with Name :: struct { … }`.
 - `cannot assign to constant "AFKD_REPO"`. Hint: `constants are immutable; copy it into a local with :=`.
 - `cannot compare Repo with Other`. Hint: `compare values of one type`. A struct with a field that does not compare gives `Job values cannot be compared`, hint `compare their fields one by one`.
@@ -5004,18 +5006,18 @@ Every definition has a qualified identity: `<package>.<name>`, where `<package>`
 
 ## 13. Plugins
 
-A plugin is a program installed beside afkd that adds to the language: trigger and worker kinds, actions, withables and handle types. A file imports it by its install name and uses it under its leaf. How to write one, and every rule of its manifest, is [Writing an afkd plugin](../plugins.md).
+A plugin is a program installed beside afkd that adds to the language: trigger and worker kinds, actions, withables, handle types, and enums and structs of its own. A file imports it by its install name and uses it under its leaf. How to write one, and every rule of its manifest, is [Writing an afkd plugin](../plugins.md).
 
 | Shape | Imported | What it adds |
 | --- | --- | --- |
-| provider | yes | kinds, actions, withables and handle types, under its leaf |
+| provider | yes | kinds, actions, withables, handle types, enums and structs, under its leaf |
 | companion | never | nothing to code: it runs whenever it is installed, with the settings of its config file (§13.9) |
 | conf pack | yes | a package of `.afk` files (§13.10) |
 
 ### 13.1 Importing a plugin
 
 - `import "@scope/name"` imports the installed plugin of that install name (§12.4). An unscoped install gets the scope `@local`: a plugin installed as `inbox` is `@local/inbox`.
-- **Per file.** The import makes the plugin's kinds, actions, withables and handle types usable in that file only, under its leaf or its `as` name (§13.2).
+- **Per file.** The import makes the plugin's kinds, actions, withables, handle types, enums and structs usable in that file only, under its leaf or its `as` name (§13.2).
 - **Installed, and proto 2.** A plugin that is not installed is an error at the import, whose hint offers the nearest one that is. A config reads a plugin from its `proto = 2` manifest. afkd refuses a manifest of any other protocol when it discovers the plugin, naming the manifest, so a config never sees that plugin.
 - **Using a plugin the file does not import** is an unknown name, whose hint writes the import.
 - **Companions are never imported.** Installing one is how it is switched on: every installed companion runs at startup and on a reload, with its config file's settings (§13.9), and uninstalling it stops it.
@@ -5051,9 +5053,11 @@ A provider's manifest declares, with types, everything a config can name of it:
 | its main kind, if it marks one | `service(<leaf>)` or `<leaf>.agent(…)` | `service(kanban)`, `echoer.agent(…)` | §11.9, §7.1 |
 | every other kind | `service(<leaf>.<kind>)` or `<leaf>.<kind>_agent(…)` | `service(kanban.pr)`, `kanban.fast_agent(…)` | §13.4 |
 | a worker kind's agent type, and its reply type when it declares reply fields | `<leaf>.Agent` and `<leaf>.Reply` for the main kind, `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for another | `echoer.Agent`, `echoer.Reply`, `kanban.Fast_Agent` | §7.4 |
-| actions | `<leaf>.<action>(args)`, returning a `result[nil, <leaf>.Error]`, or a `result` of the handle it made when it names `returns` | `kanban.move_to(card, "Review", at=.top)` | §13.5 |
+| actions | `<leaf>.<action>(args)`, returning a `result[nil, <leaf>.Error]`, or a `result` of the handle type, enum or struct its `returns` names | `kanban.move_to(card, "Review", at=.top)` | §13.5 |
 | withables | `with <leaf>.<name>(args) { … }` | `with kanban.lock(card) { … }` | §13.8 |
 | handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
+| enums | `<leaf>.<Enum>`, a member `.member` where its type is known and `<leaf>.<Enum>.<member>` elsewhere | `desk.Priority`, `desk.Priority.urgent` | §2.4 |
+| structs | `<leaf>.<Struct>`, built `<leaf>.<Struct>{ … }` with its fields' defaults | `helpdesk.Account{ token: KEY }` | §2.5 |
 | its error type | `<leaf>.Error`, which its actions return and its worker kinds' calls give as their `.err` | `kanban.Error` | §2.9 |
 | skills | a skill name under the install name | `@local/inbox/triage` | §7.2 |
 | hooks | slots of a service of its trigger kind | `on_claim proc(card) { … }` | §11.9 |
@@ -5064,22 +5068,58 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 | --- | --- |
 | `[[kind]]` | a kind: its `name`, its `role`, `trigger` or `worker`, `main = true` on at most one kind, and `claims = true` on a trigger that claims one item per run |
 | `[[kind.setting]]` | a setting of the kind's services or agents, with its type, and its words, jitter, default or `required` |
-| `[[kind.slot]]` | a trigger kind's run slot, when it runs and what it is passed |
+| `[[kind.slot]]` | a trigger kind's run slot, when it runs and what it is passed, the plugin's own enums and structs among it |
 | `[[kind.reply]]` | a worker kind's reply field beyond `value`, and never `duration`, `error`, `ok` or `text` |
-| `[[action]]` | an action, its parameters, and the handle type it returns, if any |
+| `[[action]]` | an action, its parameters, and the handle type, enum or struct it returns, if any |
 | `[[withable]]` | a withable and its parameters |
 | `[[handle]]` | a handle type and its fields |
+| `[[enum]]` | an enum: its `name` in `Ada_Case` and its `values`, the members, in `lower_snake` |
+| `[[struct]]`, `[[struct.field]]` | a struct and each of its fields: `name`, `type`, an optional `default`, and `secret = true` on a `str` it holds a credential in |
 | `[config]` | a companion's or provider's config file schema |
 
-- **One namespace.** A plugin's kinds, actions, withables and handle types share its leaf's namespace, and install refuses a manifest where two of them share a name. An action or a withable may not take a name afkd gives a call: `session`, `agent`, or `<kind>_agent` for a worker kind (§7.1, §7.5).
+- **One namespace.** A plugin's kinds, actions, withables, handle types, enums and structs share its leaf's namespace, and install refuses a manifest where two of them share a name. An action or a withable may not take a name afkd gives a call: `session`, `agent`, or `<kind>_agent` for a worker kind (§7.1, §7.5).
 - **afkd provides the rest.** `<leaf>.Error` exists for every provider, and each worker kind's agent type, and its reply type when the kind declares reply fields, though no manifest declares them. A handle type may not take the agent or reply type's name of any worker kind, whether or not it declares reply fields. `id` and `key` are fields of every handle.
 - A member the manifest does not declare is a load error that names what it does declare.
-- **Types.** A manifest types a setting, a parameter, a handle field or a reply field by the plugin guide's grammar ([Manifest v2](../plugins.md#manifest-v2)): `int`, `float`, `bool`, `str`, `duration`, `enum`, `list[T]` or `map[T]`, or a handle type's name on a parameter. A `string` type, `list[string]` and `map[string]` included, is refused by `afkd install` and `afkd update`, and an installed one is a load fault at its manifest, as a `[[value]]` table is (§13.6). So is a type written with `List` or `Map`, which are `list` and `map`.
+- **Secrets.** A struct's `secret` field holds a credential. afkd shows its value as `***` in every log line, the run's trace, `afkd top` and every error, a failed call's included, from the moment it enters the field, however it enters: a literal, a constant, an assignment, or a value the plugin hands over. Each form afkd writes it in is masked too, shell-quoted in a `$` line and escaped in the JSON a plugin is sent, so a `'`, a `"` or a `\` in it shows nothing. A secret a run registers is that run's alone. The command or plugin it is passed to still gets the real value. A string code derives from it, `str.upper(account.token)`, is a new value and is not masked.
+- **Types.** A manifest types a setting, a parameter, a handle field or a reply field by the plugin guide's grammar ([Manifest v2](../plugins.md#manifest-v2)): `int`, `float`, `bool`, `str`, `duration`, `enum`, `list[T]` or `map[T]`, a handle type's name on a parameter, or one of its own enums or structs, each where it can stand: an enum anywhere, a `map` of one included, and a struct in a kind's setting, a parameter, a slot's value, what an action returns and a reply field that holds no secret, never in a handle's or another struct's field, in a `map` or in the plugin's settings file. A `string` type, `list[string]` and `map[string]` included, is refused by `afkd install` and `afkd update`, and an installed one is a load fault at its manifest, as a `[[value]]` table is (§13.6). So is a type written with `List` or `Map`, which are `list` and `map`.
+
+The plugin guide's `@local/helpdesk` declares the enum `Priority`, the struct `Account`, whose `token` is secret and whose `base_url` has a default, and the action `open`, which returns a `Ticket` whose `priority` is a `Priority` ([Enums and structs of your own](../plugins.md#enums-and-structs-of-your-own)):
+
+```afk
+import "std:env"
+import "svc:interval"
+import "@local/helpdesk"
+
+ACCOUNT :: helpdesk.Account{ token: env.get("DESK_TOKEN") ?? "" }
+LOUD    :: [ helpdesk.Priority.urgent, helpdesk.Priority.high ]
+
+watch :: service(interval) {
+  every 15m
+
+  on_run proc(run) {
+    eu := ACCOUNT
+    eu.base_url = "https://eu.desk.example.com"
+    match helpdesk.open(eu, "disk full on build-03 — ディスク") {
+      .ok(ticket) => {
+        if contains(LOUD, ticket.priority) && ticket.priority != .low {
+          $ echo #{ticket.title} is #{ticket.priority} at #{eu.base_url}
+        }
+      }
+      .err(e) => fail("helpdesk.open: #{e.message}")
+    }
+  }
+}
+```
+
+`ACCOUNT.base_url` is `https://desk.example.com`, the manifest's default, and its `token` is `***` wherever afkd prints it.
 
 **Errors**
 
 - ``Plugin manifest <path>: declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T] or map[T]; write `str` ``, at the manifest, the refusal a misspelt type gets with the type it means written after. `afkd install` prints the same after the staged manifest's path. For a handle's field it is ``… declares field `title` on handle `Issue` with type `string`; …``. A list's fix is `` write `list[str]` ``, and a map's `` write `map[str]` ``.
-- ``Plugin manifest <path>: declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``, at the manifest, for a `returns` that names no handle type it declares, a scalar included; with none declared the tail is `; it declares no handle types`. A `[[withable]]` with a `returns` is ``declares withable `lock` with `returns`; only an action returns a handle``.
+- ``Plugin manifest <path>: declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``, at the manifest, for a `returns` that names no type it declares, a scalar included; with none declared the tail is `; it declares no handle types`, and for a plugin that declares enums or structs it names every type it declares, `; the types it declares are Account, Priority and Ticket`. A `[[withable]]` with a `returns` is ``declares withable `lock` with `returns`; only an action returns a handle``.
+- ``Plugin manifest <path>: declares field `workspace` on handle `Issue` with type `Workspace`, a struct; a handle's field is never a struct``, and the same for a struct's field, `a struct's field is never a struct`. A struct's field typed with a handle type is ``… with type `Issue`, a handle type; a struct's field is never a handle``, and a `map` of a struct ``… with type `map[Workspace]`; a map's values are scalars or an enum's members``.
+- ``Plugin manifest <path>: declares field `watch` on struct `Workspace` with `secret`, but its type is not `str`; only a str field is secret``.
+- ``Plugin manifest <path>: declares enum `Priority` with no `values`; an enum lists its members``, and ``declares struct `Workspace` with no `[[struct.field]]`; a struct declares its fields``. An enum's or a struct's name not in `Ada_Case`, a member or a field not in `lower_snake` or a keyword, a member or field listed twice, and an enum and a struct of one name, ``declares `Priority` as both an enum and a struct; a plugin's kinds, actions, withables, handle types, enums and structs share one namespace``, are refused alike.
 - ``Plugin manifest <path>: declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T] or map[T]; write `list[str]` ``, at the manifest, and `afkd install` prints the same after the staged manifest's path. A map's fix is `` write `map[str]` ``. The fix writes the whole type in the language's own words.
 
 ### 13.4 Kinds
@@ -5121,6 +5161,7 @@ An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progre
 - **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes `.word` (§2.4), and an action that acts on an item takes its handle first (§13.7).
 - **It returns a `result[nil, <leaf>.Error]`:** `.ok(nil)` when the plugin did it, and otherwise `.err` of an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
 - **An action that makes something returns it.** One whose `[[action]]` names a handle type of its manifest as its `returns` gives `result[<leaf>.<Handle>, <leaf>.Error]` (§4.14): `.ok` of the handle the plugin made, `.err` of its refusal. The handle is of the type the plugin's trigger kinds pass a hook (§13.7), so an action that takes one takes a handle the plugin made and one a service was passed alike.
+- **An action may return a value.** One whose `returns` names one of the plugin's own enums or structs, a `list` of either or a `map` of an enum, gives a `result` of it, `result[helpdesk.Account, helpdesk.Error]`: `.ok` of the value the plugin's reply carries, read as an argument of that type is sent.
 - **Which child runs it.** In a service of the plugin's own trigger kind, from any of its slots and the procs they call, the call goes to the plugin child the service is running, which runs it unconfined. Anywhere else, afkd starts the plugin for that one call, under the calling code's `work_dir`, `env` and sandbox, as a command would run, sends it the plugin's own settings file (§13.9), and ends it after the reply.
 - **Bounded.** afkd waits 60 seconds for a reply; a missed one is the call's error, and a trigger child that misses one is restarted.
 - **Never retried by afkd.** A retry is the plugin's to make.
@@ -5188,7 +5229,7 @@ nightly :: service(interval) {
 
 ### 13.6 Values
 
-A plugin exposes no values: `<leaf>.<name>` read as a value is a load error, whatever the manifest holds. What a config needs from the plugin's side is an action parameter's default, `kanban.add_member(card)`, whose `member` defaults to `"me"`, or an action that takes no argument. Anything else is the config's own: a constant, or `env.get(…)`.
+A plugin exposes no values but its enums' members, `desk.Priority.urgent` (§2.4): `<leaf>.<name>` read as a value is a load error, whatever the manifest holds, and so is one of its enums or structs, which are types. What a config needs from the plugin's side is an action parameter's default, `kanban.add_member(card)`, whose `member` defaults to `"me"`, or an action that takes no argument. Anything else is the config's own: a constant, or `env.get(…)`.
 
 A manifest that still declares `[[value]]` tables is refused by `afkd install` and `afkd update`, and an installed one is a load fault at its manifest, so `afkd validate` and daemon start refuse it too.
 
@@ -5205,10 +5246,11 @@ A handle is an item a plugin hands over, such as a tracker's card, typed `<leaf>
 - A handle reaches code as a slot's parameter, when a claiming trigger passes the claimed item (§11.9), or from code that passes one along. No literal builds one.
 - An action or withable that acts on an item takes its handle as its first parameter, positional and required: `kanban.move_to(card, "Review")` acts on `card`, never on an implied current item.
 - Passing a handle of another type, or of another plugin, is a load error.
+- A field may be one of the plugin's own enums (§2.4), a list of it or a map of it, `ticket.priority`, read and compared as any value of it, `ticket.priority == .urgent`. A member the plugin sends that its enum lacks is a malformed reply. A field is never a struct.
 
 **Errors**
 
-- `plugin kanban has no handle type "<name>"`. Hint: `did you mean "kanban.Card"?`.
+- `plugin kanban has no handle type "<name>"`. Hint: `did you mean "kanban.Card"?`. For a plugin that declares enums or structs it is `plugin desk has no type "<name>"`, whose hint names the nearest of all its types.
 - The other errors are §2.10's.
 
 ### 13.8 Withables

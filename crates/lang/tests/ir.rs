@@ -1472,6 +1472,125 @@ site :: service(manual) {
     );
 }
 
+/// The IR of a tree whose `daemon.afk` is `src`, `@test/tracker` installed, under the
+/// environment `vars`.
+#[track_caller]
+fn tracker_ir_of(src: &str, vars: &[(&str, &str)]) -> Program {
+    let dir = config_dir(&[("daemon.afk", src)]);
+    let installed = [provider(dir.path(), "@test/tracker")];
+    match build_ir(dir.path(), &installed, vars) {
+        Ok(program) => program,
+        Err(errors) => panic!("expected a clean build, got:\n{errors}"),
+    }
+}
+
+#[test]
+fn a_plugin_struct_holds_every_field_at_load_and_in_code() {
+    // A plugin's struct is filled from its manifest's defaults (§16.3): a constant's value at
+    // load holds every field, and a literal in code builds a map of every field, those written
+    // in the order written, then each one it leaves out, the secret one's value marked to be
+    // masked. A plugin enum's member is its name, folded at load.
+    let program = tracker_ir_of(
+        r#"import "afkd"; import "std:env"; import "svc:manual"
+import "@test/tracker"
+
+WS :: tracker.Workspace{ api_key: env.get("TRACKER_KEY") ?? "" }
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    ws := tracker.Workspace{ api_key: "lin_api_#{run.id}", watch: [ tracker.Priority.high ] }
+    $ echo #{WS.base_url} #{ws.base_url}
+  }
+}
+"#,
+        &[("TRACKER_KEY", "lin_api_秘密 0123456789")],
+    );
+    let on_run = slot(service(&program, "site"), "on_run");
+    assert_eq!(
+        on_run[0].kind,
+        StmtKind::Let {
+            name: "ws".into(),
+            value: Expr::Map(vec![
+                (
+                    "api_key".into(),
+                    Expr::Secret(Box::new(Expr::Str(vec![
+                        Part::Text("lin_api_".into()),
+                        Part::Interp(field("run", "id")),
+                    ]))),
+                ),
+                ("watch".into(), Expr::List(vec![Expr::Value(text("high"))])),
+                (
+                    "base_url".into(),
+                    Expr::Value(text("https://tracker.example.com"))
+                ),
+            ]),
+        }
+    );
+    // The constant's field is read at load, its default filled.
+    let StmtKind::Shell(line) = &on_run[1].kind else {
+        panic!("a $ line: {:?}", on_run[1].kind);
+    };
+    assert_eq!(
+        line.parts[1],
+        Part::Interp(Expr::Value(text("https://tracker.example.com")))
+    );
+    // Its secret, read at load, is one every run masks.
+    let secrets: Vec<&str> = program.secrets.iter().collect();
+    assert_eq!(secrets, ["lin_api_秘密 0123456789"]);
+}
+
+#[test]
+fn an_assignment_to_a_secret_field_is_marked_to_mask_what_it_stores() {
+    // Each place that ends in a plugin struct's `secret` field marks its statement (§16.3):
+    // `=`, `+=`, a nested place and a destructuring's target; a field that is not secret and
+    // a plain local are not marked.
+    let program = tracker_ir_of(
+        r#"import "afkd"; import "svc:manual"
+import "@test/tracker"
+
+pair :: proc() -> (str, int) {
+  return "tok-fourth", 1
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    ws := tracker.Workspace{ api_key: "tok-first" }
+    ws.api_key = "tok-second-秘密"
+    ws.api_key += "-tail"
+    wss: list[tracker.Workspace] = [ ws ]
+    wss[0].api_key = "tok-third"
+    n := 0
+    ws.api_key, n = pair()
+    ws.base_url = "https://eu.tracker.example.com"
+    plain := "tok-fifth"
+    plain = "tok-sixth"
+    $ echo #{ws.api_key} #{n} #{plain} #{len(wss)}
+  }
+}
+"#,
+        &[],
+    );
+    let marked: Vec<Vec<bool>> = slot(service(&program, "site"), "on_run")
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { secret, .. } => Some(vec![*secret]),
+            StmtKind::AssignMany { secret, .. } => Some(secret.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        marked,
+        [
+            vec![true],
+            vec![true],
+            vec![true],
+            vec![true, false],
+            vec![false],
+            vec![false],
+        ]
+    );
+}
+
 #[test]
 fn a_destructuring_and_a_discard_lower_with_none_for_each_underscore() {
     let program = ir_of(
@@ -1520,6 +1639,7 @@ site :: service(manual) {
                 }),
             ],
             value: split(Expr::Local("head".into())),
+            secret: vec![false, false],
         }
     );
     assert_eq!(

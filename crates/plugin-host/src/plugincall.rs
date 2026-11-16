@@ -165,17 +165,20 @@ impl PluginCalls for PluginCallAdapter {
         let provider = self.providers.get(install).ok_or_else(|| {
             format!("{install}.{action}: no installed plugin {install} declares actions")
         })?;
+        let (args, mut secrets) = call_args(
+            install,
+            &provider.plugin,
+            Some(&provider.schema),
+            action,
+            args,
+        )?;
+        // Masked before the child starts, so its stderr cannot show what it was sent.
+        ctx.mask.extend(&secrets);
         let request = afkd_wire::proto::to_line(&CallRequest {
             call: CALL,
             proto: provider.proto,
             action,
-            args: call_args(
-                install,
-                &provider.plugin,
-                Some(&provider.schema),
-                action,
-                args,
-            )?,
+            args,
             settings: self.settings.of(&ctx.qualified(install)),
         });
         let returns = Returns::of(install, &provider.schema, action);
@@ -184,11 +187,15 @@ impl PluginCalls for PluginCallAdapter {
             .exchange(provider, &request, ctx)
             .and_then(|reply| reply.ended(action, returns))
             .unwrap_or_else(|problem| (false, problem, unmade(returns)));
+        if let Some(returns) = returns {
+            returns.secrets(&made, &mut secrets);
+        }
         Ok(ActionEnd {
             ok,
             error,
             made,
             duration: started.elapsed(),
+            secrets,
         })
     }
 
@@ -204,13 +211,14 @@ impl PluginCalls for PluginCallAdapter {
         let provider = self.providers.get(install).ok_or_else(|| {
             format!("{install}.{withable}: no installed plugin {install} declares withables")
         })?;
-        let args = scope_args(
+        let (args, secrets) = scope_args(
             install,
             &provider.plugin,
             Some(&provider.schema),
             withable,
             args,
         )?;
+        ctx.mask.extend(&secrets);
         let settings = self.settings.of(&ctx.qualified(install));
         let request = |call, proto, settings| {
             afkd_wire::proto::to_line(&ScopeRequest {

@@ -1,0 +1,14 @@
+// case: fail
+// spec: 16.3
+// refused: declares field `watch` on struct `Workspace` with `secret`, but its type is not `str`; only a str field is secret
+// Only text is a credential afkd masks, so a plugin's struct marking a field of another
+// type `secret` is refused at install and at load.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .urgent, .high ])
+  }
+}

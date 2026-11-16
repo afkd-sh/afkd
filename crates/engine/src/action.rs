@@ -3,13 +3,13 @@
 //! [`PluginActions`] on the context goes over that running child; every other one goes
 //! through the interpreter's [`PluginCalls`], which starts the plugin for that one call
 //! or scope. An action's call gives its `<leaf>.Error?`, or, for an action whose manifest
-//! names what it `returns`, the handle it [`Made`]. Also [`PostRun`], the facts a post-run
-//! hook's `outcome` is made of.
+//! names what it `returns`, the handle or the value it [`Made`]. Also [`PostRun`], the facts a
+//! post-run hook's `outcome` is made of.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use afkd_lang::Value;
+use afkd_lang::{Secrets, Value};
 
 use crate::context::RunContext;
 use crate::payload::Item;
@@ -25,6 +25,9 @@ pub struct ActionEnd {
     pub made: Made,
     /// The call's wall-clock span, request to reply.
     pub duration: Duration,
+    /// The text of each plugin struct's `secret` field the call's arguments and its reply
+    /// held, which the run masks from then on (lang-v2 §16.3).
+    pub secrets: Secrets,
 }
 
 /// What a plugin action's call gives besides its error, which its manifest's `returns`
@@ -36,6 +39,10 @@ pub enum Made {
     /// The action returns a handle: the call gives `.ok` of the handle the plugin made, or
     /// `.err` of its `<leaf>.Error`. `Some` only when the call was ok.
     Handle(Option<Item>),
+    /// The action returns a value of one of the plugin's enums or structs, or a list or map
+    /// of them: the call gives `.ok` of the value the plugin answered, or `.err` of its
+    /// `<leaf>.Error`. `Some` only when the call was ok.
+    Value(Option<Value>),
 }
 
 /// A plugin scope that is set up: what tears it down (lang-v2 §15.2).

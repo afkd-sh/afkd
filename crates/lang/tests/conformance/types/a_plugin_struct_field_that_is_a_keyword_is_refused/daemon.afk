@@ -1,0 +1,14 @@
+// case: fail
+// spec: 16.3
+// refused: declares field `return` on struct `Workspace`, which is a keyword; a keyword cannot name a plugin's field
+// A config reads a struct's field as `ws.return`, which a keyword cannot be: a plugin's
+// struct with a field named `return` is refused at install and at load.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .urgent, .high ])
+  }
+}

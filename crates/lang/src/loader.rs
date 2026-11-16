@@ -140,6 +140,7 @@ pub fn load_v2_from(files: Tree<'_>, entry: &Path, opts: &V2Options<'_>) -> Load
     let program = crate::load_from(files, entry, &load);
     let resolve = ResolveOptions {
         installed: opts.installed,
+        schemas: opts.schemas,
         env: opts.env,
         hostname: opts.hostname,
     };

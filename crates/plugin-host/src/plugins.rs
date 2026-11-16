@@ -1218,8 +1218,8 @@ exec = "webui"
                     notes_pack_manifest()
                 ),
                 Says::Exactly(
-                    "declares kinds, actions, withables or handle types, but its shape is \
-                     `conf-pack`; only a `provider` provides them"
+                    "declares kinds, actions, withables, handle types, enums or structs, but its \
+                     shape is `conf-pack`; only a `provider` provides them"
                         .into(),
                 ),
             ),

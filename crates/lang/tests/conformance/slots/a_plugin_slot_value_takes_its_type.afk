@@ -1,0 +1,22 @@
+// case: fail
+// spec: 16.3, 12.6
+// A slot's value is of the type its kind passes, so a head that types it otherwise is an
+// error. A setting of a plugin's enum takes one of its members as a bare word: not one written
+// with a dot, quoted, or one the enum lacks.
+import "afkd"
+import "@test/tracker"
+
+triage :: service(tracker) {
+  team         "ENG"
+  min_priority .urgent // error: .urgent is written bare in a setting // hint: write min_priority urgent
+  only         high, "low" // error: low is a bare word here // hint: write low, without quotes
+  on_run proc(run: afkd.Run, workspace: str, issue: tracker.Issue) { // error: parameter "workspace" of on_run is tracker.Workspace under service(tracker), not str // hint: write on_run proc(run, workspace, issue)
+    $ echo "#{issue.title}"
+  }
+}
+
+backlog :: service(tracker) {
+  team         "OPS"
+  min_priority critical // error: min_priority has no value "critical" // hint: write one of its words, such as min_priority urgent // note: min_priority takes urgent, high, normal or low
+  on_run proc(run, workspace, issue) { }
+}

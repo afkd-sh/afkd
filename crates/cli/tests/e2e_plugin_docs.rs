@@ -67,6 +67,12 @@ const EXAMPLES: &[&str] = &[
     "returns-manifest",
     "returns-transcript",
     "returns-config",
+    "enum-manifest",
+    "enum-transcript",
+    "enum-config",
+    "struct-manifest",
+    "struct-transcript",
+    "struct-config",
     // Driven by `e2e_plugin_withables.rs`, which lifts its unit from these lines and
     // compares its `→` lines to the scope requests a real daemon sends.
     "scope-transcript",
@@ -320,12 +326,14 @@ fn the_guide_ships_no_uncopied_example() {
             "the `{name}` example is empty"
         );
     }
-    // …and the two transcripts decode, so no assertion below can pass on an unparsed page.
+    // …and the transcripts decode, so no assertion below can pass on an unparsed page.
     for name in [
         "trigger-transcript",
         "trigger-calls-transcript",
         "worker-transcript",
         "returns-transcript",
+        "enum-transcript",
+        "struct-transcript",
         "scope-transcript",
         "control-transcript",
     ] {
@@ -1107,6 +1115,147 @@ fn the_documented_returning_action_edits_the_message_it_sent() {
             .count(),
         1,
         "the transcript shows one handle handed back"
+    );
+}
+
+/// The page's `name` config, run once: the interval shortened and a sentinel guard written
+/// ahead of the first statement of its `on_run`, as [`one_run_nightly_config`] does, and each
+/// of `rewrites` applied after, each asserted to have landed.
+fn one_run_config(name: &str, home: &Path, rewrites: &[(&str, &str)]) -> String {
+    let sentinel = home.join("ran.marker");
+    let mut config = example(name).replace("every 1h", "every 200ms").replace(
+        "  on_run proc(run) {\n",
+        &format!(
+            "  on_run proc(run) {{\n    if fs.is_file(\"{sentinel}\") {{ return }}\n    $ touch '{sentinel}'\n",
+            sentinel = sentinel.display()
+        ),
+    );
+    config.insert_str(0, "import \"std:fs\"\n");
+    for (from, to) in rewrites {
+        config = config.replace(from, to);
+    }
+    assert!(
+        config.contains("every 200ms") && config.contains("ran.marker"),
+        "the `{name}` config's shape moved and this rewrite no longer applies:\n{config}"
+    );
+    for (_, to) in rewrites {
+        assert!(
+            config.contains(to),
+            "the rewrite to `{to}` did not land:\n{config}"
+        );
+    }
+    config
+}
+
+/// Runs the page's `config` against its `manifest` installed as `@local/<leaf>` (executable
+/// `exec_leaf`), answered from its `transcript`, under `env`, until the plugin was sent every
+/// `→` line or `done` holds: the `→` lines the plugin was sent, the documented ones, and the
+/// daemon's console.
+fn drive_documented(
+    home: &TempDir,
+    (leaf, manifest, exec_leaf, lines): (&str, &str, &str, &str),
+    env: &[(&str, &str)],
+    done: impl Fn() -> bool,
+) -> (Vec<Value>, Vec<Value>, String) {
+    let transcript = transcript(lines);
+    let plugin = plugins_root(home.path()).join(format!("@local/{leaf}"));
+    std::fs::create_dir_all(&plugin).expect("mk the documented plugin's dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), example(manifest)).expect("write the manifest");
+    write_executable(
+        &plugin.join(exec_leaf),
+        transcript_answerer(home.path(), &transcript),
+    );
+    let (out, err, code) = run_with_env(home.path(), &["validate"], env);
+    assert_eq!(code, Some(0), "the documented config validates: {out}{err}");
+    let documented: Vec<Value> = transcript
+        .iter()
+        .filter(|(d, _)| *d == Dir::Out)
+        .map(|(_, line)| line.clone())
+        .collect();
+    let daemon = spawn_headless_with_env(home.path(), &[], env);
+    wait_until(Duration::from_secs(30), || {
+        recorded(home.path(), "calls.jsonl").len() >= documented.len() && done()
+    });
+    signal_child(&daemon, libc::SIGINT);
+    let observed = wait_or_kill(daemon, Duration::from_secs(10));
+    let console = format!(
+        "{}{}",
+        String::from_utf8_lossy(&observed.stdout),
+        String::from_utf8_lossy(&observed.stderr)
+    );
+    (recorded(home.path(), "calls.jsonl"), documented, console)
+}
+
+#[test]
+fn the_documented_enum_escalates_the_ticket_it_opened() {
+    // The page's enum at the surface: `open` is sent its member as a name, the ticket it
+    // answers with reads its `priority` as a `desk.Priority`, and, being no `.urgent`, is
+    // escalated to one, the member crossing as its name again. Every `→` line is compared
+    // with the page's transcript as JSON.
+    let home = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
+    let config = one_run_config("enum-config", home.path(), &[]);
+    std::fs::write(daemon_afk(home.path()), config).expect("write the config");
+    let (sent, documented, console) = drive_documented(
+        &home,
+        ("desk", "enum-manifest", "afkd-desk", "enum-transcript"),
+        &[],
+        || true,
+    );
+    assert_eq!(
+        sent.into_iter().map(masked).collect::<Vec<_>>(),
+        documented.into_iter().map(masked).collect::<Vec<_>>(),
+        "the page's transcript and what afkd really sent have diverged; console=\n{console}"
+    );
+    assert!(
+        !console.contains("desk.open:") && !console.contains("desk.escalate:"),
+        "the run failed on a documented call: {console}"
+    );
+}
+
+#[test]
+fn the_documented_struct_reaches_the_plugin_whole() {
+    // The page's struct at the surface: the account built from `DESK_TOKEN` crosses as an
+    // object of every field, `base_url` its default, the ticket answered reads its `priority`
+    // as `.urgent`, so the run pages, and the secret token shows in no line afkd writes.
+    let token = transcript("struct-transcript")[0].1["args"]["account"]["token"]
+        .as_str()
+        .expect("the transcript sends the account's token")
+        .to_owned();
+    let home = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
+    let paged = home.path().join("paged.marker");
+    let page = format!("$ touch '{}'", paged.display());
+    let config = one_run_config(
+        "struct-config",
+        home.path(),
+        &[("$ notify-oncall #{ticket.title}", page.as_str())],
+    );
+    std::fs::write(daemon_afk(home.path()), config).expect("write the config");
+    let (sent, documented, console) = drive_documented(
+        &home,
+        (
+            "helpdesk",
+            "struct-manifest",
+            "afkd-helpdesk",
+            "struct-transcript",
+        ),
+        &[("DESK_TOKEN", token.as_str())],
+        || paged.is_file(),
+    );
+    assert_eq!(
+        sent.into_iter().map(masked).collect::<Vec<_>>(),
+        documented.into_iter().map(masked).collect::<Vec<_>>(),
+        "the page's transcript and what afkd really sent have diverged; console=\n{console}"
+    );
+    assert!(paged.is_file(), "the urgent ticket paged nobody: {console}");
+    assert!(
+        !console.contains("helpdesk.open:"),
+        "the run failed on the documented call: {console}"
+    );
+    assert!(
+        !console.contains(&token),
+        "the secret token was printed: {console}"
     );
 }
 

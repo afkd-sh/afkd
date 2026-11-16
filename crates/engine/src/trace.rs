@@ -4,10 +4,12 @@
 //! because the two have different loss classes: service state must arrive, while trace
 //! nodes are high-volume and loss-tolerant.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::logclock::{EpochLogClock, LogClock, StampTime};
+use crate::secret::Mask;
 
 /// One node in a run tree: its identity, its place in the tree and the facts known when
 /// it opens; the outcome rides [`TraceEvent::Closed`].
@@ -246,6 +248,16 @@ impl TraceHandle {
         }
     }
 
+    /// This handle with every secret `mask` holds, now or later, shown as `***` in each
+    /// node's label and detail and each relabel (lang-v2 §16.3).
+    #[must_use]
+    pub fn masked(&self, mask: &Mask) -> Self {
+        self.through(Arc::new(MaskedTrace {
+            inner: Arc::clone(&self.sink),
+            mask: mask.clone(),
+        }))
+    }
+
     /// Emits a pre-built [`TraceEvent`], as a provider's tool-call projection does.
     pub fn emit(&self, ev: TraceEvent) {
         self.sink.emit(ev);
@@ -302,6 +314,37 @@ impl Default for TraceHandle {
     }
 }
 
+/// A [`TraceSink`] that masks the text of each event through its run's [`Mask`] before the
+/// sink it wraps sees it.
+struct MaskedTrace {
+    inner: Arc<dyn TraceSink>,
+    mask: Mask,
+}
+
+impl TraceSink for MaskedTrace {
+    fn emit(&self, ev: TraceEvent) {
+        let masked = |text: String| match self.mask.mask(&text) {
+            Cow::Borrowed(_) => text,
+            Cow::Owned(masked) => masked,
+        };
+        self.inner.emit(match ev {
+            TraceEvent::Opened { node, at } => TraceEvent::Opened {
+                node: TraceNode {
+                    label: masked(node.label),
+                    detail: masked(node.detail),
+                    ..node
+                },
+                at,
+            },
+            TraceEvent::Relabeled { id, label } => TraceEvent::Relabeled {
+                id,
+                label: masked(label),
+            },
+            closed @ TraceEvent::Closed { .. } => closed,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +392,56 @@ mod tests {
             &events[1],
             TraceEvent::Opened { node, .. } if node.id == 2 && node.parent == Some(1)
         ));
+    }
+
+    #[test]
+    fn a_masked_handle_hides_secrets_in_labels_details_and_relabels_on_one_id_sequence() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let handle = TraceHandle::new(
+            Arc::clone(&rec) as Arc<dyn TraceSink>,
+            "svc",
+            Arc::new(EpochLogClock),
+        );
+        let mask = Mask::default();
+        let masked = handle.masked(&mask);
+        let a = masked.opened(None, NodeKind::Cmd, "echo tok-秘密".into(), String::new());
+        // A secret registered after the handle was made is masked from then on.
+        mask.add("tok-秘密");
+        let b = masked.opened(
+            Some(a),
+            NodeKind::Agent,
+            "echo tok-秘密 ✓".into(),
+            "prompt: tok-秘密\nsecond line".into(),
+        );
+        masked.relabeled(b, "pass 2: tok-秘密".into());
+        masked.closed(b, NodeStatus::Ok, 5, None, None, None, None);
+        // The unmasked handle draws from the same ids.
+        let c = handle.opened(None, NodeKind::Cmd, "plain".into(), String::new());
+        assert_eq!((a, b, c), (1, 2, 3));
+        let events = rec.0.lock().unwrap();
+        let texts: Vec<String> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => {
+                    Some(format!("{} | {}", node.label, node.detail))
+                }
+                TraceEvent::Relabeled { label, .. } => Some(label.clone()),
+                TraceEvent::Closed { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "echo tok-秘密 | ",
+                "echo *** ✓ | prompt: ***\nsecond line",
+                "pass 2: ***",
+                "plain | ",
+            ]
+        );
+        assert!(
+            matches!(events[3], TraceEvent::Closed { id: 2, .. }),
+            "a close passes through: {:?}",
+            events[3]
+        );
     }
 }

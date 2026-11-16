@@ -1130,7 +1130,9 @@ impl<'a> Checker<'a> {
         }
         let item = |expr: &Expr, ty: Option<&ValueType>| -> String {
             match (ty, &expr.kind) {
-                (Some(ValueType::Enum(_)), ExprKind::Name(word)) => format!(".{word}"),
+                (Some(ValueType::Enum(_) | ValueType::PluginEnum(_)), ExprKind::Name(word)) => {
+                    format!(".{word}")
+                }
                 _ => self.text(file, expr.span).to_owned(),
             }
         };

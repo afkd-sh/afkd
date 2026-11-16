@@ -1,0 +1,14 @@
+// case: fail
+// spec: 16.3
+// refused: declares member `Urgent` on enum `Priority`, which is not lower_snake; name it `urgent`
+// A config writes an enum's member as `.urgent`, so a plugin's enum lists its members in
+// lower_snake: one listed as `Urgent` is refused at install and at load.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .urgent, .high ])
+  }
+}

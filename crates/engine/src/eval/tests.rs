@@ -26,7 +26,7 @@ use afkd_lang::schema::{
 use afkd_lang::types::Type;
 use afkd_lang::{
     CheckOptions, Config, InstalledPlugin, LoadOptions, PluginShape, Queue, QueuePriority,
-    ResolveOptions, Value,
+    ResolveOptions, Secrets, Value,
 };
 
 use crate::action::{
@@ -73,7 +73,7 @@ use super::{Evaluator, Fault, Interpreter, Val};
 mod parity;
 mod recursion;
 
-/// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
+/// The plugins installed. `@test/kanban`, whose main trigger kind `card` claims
 /// work, so an agent of a service of it may keep a `per_item` session, and has a
 /// pre-run hook `on_claim`, passed the card alone, and post-run hooks `on_done`, `on_fail`
 /// and `on_park`, each passed the run, the card and the outcome. Its worker kind `scorer` replies
@@ -82,8 +82,11 @@ mod recursion;
 /// `lock(card, ~name)`, a `Card` and an optional string, and the actions the tests
 /// call: `move_to(list, ~at)`, `add_member(member)`, `comment(text, count, ids)` with the
 /// last two optional, `note(text, ~labels)`, `create(title)`, which returns the `Card` it
-/// made, `archive(card)` and `frobnicate()`, which the running plugin refuses.
-struct Kanban(PluginSchema);
+/// made, `archive(card)` and `frobnicate()`, which the running plugin refuses. Beside it,
+/// `@test/tracker`, the conformance cases' tracker, read from its manifest: its enums
+/// `Priority` and `State_Type`, its struct `Workspace` with a secret `api_key`, and actions
+/// that take and return them (lang-v2 §16.3).
+struct Kanban(PluginSchema, PluginSchema);
 
 impl Kanban {
     fn new() -> Self {
@@ -171,7 +174,7 @@ impl Kanban {
             (
                 "create".into(),
                 CallSchema {
-                    returns: item(),
+                    returns: item().map(ParamType::Handle),
                     ..call(vec![param("title", ValueType::string(), true, false)])
                 },
             ),
@@ -187,7 +190,11 @@ impl Kanban {
             ),
             ("frobnicate".into(), call(Vec::new())),
         ]);
-        Self(PluginSchema {
+        let tracker =
+            afkd_lang::manifest::read(TRACKER_MANIFEST, "@test/tracker", PluginShape::Provider)
+                .expect("the @test/tracker stand-in reads")
+                .schema;
+        let kanban = PluginSchema {
             main: Some("card".into()),
             triggers: BTreeMap::from([("card".into(), card)]),
             workers: BTreeMap::from([("scorer".into(), scorer)]),
@@ -216,13 +223,22 @@ impl Kanban {
                 },
             )]),
             ..PluginSchema::default()
-        })
+        };
+        Self(kanban, tracker)
     }
 }
 
+/// `@test/tracker`'s manifest, the conformance cases' own.
+const TRACKER_MANIFEST: &str =
+    include_str!("../../../lang/tests/conformance_plugins/@test/tracker/afkd-plugin.toml");
+
 impl Schemas for Kanban {
     fn plugin(&self, install: &str) -> Option<&PluginSchema> {
-        (install == "@test/kanban").then_some(&self.0)
+        match install {
+            "@test/kanban" => Some(&self.0),
+            "@test/tracker" => Some(&self.1),
+            _ => None,
+        }
     }
 
     fn has_skill(&self, _: &str) -> bool {
@@ -262,8 +278,8 @@ fn agents() -> &'static [afkd_lang::AgentDecl] {
 }
 
 /// `files` in `dir`, `daemon.afk` its entry, loaded, resolved, checked, built and
-/// lowered with `@test/kanban` installed and an empty environment: the config, or
-/// every error rendered.
+/// lowered with `@test/kanban` and `@test/tracker` installed and an empty environment: the
+/// config, or every error rendered.
 fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
     for (name, text) in files {
         let path = dir.join(name);
@@ -272,11 +288,11 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
         }
         std::fs::write(path, text).unwrap();
     }
-    let installed = [InstalledPlugin {
-        name: "@test/kanban".into(),
-        dir: dir.join("plugins/@test/kanban"),
+    let installed = ["@test/kanban", "@test/tracker"].map(|name| InstalledPlugin {
+        name: name.into(),
+        dir: dir.join("plugins").join(name),
         shape: PluginShape::Provider,
-    }];
+    });
     let env = |_: &str| None;
     let program = afkd_lang::load(
         &dir.join("daemon.afk"),
@@ -286,15 +302,16 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
             agents: agents(),
         },
     );
+    let schemas = Kanban::new();
     let resolved = afkd_lang::resolve(
         &program,
         &ResolveOptions {
             installed: &installed,
+            schemas: &schemas,
             env: &env,
             hostname: &|| "build-01".to_owned(),
         },
     );
-    let schemas = Kanban::new();
     let opts = CheckOptions {
         installed: &installed,
         schemas: &schemas,
@@ -725,7 +742,8 @@ impl Harness {
             &self.skill_prep,
         )
         .with_queues(&self.queues)
-        .with_lanes(&self.lanes, self.lane_priority);
+        .with_lanes(&self.lanes, self.lane_priority)
+        .with_secrets(&self.config.secrets);
         match &self.calls {
             Some(calls) => interp.with_plugin_calls(calls),
             None => interp,
@@ -9466,6 +9484,7 @@ fn recorded_end(
         ok,
         error,
         duration,
+        secrets: Secrets::default(),
     }
 }
 
@@ -10466,4 +10485,479 @@ fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
     ctx.stop.wind_down();
     assert_eq!(h.run_over(&probe, &ctx), Signal::Proceed);
     assert_eq!(probe.seen()[1], ("echo inside".to_owned(), 1));
+}
+
+// --- §16.3: a plugin's enums and structs, and its secrets ------------------------------
+
+/// A per-call seam that writes each request it is sent to the calling context's captured
+/// output, as a plugin child's stderr reaches it, and refuses it, quoting what it was sent:
+/// the worst a plugin can do with a secret it is handed.
+struct EchoingCalls;
+
+impl PluginCalls for EchoingCalls {
+    fn call(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+        ctx: &RunContext,
+    ) -> Result<ActionEnd, String> {
+        let sent: Vec<String> = args.iter().map(|(_, value)| value.to_string()).collect();
+        let request = format!("{install}.{action}({})", sent.join(", "));
+        if let Some(capture) = &ctx.captured_output {
+            capture.emit(LogStream::Stderr, &format!("request: {request}"));
+        }
+        Ok(ActionEnd {
+            ok: false,
+            error: format!("refused {request}"),
+            made: Made::Value(None),
+            duration: Duration::from_millis(40),
+            secrets: Secrets::default(),
+        })
+    }
+
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        _args: Vec<(Option<String>, Value)>,
+        _ctx: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        Err(format!("{install}.{withable}: no scopes here"))
+    }
+}
+
+/// A run of `site`'s `on_run` over `calls`, narrated and its children's output captured into
+/// one sink: how it ended, every line it wrote, and every trace label and detail.
+fn masked_run(h: &Harness, calls: &(dyn PluginCalls + Sync)) -> (Signal, String, Vec<String>) {
+    let sink = crate::testutil::RecordingSink::shared();
+    let capture = Some(crate::log::CapturedOutput {
+        sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
+        prefix: Arc::from(&b"[site] "[..]),
+        node: None,
+    });
+    let mut ctx = h.ctx().with_narration(capture.clone());
+    ctx.captured_output = capture;
+    let signal = h
+        .interp(&h.commands)
+        .with_plugin_calls(calls)
+        .run(&Harness::slot(h.service("site").on_trigger.as_ref()), &ctx)
+        .outcome;
+    let labels = h
+        .events()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            TraceEvent::Opened { node, .. } => Some(format!("{} {}", node.label, node.detail)),
+            TraceEvent::Relabeled { label, .. } => Some(label),
+            TraceEvent::Closed { .. } => None,
+        })
+        .collect();
+    (signal, sink.text(), labels)
+}
+
+#[test]
+fn a_value_assigned_to_a_secret_field_is_masked_from_then_on() {
+    // A plugin struct's `secret` field (lang-v2 §16.3): its text is masked from the moment it
+    // enters the field, whichever way it enters: a constant's literal, `=`, `+=` (the whole
+    // text it stores), a nested place, and a destructuring's target. The command still gets
+    // the real value; only what afkd shows is masked: the trace's labels, the narration, the
+    // plugin's own output and the fault the plugin's refusal ends the run with. A plain local
+    // assigned a text is not a secret.
+    let h = Harness::files(&[(
+        "daemon.afk",
+        r#"import "afkd"; import "svc:manual"
+import "@test/tracker"
+
+WS :: tracker.Workspace{ api_key: "tok-first" }
+
+pair :: proc() -> (str, int) {
+  return "tok-fourth", 1
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    plain := "plain-before"
+    plain = "plain-after 平文"
+    $ echo #{plain}
+    ws := WS
+    $ echo #{ws.api_key}
+    ws.api_key = "tok-second-秘密"
+    $ echo #{ws.api_key}
+    ws.api_key += "-tail"
+    $ echo #{ws.api_key}
+    wss: list[tracker.Workspace] = [ ws ]
+    wss[0].api_key = "tok-third"
+    $ echo #{wss[0].api_key}
+    n := 0
+    ws.api_key, n = pair()
+    $ echo #{ws.api_key} n=#{n}
+    match tracker.me(ws) {
+      .ok(_) => { }
+      .err(e) => fail(e.message)
+    }
+  }
+}
+"#,
+    )]);
+    let (signal, lines, labels) = masked_run(&h, &EchoingCalls);
+    let tokens = [
+        "tok-first",
+        "tok-second-秘密",
+        "tok-second-秘密-tail",
+        "tok-third",
+        "tok-fourth",
+    ];
+    let Signal::Fault(reason) = &signal else {
+        panic!("the refusal fails the run: {signal:?}");
+    };
+    for token in tokens {
+        assert!(!reason.contains(token), "{token} in the fault: {reason}");
+        assert!(!lines.contains(token), "{token} in a line:\n{lines}");
+        for label in &labels {
+            assert!(!label.contains(token), "{token} in a trace label: {label}");
+        }
+    }
+    assert!(
+        reason.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", watch: [ \"urgent\" ] })"),
+        "{reason}"
+    );
+    assert!(
+        lines.contains("[site] request: @test/tracker.me({ api_key: \"***\""),
+        "the plugin's own output is masked: {lines}"
+    );
+    assert!(lines.contains("[fail] "), "the fault is narrated: {lines}");
+    let echoes: Vec<&str> = labels
+        .iter()
+        .map(|label| label.trim_end())
+        .filter(|label| label.starts_with("echo"))
+        .collect();
+    assert_eq!(
+        echoes,
+        [
+            "echo 'plain-after 平文'",
+            "echo '***'",
+            "echo '***'",
+            "echo '***'",
+            "echo '***'",
+            "echo '***' n='1'",
+        ]
+    );
+    // The commands themselves got the real values.
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'plain-after 平文'",
+            "echo 'tok-first'",
+            "echo 'tok-second-秘密'",
+            "echo 'tok-second-秘密-tail'",
+            "echo 'tok-third'",
+            "echo 'tok-fourth' n='1'",
+        ]
+    );
+}
+
+#[test]
+fn a_struct_literal_registers_its_secret_and_a_plugin_returns_a_value_of_its_own_type() {
+    // A secret written in a literal in code is masked from then on; an action that returns
+    // one of the plugin's own types gives `.ok` of the value it answered with (lang-v2 §16.3).
+    let h = Harness::files(&[(
+        "daemon.afk",
+        r#"import "afkd"; import "svc:manual"
+import "@test/tracker"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    ws := tracker.Workspace{ api_key: "lin_api_#{run.id}-秘密" }
+    ranks := tracker.ranks(ws) ?? [ tracker.Priority.low ]
+    for p in ranks {
+      $ echo #{p} via #{ws.api_key}
+    }
+  }
+}
+"#,
+    )]);
+    let answered = ValueCalls(Value::List(vec![
+        Value::Str("urgent".into()),
+        Value::Str("high".into()),
+    ]));
+    let (signal, _, labels) = masked_run(&h, &answered);
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'urgent' via 'lin_api_run1-秘密'",
+            "echo 'high' via 'lin_api_run1-秘密'",
+        ]
+    );
+    let echoes: Vec<&str> = labels
+        .iter()
+        .map(|label| label.trim_end())
+        .filter(|label| label.starts_with("echo"))
+        .collect();
+    assert_eq!(echoes, ["echo 'urgent' via '***'", "echo 'high' via '***'"]);
+}
+
+#[test]
+fn a_plugin_struct_through_an_alias_holds_its_defaults_and_masks_its_secret() {
+    // An alias of a plugin's struct builds it as the plugin's own name does (lang-v2 §5.12,
+    // §16.3), in a constant and in code, declared at the top level, in another package or in
+    // a block: every field the literal leaves out holds its default, the fields run in the
+    // order written, and the secret it holds is masked.
+    let h = Harness::files(&[
+        (
+            "daemon.afk",
+            r#"import "afkd"; import "svc:manual"
+import "@test/tracker"
+import "accounts"
+
+Acct :: tracker.Workspace
+
+HOME_WS :: Acct{ api_key: "tok-const-秘密" }
+
+watched :: proc() -> list[tracker.Priority] {
+  $ echo watch first
+  return [ .low ]
+}
+
+keyed :: proc() -> str {
+  $ echo key second
+  return "tok-keyed"
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    both := tracker.Workspace{ watch: watched(), api_key: keyed() }
+    ws := Acct{ watch: [ .high ], api_key: "tok-alias" }
+    $ echo #{ws.api_key} #{ws.base_url} #{ws.watch[0]}
+    $ echo #{HOME_WS.api_key} #{HOME_WS.base_url} #{HOME_WS.watch[0]}
+    if ws.base_url == HOME_WS.base_url && both.base_url == ws.base_url {
+      $ echo same
+    }
+    far := accounts.Acct{ api_key: "tok-package" }
+    $ echo #{far.api_key} #{far.watch[0]} #{accounts.Prio.low}
+    Local :: tracker.Workspace
+    near := Local{ api_key: "tok-local" }
+    $ echo local #{near.api_key} #{near.base_url} #{near.watch[0]}
+  }
+}
+"#,
+        ),
+        (
+            "accounts/accounts.afk",
+            "import \"@test/tracker\"\n\nAcct :: tracker.Workspace\nPrio :: tracker.Priority\n",
+        ),
+    ]);
+    let (signal, lines, labels) = masked_run(&h, &EchoingCalls);
+    assert_eq!(signal, Signal::Proceed, "{lines}");
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo watch first",
+            "echo key second",
+            "echo 'tok-alias' 'https://tracker.example.com' 'high'",
+            "echo 'tok-const-秘密' 'https://tracker.example.com' 'urgent'",
+            "echo same",
+            "echo 'tok-package' 'urgent' 'low'",
+            "echo local 'tok-local' 'https://tracker.example.com' 'urgent'",
+        ]
+    );
+    let echoes: Vec<&str> = labels
+        .iter()
+        .map(|label| label.trim_end())
+        .filter(|label| label.starts_with("echo"))
+        .collect();
+    assert_eq!(
+        echoes,
+        [
+            "echo watch first",
+            "echo key second",
+            "echo '***' 'https://tracker.example.com' 'high'",
+            "echo '***' 'https://tracker.example.com' 'urgent'",
+            "echo same",
+            "echo '***' 'urgent' 'low'",
+            "echo local '***' 'https://tracker.example.com' 'urgent'",
+        ]
+    );
+    assert!(!lines.contains("tok-"), "a secret in a line:\n{lines}");
+}
+
+#[test]
+fn an_alias_of_a_plugin_enum_names_its_members() {
+    // An alias of a plugin's enum names its members as the enum does (lang-v2 §5.12, §16.3),
+    // in a constant and in code, each the member's name at run time.
+    let h = Harness::files(&[(
+        "daemon.afk",
+        r#"import "afkd"; import "svc:manual"
+import "@test/tracker"
+
+Prio :: tracker.Priority
+
+FIRST :: Prio.high
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    now := Prio.urgent
+    if FIRST == tracker.Priority.high && now != FIRST {
+      $ echo #{now} #{FIRST}
+    }
+  }
+}
+"#,
+    )]);
+    let (signal, lines, _) = masked_run(&h, &EchoingCalls);
+    assert_eq!(signal, Signal::Proceed, "{lines}");
+    assert_eq!(h.commands.seen(), ["echo 'urgent' 'high'"]);
+}
+
+#[test]
+fn a_secret_holding_quotes_and_a_backslash_is_masked_in_every_form_afkd_writes_it_in() {
+    // A credential may hold `'`, `"` and `\`. afkd writes it shell-quoted into a `$` line,
+    // each `'` as `'\''`, and in its source form, `"` and `\` escaped, into a plugin's
+    // refusal of a struct it was sent: neither form shows any of it (lang-v2 §16.3).
+    let h = Harness::files(&[(
+        "daemon.afk",
+        r#"import "afkd"; import "svc:manual"
+import "@test/tracker"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    ws := tracker.Workspace{ api_key: "tok-it's-\"秘密\"-c:\\key" }
+    $ echo using #{ws.api_key}
+    match tracker.me(ws) {
+      .ok(_) => { }
+      .err(e) => fail(e.message)
+    }
+  }
+}
+"#,
+    )]);
+    let (signal, lines, labels) = masked_run(&h, &EchoingCalls);
+    let Signal::Fault(reason) = &signal else {
+        panic!("the refusal fails the run: {signal:?}");
+    };
+    // The command got the real text, quoted for the shell.
+    assert_eq!(
+        h.commands.seen(),
+        [r#"echo using 'tok-it'\''s-"秘密"-c:\key'"#]
+    );
+    for part in ["tok-it", "秘密", "c:"] {
+        assert!(!reason.contains(part), "{part} in the fault: {reason}");
+        assert!(!lines.contains(part), "{part} in a line:\n{lines}");
+        for label in &labels {
+            assert!(!label.contains(part), "{part} in a trace label: {label}");
+        }
+    }
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.trim_end() == "echo using '***'"),
+        "{labels:?}"
+    );
+    assert!(
+        reason.ends_with("refused @test/tracker.me({ api_key: \"***\", base_url: \"https://tracker.example.com\", watch: [ \"urgent\" ] })"),
+        "{reason}"
+    );
+}
+
+/// A per-call seam that answers every call ok with the value it holds, as a returning
+/// action's adapter answers one that returns a value.
+struct ValueCalls(Value);
+
+impl PluginCalls for ValueCalls {
+    fn call(
+        &self,
+        _install: &str,
+        _action: &str,
+        _args: Vec<(Option<String>, Value)>,
+        _ctx: &RunContext,
+    ) -> Result<ActionEnd, String> {
+        Ok(ActionEnd {
+            ok: true,
+            error: String::new(),
+            made: Made::Value(Some(self.0.clone())),
+            duration: Duration::from_millis(40),
+            secrets: Secrets::default(),
+        })
+    }
+
+    fn enter(
+        &self,
+        install: &str,
+        withable: &str,
+        _args: Vec<(Option<String>, Value)>,
+        _ctx: &RunContext,
+    ) -> Result<Box<dyn PluginScope>, String> {
+        Err(format!("{install}.{withable}: no scopes here"))
+    }
+}
+
+#[test]
+fn a_slot_is_passed_its_units_values_between_the_run_and_the_item() {
+    // A plugin trigger's unit hands every slot of its kind its values (lang-v2 §16.3): after
+    // the run and before the item, a secret among them masked; a hook run before the run is
+    // passed them first.
+    let h = Harness::files(&[(
+        "daemon.afk",
+        r#"import "afkd"
+import "@test/tracker"
+
+site :: service(tracker) {
+  team "ENG"
+  on_claim proc(workspace, issue) {
+    $ echo claim #{issue.title} on #{workspace.base_url} as #{workspace.api_key}
+  }
+  on_run proc(run, workspace, issue) {
+    $ echo run #{run.id} #{issue.title} #{issue.priority} on #{workspace.base_url}
+  }
+}
+"#,
+    )]);
+    let workspace = Value::Map(afkd_lang::Entries::from([
+        ("api_key".to_owned(), Value::Str("lin_api_unit-秘密".into())),
+        (
+            "base_url".to_owned(),
+            Value::Str("https://eu.tracker.example.com".into()),
+        ),
+        (
+            "watch".to_owned(),
+            Value::List(vec![Value::Str("urgent".into())]),
+        ),
+    ]));
+    let issue = Item {
+        id: "ENG-421".into(),
+        key: "tracker:ENG-421".into(),
+        fields: BTreeMap::from([
+            (
+                "title".to_owned(),
+                Some(Value::Str("Fix login — ログイン".into())),
+            ),
+            ("priority".to_owned(), Some(Value::Str("urgent".into()))),
+            ("state_type".to_owned(), None),
+            ("weights".to_owned(), None),
+        ]),
+        plugin: "@test/tracker".into(),
+        handle: "Issue".into(),
+    };
+    let mut ctx = h.ctx().with_payload(Payload::Item(issue));
+    ctx.slot_values = vec![workspace];
+    ctx.mask.add("lin_api_unit-秘密");
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo run 'run1' 'Fix login — ログイン' 'urgent' on 'https://eu.tracker.example.com'",
+            "echo claim 'Fix login — ログイン' on 'https://eu.tracker.example.com' as 'lin_api_unit-秘密'",
+        ]
+    );
+    let claimed: Vec<String> = h
+        .opened()
+        .into_iter()
+        .map(|(.., label)| label)
+        .filter(|label| label.starts_with("echo claim"))
+        .collect();
+    assert_eq!(
+        claimed,
+        ["echo claim 'Fix login — ログイン' on 'https://eu.tracker.example.com' as '***'"]
+    );
 }

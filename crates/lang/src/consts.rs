@@ -1009,9 +1009,11 @@ impl<'p> Resolver<'p, '_> {
     fn chain_shape(&mut self, cx: Cx, expr: &'p Expr) -> Shape<'p> {
         let (root, members) = flatten(expr);
         let member = members[0].0;
-        // An alias of an enum names its members as the enum does (§5.12).
-        let is_enum =
-            |pkg, decl| matches!(self.enum_of(cx.file, pkg, decl).1.value, DeclValue::Enum(_));
+        // An alias of an enum names its members as the enum does (§5.12), a plugin's too.
+        let is_enum = |pkg, decl| {
+            matches!(self.enum_of(cx.file, pkg, decl).1.value, DeclValue::Enum(_))
+                || self.plugin_enum_alias(cx.file, pkg, decl).is_some()
+        };
         let (mut shape, used) = match &root.kind {
             ExprKind::Name(name) if name != "_" => match self.lookup(cx.file, name) {
                 Some(Target::Package(pkg)) => {
@@ -1377,6 +1379,14 @@ impl<'p> Resolver<'p, '_> {
                 Some(value) => written.push((field.name.name.clone(), value)),
                 None => whole = false,
             }
+        }
+        // A literal of a plugin's struct takes the default of each field it leaves out (§16.3).
+        if let Some(of) = self.plugin_struct(cx.file, name) {
+            let count = written.len();
+            let written = Entries::first_wins(written);
+            return (whole && written.len() == count)
+                .then(|| of.filled(written))
+                .flatten();
         }
         let (pkg, decl) = found?;
         let DeclValue::Struct(declared) = &decl.value else {
@@ -1891,6 +1901,14 @@ impl<'p> Resolver<'p, '_> {
                                 value: DeclValue::Enum(_),
                                 ..
                             } if members.len() > 1 => (enum_member(decl, members[1].0)?, 2),
+                            // An alias of a plugin's enum, `shared.Prio.urgent` (§16.3).
+                            _ if members.len() > 1
+                                && self.plugin_enum_alias(cx.file, pkg, top.decl).is_some() =>
+                            {
+                                let read =
+                                    self.plugin_alias_member(cx.file, pkg, top.decl, members[1].0);
+                                (read?, 2)
+                            }
                             _ => {
                                 let value = self.decl_value(cx, through(member), pkg, top.decl)?;
                                 (value, 1)
@@ -1932,9 +1950,30 @@ impl<'p> Resolver<'p, '_> {
                     }
                     Some(Target::Plugin) => {
                         let key = member_key(member);
-                        let diagnostic = check::no_plugin_value(through(member), name, &key, None);
-                        self.push(cx.file, diagnostic);
-                        return None;
+                        let schema = self.plugin_schema(cx.file, name);
+                        // A member of an enum the plugin declares, `tracker.Priority.urgent`,
+                        // whose value is its name (§16.3); one it has not is the checker's.
+                        if let (Some(e), Some(&(next, _))) =
+                            (schema.and_then(|s| s.enums.get(&key)), members.get(1))
+                        {
+                            let value = member_key(next);
+                            if !e.has(&value) {
+                                return None;
+                            }
+                            (Value::Str(value), 2)
+                        } else {
+                            // One of its enums or structs is a type, which the fault says how
+                            // to use.
+                            let diagnostic = schema
+                                .and_then(|schema| {
+                                    check::plugin_type_value(through(member), name, &key, schema)
+                                })
+                                .unwrap_or_else(|| {
+                                    check::no_plugin_value(through(member), name, &key, None)
+                                });
+                            self.push(cx.file, diagnostic);
+                            return None;
+                        }
                     }
                     Some(Target::Unknown) => return None,
                     None if self.gone_read(cx.file, name, member, through(member)) => return None,
@@ -1955,6 +1994,13 @@ impl<'p> Resolver<'p, '_> {
                             },
                         ..
                     }) => (enum_member(decl, member)?, 1),
+                    // An alias of a plugin's enum, `Prio.urgent` (§16.3); a member it has not
+                    // is the checker's.
+                    Some(Target::Decl { pkg, decl })
+                        if self.plugin_enum_alias(cx.file, pkg, decl).is_some() =>
+                    {
+                        (self.plugin_alias_member(cx.file, pkg, decl, member)?, 1)
+                    }
                     Some(Target::Decl { .. } | Target::Prelude(_)) | None => {
                         let value = self.eval(cx, root)?;
                         (value, 0)

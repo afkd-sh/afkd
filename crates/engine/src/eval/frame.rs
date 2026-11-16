@@ -140,6 +140,22 @@ impl Frame {
         result.map_err(|message| located(&file, line, message))
     }
 
+    /// The value at `root` then `path` as it stands, as [`assign`](Self::assign) left it;
+    /// `None` where nothing is.
+    pub(crate) fn stored(&self, root: &str, path: &[PathStep]) -> Option<&Val> {
+        let mut value = self.get(root)?;
+        for step in path {
+            value = match (step, value) {
+                (PathStep::Field(key) | PathStep::Key(key), Val::Map(entries)) => {
+                    entries.get(key)?
+                }
+                (PathStep::Index(at), Val::List(items)) => items.get(usize::try_from(*at).ok()?)?,
+                _ => return None,
+            };
+        }
+        Some(value)
+    }
+
     /// Removes `key` from the map at `root` then `path`; a missing key is a no-op
     /// (§6.7).
     pub(crate) fn delete_key(

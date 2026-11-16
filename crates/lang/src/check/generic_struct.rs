@@ -383,7 +383,7 @@ impl<'a> Checker<'a> {
             }
             (decl, declared)
         } else {
-            if let (Some(first), Some(last), Type::Struct { .. }) =
+            if let (Some(first), Some(last), Type::Struct { .. } | Type::PluginStruct { .. }) =
                 (written.first(), written.last(), ty)
             {
                 let shown = self.text(sc.file, name.span);

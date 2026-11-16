@@ -40,7 +40,7 @@ use crate::resolve::{
     str_twin_hint, type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, LITERALS, PRELUDE,
 };
 use crate::schema::{
-    or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
+    or_list, CallSchema, ParamType, PluginSchema, Schemas, StructSchema, ValueType, HANDLE_CORE,
     TOOLS_GO_IN_ALLOW,
 };
 use crate::stdlib::{self, StdFn};
@@ -118,6 +118,10 @@ pub struct Checked {
     /// Each proc that takes type parameters as the IR builder builds it, once per list of
     /// types its uses give it (§8.7), with what names each instance.
     pub(crate) proc_instances: ProcInstances,
+    /// Each assignment target that ends in a plugin struct's `secret` field (§16.3), by file
+    /// and span: `ws.api_key = …`, a `+=` and a destructuring's target alike. What tells the
+    /// IR builder, which has no types, to mask what the statement stores there.
+    pub(crate) secret_places: HashSet<(FileId, Span)>,
 }
 
 /// What [`check`] needs besides the program.
@@ -370,6 +374,8 @@ struct Checker<'a> {
     encode_shapes: HashMap<(FileId, Span), ReplyShape>,
     /// The callee of each member build, by file and span, with the member's name.
     member_calls: HashMap<(FileId, Span), String>,
+    /// Each assignment target that ends in a plugin struct's `secret` field, by file and span.
+    secret_places: HashSet<(FileId, Span)>,
     /// The tool each item of an agent's `~tools` is, by the item's file and span.
     tools: HashMap<(FileId, Span), ToolDef>,
     /// Each `~tools` argument taken as an agent's procs, by its file and name's span.
@@ -692,6 +698,11 @@ enum Why<'s> {
         of: &'s Type,
         at: (FileId, Span),
     },
+    /// Field `name` of plugin struct type `of` (§16.3), whose type its manifest declares.
+    PluginField {
+        name: &'s str,
+        of: &'s Type,
+    },
     /// A setting's schema: `key` takes a `takes`.
     Setting {
         key: &'s str,
@@ -838,6 +849,7 @@ impl<'a> Checker<'a> {
             reads_into: HashMap::new(),
             encode_shapes: HashMap::new(),
             member_calls: HashMap::new(),
+            secret_places: HashSet::new(),
             tools: HashMap::new(),
             tool_lists: HashSet::new(),
             slots: Vec::new(),
@@ -1062,6 +1074,9 @@ impl<'a> Checker<'a> {
                 self.at(*file, *at)
             )),
             Why::Setting { key, takes } => Some(format!("setting \"{key}\" takes {}", a(takes))),
+            Why::PluginField { name, of } => {
+                Some(format!("field {name} of {of} takes {}", a(expected)))
+            }
             Why::Branch { what, at } => Some(format!(
                 "the first {what} gives {expected} {}",
                 self.at(sc.file, *at)
@@ -2319,12 +2334,26 @@ impl<'a> Checker<'a> {
                 return Type::Unknown;
             }
             if let Some(p) = scope.plugins.get(&first.name) {
+                let schema = self.opts.schemas.plugin(&p.install);
                 let worker = || {
-                    let schema = self.opts.schemas.plugin(&p.install)?;
-                    worker_types(&p.install, schema)
+                    worker_types(&p.install, schema?)
                         .into_iter()
                         .find(|(name, _)| *name == ty.name)
                         .map(|(_, ty)| ty)
+                };
+                // One of the plugin's own enums or structs (§16.3).
+                let declared = || {
+                    let schema = schema?;
+                    if let Some(members) = schema.enums.get(&ty.name) {
+                        return Some(Type::Enum(Arc::clone(members)));
+                    }
+                    schema
+                        .structs
+                        .contains_key(&ty.name)
+                        .then(|| Type::PluginStruct {
+                            install: p.install.clone(),
+                            name: ty.name.clone(),
+                        })
                 };
                 return match p.shape {
                     Some(PluginShape::Provider) if ty.name == "Error" => {
@@ -2332,10 +2361,12 @@ impl<'a> Checker<'a> {
                             install: p.install.clone(),
                         })
                     }
-                    Some(PluginShape::Provider) => worker().unwrap_or_else(|| Type::Handle {
-                        install: p.install.clone(),
-                        name: ty.name.clone(),
-                    }),
+                    Some(PluginShape::Provider) => {
+                        declared().or_else(worker).unwrap_or_else(|| Type::Handle {
+                            install: p.install.clone(),
+                            name: ty.name.clone(),
+                        })
+                    }
                     _ => Type::Unknown,
                 };
             }
@@ -3485,7 +3516,16 @@ impl<'a> Checker<'a> {
                 if let (Type::Map(_), Member::Name(name)) = (&ty, member) {
                     dots.push((Span::new(base.span.end, name.span.end), name.name.clone()));
                 }
-                if matches!(ty, Type::Map(_) | Type::Struct { .. } | Type::Unknown) {
+                // What a plugin struct's secret field is set to is masked from then on.
+                if let (Some(of), Member::Name(name)) = (self.plugin_struct(&ty), member) {
+                    if of.field(&name.name).is_some_and(|field| field.secret) {
+                        self.secret_places.insert((sc.file, target.span));
+                    }
+                }
+                if matches!(
+                    ty,
+                    Type::Map(_) | Type::Struct { .. } | Type::PluginStruct { .. } | Type::Unknown
+                ) {
                     return (self.member(sc, &ty, member).0, root);
                 }
                 // A handle's and a built-in value's fields are read, never written.
@@ -4197,6 +4237,9 @@ impl<'a> Checker<'a> {
             }
             return Type::Unknown;
         }
+        if let Type::PluginStruct { .. } = ty {
+            return self.plugin_struct_lit(sc, name, fields, ty);
+        }
         // A literal written through an alias names the alias, with a note on what it is (§5.12).
         let written = self.resolved.decl_written(self.program, sc.file, name);
         let shown = self.shown_name(sc.file, name.span, written.map(|(_, decl)| decl), &ty);
@@ -4325,6 +4368,142 @@ impl<'a> Checker<'a> {
             );
         }
         ty
+    }
+
+    /// A literal of `ty`, a plugin's struct (§16.3), named `name`: each field it writes one
+    /// the manifest declares, set once, to a value of its type, and every field without a
+    /// `default` written.
+    fn plugin_struct_lit(
+        &mut self,
+        sc: &mut Scope<'a>,
+        name: &'a QName,
+        fields: &'a [FieldInit],
+        ty: Type,
+    ) -> Type {
+        let Some(of) = self.plugin_struct(&ty) else {
+            for field in fields {
+                self.expr(sc, &field.value, None, VALUE);
+            }
+            return Type::Unknown;
+        };
+        let names: Vec<&str> = of.fields.iter().map(|field| field.name.as_str()).collect();
+        // Where each declared field is set, by its index.
+        let mut set: Vec<Option<Span>> = vec![None; of.fields.len()];
+        // The fields a misspelt one is nearest to, which it stands for.
+        let mut misspelt: HashSet<&str> = HashSet::new();
+        for field in fields {
+            let field_name = field.name.name.as_str();
+            let Some(index) = names.iter().position(|name| *name == field_name) else {
+                misspelt.extend(nearest(field_name, &names));
+                self.push(sc.file, no_field(field.name.span, &ty, field_name, &names));
+                self.expr(sc, &field.value, None, VALUE);
+                continue;
+            };
+            if let Some(first) = set[index] {
+                let note = format!("the first is here {}", self.at(sc.file, first));
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        field.name.span,
+                        format!("field \"{field_name}\" is set twice"),
+                    )
+                    .note(note)
+                    .hint("remove one of them"),
+                );
+                self.expr(sc, &field.value, None, VALUE);
+                continue;
+            }
+            set[index] = Some(field.name.span);
+            let want = of.fields[index].ty.ty().unwrap_or(Type::Unknown);
+            let why = Why::PluginField {
+                name: field_name,
+                of: &ty,
+            };
+            self.expect(sc, &field.value, &want, VALUE, why);
+        }
+        let missing: Vec<&str> = of
+            .fields
+            .iter()
+            .zip(&set)
+            .filter(|(field, at)| {
+                at.is_none() && field.default.is_none() && !misspelt.contains(field.name.as_str())
+            })
+            .map(|(field, _)| field.name.as_str())
+            .collect();
+        if !missing.is_empty() {
+            let noun = if missing.len() == 1 {
+                "field"
+            } else {
+                "fields"
+            };
+            let quoted: Vec<String> = missing.iter().map(|name| format!("\"{name}\"")).collect();
+            let quoted: Vec<&str> = quoted.iter().map(String::as_str).collect();
+            let written: Vec<String> = missing.iter().map(|name| format!("{name}: …")).collect();
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    name.span,
+                    format!("{ty} is missing {noun} {}", and_list(&quoted)),
+                )
+                .hint(format!("add {} to the literal", written.join(", "))),
+            );
+        }
+        ty
+    }
+
+    /// The schema of `ty` when it is a plugin's struct (§16.3).
+    fn plugin_struct(&self, ty: &Type) -> Option<Arc<StructSchema>> {
+        let Type::PluginStruct { install, name } = ty else {
+            return None;
+        };
+        self.opts
+            .schemas
+            .plugin(install)?
+            .structs
+            .get(name)
+            .map(Arc::clone)
+    }
+
+    /// The enum `member` names that the provider plugin `file` imports as `name` declares
+    /// (§16.3), if it declares one.
+    fn plugin_enum(&self, file: FileId, name: &str, member: &str) -> Option<Arc<EnumType>> {
+        let plugin = self.plugin_of(file, name)?;
+        plugin.schema.enums.get(member).map(Arc::clone)
+    }
+
+    /// The plugin enum `decl` of `pkg`, found from `file`, is an alias of, through any
+    /// aliases (§5.12, §16.3).
+    fn plugin_enum_alias(
+        &self,
+        file: FileId,
+        pkg: &'a str,
+        decl: &'a ast::Decl,
+    ) -> Option<Arc<EnumType>> {
+        let (at, written) = self.resolved.plugin_alias(self.program, file, pkg, decl)?;
+        let [leaf, ty] = written.segments.as_slice() else {
+            return None;
+        };
+        self.plugin_enum(at, &leaf.name, &ty.name)
+    }
+
+    /// Member `member` of plugin enum `of`, read off the alias written at `shown`: the enum,
+    /// or, for a member it has not, the fault, named as written.
+    fn alias_enum_member(
+        &mut self,
+        sc: &Scope<'a>,
+        of: &Arc<EnumType>,
+        shown: Span,
+        member: &Member,
+    ) -> Type {
+        let ty = Type::Enum(Arc::clone(of));
+        let value = member_key(member);
+        if of.has(&value) {
+            return ty;
+        }
+        let prefix = format!("{}.", self.text(sc.file, shown));
+        let diag = no_member_of(member_span(member), &ty, of, &value, &prefix);
+        self.push(sc.file, diag);
+        Type::Unknown
     }
 
     fn name(&mut self, sc: &Scope<'a>, name: &str, span: Span, pos: Pos) -> Type {
@@ -4495,6 +4674,17 @@ impl<'a> Checker<'a> {
                     found.push((format!("{bound}.{EFFORT_TYPE}"), member.to_owned()));
                 }
             }
+            // An imported provider's enums, under the name the file binds it (§16.3).
+            for bound in scope.plugins.keys() {
+                let Some(plugin) = self.plugin_of(file, bound) else {
+                    continue;
+                };
+                for (name, members) in &plugin.schema.enums {
+                    if members.has(member) {
+                        found.push((format!("{bound}.{name}"), member.to_owned()));
+                    }
+                }
+            }
         }
         found
     }
@@ -4554,7 +4744,10 @@ impl<'a> Checker<'a> {
                 let ty = self.expr(sc, value, None, VALUE);
                 if !ty.interpolates() {
                     let hint = match ty {
-                        Type::Handle { .. } | Type::Struct { .. } | Type::Error(_) => {
+                        Type::Handle { .. }
+                        | Type::Struct { .. }
+                        | Type::PluginStruct { .. }
+                        | Type::Error(_) => {
                             let shown = self.text(sc.file, value.span);
                             format!("interpolate one of its fields: #{{{shown}.<field>}}")
                         }
@@ -5508,15 +5701,23 @@ impl<'a> Checker<'a> {
                 let Some(declared) = resolved.packages[pkg].names.get(&member_key(member)) else {
                     return Head::done(all);
                 };
-                // An alias of an enum names its members as the enum does (§5.12).
-                let (pkg, end) = resolved.enum_of(self.program, sc.file, pkg, declared.decl);
+                // An alias of an enum names its members as the enum does (§5.12), one of a
+                // plugin's enum too (§16.3).
+                let (end_pkg, end) = resolved.enum_of(self.program, sc.file, pkg, declared.decl);
                 match members.get(1) {
                     Some(&(next, _)) if matches!(end.value, DeclValue::Enum(_)) => {
                         let shown = through(member);
-                        let ty = self.enum_member(sc, (pkg, end), declared.decl, shown, next);
+                        let ty = self.enum_member(sc, (end_pkg, end), declared.decl, shown, next);
                         Head::value(ty, 2)
                     }
-                    _ => Head::value(self.decl_value(sc, declared.decl, through(member)), 1),
+                    Some(&(next, _)) => match self.plugin_enum_alias(sc.file, pkg, declared.decl) {
+                        Some(of) => {
+                            let ty = self.alias_enum_member(sc, &of, through(member), next);
+                            Head::value(ty, 2)
+                        }
+                        None => Head::value(self.decl_value(sc, declared.decl, through(member)), 1),
+                    },
+                    None => Head::value(self.decl_value(sc, declared.decl, through(member)), 1),
                 }
             }
             // `env.get` and `env.vars` are functions, read below.
@@ -5579,6 +5780,21 @@ impl<'a> Checker<'a> {
                 Head::done(all)
             }
             Target::Plugin => {
+                // A member of an enum the plugin declares, `tracker.Priority.urgent` (§16.3),
+                // at every site: its value is its name, known at load too.
+                if let (Some(&(next, _)), Member::Name(first)) = (members.get(1), member) {
+                    if let Some(e) = self.plugin_enum(sc.file, name, &first.name) {
+                        let ty = Type::Enum(Arc::clone(&e));
+                        let value = member_key(next);
+                        if e.has(&value) {
+                            return Head::value(ty, 2);
+                        }
+                        let prefix = format!("{name}.{}.", first.name);
+                        let diag = no_member_of(member_span(next), &ty, &e, &value, &prefix);
+                        self.push(sc.file, diag);
+                        return Head::value(Type::Unknown, 2);
+                    }
+                }
                 // Not known at load, which the evaluator reports.
                 if let (Member::Name(member), false) = (member, sc.site == Site::LoadTime) {
                     self.plugin_value(sc, root, member);
@@ -5587,10 +5803,16 @@ impl<'a> Checker<'a> {
             }
             Target::Unknown => Head::done(all),
             Target::Decl { pkg, decl } => {
-                // An alias of an enum names its members as the enum does (§5.12).
-                let (pkg, end) = resolved.enum_of(self.program, sc.file, pkg, decl);
+                // An alias of an enum names its members as the enum does (§5.12), one of a
+                // plugin's enum too (§16.3).
+                let (end_pkg, end) = resolved.enum_of(self.program, sc.file, pkg, decl);
                 if matches!(end.value, DeclValue::Enum(_)) {
-                    Head::value(self.enum_member(sc, (pkg, end), decl, root.span, member), 1)
+                    Head::value(
+                        self.enum_member(sc, (end_pkg, end), decl, root.span, member),
+                        1,
+                    )
+                } else if let Some(of) = self.plugin_enum_alias(sc.file, pkg, decl) {
+                    Head::value(self.alias_enum_member(sc, &of, root.span, member), 1)
                 } else {
                     Head::value(self.expr(sc, root, None, VALUE), 0)
                 }
@@ -5710,6 +5932,18 @@ impl<'a> Checker<'a> {
                     return (found.clone(), false);
                 }
                 let names: Vec<&str> = declared.iter().map(|(name, ..)| *name).collect();
+                self.push(sc.file, no_field(name.span, ty, field, &names));
+                return (Type::Unknown, false);
+            }
+            Type::PluginStruct { .. } => {
+                // An undeclared struct is open.
+                let Some(of) = self.plugin_struct(ty) else {
+                    return (Type::Unknown, false);
+                };
+                if let Some(found) = of.field(field) {
+                    return (found.ty.ty().unwrap_or(Type::Unknown), false);
+                }
+                let names: Vec<&str> = of.fields.iter().map(|f| f.name.as_str()).collect();
                 self.push(sc.file, no_field(name.span, ty, field, &names));
                 return (Type::Unknown, false);
             }
@@ -6528,7 +6762,7 @@ impl<'a> Checker<'a> {
             let error = Type::Error(ErrorOf::Plugin {
                 install: plugin.install.to_owned(),
             });
-            let made = call.returns.clone().unwrap_or(Type::Nil);
+            let made = call.returns.as_ref().map_or(Type::Nil, ParamType::ty);
             let ret = Type::Result(Box::new(made), Box::new(error));
             return Callee::Action(Rc::new(plugin_sig(call, ret)), call);
         }
@@ -6592,7 +6826,10 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let shown = match (&param.ty, default) {
-                (ParamType::Value(ValueType::Enum(_)), Value::Str(word)) => format!(".{word}"),
+                (
+                    ParamType::Value(ValueType::Enum(_) | ValueType::PluginEnum(_)),
+                    Value::Str(word),
+                ) => format!(".{word}"),
                 (_, default) => default.to_string(),
             };
             self.defaulted_reads
@@ -6673,7 +6910,7 @@ impl<'a> Checker<'a> {
         } else if schema.handles.contains_key(m) {
             Some(("a handle type", format!("use it as a type: {name}.{m}")))
         } else {
-            None
+            plugin_type_role(name, m, schema)
         };
         let diag = match role {
             Some((role, hint)) => Diagnostic::error(
@@ -6761,6 +6998,8 @@ impl<'a> Checker<'a> {
             .collect();
         if handle.name == "Error"
             || schema.handles.contains_key(&handle.name)
+            || schema.enums.contains_key(&handle.name)
+            || schema.structs.contains_key(&handle.name)
             || workers.contains(&handle.name)
         {
             return;
@@ -6768,6 +7007,8 @@ impl<'a> Checker<'a> {
         let names: Vec<&str> = schema
             .handles
             .keys()
+            .chain(schema.enums.keys())
+            .chain(schema.structs.keys())
             .chain(&workers)
             .map(String::as_str)
             .collect();
@@ -6776,8 +7017,33 @@ impl<'a> Checker<'a> {
         };
         let handles = written(&mut schema.handles.keys());
         let agents = written(&mut workers.iter());
+        // A plugin that declares types of its own lists each kind of type it declares.
+        let own_types = !schema.enums.is_empty() || !schema.structs.is_empty();
         let hint = match nearest(&handle.name, &names) {
             Some(near) => format!("did you mean \"{leaf}.{near}\"?"),
+            None if own_types => {
+                let kinds = [
+                    ("handle types", handles),
+                    ("enums", written(&mut schema.enums.keys())),
+                    ("structs", written(&mut schema.structs.keys())),
+                    ("worker kinds' types", agents),
+                ];
+                let listed: Vec<String> = kinds
+                    .iter()
+                    .filter(|(_, names)| !names.is_empty())
+                    .enumerate()
+                    .map(|(i, (kind, names))| {
+                        let verb = if i == 0 { " are" } else { "" };
+                        format!("its {kind}{verb} {}", or_list(names))
+                    })
+                    .collect();
+                let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+                match listed.as_slice() {
+                    [one] => (*one).to_owned(),
+                    [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+                    [] => String::new(),
+                }
+            }
             None if names.is_empty() => {
                 format!("plugin {install} declares no handle types")
             }
@@ -6793,11 +7059,12 @@ impl<'a> Checker<'a> {
                 or_list(&agents)
             ),
         };
+        let what = if own_types { "type" } else { "handle type" };
         self.push(
             file,
             Diagnostic::error(
                 name.span,
-                format!("plugin {leaf} has no handle type \"{}\"", handle.name),
+                format!("plugin {leaf} has no {what} \"{}\"", handle.name),
             )
             .hint(hint),
         );
@@ -8045,6 +8312,7 @@ impl<'a> Checker<'a> {
             tools: self.tools,
             tool_lists: self.tool_lists,
             proc_instances: self.proc_instances,
+            secret_places: self.secret_places,
         }
     }
 }
@@ -8108,7 +8376,7 @@ pub(crate) fn mismatch_hint(
                 format!("an enum value is one of {}", or_list(&dotted))
             }
         }
-        (Type::Struct { .. }, Type::Map(_)) => {
+        (Type::Struct { .. } | Type::PluginStruct { .. }, Type::Map(_)) => {
             format!("build {} with {expected}{{ … }}", a(expected))
         }
         (Type::String, Type::Int | Type::Float | Type::Duration | Type::Bool | Type::Enum(_)) => {
@@ -8529,6 +8797,46 @@ pub(crate) fn no_plugin_value(
             member.to_uppercase()
         )),
     }
+}
+
+/// What `<leaf>.<member>` of a plugin whose manifest is `schema` is when the manifest declares
+/// it as one of its enums or structs (§16.3), which are types: the role a fault names, and how
+/// the hint writes its use.
+fn plugin_type_role(
+    leaf: &str,
+    member: &str,
+    schema: &PluginSchema,
+) -> Option<(&'static str, String)> {
+    if let Some(e) = schema.enums.get(member) {
+        let first = e.members.first()?;
+        return Some((
+            "an enum",
+            format!("use it as a type: {leaf}.{member}, or a member: {leaf}.{member}.{first}"),
+        ));
+    }
+    schema
+        .structs
+        .contains_key(member)
+        .then(|| ("a struct", format!("build it: {leaf}.{member}{{ … }}")))
+}
+
+/// `<leaf>.<member>` read as a value at `span`, where the manifest of plugin `leaf`
+/// declares `member` as one of its enums or structs (§16.3): a type, reported with how to use
+/// it. `None` for any other member.
+pub(crate) fn plugin_type_value(
+    span: Span,
+    leaf: &str,
+    member: &str,
+    schema: &PluginSchema,
+) -> Option<Diagnostic> {
+    let (role, hint) = plugin_type_role(leaf, member, schema)?;
+    Some(
+        Diagnostic::error(
+            span,
+            format!("{leaf}.{member} is {role} of plugin {leaf}, not a value"),
+        )
+        .hint(hint),
+    )
 }
 
 /// What a call of the plugin action or withable the manifest declares as `call` binds

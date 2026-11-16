@@ -123,7 +123,8 @@ impl PluginWorker {
     }
 
     /// The declared reply fields of a `finished` envelope: absent is the type's zero, the
-    /// wrong type a fault, an undeclared member ignored.
+    /// wrong type a fault, an undeclared member ignored. A fault never quotes a value whose
+    /// type holds a struct.
     fn reply_fields(
         &self,
         reported: &serde_json::Map<String, serde_json::Value>,
@@ -136,7 +137,7 @@ impl PluginWorker {
                     self.fault(format!(
                         "it wrote a malformed outcome envelope: it reported reply field \
                          `{name}` as {}, and its manifest declares it {}",
-                        clipped(json),
+                        pluginaction::mistyped(json, ty),
                         pluginaction::spelled(ty)
                     ))
                 })?,
@@ -147,7 +148,8 @@ impl PluginWorker {
     }
 }
 
-/// What an unreported reply field of type `ty` reads as: its type's zero.
+/// What an unreported reply field of type `ty` reads as: its type's zero, a plugin enum's
+/// first member, and a plugin struct with each field its default or its type's zero.
 fn blank(ty: &ValueType) -> Value {
     match ty {
         ValueType::Int { .. } => Value::Int(0),
@@ -157,6 +159,18 @@ fn blank(ty: &ValueType) -> Value {
         ValueType::List(_) => Value::List(Vec::new()),
         ValueType::Map(..) => Value::Map(Entries::new()),
         ValueType::Or(base, _) => blank(base),
+        ValueType::PluginEnum(members) => {
+            Value::Str(members.members.first().cloned().unwrap_or_default())
+        }
+        ValueType::PluginStruct(of) => Value::Map(
+            of.fields
+                .iter()
+                .map(|field| {
+                    let value = field.default.clone().unwrap_or_else(|| blank(&field.ty));
+                    (field.name.clone(), value)
+                })
+                .collect(),
+        ),
         _ => Value::Str(String::new()),
     }
 }
@@ -1155,9 +1169,14 @@ main = true
     /// [`MANIFEST_V2`] installed as `@test/echoer` under `root`, `body` its executable, and
     /// its worker kind as the registry holds it — by `<install>.<kind>`.
     fn v2_plugin_dir(root: &std::path::Path, body: &str) -> PluginKind {
+        v2_plugin_dir_of(root, body, MANIFEST_V2)
+    }
+
+    /// [`v2_plugin_dir`] with `manifest` in place of [`MANIFEST_V2`].
+    fn v2_plugin_dir_of(root: &std::path::Path, body: &str, manifest: &str) -> PluginKind {
         let dir = root.join("@test").join("echoer");
         std::fs::create_dir_all(&dir).expect("mk the plugin dir");
-        std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), MANIFEST_V2).expect("manifest");
+        std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), manifest).expect("manifest");
         let exec = dir.join("bot");
         std::fs::write(&exec, body).expect("write the plugin executable");
         std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -1304,6 +1323,72 @@ main = true
                     );
                 }
                 other => panic!("case {at} must be a malformed envelope, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_field_of_the_plugins_own_type_is_typed_and_left_out_reads_as_its_zero() {
+        // A reply field may be one of the plugin's enums or structs (lang-v2 §16.3): typed as
+        // the manifest declares it, a member it lacks is a malformed envelope, and one left
+        // out reads as the enum's first member, or each field's default or zero.
+        let manifest = MANIFEST_V2.replace(
+            "[[kind]]\nname = \"echoer\"",
+            "[[enum]]\nname = \"Level\"\nvalues = [\"low\", \"high\"]\n\n\
+             [[struct]]\nname = \"Meta\"\nfield = [ { name = \"by\", type = \"str\" }, \
+             { name = \"level\", type = \"Level\", default = \"high\" } ]\n\n\
+             [[kind]]\nname = \"echoer\"",
+        )
+            + "\n  [[kind.reply]]\n  name = \"level\"\n  type = \"Level\"\n\n  [[kind.reply]]\n  \
+             name = \"meta\"\n  type = \"Meta\"\n";
+        let run = |envelope: &str| {
+            let root = tempfile::tempdir().expect("tempdir");
+            let decl = v2_plugin_dir_of(root.path(), &answering(envelope), &manifest);
+            worker(&decl).run(&v2_task(root.path()))
+        };
+        let meta = |by: &str, level: &str| {
+            Value::Map(Entries::from([
+                ("by".to_owned(), Value::Str(by.into())),
+                ("level".to_owned(), Value::Str(level.into())),
+            ]))
+        };
+        let Ok(RunOutcome::Finished { fields, .. }) = run(
+            r#"{"outcome":"finished","proto":2,"text":"ok","fields":{"level":"high","meta":{"by":"レビュー","level":"low"}}}"#,
+        ) else {
+            panic!("a typed reply reads");
+        };
+        assert_eq!(
+            (&fields["level"], &fields["meta"]),
+            (&Value::Str("high".into()), &meta("レビュー", "low"))
+        );
+        let Ok(RunOutcome::Finished { fields, .. }) =
+            run(r#"{"outcome":"finished","proto":2,"text":"ok"}"#)
+        else {
+            panic!("a bare reply reads");
+        };
+        assert_eq!(
+            (&fields["level"], &fields["meta"]),
+            (&Value::Str("low".into()), &meta("", "high"))
+        );
+        for (fields, problem) in [
+            (
+                r#"{"level":"medium"}"#,
+                "it reported reply field `level` as \"medium\", and its manifest declares it \
+                 echoer.Level",
+            ),
+            (
+                r#"{"meta":{"by":"x"}}"#,
+                "it reported reply field `meta` as an echoer.Meta missing field `level`, and its \
+                 manifest declares it echoer.Meta",
+            ),
+        ] {
+            match run(&format!(
+                r#"{{"outcome":"finished","proto":2,"text":"ok","fields":{fields}}}"#
+            )) {
+                Err(WorkerError::Unavailable(sentence)) => {
+                    assert!(sentence.ends_with(problem), "{sentence}");
+                }
+                other => panic!("{fields} must be a malformed envelope, got {other:?}"),
             }
         }
     }

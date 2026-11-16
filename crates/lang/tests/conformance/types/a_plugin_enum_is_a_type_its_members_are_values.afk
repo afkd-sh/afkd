@@ -1,0 +1,47 @@
+// case: check
+// spec: 16.3, 5.2
+// `@test/tracker` declares the enum `Priority`, so `tracker.Priority` is a type as a config's
+// own enum is: a handle field of it compares with `.urgent`, a member is written
+// `tracker.Priority.high` where no type is known, in a constant too, and a value of it is a
+// parameter, a local, a `match`'s subject, an interpolation, a map's key and a list's item.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+FLOOR :: tracker.Priority.high
+FIRST :: [ tracker.Priority.urgent, FLOOR ]
+
+rank :: proc(p: tracker.Priority) -> int {
+  match p {
+    .urgent => 0
+    .high => 1
+    _ => 2
+  }
+}
+
+loud :: proc(p: tracker.Priority) -> bool {
+  p == .urgent || p == FLOOR || p == tracker.Priority.high
+}
+
+triage :: service(tracker) {
+  team "ENG — エンジニア"
+  on_run proc(run: afkd.Run, workspace: tracker.Workspace, issue: tracker.Issue) {
+    if issue.priority == .urgent && issue.priority != .low {
+      $ echo "#{issue.title}: #{issue.priority} (#{rank(issue.priority)})"
+    }
+    stage: tracker.State_Type = issue.state_type
+    if stage == .started {
+      $ echo started
+    }
+    seen: list[tracker.Priority] = [ .urgent, .high ]
+    picked := tracker.Priority.normal
+    counts: map[int] = { urgent: 0 }
+    counts[issue.priority] = (counts[issue.priority] ?? 0) + 1
+    if contains(seen, issue.priority) || contains(FIRST, picked) || loud(picked) {
+      $ echo "#{picked} #{counts[picked] ?? 0}"
+    }
+    weight := issue.weights["design — 設計"] ?? .low
+    if weight == tracker.Priority.low {
+      $ echo light
+    }
+  }
+}

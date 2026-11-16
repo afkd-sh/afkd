@@ -55,17 +55,19 @@ use afkd_drive::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, Wat
 use afkd_engine::action::{ActionEnd, ActionHandle, PluginActions, PluginScope};
 use afkd_engine::clock::Clock;
 use afkd_engine::context::RunContext;
-use afkd_engine::log::{LogSink, LogStream};
+use afkd_engine::log::{LogSink, LogStream, MaskedSink};
 use afkd_engine::payload::{Item, Payload};
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
+use afkd_engine::secret::Mask;
 use afkd_engine::signal::Signal;
 use afkd_engine::step::{Body, RunFacts, StepsRunner};
 use afkd_engine::sync::{lock, StopToken};
 use afkd_engine::trigger::{DriveOutcome, Trigger};
+use afkd_lang::schema::typed_secrets;
 use afkd_lang::types::Type;
 use afkd_lang::{
-    instance_base, DurationSpec, PluginSchema, SettingsEntry, SettingsError, SettingsTree,
+    instance_base, DurationSpec, PluginSchema, Secrets, SettingsEntry, SettingsError, SettingsTree,
     SettingsValue, Value, ValueType,
 };
 use afkd_system::cgroup::OomKill;
@@ -73,7 +75,8 @@ use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec,
 use afkd_wire::proto::MAX_LINE;
 
 use crate::pluginaction::{
-    check_key, typed_fields, unmade, CallReply, FieldFault, Returns, ScopeRequest, ENTER, EXIT,
+    check_key, from_json, mistyped, spelled, typed_fields, unmade, with_article, CallReply,
+    FieldFault, Returns, ScopeRequest, ENTER, EXIT,
 };
 use crate::plugins::PluginKind;
 
@@ -182,6 +185,12 @@ pub struct PluginSpine {
     claims: bool,
     /// The handle type a claiming kind's item is; `None` otherwise.
     item: Option<ItemType>,
+    /// What every slot of the kind is passed between the run and the item, which each unit
+    /// hands over in its `args`.
+    slot_values: SlotValues,
+    /// The text of each `secret` field a struct-typed setting holds, which the child's
+    /// output masks from its start.
+    secrets: Secrets,
     /// The service's trigger hooks.
     hooks: Hooks,
 }
@@ -219,6 +228,49 @@ impl ItemType {
             _ => None,
         })
     }
+}
+
+/// What every slot of a kind is passed between the run and the item (lang-v2 §16.3), each by
+/// its manifest name: the values a unit hands over in its `args`.
+type SlotValues = Vec<(String, ValueType)>;
+
+/// The text of each `secret` field the struct-typed settings of trigger kind `kind` of
+/// `schema` hold in `tree`, the service's block as it lowered: a struct is a block of its
+/// fields, and a list of them one block each.
+fn settings_secrets(schema: &PluginSchema, kind: &str, tree: &SettingsTree) -> Secrets {
+    let mut secrets = Secrets::default();
+    let Some(kind) = schema.triggers.get(kind) else {
+        return secrets;
+    };
+    for key in &kind.settings.keys {
+        let of = match &key.ty {
+            ValueType::PluginStruct(of) => of,
+            ValueType::List(item) => match &**item {
+                ValueType::PluginStruct(of) => of,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let blocks = tree
+            .entries()
+            .iter()
+            .filter(|entry| entry.key == key.name)
+            .filter_map(|entry| entry.block.as_ref());
+        for block in blocks {
+            for field in of.fields.iter().filter(|field| field.secret) {
+                for entry in block
+                    .entries()
+                    .iter()
+                    .filter(|entry| entry.key == field.name)
+                {
+                    if let Some(SettingsValue::Scalar(text)) = &entry.value {
+                        secrets.add(text);
+                    }
+                }
+            }
+        }
+    }
+    secrets
 }
 
 /// A service's trigger hooks, each empty when unfilled.
@@ -366,6 +418,13 @@ impl PluginSpine {
                 .get(&decl.kind)
                 .is_some_and(|kind| kind.claims),
             item: ItemType::of(&decl.schema, &decl.kind),
+            slot_values: decl
+                .schema
+                .triggers
+                .get(&decl.kind)
+                .map(|kind| kind.slot_values.clone())
+                .unwrap_or_default(),
+            secrets: settings_secrets(&decl.schema, &decl.kind, settings),
             hooks: Hooks::of(hooks),
         })
     }
@@ -412,6 +471,11 @@ pub struct PluginUnit {
     files: Vec<(PathBuf, String)>,
     /// The handle fields sent, each typed against the declared handle type.
     fields: BTreeMap<String, Value>,
+    /// The values every slot of the kind is passed, from its `args`, in the order the slots
+    /// name them.
+    values: Vec<Value>,
+    /// The text of each `secret` field the values hold.
+    secrets: Secrets,
     /// A bare scheduler's synthesised unit: the plugin holds no record of it, so no optional
     /// call names it and its hooks' calls carry no `key`.
     bare: bool,
@@ -431,9 +495,15 @@ impl std::fmt::Debug for PluginUnit {
 }
 
 impl PluginUnit {
-    /// Validates one wire unit, its `fields` against `item`. A violation is a malformed reply,
+    /// Validates one wire unit, its `fields` against `item` and its `args` against `values`,
+    /// what the slots of trigger kind `kind` are passed. A violation is a malformed reply,
     /// which the caller makes the same fatal sentence as any protocol failure.
-    fn decode(wire: WireUnit, item: Option<&ItemType>) -> Result<Self, String> {
+    fn decode(
+        wire: WireUnit,
+        item: Option<&ItemType>,
+        values: &[(String, ValueType)],
+        kind: &str,
+    ) -> Result<Self, String> {
         let id = wire.id;
         if id.is_empty() || id.len() > MAX_ID {
             return Err(format!(
@@ -498,8 +568,8 @@ impl PluginUnit {
                     FieldFault::Mistyped { name, json, ty } => format!(
                         "it handed over a unit whose field `{name}` is {}, and its manifest \
                          declares it {}",
-                        crate::pluginworker::clipped(json),
-                        crate::pluginaction::spelled(ty)
+                        mistyped(json, ty),
+                        spelled(ty)
                     ),
                 })?
             }
@@ -513,6 +583,7 @@ impl PluginUnit {
                 None => BTreeMap::new(),
             },
         };
+        let (values, secrets) = slot_values(&wire.args, values, kind)?;
         Ok(Self {
             id,
             key,
@@ -522,9 +593,47 @@ impl PluginUnit {
             env: wire.env,
             files,
             fields,
+            values,
+            secrets,
             bare: false,
         })
     }
+}
+
+/// A unit's `args` typed as `values`, what the slots of trigger kind `kind` are passed, in
+/// their order, with the text of each `secret` field they hold. A value missing, of another
+/// type, or not passed is a malformed unit; a fault never quotes a value whose type holds a
+/// struct.
+fn slot_values(
+    args: &serde_json::Map<String, serde_json::Value>,
+    values: &[(String, ValueType)],
+    kind: &str,
+) -> Result<(Vec<Value>, Secrets), String> {
+    if let Some(name) = args
+        .keys()
+        .find(|name| !values.iter().any(|(value, _)| value == *name))
+    {
+        return Err(format!(
+            "{UNIT} with `args.{name}`, which kind `{kind}`'s slots are not passed"
+        ));
+    }
+    let mut typed = Vec::with_capacity(values.len());
+    let mut secrets = Secrets::default();
+    for (name, ty) in values {
+        let json = args.get(name).ok_or_else(|| {
+            format!("{UNIT} with no `args.{name}`, which kind `{kind}`'s slots are passed")
+        })?;
+        let value = from_json(json, ty).ok_or_else(|| {
+            format!(
+                "{UNIT} whose `args.{name}` is {}, and kind `{kind}`'s slots are passed {}",
+                mistyped(json, ty),
+                with_article(&spelled(ty))
+            )
+        })?;
+        typed_secrets(&value, ty, &mut secrets);
+        typed.push(value);
+    }
+    Ok((typed, secrets))
 }
 
 /// The optional calls a plugin listed at `hello`. An unknown name is ignored, so a newer
@@ -792,6 +901,13 @@ struct Wire {
     /// replaces the backoff state; read and written under that lock, so `Relaxed`. A good
     /// `hello` does not reset it, so a child that greets and then hangs keeps backing off.
     misses: AtomicU32,
+    /// The secrets the child's stderr and the wire's own faults are masked by: the settings'
+    /// from the arming, then each a call, a scope or a unit carries, as the wire meets it.
+    /// Unlike a run's, it is never cut back: the child may echo any secret it was ever sent,
+    /// so it holds each distinct one for as long as the arming lives, until a reload or a
+    /// stop. What it holds grows only with credentials the config or the plugin newly hands
+    /// over, which a trigger's units and calls repeat rather than mint.
+    mask: Mask,
     /// The one child, behind the lock that makes the wire one in, one out: every thread's
     /// calls queue on the pipe rather than interleave.
     child: Mutex<ChildState>,
@@ -800,12 +916,15 @@ struct Wire {
 }
 
 impl Wire {
-    /// The operator-facing sentence for one failure, leading with the kind and the plugin.
+    /// The operator-facing sentence for one failure, leading with the kind and the plugin,
+    /// with every secret the wire has met masked, since a problem may quote what the child
+    /// wrote.
     fn fault(&self, problem: impl std::fmt::Display) -> String {
-        format!(
+        let text = format!(
             "trigger kind `{}` is provided by plugin `{}`: {problem}",
             self.kind, self.plugin
-        )
+        );
+        self.mask.mask(&text).into_owned()
     }
 
     /// Writes one diagnostic line to the service sink, for the paths with no [`Diagnostics`].
@@ -878,7 +997,7 @@ impl Wire {
         let stderr = child.stderr.take();
         // Streamed, not accumulated: this child lives for the arming, days.
         let prefix = source_prefix(&[], &self.plugin, LogStream::Stderr);
-        let sink = Arc::clone(&self.sink);
+        let sink = MaskedSink::over(&self.sink, &self.mask);
         let diagnostics = thread::spawn(move || {
             if let Some(err) = stderr {
                 drain_capturing(
@@ -1077,16 +1196,19 @@ impl Wire {
         action: &str,
         args: Vec<(Option<String>, Value)>,
     ) -> Result<ActionEnd, String> {
+        let (args, mut secrets) = crate::pluginaction::call_args(
+            &self.install,
+            &self.plugin,
+            Some(&self.schema),
+            action,
+            args,
+        )?;
+        // Masked before the child reads the call, so its stderr cannot show what it was sent.
+        self.mask.extend(&secrets);
         let request = CallRequest {
             call: CALL,
             action,
-            args: crate::pluginaction::call_args(
-                &self.install,
-                &self.plugin,
-                Some(&self.schema),
-                action,
-                args,
-            )?,
+            args,
         };
         let returns = Returns::of(&self.install, &self.schema, action);
         let started = Instant::now();
@@ -1095,11 +1217,16 @@ impl Wire {
                 decode_reply::<CallReply>(CALL, reply)?.ended(action, returns)
             })
             .unwrap_or_else(|problem| (false, self.fault(problem), unmade(returns)));
+        if let Some(returns) = returns {
+            returns.secrets(&made, &mut secrets);
+        }
+        self.mask.extend(&secrets);
         Ok(ActionEnd {
             ok,
             error,
             made,
             duration: started.elapsed(),
+            secrets,
         })
     }
 
@@ -1194,6 +1321,9 @@ pub struct PluginUnits {
     claims: bool,
     /// The handle type of that item, which a unit's `fields` are typed against.
     item: Option<ItemType>,
+    /// What every slot of the kind is passed between the run and the item, which a unit's
+    /// `args` are typed against.
+    slot_values: SlotValues,
     /// The counter behind a bare scheduler's synthesised claim: per run, since the claim keys
     /// session reuse and one for every run would resume a single conversation.
     bare: AtomicU64,
@@ -1223,10 +1353,34 @@ impl PluginUnits {
                     // `fire` is the decision; a unit beside `fire:false` is ignored.
                     return Ok(None);
                 }
-                poll.unit
-                    .map(|unit| PluginUnit::decode(unit, self.item.as_ref()))
-                    .transpose()
-                    .map(Some)
+                if poll.unit.is_none() && !self.slot_values.is_empty() {
+                    let names: Vec<&str> = self
+                        .slot_values
+                        .iter()
+                        .map(|(name, _)| name.as_str())
+                        .collect();
+                    return Err(format!(
+                        "it asked for a run with no unit, and kind `{}`'s slots are passed {}: \
+                         hand them over in the unit's `args`",
+                        self.wire.kind,
+                        names.join(", ")
+                    ));
+                }
+                let unit = poll
+                    .unit
+                    .map(|unit| {
+                        PluginUnit::decode(
+                            unit,
+                            self.item.as_ref(),
+                            &self.slot_values,
+                            &self.wire.kind,
+                        )
+                    })
+                    .transpose()?;
+                if let Some(unit) = &unit {
+                    self.wire.mask.extend(&unit.secrets);
+                }
+                Ok(Some(unit))
             })?;
         Ok(match polled {
             None => None,
@@ -1245,6 +1399,8 @@ impl PluginUnits {
                     env: BTreeMap::new(),
                     files: Vec::new(),
                     fields: BTreeMap::new(),
+                    values: Vec::new(),
+                    secrets: Secrets::default(),
                     bare: true,
                 })
             }
@@ -1353,13 +1509,14 @@ impl PluginActions for TriggerActions {
                 self.wire.install
             ));
         }
-        let args = crate::pluginaction::scope_args(
+        let (args, secrets) = crate::pluginaction::scope_args(
             install,
             &self.wire.plugin,
             Some(&self.wire.schema),
             withable,
             args,
         )?;
+        self.wire.mask.extend(&secrets);
         self.wire
             .scope(ENTER, withable, &args)
             .map_err(|problem| format!("{install}.{withable}: {problem}"))?;
@@ -1426,12 +1583,18 @@ impl UnitsHalf for PluginUnits {
                 respawn_base: cfg.respawn_base,
                 respawn_ceiling: cfg.respawn_ceiling,
                 misses: AtomicU32::new(0),
+                mask: {
+                    let mask = Mask::default();
+                    mask.extend(&cfg.secrets);
+                    mask
+                },
                 child: Mutex::new(ChildState::NotStarted),
                 schema: Arc::clone(&cfg.schema),
             }),
             hooks: cfg.hooks.clone(),
             claims: cfg.claims,
             item: cfg.item.clone(),
+            slot_values: cfg.slot_values.clone(),
             bare: AtomicU64::new(1),
         }
     }
@@ -1576,6 +1739,11 @@ impl UnitsHalf for PluginUnits {
                 handle,
             })
         })
+    }
+
+    /// The values the unit's `args` handed every slot of the kind, and their secrets.
+    fn unit_values(&self, unit: &PluginUnit) -> (Vec<Value>, Secrets) {
+        (unit.values.clone(), unit.secrets.clone())
     }
 
     /// This trigger's child, for its own plugin's actions.
@@ -1972,9 +2140,13 @@ struct WireUnit {
     /// The item's handle fields beyond `id` and `key`, by name, before they are typed.
     #[serde(default)]
     fields: serde_json::Map<String, serde_json::Value>,
+    /// The values every slot of the kind is passed, by their manifest names, before they
+    /// are typed.
+    #[serde(default)]
+    args: serde_json::Map<String, serde_json::Value>,
 }
 
-// Prints `env`'s names without their values, which may carry a credential.
+// Prints `env`'s and `args`' names without their values, which may carry a credential.
 impl std::fmt::Debug for WireUnit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WireUnit")
@@ -1986,6 +2158,7 @@ impl std::fmt::Debug for WireUnit {
             .field("env", &self.env.keys())
             .field("files", &self.files)
             .field("fields", &self.fields)
+            .field("args", &self.args.keys())
             .finish()
     }
 }
@@ -5716,6 +5889,278 @@ main = true
         assert!(
             !printed.contains("lin_api_9fQ2vX7tR4kLmN8pZ3wY"),
             "{printed}"
+        );
+    }
+
+    /// The conformance cases' `@test/tracker` manifest: its main kind `issue` passes every
+    /// slot a `Workspace` between the run and the issue, which a unit hands over in its
+    /// `args`, and its struct's `api_key` is secret.
+    const TRACKER: &str =
+        include_str!("../../lang/tests/conformance_plugins/@test/tracker/afkd-plugin.toml");
+
+    /// What a secret field holds, which nothing afkd writes may show.
+    const KEY: &str = "lin_api_秘密0123456789";
+
+    impl Plugin {
+        /// `@test/tracker` answering by call as [`by_call`](Self::by_call)'s plugin does, and
+        /// writing each request it reads to its stderr, as a careless plugin's debug output
+        /// would. Its [`decl`](Self::decl) is its main kind `issue`.
+        fn tracker(replies: &[(&str, &[&str])]) -> Self {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let log = tmp.path().join("calls.jsonl");
+            let body = by_call_script(&call_arms(&[], replies, &log), &log).replacen(
+                "while IFS= read -r request; do\n",
+                "while IFS= read -r request; do\n  printf 'read %s\\n' \"$request\" >&2\n",
+                1,
+            );
+            let dir = tmp.path().join("@test/tracker");
+            std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+            let manifest = TRACKER.replace(
+                "exec = \"afkd-test-tracker\"",
+                "source = \"https://github.com/example/afkd-tracker\"\nexec = \"bot\"",
+            );
+            std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), manifest)
+                .expect("manifest");
+            let exec = dir.join("bot");
+            std::fs::write(&exec, body).expect("write the plugin executable");
+            std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            let decl = discovered(tmp.path(), "@test/tracker.issue");
+            Self {
+                tmp,
+                decl,
+                calls: log,
+            }
+        }
+    }
+
+    /// A `tracker.Workspace` as JSON on the wire: every field.
+    fn workspace_json(key: &str) -> serde_json::Value {
+        serde_json::json!({
+            "api_key": key,
+            "base_url": "https://eu.tracker.example.com",
+            "watch": ["urgent", "high"],
+        })
+    }
+
+    /// The `issue` unit `ENG-421`, its `priority` `priority` and its `args` `args`.
+    fn issue_reply(priority: &str, args: &serde_json::Value) -> String {
+        serde_json::json!({
+            "fire": true,
+            "unit": {
+                "id": "ENG-421",
+                "key": "tracker:ENG-421",
+                "fields": {"title": "Fix the login — ログイン", "priority": priority},
+                "args": args,
+            },
+        })
+        .to_string()
+    }
+
+    /// The tracker's `team` and `workspace`, the struct lowered as the block of its fields.
+    fn tracker_settings(key: &str) -> Vec<SettingsEntry> {
+        let workspace = SettingsTree::from_entries(vec![
+            scalar("api_key", key),
+            scalar("base_url", "https://tracker.example.com"),
+            entry(
+                "watch",
+                Some(SettingsValue::List(vec!["urgent".to_owned()])),
+                None,
+            ),
+        ]);
+        vec![
+            scalar("team", "ENG — エンジニア"),
+            entry("workspace", None, Some(workspace)),
+        ]
+    }
+
+    #[test]
+    fn a_units_args_are_the_values_every_slot_is_passed_and_their_secrets_are_masked() {
+        // A unit hands over what every slot of its kind is passed between the run and the
+        // item (lang-v2 §16.3): typed against the manifest, it reaches each run's context,
+        // and its secret is masked there from the run's start.
+        let reply = issue_reply(
+            "urgent",
+            &serde_json::json!({"workspace": workspace_json(KEY)}),
+        );
+        let plugin = Plugin::tracker(&[("poll", &[&reply, IDLE])]);
+        let armed = Armed::new(&plugin, tracker_settings("lin_api_from_settings"));
+        let runner = Arc::new(ContextRunner::new(vec![proceeded()]));
+        assert_eq!(
+            drive_context(&armed.trigger, &runner, &one_beat()),
+            DriveOutcome::Drained
+        );
+        let ctx = &runner.seen()[0];
+        assert_eq!(
+            ctx.slot_values,
+            [Value::Map(Entries::from([
+                ("api_key".to_owned(), text(KEY)),
+                (
+                    "base_url".to_owned(),
+                    text("https://eu.tracker.example.com")
+                ),
+                (
+                    "watch".to_owned(),
+                    Value::List(vec![text("urgent"), text("high")])
+                ),
+            ]))]
+        );
+        assert_eq!(ctx.mask.mask(&format!("using {KEY}")), "using ***");
+        let Some(Payload::Item(issue)) = &ctx.payload else {
+            panic!("the issue is the payload: {:?}", ctx.payload);
+        };
+        assert_eq!(issue.fields["priority"], Some(text("urgent")));
+        // The struct setting crossed `hello` as the object of its fields, and the child's
+        // stderr, which echoed both `hello` and the unit's poll, shows no secret.
+        assert_eq!(
+            plugin.call("hello")["settings"]["workspace"],
+            serde_json::json!({
+                "api_key": "lin_api_from_settings",
+                "base_url": "https://tracker.example.com",
+                "watch": ["urgent"],
+            })
+        );
+        assert!(
+            wait_until(|| armed.logged().contains("\"call\":\"hello\"")),
+            "the child's stderr reached the sink: {}",
+            armed.logged()
+        );
+        let logged = armed.logged();
+        assert!(!logged.contains("lin_api_from_settings"), "{logged}");
+        assert!(logged.contains("\"api_key\":\"***\""), "{logged}");
+    }
+
+    #[test]
+    fn a_unit_short_of_its_args_or_a_bare_run_is_malformed() {
+        // A kind whose slots are passed values needs them in every unit: one missing, short of
+        // a field, of another type or not passed, or a run asked for with no unit, faults the
+        // service as any malformed unit does, quoting no struct. So does a member its enum
+        // lacks.
+        let short = serde_json::json!({"base_url": "https://x", "watch": [], "token": KEY});
+        let cases = [
+            (
+                issue_reply("urgent", &serde_json::json!({})),
+                "it handed over a unit with no `args.workspace`, which kind `issue`'s slots are \
+                 passed"
+                    .to_owned(),
+            ),
+            (
+                issue_reply("urgent", &serde_json::json!({"workspace": short})),
+                "it handed over a unit whose `args.workspace` is a tracker.Workspace missing \
+                 field `api_key`, and kind `issue`'s slots are passed a tracker.Workspace"
+                    .to_owned(),
+            ),
+            (
+                issue_reply(
+                    "urgent",
+                    &serde_json::json!({"workspace": workspace_json(KEY), "team": "ENG"}),
+                ),
+                "it handed over a unit with `args.team`, which kind `issue`'s slots are not \
+                 passed"
+                    .to_owned(),
+            ),
+            (
+                r#"{"fire":true}"#.to_owned(),
+                "it asked for a run with no unit, and kind `issue`'s slots are passed \
+                 workspace: hand them over in the unit's `args`"
+                    .to_owned(),
+            ),
+            (
+                issue_reply(
+                    "urgnt",
+                    &serde_json::json!({"workspace": workspace_json(KEY)}),
+                ),
+                "it handed over a unit whose field `priority` is \"urgnt\", and its manifest \
+                 declares it tracker.Priority"
+                    .to_owned(),
+            ),
+        ];
+        for (reply, problem) in cases {
+            let plugin = Plugin::tracker(&[("poll", &[&reply])]);
+            let armed = Armed::new(&plugin, tracker_settings("lin_api_from_settings"));
+            let fault = armed.beat().expect_err("a malformed unit is fatal");
+            assert!(fault.contains(&problem), "{problem}\nin: {fault}");
+            assert!(!fault.contains(KEY), "{fault}");
+        }
+    }
+
+    #[test]
+    fn a_calls_secret_argument_and_a_returned_secret_are_masked_in_the_childs_stderr() {
+        // A call over the trigger child is masked before the child reads it, so what the child
+        // writes about it never shows the key; the key it answers with is the run's to mask.
+        let returned = serde_json::json!({"ok": true, "value": workspace_json("lin_api_returned")})
+            .to_string();
+        let plugin = Plugin::tracker(&[("call", &[&returned])]);
+        let armed = Armed::new(&plugin, tracker_settings("lin_api_from_settings"));
+        armed.idle_beat();
+        let wire = &armed.trigger.inner.units().wire;
+        let sent = Value::Map(Entries::from([
+            ("api_key".to_owned(), text(KEY)),
+            ("base_url".to_owned(), text("https://tracker.example.com")),
+            ("watch".to_owned(), Value::List(Vec::new())),
+        ]));
+        let end = wire
+            .action("me", vec![(None, sent)])
+            .expect("the call binds");
+        assert!(end.ok, "{}", end.error);
+        let mut secrets: Vec<&str> = end.secrets.iter().collect();
+        secrets.sort_unstable();
+        assert_eq!(secrets, ["lin_api_returned", KEY]);
+        assert!(
+            wait_until(|| armed.logged().contains("\"action\":\"me\"")),
+            "the child's stderr reached the sink: {}",
+            armed.logged()
+        );
+        let logged = armed.logged();
+        assert!(!logged.contains(KEY), "{logged}");
+        assert!(
+            logged.contains("\"args\":{\"workspace\":{\"api_key\":\"***\""),
+            "{logged}"
+        );
+        assert_eq!(
+            plugin.calls_named("call")[0]["args"]["workspace"]["api_key"],
+            KEY,
+            "the plugin itself gets the key"
+        );
+    }
+
+    #[test]
+    fn a_secret_holding_a_quote_and_a_backslash_is_masked_as_the_child_echoes_it() {
+        // A request crosses as JSON, so a key holding `"` and `\` reaches the child, and the
+        // child's stderr, escaped: that form of it is masked too (lang-v2 §16.3).
+        const ODD: &str = r#"lin_api_"quoted"\秘密\0"#;
+        let plugin = Plugin::tracker(&[("call", &[r#"{"ok":true}"#])]);
+        let armed = Armed::new(&plugin, tracker_settings("lin_api_from_settings"));
+        armed.idle_beat();
+        let wire = &armed.trigger.inner.units().wire;
+        let sent = Value::Map(Entries::from([
+            ("api_key".to_owned(), text(ODD)),
+            ("base_url".to_owned(), text("https://tracker.example.com")),
+            ("watch".to_owned(), Value::List(Vec::new())),
+        ]));
+        let end = wire
+            .action(
+                "filter",
+                vec![(None, sent), (None, Value::List(Vec::new()))],
+            )
+            .expect("the call binds");
+        assert!(end.ok, "{}", end.error);
+        assert!(
+            wait_until(|| armed.logged().contains("\"action\":\"filter\"")),
+            "the child's stderr reached the sink: {}",
+            armed.logged()
+        );
+        let logged = armed.logged();
+        for part in ["quoted", "秘密", "\\\\0"] {
+            assert!(!logged.contains(part), "{part} in {logged}");
+        }
+        assert!(
+            logged.contains("\"workspace\":{\"api_key\":\"***\""),
+            "{logged}"
+        );
+        assert_eq!(
+            plugin.calls_named("call")[0]["args"]["workspace"]["api_key"],
+            ODD,
+            "the plugin itself gets the key"
         );
     }
 }

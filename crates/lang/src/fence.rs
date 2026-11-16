@@ -466,6 +466,7 @@ pub(crate) fn run(
         &program,
         &ResolveOptions {
             installed,
+            schemas: plugins,
             env,
             hostname: &doc_hostname,
         },

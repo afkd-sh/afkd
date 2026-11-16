@@ -25,7 +25,7 @@ use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
 use afkd_engine::step::{Body, RunFacts, StepsRunner};
 use afkd_engine::worker::Worker;
-use afkd_lang::{Agent, EnvBinding, QueuePriority, Workflow};
+use afkd_lang::{Agent, EnvBinding, QueuePriority, Secrets, Workflow};
 
 use crate::clock::SystemClock;
 use crate::command::ShellCommandRunner;
@@ -141,6 +141,9 @@ pub struct ServiceRunner {
     /// supervisor holds; a run registers its token here for its extent. `None` makes
     /// registration a no-op.
     active_runs: Option<Arc<ActiveRuns>>,
+    /// The text of each plugin struct's `secret` field the config's values known at load
+    /// hold, which every run masks from its start (lang-v2 §16.3).
+    secrets: Secrets,
 }
 
 // Prints `service_env`'s names without their values, which may carry a credential.
@@ -173,6 +176,7 @@ impl std::fmt::Debug for ServiceRunner {
             .field("run_log", &self.run_log)
             .field("trace_sink", &self.trace_sink)
             .field("active_runs", &self.active_runs)
+            .field("secrets", &self.secrets)
             .finish_non_exhaustive()
     }
 }
@@ -229,7 +233,15 @@ impl ServiceRunner {
             run_log: None,
             trace_sink: None,
             active_runs: None,
+            secrets: Secrets::default(),
         }
+    }
+
+    /// Sets the secrets the config's values known at load hold, which every run masks.
+    #[must_use]
+    pub fn with_secrets(mut self, secrets: Secrets) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     /// Sets the named confinement policies a sandbox scope resolves against.
@@ -408,11 +420,16 @@ impl ServiceRunner {
                 ctx.control = base.control.clone();
                 ctx.service.clone_from(&base.service);
                 ctx.payload.clone_from(&base.payload);
+                ctx.slot_values.clone_from(&base.slot_values);
                 ctx
             }
             // The trigger already prepared and populated the scratch directory.
             ScratchPolicy::CallerPrepared => base.clone(),
         };
+        // A run masks with a copy of what its trigger's mask holds, on both policies: the base
+        // lives as long as the arming, so a secret a run registers goes with the run instead of
+        // piling up there for every later run to scan (lang-v2 §16.3).
+        ctx.mask = base.mask.detached();
         // After the match, so it reaches both scratch policies; it wins a clash with a
         // wiring-injected base var, and an enclosing `env.vars` scope later wins over it.
         for (name, value) in &self.service_env {
@@ -505,6 +522,7 @@ impl ServiceRunner {
             .with_lanes(&self.queues, priority)
             .with_plugin_calls(&*self.plugin_calls)
             .with_tools(&self.tools)
+            .with_secrets(&self.secrets)
             .run(body, ctx)
         })
         .unwrap_or_else(|reason| {
@@ -1551,6 +1569,51 @@ mod tests {
     }
 
     #[test]
+    fn each_run_masks_with_a_copy_of_the_secrets_its_trigger_holds() {
+        // A trigger hands every run of its arming one base context, for as long as it stays
+        // armed. Each run's mask starts as a copy of the base's, so what one run registers
+        // goes when it ends: the base and the next run never hold it, while the clones within
+        // the run, its procs and `parallel` branches, share it (lang-v2 §16.3). The secrets a
+        // config held at load are registered by each run anew.
+        let load: Secrets = ["tok-load".to_owned()].into_iter().collect();
+        for (label, scratch) in [
+            ("per-run", ScratchPolicy::PerRunSubdir { manual: false }),
+            ("caller-prepared", ScratchPolicy::CallerPrepared),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let runner = ServiceRunner::new(
+                Arc::new(RecordingWorker::new()),
+                ChildProcessGroups::new(),
+                dir.path(),
+                ServiceDef {
+                    on_trigger: code_body(vec![shell_stmt("true")]),
+                    workflows: Vec::new(),
+                    agents: Vec::new(),
+                    env: Vec::new(),
+                },
+                scratch,
+                LinePrefix::plain("svc"),
+            )
+            .with_naming_clock(fixed_clock())
+            .with_secrets(load.clone());
+            let base = base_in(&dir);
+            base.mask.add("tok-armed — 秘密");
+            let first = runner.context_for(&base).unwrap();
+            let branch = first.clone();
+            branch.mask.add("tok-first-run");
+            let line = "tok-first-run, tok-armed — 秘密";
+            assert_eq!(first.mask.mask(line), "***, ***", "{label}");
+            let second = runner.context_for(&base).unwrap();
+            assert_eq!(second.mask.mask(line), "tok-first-run, ***", "{label}");
+            assert_eq!(base.mask.mask(line), "tok-first-run, ***", "{label}");
+            // Two whole runs leave the base holding what it held before them.
+            assert_eq!(runner.run_once(&base), Signal::Proceed, "{label}");
+            assert_eq!(runner.run_once(&base), Signal::Proceed, "{label}");
+            assert_eq!(base.mask.len(), 1, "{label}: {:?}", base.mask);
+        }
+    }
+
+    #[test]
     fn a_packaged_service_cuts_a_real_worktree_and_runs_its_body() {
         // The builder threads the service name into the worktree adapter, so a packaged
         // service's branch is `afkd/run/<pkg.name>/<token>` — the segment that keeps two
@@ -1663,6 +1726,7 @@ mod tests {
         let program = afkd_lang::load(&conf.path().join("daemon.afk"), &load);
         let resolve = afkd_lang::ResolveOptions {
             installed: &[],
+            schemas: &NoPlugins,
             env: &env,
             hostname: &|| "build-01".to_owned(),
         };

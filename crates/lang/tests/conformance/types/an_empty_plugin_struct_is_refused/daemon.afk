@@ -1,0 +1,14 @@
+// case: fail
+// spec: 16.3
+// refused: declares struct `Workspace` with no `[[struct.field]]`; a struct declares its fields
+// A struct is the fields it holds, so a plugin's struct that declares none is refused at
+// install and at load.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .urgent, .high ])
+  }
+}

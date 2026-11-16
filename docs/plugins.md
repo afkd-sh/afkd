@@ -276,8 +276,8 @@ A config written in [the afk language](lang-v2.md) — an entry file whose first
 `package main` — reads a plugin from its **`proto = 2`** manifest. It keeps the header above
 (`name`, `version`, `shape`, `source`, `exec`) and declares what the plugin
 provides as **typed** tables: which kind is the main one, every setting's type, its handle
-types and their fields, each run slot's signature and whether it runs before or after the
-run, and every action's signature.
+types and their fields, the enums and structs of its own, each run slot's signature and
+whether it runs before or after the run, and every action's signature.
 
 A proto 2 provider's trigger kinds, their hooks, its actions and its withables run today. The runtime for
 its worker kinds is on its way ([the worker protocol](#the-worker-protocol)).
@@ -414,11 +414,14 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 |---|---|
 | `[[handle]]` | a handle type: `name`, `Ada_Case` like every type (`Card`, `Pull_Request`; install refuses another case), which a config writes as `leaf.Name` (`kanban.Card`), and its `[[handle.field]]`s |
 | `[[handle.field]]` | one read-only field of the handle beyond `id` and `key`: `name` and `type` |
+| `[[enum]]` | a type of your own whose values are its members: `name`, `Ada_Case` (`Priority`), which a config writes as `leaf.Name` (`desk.Priority`), and `values`, its members, each `lower_snake` (`urgent`) ([Enums and structs of your own](#enums-and-structs-of-your-own)) |
+| `[[struct]]` | a type of your own that a config builds and passes whole: `name`, `Ada_Case` (`Account`), which a config builds as `leaf.Name{ … }` (`helpdesk.Account{ token: KEY }`), and its `[[struct.field]]`s |
+| `[[struct.field]]` | one field of the struct: `name`, `lower_snake`, and `type`, and optionally a `default`, which a literal that leaves the field out takes, and `secret = true` on a `str` afkd never prints |
 | `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so its slots are passed the item's handle and afkd's claim keys (`every`, `max_attempts`) apply |
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo~hi` range), `required = true` or a `default` |
 | `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
 | `[[kind.reply]]` | a worker's reply field beyond `value`, `duration` and `error`, and never `ok` or `text`: `name` and `type` |
-| `[[action]]` | `name`, which install refuses when it is a call afkd makes under the leaf: `session`, which makes a session, or `agent` or `<kind>_agent` for a worker kind, which make agents; optionally `returns`, the name of a handle type it declares, for an action that [gives back the item it made](#an-action-that-returns-a-handle); and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
+| `[[action]]` | `name`, which install refuses when it is a call afkd makes under the leaf: `session`, which makes a session, or `agent` or `<kind>_agent` for a worker kind, which make agents; optionally `returns`, the name of a handle type it declares, for an action that [gives back the item it made](#an-action-that-returns-a-handle), or one of its enums or structs, a `list` of either or a `map` of an enum, for one that [answers with a value](#a-value-an-action-returns); and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
 | `[[withable]]` | `name`, refused as an action's is, and its `[[withable.param]]`s, as an action's; never a `returns` |
 | `[config]` | a companion's or a provider's config file: its `[[config.setting]]`s, a kind setting's keys |
 
@@ -429,15 +432,21 @@ A `type` is one of:
 | `int`, `float`, `bool`, `str` | a value of that type; a `float` crosses the wire as a JSON number, and its `default` is a TOML float, `1.5`, never `1` |
 | `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
 | `enum` | one of `values`, written bare in a setting, `discuss_with anyone`, and `.anyone` as an action's argument |
-| `list[T]` | `[ a, b ]` of `T`, a scalar or `enum` |
-| `map[T]` | `{ key: v }` of `T`, a scalar |
+| `list[T]` | `[ a, b ]` of `T`, a scalar, `enum`, or one of your enums or structs |
+| `map[T]` | `{ key: v }` of `T`, a scalar or one of your enums |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
+| an enum's name, `Priority` | one of its members: a bare word in a setting, `priority urgent`, and `.urgent` in code; a `default` is the member's name, `"normal"` |
+| a struct's name, `Account` | a value of it: a constant or a literal, `helpdesk.Account{ token: KEY }`; a `default` is a table of its fields |
 
-A reply field's and a handle field's `type` takes the same grammar without
-`enum` or a handle type. A slot param's `type` is `afkd.Run`, `afkd.Outcome` or a handle
-type's name: the manifest's own spelling of what a config writes `afkd.Run` and
-`afkd.Outcome`. A `default` must be a value of its type, and a key with one is never
-`required`.
+Your enums and structs are types wherever a `type` is written, with four limits: a handle's
+field and a struct's field are never a struct, a struct's field is never a handle either, a
+`[config]` setting is never a struct, since a settings file imports nothing to build one
+with, and a worker's reply field is never a struct with a `secret` field, since a reply is
+the agent's answer. A reply field's and a handle field's `type` takes the grammar without
+`enum` or a handle type. A slot param's `type` is `afkd.Run`, `afkd.Outcome`, a handle
+type's name, or one of your enums or structs: the manifest's own spelling of what a config
+writes `afkd.Run` and `afkd.Outcome`, and of a [slot value](#slot-values). A `default` must
+be a value of its type, and a key with one is never `required`.
 
 The text type is `str` ([lang-v2 §22.68](lang-v2.md)). A field typed `string`,
 `list[string]` or `map[string]` is refused by `afkd install` and `afkd update`, and an
@@ -458,11 +467,13 @@ each one's signature ([lang-v2 §12.6](lang-v2.md)), `on_run` included: a trigge
 declares `on_run` with no `when`, and every other slot runs `when = "pre"` the run, like
 `on_claim`, or `"post"` it, like `on_done`. afkd passes a slot its arguments by position,
 so its `param` list is fixed: an `afkd.Run`, except in a slot run `"pre"` the run, which is
-passed no run since none exists yet; then, on a kind that `claims`, the item's handle; then,
-after the run, the `afkd.Outcome`. So a `"pre"` slot declares just the item, or nothing on
-a kind that claims nothing. The names are yours: a config's slot names every one of them,
+passed no run since none exists yet; then any [slot values](#slot-values) of your enums or
+structs; then, on a kind that `claims`, the item's handle; then, after the run, the
+`afkd.Outcome`. So a `"pre"` slot declares just the item, or nothing on a kind that claims
+nothing and passes no values. The names are yours: a config's slot names every one of them,
 in order, and may leave out their types, which are then the ones this list declares, while a
-type it writes must be that one. Every slot of one kind is passed the same handle type.
+type it writes must be that one. Every slot of one kind is passed the same handle type, and
+the same values.
 
 **Handles** are the items a plugin hands over, opaque to config code: it reads their
 fields, passes them and compares them, and never builds one. Every handle has `id`, the
@@ -484,32 +495,47 @@ anything is placed, and names the rule.
 - **A leaf a config cannot write** (lang-v2 §16.2): not an identifier
   (`[A-Za-z_][A-Za-z0-9_]*`, so `@acme/kan-ban` is refused), `_`, or a reserved word such
   as `queue` or `for`.
-- **A name a config cannot write**: a handle type, field, kind, setting, slot, reply
-  field, action, parameter or withable that is not an identifier, is `_`, or is a
-  keyword such as `for`, `in` or `return`. A parameter may not be any reserved word at all,
-  `env` and `sandbox` included.
+- **A name a config cannot write**: a handle type, enum, struct, member, field, kind,
+  setting, slot, reply field, action, parameter or withable that is not an identifier, is
+  `_`, or is a keyword such as `for`, `in` or `return`. A parameter may not be any reserved
+  word at all, `env` and `sandbox` included. A type of your own is `Ada_Case` and an enum's
+  member or a struct's field `lower_snake`:
+  ``declares member `Urgent` on enum `Priority`, which is not lower_snake; name it `urgent` ``.
+- **An enum with no `values` or a struct with no `[[struct.field]]`**, and a member or
+  field listed twice.
 - **More than one main kind.**
 - **A reserved service key** (lang-v2 §12.1) as a trigger kind's setting or slot:
   `work_dir`, `env`, `on_start` and the rest of the keys every service has.
 - **A slot afkd would pass something else**: a trigger kind with no `on_run` slot, a slot
-  whose `param` types are not the run, then the item's handle on a claiming kind, then the
-  outcome after the run, and two slots of one kind passed different handle types.
-- **A handle type the manifest does not declare**, named by a slot or parameter.
-- **A `returns` that names no handle type the manifest declares**, a scalar such as `str`
+  whose `param` types are not the run, then its values, then the item's handle on a
+  claiming kind, then the outcome after the run, and two slots of one kind passed different
+  handle types or different values.
+- **A type the manifest does not declare**, named wherever a `type` is written. The refusal
+  lists what it does declare:
+  ``declares parameter `priority` on action `open` with type `Prio`; a type is int, float, bool, str, duration, enum, list[T], map[T] or a type it declares (Priority, Ticket)``.
+- **A struct where none may be**: a handle's or a struct's field typed as a struct, a
+  struct's field typed as a handle, a `[config]` setting typed as a struct, a worker's reply
+  field of a struct with a `secret` field, and a `map` of a struct anywhere:
+  ``declares field `owner` on struct `Workspace` with type `Account`, a struct; a struct's field is never a struct``.
+- **`secret = true` on a field that is not a `str`**, and `values` on a parameter or setting
+  typed as one of your enums, whose members its `[[enum]]` lists.
+- **A `returns` that names no type the manifest declares**, a scalar such as `str`
   included:
   ``declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``.
-  A `returns` on a `[[withable]]` is refused too, since a withable gives an `afkd.Scope`.
+  A plugin that declares enums or structs gets every type it declares in the tail. A
+  `returns` on a `[[withable]]` is refused too, since a withable gives an `afkd.Scope`.
 - **A handle parameter that is not the item the call acts on**: not its call's first,
   `named_only`, not `required`, or with a `default` or `values`.
 - **A handle field `id` or `key`**, which every handle has.
-- **A handle type named `Error`**: afkd provides `<leaf>.Error` for every provider, the
-  type its actions' failures have, so a config always reads `inbox.Error` as that.
-- **A handle type named as a worker kind's agent or reply type**: afkd reserves `Agent`
-  and `Reply` for the main worker kind and `<Kind>_Agent` and `<Kind>_Reply` for any other
-  (`Deep_Reply` for a kind `deep`), whether or not the kind declares reply fields, so a
-  config always reads `echoer.Reply` as the reply.
-- **Two of the plugin's kinds, actions, withables and handle types sharing a name**: they
-  share one namespace, so `move_to` cannot be both an action and a withable.
+- **A handle type, enum or struct named `Error`**: afkd provides `<leaf>.Error` for every
+  provider, the type its actions' failures have, so a config always reads `inbox.Error` as
+  that.
+- **A handle type, enum or struct named as a worker kind's agent or reply type**: afkd
+  reserves `Agent` and `Reply` for the main worker kind and `<Kind>_Agent` and
+  `<Kind>_Reply` for any other (`Deep_Reply` for a kind `deep`), whether or not the kind
+  declares reply fields, so a config always reads `echoer.Reply` as the reply.
+- **Two of the plugin's kinds, actions, withables, handle types, enums and structs sharing a
+  name**: they share one namespace, so `move_to` cannot be both an action and a withable.
 - **A `[[value]]`**: a plugin exposes no values, so the table is refused with `give
   "myself" as an action parameter's default, or as an action that takes no argument`.
   `@afkd/trello`'s `add_member(card)` is the first: its `member` defaults to `"me"`,
@@ -651,6 +677,7 @@ The last two are the service's `on_done` hook calling the plugin's two actions, 
 | `seen` | no | the ids of the comments your `task.md` already carries, so the mid-run watch does not deliver them again |
 | `self` | no | the author id afkd's own comments are posted as, so the mid-run watch never hands them back to the agent |
 | `fields` | no | the item's [handle](#the-tables) fields beyond `id` and `key`, by name, each a value of the `type` its `[[handle.field]]` declares: what `item.title` reads in every slot the item reaches. A name the handle type does not declare, or a value of another type, is a malformed reply. They are fixed when the unit is handed over, and afkd never asks again. A declared field you leave out (or send as `null`) is not delivered: code reading it fails its run, `@local/inbox sent no title for this item` |
+| `args` | when the kind's slots are passed values | the [slot values](#slot-values) every slot of your kind is passed, by the slot param's name, each a value of its type: a member as its name, a struct as an object holding every field. One missing, of another type, or that no slot is passed is a malformed reply |
 | `env` | no | environment bindings the run carries; each name must be a legal environment variable name and no value may hold a NUL |
 | `files` | no | the attempt's scratch layout, as `{"path":…,"text":…}` pairs. Each path is relative and may not climb out of the scratch directory |
 
@@ -1071,15 +1098,17 @@ answers it.
 - **`args` is an object keyed by parameter name**, bound by afkd against the manifest:
   positionals in declaration order, named ones by name, an absent parameter its default or
   left out. A string or an enum value (`at=.top`) is a JSON string, the member's name, an
-  `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `list` an array and a
-  `map` an object — so `labels`, written `labels=[ "triaged" ]`, is an array.
+  `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `list` an array, a
+  `map` an object, and one of your structs an object holding every field, a field the config
+  left out its `default` — so `labels`, written `labels=[ "triaged" ]`, is an array.
 - **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
   the unit your `poll` returned. The request has no `key` of its own, so act on the handle
   in `args` — a hook may pass another item than the one its run claimed.
 - **Your reply is the call's result**: `.ok(nil)` when `ok`, else `.err` of an error whose
   `message` is your `error`, or `the plugin refused the action` when you send none. A
-  returning action's ok reply also carries the `handle` it made, and is the call's `.ok`
-  ([An action that returns a handle](#an-action-that-returns-a-handle)).
+  returning action's ok reply also carries the `handle` it made, or the `value` it answers,
+  and is the call's `.ok` ([An action that returns a handle](#an-action-that-returns-a-handle),
+  [A value an action returns](#a-value-an-action-returns)).
 
 ### A child for one call
 
@@ -1318,6 +1347,234 @@ deploys :: service(telegram) {
 The message the service was passed and the reply it sent are both a `telegram.Message`, so
 `react` takes the one and `edit` the other.
 
+### Enums and structs of your own
+
+An enum or a struct of your own types what your plugin's API exchanges beyond its handles.
+An enum is one of a few words that a handle's field, a filter and a write all type the same
+way, such as a ticket's priority. A struct is a value a config builds once and passes whole,
+such as the account a call reaches your service with.
+
+#### An enum
+
+`[[enum]]` names the type and lists its members. Here a ticket's `priority` is one, `open`
+takes one, and `escalate` moves a ticket to one:
+
+<!-- example: enum-manifest -->
+```toml
+name = "desk"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/example/afkd-desk"
+exec = "afkd-desk"
+
+[[enum]]
+name = "Priority"
+values = ["urgent", "high", "normal", "low"]
+
+[[handle]]
+name = "Ticket"
+field = [ { name = "title", type = "str" }, { name = "priority", type = "Priority" } ]
+
+[[action]]
+name = "open"
+returns = "Ticket"
+
+  [[action.param]]
+  name = "title"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "priority"
+  type = "Priority"
+  named_only = true
+  default = "normal"
+
+[[action]]
+name = "escalate"
+
+  [[action.param]]
+  name = "ticket"
+  type = "Ticket"
+  required = true
+
+  [[action.param]]
+  name = "to"
+  type = "Priority"
+  required = true
+```
+
+A member crosses the wire as its name, a JSON string, both ways:
+
+<!-- example: enum-transcript -->
+```text
+→ {"call":"call","proto":2,"action":"open","args":{"title":"checkout returns 502 — 決済","priority":"high"},"settings":{}}
+← {"ok":true,"handle":{"id":"T-7","key":"desk:T-7","fields":{"title":"checkout returns 502 — 決済","priority":"high"}}}
+
+→ {"call":"call","proto":2,"action":"escalate","args":{"ticket":{"id":"T-7","key":"desk:T-7"},"to":"urgent"},"settings":{}}
+← {"ok":true}
+```
+
+A config writes a member `.high` where its type is known, as an argument here, and reads the
+ticket's `priority` as one, so it compares with `.urgent`:
+
+<!-- example: enum-config -->
+```conf
+import "svc:interval"
+import "@local/desk"
+
+watch :: service(interval) {
+  every 1h
+
+  on_run proc(run) {
+    match desk.open("checkout returns 502 — 決済", priority=.high) {
+      .ok(ticket) => {
+        if ticket.priority != .urgent {
+          match desk.escalate(ticket, .urgent) {
+            .ok(_) => { }
+            .err(e) => fail("desk.escalate: #{e.message}")
+          }
+        }
+      }
+      .err(e) => fail("desk.open: #{e.message}")
+    }
+  }
+}
+```
+
+Where no type says which enum a member is of, a config writes it in full,
+`desk.Priority.urgent`, in a constant too. A setting of your enum takes the bare word, as an
+`enum` setting's does: `priority urgent`. A string your plugin sends that is no member of
+its enum is a malformed reply, as a value of another type is.
+
+#### A struct
+
+`[[struct]]` names the type, and each `[[struct.field]]` one of its fields, typed as a
+setting is. A field with a `default` may be left out of a literal, and one without must be
+written. Here `open` reaches the help desk with an `Account`, whose `token` is `secret`:
+
+<!-- example: struct-manifest -->
+```toml
+name = "helpdesk"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/example/afkd-helpdesk"
+exec = "afkd-helpdesk"
+
+[[enum]]
+name = "Priority"
+values = ["urgent", "high", "normal", "low"]
+
+[[struct]]
+name = "Account"
+
+  [[struct.field]]
+  name = "token"
+  type = "str"
+  secret = true
+
+  [[struct.field]]
+  name = "base_url"
+  type = "str"
+  default = "https://desk.example.com"
+
+[[handle]]
+name = "Ticket"
+field = [ { name = "title", type = "str" }, { name = "priority", type = "Priority" } ]
+
+[[action]]
+name = "open"
+returns = "Ticket"
+
+  [[action.param]]
+  name = "account"
+  type = "Account"
+  required = true
+
+  [[action.param]]
+  name = "title"
+  type = "str"
+  required = true
+```
+
+A struct crosses the wire as an object holding every field, a field the config left out its
+`default`:
+
+<!-- example: struct-transcript -->
+```text
+→ {"call":"call","proto":2,"action":"open","args":{"account":{"token":"dsk_live_0123456789","base_url":"https://desk.example.com"},"title":"checkout returns 502 — 決済"},"settings":{}}
+← {"ok":true,"handle":{"id":"T-8","key":"helpdesk:T-8","fields":{"title":"checkout returns 502 — 決済","priority":"urgent"}}}
+```
+
+The config builds the account from the environment, opens a ticket with it, and pages the
+on-call engineer when the ticket came back urgent:
+
+<!-- example: struct-config -->
+```conf
+import "std:env"
+import "svc:interval"
+import "@local/helpdesk"
+
+oncall :: service(interval) {
+  every 1h
+
+  on_run proc(run) {
+    account := helpdesk.Account{ token: env.get("DESK_TOKEN") ?? fail("DESK_TOKEN is unset") }
+    match helpdesk.open(account, "checkout returns 502 — 決済") {
+      .ok(ticket) => {
+        if ticket.priority == .urgent {
+          $ notify-oncall #{ticket.title}
+        }
+      }
+      .err(e) => fail("helpdesk.open: #{e.message}")
+    }
+  }
+}
+```
+
+A config reads a struct's fields, `account.base_url`, compares two field by field, and may
+build one in a constant, `ACCOUNT :: helpdesk.Account{ … }`, or pass it as a setting of your
+kind.
+
+- **`secret = true` is a credential afkd never prints.** It marks a `str` field whose value
+  afkd shows as `***` in every log line, the run's trace, `afkd top` and every error, a
+  failed call's included. A value is masked from the moment it enters a secret field,
+  however it enters: a literal, a constant, an assignment, or a value your plugin hands over,
+  and so is each form afkd writes it in, so the escaped copy in a request you echo to your
+  stderr is masked as well. The command or the plugin it is given to still gets the real
+  value; only what afkd shows is masked, your stderr included. A text code derives from it,
+  `str.upper(account.token)`, is a new string the field never held, and is not masked.
+- **A struct you send must hold every field** it declares, each of its type, and no other: a
+  reply short of one is malformed, since a default fills only what a config's literal left
+  out. The fault names the field and never quotes the value, so it cannot print a secret.
+
+#### Slot values
+
+A trigger kind's slots may be passed values of your enums and structs, beside the run and the
+item: the account a tracker's every slot reaches it with, say. Declare each in every slot of
+the kind, after the run and before the item,
+`{ name = "workspace", type = "Workspace" }`, the same values in every slot, and hand them
+over in each unit's [`args`](#the-unit-you-hand-over), keyed by that name:
+`"args":{"workspace":{"api_key":"…","base_url":"…"}}`. A config's slot names them as it
+names its other parameters, `on_run proc(run, workspace, issue)`. A kind whose slots are
+passed values needs a unit with every run it asks for, so a bare `{"fire":true}` for it is
+malformed.
+
+#### A value an action returns
+
+An action may return one of your enums or structs, a `list` of either or a `map` of an enum:
+`returns = "Account"`. Its call gives a `result[helpdesk.Account, helpdesk.Error]`, and its ok
+reply carries the `value`, typed as an argument of that type is:
+
+```text
+→ {"call":"call","proto":2,"action":"whoami","args":{},"settings":{}}
+← {"ok":true,"value":{"token":"dsk_live_0123456789","base_url":"https://desk.example.com"}}
+```
+
+An ok reply with no `value`, or one that is not of the type, is malformed.
+
 ## Plugin withables
 
 A **withable** is a scope your plugin sets up and tears down around a block of a service's
@@ -1402,9 +1659,11 @@ malformed reply.
 A hook's action rides the trigger child, so its `call` is a trigger call like any other: a
 missed reply or a broken one does to the child what the column says, and the hook is
 handed a false result naming the kind and the plugin. A broken reply includes a returning
-action's whose `handle` breaks the manifest
-([An action that returns a handle](#an-action-that-returns-a-handle)). Your `{"ok":false}` is not a fault
-at all — it is the action's result, handed to the hook as it is.
+action's whose `handle` or `value` breaks the manifest
+([An action that returns a handle](#an-action-that-returns-a-handle)): a field it does not
+declare, a value of another type, a member its enum lacks, or a struct short of a field or
+holding one it does not declare. Your `{"ok":false}` is not a fault at all — it is the
+action's result, handed to the hook as it is.
 
 A [child for one call](#a-child-for-one-call) faults no service. If it will not spawn, dies, writes a malformed or over-long reply, or misses the deadline, the call's
 result is false and names the problem, the child is ended, and nothing is latched: the

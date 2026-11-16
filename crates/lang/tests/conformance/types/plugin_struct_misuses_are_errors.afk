@@ -1,0 +1,24 @@
+// case: fail
+// spec: 16.3, 5.8
+// A literal of a plugin's struct writes each field without a default, names only the fields
+// its manifest declares, once each, and gives each a value of its type. A map is no struct, a
+// struct does not interpolate, and one holding a secret is no JSON data.
+import "afkd"; import "std:json"; import "svc:interval"
+import "@test/tracker"
+
+NO_KEY :: tracker.Workspace{ base_url: "https://tracker.example.com" } // error: tracker.Workspace is missing field "api_key" // hint: add api_key: … to the literal
+TYPO :: tracker.Workspace{ api_key: "k", baseurl: "x" } // error: tracker.Workspace has no field "baseurl" // hint: did you mean "base_url"?
+WRONG :: tracker.Workspace{ api_key: 42 } // error: expected str, found int // note: field api_key of tracker.Workspace takes a str // hint: write "42"
+TWICE :: tracker.Workspace{ api_key: "a", api_key: "b" } // error: field "api_key" is set twice // note: the first is here // hint: remove one of them
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    ws: tracker.Workspace = { api_key: "k" } // error: expected tracker.Workspace, found map[str] // note: ws is declared here // hint: build a tracker.Workspace with tracker.Workspace{ … }
+    real := tracker.Workspace{ api_key: "lin_api_日本", watch: [ .urgent, .later ] } // error: tracker.Priority has no member "later" // hint: its members are .urgent, .high, .normal and .low
+    // error-next: cannot interpolate a tracker.Workspace // hint: interpolate one of its fields: #{real.<field>}
+    $ echo "#{real}"
+    _ = json.encode(real) // error: json.encode writes JSON data, not a tracker.Workspace
+    n := real.port // error: tracker.Workspace has no field "port" // hint: its fields are api_key, base_url and watch
+  }
+}

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::{declared, one_line, value_type, SettingDecl};
+use super::{declared, one_line, setting_type, SettingDecl};
 use crate::agent::{AgentDecl, AgentSetting, Bypass, SettingType};
 use crate::lexer::is_identifier;
 use crate::package::PluginShape;
@@ -171,7 +171,7 @@ fn read_settings(decls: &[SettingDecl], owner: &str) -> Result<Vec<AgentSetting>
                  only a `name`, a `type` and an enum's `values`"
             ));
         }
-        let ty = value_type(&decl.ty, decl.values.as_deref(), true, "")
+        let ty = setting_type(&decl.ty, decl.values.as_deref())
             .map_err(|problem| format!("declares setting `{name}`{owner} with {problem}"))?;
         let ty = match ty {
             ValueType::Str(_) => SettingType::Str,

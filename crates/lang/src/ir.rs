@@ -11,6 +11,7 @@ use crate::agent::AgentDecl;
 use crate::ast::{AssignOp, BinaryOp, DefKind, UnaryOp};
 use crate::consts::Value;
 use crate::reply::ReplyShape;
+use crate::schema::Secrets;
 use crate::tool::{Tool, ToolDef};
 
 pub use build::build;
@@ -39,6 +40,9 @@ pub struct Program {
     pub provider_configs: Vec<PluginConfig>,
     /// The entry file is a script (§3.7), whose `main` is one of `procs`.
     pub script: bool,
+    /// The text of each plugin struct's `secret` field a value known at load holds (§16.3):
+    /// a constant's, a setting's or a default's, which every run masks.
+    pub secrets: Secrets,
 }
 
 /// An installed companion or provider plugin and what its `plugins/@scope/name.afk` sets
@@ -376,7 +380,7 @@ impl Stmt {
                 target.strip_lines();
                 value.strip_lines();
             }
-            StmtKind::AssignMany { targets, value } => {
+            StmtKind::AssignMany { targets, value, .. } => {
                 for target in targets.iter_mut().flatten() {
                     target.strip_lines();
                 }
@@ -431,6 +435,9 @@ pub enum StmtKind {
         op: AssignOp,
         /// The new value.
         value: Expr,
+        /// Whether the place ends in a plugin struct's `secret` field (§16.3), so what it
+        /// stores, the whole of it after the operator, is masked from then on.
+        secret: bool,
     },
     /// `a, b = value` (§7.3): each target as for `=`, assigned in order.
     AssignMany {
@@ -438,6 +445,9 @@ pub enum StmtKind {
         targets: Vec<Option<Expr>>,
         /// The multi-value call.
         value: Expr,
+        /// Whether each target, in order, ends in a plugin struct's `secret` field (§16.3),
+        /// so what it stores is masked from then on.
+        secret: Vec<bool>,
     },
     /// `_ = value`: evaluated and dropped on purpose, all its values if it has several,
     /// so §7.9's unused-value warning is not raised.
@@ -607,6 +617,9 @@ pub enum Expr {
     Agent(Box<MadeAgent>),
     /// `env.get(name)`, read when evaluated (§14.6): `nil` when the variable is unset.
     EnvGet(Box<Self>),
+    /// The value of a plugin struct's `secret` field in a literal of it (§16.3): evaluated
+    /// and given as it is, its text masked in everything the run writes from then on.
+    Secret(Box<Self>),
     /// `json.decode[T](text)` (§14.10): the whole text decoded into `T`'s shape, which the
     /// checker took from the type the call names, so no expression stands for a type.
     JsonDecode {
@@ -787,7 +800,9 @@ impl Expr {
             }
             Self::Str(parts) => strip_parts(parts),
             Self::Shell(line) => line.strip_lines(),
-            Self::Unary { operand: inner, .. } | Self::Field { base: inner, .. } => {
+            Self::Unary { operand: inner, .. }
+            | Self::Field { base: inner, .. }
+            | Self::Secret(inner) => {
                 inner.strip_lines();
             }
             Self::Call { callee, args } => {

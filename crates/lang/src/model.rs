@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use afkd_lang_derive::StripSpans;
 
+use crate::schema::Secrets;
 use crate::settings::SettingsTree;
 
 /// A fully loaded and validated configuration, its definitions in source order.
@@ -39,6 +40,10 @@ pub struct Config {
     /// The host-side `bind { … }` block, where the afkd server listens. Opaque here: the
     /// address parsing and binding are the wiring layer's.
     pub bind: Option<BindSetting>,
+    /// The text of each plugin struct's `secret` field a value known at load holds (§16.3),
+    /// which every run of the config masks. Not a span: what a run masks is its behaviour.
+    #[strip_spans(keep)]
+    pub secrets: Secrets,
 }
 
 impl Config {

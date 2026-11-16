@@ -139,7 +139,8 @@ pub fn run_script(
     // The workers stream an agent's text on stdout, which is the script's own.
     .with_worker_capture(Some(channel(Arc::new(ToStderr(Arc::clone(&narration))))))
     .with_narration(Some(channel(narration)))
-    .with_worktree_namespace(&stem);
+    .with_worktree_namespace(&stem)
+    .with_secrets(config.secrets.clone());
 
     let stop = StopToken::new();
     let interrupted = Arc::new(AtomicBool::new(false));

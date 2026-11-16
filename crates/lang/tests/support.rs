@@ -1190,13 +1190,16 @@ pub(crate) fn load_dir_as(dir: &Path, installed: &[InstalledPlugin], by_hand: bo
     load(&dir.join("daemon.afk"), &opts)
 }
 
-/// Options that read `env` in place of the process environment.
+/// Options that read `env` in place of the process environment, and the manifests of
+/// [`TestSchemas`].
 pub(crate) fn with_env<'a>(
     installed: &'a [InstalledPlugin],
     env: &'a dyn Fn(&str) -> Option<String>,
 ) -> ResolveOptions<'a> {
+    static SCHEMAS: LazyLock<TestSchemas> = LazyLock::new(TestSchemas::new);
     ResolveOptions {
         installed,
+        schemas: &*SCHEMAS,
         env,
         hostname: &test_hostname,
     }
@@ -1462,8 +1465,18 @@ impl TestSchemas {
             ])),
             ..PluginSchema::default()
         };
+        // The conformance cases' tracker, which declares enums and a struct of its own (§16.3),
+        // read from its manifest.
+        let issues = manifest::read(
+            include_str!("conformance_plugins/@test/tracker/afkd-plugin.toml"),
+            "@test/tracker",
+            PluginShape::Provider,
+        )
+        .expect("the @test/tracker stand-in reads")
+        .schema;
         let plugins = BTreeMap::from([
             ("@test/kanban".into(), kanban),
+            ("@test/tracker".into(), issues),
             ("@local/tracker".into(), tracker),
             ("@test/plain".into(), plain),
             ("@test/scribe".into(), scribe),

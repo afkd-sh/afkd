@@ -1,0 +1,14 @@
+// case: fail
+// spec: 16.3
+// refused: declares struct `workspace`, which is not Ada_Case; name it `Workspace`
+// A plugin's struct is a type, so its name is written in Ada_Case as every type's is: a
+// struct named `workspace` is refused at install and at load, with the name it should have.
+import "afkd"; import "svc:interval"
+import "@test/tracker"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = tracker.filter(tracker.Workspace{ api_key: "lin_api_日本 ✓" }, [ .urgent, .high ])
+  }
+}

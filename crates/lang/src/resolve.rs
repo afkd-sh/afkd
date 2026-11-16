@@ -28,10 +28,10 @@ use crate::package::{
 use crate::parser::{self, ITEM_TYPES, PRIMITIVE_TYPES};
 use crate::positionals;
 use crate::proc_lines;
-use crate::schema::{listed_scratch, TRIGGER_KINDS};
+use crate::schema::{listed_scratch, PluginSchema, Schemas, StructSchema, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
-use crate::types::{type_vars, Type, TypeVar};
+use crate::types::{type_vars, EnumType, Type, TypeVar};
 
 pub(crate) use alias::named_in;
 use alias::AliasEnds;
@@ -128,6 +128,10 @@ const SHADOW_HINT: &str =
 pub struct ResolveOptions<'a> {
     /// The installed plugins, the list [`LoadOptions`](crate::LoadOptions) had.
     pub installed: &'a [InstalledPlugin],
+    /// The installed plugins' schemas, from their manifests: a constant's literal of a
+    /// plugin's struct takes the default of each field it leaves out from there, and a
+    /// plugin's enum names its members there (§16.3).
+    pub schemas: &'a dyn Schemas,
     /// The daemon's environment, which `env.get(name)` reads in a constant or a setting
     /// (§14.6).
     pub env: &'a dyn Fn(&str) -> Option<String>,
@@ -140,9 +144,14 @@ impl<'a> ResolveOptions<'a> {
     /// Options that read the process environment, a value that is not UTF-8 lossily, and
     /// the machine's name from `hostname`.
     #[must_use]
-    pub fn new(installed: &'a [InstalledPlugin], hostname: &'a dyn Fn() -> String) -> Self {
+    pub fn new(
+        installed: &'a [InstalledPlugin],
+        schemas: &'a dyn Schemas,
+        hostname: &'a dyn Fn() -> String,
+    ) -> Self {
         Self {
             installed,
+            schemas,
             env: &process_env,
             hostname,
         }
@@ -675,6 +684,50 @@ impl<'p, 'o> Resolver<'p, 'o> {
 
     pub(crate) fn push(&mut self, file: FileId, diagnostic: Diagnostic) {
         self.diags.push(FileDiagnostic { file, diagnostic });
+    }
+
+    /// The manifest of the provider plugin `file` imports as `name`, if it has one.
+    pub(crate) fn plugin_schema(&self, file: FileId, name: &str) -> Option<&'o PluginSchema> {
+        provider_schema(&self.files, self.opts.schemas, file, name)
+    }
+
+    /// The plugin struct a literal's `name`, written in `file`, builds (§16.3): `<leaf>.<Name>`
+    /// of a struct the provider plugin `file` imports as `<leaf>` declares, or an alias of
+    /// one, through any aliases (§5.12).
+    pub(crate) fn plugin_struct(&self, file: FileId, name: &QName) -> Option<&'o StructSchema> {
+        if let Some(of) = provider_type(&self.files, self.opts.schemas, file, name, structs) {
+            return Some(of);
+        }
+        let (pkg, decl) = self.decl_written(file, name)?;
+        let (at, written) = self.plugin_alias(file, pkg, decl)?;
+        provider_type(&self.files, self.opts.schemas, at, written, structs)
+    }
+
+    /// The plugin enum `decl` of `pkg`, found from `file`, is an alias of, through any
+    /// aliases, whose members it names (§5.12, §16.3).
+    pub(crate) fn plugin_enum_alias(
+        &self,
+        file: FileId,
+        pkg: &'p str,
+        decl: &'p ast::Decl,
+    ) -> Option<&'o EnumType> {
+        let (at, written) = self.plugin_alias(file, pkg, decl)?;
+        provider_type(&self.files, self.opts.schemas, at, written, enums)
+    }
+
+    /// Member `member` read off `decl` of `pkg`, found from `file`, when it is an alias of a
+    /// plugin's enum (§5.12, §16.3): the member's name, a string, when the enum has it; `None`
+    /// for a member it has not, which the checker reports, and for any other declaration.
+    pub(crate) fn plugin_alias_member(
+        &self,
+        file: FileId,
+        pkg: &'p str,
+        decl: &'p ast::Decl,
+        member: &Member,
+    ) -> Option<Value> {
+        let of = self.plugin_enum_alias(file, pkg, decl)?;
+        let value = member_key(member);
+        of.has(&value).then_some(Value::Str(value))
     }
 
     /// `(path:line)` for `span` of `file`, to close a label's text.
@@ -3808,4 +3861,46 @@ pub(crate) fn member_span(member: &Member) -> Span {
         Member::Name(name) => name.span,
         Member::Copy { span, .. } => *span,
     }
+}
+
+/// The manifest of the provider plugin `file` imports as `leaf`, read off `files`, each
+/// file's imports, and `schemas`, the installed manifests (§16.3).
+pub(crate) fn provider_schema<'o>(
+    files: &BTreeMap<FileId, FileScope>,
+    schemas: &'o dyn Schemas,
+    file: FileId,
+    leaf: &str,
+) -> Option<&'o PluginSchema> {
+    let plugin = files.get(&file)?.plugins.get(leaf)?;
+    if plugin.shape != Some(PluginShape::Provider) {
+        return None;
+    }
+    schemas.plugin(&plugin.install)
+}
+
+/// The type `<leaf>.<Name>`, `name` written in `file`, names among those `of` picks out of
+/// the manifest of the provider plugin `file` imports as `<leaf>`: its [`structs`] or its
+/// [`enums`] (§16.3).
+pub(crate) fn provider_type<'o, T>(
+    files: &BTreeMap<FileId, FileScope>,
+    schemas: &'o dyn Schemas,
+    file: FileId,
+    name: &QName,
+    of: fn(&PluginSchema) -> &BTreeMap<String, Arc<T>>,
+) -> Option<&'o T> {
+    let [leaf, ty] = name.segments.as_slice() else {
+        return None;
+    };
+    let schema = provider_schema(files, schemas, file, &leaf.name)?;
+    of(schema).get(&ty.name).map(Arc::as_ref)
+}
+
+/// A manifest's structs, for [`provider_type`].
+pub(crate) fn structs(schema: &PluginSchema) -> &BTreeMap<String, Arc<StructSchema>> {
+    &schema.structs
+}
+
+/// A manifest's enums, for [`provider_type`].
+pub(crate) fn enums(schema: &PluginSchema) -> &BTreeMap<String, Arc<EnumType>> {
+    &schema.enums
 }

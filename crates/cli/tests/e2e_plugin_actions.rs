@@ -19,6 +19,12 @@
 //! with the `Message` it sent, which the config edits and deletes. Over a per-call child the
 //! reply's fields are read back into the next call, and a refusal is the result's `.err`;
 //! over the trigger child the message it sent and the one it was handed are deleted alike.
+//!
+//! A third, `@test/vault`, declares a struct whose `token` is `secret` (lang-v2 §22.109):
+//! its action echoes what it was sent to stderr and refuses with the token in its reason,
+//! and the config stores a second token into the field by assignment, so every place afkd
+//! prints a value, the console, the daemon log, the run log, the trace and `afkd runs`,
+//! `trace` and `top`, is checked to show `***` and neither token.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -604,5 +610,207 @@ fn a_returning_action_hands_back_the_message_it_sent() {
     assert!(
         format!("{out}{err}").contains("not installed"),
         "{out}{err}"
+    );
+}
+
+/// `@test/vault`'s proto 2 manifest: the struct `Account`, whose `token` is secret and whose
+/// `url` defaults, and one action, `open(account)`, which takes it.
+const VAULT_MANIFEST: &str = r#"name = "@test/vault"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-vault"
+exec = "afkd-vault"
+
+[[struct]]
+name = "Account"
+
+  [[struct.field]]
+  name = "token"
+  type = "str"
+  secret = true
+
+  [[struct.field]]
+  name = "url"
+  type = "str"
+  default = "https://vault.example.com/秘密"
+
+[[action]]
+name = "open"
+
+  [[action.param]]
+  name = "account"
+  type = "Account"
+  required = true
+"#;
+
+/// The first token, which the account is built with.
+const VAULT_TOKEN: &str = "vtok-first-0123456789 — 秘密";
+
+/// The second token, which a copy of the account is assigned. Its `'` is written `'\''` in the
+/// `$` line that echoes it, a form afkd masks as it masks the text.
+const VAULT_OTHER: &str = "vtok-second-it's-9876543210";
+
+/// `@test/vault`'s executable, as careless as a plugin can be with a secret: it writes every
+/// request it reads to its stderr, then refuses the call, quoting the token it was sent.
+const VAULT_EXEC: &str = r#"#!/bin/sh
+while IFS= read -r request; do
+  printf 'vault read %s\n' "$request" >&2
+  token=$(printf '%s\n' "$request" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+  printf '{"ok":false,"error":"refused %s"}\n' "$token"
+done
+"#;
+
+/// The config: `safe`, an interval service that keeps its runs, builds an account from
+/// `VAULT_TOKEN`, prints its token, assigns a copy's token from `VAULT_OTHER`, prints that,
+/// and fails with the vault's refusal of the copy, once, behind a sentinel.
+fn vault_config(home: &Path) -> String {
+    format!(
+        r#"import "afkd"; import "std:env"; import "std:fs"; import "svc:interval"
+
+import "@test/vault"
+
+safe :: service(interval) {{
+  every     200ms
+  keep_runs always
+
+  on_run proc(run: afkd.Run) {{
+    if fs.is_file("{sentinel}") {{ return }}
+    $ touch '{sentinel}'
+    account := vault.Account{{ token: env.get("VAULT_TOKEN") ?? fail("VAULT_TOKEN is unset") }}
+    $ echo using #{{account.token}}
+    copy := account
+    copy.token = env.get("VAULT_OTHER") ?? fail("VAULT_OTHER is unset")
+    $ echo now #{{copy.token}}
+    match vault.open(copy) {{
+      .ok(_) => {{ }}
+      .err(e) => fail("vault.open: #{{e.message}}")
+    }}
+  }}
+}}
+"#,
+        sentinel = home.join("safe.sentinel").display(),
+    )
+}
+
+#[test]
+fn a_secret_field_is_never_printed_even_by_a_failed_call() {
+    // A plugin struct's `secret` field (lang-v2 §16.3) is shown as `***` in everything afkd
+    // writes: the daemon's transcript and console, the run's `run.log` and `trace.jsonl`,
+    // `afkd runs`, `afkd trace` and `afkd top`. Here a token is built into an account, a
+    // second one is assigned to a copy's field, both are echoed, and the plugin writes the
+    // request to its stderr and refuses quoting the token, which fails the run. The commands
+    // and the plugin still get the real tokens.
+    let home = tempfile::TempDir::new().expect("tempdir");
+    let dir = home.path();
+    std::fs::create_dir_all(config_dir(dir)).expect("mk the config dir");
+    std::fs::write(daemon_afk(dir), vault_config(dir)).expect("write config");
+    let plugin = plugins_root(dir).join("@test").join("vault");
+    std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), VAULT_MANIFEST).expect("write the manifest");
+    write_executable(&plugin.join("afkd-vault"), VAULT_EXEC);
+    let env = [("VAULT_TOKEN", VAULT_TOKEN), ("VAULT_OTHER", VAULT_OTHER)];
+    let out = run_subcommand_args_with_env(dir, &["validate"], &env);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the config loads:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let daemon = spawn_headless_with_env(dir, &[], &env);
+    let failed = || {
+        run_logs(dir, "safe")
+            .iter()
+            .any(|log| std::fs::read_to_string(log).is_ok_and(|text| text.contains("vault.open:")))
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !failed() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !failed() {
+        signal_child(&daemon, libc::SIGINT);
+        let out = wait_or_kill(daemon, Duration::from_secs(10));
+        panic!(
+            "the run never failed on the refusal; log=\n{}\nstderr=\n{}",
+            std::fs::read_to_string(daemon_log(dir)).unwrap_or_default(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // The surfaces a client reads while the daemon runs.
+    let runs = run_subcommand_args_with_env(dir, &["runs", "safe"], &[]);
+    let runs = String::from_utf8_lossy(&runs.stdout).into_owned();
+    let run_id = runs
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some("safe"))
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or_else(|| panic!("`afkd runs` lists the run:\n{runs}"))
+        .to_owned();
+    let trace = run_subcommand_args_with_env(dir, &["trace", &format!("safe/{run_id}")], &[]);
+    let trace = String::from_utf8_lossy(&trace.stdout).into_owned();
+    let top = spawn_captured(dir, &["top"]);
+    assert!(
+        top.wait_until(Duration::from_secs(10), |screen| screen.contains("safe")),
+        "`afkd top` shows the service:\n{}",
+        top.screen()
+    );
+    let frame = top.screen();
+    drop(top);
+    signal_child(&daemon, libc::SIGINT);
+    let console = wait_or_kill(daemon, Duration::from_secs(10));
+    let console = format!(
+        "{}{}",
+        String::from_utf8_lossy(&console.stdout),
+        String::from_utf8_lossy(&console.stderr)
+    );
+
+    let transcript = std::fs::read_to_string(daemon_log(dir)).unwrap_or_default();
+    let read_all = |paths: Vec<std::path::PathBuf>| -> String {
+        paths
+            .iter()
+            .map(|path| std::fs::read_to_string(path).unwrap_or_default())
+            .collect()
+    };
+    let run_logs = read_all(run_logs(dir, "safe"));
+    let traces = read_all(run_traces(dir, "safe"));
+    let surfaces = [
+        ("the daemon log", &transcript),
+        ("the console", &console),
+        ("run.log", &run_logs),
+        ("trace.jsonl", &traces),
+        ("afkd runs", &runs),
+        ("afkd trace", &trace),
+        ("afkd top", &frame),
+    ];
+    // No part of either token shows, in any form afkd writes it in: the second one's `'`
+    // is written `'\''` in its `$` line.
+    let parts = ["vtok-first", "vtok-second", "0123456789", "9876543210"];
+    assert!(parts
+        .iter()
+        .all(|part| VAULT_TOKEN.contains(part) || VAULT_OTHER.contains(part)));
+    for (surface, text) in surfaces {
+        for part in parts {
+            assert!(!text.contains(part), "{surface} shows {part}:\n{text}");
+        }
+    }
+    // Each place a token would have shown holds the mask: the failure line, both echoes'
+    // nodes and the plugin's own stderr.
+    for (surface, text) in [("the console", &console), ("run.log", &run_logs)] {
+        assert!(
+            text.contains("vault.open: refused ***"),
+            "the failure line in {surface}:\n{text}"
+        );
+    }
+    for echo in ["echo using '***'", "echo now '***'"] {
+        assert!(traces.contains(echo), "the {echo} node:\n{traces}");
+    }
+    assert!(
+        run_logs.contains("\"token\":\"***\""),
+        "the plugin's stderr:\n{run_logs}"
+    );
+    assert!(
+        run_logs.contains("using ***") && run_logs.contains("now ***"),
+        "the echoes' output:\n{run_logs}"
     );
 }

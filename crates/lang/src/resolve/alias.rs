@@ -149,6 +149,20 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// The plugin type `<leaf>.<Name>` that `decl` of `pkg`, found from `file`, is an alias
+    /// of through any aliases, with the file that writes it (§5.12, §16.3): what an alias of
+    /// a plugin's struct or enum builds or names.
+    pub(crate) fn plugin_alias(
+        &self,
+        file: FileId,
+        pkg: &'p str,
+        decl: &'p ast::Decl,
+    ) -> Option<(FileId, &'p QName)> {
+        plugin_type_written(self.alias_end(file, pkg, decl), file, |pkg, decl| {
+            self.top_file(pkg, decl)
+        })
+    }
+
     /// `target`, found from `file`, with the declaration it names read by
     /// [`enum_of`](Self::enum_of).
     pub(crate) fn enum_target(
@@ -263,12 +277,28 @@ impl Resolved<'_> {
             file,
             &self.alias_ends,
             |file, name| self.decl_written(program, file, name),
-            |pkg, decl| {
-                let declared = self.packages.get(pkg)?.names.get(&decl.name.name)?;
-                std::ptr::eq(declared.decl, decl).then_some(declared.file)
-            },
+            |pkg, decl| self.top_file(pkg, decl),
         )
         .end
+    }
+
+    /// The file top-level declaration `decl` of `pkg` is declared in, read off the finished
+    /// tables; `None` for a local one.
+    fn top_file(&self, pkg: &str, decl: &ast::Decl) -> Option<FileId> {
+        let declared = self.packages.get(pkg)?.names.get(&decl.name.name)?;
+        std::ptr::eq(declared.decl, decl).then_some(declared.file)
+    }
+
+    /// [`Resolver::plugin_alias`] read off the finished tables.
+    pub(crate) fn plugin_alias<'r>(
+        &'r self,
+        program: &'r Program,
+        file: FileId,
+        pkg: &'r str,
+        decl: &'r ast::Decl,
+    ) -> Option<(FileId, &'r QName)> {
+        let end = self.alias_end(program, file, pkg, decl);
+        plugin_type_written(end, file, |pkg, decl| self.top_file(pkg, decl))
     }
 
     /// [`Resolver::enum_of`] read off the finished tables.
@@ -334,6 +364,25 @@ fn alias_path<'r>(
         path,
         cycle_from,
     }
+}
+
+/// The plugin type `<leaf>.<Name>` that `end`, the declaration an alias chain found from
+/// `file` ends at, is an alias of, with the file that writes it: a chain that reaches a
+/// plugin's struct or enum ends at its last alias, whose type no declaration answers (§5.12,
+/// §16.3). `top_file` is [`alias_path`]'s; a local alias is in the file it was found from.
+fn plugin_type_written<'r>(
+    end: (&'r str, &'r ast::Decl),
+    file: FileId,
+    top_file: impl Fn(&str, &ast::Decl) -> Option<FileId>,
+) -> Option<(FileId, &'r QName)> {
+    let DeclValue::Alias(alias) = &end.1.value else {
+        return None;
+    };
+    let TypeKind::Named(name) = &alias.ty.kind else {
+        return None;
+    };
+    let plugin_type = alias.type_params.is_empty() && name.segments.len() == 2;
+    plugin_type.then(|| (top_file(end.0, end.1).unwrap_or(file), name))
 }
 
 /// The struct a literal named by `at`, of a package and found from `file`, builds (§5.8,

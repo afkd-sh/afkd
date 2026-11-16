@@ -71,6 +71,15 @@ pub enum Type {
         /// The type's name: `Card`.
         name: String,
     },
+    /// A struct a provider plugin declares (§16.3), such as `tracker.Workspace`: built with a
+    /// literal whose left-out fields take the manifest's defaults, its fields read and
+    /// compared as a declared struct's.
+    PluginStruct {
+        /// The plugin's install name, `@scope/name`.
+        install: String,
+        /// The type's name: `Workspace`.
+        name: String,
+    },
     /// A struct (§5.8), declared as `name :: struct { … }` in package `pkg`.
     Struct {
         /// The declaring package.
@@ -1063,7 +1072,9 @@ impl fmt::Display for Type {
             Self::Time => f.write_str("time.Time"),
             Self::HttpResponse => f.write_str("http.Response"),
             Self::FsStat => f.write_str("fs.Stat"),
-            Self::Handle { install, name } => write!(f, "{}.{name}", leaf(install)),
+            Self::Handle { install, name } | Self::PluginStruct { install, name } => {
+                write!(f, "{}.{name}", leaf(install))
+            }
             // A struct whose types are all already reported is shown by its name alone.
             Self::Struct { name, args, .. } if args.iter().any(|arg| *arg != Self::Unknown) => {
                 let args: Vec<String> = args.iter().map(ToString::to_string).collect();

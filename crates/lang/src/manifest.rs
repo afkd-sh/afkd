@@ -3,16 +3,18 @@
 //! app's discovery's. [`read`] also holds the rules that make a manifest usable by a
 //! config, so each is an install refusal too: every declared name must be spellable in a
 //! config, a trigger kind owns the signatures of its run slots, an action's `returns` names
-//! a handle type the manifest declares, and a plugin's kinds, actions, withables and handle
-//! types share one namespace. It names no tracker. [`read_agent`] reads the manifest of an
-//! agent kind, a plugin's header with an `[agent]` table, into its declaration.
+//! a type the manifest declares, a type names only what the manifest declares and its site
+//! takes, and a plugin's kinds, actions, withables, handle types, enums and structs share one
+//! namespace. It names no tracker. [`read_agent`] reads the manifest of an agent kind, a
+//! plugin's header with an `[agent]` table, into its declaration.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::Deserialize;
 
 use crate::ast::{AGENT_CALL, AGENT_CALL_SUFFIX};
-use crate::consts::Value;
+use crate::consts::{Entries, Value};
 use crate::float::Float;
 use crate::lexer::{duration_ms, is_identifier, Keyword};
 use crate::naming::Case;
@@ -20,10 +22,11 @@ use crate::package::PluginShape;
 use crate::parser::{RETIRED_ITEM_TYPES, RETIRED_STR};
 use crate::resolve::is_reserved_word;
 use crate::schema::{
-    self, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType, PluginSchema,
-    Schema, SlotParam, SlotSig, Timing, ValueType, HANDLE_CORE,
+    self, plugin_enum, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType,
+    PluginSchema, Schema, SlotParam, SlotSig, StructField, StructSchema, Timing, ValueType,
+    HANDLE_CORE,
 };
-use crate::types::{article, worker_type, Type, AGENT_TYPES};
+use crate::types::{article, worker_type, EnumType, Type, AGENT_TYPES};
 
 pub use agent::read_agent;
 
@@ -33,6 +36,10 @@ mod agent;
 /// tolerated, as in the header's `Manifest`.
 #[derive(Debug, Deserialize)]
 struct ManifestV2 {
+    #[serde(default, rename = "enum")]
+    enums: Vec<EnumDecl>,
+    #[serde(default, rename = "struct")]
+    structs: Vec<StructDecl>,
     #[serde(default)]
     handle: Vec<HandleDecl>,
     #[serde(default)]
@@ -64,6 +71,34 @@ struct KindDecl {
     slot: Vec<SlotDecl>,
     #[serde(default)]
     reply: Vec<TypedDecl>,
+}
+
+/// One `[[enum]]` table: a type of the plugin's whose values are its members.
+#[derive(Debug, Deserialize)]
+struct EnumDecl {
+    name: String,
+    #[serde(default)]
+    values: Vec<String>,
+}
+
+/// One `[[struct]]` table: a type of the plugin's that code builds and passes whole.
+#[derive(Debug, Deserialize)]
+struct StructDecl {
+    name: String,
+    #[serde(default)]
+    field: Vec<FieldDecl>,
+}
+
+/// One `[[struct.field]]` table.
+#[derive(Debug, Deserialize)]
+struct FieldDecl {
+    name: String,
+    #[serde(rename = "type")]
+    ty: String,
+    #[serde(default)]
+    default: Option<toml::Value>,
+    #[serde(default)]
+    secret: bool,
 }
 
 /// One `[[handle]]` table: a handle type and its fields beyond the core ones.
@@ -126,7 +161,8 @@ struct CallDecl {
     name: String,
     #[serde(default)]
     param: Vec<SettingDecl>,
-    /// The handle type the action gives back, by its bare name.
+    /// What the action gives back: a handle type by its bare name, or one of the plugin's
+    /// enums or structs, a list of either or a map of an enum.
     #[serde(default)]
     returns: Option<String>,
 }
@@ -164,11 +200,13 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
     let provides = !manifest.kind.is_empty()
         || !manifest.action.is_empty()
         || !manifest.withable.is_empty()
-        || !manifest.handle.is_empty();
+        || !manifest.handle.is_empty()
+        || !manifest.enums.is_empty()
+        || !manifest.structs.is_empty();
     if provides && shape != PluginShape::Provider {
         return Err(format!(
-            "declares kinds, actions, withables or handle types, but its shape is `{shape}`; \
-             only a `provider` provides them"
+            "declares kinds, actions, withables, handle types, enums or structs, but its shape \
+             is `{shape}`; only a `provider` provides them"
         ));
     }
     if manifest.config.is_some() && shape == PluginShape::ConfPack {
@@ -203,25 +241,46 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
     // Every name in the plugin's one namespace, with what declared it.
     let mut names: BTreeMap<String, &'static str> = BTreeMap::new();
 
-    // Handle types first: the slots and params below name them.
-    let mut declared_handles = BTreeMap::new();
-    for decl in &manifest.handle {
-        declared("handle type", &decl.name, "")?;
-        ada_case(&decl.name)?;
-        if decl.name == "Error" {
-            return Err(
-                "declares handle type `Error`, which afkd provides for every plugin as \
-                 its actions' error type; name the handle type otherwise"
-                    .to_owned(),
-            );
-        }
-        claim(&mut names, &decl.name, "handle type")?;
-        declared_handles.insert(decl.name.clone(), read_handle(decl)?);
-    }
-    let handles = Handles {
+    // The types first, enums before the structs and handles whose fields name them: every
+    // other table names them. A type's name is known before its table is read, so a field
+    // naming a struct or a handle is refused for what it names.
+    let mut types = Types {
         install,
-        declared: &declared_handles,
+        handle_names: manifest
+            .handle
+            .iter()
+            .map(|decl| decl.name.as_str())
+            .collect(),
+        struct_names: manifest
+            .structs
+            .iter()
+            .map(|decl| decl.name.as_str())
+            .collect(),
+        handles: BTreeMap::new(),
+        enums: BTreeMap::new(),
+        structs: BTreeMap::new(),
     };
+    for decl in &manifest.enums {
+        type_name("enum", &decl.name)?;
+        claim(&mut names, &decl.name, "enum")?;
+        let members = read_enum(decl)?;
+        types
+            .enums
+            .insert(decl.name.clone(), plugin_enum(install, &decl.name, members));
+    }
+    for decl in &manifest.structs {
+        type_name("struct", &decl.name)?;
+        claim(&mut names, &decl.name, "struct")?;
+        let read = read_struct(decl, &types)?;
+        types.structs.insert(decl.name.clone(), Arc::new(read));
+    }
+    for decl in &manifest.handle {
+        type_name("handle type", &decl.name)?;
+        claim(&mut names, &decl.name, "handle type")?;
+        let read = read_handle(decl, &types)?;
+        types.handles.insert(decl.name.clone(), read);
+    }
+    let types = types;
 
     let mut mains = manifest.kind.iter().filter(|kind| kind.main);
     if let (Some(first), Some(second)) = (mains.next(), mains.next()) {
@@ -233,7 +292,7 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
     for decl in &manifest.kind {
         declared("kind", &decl.name, "")?;
         claim(&mut names, &decl.name, "kind")?;
-        let (kind, worker) = read_kind(decl, &handles)?;
+        let (kind, worker) = read_kind(decl, &types)?;
         if decl.main {
             schema.main = Some(decl.name.clone());
         }
@@ -251,8 +310,8 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
         };
         listing.push(format!("{role} {written}"));
     }
-    // afkd reserves each worker kind's agent and reply type names (§9.3), so no handle type
-    // may.
+    // afkd reserves each worker kind's agent and reply type names (§9.3), so no type of the
+    // plugin's may take one.
     for (kind, main) in schema
         .workers
         .keys()
@@ -260,11 +319,11 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
     {
         for suffix in AGENT_TYPES {
             let name = worker_type(kind, main, suffix);
-            if declared_handles.contains_key(&name) {
-                let what = if suffix == "Agent" { "agent" } else { "reply" };
+            if let Some(what) = types.kind_of(&name) {
+                let reserved = if suffix == "Agent" { "agent" } else { "reply" };
                 return Err(format!(
-                    "declares handle type `{name}`, which afkd reserves for worker kind \
-                     `{kind}`'s {what} type; name the handle type otherwise"
+                    "declares {what} `{name}`, which afkd reserves for worker kind \
+                     `{kind}`'s {reserved} type; name the {what} otherwise"
                 ));
             }
         }
@@ -273,7 +332,7 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
         declared("action", &decl.name, "")?;
         afkd_call(&schema, "action", &decl.name)?;
         claim(&mut names, &decl.name, "action")?;
-        let call = read_call(decl, "action", &handles)?;
+        let call = read_call(decl, "action", &types)?;
         schema.actions.insert(decl.name.clone(), call);
         listing.push(format!("action {leaf}.{}", decl.name));
     }
@@ -281,17 +340,15 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
         declared("withable", &decl.name, "")?;
         afkd_call(&schema, "withable", &decl.name)?;
         claim(&mut names, &decl.name, "withable")?;
-        let call = read_call(decl, "withable", &handles)?;
+        let call = read_call(decl, "withable", &types)?;
         schema.withables.insert(decl.name.clone(), call);
         listing.push(format!("withable {leaf}.{}", decl.name));
     }
 
-    schema.handles = declared_handles;
-
     if let Some(config) = &manifest.config {
         let mut keys = Vec::with_capacity(config.setting.len());
         for decl in &config.setting {
-            let key = read_setting(decl, "config setting", "")?;
+            let key = read_setting(decl, "config setting", "", Site::ConfigSetting, &types)?;
             if keys.iter().any(|k: &Key| k.name == key.name) {
                 return Err(format!("declares config setting `{}` twice", key.name));
             }
@@ -306,6 +363,9 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
         return Err(values_refusal(&names));
     }
 
+    schema.handles = types.handles;
+    schema.enums = types.enums;
+    schema.structs = types.structs;
     Ok(Manifest { schema, listing })
 }
 
@@ -379,19 +439,46 @@ fn declared(what: &str, name: &str, owner: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Holds a handle type's `name` to the case every type is written in (lang-v2 §2.4), so a
-/// config names it as it names its own structs.
-fn ada_case(name: &str) -> Result<(), String> {
-    if Case::Ada.fits(name) {
+/// Holds the name of a type the plugin declares, a `what` (`enum`, `struct` or `handle
+/// type`), to what every declared name follows, to the case every type is written in (lang-v2
+/// §2.4), so a config names it as it names its own structs, and to a name afkd does not
+/// provide for every plugin itself.
+fn type_name(what: &str, name: &str) -> Result<(), String> {
+    declared(what, name, "")?;
+    if !Case::Ada.fits(name) {
+        let fix = match Case::Ada.fix(name) {
+            Some(fixed) => format!("name it `{fixed}`"),
+            None => "start it with a letter".to_owned(),
+        };
+        return Err(format!(
+            "declares {what} `{name}`, which is not {}; {fix}",
+            Case::Ada.label()
+        ));
+    }
+    if name == "Error" {
+        return Err(format!(
+            "declares {what} `Error`, which afkd provides for every plugin as its actions' \
+             error type; name the {what} otherwise"
+        ));
+    }
+    Ok(())
+}
+
+/// Holds `name`, a `what` declared `owner` (`member` `` on enum `Priority` ``), to what every
+/// declared name follows and to the case a config writes a member or a field in (lang-v2
+/// §2.4).
+fn lower_snake(what: &str, name: &str, owner: &str) -> Result<(), String> {
+    declared(what, name, owner)?;
+    if Case::Lower.fits(name) {
         return Ok(());
     }
-    let fix = match Case::Ada.fix(name) {
+    let fix = match Case::Lower.fix(name) {
         Some(fixed) => format!("name it `{fixed}`"),
         None => "start it with a letter".to_owned(),
     };
     Err(format!(
-        "declares handle type `{name}`, which is not {}; {fix}",
-        Case::Ada.label()
+        "declares {what} `{name}`{owner}, which is not {}; {fix}",
+        Case::Lower.label()
     ))
 }
 
@@ -405,55 +492,271 @@ fn claim(
         None => Ok(()),
         Some(other) if other == what => Err(format!("declares {what} `{name}` twice")),
         Some(other) => Err(format!(
-            "declares `{name}` as both {} and {}; a plugin's kinds, actions, withables and \
-             handle types share one namespace",
+            "declares `{name}` as both {} and {}; a plugin's kinds, actions, withables, handle \
+             types, enums and structs share one namespace",
             article(other),
             article(what)
         )),
     }
 }
 
-/// The handle types a manifest declares, which its slots and params name bare.
-struct Handles<'a> {
-    /// The plugin's install name, whose handle types these are.
-    install: &'a str,
-    declared: &'a BTreeMap<String, HandleSchema>,
+/// Where a manifest writes a type, which decides what it may be (§16.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Site {
+    /// A `[[handle.field]]`.
+    HandleField,
+    /// A `[[struct.field]]`.
+    StructField,
+    /// A worker kind's `[[kind.reply]]`.
+    ReplyField,
+    /// An `[[action.param]]` or a `[[withable.param]]`.
+    Param,
+    /// An action's `returns`.
+    Returns,
+    /// A `[[kind.setting]]`.
+    KindSetting,
+    /// A `[[config.setting]]`.
+    ConfigSetting,
+    /// A `[[kind.slot.param]]`.
+    SlotParam,
 }
 
-impl Handles<'_> {
+impl Site {
+    /// Whether a type here may be `enum` with `values`, the one-off words of one key.
+    fn takes_words(self) -> bool {
+        matches!(self, Self::Param | Self::KindSetting | Self::ConfigSetting)
+    }
+
+    /// Why a struct the plugin declares is no type here, if it is not.
+    fn refuses_structs(self) -> Option<&'static str> {
+        match self {
+            Self::HandleField => Some("a handle's field is never a struct"),
+            Self::StructField => Some("a struct's field is never a struct"),
+            Self::ConfigSetting => {
+                Some("a plugin's settings file imports nothing, so no struct can be written there")
+            }
+            Self::ReplyField
+            | Self::Param
+            | Self::Returns
+            | Self::KindSetting
+            | Self::SlotParam => None,
+        }
+    }
+}
+
+/// The types a manifest declares, which its tables name bare: its handle types, enums and
+/// structs, each known by name before its table is read.
+struct Types<'a> {
+    /// The plugin's install name, whose types these are.
+    install: &'a str,
+    /// Every handle type's name.
+    handle_names: BTreeSet<&'a str>,
+    /// Every struct's name.
+    struct_names: BTreeSet<&'a str>,
+    /// The handle types read so far, by name.
+    handles: BTreeMap<String, HandleSchema>,
+    /// The enums read so far, by name.
+    enums: BTreeMap<String, Arc<EnumType>>,
+    /// The structs read so far, by name.
+    structs: BTreeMap<String, Arc<StructSchema>>,
+}
+
+impl Types<'_> {
     /// The type `name` names, if it is a declared handle type.
-    fn get(&self, name: &str) -> Option<Type> {
-        self.declared.contains_key(name).then(|| Type::Handle {
+    fn handle(&self, name: &str) -> Option<Type> {
+        self.handles.contains_key(name).then(|| Type::Handle {
             install: self.install.to_owned(),
             name: name.to_owned(),
         })
     }
 
-    /// `; its handle types are Card, Pull_Request`, or `; it declares no handle types`: the
-    /// tail of a fault naming a handle type the manifest does not declare.
-    fn declared_tail(&self) -> String {
-        if self.declared.is_empty() {
-            "; it declares no handle types".to_owned()
+    /// What declares type `name`, if the manifest does: `handle type`, `enum` or `struct`.
+    fn kind_of(&self, name: &str) -> Option<&'static str> {
+        if self.handle_names.contains(name) {
+            Some("handle type")
+        } else if self.enums.contains_key(name) {
+            Some("enum")
+        } else if self.struct_names.contains(name) {
+            Some("struct")
         } else {
-            let names: Vec<&str> = self.declared.keys().map(String::as_str).collect();
-            format!("; its handle types are {}", names.join(", "))
+            None
         }
     }
 
-    /// ` or a handle type it declares (Card, Pull_Request)`, or nothing when it declares
-    /// none: the tail of a fault listing what a `type` may be.
-    fn listed(&self) -> String {
-        if self.declared.is_empty() {
-            String::new()
-        } else {
-            let names: Vec<&str> = self.declared.keys().map(String::as_str).collect();
-            format!(" or a handle type it declares ({})", names.join(", "))
+    /// Whether type `ty` names one of the plugin's enums or structs, bare or as the item of a
+    /// `list[…]` or a `map[…]`.
+    fn names_value(&self, ty: &str) -> bool {
+        let word = match ty.strip_suffix(']').and_then(|t| t.split_once('[')) {
+            Some((_, inner)) => inner,
+            None => ty,
+        };
+        self.enums.contains_key(word) || self.struct_names.contains(word)
+    }
+
+    /// The declared type `word` names at `site`, written there as `written`: `word` itself,
+    /// or `list[word]` when `in_list`.
+    fn value(
+        &self,
+        word: &str,
+        site: Site,
+        written: &str,
+        in_list: bool,
+    ) -> Option<Result<ValueType, String>> {
+        if let Some(members) = self.enums.get(word) {
+            return Some(Ok(ValueType::PluginEnum(Arc::clone(members))));
         }
+        if self.struct_names.contains(word) {
+            let noun = if in_list {
+                "a list of structs"
+            } else {
+                "a struct"
+            };
+            if let Some(why) = site.refuses_structs() {
+                return Some(Err(format!("type `{written}`, {noun}; {why}")));
+            }
+            let of = self.structs.get(word)?;
+            if site == Site::ReplyField {
+                if let Some(secret) = of.fields.iter().find(|field| field.secret) {
+                    return Some(Err(format!(
+                        "type `{written}`, whose field `{}` is secret; a reply is the agent's \
+                         answer, never a credential",
+                        secret.name
+                    )));
+                }
+            }
+            return Some(Ok(ValueType::PluginStruct(Arc::clone(of))));
+        }
+        if site == Site::StructField && self.handle_names.contains(word) {
+            let noun = if in_list {
+                "a list of handles"
+            } else {
+                "a handle type"
+            };
+            return Some(Err(format!(
+                "type `{written}`, {noun}; a struct's field is never a handle"
+            )));
+        }
+        None
+    }
+
+    /// ` or a type it declares (Issue, Priority, Workspace)`: the tail of a fault listing
+    /// what a `type` at `site` may be, naming each declared type the site takes. A plugin that
+    /// declares no enum or struct lists only its handle types, where a parameter is, ` or a
+    /// handle type it declares (Card, Pull_Request)`; nothing when it lists none.
+    fn listed(&self, site: Site) -> String {
+        if self.enums.is_empty() && self.struct_names.is_empty() {
+            if site != Site::Param || self.handle_names.is_empty() {
+                return String::new();
+            }
+            let names: Vec<&str> = self.handle_names.iter().copied().collect();
+            return format!(" or a handle type it declares ({})", names.join(", "));
+        }
+        let mut names: BTreeSet<&str> = self.enums.keys().map(String::as_str).collect();
+        if site.refuses_structs().is_none() {
+            names.extend(self.struct_names.iter().copied());
+        }
+        if matches!(site, Site::Param | Site::SlotParam) {
+            names.extend(self.handle_names.iter().copied());
+        }
+        if names.is_empty() {
+            return String::new();
+        }
+        let names: Vec<&str> = names.into_iter().collect();
+        format!(" or a type it declares ({})", names.join(", "))
+    }
+
+    /// `; its handle types are Card, Pull_Request` or `; it declares no handle types`, and
+    /// for a plugin that declares enums or structs `; the types it declares are Issue,
+    /// Priority and Workspace`: the tail of a fault naming a type an action returns that the
+    /// manifest does not declare.
+    fn returns_tail(&self) -> String {
+        if self.enums.is_empty() && self.struct_names.is_empty() {
+            return if self.handle_names.is_empty() {
+                "; it declares no handle types".to_owned()
+            } else {
+                let names: Vec<&str> = self.handle_names.iter().copied().collect();
+                format!("; its handle types are {}", names.join(", "))
+            };
+        }
+        let mut names: BTreeSet<&str> = self.handle_names.clone();
+        names.extend(self.enums.keys().map(String::as_str));
+        names.extend(self.struct_names.iter().copied());
+        let names: Vec<&str> = names.into_iter().collect();
+        format!(
+            "; the types it declares are {}",
+            crate::resolve::and_list(&names)
+        )
     }
 }
 
-/// One `[[handle]]`'s fields.
-fn read_handle(decl: &HandleDecl) -> Result<HandleSchema, String> {
+/// One `[[enum]]`'s members, in the order it lists them.
+fn read_enum(decl: &EnumDecl) -> Result<Vec<String>, String> {
+    let name = &decl.name;
+    if decl.values.is_empty() {
+        return Err(format!(
+            "declares enum `{name}` with no `values`; an enum lists its members"
+        ));
+    }
+    let owner = format!(" on enum `{name}`");
+    for (i, member) in decl.values.iter().enumerate() {
+        lower_snake("member", member, &owner)?;
+        if decl.values[..i].contains(member) {
+            return Err(format!("declares member `{member}`{owner} twice"));
+        }
+    }
+    Ok(decl.values.clone())
+}
+
+/// One `[[struct]]`'s fields, in the order it declares them, each typed against the enums
+/// `types` holds.
+fn read_struct(decl: &StructDecl, types: &Types<'_>) -> Result<StructSchema, String> {
+    let name = &decl.name;
+    if decl.field.is_empty() {
+        return Err(format!(
+            "declares struct `{name}` with no `[[struct.field]]`; a struct declares its fields"
+        ));
+    }
+    let owner = format!(" on struct `{name}`");
+    let mut fields: Vec<StructField> = Vec::with_capacity(decl.field.len());
+    for field in &decl.field {
+        lower_snake("field", &field.name, &owner)?;
+        if fields.iter().any(|f| f.name == field.name) {
+            return Err(format!("declares field `{}`{owner} twice", field.name));
+        }
+        let ty = value_type(&field.ty, None, Site::StructField, types)
+            .map_err(|problem| format!("declares field `{}`{owner} with {problem}", field.name))?;
+        if field.secret && !matches!(ty, ValueType::Str(_)) {
+            return Err(format!(
+                "declares field `{}`{owner} with `secret`, but its type is not `str`; only a \
+                 str field is secret",
+                field.name
+            ));
+        }
+        let default = match &field.default {
+            None => None,
+            Some(default) => Some(default_value(default, &ty).ok_or_else(|| {
+                format!(
+                    "declares field `{}`{owner} with a `default` that is not of type `{}`",
+                    field.name, field.ty
+                )
+            })?),
+        };
+        fields.push(StructField {
+            name: field.name.clone(),
+            ty,
+            default,
+            secret: field.secret,
+        });
+    }
+    Ok(StructSchema {
+        install: types.install.to_owned(),
+        name: name.clone(),
+        fields,
+    })
+}
+
+/// One `[[handle]]`'s fields, each typed against the enums `types` holds.
+fn read_handle(decl: &HandleDecl, types: &Types<'_>) -> Result<HandleSchema, String> {
     let owner = format!(" on handle `{}`", decl.name);
     let mut fields = BTreeMap::new();
     for field in &decl.field {
@@ -466,7 +769,7 @@ fn read_handle(decl: &HandleDecl) -> Result<HandleSchema, String> {
                 HANDLE_CORE.join(" and ")
             ));
         }
-        let ty = value_type(&field.ty, None, false, "")
+        let ty = value_type(&field.ty, None, Site::HandleField, types)
             .map_err(|problem| format!("declares field `{}`{owner} with {problem}", field.name))?;
         if fields.insert(field.name.clone(), ty).is_some() {
             return Err(format!("declares field `{}`{owner} twice", field.name));
@@ -476,7 +779,7 @@ fn read_handle(decl: &HandleDecl) -> Result<HandleSchema, String> {
 }
 
 /// One `[[kind]]`'s schema, and whether it is a worker.
-fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool), String> {
+fn read_kind(decl: &KindDecl, types: &Types<'_>) -> Result<(KindSchema, bool), String> {
     let name = &decl.name;
     let owner = format!(" on kind `{name}`");
     let worker = match decl.role.as_str() {
@@ -525,7 +828,7 @@ fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool
         Ok(())
     };
     for setting in &decl.setting {
-        let key = read_setting(setting, "setting", &owner)?;
+        let key = read_setting(setting, "setting", &owner, Site::KindSetting, types)?;
         if key.name.starts_with("on_") {
             return Err(format!(
                 "declares setting `{}`{owner}, which starts `on_`; a name starting `on_` is a \
@@ -539,8 +842,10 @@ fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool
     let mut on_run = None;
     // The handle type the kind's slots are passed, fixed by the first that passes one.
     let mut item: Option<(Type, &str)> = None;
+    // The values the kind's slots are passed, fixed by the first slot.
+    let mut slot_values: Option<(SlotValues, &str)> = None;
     for slot in &decl.slot {
-        let (timing, params) = read_slot(slot, decl.claims, handles, &owner)?;
+        let (timing, params, values) = read_slot(slot, decl.claims, types, &owner)?;
         let passed = params
             .iter()
             .find(|param| matches!(param.ty, Type::Handle { .. }));
@@ -556,6 +861,19 @@ fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool
                 Some(_) => {}
                 None => item = Some((passed.ty.clone(), &slot.name)),
             }
+        }
+        match &slot_values {
+            Some((first, by)) if *first != values => {
+                return Err(format!(
+                    "declares slot `{}`{owner} passed {}, and slot `{by}` passed {}; every slot \
+                     of a kind is passed the same values",
+                    slot.name,
+                    shown_values(&values),
+                    shown_values(first)
+                ))
+            }
+            Some(_) => {}
+            None => slot_values = Some((values, &slot.name)),
         }
         if timing == Timing::Run {
             if on_run.replace(params).is_some() {
@@ -598,7 +916,7 @@ fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool
                 field.name
             ));
         }
-        let ty = value_type(&field.ty, None, false, "").map_err(|problem| {
+        let ty = value_type(&field.ty, None, Site::ReplyField, types).map_err(|problem| {
             format!(
                 "declares reply field `{}`{owner} with {problem}",
                 field.name
@@ -617,20 +935,40 @@ fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool
             on_run,
             claims: decl.claims,
             reply,
+            slot_values: slot_values.map(|(values, _)| values).unwrap_or_default(),
         },
         worker,
     ))
 }
 
-/// One `[[kind.slot]]` of a kind that `claims` work or not: when it runs, and its
-/// parameters, held to what afkd passes a slot run then (lang-v2 §12.6, §13.8). `owner` is
-/// `" on kind `card`"`.
+/// The values a slot is passed between the run and the item, each by its manifest name, in
+/// order: the plugin's enums and structs its parameters name.
+type SlotValues = Vec<(String, ValueType)>;
+
+/// `(workspace: tracker.Workspace)`, or `none`: slot values as a fault shows them.
+fn shown_values(values: &SlotValues) -> String {
+    if values.is_empty() {
+        return "none".to_owned();
+    }
+    let shown: Vec<String> = values
+        .iter()
+        .map(|(name, ty)| {
+            let ty = ty.ty().unwrap_or(Type::Unknown);
+            SlotParam::new(name, ty).shown()
+        })
+        .collect();
+    format!("({})", shown.join(", "))
+}
+
+/// One `[[kind.slot]]` of a kind that `claims` work or not: when it runs, its parameters,
+/// held to what afkd passes a slot run then (lang-v2 §12.6, §13.8), and the values among
+/// them. `owner` is `" on kind `card`"`.
 fn read_slot(
     slot: &SlotDecl,
     claims: bool,
-    handles: &Handles<'_>,
+    types: &Types<'_>,
     owner: &str,
-) -> Result<(Timing, Vec<SlotParam>), String> {
+) -> Result<(Timing, Vec<SlotParam>, SlotValues), String> {
     let name = &slot.name;
     declared("slot", name, owner)?;
     if !name.starts_with("on_") {
@@ -660,6 +998,8 @@ fn read_slot(
     };
     let param_owner = format!(" on slot `{name}`{owner}");
     let mut params: Vec<SlotParam> = Vec::with_capacity(slot.param.len());
+    // Where each of the slot's values is among its parameters.
+    let mut values: Vec<(usize, String, ValueType)> = Vec::new();
     for param in &slot.param {
         param_name(&param.name, &param_owner)?;
         if params.iter().any(|p| p.name == param.name) {
@@ -671,16 +1011,31 @@ fn read_slot(
         let ty = match param.ty.as_str() {
             "afkd.Run" => Type::Run,
             "afkd.Outcome" => Type::Outcome,
-            other => handles.get(other).ok_or_else(|| {
+            other if types.names_value(other) => {
+                let value = value_type(other, None, Site::SlotParam, types).map_err(|problem| {
+                    format!(
+                        "declares parameter `{}`{param_owner} with {problem}",
+                        param.name
+                    )
+                })?;
+                let ty = value.ty().unwrap_or(Type::Unknown);
+                values.push((params.len(), param.name.clone(), value));
+                ty
+            }
+            other => types.handle(other).ok_or_else(|| {
                 format!(
                     "declares parameter `{}`{param_owner} with type `{other}`; a slot parameter \
                      is afkd.Run, afkd.Outcome{}",
                     param.name,
-                    match handles.listed() {
-                        listed if listed.is_empty() => {
+                    match types.listed(Site::SlotParam) {
+                        listed if !listed.is_empty() => listed,
+                        _ if types.handle_names.is_empty() => {
                             ", or a handle type it declares, and it declares none".to_owned()
                         }
-                        listed => listed,
+                        _ => {
+                            let names: Vec<&str> = types.handle_names.iter().copied().collect();
+                            format!(" or a handle type it declares ({})", names.join(", "))
+                        }
                     }
                 )
             })?,
@@ -688,15 +1043,38 @@ fn read_slot(
         params.push(SlotParam::new(&param.name, ty));
     }
 
+    // A slot's values come right after the run, or first where no run is passed yet.
+    let first_value = usize::from(timing != Timing::PreRun);
+    let placed = values
+        .iter()
+        .enumerate()
+        .all(|(n, (at, ..))| *at == first_value + n);
+    if !placed {
+        let taking = SlotSig::new(timing, params).shown();
+        let place = if timing == Timing::PreRun {
+            "first, before its item"
+        } else {
+            "after the run and before its item"
+        };
+        return Err(format!(
+            "declares slot `{name}`{owner} taking {taking}; afkd passes a slot its values {place}"
+        ));
+    }
     // What afkd passes, by position (lang-v2 §12.6), the item, when the kind claims one,
-    // standing in as `Unknown` for whatever its handle type is.
+    // standing in as `Unknown` for whatever its handle type is. The values are set aside.
+    let by_place: Vec<&SlotParam> = params
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !values.iter().any(|(value_at, ..)| value_at == at))
+        .map(|(_, param)| param)
+        .collect();
     let want = schema::hook_params(timing, claims.then_some(Type::Unknown));
     let fits = |ty: &Type, want: &Type| match want {
         Type::Unknown => matches!(ty, Type::Handle { .. }),
         want => ty == want,
     };
     let shaped =
-        params.len() == want.len() && params.iter().zip(&want).all(|(p, w)| fits(&p.ty, &w.ty));
+        by_place.len() == want.len() && by_place.iter().zip(&want).all(|(p, w)| fits(&p.ty, &w.ty));
     if !shaped {
         let wanted: Vec<String> = want
             .iter()
@@ -734,7 +1112,11 @@ fn read_slot(
             "declares slot `{name}`{owner} taking {taking}; {passes}"
         ));
     }
-    Ok((timing, params))
+    let values = values
+        .into_iter()
+        .map(|(_, name, value)| (name, value))
+        .collect();
+    Ok((timing, params, values))
 }
 
 /// Holds parameter `name` to the rules a declared name follows, and to no reserved word at
@@ -753,8 +1135,9 @@ fn param_name(name: &str, owner: &str) -> Result<(), String> {
 /// One `[[action]]`'s or `[[withable]]`'s parameters, held to §8.1's order: required
 /// positionals, then defaulted ones, then the named-only ones. A handle param comes first
 /// of them all: the item the call acts on (§16.3). An action's `returns` names a handle type
-/// the manifest declares; a withable returns an `afkd.Scope`, so it names none.
-fn read_call(decl: &CallDecl, what: &str, handles: &Handles<'_>) -> Result<CallSchema, String> {
+/// the manifest declares, or one of its enums or structs, a list of either or a map of an
+/// enum; a withable returns an `afkd.Scope`, so it names none.
+fn read_call(decl: &CallDecl, what: &str, types: &Types<'_>) -> Result<CallSchema, String> {
     let returns = match &decl.returns {
         None => None,
         Some(_) if what == "withable" => {
@@ -763,14 +1146,7 @@ fn read_call(decl: &CallDecl, what: &str, handles: &Handles<'_>) -> Result<CallS
                 decl.name
             ))
         }
-        Some(name) => Some(handles.get(name).ok_or_else(|| {
-            format!(
-                "declares {what} `{}` returning `{name}`, a type plugin {} does not declare{}",
-                decl.name,
-                handles.install,
-                handles.declared_tail()
-            )
-        })?),
+        Some(name) => Some(read_returns(decl, name, what, types)?),
     };
     let owner = format!(" on {what} `{}`", decl.name);
     let mut params: Vec<ParamSchema> = Vec::with_capacity(decl.param.len());
@@ -786,11 +1162,11 @@ fn read_call(decl: &CallDecl, what: &str, handles: &Handles<'_>) -> Result<CallS
         if params.iter().any(|p| p.name == param.name) {
             return Err(format!("declares parameter `{}`{owner} twice", param.name));
         }
-        if let Some(handle) = handles.get(&param.ty) {
+        if let Some(handle) = types.handle(&param.ty) {
             params.push(handle_param(param, handle, &params, what, &owner)?);
             continue;
         }
-        let key = typed(param, &handles.listed()).map_err(|problem| {
+        let key = typed(param, Site::Param, types).map_err(|problem| {
             format!("declares parameter `{}`{owner} with {problem}", param.name)
         })?;
         if !param.named_only {
@@ -827,6 +1203,30 @@ fn read_call(decl: &CallDecl, what: &str, handles: &Handles<'_>) -> Result<CallS
         });
     }
     Ok(CallSchema { params, returns })
+}
+
+/// What `what` `decl` returns, written `name`: a handle type the manifest declares, or one of
+/// its enums or structs, a list of either or a map of an enum.
+fn read_returns(
+    decl: &CallDecl,
+    name: &str,
+    what: &str,
+    types: &Types<'_>,
+) -> Result<ParamType, String> {
+    if let Some(handle) = types.handle(name) {
+        return Ok(ParamType::Handle(handle));
+    }
+    if types.names_value(name) {
+        return value_type(name, None, Site::Returns, types)
+            .map(ParamType::Value)
+            .map_err(|problem| format!("declares {what} `{}` with {problem}", decl.name));
+    }
+    Err(format!(
+        "declares {what} `{}` returning `{name}`, a type plugin {} does not declare{}",
+        decl.name,
+        types.install,
+        types.returns_tail()
+    ))
 }
 
 /// `param`, typed as `handle`, held to a handle param's rules: the first of `before`, and
@@ -867,11 +1267,17 @@ fn handle_param(
     })
 }
 
-/// One `[[kind.setting]]` or `[[config.setting]]` as a [`Key`]. `what` and `owner` name it
-/// in a fault.
-fn read_setting(decl: &SettingDecl, what: &str, owner: &str) -> Result<Key, String> {
+/// One `[[kind.setting]]` or `[[config.setting]]` as a [`Key`], written at `site`. `what` and
+/// `owner` name it in a fault.
+fn read_setting(
+    decl: &SettingDecl,
+    what: &str,
+    owner: &str,
+    site: Site,
+    types: &Types<'_>,
+) -> Result<Key, String> {
     declared(what, &decl.name, owner)?;
-    let key = typed(decl, "")
+    let key = typed(decl, site, types)
         .map_err(|problem| format!("declares {what} `{}`{owner} with {problem}", decl.name))?;
     if decl.named_only {
         return Err(format!(
@@ -891,10 +1297,10 @@ fn read_setting(decl: &SettingDecl, what: &str, owner: &str) -> Result<Key, Stri
     Ok(key)
 }
 
-/// A setting's or param's type, `required` and `default` as a [`Key`], or the clause its
-/// caller hangs off `declares … with`. `handles` is [`Handles::listed`] for a param.
-fn typed(decl: &SettingDecl, handles: &str) -> Result<Key, String> {
-    let ty = value_type(&decl.ty, decl.values.as_deref(), true, handles)?;
+/// A setting's or param's type, `required` and `default` as a [`Key`], written at `site`, or
+/// the clause its caller hangs off `declares … with`.
+fn typed(decl: &SettingDecl, site: Site, types: &Types<'_>) -> Result<Key, String> {
+    let ty = value_type(&decl.ty, decl.values.as_deref(), site, types)?;
     let mut key = Key::new(&decl.name, ty);
     match (&decl.default, decl.required) {
         (Some(_), true) => {
@@ -911,14 +1317,27 @@ fn typed(decl: &SettingDecl, handles: &str) -> Result<Key, String> {
     Ok(key)
 }
 
-/// The [`ValueType`] `ty` spells, with the enum words `values`. `enum` is allowed where
-/// `enums` is, as a type or a `list[…]`'s item. `handles` ends the list of what a type may
-/// be, where a handle type is one too: [`Handles::listed`].
+/// The [`ValueType`] a setting's `ty` spells, with the enum words `values`, where the manifest
+/// declares no type of its own: an agent kind's (§9.2).
+fn setting_type(ty: &str, values: Option<&[String]>) -> Result<ValueType, String> {
+    let none = Types {
+        install: "",
+        handle_names: BTreeSet::new(),
+        struct_names: BTreeSet::new(),
+        handles: BTreeMap::new(),
+        enums: BTreeMap::new(),
+        structs: BTreeMap::new(),
+    };
+    value_type(ty, values, Site::KindSetting, &none)
+}
+
+/// The fault listing what a type may be names the declared types the site takes
+/// ([`Types::listed`]).
 fn value_type(
     ty: &str,
     values: Option<&[String]>,
-    enums: bool,
-    handles: &str,
+    site: Site,
+    types: &Types<'_>,
 ) -> Result<ValueType, String> {
     let (outer, inner) = match ty.strip_suffix(']').and_then(|t| t.split_once('[')) {
         Some((outer, inner)) => (outer, Some(inner)),
@@ -954,14 +1373,16 @@ fn value_type(
             _ => return None,
         })
     };
+    let words = site.takes_words();
     let unknown = || {
-        let mut takes = if enums {
+        let mut takes = if words {
             TYPES.to_owned()
         } else {
             TYPES.replace(", enum", "")
         };
-        if !handles.is_empty() {
-            takes = takes.replace(" or map[T]", ", map[T]") + handles;
+        let listed = types.listed(site);
+        if !listed.is_empty() {
+            takes = takes.replace(" or map[T]", ", map[T]") + &listed;
         }
         format!("type `{ty}`; a type is {takes}")
     };
@@ -988,23 +1409,54 @@ fn value_type(
         Ok(ValueType::Enum(words.to_vec()))
     };
     let is_enum = outer == "enum" || (outer == "list" && inner == Some("enum"));
-    if values.is_some() && !(enums && is_enum) {
+    if values.is_some() && !(words && is_enum) {
+        let named = inner.unwrap_or(outer);
+        if types.enums.contains_key(named) {
+            return Err(format!(
+                "`values`, but its type `{ty}` is not `enum`; a declared enum's members are \
+                 its `[[enum]]`'s `values`"
+            ));
+        }
         return Err(format!("`values`, but its type `{ty}` is not an enum"));
     }
     match (outer, inner) {
-        ("enum", None) if enums => enum_of(values),
-        ("list", Some("enum")) if enums => Ok(ValueType::list(enum_of(values)?)),
-        ("list", Some(item)) => scalar(item).map(ValueType::list).ok_or_else(unknown),
-        ("map", Some(item)) => scalar(item)
-            .map(|item| ValueType::Map(Box::new(item), MapKeys::Any))
-            .ok_or_else(unknown),
-        (word, None) => scalar(word).ok_or_else(unknown),
+        ("enum", None) if words => enum_of(values),
+        ("list", Some("enum")) if words => Ok(ValueType::list(enum_of(values)?)),
+        ("list", Some(item)) => match scalar(item) {
+            Some(item) => Ok(ValueType::list(item)),
+            None => match types.value(item, site, ty, true) {
+                Some(item) => Ok(ValueType::list(item?)),
+                None => Err(unknown()),
+            },
+        },
+        ("map", Some(item)) => {
+            let item = match scalar(item) {
+                Some(item) => item,
+                None if types.struct_names.contains(item) => {
+                    return Err(format!(
+                        "type `{ty}`; a map's values are scalars or an enum's members"
+                    ))
+                }
+                None => match types.value(item, site, ty, false) {
+                    Some(item) => item?,
+                    None => return Err(unknown()),
+                },
+            };
+            Ok(ValueType::Map(Box::new(item), MapKeys::Any))
+        }
+        (word, None) => match scalar(word) {
+            Some(scalar) => Ok(scalar),
+            None => types
+                .value(word, site, ty, false)
+                .unwrap_or_else(|| Err(unknown())),
+        },
         _ => Err(unknown()),
     }
 }
 
 /// `default` as a value of `ty`, if it is one. A duration is a v2 duration literal in a
-/// string (`"90s"`), with no jitter range; an enum default is its word.
+/// string (`"90s"`), with no jitter range; an enum default is its word, and a struct's a
+/// table of its fields, each left out its own default.
 fn default_value(default: &toml::Value, ty: &ValueType) -> Option<Value> {
     Some(match (ty, default) {
         (ValueType::Int { .. }, toml::Value::Integer(n)) => Value::Int(*n),
@@ -1014,6 +1466,18 @@ fn default_value(default: &toml::Value, ty: &ValueType) -> Option<Value> {
         (ValueType::Duration, toml::Value::String(s)) => Value::Duration(duration_ms(s)?),
         (ValueType::Enum(words), toml::Value::String(s)) if words.contains(s) => {
             Value::Str(s.clone())
+        }
+        (ValueType::PluginEnum(members), toml::Value::String(s)) if members.has(s) => {
+            Value::Str(s.clone())
+        }
+        (ValueType::PluginStruct(of), toml::Value::Table(entries)) => {
+            let fields = entries
+                .iter()
+                .map(|(name, value)| {
+                    Some((name.clone(), default_value(value, &of.field(name)?.ty)?))
+                })
+                .collect::<Option<Entries>>()?;
+            of.filled(fields)?
         }
         (ValueType::List(item), toml::Value::Array(items)) => Value::List(
             items

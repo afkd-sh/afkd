@@ -70,6 +70,10 @@ pub(crate) const WEB_UI_MANIFEST: &str =
 ///   `message` kind hands a run, beside `edit` and `delete`, which take one;
 /// - `@test/items`, a provider whose actions `card` and `issue` return a `Card` and an
 ///   `Issue` made of their `id`, `key` and `title=`, the handles a run case can hold;
+/// - `@test/tracker`, a provider that declares types of its own: the enums `Priority` and
+///   `State_Type` and the struct `Workspace`, with a secret field and defaulted ones, which
+///   its `Issue` handle, its claiming main kind `issue`, its slots, its actions and its config
+///   setting take;
 /// - `@acme/ghost`, a provider whose manifest declares nothing;
 /// - `@local/notes`, `@acme/notes` and `@acme/main`, conf packs for the rules on a
 ///   package's name: one leaf in two scopes, and the entry package's own name;
@@ -110,6 +114,12 @@ pub(crate) const TEST_PLUGINS: &[(&str, PluginShape, &str, &[&str])] = &[
         "@test/items",
         PluginShape::Provider,
         include_str!("conformance_plugins/@test/items/afkd-plugin.toml"),
+        &[],
+    ),
+    (
+        "@test/tracker",
+        PluginShape::Provider,
+        include_str!("conformance_plugins/@test/tracker/afkd-plugin.toml"),
         &[],
     ),
     ("@acme/ghost", PluginShape::Provider, EMPTY_PROVIDER, &[]),
