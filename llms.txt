@@ -1,4 +1,4 @@
-# afkd — writing a config
+# afkd is a hybrid scripting language for automation and scheduling in an agentic future
 
 This file is the manual for running afkd and using its features — agents, sandboxes,
 queues, services, triggers, plugins and the daemon — in the afk language, afkd's hybrid
