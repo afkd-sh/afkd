@@ -1452,13 +1452,13 @@ role = "worker"
         // refusal, clears its staging tree and places nothing. TOML that does not parse; a
         // protocol this build does not speak, proto 1 (the untyped `[[trigger]]` list with its
         // nested `[[trigger.block]]` vocabulary) and a newer one alike, both integers named;
-        // typed tables the manifest reader refuses, a `[[value]]` and a setting typed `string`
-        // or `List` (its other refusals are `manifest_v2`'s rows); an `exec` that climbs out of the
-        // plugin's directory, which discovery tolerates because it never runs anything, but
-        // install *places* the tree and the daemon would then run a file the plugin does not
-        // own; a name that becomes a path escape under the plugins root; and a manifest still
-        // declaring `build`, whose line must never run here (its `touch` would leave the
-        // marker).
+        // typed tables the manifest reader refuses, a `[[value]]`, a setting typed `string` or
+        // `List` and a `returns` naming a list of an undeclared type (its other refusals are
+        // `manifest_v2`'s rows); an `exec` that climbs out of the plugin's directory, which
+        // discovery tolerates because it never runs anything, but install *places* the tree
+        // and the daemon would then run a file the plugin does not own; a name that becomes a
+        // path escape under the plugins root; and a manifest still declaring `build`, whose
+        // line must never run here (its `touch` would leave the marker).
         let proto_1 = "# afkd-linear, before manifest v2.\n\
                        name = \"linear\"\nversion = \"0.2.0\"\nproto = 1\nshape = \"provider\"\n\
                        source = \"https://github.com/example/afkd-linear\"\n\
@@ -1515,6 +1515,17 @@ role = "worker"
                 ),
                 "declares setting `label` on kind `linear` with type `List[str]`; a type is int, \
                  float, bool, str, duration, enum, list[T] or map[T]; write `list[str]`"
+                    .into(),
+            ),
+            (
+                "a returns naming a list of an undeclared type",
+                crate::testutil::manifest_v2::kanban_fixture("@acme/kanban").replacen(
+                    "[[action]]\nname = \"move_to\"\n",
+                    "[[action]]\nname = \"move_to\"\nreturns = \"list[Crad]\"\n",
+                    1,
+                ),
+                "declares action `move_to` returning `list[Crad]`, a list of a type plugin \
+                 @acme/kanban does not declare; its handle types are Card, Pull_Request"
                     .into(),
             ),
             (

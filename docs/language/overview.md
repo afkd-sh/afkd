@@ -2399,7 +2399,7 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins), [slots and pay
 
 ### Actions
 
-`kanban.action(card, ...)` sends one request to the plugin and returns a `result[nil, kanban.Error]`: `.ok(nil)` when the plugin did it, else `.err` of the error, whose `message` is the plugin's reason. An action on an item takes its handle first. It never fails the slot by itself: match it, `.err(e) => fail(e.message)`, to stop on it, or drop it with `_ =`. Actions can be called from any slot or proc of a file that imports the plugin. A plugin exposes no values: "myself" is a parameter's default, as `kanban.add_member(card)` adds the token's own member, or an action that takes no argument, and anything else the config writes as a constant of its own or reads with `env.get`.
+`kanban.action(card, ...)` sends one request to the plugin and returns a `result[nil, kanban.Error]`: `.ok(nil)` when the plugin did it, else `.err` of the error, whose `message` is the plugin's reason. An action takes the handles it acts on as arguments, in any parameter. It never fails the slot by itself: match it, `.err(e) => fail(e.message)`, to stop on it, or drop it with `_ =`. Actions can be called from any slot or proc of a file that imports the plugin. A plugin exposes no values: "myself" is a parameter's default, as `kanban.add_member(card)` adds the token's own member, or an action that takes no argument, and anything else the config writes as a constant of its own or reads with `env.get`.
 
 ```afk
 import "@acme/kanban"

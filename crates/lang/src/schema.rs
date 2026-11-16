@@ -407,8 +407,9 @@ pub struct PluginSchema {
     /// A companion's or provider's config file schema, if it declares one.
     pub config: Option<Schema>,
     /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, or a
-    /// `result[<leaf>.<Handle>, <leaf>.Error]` when it names what it returns, and one that acts
-    /// on an item takes its handle first (§16.3).
+    /// `result[<leaf>.<Handle>, <leaf>.Error]` or `result[list[<leaf>.<Handle>], <leaf>.Error]`
+    /// when it names what it returns, and takes each handle it acts on as an argument, in any
+    /// parameter (§16.3).
     pub actions: BTreeMap<String, CallSchema>,
     /// What it offers to `with`, by name: each returns an `afkd.Scope` (§15.2).
     pub withables: BTreeMap<String, CallSchema>,
@@ -682,8 +683,8 @@ pub struct CallSchema {
     /// In declaration order: the positional ones, then the named-only ones.
     pub params: Vec<ParamSchema>,
     /// What an action that names `returns` gives back beside its error: a handle of the
-    /// plugin's, or a value of one of its enums or structs, a list of either or a map of an
-    /// enum. `None` for an action that names none, and for every withable.
+    /// plugin's or a list of one, or a value of one of its enums or structs, a list of either
+    /// or a map of an enum. `None` for an action that names none, and for every withable.
     pub returns: Option<ParamType>,
 }
 
@@ -707,7 +708,8 @@ pub struct ParamSchema {
 pub enum ParamType {
     /// A value of the type.
     Value(ValueType),
-    /// A handle of the plugin's: always a [`Type::Handle`].
+    /// A handle of the plugin's: a [`Type::Handle`], or a [`Type::List`] of one as what an
+    /// action returns.
     Handle(Type),
 }
 

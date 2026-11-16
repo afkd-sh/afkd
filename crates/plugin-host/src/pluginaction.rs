@@ -10,10 +10,13 @@
 //! The reply is typed here too. An action whose manifest names a handle type as what it
 //! `returns` answers ok with the handle it made,
 //! `{"ok":true,"handle":{"id":…,"key":…,"fields":{…}}}`, typed against the handle type as a
-//! unit a trigger hands over is; one that returns one of the plugin's enums or structs, or a
-//! list or map of them, answers with its `value`. A reply that breaks the manifest, an ok one
-//! with no `handle` or `value`, or one that is not of its type, is malformed. A `handle` or a
-//! `value` on a refusal or from an action that returns none is ignored.
+//! unit a trigger hands over is. One that returns a list of a handle type answers with
+//! `handles`, an array of handles each written as `handle` is and each typed the same way;
+//! one that returns one of the plugin's enums or structs, or a list or map of them, answers
+//! with its `value`. A reply that breaks the manifest, an ok one with no `handle`, `handles`
+//! or `value`, or one that is not of its type, is malformed: one bad element makes the whole
+//! reply so. A `handle`, `handles` or `value` on a refusal or from an action that returns
+//! none is ignored.
 //!
 //! A plugin's enum member crosses as its name, and its struct as an object holding every
 //! field, defaults filled (lang-v2 §16.3). A fault about a value whose type holds a struct
@@ -89,8 +92,8 @@ pub(crate) fn scope_args(
 }
 
 /// The `call` reply, also a scope request's: whether the plugin did it, why not, and the
-/// handle or the value a returning action made. Its `Debug` says whether a value came, never
-/// what it holds, which may be a secret.
+/// handle, the handles or the value a returning action made. Its `Debug` says whether a
+/// value came, never what it holds, which may be a secret.
 #[derive(Deserialize)]
 pub(crate) struct CallReply {
     ok: bool,
@@ -98,6 +101,8 @@ pub(crate) struct CallReply {
     error: Option<String>,
     #[serde(default)]
     handle: Option<WireHandle>,
+    #[serde(default)]
+    handles: Option<Vec<WireHandle>>,
     #[serde(default)]
     value: Option<serde_json::Value>,
 }
@@ -108,6 +113,7 @@ impl std::fmt::Debug for CallReply {
             .field("ok", &self.ok)
             .field("error", &self.error)
             .field("handle", &self.handle)
+            .field("handles", &self.handles)
             .field("value", &self.value.is_some())
             .finish()
     }
@@ -133,7 +139,7 @@ struct WireHandle {
 /// What an action names as `returns`, which its reply is typed against.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Returns<'a> {
-    /// A handle type: the reply's `handle`.
+    /// A handle type, or a list of one: the reply's `handle`, or its `handles`.
     Handle {
         /// The plugin's install name, `@acme/chat`: who a field left out was owed by.
         install: &'a str,
@@ -141,6 +147,8 @@ pub(crate) enum Returns<'a> {
         name: &'a str,
         /// Its declared fields beyond `id` and `key`.
         fields: &'a BTreeMap<String, ValueType>,
+        /// The action returns a list of the handle type, so it answers with `handles`.
+        many: bool,
     },
     /// One of the plugin's enums or structs, a list of either or a map of an enum: the
     /// reply's `value`.
@@ -154,15 +162,20 @@ impl<'a> Returns<'a> {
     /// What `action` of `schema`, installed as `install`, returns: `None` for an action that
     /// names no `returns`, or that `schema` does not declare.
     pub(crate) fn of(install: &'a str, schema: &'a PluginSchema, action: &str) -> Option<Self> {
-        match schema.actions.get(action)?.returns.as_ref()? {
-            ParamType::Handle(Type::Handle { name, .. }) => Some(Self::Handle {
-                install,
-                name,
-                fields: &schema.handles.get(name)?.fields,
-            }),
-            ParamType::Handle(_) => None,
-            ParamType::Value(ty) => Some(Self::Value { ty }),
-        }
+        let (handle, many) = match schema.actions.get(action)?.returns.as_ref()? {
+            ParamType::Handle(Type::List(item)) => (&**item, true),
+            ParamType::Handle(handle) => (handle, false),
+            ParamType::Value(ty) => return Some(Self::Value { ty }),
+        };
+        let Type::Handle { name, .. } = handle else {
+            return None;
+        };
+        Some(Self::Handle {
+            install,
+            name,
+            fields: &schema.handles.get(name)?.fields,
+            many,
+        })
     }
 
     /// Adds to `out` the text of each `secret` field `made`, what a call of an action
@@ -173,20 +186,20 @@ impl<'a> Returns<'a> {
         }
     }
 
-    /// `wire`, the handle `action` answered with, typed as this handle type: every declared
-    /// field `Some` as sent or `None` left out. `Err` names how it breaks the manifest.
+    /// `wire`, a handle the reply carried, typed as handle type `name` of `install`: every
+    /// declared field `Some` as sent or `None` left out. `subject` names it in a fault, as in
+    /// ``it answered `send` with a handle``. `Err` names how it breaks the manifest.
     fn item(
-        action: &str,
+        subject: &str,
         wire: WireHandle,
         install: &str,
         name: &str,
         fields: &BTreeMap<String, ValueType>,
     ) -> Result<Item, String> {
-        let subject = format!("it answered `{action}` with a handle");
-        check_key(&subject, "id", &wire.id)?;
+        check_key(subject, "id", &wire.id)?;
         // An absent `key` defaults to the `id`, as a unit's does.
         let key = wire.key.unwrap_or_else(|| wire.id.clone());
-        check_key(&subject, "key", &key)?;
+        check_key(subject, "key", &key)?;
         let mut sent = typed_fields(&wire.fields, fields).map_err(|fault| match fault {
             FieldFault::Undeclared(field) => format!(
                 "{subject} with field `{field}`, which handle type `{name}` does not declare"
@@ -215,29 +228,33 @@ impl<'a> Returns<'a> {
 pub(crate) type Ended = (bool, String, Made);
 
 /// What a call of an action returning `returns` made when no reply came, or none that
-/// reads: nothing, and no handle or value where the action returns one.
+/// reads: nothing, and no handle, handles or value where the action returns them.
 pub(crate) fn unmade(returns: Option<Returns<'_>>) -> Made {
     match returns {
         None => Made::Nothing,
-        Some(Returns::Handle { .. }) => Made::Handle(None),
+        Some(Returns::Handle { many: false, .. }) => Made::Handle(None),
+        Some(Returns::Handle { many: true, .. }) => Made::Handles(None),
         Some(Returns::Value { .. }) => Made::Value(None),
     }
 }
 
 impl CallReply {
     /// The call of `action`, which returns `returns`, as it ended: `(ok, error, made)`, the
-    /// handle or the value typed when the action returns one and did it.
+    /// handle, each of the handles or the value typed when the action returns them and did
+    /// it.
     ///
     /// # Errors
     ///
     /// Returns, as the message, how the reply breaks the manifest: an ok reply from a
-    /// returning action with no `handle` or `value`, or one that is not of its type.
+    /// returning action with no `handle`, `handles` or `value`, or one that is not of its
+    /// type.
     pub(crate) fn ended(
         mut self,
         action: &str,
         returns: Option<Returns<'_>>,
     ) -> Result<Ended, String> {
         let handle = self.handle.take();
+        let handles = self.handles.take();
         let value = self.value.take();
         let (ok, error) = self.verdict();
         let made = match returns {
@@ -247,14 +264,33 @@ impl CallReply {
                 install,
                 name,
                 fields,
+                many,
             }) => {
-                let handle = handle.ok_or_else(|| {
+                let missing = |field| {
                     format!(
-                        "it answered `{action}` with no `handle`, and its manifest says it \
-                         returns a {name}"
+                        "it answered `{action}` with no `{field}`, and its manifest says it \
+                         returns a {}",
+                        if many {
+                            format!("list[{name}]")
+                        } else {
+                            name.to_owned()
+                        }
                     )
-                })?;
-                Made::Handle(Some(Returns::item(action, handle, install, name, fields)?))
+                };
+                if many {
+                    let handles = handles.ok_or_else(|| missing("handles"))?;
+                    let items = handles.into_iter().enumerate().map(|(i, handle)| {
+                        let subject = format!("it answered `{action}` with `handles[{i}]`");
+                        Returns::item(&subject, handle, install, name, fields)
+                    });
+                    Made::Handles(Some(items.collect::<Result<_, _>>()?))
+                } else {
+                    let handle = handle.ok_or_else(|| missing("handle"))?;
+                    let subject = format!("it answered `{action}` with a handle");
+                    Made::Handle(Some(Returns::item(
+                        &subject, handle, install, name, fields,
+                    )?))
+                }
             }
             Some(Returns::Value { ty }) => {
                 let json = value.ok_or_else(|| {
@@ -901,8 +937,94 @@ mod tests {
         );
     }
 
-    /// `@acme/chat`: `send` returns a `Message`, with fields `chat` and `body`; `edit`
-    /// returns none.
+    /// `@acme/kanban`'s `link(note: str, card: Card, ~to: Card)`: a handle after a value, and
+    /// an optional one by name.
+    fn link() -> CallSchema {
+        let handle = |name: &str, named_only, required| ParamSchema {
+            name: name.into(),
+            ty: ParamType::Handle(Type::Handle {
+                install: "@acme/kanban".into(),
+                name: "Card".into(),
+            }),
+            named_only,
+            required,
+            default: None,
+        };
+        CallSchema {
+            params: vec![
+                ParamSchema {
+                    name: "note".into(),
+                    ty: ParamType::Value(ValueType::string()),
+                    named_only: false,
+                    required: true,
+                    default: None,
+                },
+                handle("card", false, true),
+                handle("to", true, false),
+            ],
+            returns: None,
+        }
+    }
+
+    #[test]
+    fn a_handle_binds_in_any_parameter() {
+        let other = card(&[
+            ("id", text("43 — 二番")),
+            ("key", text("kanban:43")),
+            ("title", text("Second\nline")),
+        ]);
+        let note = "blocks — ブロック ✓";
+        let bound = bind(
+            "@acme/kanban",
+            "link",
+            &link(),
+            vec![
+                (None, text(note)),
+                (None, card_42()),
+                (Some("to".into()), other),
+            ],
+        )
+        .expect("binds")
+        .0;
+        assert_eq!(
+            serde_json::Value::Object(bound),
+            json!({
+                "note": note,
+                "card": {"id": "42", "key": "kanban:42"},
+                "to": {"id": "43 — 二番", "key": "kanban:43"},
+            })
+        );
+        let bound = bind(
+            "@acme/kanban",
+            "link",
+            &link(),
+            vec![(None, text(note)), (None, card_42())],
+        )
+        .expect("binds")
+        .0;
+        assert_eq!(
+            serde_json::Value::Object(bound),
+            json!({"note": note, "card": {"id": "42", "key": "kanban:42"}}),
+            "an absent optional handle is left out"
+        );
+        assert_eq!(
+            bind(
+                "@acme/kanban",
+                "link",
+                &link(),
+                vec![
+                    (None, text(note)),
+                    (None, card_42()),
+                    (Some("to".into()), text("kanban:43")),
+                ],
+            )
+            .expect_err("a fault"),
+            "@acme/kanban.link: parameter to takes kanban.Card, and was given \"kanban:43\""
+        );
+    }
+
+    /// `@acme/chat`: `send` returns a `Message`, with fields `chat` and `body`, `history` a
+    /// list of them; `edit` returns none.
     fn chat() -> PluginSchema {
         let message = Type::Handle {
             install: "@acme/chat".into(),
@@ -914,7 +1036,14 @@ mod tests {
                     "send".into(),
                     CallSchema {
                         params: Vec::new(),
-                        returns: Some(ParamType::Handle(message)),
+                        returns: Some(ParamType::Handle(message.clone())),
+                    },
+                ),
+                (
+                    "history".into(),
+                    CallSchema {
+                        params: Vec::new(),
+                        returns: Some(ParamType::Handle(Type::List(Box::new(message)))),
                     },
                 ),
                 ("edit".into(), CallSchema::default()),
@@ -934,7 +1063,12 @@ mod tests {
 
     /// The `Message` `@acme/chat` made, `id` and `key` as given, `chat` and `body` as sent.
     fn message(id: &str, key: &str, chat: Option<&str>, body: Option<&str>) -> Made {
-        Made::Handle(Some(Item {
+        Made::Handle(Some(message_item(id, key, chat, body)))
+    }
+
+    /// The item of [`message`].
+    fn message_item(id: &str, key: &str, chat: Option<&str>, body: Option<&str>) -> Item {
+        Item {
             id: id.into(),
             key: key.into(),
             fields: BTreeMap::from([
@@ -943,7 +1077,7 @@ mod tests {
             ]),
             plugin: "@acme/chat".into(),
             handle: "Message".into(),
-        }))
+        }
     }
 
     #[test]
@@ -951,6 +1085,9 @@ mod tests {
         let schema = chat();
         let body = "klart — 完了 ✓\nrad två \"citat\" `$(id)`";
         let send = "it answered `send` with a handle";
+        let second = "it answered `history` with `handles[1]`";
+        let first = json!({"id": "4711", "key": "chat:-100/4711",
+            "fields": {"chat": "-100", "body": body}});
         let cases: Vec<(&str, serde_json::Value, Result<Ended, String>)> = vec![
             (
                 "send",
@@ -1038,6 +1175,72 @@ mod tests {
                 json!({"ok": true, "handle": {"id": "", "fields": {"text": 1}}}),
                 Ok((true, String::new(), Made::Nothing)),
             ),
+            // A listing action answers with `handles`, each typed as one `handle` is, in the
+            // plugin's order.
+            (
+                "history",
+                json!({"ok": true, "handles": [first, {"id": "4712",
+                    "fields": {"chat": "-100", "body": "二行目\n— 終わり"}}]}),
+                Ok((
+                    true,
+                    String::new(),
+                    Made::Handles(Some(vec![
+                        message_item("4711", "chat:-100/4711", Some("-100"), Some(body)),
+                        message_item("4712", "4712", Some("-100"), Some("二行目\n— 終わり")),
+                    ])),
+                )),
+            ),
+            (
+                "history",
+                json!({"ok": true, "handles": []}),
+                Ok((true, String::new(), Made::Handles(Some(Vec::new())))),
+            ),
+            (
+                "history",
+                json!({"ok": true, "handle": first}),
+                Err(
+                    "it answered `history` with no `handles`, and its manifest says it returns \
+                     a list[Message]"
+                        .to_owned(),
+                ),
+            ),
+            // One element that breaks the manifest makes the whole reply malformed.
+            (
+                "history",
+                json!({"ok": true, "handles": [first, {"id": "4712", "fields": {"text": "hej"}}]}),
+                Err(format!(
+                    "{second} with field `text`, which handle type `Message` does not declare"
+                )),
+            ),
+            (
+                "history",
+                json!({"ok": true, "handles": [first, {"id": "4712", "fields": {"body": 42}}]}),
+                Err(format!(
+                    "{second} whose field `body` is 42, and its manifest declares it str"
+                )),
+            ),
+            (
+                "history",
+                json!({"ok": true, "handles": [first, {"id": ""}]}),
+                Err(format!(
+                    "{second} whose `id` is empty or longer than {MAX_KEY} characters"
+                )),
+            ),
+            (
+                "history",
+                json!({"ok": false, "error": "rate limited — 制限", "handles": [{"id": ""}]}),
+                Ok((false, "rate limited — 制限".to_owned(), Made::Handles(None))),
+            ),
+            // A single handle's action ignores `handles`.
+            (
+                "send",
+                json!({"ok": true, "handle": first, "handles": [{"id": ""}]}),
+                Ok((
+                    true,
+                    String::new(),
+                    message("4711", "chat:-100/4711", Some("-100"), Some(body)),
+                )),
+            ),
         ];
         for (action, reply, want) in cases {
             let returns = Returns::of("@acme/chat", &schema, action);
@@ -1051,6 +1254,7 @@ mod tests {
         let schema = chat();
         let unmade_by = |action| unmade(Returns::of("@acme/chat", &schema, action));
         assert_eq!(unmade_by("send"), Made::Handle(None));
+        assert_eq!(unmade_by("history"), Made::Handles(None));
         assert_eq!(unmade_by("edit"), Made::Nothing);
         assert_eq!(unmade_by("delete"), Made::Nothing, "not declared");
     }

@@ -74,6 +74,8 @@ pub(crate) const WEB_UI_MANIFEST: &str =
 ///   `State_Type` and the struct `Workspace`, with a secret field and defaulted ones, which
 ///   its `Issue` handle, its claiming main kind `issue`, its slots, its actions and its config
 ///   setting take;
+/// - `@test/linear`, a provider whose `issues` and `comments` return a list of its `Issue`
+///   and `Comment` handles, and whose other actions take a handle in any parameter;
 /// - `@acme/ghost`, a provider whose manifest declares nothing;
 /// - `@local/notes`, `@acme/notes` and `@acme/main`, conf packs for the rules on a
 ///   package's name: one leaf in two scopes, and the entry package's own name;
@@ -120,6 +122,12 @@ pub(crate) const TEST_PLUGINS: &[(&str, PluginShape, &str, &[&str])] = &[
         "@test/tracker",
         PluginShape::Provider,
         include_str!("conformance_plugins/@test/tracker/afkd-plugin.toml"),
+        &[],
+    ),
+    (
+        "@test/linear",
+        PluginShape::Provider,
+        include_str!("conformance_plugins/@test/linear/afkd-plugin.toml"),
         &[],
     ),
     ("@acme/ghost", PluginShape::Provider, EMPTY_PROVIDER, &[]),

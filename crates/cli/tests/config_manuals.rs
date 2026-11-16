@@ -311,10 +311,11 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // skill, the worker config sending to the guide's own `echoer`, the interval service
     // calling an `inbox` action from any slot, the nightly build editing the message its
     // `telegram` sent, the `@afkd/telegram` service answering and editing its answer, the
-    // watch escalating the ticket its `desk` opened, the on-call service opening a ticket
-    // with its `helpdesk` account, and the companion's settings file; `e2e_plugin_docs.rs`
-    // runs the guide's own plugins' fences live.
-    ("docs/plugins.md", PLUGINS_MD, 9),
+    // triage commenting on each issue its `tracker` listed, the ordering passing a listed
+    // issue in several parameters, the watch escalating the ticket its `desk` opened, the
+    // on-call service opening a ticket with its `helpdesk` account, and the companion's
+    // settings file; `e2e_plugin_docs.rs` runs the guide's own plugins' fences live.
+    ("docs/plugins.md", PLUGINS_MD, 11),
     // One `afk` fence per section of the tour, the package tree's two files among them;
     // the handle-types, sessions and tracker-plugin fences import the made-up `@acme/kanban`.
     ("docs/language/overview.md", OVERVIEW_MD, 67),

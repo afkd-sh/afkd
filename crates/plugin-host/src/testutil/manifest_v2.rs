@@ -199,7 +199,7 @@ mod tests {
 
     use afkd_lang::schema::{
         plugin_enum, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType,
-        SlotParam, SlotSig, StructField, StructSchema, Timing,
+        SlotParam, SlotSig, StrRule, StructField, StructSchema, Timing,
     };
     use afkd_lang::types::Type;
     use afkd_lang::{Entries, Float, Schema, Value, ValueType};
@@ -604,11 +604,11 @@ mod tests {
                  {what} type; name the handle type otherwise"
             ))
         };
-        let handle_first = |name: &str, on: &str, how: &str| {
+        let handle_unset = |name: &str, how: &str| {
             no(&format!(
-                "declares handle parameter `{name}` on {on} {how}; a handle parameter is the \
-                 {}'s first, positional and required, with no `default`: the item it acts on",
-                on.split(' ').next().expect("the callable's kind")
+                "declares handle parameter `{name}` on action `move_to` {how}; a handle \
+                 parameter takes no `default` or `values`: its argument is a handle the config \
+                 passes"
             ))
         };
         let run = [("run", "afkd.Run")];
@@ -1159,8 +1159,8 @@ mod tests {
                 no("declares parameter `card` on action `move_to` with type `Card`; a type is \
                     int, float, bool, str, duration, enum, list[T] or map[T]"),
             ),
-            // A handle parameter is the required first positional, a withable's as an
-            // action's.
+            // A handle parameter sits anywhere a parameter may, positional or named-only, a
+            // withable's as an action's, and follows a parameter's rules.
             (
                 card.clone()
                     + &action(
@@ -1169,7 +1169,7 @@ mod tests {
                     ),
                 kanban,
                 Provider,
-                handle_first("card", "action `move_to`", "after parameter `list`"),
+                Ok(()),
             ),
             (
                 card.clone()
@@ -1179,27 +1179,22 @@ mod tests {
                     ),
                 kanban,
                 Provider,
-                handle_first("other", "action `move_to`", "after parameter `card`"),
+                Ok(()),
             ),
             (
-                card.clone()
-                    + &action("move_to", &param("card", "type = \"Card\"\nnamed_only = true")),
+                handles.clone()
+                    + &action(
+                        "move_to",
+                        &(first.clone()
+                            + &param("after", "type = \"Card\"\nnamed_only = true")
+                            + &param(
+                                "pull",
+                                "type = \"Pull_Request\"\nnamed_only = true\nrequired = true",
+                            )),
+                    ),
                 kanban,
                 Provider,
-                handle_first("card", "action `move_to`", "with `named_only`"),
-            ),
-            (
-                card.clone()
-                    + &action("move_to", &param("card", "type = \"Card\"\ndefault = \"42\"")),
-                kanban,
-                Provider,
-                handle_first("card", "action `move_to`", "with a `default`"),
-            ),
-            (
-                card.clone() + &action("move_to", &param("card", "type = \"Card\"")),
-                kanban,
-                Provider,
-                handle_first("card", "action `move_to`", "without `required`"),
+                Ok(()),
             ),
             (
                 card.clone()
@@ -1208,7 +1203,53 @@ mod tests {
                        type = \"Card\"\nrequired = true\n",
                 kanban,
                 Provider,
-                handle_first("card", "withable `lock`", "after parameter `ttl`"),
+                Ok(()),
+            ),
+            (
+                card.clone()
+                    + &action("move_to", &param("card", "type = \"Card\"\ndefault = \"42\"")),
+                kanban,
+                Provider,
+                handle_unset("card", "with a `default`"),
+            ),
+            (
+                card.clone()
+                    + &action(
+                        "move_to",
+                        &param("card", "type = \"Card\"\nnamed_only = true\nvalues = [\"a\"]"),
+                    ),
+                kanban,
+                Provider,
+                handle_unset("card", "with `values`"),
+            ),
+            (
+                card.clone() + &action("move_to", &param("card", "type = \"Card\"")),
+                kanban,
+                Provider,
+                no("declares positional parameter `card` on action `move_to` with neither \
+                    `required` nor a `default`; only a named-only parameter may be optional"),
+            ),
+            (
+                card.clone()
+                    + &action(
+                        "move_to",
+                        &(param("after", "type = \"Card\"\nnamed_only = true") + &first),
+                    ),
+                kanban,
+                Provider,
+                no("declares positional parameter `card` on action `move_to` after named-only \
+                    parameter `after`; named-only parameters come last"),
+            ),
+            (
+                card.clone()
+                    + &action(
+                        "move_to",
+                        &(param("list", "type = \"str\"\ndefault = \"Todo\"") + &first),
+                    ),
+                kanban,
+                Provider,
+                no("declares required parameter `card` on action `move_to` after defaulted \
+                    parameter `list`; required positionals come first"),
             ),
             (
                 handles.clone() + &action("send", "returns = \"Mesage\"\n"),
@@ -1230,6 +1271,49 @@ mod tests {
                 Provider,
                 no("declares action `send` returning `Message`, a type plugin @acme/chat does \
                     not declare; it declares no handle types"),
+            ),
+            // A `returns` may name a list of a declared handle type, and nothing else.
+            (
+                handles.clone() + &action("cards", "returns = \"list[Crad]\"\n"),
+                kanban,
+                Provider,
+                no("declares action `cards` returning `list[Crad]`, a list of a type plugin \
+                    @acme/kanban does not declare; its handle types are Card, Pull_Request"),
+            ),
+            (
+                handles.clone() + &action("cards", "returns = \"list[str]\"\n"),
+                kanban,
+                Provider,
+                no("declares action `cards` returning `list[str]`, a list of a type plugin \
+                    @acme/kanban does not declare; its handle types are Card, Pull_Request"),
+            ),
+            (
+                handles.clone() + &action("cards", "returns = \"list[list[Card]]\"\n"),
+                kanban,
+                Provider,
+                no("declares action `cards` returning `list[list[Card]]`, a list of a type \
+                    plugin @acme/kanban does not declare; its handle types are Card, \
+                    Pull_Request"),
+            ),
+            (
+                handles.clone() + &action("cards", "returns = \"List[Card]\"\n"),
+                kanban,
+                Provider,
+                no("declares action `cards` returning `List[Card]`, a type plugin @acme/kanban \
+                    does not declare; its handle types are Card, Pull_Request"),
+            ),
+            (
+                action("messages", "returns = \"list[Message]\"\n"),
+                "@acme/chat",
+                Provider,
+                no("declares action `messages` returning `list[Message]`, a list of a type \
+                    plugin @acme/chat does not declare; it declares no handle types"),
+            ),
+            (
+                card.clone() + &withable("lock") + "returns = \"list[Card]\"\n",
+                kanban,
+                Provider,
+                no("declares withable `lock` with `returns`; only an action returns a handle"),
             ),
             (
                 card.clone() + &withable("lock") + "returns = \"Card\"\n",
@@ -1272,7 +1356,7 @@ mod tests {
     #[test]
     fn an_action_returns_a_handle_type_it_declares() {
         let tables = format!(
-            "{}{}{}",
+            "{}{}{}{}{}",
             handle("Card", &[("title", "str")]),
             action(
                 "create",
@@ -1284,6 +1368,22 @@ mod tests {
             action(
                 "archive",
                 &param("card", "type = \"Card\"\nrequired = true")
+            ),
+            action(
+                "cards",
+                &format!(
+                    "returns = \"list[Card]\"\n{}",
+                    param("list", "type = \"str\"\nrequired = true")
+                ),
+            ),
+            action(
+                "link",
+                &[
+                    param("note", "type = \"str\"\nrequired = true"),
+                    param("card", "type = \"Card\"\nrequired = true"),
+                    param("to", "type = \"Card\"\nnamed_only = true"),
+                ]
+                .concat(),
             ),
         );
         let read = read(
@@ -1298,8 +1398,30 @@ mod tests {
         );
         assert_eq!(read.schema.actions["archive"].returns, None);
         assert_eq!(
+            read.schema.actions["cards"].returns,
+            Some(ParamType::Handle(Type::List(Box::new(handle_type("Card")))))
+        );
+        // A handle parameter after a value, and an optional one by name.
+        assert_eq!(
+            read.schema.actions["link"].params,
+            [
+                param_schema("note", ValueType::Str(StrRule::Any), false, true, None),
+                handle_param("card", "Card"),
+                ParamSchema {
+                    named_only: true,
+                    required: false,
+                    ..handle_param("to", "Card")
+                },
+            ]
+        );
+        assert_eq!(
             read.listing,
-            ["action kanban.create", "action kanban.archive"],
+            [
+                "action kanban.create",
+                "action kanban.archive",
+                "action kanban.cards",
+                "action kanban.link"
+            ],
             "a returning action is listed as any other"
         );
     }
@@ -2054,10 +2176,11 @@ mod tests {
                 format!(
                     "{}{}",
                     handle("Issue", &[("title", "str")]),
-                    action("open", "returns = \"list[Issue]\"\n")
+                    action("open", "returns = \"list[Isue]\"\n")
                 ),
-                "declares action `open` returning `list[Issue]`, a type plugin @acme/kanban does \
-                 not declare; the types it declares are Issue, Priority and Workspace",
+                "declares action `open` returning `list[Isue]`, a list of a type plugin \
+                 @acme/kanban does not declare; the types it declares are Issue, Priority and \
+                 Workspace",
             ),
             (
                 "[[struct]]\nname = \"Account\"\n\

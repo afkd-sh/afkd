@@ -14,8 +14,9 @@
 //!   to end under the page's own manifest and config, its service's `on_done` calling the
 //!   plugin's two actions, and the guide's worker plugin answers the page's agent, whose
 //!   reply the service reads. The page's interval service calls the same plugin's action
-//!   from its `on_run`, in a child afkd starts for that one call, and its nightly build
-//!   edits the message its `telegram` plugin's `send` handed back.
+//!   from its `on_run`, in a child afkd starts for that one call, its nightly build
+//!   edits the message its `telegram` plugin's `send` handed back, and its `tracker`'s
+//!   listed issues pass to actions that take a handle in any parameter.
 //! - **The transcripts are what afkd sends.** Each documented `→`/`←` line is compared as
 //!   **JSON** against the line really exchanged, with only the three measured members
 //!   masked — so a field the page invents, or one afkd adds, reds here rather than in a
@@ -67,6 +68,12 @@ const EXAMPLES: &[&str] = &[
     "returns-manifest",
     "returns-transcript",
     "returns-config",
+    "listing-manifest",
+    "listing-transcript",
+    "listing-config",
+    "handles-manifest",
+    "handles-transcript",
+    "handles-config",
     "enum-manifest",
     "enum-transcript",
     "enum-config",
@@ -332,6 +339,8 @@ fn the_guide_ships_no_uncopied_example() {
         "trigger-calls-transcript",
         "worker-transcript",
         "returns-transcript",
+        "listing-transcript",
+        "handles-transcript",
         "enum-transcript",
         "struct-transcript",
         "scope-transcript",
@@ -895,19 +904,25 @@ fn one_run_worker_config() -> String {
     config
 }
 
-/// The page's `command-config`, with the interval shortened and a sentinel guard ahead of
-/// the call so exactly one run reaches the plugin.
+/// The page's `name` config, an interval service whose `every` is `cadence`, with the
+/// interval shortened and a sentinel guard ahead of its `on_run`'s first statement, so
+/// exactly one run reaches the plugin.
 ///
-/// Only the two lines a **test** has to own are rewritten — the cadence and the guard, as
-/// [`one_run_worker_config`] does. The marker is under `$HOME`, out of the watched
-/// directory the service works in. The rewrite is asserted to have landed.
-fn one_run_digest_config() -> String {
-    let config = example("command-config")
-        .replace("every    1h", "every    200ms")
-        .replace(
-            "import \"std:env\"\n",
-            "import \"std:env\"\nimport \"std:fs\"\n",
-        )
+/// Only the lines a **test** has to own are rewritten, as [`one_run_worker_config`] does:
+/// the cadence, the guard, and the `std:env` and `std:fs` imports the guard reads, where
+/// the page's config does not already import them. The marker is under `$HOME`, out of any
+/// directory a service works in. The rewrite is asserted to have landed.
+fn one_run_config(name: &str, cadence: &str) -> String {
+    let mut config = example(name);
+    for module in ["std:fs", "std:env"] {
+        let import = format!("import \"{module}\"\n");
+        if !config.contains(&import) {
+            config.insert_str(0, &import);
+        }
+    }
+    let config = config
+        .replace(&format!("every    {cadence}"), "every    200ms")
+        .replace(&format!("every {cadence}"), "every 200ms")
         .replace(
             "  on_run proc(run) {\n",
             "  on_run proc(run) {\n    \
@@ -915,10 +930,11 @@ fn one_run_digest_config() -> String {
              $ touch \"$HOME/ran.marker\"\n",
         );
     assert!(
-        config.contains("every    200ms")
+        config.contains(" 200ms\n")
             && config.contains("ran.marker")
-            && config.contains("import \"std:fs\""),
-        "the any-slot config's shape moved and this rewrite no longer applies:\n{config}"
+            && config.contains("import \"std:fs\"")
+            && config.contains("import \"std:env\""),
+        "the `{name}` config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config
 }
@@ -936,7 +952,7 @@ fn the_documented_action_runs_from_any_slot() {
     let dir = home_with(&example("trigger-config"));
     std::fs::write(
         config_dir(dir.path()).join("digest.afk"),
-        one_run_digest_config(),
+        one_run_config("command-config", "1h"),
     )
     .expect("write the digest beside the entry file");
     install_documented(
@@ -994,61 +1010,40 @@ fn the_documented_action_runs_from_any_slot() {
     );
 }
 
-/// The page's `returns-config`, with the interval shortened, a sentinel guard ahead of the
-/// send so exactly one run reaches the plugin, and the build stood in for by a `touch`.
-///
-/// Only the lines a **test** has to own are rewritten, as [`one_run_digest_config`] does:
-/// the cadence, the guard, and `make nightly`, since the suite has no makefile to build.
-/// The sends, the match and the edit are the page's own, and the rewrite is asserted to
-/// have landed.
+/// The page's `returns-config`, run once by [`one_run_config`], with the build stood in for
+/// by a `touch`, since the suite has no makefile to build. The sends, the match and the edit
+/// are the page's own.
 fn one_run_nightly_config() -> String {
-    let config = example("returns-config")
-        .replace("every    24h", "every    200ms")
-        .replace(
-            "import \"std:env\"\n",
-            "import \"std:env\"\nimport \"std:fs\"\n",
-        )
-        .replace(
-            "  on_run proc(run) {\n",
-            "  on_run proc(run) {\n    \
-             if fs.is_file(\"#{HOME}/ran.marker\") { return }\n    \
-             $ touch \"$HOME/ran.marker\"\n",
-        )
-        .replace("$ make nightly", "$ touch built.marker");
+    let config =
+        one_run_config("returns-config", "24h").replace("$ make nightly", "$ touch built.marker");
     assert!(
-        config.contains("every    200ms")
-            && config.contains("ran.marker")
-            && config.contains("import \"std:fs\"")
-            && config.contains("$ touch built.marker"),
-        "the nightly config's shape moved and this rewrite no longer applies:\n{config}"
+        config.contains("$ touch built.marker"),
+        "the nightly config's build moved and this rewrite no longer applies:\n{config}"
     );
     config
 }
 
-/// A stand-in for the page's `telegram` executable, which the page does not show: it logs
-/// each request to `calls.jsonl` and answers with the `←` line the page's
-/// `returns-transcript` gives that request's action, so every reply byte is the page's.
+/// A stand-in for an executable the page does not show: it logs each request to
+/// `calls.jsonl` and answers the n-th request it is sent, over every child afkd starts, with
+/// the n-th `←` line of the page's `transcript`, so every reply byte is the page's and one
+/// action may be answered differently at each call. A request past the transcript is
+/// refused as `undocumented`.
 fn transcript_answerer(home: &Path, transcript: &[(Dir, Value)]) -> String {
     let mut arms = String::new();
-    for pair in transcript.windows(2) {
-        let [(Dir::Out, request), (Dir::In, reply)] = pair else {
-            continue;
-        };
+    for (n, (_, reply)) in transcript
+        .iter()
+        .filter(|(dir, _)| *dir == Dir::In)
+        .enumerate()
+    {
         let reply = reply.to_string();
         assert!(!reply.contains('\''), "a reply quotes into sh: {reply}");
-        let _ = writeln!(
-            arms,
-            "    *'\"action\":\"{}\"'*) printf '%s\\n' '{reply}' ;;",
-            request["action"]
-                .as_str()
-                .expect("a documented call names its action"),
-        );
+        let _ = writeln!(arms, "    {}) printf '%s\\n' '{reply}' ;;", n + 1);
     }
     format!(
         "#!/bin/sh\n\
          while IFS= read -r request; do\n  \
          printf '%s\\n' \"$request\" >> '{calls}'\n  \
-         case \"$request\" in\n\
+         case $(wc -l < '{calls}') in\n\
          {arms}    \
          *) printf '%s\\n' '{{\"ok\":false,\"error\":\"undocumented\"}}' ;;\n  \
          esac\n\
@@ -1064,42 +1059,13 @@ fn the_documented_returning_action_edits_the_message_it_sent() {
     // `edit` afkd then sends passes that message back with its `body` read off the reply.
     // Every `→` line is compared with the page's transcript as JSON.
     let dir = home_with(&one_run_nightly_config());
-    let transcript = transcript("returns-transcript");
-    let plugin = plugins_root(dir.path()).join("@local/telegram");
-    std::fs::create_dir_all(&plugin).expect("mk the documented plugin's dir");
-    std::fs::write(plugin.join("afkd-plugin.toml"), example("returns-manifest"))
-        .expect("write the manifest");
-    write_executable(
-        &plugin.join("afkd-telegram"),
-        transcript_answerer(dir.path(), &transcript),
-    );
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).expect("mk the service's work dir");
-    let (out, err, code) = run(dir.path(), &["validate"]);
-    assert_eq!(code, Some(0), "the documented config validates: {out}{err}");
-
-    let documented: Vec<Value> = transcript
-        .iter()
-        .filter(|(d, _)| *d == Dir::Out)
-        .map(|(_, line)| line.clone())
-        .collect();
-    let daemon = spawn_headless(dir.path(), &[]);
-    let called = wait_until(Duration::from_secs(30), || {
-        recorded(dir.path(), "calls.jsonl").len() >= documented.len()
-    });
-    signal_child(&daemon, libc::SIGINT);
-    let observed = wait_or_kill(daemon, Duration::from_secs(10));
-    let narration = String::from_utf8_lossy(&observed.stderr);
-    assert!(
-        called,
-        "the run never reached the edit; stderr=\n{narration}"
-    );
-
-    let sent = recorded(dir.path(), "calls.jsonl");
-    assert_eq!(
-        sent.iter().map(|c| masked(c.clone())).collect::<Vec<_>>(),
-        documented.into_iter().map(masked).collect::<Vec<_>>(),
-        "the page's transcript and what afkd really sent have diverged; stderr=\n{narration}"
+    let narration = drive_documented_calls(
+        dir.path(),
+        ("@local/telegram", "afkd-telegram"),
+        "returns-manifest",
+        "returns-transcript",
     );
     // The edit came after the build, and the run that made both calls finished clean.
     assert!(repo.join("built.marker").is_file(), "{narration}");
@@ -1109,7 +1075,7 @@ fn the_documented_returning_action_edits_the_message_it_sent() {
     );
     // The floor: the page shows a returning action and one taking back what it returned.
     assert_eq!(
-        transcript
+        transcript("returns-transcript")
             .iter()
             .filter(|(d, l)| *d == Dir::In && l["handle"].is_object())
             .count(),
@@ -1118,10 +1084,143 @@ fn the_documented_returning_action_edits_the_message_it_sent() {
     );
 }
 
+/// Installs the page's `manifest` under `home` at `install`, with a [`transcript_answerer`]
+/// over the page's `transcript` as its `exec`, validates the config already planted there,
+/// runs a headless daemon until it has sent as many requests as the transcript shows, and
+/// compares every `→` line with what afkd sent, as JSON. The daemon's stderr.
+fn drive_documented_calls(
+    home: &Path,
+    (install, exec_leaf): (&str, &str),
+    manifest: &str,
+    transcript_name: &str,
+) -> String {
+    let transcript = transcript(transcript_name);
+    let plugin = plugins_root(home).join(install);
+    std::fs::create_dir_all(&plugin).expect("mk the documented plugin's dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), example(manifest)).expect("write the manifest");
+    write_executable(
+        &plugin.join(exec_leaf),
+        transcript_answerer(home, &transcript),
+    );
+    let (out, err, code) = run(home, &["validate"]);
+    assert_eq!(code, Some(0), "the documented config validates: {out}{err}");
+
+    let documented: Vec<Value> = transcript
+        .iter()
+        .filter(|(d, _)| *d == Dir::Out)
+        .map(|(_, line)| line.clone())
+        .collect();
+    let daemon = spawn_headless(home, &[]);
+    let called = wait_until(Duration::from_secs(30), || {
+        recorded(home, "calls.jsonl").len() >= documented.len()
+    });
+    signal_child(&daemon, libc::SIGINT);
+    let observed = wait_or_kill(daemon, Duration::from_secs(10));
+    let narration = String::from_utf8_lossy(&observed.stderr).into_owned();
+    assert!(
+        called,
+        "the run never reached the transcript's last call; stderr=\n{narration}"
+    );
+    let sent = recorded(home, "calls.jsonl");
+    assert_eq!(
+        sent.iter().map(|c| masked(c.clone())).collect::<Vec<_>>(),
+        documented.into_iter().map(masked).collect::<Vec<_>>(),
+        "the page's `{transcript_name}` and what afkd really sent have diverged; \
+         stderr=\n{narration}"
+    );
+    narration
+}
+
+/// The `{"id","key"}` a handle of `reply`'s `handles` crosses back as, in order.
+fn listed_refs(reply: &Value) -> Vec<Value> {
+    reply["handles"]
+        .as_array()
+        .expect("a listing reply carries `handles`")
+        .iter()
+        .map(|h| serde_json::json!({ "id": h["id"], "key": h["key"] }))
+        .collect()
+}
+
+#[test]
+fn the_documented_listing_action_hands_each_issue_to_another_action() {
+    // The page's listing action at the surface: its manifest installs, its config validates
+    // and runs, `issues` is answered with the page's own `handles` reply, and afkd then
+    // sends one `comment` per listed issue, in the reply's order, each passing its issue
+    // back as `{"id","key"}` with a body read off the issue's `title`.
+    let dir = home_with(&one_run_config("listing-config", "1h"));
+    let narration = drive_documented_calls(
+        dir.path(),
+        ("@local/tracker", "afkd-tracker"),
+        "listing-manifest",
+        "listing-transcript",
+    );
+    assert!(
+        !narration.contains("tracker.issues:") && !narration.contains("tracker.comment:"),
+        "the run failed on a documented call: {narration}"
+    );
+    // The floor: the page lists at least two issues, and comments on each of them in turn.
+    let transcript = transcript("listing-transcript");
+    let (_, listed) = &transcript[1];
+    let refs = listed_refs(listed);
+    assert!(refs.len() >= 2, "the transcript lists two issues or more");
+    let commented: Vec<&Value> = transcript
+        .iter()
+        .filter(|(d, l)| *d == Dir::Out && l["action"] == "comment")
+        .map(|(_, l)| &l["args"]["issue"])
+        .collect();
+    assert_eq!(
+        commented,
+        refs.iter().collect::<Vec<_>>(),
+        "the transcript comments on every listed issue, in order"
+    );
+}
+
+#[test]
+fn the_documented_handle_parameters_take_the_listed_issues() {
+    // The page's handles in any parameter at the surface: the lead the listing gave is
+    // moved with no `after` key, then passed as `relate`'s `other`, beside the issue in its
+    // `issue`, and as `move_to`'s named-only `after`. Every `→` line is compared with the
+    // page's transcript as JSON, so each handle crossed as `{"id","key"}` where it sits.
+    let dir = home_with(&one_run_config("handles-config", "1h"));
+    let narration = drive_documented_calls(
+        dir.path(),
+        ("@local/tracker", "afkd-tracker"),
+        "handles-manifest",
+        "handles-transcript",
+    );
+    assert!(
+        !["tracker.issues:", "tracker.move_to:", "tracker.relate:"]
+            .iter()
+            .any(|failed| narration.contains(failed)),
+        "the run failed on a documented call: {narration}"
+    );
+    // The floor: the page shows a request with two handles, and a named-only one both left
+    // out and passed.
+    let transcript = transcript("handles-transcript");
+    let refs = listed_refs(&transcript[1].1);
+    let requests: Vec<&Value> = transcript
+        .iter()
+        .filter(|(d, _)| *d == Dir::Out)
+        .map(|(_, l)| &l["args"])
+        .collect();
+    assert!(
+        requests
+            .iter()
+            .any(|args| args["issue"] == refs[1] && args["other"] == refs[0]),
+        "the transcript relates one listed issue to another"
+    );
+    let moves: Vec<&&Value> = requests.iter().filter(|a| a["state"] == "Next").collect();
+    assert!(
+        moves.iter().any(|a| a.get("after").is_none())
+            && moves.iter().any(|a| a["after"] == refs[0]),
+        "the transcript moves an issue with no `after`, and one after the lead"
+    );
+}
+
 /// The page's `name` config, run once: the interval shortened and a sentinel guard written
 /// ahead of the first statement of its `on_run`, as [`one_run_nightly_config`] does, and each
 /// of `rewrites` applied after, each asserted to have landed.
-fn one_run_config(name: &str, home: &Path, rewrites: &[(&str, &str)]) -> String {
+fn one_run_rewritten_config(name: &str, home: &Path, rewrites: &[(&str, &str)]) -> String {
     let sentinel = home.join("ran.marker");
     let mut config = example(name).replace("every 1h", "every 200ms").replace(
         "  on_run proc(run) {\n",
@@ -1194,7 +1293,7 @@ fn the_documented_enum_escalates_the_ticket_it_opened() {
     // with the page's transcript as JSON.
     let home = TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    let config = one_run_config("enum-config", home.path(), &[]);
+    let config = one_run_rewritten_config("enum-config", home.path(), &[]);
     std::fs::write(daemon_afk(home.path()), config).expect("write the config");
     let (sent, documented, console) = drive_documented(
         &home,
@@ -1226,7 +1325,7 @@ fn the_documented_struct_reaches_the_plugin_whole() {
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
     let paged = home.path().join("paged.marker");
     let page = format!("$ touch '{}'", paged.display());
-    let config = one_run_config(
+    let config = one_run_rewritten_config(
         "struct-config",
         home.path(),
         &[("$ notify-oncall #{ticket.title}", page.as_str())],

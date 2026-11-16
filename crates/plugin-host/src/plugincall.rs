@@ -42,10 +42,9 @@ use crate::pluginaction::{
     call_args, scope_args, unmade, CallReply, Returns, ScopeRequest, ENTER, EXIT,
 };
 use crate::plugins::{ActionProvider, Plugins};
-use crate::plugintrigger::{spawn_framer, Pipe};
-
-/// The one call this wire makes: the trigger child's `call`, by the same name.
-const CALL: &str = "call";
+// The one call this wire makes is the trigger child's `call`, by the same name, so the
+// pipe gives it the same longer reply.
+use crate::plugintrigger::{spawn_framer, Pipe, CALL, MAX_CALL_REPLY};
 
 /// How long one call may take before afkd gives up on its child. A field rather than read at
 /// the call site, so the hang tests inject a short one.
@@ -358,7 +357,7 @@ impl Live {
             process_groups.deregister(pgid);
             return Err("its stdin could not be opened".to_owned());
         };
-        let (replies, framer) = spawn_framer(child.stdout.take());
+        let (replies, framer) = spawn_framer(child.stdout.take(), MAX_CALL_REPLY);
         let stderr = child.stderr.take();
         // `None` headless still drains, so the child never wedges on a full stderr pipe.
         let capture = ctx.captured_output.as_ref().map(|capture| {
@@ -427,6 +426,7 @@ mod tests {
     use afkd_engine::testutil::RecordingSink;
     use afkd_lang::{Entries, SettingsEntry, SettingsTree, SettingsValue};
 
+    use crate::pluginaction::MAX_KEY;
     use crate::plugins::Plugins;
     use crate::plugintrigger::{Precall, ReplyLine};
     use afkd_wire::proto::MAX_LINE;
@@ -798,7 +798,10 @@ mod tests {
             Naming(&'static [&'static str]),
         }
         let tmp = tempfile::tempdir().expect("tempdir");
-        let over_cap = "x".repeat(MAX_LINE + 16);
+        let over_cap = format!(
+            "head -c {} /dev/zero | tr '\\0' x; echo\n",
+            MAX_CALL_REPLY + 16
+        );
         let read_then = |rest: &str| Some(format!("#!/bin/sh\nIFS= read -r request\n{rest}"));
         let refusing = |reply: &str| Some(answering(&tmp.path().join("calls.jsonl"), reply));
         let answers = Duration::from_secs(5);
@@ -835,9 +838,9 @@ mod tests {
             ),
             (
                 "an over-cap reply",
-                read_then(&format!("printf '%s\\n' '{over_cap}'\n")),
+                read_then(&over_cap),
                 answers,
-                Says::Naming(&["with a line over"]),
+                Says::Naming(&["it answered `call` with a line over 8388608 bytes"]),
             ),
             (
                 "a hung plugin",
@@ -1236,6 +1239,12 @@ mod tests {
                 HANG,
                 "@acme/kanban.lock: it did not answer `enter` within 0.2s",
             ),
+            (
+                // Only a `call` reply runs past `MAX_LINE`.
+                "over the cap",
+                format!(r#"{{"ok":false,"error":"{}"}}"#, "x".repeat(MAX_LINE)).as_str(),
+                "@acme/kanban.lock: it answered `enter` with a line over 65536 bytes",
+            ),
         ] {
             let root = tmp.path().join(tag);
             std::fs::create_dir_all(&root).expect("mk a root per reply");
@@ -1431,6 +1440,174 @@ mod tests {
             assert_eq!((end.ok, end.error, end.made), (ok, error, made), "{tag}");
             assert_eq!(groups.tracked_groups(), 0, "{tag} left a group behind");
         }
+    }
+
+    /// `@acme/tracker`: `issues(team)` returns a list of its `Issue` handles.
+    const TRACKER: &str = "name = \"@acme/tracker\"\nversion = \"0.1.0\"\nproto = 2\n\
+                           shape = \"provider\"\nsource = \"https://example.com/afkd-tracker\"\n\
+                           exec = \"bot\"\n\n[[handle]]\nname = \"Issue\"\n\n  \
+                           [[handle.field]]\n  name = \"title\"\n  type = \"str\"\n\n\
+                           [[action]]\nname = \"issues\"\nreturns = \"list[Issue]\"\n\n  \
+                           [[action.param]]\n  name = \"team\"\n  type = \"str\"\n  \
+                           required = true\n";
+
+    #[test]
+    fn a_listing_action_gives_the_handles_its_child_answered() {
+        // Each handle crosses typed against the manifest: one that breaks it, or a `handles`
+        // that is no list of handles, is a false result naming it, and makes none.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let title = "デプロイ the staging box\nline two — 二行目";
+        let issue = |id: &str, key: &str, title: &str| Item {
+            id: id.into(),
+            key: key.into(),
+            fields: BTreeMap::from([("title".to_owned(), Some(text(title)))]),
+            plugin: "@acme/tracker".into(),
+            handle: "Issue".into(),
+        };
+        let rows = [
+            (
+                "two handles",
+                r#"{"ok":true,"handles":[{"id":"a1","key":"ENG-421","fields":{"title":"デプロイ the staging box\nline two — 二行目"}},{"id":"a2","fields":{"title":""}}]}"#,
+                (
+                    true,
+                    String::new(),
+                    Made::Handles(Some(vec![
+                        issue("a1", "ENG-421", title),
+                        issue("a2", "a2", ""),
+                    ])),
+                ),
+            ),
+            (
+                "no handles",
+                r#"{"ok":true,"handles":[]}"#,
+                (true, String::new(), Made::Handles(Some(Vec::new()))),
+            ),
+            (
+                "an empty id",
+                r#"{"ok":true,"handles":[{"id":"a1"},{"id":""}]}"#,
+                (
+                    false,
+                    format!(
+                        "it answered `issues` with `handles[1]` whose `id` is empty or longer \
+                         than {MAX_KEY} characters"
+                    ),
+                    Made::Handles(None),
+                ),
+            ),
+            (
+                "a refusal",
+                r#"{"ok":false,"error":"team not found — 見つからない"}"#,
+                (
+                    false,
+                    "team not found — 見つからない".to_owned(),
+                    Made::Handles(None),
+                ),
+            ),
+            (
+                "a handle for a list",
+                r#"{"ok":true,"handles":{"id":"a1"}}"#,
+                (
+                    false,
+                    "it wrote a malformed `call` reply: invalid type: map, expected a sequence \
+                     at line 1 column 21"
+                        .to_owned(),
+                    Made::Handles(None),
+                ),
+            ),
+        ];
+        for (tag, reply, (ok, error, made)) in rows {
+            let root = tmp.path().join(tag);
+            std::fs::create_dir_all(&root).expect("mk a root per row");
+            let seen = root.join("calls.jsonl");
+            let providers = installed_of(&root, "@acme/tracker", TRACKER, &answering(&seen, reply));
+            let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
+            let end = adapter
+                .call(
+                    "@acme/tracker",
+                    "issues",
+                    vec![(None, text("ENG"))],
+                    &ctx(&root),
+                )
+                .unwrap_or_else(|fault| panic!("{tag}: a result, not a fault: {fault}"));
+            assert_eq!((end.ok, end.error, end.made), (ok, error, made), "{tag}");
+            assert_eq!(groups.tracked_groups(), 0, "{tag} left a group behind");
+        }
+    }
+
+    #[test]
+    fn a_call_reply_is_read_to_its_cap_and_no_further() {
+        // A page of 250 issues with their titles runs past 2 MiB and is read whole. The cap
+        // counts the newline, so a valid reply one byte short of `MAX_CALL_REPLY` is read
+        // and one at it is a false result naming the cap.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let title = |i: usize| format!("課題 {i} — {}", "デプロイ ✓ \"q\"\n".repeat(500));
+        let page = serde_json::json!({
+            "ok": true,
+            "handles": (0..250)
+                .map(|i| serde_json::json!({"id": format!("a{i}"), "fields": {"title": title(i)}}))
+                .collect::<Vec<_>>(),
+        })
+        .to_string();
+        assert!(page.len() > 2 * 1024 * 1024, "{} bytes", page.len());
+        // One issue whose title pads the reply to `len` bytes.
+        let frame = r#"{"ok":true,"handles":[{"id":"a1","fields":{"title":""}}]}"#;
+        let padded = |len: usize| {
+            let pad = "x".repeat(len - frame.len());
+            frame.replace(r#""title":"""#, &format!(r#""title":"{pad}""#))
+        };
+        // `issues("ENG")` against a child that answers with `reply` from a file.
+        let issues = |tag: &str, reply: &str| {
+            let root = tmp.path().join(tag);
+            std::fs::create_dir_all(&root).expect("mk a root per reply");
+            let answer = root.join("reply.json");
+            std::fs::write(&answer, format!("{reply}\n")).expect("write the reply");
+            let body = format!(
+                "#!/bin/sh\nIFS= read -r request\ncat '{}'\n",
+                answer.display()
+            );
+            let providers = installed_of(&root, "@acme/tracker", TRACKER, &body);
+            let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
+            let end = adapter
+                .call(
+                    "@acme/tracker",
+                    "issues",
+                    vec![(None, text("ENG"))],
+                    &ctx(&root),
+                )
+                .unwrap_or_else(|fault| panic!("{tag}: a result, not a fault: {fault}"));
+            assert_eq!(groups.tracked_groups(), 0, "{tag} left a group behind");
+            end
+        };
+        let titles = |end: ActionEnd| match end.made {
+            Made::Handles(Some(items)) => items
+                .into_iter()
+                .map(|item| match item.fields.get("title") {
+                    Some(Some(Value::Str(title))) => title.clone(),
+                    other => panic!("an issue with no title: {other:?}"),
+                })
+                .collect::<Vec<_>>(),
+            made => panic!("an ok listing makes its handles: {made:?}"),
+        };
+
+        let read = issues("a page", &page);
+        assert_eq!((read.ok, read.error.as_str()), (true, ""));
+        let read = titles(read);
+        assert_eq!(read.len(), 250);
+        assert_eq!(read[249], title(249));
+
+        let under = issues("one byte short", &padded(MAX_CALL_REPLY - 1));
+        assert_eq!((under.ok, under.error.as_str()), (true, ""));
+        assert_eq!(titles(under)[0].len(), MAX_CALL_REPLY - 1 - frame.len());
+
+        let at = issues("at the cap", &padded(MAX_CALL_REPLY));
+        assert_eq!(
+            (at.ok, at.error.as_str(), at.made),
+            (
+                false,
+                "it answered `call` with a line over 8388608 bytes",
+                Made::Handles(None)
+            )
+        );
     }
 
     /// The one-in-one-out rule, as the value it is decided through: a line already

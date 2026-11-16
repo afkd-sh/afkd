@@ -1,0 +1,42 @@
+// case: check
+// spec: 16.3, 5.4, 7.12
+// `@test/linear` declares `issues(ws: str, state: str)` with `returns = "list[Issue]"`, so
+// its call gives a `result[list[linear.Issue], linear.Error]`, read with `match` or `??`.
+// Each element is a `linear.Issue`, whose fields read and which passes to an action that
+// takes one, in a later parameter than a value: `update(ws, issue, title)`. `comments`
+// gives a list of the other handle type, and `comment` takes an `Issue` and, by name, the
+// `Comment` it replies to.
+import "afkd"; import "svc:interval"
+import "@test/linear"
+
+WS :: "lin_api_ws — 東京"
+
+todo :: proc(state: str) -> result[list[linear.Issue], linear.Error] {
+  linear.issues(WS, state)
+}
+
+triage :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    match linear.issues(WS, "Todo — 未着手") {
+      .ok(issues) => {
+        for issue in issues {
+          _ = linear.update(WS, issue, "#{issue.title} ✓")
+        }
+      }
+      .err(e) => fail("linear.issues: #{e.message}")
+    }
+    open: list[linear.Issue] = todo("In Progress") ?? [ ]
+    if len(open) > 1 {
+      _ = linear.move_to(WS, open[1], "Todo", after=open[0])
+    }
+    for issue in open {
+      first := linear.comment(WS, issue, "first\nline two — 二行目") ?? fail("no comment on #{issue.key}")
+      _ = linear.comment(WS, issue, "re — 返信", reply_to=first)
+      thread: list[linear.Comment] = linear.comments(WS, issue) ?? [ ]
+      for c in thread {
+        if c.body == "" { fail("#{issue.state}: an empty comment #{c.id}") }
+      }
+    }
+  }
+}

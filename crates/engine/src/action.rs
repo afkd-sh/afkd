@@ -3,8 +3,8 @@
 //! [`PluginActions`] on the context goes over that running child; every other one goes
 //! through the interpreter's [`PluginCalls`], which starts the plugin for that one call
 //! or scope. An action's call gives its `<leaf>.Error?`, or, for an action whose manifest
-//! names what it `returns`, the handle or the value it [`Made`]. Also [`PostRun`], the facts a
-//! post-run hook's `outcome` is made of.
+//! names what it `returns`, the handle, the list of handles or the value it [`Made`]. Also
+//! [`PostRun`], the facts a post-run hook's `outcome` is made of.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,6 +39,9 @@ pub enum Made {
     /// The action returns a handle: the call gives `.ok` of the handle the plugin made, or
     /// `.err` of its `<leaf>.Error`. `Some` only when the call was ok.
     Handle(Option<Item>),
+    /// The action returns a list of handles: the call gives `.ok` of the handles the plugin
+    /// made, in its order, or `.err` of its `<leaf>.Error`. `Some` only when the call was ok.
+    Handles(Option<Vec<Item>>),
     /// The action returns a value of one of the plugin's enums or structs, or a list or map
     /// of them: the call gives `.ok` of the value the plugin answered, or `.err` of its
     /// `<leaf>.Error`. `Some` only when the call was ok.

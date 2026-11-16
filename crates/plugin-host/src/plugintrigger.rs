@@ -93,7 +93,11 @@ const ATTEMPT_FAILED: &str = "attempt_failed";
 const CLASSIFY: &str = "classify";
 
 /// A plugin action, answered by every proto 2 plugin, so sent without being listed.
-const CALL: &str = "call";
+pub(crate) const CALL: &str = "call";
+
+/// The longest reply a `call` request takes, with its newline, so that a page of handles
+/// with their fields fits; every other line keeps [`MAX_LINE`].
+pub const MAX_CALL_REPLY: usize = 8 * 1024 * 1024;
 
 /// How long one call may take; a [`PluginSpine`] field, so the hang test injects a short one.
 const CALL_DEADLINE: Duration = Duration::from_secs(60);
@@ -713,7 +717,7 @@ enum Restart {
 /// the framing cannot drift.
 #[derive(Debug)]
 pub enum ReplyLine {
-    /// A complete line, under the [`MAX_LINE`] cap.
+    /// A complete line, under the framer's cap.
     Line(String),
     /// The cap was reached with no newline; the reader discarded through the next one, so
     /// the next frame starts on a real boundary.
@@ -742,16 +746,17 @@ pub(crate) struct Pipe {
     pub(crate) reap_grace: Duration,
 }
 
-/// The framer thread over a child's stdout, bounded at one: a child writing with no call
-/// outstanding parks its reader rather than growing a buffer for days.
+/// The framer thread over a child's stdout, each line through `cap`, bounded at one: a child
+/// writing with no call outstanding parks its reader rather than growing a buffer for days.
 #[must_use]
 pub fn spawn_framer(
     stdout: Option<std::process::ChildStdout>,
+    cap: usize,
 ) -> (mpsc::Receiver<ReplyLine>, JoinHandle<()>) {
     let (tx, replies) = mpsc::sync_channel::<ReplyLine>(1);
     let framer = thread::spawn(move || {
         if let Some(out) = stdout {
-            frame_replies(BufReader::new(out), &tx);
+            frame_replies(BufReader::new(out), cap, &tx);
         }
     });
     (replies, framer)
@@ -799,6 +804,8 @@ impl Pipe {
     /// Writes one call line and reads its reply, strictly one in, one out. The child is
     /// long-lived, so a stray line would leave every later call reading the previous reply,
     /// and a stale `fire` would re-run a finished unit; a waiting line ends the wire instead.
+    /// A `call` reply may run to [`MAX_CALL_REPLY`] and every other to [`MAX_LINE`], though
+    /// the framer reads each as far as the longer.
     pub(crate) fn call(
         &mut self,
         call: &str,
@@ -815,11 +822,21 @@ impl Pipe {
         let _ = self.stdin.write_all(line.as_bytes());
         let _ = self.stdin.write_all(b"\n");
         let _ = self.stdin.flush();
+        let cap = if call == CALL {
+            MAX_CALL_REPLY
+        } else {
+            MAX_LINE
+        };
+        let over_cap =
+            || CallFailure::Broken(format!("it answered `{call}` with a line over {cap} bytes"));
         match self.replies.recv_timeout(deadline) {
+            Ok(ReplyLine::Line(reply))
+                if reply.strip_suffix('\n').unwrap_or(&reply).len() >= cap =>
+            {
+                Err(over_cap())
+            }
             Ok(ReplyLine::Line(reply)) => Ok(reply),
-            Ok(ReplyLine::OverCap) => Err(CallFailure::Broken(format!(
-                "it answered `{call}` with a line over {MAX_LINE} bytes"
-            ))),
+            Ok(ReplyLine::OverCap) => Err(over_cap()),
             Err(mpsc::RecvTimeoutError::Timeout) => Err(CallFailure::Missed(format!(
                 "it did not answer `{call}` within {}s",
                 deadline.as_secs_f64()
@@ -993,7 +1010,7 @@ impl Wire {
             self.process_groups.deregister(pgid);
             return Err("its stdin could not be opened".to_owned());
         };
-        let (replies, framer) = spawn_framer(child.stdout.take());
+        let (replies, framer) = spawn_framer(child.stdout.take(), MAX_CALL_REPLY);
         let stderr = child.stderr.take();
         // Streamed, not accumulated: this child lives for the arming, days.
         let prefix = source_prefix(&[], &self.plugin, LogStream::Stderr);
@@ -1964,20 +1981,24 @@ impl Trigger for PluginTrigger {
     }
 }
 
-/// Frames the child's stdout into [`ReplyLine`]s, each through a [`MAX_LINE`] cap. Past the
-/// cap the rest is discarded through the next newline, so the next call reads a real reply.
-pub(crate) fn frame_replies(mut reader: impl BufRead, tx: &mpsc::SyncSender<ReplyLine>) {
+/// Frames the child's stdout into [`ReplyLine`]s, each through a `cap`. Past the cap the rest
+/// is discarded through the next newline, so the next call reads a real reply.
+pub(crate) fn frame_replies(
+    mut reader: impl BufRead,
+    cap: usize,
+    tx: &mpsc::SyncSender<ReplyLine>,
+) {
     loop {
         let mut line = Vec::new();
         let Ok(read) =
-            std::io::Read::take(reader.by_ref(), MAX_LINE as u64).read_until(b'\n', &mut line)
+            std::io::Read::take(reader.by_ref(), cap as u64).read_until(b'\n', &mut line)
         else {
             return;
         };
         if read == 0 {
             return;
         }
-        let item = if read == MAX_LINE && line.last() != Some(&b'\n') {
+        let item = if read == cap && line.last() != Some(&b'\n') {
             if !discard_to_newline(&mut reader) {
                 // EOF inside the over-cap line: nothing left to resynchronise for.
                 let _ = tx.send(ReplyLine::OverCap);
@@ -2459,7 +2480,9 @@ main = true
             let manifest = crate::testutil::manifest_v2::kanban_fixture(name)
                 .replace("exec = \"afkd-kanban\"", "exec = \"bot\"")
                 + "\n[[action]]\nname = \"create\"\nreturns = \"Card\"\n\n  [[action.param]]\n  \
-                   name = \"title\"\n  type = \"str\"\n  required = true\n";
+                   name = \"title\"\n  type = \"str\"\n  required = true\n\
+                   \n[[action]]\nname = \"cards\"\nreturns = \"list[Card]\"\n\n  \
+                   [[action.param]]\n  name = \"list\"\n  type = \"str\"\n  required = true\n";
             std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), manifest)
                 .expect("manifest");
             let exec = dir.join("bot");
@@ -4052,7 +4075,7 @@ main = true
         wire.push_str("{\"fire\":false}\n");
         wire.push_str("{\"fire\":true}\n");
         let (tx, rx) = mpsc::sync_channel(8);
-        frame_replies(Cursor::new(wire.into_bytes()), &tx);
+        frame_replies(Cursor::new(wire.into_bytes()), MAX_LINE, &tx);
         drop(tx);
 
         let framed: Vec<ReplyLine> = rx.into_iter().collect();
@@ -4067,7 +4090,7 @@ main = true
         // A final line with no trailing newline is still a line: a plugin that answers and
         // exits without one has answered.
         let (tx, rx) = mpsc::sync_channel(8);
-        frame_replies(Cursor::new(b"{\"ok\":true}".to_vec()), &tx);
+        frame_replies(Cursor::new(b"{\"ok\":true}".to_vec()), MAX_LINE, &tx);
         drop(tx);
         let framed: Vec<ReplyLine> = rx.into_iter().collect();
         assert!(matches!(&framed[..], [ReplyLine::Line(l)] if l == "{\"ok\":true}"));
@@ -5602,6 +5625,142 @@ main = true
             plugin.calls_named("call")[0],
             serde_json::json!({"call": "call", "action": "create", "args": {"title": title}})
         );
+    }
+
+    #[test]
+    fn a_listing_actions_handles_are_typed_and_a_malformed_one_latches_the_wire() {
+        let title = "カード ✓ — \"q\" `$(id)`\nsecond line";
+        let list = "Todo — 未着手";
+        let listed = serde_json::json!({
+            "ok": true,
+            "handles": [
+                {"id": "9", "key": "kanban:9", "fields": {"title": title, "url": null}},
+                {"id": "10", "key": "kanban:10", "fields": {"title": ""}},
+            ],
+        })
+        .to_string();
+        let malformed = serde_json::json!({
+            "ok": true,
+            "handles": [
+                {"id": "9", "key": "kanban:9", "fields": {"title": title}},
+                {"id": "10", "fields": {"title": 42}},
+            ],
+        })
+        .to_string();
+        let plugin = Plugin::kanban(
+            &[],
+            &[(
+                "call",
+                &[
+                    &listed,
+                    r#"{"ok":true,"handles":[]}"#,
+                    r#"{"ok":false,"error":"the board is archived — 保管済み","handles":[]}"#,
+                    &malformed,
+                ],
+            )],
+        );
+        let armed = Armed::new(&plugin, Vec::new());
+        armed.idle_beat();
+        let wire = &armed.trigger.inner.units().wire;
+        let cards = || {
+            wire.action("cards", vec![(None, text(list))])
+                .expect("the call binds")
+        };
+
+        // Each handle is built as a handed-over unit's is, in the plugin's order.
+        let end = cards();
+        assert_eq!((end.ok, end.error.as_str()), (true, ""));
+        let Made::Handles(Some(items)) = end.made else {
+            panic!("an ok listing call makes its handles: {:?}", end.made);
+        };
+        assert_eq!(
+            items.into_iter().map(Payload::Item).collect::<Vec<_>>(),
+            [
+                item_of(
+                    "@acme/kanban",
+                    "kanban:9",
+                    [("title", Some(text(title))), ("url", None)]
+                ),
+                item_of(
+                    "@acme/kanban",
+                    "kanban:10",
+                    [("title", Some(text(""))), ("url", None)]
+                ),
+            ]
+        );
+        let empty = cards();
+        assert_eq!(
+            (empty.ok, empty.made),
+            (true, Made::Handles(Some(Vec::new())))
+        );
+        let refused = cards();
+        assert_eq!(
+            (refused.ok, refused.error.as_str(), refused.made),
+            (
+                false,
+                "the board is archived — 保管済み",
+                Made::Handles(None)
+            )
+        );
+        // A refusal leaves the wire in step.
+        armed.idle_beat();
+
+        // One element that breaks the manifest makes the whole reply malformed.
+        let broken = cards();
+        let problem = "it answered `cards` with `handles[1]` whose field `title` is 42, and its \
+                       manifest declares it str";
+        assert_eq!((broken.ok, broken.made), (false, Made::Handles(None)));
+        assert!(broken.error.contains(problem), "{}", broken.error);
+        let Err(fault) = armed.beat() else {
+            panic!("a latched wire faults the next beat");
+        };
+        assert!(fault.contains(problem), "{fault}");
+        assert_eq!(
+            plugin.calls_named("call")[0],
+            serde_json::json!({"call": "call", "action": "cards", "args": {"list": list}})
+        );
+    }
+
+    #[test]
+    fn a_call_reply_past_the_line_cap_is_read_whole() {
+        // A page of 250 cards with their titles runs past 2 MiB: a `call` reply is read to
+        // `MAX_CALL_REPLY`, where every other line stops at `MAX_LINE`.
+        let title = |i: usize| format!("カード {i} — {}", "看板 ✓ \"q\"\n".repeat(600));
+        let page = serde_json::json!({
+            "ok": true,
+            "handles": (0..250)
+                .map(|i| serde_json::json!({
+                    "id": i.to_string(),
+                    "key": format!("kanban:{i}"),
+                    "fields": {"title": title(i)},
+                }))
+                .collect::<Vec<_>>(),
+        })
+        .to_string();
+        assert!(page.len() > 2 * 1024 * 1024, "{} bytes", page.len());
+        let plugin = Plugin::kanban(&[], &[("call", &[&page])]);
+        let armed = Armed::new(&plugin, Vec::new());
+        armed.idle_beat();
+        let wire = &armed.trigger.inner.units().wire;
+
+        let end = wire
+            .action("cards", vec![(None, text("Todo"))])
+            .expect("the call binds");
+        assert_eq!((end.ok, end.error.as_str()), (true, ""));
+        let Made::Handles(Some(items)) = end.made else {
+            panic!("the page makes its handles: {:?}", end.made);
+        };
+        assert_eq!(items.len(), 250);
+        assert_eq!(
+            Payload::Item(items[249].clone()),
+            item_of(
+                "@acme/kanban",
+                "kanban:249",
+                [("title", Some(text(&title(249)))), ("url", None)]
+            )
+        );
+        // The wire is still in step.
+        armed.idle_beat();
     }
 
     #[test]

@@ -1,0 +1,24 @@
+// case: check
+// spec: 16.3, 8.1
+// A handle parameter sits anywhere a parameter may: after a value that is no handle, as
+// `update(ws, issue, title)` takes it, twice in one call, as `add_relation` relates one
+// issue to another, and named-only, as `move_to`'s optional `after`, which a call may leave
+// out.
+import "afkd"; import "svc:interval"
+import "@test/linear"
+
+WS :: "lin_api_ws"
+
+order :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    issues := linear.issues(WS, "Todo") ?? fail("no issues")
+    if len(issues) < 2 { return }
+    lead := issues[0]
+    other := issues[1]
+    _ = linear.update(WS, lead, "#{lead.title} — 先頭")
+    _ = linear.add_relation(WS, other, .blocked_by, lead)
+    _ = linear.move_to(WS, other, "Todo", after=lead)
+    _ = linear.move_to(WS, lead, "In Progress")
+  }
+}

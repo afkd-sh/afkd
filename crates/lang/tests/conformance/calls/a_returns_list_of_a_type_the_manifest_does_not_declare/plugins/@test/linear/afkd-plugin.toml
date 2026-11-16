@@ -1,0 +1,141 @@
+# `@test/linear` with its `issues` returning `list[Isue]`, a list of a type it does not declare.
+name = "@test/linear"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-linear"
+
+[[handle]]
+name = "Issue"
+
+  [[handle.field]]
+  name = "title"
+  type = "str"
+
+  [[handle.field]]
+  name = "state"
+  type = "str"
+
+[[handle]]
+name = "Comment"
+
+  [[handle.field]]
+  name = "body"
+  type = "str"
+
+[[action]]
+name = "issues"
+returns = "list[Isue]"
+
+  [[action.param]]
+  name = "ws"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "state"
+  type = "str"
+  required = true
+
+[[action]]
+name = "comments"
+returns = "list[Comment]"
+
+  [[action.param]]
+  name = "ws"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+[[action]]
+name = "update"
+
+  [[action.param]]
+  name = "ws"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+  [[action.param]]
+  name = "title"
+  type = "str"
+  required = true
+
+[[action]]
+name = "add_relation"
+
+  [[action.param]]
+  name = "ws"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+  [[action.param]]
+  name = "relation"
+  type = "enum"
+  values = ["blocks", "blocked_by", "related"]
+  required = true
+
+  [[action.param]]
+  name = "other"
+  type = "Issue"
+  required = true
+
+[[action]]
+name = "move_to"
+
+  [[action.param]]
+  name = "ws"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+  [[action.param]]
+  name = "state"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "after"
+  type = "Issue"
+  named_only = true
+
+[[action]]
+name = "comment"
+returns = "Comment"
+
+  [[action.param]]
+  name = "ws"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+  [[action.param]]
+  name = "body"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "reply_to"
+  type = "Comment"
+  named_only = true

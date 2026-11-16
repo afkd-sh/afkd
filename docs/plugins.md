@@ -421,7 +421,7 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo~hi` range), `required = true` or a `default` |
 | `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
 | `[[kind.reply]]` | a worker's reply field beyond `value`, `duration` and `error`, and never `ok` or `text`: `name` and `type` |
-| `[[action]]` | `name`, which install refuses when it is a call afkd makes under the leaf: `session`, which makes a session, or `agent` or `<kind>_agent` for a worker kind, which make agents; optionally `returns`, the name of a handle type it declares, for an action that [gives back the item it made](#an-action-that-returns-a-handle), or one of its enums or structs, a `list` of either or a `map` of an enum, for one that [answers with a value](#a-value-an-action-returns); and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
+| `[[action]]` | `name`, which install refuses when it is a call afkd makes under the leaf: `session`, which makes a session, or `agent` or `<kind>_agent` for a worker kind, which make agents; optionally `returns`, the name of a handle type it declares, for an action that [gives back the item it made](#an-action-that-returns-a-handle), or `list[<Type>]` of one, for an action that [gives back many](#an-action-that-returns-a-list-of-handles), or one of its enums or structs, a `list` of either or a `map` of an enum, for one that [answers with a value](#a-value-an-action-returns); and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
 | `[[withable]]` | `name`, refused as an action's is, and its `[[withable.param]]`s, as an action's; never a `returns` |
 | `[config]` | a companion's or a provider's config file: its `[[config.setting]]`s, a kind setting's keys |
 
@@ -479,12 +479,14 @@ the same values.
 fields, passes them and compares them, and never builds one. Every handle has `id`, the
 plugin's own id for the item, and `key`, afkd's claim key for it, both strings; a
 `[[handle.field]]` declares one more, which your plugin sends in the unit's
-[`fields`](#the-unit-you-hand-over). An action or withable that acts on an item takes its
-handle as its first parameter, positional and `required`, with no `default`:
-`kanban.move_to(card, "Review", at=.top)` acts on the card passed, never on an implied
-current one, and passing another handle type is a load error. An action that names a handle
-type as its `returns` hands back one it made, of the same type your triggers hand over
-([An action that returns a handle](#an-action-that-returns-a-handle)).
+[`fields`](#the-unit-you-hand-over). An action or withable takes each handle it acts on as
+an argument, in any parameter, positional or named-only, of any handle type the manifest
+declares, with no `default` or `values`: `kanban.move_to(card, "Review", at=.top)` acts on
+the card passed, never on an implied current one, and passing another handle type is a load
+error. An action that names a handle type as its `returns` hands back one it made, of the
+same type your triggers hand over, and one that names `list[<Type>]` hands back many
+([An action that returns a handle](#an-action-that-returns-a-handle),
+[a list of handles](#an-action-that-returns-a-list-of-handles)).
 
 ### What install refuses
 
@@ -523,9 +525,12 @@ anything is placed, and names the rule.
   included:
   ``declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``.
   A plugin that declares enums or structs gets every type it declares in the tail. A
-  `returns` on a `[[withable]]` is refused too, since a withable gives an `afkd.Scope`.
-- **A handle parameter that is not the item the call acts on**: not its call's first,
-  `named_only`, not `required`, or with a `default` or `values`.
+  `list[…]` of anything but a declared handle type, enum or struct is refused the same way:
+  ``declares action `issues` returning `list[Isue]`, a list of a type plugin @local/tracker does not declare; its handle types are Issue``.
+  A `returns` on a `[[withable]]` is refused too, since a withable gives an `afkd.Scope`.
+- **A handle parameter with a `default` or `values`**: its argument is a handle the config
+  passes. A positional one is `required`, as every positional parameter without a `default`
+  is.
 - **A handle field `id` or `key`**, which every handle has.
 - **A handle type, enum or struct named `Error`**: afkd provides `<leaf>.Error` for every
   provider, the type its actions' failures have, so a config always reads `inbox.Error` as
@@ -1032,7 +1037,9 @@ An action returns a result of your plugin's error type, `result[nil, <leaf>.Erro
 `.ok(nil)` when the action was done, else `.err` of an error whose `message` is your reason.
 An action that names a handle type as its `returns` gives back what it made instead, as a
 `result[<leaf>.<Handle>, <leaf>.Error]`
-([An action that returns a handle](#an-action-that-returns-a-handle)). Your plugin does the work, with its own API and its
+([An action that returns a handle](#an-action-that-returns-a-handle)), and one that names a
+list of one gives a `result[list[<leaf>.<Handle>], <leaf>.Error]`
+([An action that returns a list of handles](#an-action-that-returns-a-list-of-handles)). Your plugin does the work, with its own API and its
 own credentials, and afkd never retries it: your implementation owns its retries.
 
 Owning them means retrying **after** you answer, not inside the call: afkd waits 60 seconds
@@ -1102,12 +1109,15 @@ answers it.
   `map` an object, and one of your structs an object holding every field, a field the config
   left out its `default` — so `labels`, written `labels=[ "triaged" ]`, is an array.
 - **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
-  the unit your `poll` returned. The request has no `key` of its own, so act on the handle
-  in `args` — a hook may pass another item than the one its run claimed.
+  the unit your `poll` returned, or of a handle an action of yours returned. It crosses so
+  in any parameter, and an absent named-only one is left out of `args`. The request has no
+  `key` of its own, so act on the handles in `args` — a hook may pass another item than the
+  one its run claimed.
 - **Your reply is the call's result**: `.ok(nil)` when `ok`, else `.err` of an error whose
   `message` is your `error`, or `the plugin refused the action` when you send none. A
-  returning action's ok reply also carries the `handle` it made, or the `value` it answers,
-  and is the call's `.ok` ([An action that returns a handle](#an-action-that-returns-a-handle),
+  returning action's ok reply also carries the `handle` it made, the `handles`, or the
+  `value` it answers, and is the call's `.ok`
+  ([An action that returns a handle](#an-action-that-returns-a-handle),
   [A value an action returns](#a-value-an-action-returns)).
 
 ### A child for one call
@@ -1346,6 +1356,304 @@ deploys :: service(telegram) {
 
 The message the service was passed and the reply it sent are both a `telegram.Message`, so
 `react` takes the one and `edit` the other.
+
+### An action that returns a list of handles
+
+An action that reads many items at once, such as the issues in a state, hands them back as a
+list. Name the handle type with `list[…]` as the action's `returns`. This plugin's `issues`
+returns the `Issue`s of one state, and `comment` takes one:
+
+<!-- example: listing-manifest -->
+```toml
+name = "tracker"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/example/afkd-tracker"
+exec = "afkd-tracker"
+
+[[handle]]
+name = "Issue"
+field = [ { name = "title", type = "str" }, { name = "state", type = "str" } ]
+
+[[action]]
+name = "issues"
+returns = "list[Issue]"
+
+  [[action.param]]
+  name = "team"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "state"
+  type = "str"
+  required = true
+
+[[action]]
+name = "comment"
+
+  [[action.param]]
+  name = "team"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+  [[action.param]]
+  name = "body"
+  type = "str"
+  required = true
+```
+
+`tracker.issues(team, state)` then returns a `result[list[tracker.Issue], tracker.Error]`:
+`.ok` of the issues your plugin read, in your order, `.err` of your refusal. The plugin
+declares no trigger kind, so every call is [a child for one call](#a-child-for-one-call).
+
+Your ok reply carries the list as `handles`, an array of handles each written as a
+returning action's [`handle`](#an-action-that-returns-a-handle) is. Here a config reads the
+issues in Todo and comments on each:
+
+<!-- example: listing-transcript -->
+```text
+→ {"call":"call","proto":2,"action":"issues","args":{"team":"ENG","state":"Todo"},"settings":{}}
+← {"ok":true,"handles":[{"id":"ENG-421","key":"tracker:ENG-421","fields":{"title":"デプロイ the staging box","state":"Todo"}},{"id":"ENG-430","key":"tracker:ENG-430","fields":{"title":"flaky login test — 再試行","state":"Todo"}}]}
+
+→ {"call":"call","proto":2,"action":"comment","args":{"team":"ENG","issue":{"id":"ENG-421","key":"tracker:ENG-421"},"body":"デプロイ the staging box: queued for triage"},"settings":{}}
+← {"ok":true}
+
+→ {"call":"call","proto":2,"action":"comment","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"body":"flaky login test — 再試行: queued for triage"},"settings":{}}
+← {"ok":true}
+```
+
+- **`handles` is the items you read**, each held to the rules a `handle` is: an `id`, a
+  `key` that defaults to it, and `fields` of the types the `[[handle.field]]`s declare. An
+  empty array is an empty list.
+- **One element that breaks the manifest makes the whole reply malformed**: an ok reply
+  with no `handles`, or one whose element has a field its type does not declare, a value of
+  another type, or an empty `id`. The fault names the element by its place,
+  ``it answered `issues` with `handles[1]` whose field `title` is 42, and its manifest declares it str``.
+- **A refusal reads nothing.** `{"ok":false,"error":…}` is the call's `.err`, and a
+  `handles` beside it is ignored.
+- **A reply may run to 8 MiB**, so a page of a few hundred issues with their fields fits in
+  one call. Page a longer listing with a parameter of your own.
+
+The config reads the list once an hour and hands each issue it holds to `comment`:
+
+<!-- example: listing-config -->
+```conf
+import "svc:interval"
+import "@local/tracker"
+
+TEAM :: "ENG"
+
+triage :: service(interval) {
+  every 1h
+
+  on_run proc(run) {
+    match tracker.issues(TEAM, "Todo") {
+      .ok(issues) => {
+        for issue in issues {
+          match tracker.comment(TEAM, issue, "#{issue.title}: queued for triage") {
+            .ok(_) => { }
+            .err(commented) => fail("tracker.comment: #{commented.message}")
+          }
+        }
+      }
+      .err(e) => fail("tracker.issues: #{e.message}")
+    }
+  }
+}
+```
+
+Each `issue` is a `tracker.Issue`, so `#{issue.title}` reads the title your reply sent, and
+the issue crosses back to `comment` as `{"id":…,"key":…}`. A refused `comment` fails the run
+at that issue, and the issues after it get no comment.
+
+### A handle in any parameter
+
+An action may take a handle in any of its parameters: after a value that is no handle,
+such as a team, a second one to relate the first to, or a named-only one a call may leave
+out. This manifest is the one above with two actions more, `relate`, which
+takes two `Issue`s, and `move_to`, which takes an optional `after`:
+
+<!-- example: handles-manifest -->
+```toml
+name = "tracker"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/example/afkd-tracker"
+exec = "afkd-tracker"
+
+[[handle]]
+name = "Issue"
+field = [ { name = "title", type = "str" }, { name = "state", type = "str" } ]
+
+[[action]]
+name = "issues"
+returns = "list[Issue]"
+
+  [[action.param]]
+  name = "team"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "state"
+  type = "str"
+  required = true
+
+[[action]]
+name = "comment"
+
+  [[action.param]]
+  name = "team"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+  [[action.param]]
+  name = "body"
+  type = "str"
+  required = true
+
+[[action]]
+name = "relate"
+
+  [[action.param]]
+  name = "team"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+  [[action.param]]
+  name = "relation"
+  type = "enum"
+  values = [ "blocks", "blocked_by" ]
+  required = true
+
+  [[action.param]]
+  name = "other"
+  type = "Issue"
+  required = true
+
+[[action]]
+name = "move_to"
+
+  [[action.param]]
+  name = "team"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+  [[action.param]]
+  name = "state"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "after"
+  type = "Issue"
+  named_only = true
+```
+
+A handle parameter follows a parameter's usual rules, but takes no `default` or `values`:
+a positional one is `required`, a named-only one may be optional, and positionals come
+before named-only ones. Here a config makes the first issue in Todo the lead, moves it to
+Next, and orders every other issue after it, each blocked by the lead:
+
+<!-- example: handles-transcript -->
+```text
+→ {"call":"call","proto":2,"action":"issues","args":{"team":"ENG","state":"Todo"},"settings":{}}
+← {"ok":true,"handles":[{"id":"ENG-421","key":"tracker:ENG-421","fields":{"title":"デプロイ the staging box","state":"Todo"}},{"id":"ENG-430","key":"tracker:ENG-430","fields":{"title":"flaky login test — 再試行","state":"Todo"}}]}
+
+→ {"call":"call","proto":2,"action":"move_to","args":{"team":"ENG","issue":{"id":"ENG-421","key":"tracker:ENG-421"},"state":"Next"},"settings":{}}
+← {"ok":true}
+
+→ {"call":"call","proto":2,"action":"relate","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"relation":"blocked_by","other":{"id":"ENG-421","key":"tracker:ENG-421"}},"settings":{}}
+← {"ok":true}
+
+→ {"call":"call","proto":2,"action":"move_to","args":{"team":"ENG","issue":{"id":"ENG-430","key":"tracker:ENG-430"},"state":"Next","after":{"id":"ENG-421","key":"tracker:ENG-421"}},"settings":{}}
+← {"ok":true}
+```
+
+- **Every handle crosses as `{"id":…,"key":…}`**, whichever parameter takes it, so `relate`
+  is sent both issues and acts on them both.
+- **An absent named-only handle is left out of `args`**: the lead's `move_to` passes no
+  `after`, and its request has no `after` key, as an absent parameter with no default has
+  none.
+- **A handle of another type is a load error**, as any argument of the wrong type is: the
+  config is refused before any request is sent.
+
+The config:
+
+<!-- example: handles-config -->
+```conf
+import "svc:interval"
+import "@local/tracker"
+
+TEAM :: "ENG"
+
+order :: service(interval) {
+  every 1h
+
+  on_run proc(run) {
+    match tracker.issues(TEAM, "Todo") {
+      .ok(issues) => {
+        if len(issues) < 2 { return }
+        lead := issues[0]
+        match tracker.move_to(TEAM, lead, "Next") {
+          .ok(_) => { }
+          .err(moved) => fail("tracker.move_to: #{moved.message}")
+        }
+        for issue in slice(issues, 1) {
+          match tracker.relate(TEAM, issue, .blocked_by, lead) {
+            .ok(_) => { }
+            .err(related) => fail("tracker.relate: #{related.message}")
+          }
+          match tracker.move_to(TEAM, issue, "Next", after=lead) {
+            .ok(_) => { }
+            .err(moved) => fail("tracker.move_to: #{moved.message}")
+          }
+        }
+      }
+      .err(e) => fail("tracker.issues: #{e.message}")
+    }
+  }
+}
+```
+
+`issues[0]` is a `tracker.Issue` like any element, so it passes to `move_to` as its `issue`,
+to `relate` as its `other`, and to `move_to` again by name, as `after`.
+
+The handle parameters of one action may be of different types. A tracker with a `Comment`
+handle beside its `Issue` can declare a `comment` that returns the `Comment` it posted and
+takes the `Issue` it posts on, a `body` and a named-only `reply_to` of type `Comment`, and a
+config then answers one comment with another:
+
+```text
+first := tracker.comment(TEAM, issue, "build is red") ?? fail("no comment")
+_ = tracker.comment(TEAM, issue, "fixed in #812 — 修正済み", reply_to=first)
+```
+
+Each handle is checked against its own parameter's type, so passing the issue as
+`reply_to` is a load error, `expected tracker.Comment, found tracker.Issue`.
 
 ### Enums and structs of your own
 
@@ -1659,11 +1967,11 @@ malformed reply.
 A hook's action rides the trigger child, so its `call` is a trigger call like any other: a
 missed reply or a broken one does to the child what the column says, and the hook is
 handed a false result naming the kind and the plugin. A broken reply includes a returning
-action's whose `handle` or `value` breaks the manifest
-([An action that returns a handle](#an-action-that-returns-a-handle)): a field it does not
-declare, a value of another type, a member its enum lacks, or a struct short of a field or
-holding one it does not declare. Your `{"ok":false}` is not a fault at all — it is the
-action's result, handed to the hook as it is.
+action's whose `handle`, an element of whose `handles`, or whose `value` breaks the
+manifest ([An action that returns a handle](#an-action-that-returns-a-handle)): a field it
+does not declare, a value of another type, a member its enum lacks, or a struct short of a
+field or holding one it does not declare. Your `{"ok":false}` is not a fault at all — it is
+the action's result, handed to the hook as it is.
 
 A [child for one call](#a-child-for-one-call) faults no service. If it will not spawn, dies, writes a malformed or over-long reply, or misses the deadline, the call's
 result is false and names the problem, the child is ended, and nothing is latched: the
@@ -1686,8 +1994,9 @@ reply, and a `proto` that differs is the distinct skew sentence — two faults, 
 
 Within one `proto`, the wire is **additive**: unknown fields on a known message are
 ignored, and a message type or outcome tag afkd does not know decodes rather than failing
-the parse. Lines are capped at 64 KiB in both directions; a longer line is not buffered
-whole and will not decode.
+the parse. Your reply to a `call` may be up to 8 MiB, so a page of handles with their fields
+fits; every other line is capped at 64 KiB in both directions. A longer line is read no
+further and will not decode.
 
 ## Companion plugins: the control wire
 

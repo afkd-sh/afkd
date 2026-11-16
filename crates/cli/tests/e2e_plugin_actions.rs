@@ -20,7 +20,11 @@
 //! reply's fields are read back into the next call, and a refusal is the result's `.err`;
 //! over the trigger child the message it sent and the one it was handed are deleted alike.
 //!
-//! A third, `@test/vault`, declares a struct whose `token` is `secret` (lang-v2 §22.109):
+//! A third, `@test/tracker`, lists its issues: `issues` answers with a list of `Issue`
+//! handles, and the config hands each to an action that takes a second `Issue`, by position
+//! or by name, so the record shows both crossing as `{"id","key"}`.
+//!
+//! A fourth, `@test/vault`, declares a struct whose `token` is `secret` (lang-v2 §22.109):
 //! its action echoes what it was sent to stderr and refuses with the token in its reason,
 //! and the config stores a second token into the field by assignment, so every place afkd
 //! prints a value, the console, the daemon log, the run log, the trace and `afkd runs`,
@@ -610,6 +614,193 @@ fn a_returning_action_hands_back_the_message_it_sent() {
     assert!(
         format!("{out}{err}").contains("not installed"),
         "{out}{err}"
+    );
+}
+
+/// `@test/tracker`'s proto 2 manifest: the handle type `Issue` with field `title`,
+/// `issues(team)`, which returns a list of them, and two actions that take a second
+/// `Issue`: `relate(team, issue, other)` by position after a value, and `move_to(team,
+/// issue, ~after)` by name, optional.
+const TRACKER_MANIFEST: &str = r#"name = "@test/tracker"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-tracker"
+exec = "afkd-tracker"
+
+[[handle]]
+name = "Issue"
+field = [ { name = "title", type = "str" } ]
+
+[[action]]
+name = "issues"
+returns = "list[Issue]"
+param = [ { name = "team", type = "str", required = true } ]
+
+[[action]]
+name = "relate"
+param = [
+  { name = "team", type = "str", required = true },
+  { name = "issue", type = "Issue", required = true },
+  { name = "other", type = "Issue", required = true },
+]
+
+[[action]]
+name = "move_to"
+param = [
+  { name = "team", type = "str", required = true },
+  { name = "issue", type = "Issue", required = true },
+  { name = "after", type = "Issue", named_only = true },
+]
+"#;
+
+/// The team the tracker config passes every action, wide and with a space.
+const TEAM: &str = "ENG — エンジ";
+
+/// The three issues `@test/tracker` lists, as `(id, key, title)`: each `id` apart from its
+/// `key`, so the record shows both crossed back, and titles wide, multi-line and quoted.
+const ISSUES: [(&str, &str, &str); 3] = [
+    ("a1b2", "ENG-421", "デプロイ the staging box"),
+    ("c3d4", "ENG-430", "flaky login test — 再試行\nsecond line"),
+    ("e5f6", "ENG-431", "\"quoted\" `$(id)` ✓"),
+];
+
+/// `@test/tracker`'s executable: every request is logged to `calls.jsonl` as
+/// `{"pid":…,"request":…}` before it is answered; `issues` answers with [`ISSUES`], each with
+/// its `title` field, and everything else is ok.
+fn tracker_exec(home: &Path) -> String {
+    let handles: Vec<serde_json::Value> = ISSUES
+        .iter()
+        .map(|(id, key, title)| serde_json::json!({"id": id, "key": key, "fields": {"title": title}}))
+        .collect();
+    let listed = serde_json::json!({"ok": true, "handles": handles});
+    format!(
+        r#"#!/bin/sh
+dir='{dir}'
+reply() {{ printf '%s\n' "$1"; }}
+while IFS= read -r request; do
+  printf '{{"pid":%s,"request":%s}}\n' "$$" "$request" >> "$dir/calls.jsonl"
+  case "$request" in
+    *'"action":"issues"'*) reply '{listed}' ;;
+    *) reply '{{"ok":true}}' ;;
+  esac
+done
+"#,
+        dir = home.display(),
+    )
+}
+
+/// The config over `@test/tracker`: `order`, an interval service, runs once behind a
+/// sentinel. It lists the team's issues, moves the first, then relates each other one to it
+/// and moves it after it, and writes the titles it read to `titles.txt`.
+fn tracker_config(home: &Path) -> String {
+    format!(
+        r#"import "afkd"; import "std:fs"; import "svc:interval"
+
+import "@test/tracker"
+
+TEAM :: "{TEAM}"
+
+order :: service(interval) {{
+  every 200ms
+
+  on_run proc(run: afkd.Run) {{
+    if fs.is_file("{sentinel}") {{ return }}
+    $ touch '{sentinel}'
+    issues := tracker.issues(TEAM) ?? fail("no issues")
+    lead := issues[0]
+    tracker.move_to(TEAM, lead)
+    for issue in slice(issues, 1) {{
+      tracker.relate(TEAM, issue, lead)
+      tracker.move_to(TEAM, issue, after=lead)
+    }}
+    for issue in issues {{
+      $ printf '%s|' #{{issue.title}} >> '{titles}'
+    }}
+  }}
+}}
+"#,
+        sentinel = home.join("order.sentinel").display(),
+        titles = home.join("titles.txt").display(),
+    )
+}
+
+#[test]
+fn a_listing_action_hands_each_item_to_a_two_handle_action() {
+    let home = tempfile::TempDir::new().expect("tempdir");
+    let dir = home.path();
+    std::fs::create_dir_all(config_dir(dir)).expect("mk the config dir");
+    std::fs::write(daemon_afk(dir), tracker_config(dir)).expect("write config");
+    let plugin = plugins_root(dir).join("@test").join("tracker");
+    std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), TRACKER_MANIFEST).expect("write the manifest");
+    write_executable(&plugin.join("afkd-tracker"), tracker_exec(dir));
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let titles = dir.join("titles.txt");
+    let wanted = ISSUES.map(|(_, _, title)| title).join("|") + "|";
+    let daemon = spawn_headless(dir, &[]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while std::fs::read_to_string(&titles).ok().as_deref() != Some(wanted.as_str())
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, Duration::from_secs(10));
+    let said = String::from_utf8_lossy(&out.stderr);
+    let logged = recorded(dir);
+
+    // Every element of the list read as an `Issue`, its field as the plugin sent it.
+    assert_eq!(
+        std::fs::read_to_string(&titles).ok(),
+        Some(wanted),
+        "stderr=\n{said}\n{logged:#?}"
+    );
+    // Each handle crosses back as its `id` and `key` alone, in whichever parameter takes it,
+    // and an absent optional one is left out.
+    let handle = |n: usize| serde_json::json!({"id": ISSUES[n].0, "key": ISSUES[n].1});
+    let calls: Vec<(&serde_json::Value, &serde_json::Value)> = logged
+        .iter()
+        .map(|l| (&l["request"]["action"], &l["request"]["args"]))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (
+                &serde_json::json!("issues"),
+                &serde_json::json!({"team": TEAM})
+            ),
+            (
+                &serde_json::json!("move_to"),
+                &serde_json::json!({"team": TEAM, "issue": handle(0)})
+            ),
+            (
+                &serde_json::json!("relate"),
+                &serde_json::json!({"team": TEAM, "issue": handle(1), "other": handle(0)})
+            ),
+            (
+                &serde_json::json!("move_to"),
+                &serde_json::json!({"team": TEAM, "issue": handle(1), "after": handle(0)})
+            ),
+            (
+                &serde_json::json!("relate"),
+                &serde_json::json!({"team": TEAM, "issue": handle(2), "other": handle(0)})
+            ),
+            (
+                &serde_json::json!("move_to"),
+                &serde_json::json!({"team": TEAM, "issue": handle(2), "after": handle(0)})
+            ),
+        ],
+        "stderr=\n{said}"
+    );
+    // Each call went to a child of its own: six pids, none of them greeted.
+    let pids: BTreeSet<String> = logged.iter().map(|l| l["pid"].to_string()).collect();
+    assert_eq!(pids.len(), 6, "{logged:#?}");
+    assert!(
+        logged.iter().all(|l| l["request"]["call"] == "call"),
+        "{logged:#?}"
     );
 }
 

@@ -442,7 +442,7 @@ impl Supervision {
             return Err("its stdin could not be opened".to_owned());
         };
         // Bounded at one, as the trigger wire's is.
-        let (replies, framer) = spawn_framer(child.stdout.take());
+        let (replies, framer) = spawn_framer(child.stdout.take(), MAX_LINE);
         let stderr = child.stderr.take();
 
         if let Err(problem) = self.greet(&mut stdin, &replies) {

@@ -1,0 +1,15 @@
+// case: fail
+// spec: 16.3
+// refused: declares action `issues` returning `list[Isue]`, a list of a type plugin @test/linear does not declare; its handle types are Comment, Issue
+// A plugin's action names a list of a handle type its manifest declares as `returns`, or its
+// manifest is refused at install and at load, naming the plugin and the handle types it
+// declares.
+import "afkd"; import "svc:interval"
+import "@test/linear"
+
+triage :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = linear.issues("lin_api_ws", "Todo")
+  }
+}

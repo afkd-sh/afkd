@@ -82,10 +82,11 @@ mod recursion;
 /// `lock(card, ~name)`, a `Card` and an optional string, and the actions the tests
 /// call: `move_to(list, ~at)`, `add_member(member)`, `comment(text, count, ids)` with the
 /// last two optional, `note(text, ~labels)`, `create(title)`, which returns the `Card` it
-/// made, `archive(card)` and `frobnicate()`, which the running plugin refuses. Beside it,
-/// `@test/tracker`, the conformance cases' tracker, read from its manifest: its enums
-/// `Priority` and `State_Type`, its struct `Workspace` with a secret `api_key`, and actions
-/// that take and return them (lang-v2 §16.3).
+/// made, `cards(list)`, which returns a list of them, `archive(card)`, `link(note, card,
+/// ~to)`, a handle after a value and an optional one by name, and `frobnicate()`, which the
+/// running plugin refuses. Beside it, `@test/tracker`, the conformance cases' tracker, read
+/// from its manifest: its enums `Priority` and `State_Type`, its struct `Workspace` with a
+/// secret `api_key`, and actions that take and return them (lang-v2 §16.3).
 struct Kanban(PluginSchema, PluginSchema);
 
 impl Kanban {
@@ -179,6 +180,13 @@ impl Kanban {
                 },
             ),
             (
+                "cards".into(),
+                CallSchema {
+                    returns: item().map(|card| ParamType::Handle(Type::List(Box::new(card)))),
+                    ..call(vec![param("list", ValueType::string(), true, false)])
+                },
+            ),
+            (
                 "archive".into(),
                 call(vec![ParamSchema {
                     name: "card".into(),
@@ -187,6 +195,26 @@ impl Kanban {
                     required: true,
                     default: None,
                 }]),
+            ),
+            (
+                "link".into(),
+                call(vec![
+                    param("note", ValueType::string(), true, false),
+                    ParamSchema {
+                        name: "card".into(),
+                        ty: ParamType::Handle(item().expect("a handle")),
+                        named_only: false,
+                        required: true,
+                        default: None,
+                    },
+                    ParamSchema {
+                        name: "to".into(),
+                        ty: ParamType::Handle(item().expect("a handle")),
+                        named_only: true,
+                        required: false,
+                        default: None,
+                    },
+                ]),
             ),
             ("frobnicate".into(), call(Vec::new())),
         ]);
@@ -9386,13 +9414,15 @@ fn recorded_scope<T: Send + 'static>(
 
 /// A trigger child that records each action call and scope request in one ordered log,
 /// and answers it: `refused` actions and scope requests fail with their text,
-/// `frobnicate` is a fault, the rest are ok, each one in `made` giving its item. It serves
-/// `@test/kanban` unless built [`serving`](Self::serving) another plugin.
+/// `frobnicate` is a fault, the rest are ok, each one in `made` giving its item and each
+/// one in `listed` its items. It serves `@test/kanban` unless built
+/// [`serving`](Self::serving) another plugin.
 #[derive(Default)]
 struct RecordingActions {
     calls: Arc<Mutex<Vec<ActionCall>>>,
     refused: BTreeMap<String, String>,
     made: BTreeMap<String, Item>,
+    listed: BTreeMap<String, Vec<Item>>,
     serving: Option<&'static str>,
 }
 
@@ -9437,7 +9467,7 @@ impl PluginActions for RecordingActions {
             .push((install.to_owned(), action.to_owned(), args));
         Ok(recorded_end(
             &self.refused,
-            &self.made,
+            (&self.made, &self.listed),
             action,
             Duration::from_millis(1_500),
         ))
@@ -9468,21 +9498,25 @@ impl PluginActions for RecordingActions {
 }
 
 /// How a double answers `action`: refused with its text in `refused`, else ok, and for an
-/// action in `made` the item it made when ok, as a returning action's adapter answers.
+/// action in `made` the item it made when ok, or in `listed` the items, as a returning
+/// action's adapter answers.
 fn recorded_end(
     refused: &BTreeMap<String, String>,
-    made: &BTreeMap<String, Item>,
+    (made, listed): (&BTreeMap<String, Item>, &BTreeMap<String, Vec<Item>>),
     action: &str,
     duration: Duration,
 ) -> ActionEnd {
     let error = refused.get(action).cloned().unwrap_or_default();
     let ok = error.is_empty();
+    let made = match (made.get(action), listed.get(action)) {
+        (Some(item), _) => Made::Handle(ok.then(|| item.clone())),
+        (None, Some(items)) => Made::Handles(ok.then(|| items.clone())),
+        (None, None) => Made::Nothing,
+    };
     ActionEnd {
-        made: made
-            .get(action)
-            .map_or(Made::Nothing, |item| Made::Handle(ok.then(|| item.clone()))),
         ok,
         error,
+        made,
         duration,
         secrets: Secrets::default(),
     }
@@ -9581,12 +9615,14 @@ type PerCall = (String, String, Vec<(Option<String>, Value)>, PathBuf);
 
 /// The per-call seam's double: records each call and scope request with its context's
 /// working dir, as [`RecordingActions`] records them, and answers it, `refused` ones
-/// failing with their text and each one in `made` giving its item.
+/// failing with their text, each one in `made` giving its item and each one in `listed`
+/// its items.
 #[derive(Default)]
 struct RecordingCalls {
     calls: Arc<Mutex<Vec<PerCall>>>,
     refused: BTreeMap<String, String>,
     made: BTreeMap<String, Item>,
+    listed: BTreeMap<String, Vec<Item>>,
 }
 
 impl RecordingCalls {
@@ -9618,7 +9654,7 @@ impl PluginCalls for RecordingCalls {
         ));
         Ok(recorded_end(
             &self.refused,
-            &self.made,
+            (&self.made, &self.listed),
             action,
             Duration::from_millis(250),
         ))
@@ -9929,6 +9965,102 @@ site :: service(manual) {
         ["echo refused 'the board is archived — 保管済み'"]
     );
     assert_eq!(h.per_calls().len(), 2);
+}
+
+#[test]
+fn a_listing_action_is_ok_of_its_list_or_err_of_its_error() {
+    // Over the per-call seam: each card the list holds reads as a received one and passes
+    // to an action taking one, by position after a value or by name; a refused call is
+    // `.err` with the plugin's text.
+    let program = r#"import "afkd"; import "svc:manual"
+
+import "@test/kanban"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    match kanban.cards("Todo — 未着手") {
+      .ok(cards) => {
+        $ echo #{len(cards)}
+        for c in cards {
+          $ echo #{c.key} #{c.title}
+        }
+        if len(cards) > 1 {
+          kanban.link("blocks — 先", cards[1], to=cards[0])
+        }
+        kanban.link("alone", cards[0])
+      }
+      .err(e) => {
+        $ echo refused #{e.message}
+      }
+    }
+  }
+}
+"#;
+    let second_title = "Second — 二枚目\nline 2";
+    let mut second = Item::new("c-8", "kanban:c-8");
+    second.fields = BTreeMap::from([
+        ("title".to_owned(), Some(Value::Str(second_title.into()))),
+        ("url".to_owned(), None),
+        ("labels".to_owned(), Some(Value::List(Vec::new()))),
+    ]);
+    second.plugin = "@test/kanban".into();
+    second.handle = "Card".into();
+    let listed = || BTreeMap::from([("cards".to_owned(), vec![made_card(), second.clone()])]);
+    let h = Harness::files(&[("daemon.afk", program)]).with_plugin_calls(RecordingCalls {
+        listed: listed(),
+        ..RecordingCalls::default()
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo '2'".to_owned(),
+            format!(
+                "echo 'kanban:c-7' {}",
+                shell_quote("Fix the \"login\" page — 看板 ✓\nsecond line `$(id)`")
+            ),
+            format!("echo 'kanban:c-8' {}", shell_quote(second_title)),
+        ]
+    );
+    let text = |t: &str| Value::Str(t.into());
+    let second_arg = Value::Map(afkd_lang::Entries::from([
+        ("id".to_owned(), text("c-8")),
+        ("key".to_owned(), text("kanban:c-8")),
+        ("title".to_owned(), text(second_title)),
+        ("labels".to_owned(), Value::List(Vec::new())),
+    ]));
+    let (_, first_arg) = scope_card_arg();
+    let calls: Vec<ActionCall> = h
+        .per_calls()
+        .into_iter()
+        .map(|(install, action, args, _)| (install, action, args))
+        .collect();
+    let call = |action: &str, args| ("@test/kanban".to_owned(), action.to_owned(), args);
+    assert_eq!(
+        calls,
+        [
+            call("cards", vec![(None, text("Todo — 未着手"))]),
+            call(
+                "link",
+                vec![
+                    (None, text("blocks — 先")),
+                    (None, second_arg),
+                    (Some("to".to_owned()), first_arg.clone()),
+                ]
+            ),
+            call("link", vec![(None, text("alone")), (None, first_arg)]),
+        ]
+    );
+
+    let h = Harness::files(&[("daemon.afk", program)]).with_plugin_calls(RecordingCalls {
+        listed: listed(),
+        ..RecordingCalls::refusing("cards", "the board is archived — 保管済み")
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo refused 'the board is archived — 保管済み'"]
+    );
 }
 
 // --- §15.2 plugin withables -------------------------------------------------------------

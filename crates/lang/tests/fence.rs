@@ -427,6 +427,7 @@ fn the_stand_ins_read_with_the_shape_their_header_declares() {
             ("@local/inbox", PluginShape::Provider),
             ("@local/echoer", PluginShape::Provider),
             ("@local/telegram", PluginShape::Provider),
+            ("@local/tracker", PluginShape::Provider),
             ("@local/desk", PluginShape::Provider),
             ("@local/helpdesk", PluginShape::Provider),
         ]

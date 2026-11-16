@@ -3,10 +3,11 @@
 //! app's discovery's. [`read`] also holds the rules that make a manifest usable by a
 //! config, so each is an install refusal too: every declared name must be spellable in a
 //! config, a trigger kind owns the signatures of its run slots, an action's `returns` names
-//! a type the manifest declares, a type names only what the manifest declares and its site
-//! takes, and a plugin's kinds, actions, withables, handle types, enums and structs share one
-//! namespace. It names no tracker. [`read_agent`] reads the manifest of an agent kind, a
-//! plugin's header with an `[agent]` table, into its declaration.
+//! a type the manifest declares or a list of a handle type, a type names only what the
+//! manifest declares and its site takes, and a plugin's kinds, actions, withables, handle
+//! types, enums and structs share one namespace. It names no tracker. [`read_agent`] reads
+//! the manifest of an agent kind, a plugin's header with an `[agent]` table, into its
+//! declaration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1133,10 +1134,11 @@ fn param_name(name: &str, owner: &str) -> Result<(), String> {
 }
 
 /// One `[[action]]`'s or `[[withable]]`'s parameters, held to §8.1's order: required
-/// positionals, then defaulted ones, then the named-only ones. A handle param comes first
-/// of them all: the item the call acts on (§16.3). An action's `returns` names a handle type
-/// the manifest declares, or one of its enums or structs, a list of either or a map of an
-/// enum; a withable returns an `afkd.Scope`, so it names none.
+/// positionals, then defaulted ones, then the named-only ones. A handle param may sit at any
+/// place in that order, as any parameter: a handle the config passes. An action's `returns`
+/// names a handle type the manifest declares or a list of one, or one of its enums or
+/// structs, a list of either or a map of an enum; a withable returns an `afkd.Scope`, so it
+/// names none.
 fn read_call(decl: &CallDecl, what: &str, types: &Types<'_>) -> Result<CallSchema, String> {
     let returns = match &decl.returns {
         None => None,
@@ -1162,51 +1164,28 @@ fn read_call(decl: &CallDecl, what: &str, types: &Types<'_>) -> Result<CallSchem
         if params.iter().any(|p| p.name == param.name) {
             return Err(format!("declares parameter `{}`{owner} twice", param.name));
         }
-        if let Some(handle) = types.handle(&param.ty) {
-            params.push(handle_param(param, handle, &params, what, &owner)?);
-            continue;
-        }
-        let key = typed(param, Site::Param, types).map_err(|problem| {
-            format!("declares parameter `{}`{owner} with {problem}", param.name)
-        })?;
-        if !param.named_only {
-            if !key.required && key.default.is_none() {
-                return Err(format!(
-                    "declares positional parameter `{}`{owner} with neither `required` nor a \
-                     `default`; only a named-only parameter may be optional",
-                    param.name
-                ));
+        let schema = if let Some(handle) = types.handle(&param.ty) {
+            handle_param(param, handle, &owner)?
+        } else {
+            let key = typed(param, Site::Param, types).map_err(|problem| {
+                format!("declares parameter `{}`{owner} with {problem}", param.name)
+            })?;
+            ParamSchema {
+                name: key.name,
+                ty: ParamType::Value(key.ty),
+                named_only: param.named_only,
+                required: key.required,
+                default: key.default,
             }
-            if let Some(named) = params.iter().find(|p| p.named_only) {
-                return Err(format!(
-                    "declares positional parameter `{}`{owner} after named-only parameter \
-                     `{}`; named-only parameters come last",
-                    param.name, named.name
-                ));
-            }
-            if key.required {
-                if let Some(defaulted) = params.iter().find(|p| p.default.is_some()) {
-                    return Err(format!(
-                        "declares required parameter `{}`{owner} after defaulted parameter \
-                         `{}`; required positionals come first",
-                        param.name, defaulted.name
-                    ));
-                }
-            }
-        }
-        params.push(ParamSchema {
-            name: key.name,
-            ty: ParamType::Value(key.ty),
-            named_only: param.named_only,
-            required: key.required,
-            default: key.default,
-        });
+        };
+        positional_order(&schema, &params, &owner)?;
+        params.push(schema);
     }
     Ok(CallSchema { params, returns })
 }
 
-/// What `what` `decl` returns, written `name`: a handle type the manifest declares, or one of
-/// its enums or structs, a list of either or a map of an enum.
+/// What `what` `decl` returns, written `name`: a handle type the manifest declares or
+/// `list[…]` of one, or one of its enums or structs, a list of either or a map of an enum.
 fn read_returns(
     decl: &CallDecl,
     name: &str,
@@ -1221,6 +1200,18 @@ fn read_returns(
             .map(ParamType::Value)
             .map_err(|problem| format!("declares {what} `{}` with {problem}", decl.name));
     }
+    if let Some(("list", item)) = name.strip_suffix(']').and_then(|t| t.split_once('[')) {
+        let handle = types.handle(item).ok_or_else(|| {
+            format!(
+                "declares {what} `{}` returning `{name}`, a list of a type plugin {} does not \
+                 declare{}",
+                decl.name,
+                types.install,
+                types.returns_tail()
+            )
+        })?;
+        return Ok(ParamType::Handle(Type::List(Box::new(handle))));
+    }
     Err(format!(
         "declares {what} `{}` returning `{name}`, a type plugin {} does not declare{}",
         decl.name,
@@ -1229,42 +1220,67 @@ fn read_returns(
     ))
 }
 
-/// `param`, typed as `handle`, held to a handle param's rules: the first of `before`, and
-/// passed by position every call, since it is the item a `what` acts on.
-fn handle_param(
-    param: &SettingDecl,
-    handle: Type,
-    before: &[ParamSchema],
-    what: &str,
-    owner: &str,
-) -> Result<ParamSchema, String> {
+/// `param`, typed as `handle`: a parameter as any other, but with no `default` or `values`,
+/// since its argument is a handle the config passes.
+fn handle_param(param: &SettingDecl, handle: Type, owner: &str) -> Result<ParamSchema, String> {
     let name = &param.name;
-    let problem = if let Some(first) = before.first() {
-        Some(format!("after parameter `{}`", first.name))
-    } else if param.named_only {
-        Some("with `named_only`".to_owned())
-    } else if param.default.is_some() {
-        Some("with a `default`".to_owned())
+    let problem = if param.default.is_some() {
+        Some("with a `default`")
     } else if param.values.is_some() {
-        Some("with `values`".to_owned())
-    } else if !param.required {
-        Some("without `required`".to_owned())
+        Some("with `values`")
     } else {
         None
     };
     if let Some(problem) = problem {
         return Err(format!(
-            "declares handle parameter `{name}`{owner} {problem}; a handle parameter is the \
-             {what}'s first, positional and required, with no `default`: the item it acts on"
+            "declares handle parameter `{name}`{owner} {problem}; a handle parameter takes no \
+             `default` or `values`: its argument is a handle the config passes"
         ));
     }
     Ok(ParamSchema {
         name: name.clone(),
         ty: ParamType::Handle(handle),
-        named_only: false,
-        required: true,
+        named_only: param.named_only,
+        required: param.required,
         default: None,
     })
+}
+
+/// Holds `param` to §8.1's order after the parameters `before` it: a positional one is
+/// required or defaulted, comes before every named-only one, and a required one before
+/// every defaulted one.
+fn positional_order(
+    param: &ParamSchema,
+    before: &[ParamSchema],
+    owner: &str,
+) -> Result<(), String> {
+    if param.named_only {
+        return Ok(());
+    }
+    let name = &param.name;
+    if !param.required && param.default.is_none() {
+        return Err(format!(
+            "declares positional parameter `{name}`{owner} with neither `required` nor a \
+             `default`; only a named-only parameter may be optional"
+        ));
+    }
+    if let Some(named) = before.iter().find(|p| p.named_only) {
+        return Err(format!(
+            "declares positional parameter `{name}`{owner} after named-only parameter `{}`; \
+             named-only parameters come last",
+            named.name
+        ));
+    }
+    if param.required {
+        if let Some(defaulted) = before.iter().find(|p| p.default.is_some()) {
+            return Err(format!(
+                "declares required parameter `{name}`{owner} after defaulted parameter `{}`; \
+                 required positionals come first",
+                defaulted.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// One `[[kind.setting]]` or `[[config.setting]]` as a [`Key`], written at `site`. `what` and

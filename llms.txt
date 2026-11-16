@@ -1260,9 +1260,12 @@ or `import "@acme/git" as acme_git`.
 | hooks                 | slots of a service of its kind             | `on_claim`, `on_done`       |
 | skills                | a name under its install name              | `@afkd/trello/trello`       |
 
-Every action returns a `result[nil, <leaf>.Error]`, `.ok(nil)` when it was done, and one
-that acts on an item takes its handle first: `trello.move_to(card, "Review", at=.top)`. afkd
-provides `<leaf>.Error` for every provider; no manifest declares a handle type `Error`.
+An action returns a `result[nil, <leaf>.Error]`, `.ok(nil)` when it was done, or, when its
+manifest says what it gives back, a `result[<leaf>.<Handle>, <leaf>.Error]` of the handle
+it made or a `result[list[<leaf>.<Handle>], <leaf>.Error]` of the handles it read. It takes the
+handles it acts on as arguments, in any parameter: `trello.move_to(card, "Review",
+at=.top)`. afkd provides `<leaf>.Error` for every provider; no manifest declares a handle
+type `Error`.
 
 A plugin exposes no values: `leaf.name` read as a value is a load error. For "myself" a
 plugin gives an action parameter a default, as `trello.add_member(card)` defaults the

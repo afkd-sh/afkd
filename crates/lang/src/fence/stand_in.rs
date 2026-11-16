@@ -532,6 +532,7 @@ const GUIDE_PLUGINS: &[(&str, &str, &[&str])] = &[
     ("@local/inbox", "trigger-manifest", &["triage"]),
     ("@local/echoer", "worker-manifest", &[]),
     ("@local/telegram", "returns-manifest", &[]),
+    ("@local/tracker", "handles-manifest", &[]),
     ("@local/desk", "enum-manifest", &[]),
     ("@local/helpdesk", "struct-manifest", &[]),
 ];
@@ -557,12 +558,15 @@ pub struct StandIn {
 /// the example renames reddens the fence that still writes the old one), and the plugin
 /// guide's own `@local/inbox`, with the `triage` skill its skills fence names, its
 /// `@local/echoer` worker, its `@local/telegram`, whose `send` returns a handle, its
-/// `@local/desk`, which declares an enum, and its `@local/helpdesk`, which declares a struct.
+/// `@local/tracker`, whose `issues` returns a list of them, its `@local/desk`, which declares
+/// an enum, and its `@local/helpdesk`, which declares a struct.
 ///
 /// The guide's manifests are **lifted** from `plugins_md`, its `trigger-manifest`,
-/// `worker-manifest`, `returns-manifest`, `enum-manifest` and `struct-manifest` fences,
-/// rather than retyped, so a setting, action or reply field renamed in one fence and not the
-/// other reddens a check.
+/// `worker-manifest`, `returns-manifest`, `handles-manifest`, `enum-manifest` and
+/// `struct-manifest` fences, rather than retyped, so a setting, action or reply field renamed
+/// in one fence and not the other reddens a check. The tracker's is the `handles-manifest`,
+/// which holds the `listing-manifest`'s actions and two more, so both of its configs check
+/// against it.
 ///
 /// # Errors
 ///

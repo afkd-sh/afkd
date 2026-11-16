@@ -2194,6 +2194,7 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 | `http.get`, `http.post`, `http.request` | `result[http.Response, http.Error]` |
 | a call to an agent or a session (§7.3) | `result[T, claude.Error]` and `result[T, codex.Error]`, `T` its reply type; for a plugin's worker kind `result[<leaf>.Reply, <leaf>.Error]`, or `result[str, <leaf>.Error]` when its manifest declares no reply fields |
 | a plugin action whose manifest names a handle type as its `returns` (§13.5) | `result[<leaf>.<Handle>, <leaf>.Error]`, such as `result[telegram.Message, telegram.Error]` |
+| a plugin action whose manifest names a list of a handle type as its `returns` (§13.5) | `result[list[<leaf>.<Handle>], <leaf>.Error]`, such as `result[list[tracker.Issue], tracker.Error]` |
 
 
 Read one with `match` (§4.14), which runs the `.ok` or the `.err` arm, or with `??` (§3.5), which gives the `.ok` value or the fallback. A result is one value: it does not destructure, and where its `T` is expected it is the ordinary type error. A call that gives nothing, such as `fs.make_dir` or `git.push`, returns a `result[nil, E]`, read the same way.
@@ -5053,7 +5054,7 @@ A provider's manifest declares, with types, everything a config can name of it:
 | its main kind, if it marks one | `service(<leaf>)` or `<leaf>.agent(…)` | `service(kanban)`, `echoer.agent(…)` | §11.9, §7.1 |
 | every other kind | `service(<leaf>.<kind>)` or `<leaf>.<kind>_agent(…)` | `service(kanban.pr)`, `kanban.fast_agent(…)` | §13.4 |
 | a worker kind's agent type, and its reply type when it declares reply fields | `<leaf>.Agent` and `<leaf>.Reply` for the main kind, `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for another | `echoer.Agent`, `echoer.Reply`, `kanban.Fast_Agent` | §7.4 |
-| actions | `<leaf>.<action>(args)`, returning a `result[nil, <leaf>.Error]`, or a `result` of the handle type, enum or struct its `returns` names | `kanban.move_to(card, "Review", at=.top)` | §13.5 |
+| actions | `<leaf>.<action>(args)`, returning a `result[nil, <leaf>.Error]`, or a `result` of the handle type, enum or struct its `returns` names, or of the list of handles it read | `kanban.move_to(card, "Review", at=.top)` | §13.5 |
 | withables | `with <leaf>.<name>(args) { … }` | `with kanban.lock(card) { … }` | §13.8 |
 | handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
 | enums | `<leaf>.<Enum>`, a member `.member` where its type is known and `<leaf>.<Enum>.<member>` elsewhere | `desk.Priority`, `desk.Priority.urgent` | §2.4 |
@@ -5070,7 +5071,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 | `[[kind.setting]]` | a setting of the kind's services or agents, with its type, and its words, jitter, default or `required` |
 | `[[kind.slot]]` | a trigger kind's run slot, when it runs and what it is passed, the plugin's own enums and structs among it |
 | `[[kind.reply]]` | a worker kind's reply field beyond `value`, and never `duration`, `error`, `ok` or `text` |
-| `[[action]]` | an action, its parameters, and the handle type, enum or struct it returns, if any |
+| `[[action]]` | an action, its parameters, and the handle type or list of one, enum or struct it returns, if any |
 | `[[withable]]` | a withable and its parameters |
 | `[[handle]]` | a handle type and its fields |
 | `[[enum]]` | an enum: its `name` in `Ada_Case` and its `values`, the members, in `lower_snake` |
@@ -5116,7 +5117,7 @@ watch :: service(interval) {
 **Errors**
 
 - ``Plugin manifest <path>: declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T] or map[T]; write `str` ``, at the manifest, the refusal a misspelt type gets with the type it means written after. `afkd install` prints the same after the staged manifest's path. For a handle's field it is ``… declares field `title` on handle `Issue` with type `string`; …``. A list's fix is `` write `list[str]` ``, and a map's `` write `map[str]` ``.
-- ``Plugin manifest <path>: declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``, at the manifest, for a `returns` that names no type it declares, a scalar included; with none declared the tail is `; it declares no handle types`, and for a plugin that declares enums or structs it names every type it declares, `; the types it declares are Account, Priority and Ticket`. A `[[withable]]` with a `returns` is ``declares withable `lock` with `returns`; only an action returns a handle``.
+- ``Plugin manifest <path>: declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``, at the manifest, for a `returns` that names no type it declares, a scalar included; with none declared the tail is `; it declares no handle types`, and for a plugin that declares enums or structs it names every type it declares, `; the types it declares are Account, Priority and Ticket`. A list of anything but a declared handle type, enum or struct is ``declares action `issues` returning `list[Isue]`, a list of a type plugin @local/tracker does not declare; its handle types are Issue``. A `[[withable]]` with a `returns` is ``declares withable `lock` with `returns`; only an action returns a handle``.
 - ``Plugin manifest <path>: declares field `workspace` on handle `Issue` with type `Workspace`, a struct; a handle's field is never a struct``, and the same for a struct's field, `a struct's field is never a struct`. A struct's field typed with a handle type is ``… with type `Issue`, a handle type; a struct's field is never a handle``, and a `map` of a struct ``… with type `map[Workspace]`; a map's values are scalars or an enum's members``.
 - ``Plugin manifest <path>: declares field `watch` on struct `Workspace` with `secret`, but its type is not `str`; only a str field is secret``.
 - ``Plugin manifest <path>: declares enum `Priority` with no `values`; an enum lists its members``, and ``declares struct `Workspace` with no `[[struct.field]]`; a struct declares its fields``. An enum's or a struct's name not in `Ada_Case`, a member or a field not in `lower_snake` or a keyword, a member or field listed twice, and an enum and a struct of one name, ``declares `Priority` as both an enum and a struct; a plugin's kinds, actions, withables, handle types, enums and structs share one namespace``, are refused alike.
@@ -5158,9 +5159,9 @@ action_call = identifier '.' identifier '(' [ args ] ')'      (§3.7)
 
 An action is a verb a plugin performs for code: `kanban.move_to(card, "In Progress", at=.top)`.
 
-- **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes `.word` (§2.4), and an action that acts on an item takes its handle first (§13.7).
+- **Typed at load.** An action binds against its manifest's parameters as a std call binds against its signature (§3.7): positionally in order, `~` parameters by name, defaults filled in. An enum parameter takes `.word` (§2.4), and an action takes each handle it acts on, in any parameter (§13.7).
 - **It returns a `result[nil, <leaf>.Error]`:** `.ok(nil)` when the plugin did it, and otherwise `.err` of an error whose `message` is the plugin's reason, or `the plugin refused the action` when it gives none. It never fails the run by itself (§4.13), and one standing alone is §4.2's warning.
-- **An action that makes something returns it.** One whose `[[action]]` names a handle type of its manifest as its `returns` gives `result[<leaf>.<Handle>, <leaf>.Error]` (§4.14): `.ok` of the handle the plugin made, `.err` of its refusal. The handle is of the type the plugin's trigger kinds pass a hook (§13.7), so an action that takes one takes a handle the plugin made and one a service was passed alike.
+- **An action that makes something returns it.** One whose `[[action]]` names a handle type of its manifest as its `returns` gives `result[<leaf>.<Handle>, <leaf>.Error]` (§4.14): `.ok` of the handle the plugin made, `.err` of its refusal. The handle is of the type the plugin's trigger kinds pass a hook (§13.7), so an action that takes one takes a handle the plugin made and one a service was passed alike. One whose `returns` names a list of a handle type, `returns = "list[Issue]"`, gives `result[list[<leaf>.<Handle>], <leaf>.Error]`, `.ok` of the handles the plugin read, in its order; one element that does not fit its type makes the whole reply malformed, a false result.
 - **An action may return a value.** One whose `returns` names one of the plugin's own enums or structs, a `list` of either or a `map` of an enum, gives a `result` of it, `result[helpdesk.Account, helpdesk.Error]`: `.ok` of the value the plugin's reply carries, read as an argument of that type is sent.
 - **Which child runs it.** In a service of the plugin's own trigger kind, from any of its slots and the procs they call, the call goes to the plugin child the service is running, which runs it unconfined. Anywhere else, afkd starts the plugin for that one call, under the calling code's `work_dir`, `env` and sandbox, as a command would run, sends it the plugin's own settings file (§13.9), and ends it after the reply.
 - **Bounded.** afkd waits 60 seconds for a reply; a missed one is the call's error, and a trigger child that misses one is restarted.
@@ -5244,9 +5245,32 @@ A manifest that still declares `[[value]]` tables is refused by `afkd install` a
 A handle is an item a plugin hands over, such as a tracker's card, typed `<leaf>.<Type>` (§2.10). The manifest declares each handle type and its fields; every handle also has `id` and `key`.
 
 - A handle reaches code as a slot's parameter, when a claiming trigger passes the claimed item (§11.9), or from code that passes one along. No literal builds one.
-- An action or withable that acts on an item takes its handle as its first parameter, positional and required: `kanban.move_to(card, "Review")` acts on `card`, never on an implied current item.
-- Passing a handle of another type, or of another plugin, is a load error.
+- An action or withable takes each item it acts on as an argument: `kanban.move_to(card, "Review")` acts on `card`, never on an implied current item. A handle parameter may sit anywhere, after a value that is no handle, positional or named-only, and one action may take handles of several types. It follows a parameter's rules (§3.7): a positional one is required, a named-only one may be optional, and none has a default. An absent one is left out of the plugin's request.
+- Passing a handle of another type, or of another plugin, is a load error, whichever parameter takes it.
 - A field may be one of the plugin's own enums (§2.4), a list of it or a map of it, `ticket.priority`, read and compared as any value of it, `ticket.priority == .urgent`. A member the plugin sends that its enum lacks is a malformed reply. A field is never a struct.
+
+The plugin guide's `@local/tracker` lists issues and orders them, passing a listed issue as a later positional and as a named-only argument ([A handle in any parameter](../plugins.md#a-handle-in-any-parameter)):
+
+```afk
+import "svc:interval"
+import "@local/tracker"
+
+order :: service(interval) {
+  every 1h
+
+  on_run proc(run) {
+    issues := tracker.issues("ENG", "Todo — 未着手") ?? fail("tracker.issues failed")
+    if len(issues) < 2 { return }
+    lead := issues[0]
+    for issue in slice(issues, 1) {
+      _ = tracker.relate("ENG", issue, .blocked_by, lead)
+      _ = tracker.move_to("ENG", issue, "Next", after=lead)
+    }
+  }
+}
+```
+
+`issues` is a `list[tracker.Issue]`, so `lead` passes as `relate`'s `other` and as `move_to`'s `after`.
 
 **Errors**
 
