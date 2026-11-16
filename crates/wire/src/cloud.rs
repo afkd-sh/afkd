@@ -2,11 +2,12 @@
 //! `<state dir>/cloud.json`, that `afkd cloud join` writes, `afkd cloud leave` removes, and the
 //! daemon reads to know whether it runs its own files. It lives in the state directory and
 //! never in a `.afk` file, readable by its owner alone. A joined daemon's link to the server,
-//! [`LINK_PATH`], carries the [`Assignment`] it runs and each [`ServiceFrame`] that asks it to
-//! start, stop or restart a service, and back the machine's [`Report`] of each [`Problem`] it
-//! has, the [`Instances`] frame that holds each instance's [`Line`], each run's [`TraceFrame`]s
-//! and its [`AnswerFrame`] to each call. The link's upgrade names the frames the daemon reads
-//! ([`READS_HEADER`]).
+//! [`LINK_PATH`], carries the [`Assignment`] it runs, each [`ServiceFrame`] that asks it to start,
+//! stop or restart a service and each [`QueueCapacityFrame`] that asks it to set a queue's
+//! capacity, and back the machine's [`Report`] of each [`Problem`] it has, the [`Instances`]
+//! frame that holds each instance's [`Line`], each run's [`TraceFrame`]s and its [`AnswerFrame`]
+//! to each call, with the capacity a queue's lane holds now. The link's upgrade names the frames
+//! the daemon reads ([`READS_HEADER`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -50,11 +51,12 @@ impl fmt::Debug for Membership {
 }
 
 /// The path of the WebSocket a joined daemon opens to its server, which pushes it an
-/// [`Assignment`] on open and again whenever what it runs changes, and a [`ServiceFrame`] for each
-/// start, stop or restart it asks, if the upgrade's [`READS_HEADER`] named it. The machine sends
-/// its [`Report`] and its [`Instances`] on each open and again whenever either changes, a
-/// [`TraceFrame`] for each trace event of a run while the link is open, and an [`AnswerFrame`] to
-/// each service frame on the link that carried it. On each open, right after its `Instances`, it
+/// [`Assignment`] on open and again whenever what it runs changes, a [`ServiceFrame`] for each
+/// start, stop or restart it asks and a [`QueueCapacityFrame`] for each queue capacity it sets,
+/// each if the upgrade's [`READS_HEADER`] named it. The machine sends its [`Report`] and its
+/// [`Instances`] on each open and again whenever either changes, a [`TraceFrame`] for each trace
+/// event of a run while the link is open, and an [`AnswerFrame`] to each service or queue
+/// capacity frame on the link that carried it. On each open, right after its `Instances`, it
 /// sends the opening event of each step still open in each run in flight, so the server knows
 /// where every run is without the events it missed.
 pub const LINK_PATH: &str = "/api/machine/link";
@@ -70,10 +72,13 @@ pub const READS_HEADER: &str = "afkd-reads";
 /// The name of the [`ServiceFrame`], the frame's one key and its name in [`READS_HEADER`].
 pub const SERVICE_FRAME: &str = "service";
 
+/// The name of the [`QueueCapacityFrame`], the frame's one key and its name in [`READS_HEADER`].
+pub const QUEUE_CAPACITY_FRAME: &str = "queue_capacity";
+
 /// The frames this afkd reads beside its [`Assignment`], by the names [`READS_HEADER`] gives
 /// them. A frame named here is parsed with `deny_unknown_fields`, so a field added to one later
 /// needs a frame of a new name, which an afkd that does not read it never names.
-pub const READ_FRAMES: &[&str] = &[SERVICE_FRAME];
+pub const READ_FRAMES: &[&str] = &[SERVICE_FRAME, QUEUE_CAPACITY_FRAME];
 
 /// The server asking a machine to start, stop or restart a service of a configuration, as one
 /// text frame carries it: `{"service":{…}}`. Sent only to a link whose [`READS_HEADER`] named
@@ -126,16 +131,45 @@ impl ServiceVerb {
     }
 }
 
+/// The server asking a machine to set how many runs one of a configuration's queues admits at
+/// once, as one text frame carries it: `{"queue_capacity":{…}}`. Sent only to a link whose
+/// [`READS_HEADER`] named [`QUEUE_CAPACITY_FRAME`], and answered with an [`AnswerFrame`] of its
+/// id, which carries the capacity the lane holds now when it was set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueCapacityFrame {
+    /// What the server asks.
+    pub queue_capacity: QueueCapacityCall,
+}
+
+/// What a [`QueueCapacityFrame`] asks: the capacity of one queue of one configuration, set on
+/// this machine's lane of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueCapacityCall {
+    /// The server's own name for the call, which the answer carries back word for word.
+    pub id: String,
+    /// The configuration whose queue it is, by its name.
+    pub configuration: String,
+    /// The queue as the configuration declares it, `jobs.heavy`, and not as the machine names
+    /// its lane under the configuration.
+    pub queue: String,
+    /// How many runs the lane is to admit at once: the machine refuses one past its bound.
+    pub capacity: u32,
+}
+
 /// A machine's answer to a call of its server's, as one text frame carries it:
-/// `{"answer":{"id":…,"done":…}}` or `{"answer":{"id":…,"refused":…}}`. The machine writes it
-/// and never reads one, so it serializes only.
+/// `{"answer":{"id":…,"done":…}}` or `{"answer":{"id":…,"refused":…}}`, and on a done answer to a
+/// [`QueueCapacityFrame`] `{"answer":{"id":…,"done":…,"capacity":…}}`. The machine writes it and
+/// never reads one, so it serializes only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AnswerFrame {
     /// The answer.
     pub answer: Answer,
 }
 
-/// The answer to one call: its id, then what the machine said of it.
+/// The answer to one call: its id, then what the machine said of it, then the capacity a queue
+/// capacity call left its lane at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Answer {
     /// The call's id, as its frame held it.
@@ -143,6 +177,10 @@ pub struct Answer {
     /// Whether the machine did as asked, and the line that says what it did or why not.
     #[serde(flatten)]
     pub said: Said,
+    /// The capacity the lane holds now, on a done answer to a [`QueueCapacityFrame`]; absent
+    /// from every other answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<u32>,
 }
 
 /// What a machine said of a call: written as the answer's `done` or `refused` key.
@@ -1185,8 +1223,8 @@ mod tests {
     fn a_service_frame_and_its_answers_are_the_links_literals() {
         assert_eq!(
             READ_FRAMES.join(", "),
-            "service",
-            "the upgrade's header names the service frame alone"
+            "service, queue_capacity",
+            "the upgrade's header names the service frame and the queue capacity frame"
         );
         assert_eq!(READS_HEADER, "afkd-reads");
         for (word, verb) in [
@@ -1244,10 +1282,12 @@ mod tests {
             );
         }
 
+        // A service answer has no capacity, and so no `capacity` key.
         let answer = |said: Said| AnswerFrame {
             answer: Answer {
                 id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1".to_owned(),
                 said,
+                capacity: None,
             },
         };
         assert_eq!(
@@ -1273,6 +1313,117 @@ mod tests {
             )))
             .unwrap(),
             r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","refused":"媒体 builds does not run: \"no\"\nplugin"}}"#
+        );
+    }
+
+    /// A queue capacity frame as afkd.sh knows it: `develop`'s `heavy` to 3.
+    const QUEUE_CAPACITY: &str = r#"{"queue_capacity":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","configuration":"develop","queue":"heavy","capacity":3}}"#;
+
+    const ANSWER_CAPACITY: &str = r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","done":"capacity 3","capacity":3}}"#;
+
+    /// The answer a machine sends when the configuration has no such queue on it, a misspelt
+    /// `hevy`, with no capacity, as afkd.sh knows it.
+    const ANSWER_NO_QUEUE: &str = r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","refused":"develop has no queue hevy on this machine"}}"#;
+
+    #[test]
+    fn a_queue_capacity_frame_and_its_answers_are_the_links_literals() {
+        assert!(
+            READ_FRAMES.contains(&QUEUE_CAPACITY_FRAME),
+            "the upgrade's header names the queue capacity frame"
+        );
+        assert_eq!(QUEUE_CAPACITY_FRAME, "queue_capacity");
+        let call = |configuration: &str, queue: &str, capacity: u32| QueueCapacityFrame {
+            queue_capacity: QueueCapacityCall {
+                id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1".to_owned(),
+                configuration: configuration.to_owned(),
+                queue: queue.to_owned(),
+                capacity,
+            },
+        };
+        let frame: QueueCapacityFrame = serde_json::from_str(QUEUE_CAPACITY).unwrap();
+        assert_eq!(frame, call("develop", "heavy", 3));
+        assert_eq!(
+            serde_json::to_string(&frame).unwrap(),
+            QUEUE_CAPACITY,
+            "the frame round-trips byte for byte"
+        );
+        // Names past ASCII, a package's queue, and a capacity of 0, which pauses the lane, past
+        // the bound and the largest number the frame carries: the machine judges the number.
+        for (configuration, queue, capacity) in [
+            ("媒体 builds", "ジョブ.heavy", 0),
+            ("develop", "heavy", 33),
+            ("develop", "heavy", u32::MAX),
+        ] {
+            let text = QUEUE_CAPACITY
+                .replace(r#""develop""#, &format!(r#""{configuration}""#))
+                .replace(r#""heavy""#, &format!(r#""{queue}""#))
+                .replace(r#""capacity":3"#, &format!(r#""capacity":{capacity}"#));
+            let read: QueueCapacityFrame = serde_json::from_str(&text).unwrap();
+            assert_eq!(read, call(configuration, queue, capacity), "{text}");
+            assert_eq!(serde_json::to_string(&read).unwrap(), text);
+        }
+
+        let refused = [
+            (
+                QUEUE_CAPACITY.replace(r#""capacity":3"#, r#""capacity":-1"#),
+                "a negative capacity",
+            ),
+            (
+                QUEUE_CAPACITY.replace(r#""capacity":3"#, r#""capacity":"3""#),
+                "a capacity in a string",
+            ),
+            (
+                QUEUE_CAPACITY.replace(r#""capacity":3"#, r#""capacity":3.5"#),
+                "a fractional capacity",
+            ),
+            (
+                QUEUE_CAPACITY.replace(r#""capacity":3"#, r#""capacity":4294967296"#),
+                "a capacity past what the frame carries",
+            ),
+            (
+                QUEUE_CAPACITY.replace(r#""capacity":3}"#, r#""capacity":3,"name":"jobs.writer"}"#),
+                "a field the call does not have",
+            ),
+            (
+                QUEUE_CAPACITY.replace("}}", r#"},"verb":"stop"}"#),
+                "a key beside the call",
+            ),
+            (
+                QUEUE_CAPACITY.replace(r#","queue":"heavy""#, ""),
+                "a call naming no queue",
+            ),
+            (
+                QUEUE_CAPACITY.replace(r#","capacity":3"#, ""),
+                "a call naming no capacity",
+            ),
+        ];
+        for (text, what) in refused {
+            assert!(
+                serde_json::from_str::<QueueCapacityFrame>(&text).is_err(),
+                "{what}: {text}"
+            );
+        }
+
+        let answer = |said: Said, capacity: Option<u32>| AnswerFrame {
+            answer: Answer {
+                id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1".to_owned(),
+                said,
+                capacity,
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&answer(Said::Done("capacity 3".to_owned()), Some(3))).unwrap(),
+            ANSWER_CAPACITY,
+            "afkd.sh parses this frame"
+        );
+        assert_eq!(
+            serde_json::to_string(&answer(
+                Said::Refused("develop has no queue hevy on this machine".to_owned()),
+                None
+            ))
+            .unwrap(),
+            ANSWER_NO_QUEUE,
+            "afkd.sh parses this frame"
         );
     }
 

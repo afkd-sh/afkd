@@ -1,12 +1,12 @@
 //! The link a joined daemon keeps to its server: one thread that opens it, hands on each
-//! assignment the server pushes and each call to start, stop or restart a service, sends the
-//! machine's [`Report`] of its problems back and then what its [`Feed`] holds, the instances'
-//! lines, the runs' trace and the answers to the calls, and opens it again after a growing pause
-//! when it drops. It never polls: each side sends a frame on open and on every change, so a
-//! problem the machine had while the link was down goes on the next open. A frame of a kind the
-//! daemon does not read is passed over and the link kept, so a server that adds a frame does not
-//! cut off a daemon that predates it; the upgrade names the frames the daemon reads, so the server
-//! sends it no other.
+//! assignment the server pushes and each call to start, stop or restart a service or to set a
+//! queue's capacity, sends the machine's [`Report`] of its problems back and then what its
+//! [`Feed`] holds, the instances' lines, the runs' trace and the answers to the calls, and opens
+//! it again after a growing pause when it drops. It never polls: each side sends a frame on open
+//! and on every change, so a problem the machine had while the link was down goes on the next
+//! open. A frame of a kind the daemon does not read is passed over and the link kept, so a server
+//! that adds a frame does not cut off a daemon that predates it; the upgrade names the frames the
+//! daemon reads, so the server sends it no other.
 
 use std::collections::BTreeSet;
 use std::sync::{mpsc, Arc};
@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::sync::StopToken;
 use afkd_wire::cloud::{
-    link_url, Assignment, Membership, Report, ServiceCall, ServiceFrame, SERVICE_FRAME,
+    link_url, Assignment, Membership, QueueCapacityCall, QueueCapacityFrame, Report, ServiceCall,
+    ServiceFrame, QUEUE_CAPACITY_FRAME, SERVICE_FRAME,
 };
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 
@@ -46,6 +47,8 @@ pub(crate) enum LinkEvent {
     Assignment(Assignment),
     /// The server asks the machine to start, stop or restart a service, and waits for its answer.
     Service(ServiceCall),
+    /// The server asks the machine to set a queue's capacity, and waits for its answer.
+    QueueCapacity(QueueCapacityCall),
     /// The server sent a frame this daemon does not read, or a call that does not parse, which
     /// the link passes over and stays open: what the frame was.
     Skipped(String),
@@ -239,10 +242,11 @@ fn read(
 }
 
 /// What the server's text frame `text` tells the daemon, told apart by the keys it holds: an
-/// assignment for either of its keys, `configurations` or `unpaid`, a call for [`SERVICE_FRAME`],
-/// and a frame passed over for any other, or for a call that does not parse, which leaves the
-/// server's ask unanswered and the link open. A frame that is not a JSON object, or an assignment
-/// that does not parse, is the link's fault, why it ends: the machine cannot know what to run.
+/// assignment for either of its keys, `configurations` or `unpaid`, a call for [`SERVICE_FRAME`]
+/// or [`QUEUE_CAPACITY_FRAME`], and a frame passed over for any other, or for a call that does
+/// not parse, which leaves the server's ask unanswered and the link open. A frame that is not a
+/// JSON object, or an assignment that does not parse, is the link's fault, why it ends: the
+/// machine cannot know what to run.
 fn frame_event(text: &str) -> Result<LinkEvent, String> {
     let unparsed =
         |err: serde_json::Error| format!("the server sent a frame that does not parse: {err}");
@@ -256,6 +260,12 @@ fn frame_event(text: &str) -> Result<LinkEvent, String> {
         return Ok(match serde_json::from_str::<ServiceFrame>(text) {
             Ok(frame) => LinkEvent::Service(frame.service),
             Err(err) => LinkEvent::Skipped(format!("{SERVICE_FRAME}: {err}")),
+        });
+    }
+    if keys.contains(QUEUE_CAPACITY_FRAME) {
+        return Ok(match serde_json::from_str::<QueueCapacityFrame>(text) {
+            Ok(frame) => LinkEvent::QueueCapacity(frame.queue_capacity),
+            Err(err) => LinkEvent::Skipped(format!("{QUEUE_CAPACITY_FRAME}: {err}")),
         });
     }
     Ok(LinkEvent::Skipped(if keys.is_empty() {
@@ -673,19 +683,24 @@ mod tests {
         assert_eq!(connect.credentials.lock().unwrap().len(), 3);
     }
 
-    /// A frame of a kind this daemon does not read, as a later server sends one: a queue's
-    /// capacity.
-    const QUEUE_CAPACITY: &str = r#"{"queue_capacity":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:2","configuration":"develop","queue":"heavy","capacity":3}}"#;
+    /// A frame of a kind this daemon does not read, as a later server might send one: the tail of
+    /// an instance's log.
+    const TAIL_LOG: &str = r#"{"tail_log":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:2","configuration":"develop","instance":"jobs.writer"}}"#;
 
     /// A call as the server sends it: a stop of `develop`'s `jobs.writer`.
     const SERVICE: &str = r#"{"service":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","configuration":"develop","name":"jobs.writer","verb":"stop"}}"#;
 
+    /// A call as the server sends it: `develop`'s `heavy` to admit 3 runs at once.
+    const QUEUE_CAPACITY: &str = r#"{"queue_capacity":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:3","configuration":"develop","queue":"heavy","capacity":3}}"#;
+
     #[test]
     fn a_frame_the_daemon_does_not_read_is_passed_over_and_the_link_stays() {
         let unparsed = SERVICE.replace(r#""verb":"stop""#, r#""verb":"abandon""#);
+        let negative = QUEUE_CAPACITY.replace(r#""capacity":3"#, r#""capacity":-1"#);
         let connect = Scripted::new([Opened::Session(vec![
-            Ok(Received::Frame(QUEUE_CAPACITY.to_owned())),
+            Ok(Received::Frame(TAIL_LOG.to_owned())),
             Ok(Received::Frame(unparsed)),
+            Ok(Received::Frame(negative)),
             Ok(Received::Frame("{}".to_owned())),
             Ok(Received::Frame(frame("develop"))),
             Err(LinkFault::Closed("the server closed the link".to_owned())),
@@ -694,15 +709,19 @@ mod tests {
         let (link, recorded) = started(&connect, &clock);
         let events = after_pauses(&clock, 1, &recorded);
         link.stop();
-        let [LinkEvent::Connected, LinkEvent::Skipped(unread), LinkEvent::Skipped(unparsed), LinkEvent::Skipped(empty), LinkEvent::Assignment(assigned), LinkEvent::Lost(why)] =
+        let [LinkEvent::Connected, LinkEvent::Skipped(unread), LinkEvent::Skipped(unparsed), LinkEvent::Skipped(negative), LinkEvent::Skipped(empty), LinkEvent::Assignment(assigned), LinkEvent::Lost(why)] =
             events.as_slice()
         else {
             panic!("{events:?}");
         };
-        assert_eq!(unread, "queue_capacity", "a frame is named by its key");
+        assert_eq!(unread, "tail_log", "a frame is named by its key");
         assert!(
             unparsed.starts_with("service: unknown variant `abandon`"),
             "{unparsed}"
+        );
+        assert!(
+            negative.starts_with("queue_capacity: invalid value: integer `-1`"),
+            "{negative}"
         );
         assert_eq!(empty, "a frame of no key");
         assert_eq!(*assigned, assignment("develop"), "the link read on");
@@ -742,6 +761,45 @@ mod tests {
                     configuration: "媒体 builds".to_owned(),
                     name: "ジョブ.writer".to_owned(),
                     verb: ServiceVerb::Stop,
+                }),
+                LinkEvent::Lost("the server closed the link".to_owned()),
+            ]
+        );
+        assert_eq!(
+            secs(&clock.waits()),
+            [1, 2, 1],
+            "a link that carried a call worked, so the pauses start over"
+        );
+    }
+
+    #[test]
+    fn a_queue_capacity_frame_reaches_the_daemon_as_an_event() {
+        let call = QUEUE_CAPACITY
+            .replace(r#""develop""#, r#""媒体 builds""#)
+            .replace(r#""heavy""#, r#""ジョブ.重い""#);
+        let connect = Scripted::new([
+            Opened::Fault(OpenFault::Unreachable("no one listens".to_owned())),
+            Opened::Fault(OpenFault::Unreachable("no one listens".to_owned())),
+            Opened::Session(vec![
+                Ok(Received::Frame(call)),
+                Err(LinkFault::Closed("the server closed the link".to_owned())),
+            ]),
+        ]);
+        let clock = Arc::new(FakeClock::new([Tick::Elapsed; 2]));
+        let (link, recorded) = started(&connect, &clock);
+        let events = after_pauses(&clock, 3, &recorded);
+        link.stop();
+        assert_eq!(
+            events,
+            [
+                lost(),
+                lost(),
+                LinkEvent::Connected,
+                LinkEvent::QueueCapacity(QueueCapacityCall {
+                    id: "5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:3".to_owned(),
+                    configuration: "媒体 builds".to_owned(),
+                    queue: "ジョブ.重い".to_owned(),
+                    capacity: 3,
                 }),
                 LinkEvent::Lost("the server closed the link".to_owned()),
             ]

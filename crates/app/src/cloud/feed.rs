@@ -1,11 +1,12 @@
 //! What a joined daemon tells its server besides its report: the line of every instance it runs,
 //! as one whole [`Instances`] frame each time any line changes, each of its runs' trace events as
-//! a [`TraceFrame`], and its [`AnswerFrame`] to each call to start, stop or restart a service. The
-//! [`FeedReporter`] folds the runs' lifecycle into the lines, the trace tap ([`tap_trace`]) hands
-//! the [`Feed`] each run's events, the [`Machine`](super::Machine) says which configurations and
-//! services it runs and answers each call, and the link sends what is queued, the current lines
-//! first on each open. Frames are queued in order and never merged, so a run shorter than the
-//! link's read tick still sends its start and its end.
+//! a [`TraceFrame`], and its [`AnswerFrame`] to each call to start, stop or restart a service or
+//! to set a queue's capacity. The [`FeedReporter`] folds the runs' lifecycle into the lines, the
+//! trace tap ([`tap_trace`]) hands the [`Feed`] each run's events, the
+//! [`Machine`](super::Machine) says which configurations and services it runs and answers each
+//! call, and the link sends what is queued, the current lines first on each open. Frames are
+//! queued in order and never merged, so a run shorter than the link's read tick still sends its
+//! start and its end.
 //!
 //! The feed also folds each run's events into the steps still open in it, after the rules
 //! `afkd top`'s run tree reconciles a lost event by. A link that opens mid-run, after a drop or as
@@ -1448,6 +1449,7 @@ mod tests {
             answer: Answer {
                 id: format!("5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:{n}"),
                 said,
+                capacity: None,
             },
         };
         let stopped = || Said::Done("stopped (builder.0, builder.2)".to_owned());

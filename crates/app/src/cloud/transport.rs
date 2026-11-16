@@ -379,7 +379,7 @@ mod tests {
         );
         assert_eq!(
             seen.recv_timeout(Duration::from_secs(5)).unwrap(),
-            "afkd-reads: service",
+            "afkd-reads: service, queue_capacity",
             "the upgrade names the frames this afkd reads"
         );
         let mut quiet = 0;

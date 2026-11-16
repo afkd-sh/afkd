@@ -110,7 +110,9 @@ fn lane_states(lanes: &QueueRegistry) -> Vec<LaneState> {
 }
 
 /// Sets the lane's capacity, clamped into `0..=MAX_QUEUE_CAPACITY`, and returns what it now
-/// holds, or `None` with no such lane rather than minting a phantom.
+/// holds, or `None` with no such lane rather than minting a phantom. A joined machine's server
+/// sets a lane through it too (`headless`'s `apply_lane_capacity`), so its frame does what this
+/// socket's `QueueCapacity` command does.
 pub(crate) fn set_lane_capacity(lanes: &QueueRegistry, lane: &str, want: u32) -> Option<u32> {
     let slot = lanes.existing(lane)?;
     // The one place the bound is applied: the client sends an absolute target, so a

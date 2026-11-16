@@ -609,6 +609,8 @@ pub fn run_headless(
             control: &control_sender,
             reporter: &reporter,
             daemon: &daemon,
+            queues: &queues,
+            host: socket_host.as_deref(),
             wake: &wake_tx,
         };
         match wake {
@@ -1142,14 +1144,17 @@ fn link_connector(daemon: &DaemonLog) -> Option<Arc<dyn Connect>> {
 }
 
 /// The daemon as a [`Machine`] drives it: the one reload closure, the plugins it reloads
-/// against, the control channel, the running set and the main loop's wake, which an install's
-/// end reaches it by.
+/// against, the control channel, the running set, the live lanes and the control socket that
+/// tells the dashboards of each change, and the main loop's wake, which an install's end reaches
+/// it by.
 struct MachineSide<'a> {
     reload: &'a mut dyn FnMut(ConfigSource<'_>) -> Result<Applied, String>,
     plugins_root: &'a PluginsRoot,
     control: &'a ControlSender,
     reporter: &'a HeadlessReporter,
     daemon: &'a DaemonLog,
+    queues: &'a QueueRegistry,
+    host: Option<&'a SocketHost>,
     wake: &'a mpsc::Sender<Wake>,
 }
 
@@ -1262,10 +1267,43 @@ impl CloudDaemon for MachineSide<'_> {
         });
     }
 
+    fn lanes(&self) -> Vec<String> {
+        self.queues
+            .declared()
+            .into_iter()
+            .map(|queue| queue.name)
+            .collect()
+    }
+
+    fn set_capacity(&self, lane: &str, capacity: u32) -> Option<u32> {
+        apply_lane_capacity(self.queues, self.host, self.daemon, lane, capacity)
+    }
+
     fn note(&self, line: &str) {
         eprintln!("afkd: {line}");
         self.daemon.reload(line);
     }
+}
+
+/// Sets `lane` on the live `queues` to admit `capacity` runs at once for a joined machine's
+/// server, as the control socket's `QueueCapacity` command does: the effective capacity goes to
+/// every dashboard attached to `host` as the socket broadcasts it, and on the `daemon` log's
+/// transcript in the words an operator's `+` leaves. A daemon whose socket did not bind still
+/// moves the lane. The capacity the lane admits now, or `None` with no such lane, when nothing
+/// is set or sent.
+fn apply_lane_capacity(
+    queues: &QueueRegistry,
+    host: Option<&SocketHost>,
+    daemon: &DaemonLog,
+    lane: &str,
+    capacity: u32,
+) -> Option<u32> {
+    let effective = crate::host::set_lane_capacity(queues, lane, capacity)?;
+    if let Some(host) = host {
+        host.broadcast_queue_capacity(lane, effective);
+    }
+    daemon.control_from_server(&crate::host::queue_capacity_label(lane, effective));
+    Some(effective)
 }
 
 /// The test affordance holding back each stop a joined machine sends a service, by the
@@ -3900,6 +3938,93 @@ mod tests {
             lines.iter().any(|l| l.contains(&audited)),
             "the transcript must name the service, the lane and the capacity: {lines:?}"
         );
+        drop(host);
+    }
+
+    #[test]
+    fn a_capacity_the_server_sets_moves_the_lane_and_reaches_every_dashboard() {
+        // A joined machine's server sets a lane through the socket's own `set_lane_capacity`,
+        // and every attached dashboard reads the very frame the socket's `QueueCapacity`
+        // command sends, with the change on the transcript in an operator's `+` words.
+        let home = tempfile::TempDir::new().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            LogFormat::Console,
+            Arc::new(SystemLogClock::new()),
+        ));
+        let heavy = load_src(&lane_src("heavy :: queue { capacity 2 }"));
+        let declared: Vec<afkd_lang::Queue> = ["develop", "ops"]
+            .into_iter()
+            .flat_map(|name| heavy.clone().under(name, Path::new("/work")).queues)
+            .collect();
+        let queues = QueueRegistry::new();
+        queues.apply_capacity(&declared);
+        let (control, _control_rx) = control_channel();
+        let sock = home.path().join("sock");
+        let host = SocketHost::start(
+            &sock,
+            &control,
+            &crate::host::Triggers::inert(),
+            &[],
+            None,
+            RunCorpus::default(),
+            Some(Arc::clone(&daemon)),
+        )
+        .expect("the host binds");
+        host.set_lanes(Arc::clone(&queues));
+        let mut client = attached_client(&sock);
+
+        assert_eq!(
+            apply_lane_capacity(&queues, Some(&host), &daemon, "develop/heavy", 3),
+            Some(3)
+        );
+        assert_eq!(
+            queues.slot("develop/heavy").capacity(),
+            3,
+            "the live lane moved"
+        );
+        assert_eq!(
+            queues.slot("ops/heavy").capacity(),
+            2,
+            "another configuration's lane of the same name stays"
+        );
+        assert_eq!(
+            next_line(&mut client),
+            lane_frame("develop/heavy", 3),
+            "a server-set capacity reaches an attached dashboard exactly as an operator's does"
+        );
+        let audited = format!(
+            "control from the server: {}",
+            crate::host::queue_capacity_label("develop/heavy", 3)
+        );
+        let lines = daemon_log_lines(home.path());
+        assert!(
+            lines.iter().any(|l| l.contains(&audited)),
+            "the transcript names the lane and the capacity: {lines:?}"
+        );
+
+        // An unknown lane is set nowhere and sends nothing: the next frame the client reads is
+        // the next set's, and a capacity past the bound settles at it, as the socket clamps.
+        assert_eq!(
+            apply_lane_capacity(&queues, Some(&host), &daemon, "develop/light", 4),
+            None
+        );
+        assert!(
+            queues.existing("develop/light").is_none(),
+            "no lane was minted"
+        );
+        assert_eq!(
+            apply_lane_capacity(&queues, Some(&host), &daemon, "develop/heavy", 40),
+            Some(32)
+        );
+        assert_eq!(next_line(&mut client), lane_frame("develop/heavy", 32));
+
+        // A daemon whose socket did not bind still moves the lane.
+        assert_eq!(
+            apply_lane_capacity(&queues, None, &daemon, "ops/heavy", 1),
+            Some(1)
+        );
+        assert_eq!(queues.slot("ops/heavy").capacity(), 1);
         drop(host);
     }
 

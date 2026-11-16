@@ -3007,7 +3007,7 @@ fn the_server_stops_starts_and_restarts_one_configurations_service_alone() {
     });
     assert_eq!(
         server.reads(),
-        [Some("service".to_owned())],
+        [Some("service, queue_capacity".to_owned())],
         "the upgrade names the frames this afkd reads"
     );
     assert_eq!(lines(home, "develop-starts"), ["起動"]);
@@ -3107,8 +3107,9 @@ fn the_server_stops_starts_and_restarts_one_configurations_service_alone() {
     drain(daemon);
 }
 
-/// A frame of a kind this afkd does not read, as a later server sends one: a queue's capacity.
-const QUEUE_CAPACITY: &str = r#"{"queue_capacity":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:2","configuration":"develop","queue":"heavy","capacity":3}}"#;
+/// A frame of a kind this afkd does not read, as a later server might send one: the tail of an
+/// instance's log.
+const TAIL_LOG: &str = r#"{"tail_log":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:2","configuration":"develop","instance":"jobs.writer"}}"#;
 
 #[test]
 fn a_frame_the_daemon_does_not_read_keeps_its_link() {
@@ -3127,13 +3128,13 @@ fn a_frame_the_daemon_does_not_read_keeps_its_link() {
         lines(home, "cloud-ticks").len() >= 2
     });
 
-    server.push(QUEUE_CAPACITY);
+    server.push(TAIL_LOG);
     let ticks = lines(home, "cloud-ticks").len();
     std::thread::sleep(QUIET);
     assert_eq!(server.upgrades(), 1, "the frame dropped the link");
     eventually_logged(home, "the frame is passed over", || {
         log(home).contains(&format!(
-            "cloud: {} sent a frame this daemon passes over (queue_capacity)",
+            "cloud: {} sent a frame this daemon passes over (tail_log)",
             server.base_url()
         ))
     });
@@ -3145,6 +3146,210 @@ fn a_frame_the_daemon_does_not_read_keeps_its_link() {
     server.push(&service_frame(3, "develop", "jobs.writer", "stop"));
     assert_eq!(answer_to(home, &server, 3), answered(3, "done", "stopped"));
     assert_eq!(server.upgrades(), 1, "the call dropped the link");
+    drain(daemon);
+}
+
+/// The queue capacity frame of the `n`th call, asking to set `configuration`'s `queue` to admit
+/// `capacity` runs at once.
+fn capacity_frame(n: u32, configuration: &str, queue: &str, capacity: u32) -> String {
+    format!(
+        r#"{{"queue_capacity":{{"id":"{LINK_ID}:{n}","configuration":"{configuration}","queue":"{queue}","capacity":{capacity}}}}}"#
+    )
+}
+
+/// The answer to the `n`th call that says its lane holds `capacity` now.
+fn capacity_set(n: u32, capacity: u32) -> serde_json::Value {
+    serde_json::json!({ "answer": {
+        "id": format!("{LINK_ID}:{n}"),
+        "done": format!("capacity {capacity}"),
+        "capacity": capacity,
+    }})
+}
+
+#[test]
+fn the_server_sets_one_configurations_queue_capacity_and_no_other() {
+    let server = CloudLink::start(CREDENTIAL, NO_CONFIGURATION);
+    let dir = joined_home(server.base_url());
+    let home = dir.path();
+    // Each configuration's builder and tester take turns on its own `heavy` of one, and `develop`
+    // declares a `light` no service waits on, which its save below drops.
+    let develop = laned(
+        "develop",
+        &format!("{LANED_TESTER}\nlight :: queue {{ capacity 2 }}\n"),
+    );
+    let ops = laned("ops", LANED_TESTER);
+    let assign = |develop: &str, ops: &str| {
+        server.set(&frame(
+            home,
+            &[
+                ("develop", &[("daemon.afk", develop)]),
+                ("ops", &[("daemon.afk", ops)]),
+            ],
+        ));
+    };
+    assign(&develop, &ops);
+    let daemon = start_daemon(home);
+    let ran = |name: &str| {
+        runs_of(home, &format!("{name}/builder")) + runs_of(home, &format!("{name}/tester"))
+    };
+    let queued = |name: &str| {
+        ["builder", "tester"]
+            .iter()
+            .any(|service| status_row(home, &format!("{name}/{service}")).contains("queued"))
+    };
+    eventually_logged(home, "one run of each runs and the other waits", || {
+        ["develop", "ops"]
+            .iter()
+            .all(|name| ran(name) == 1 && queued(name))
+    });
+    assert_eq!(
+        server.reads(),
+        [Some("service, queue_capacity".to_owned())],
+        "the upgrade names the frames this afkd reads"
+    );
+    let lane_table = |rows: &[(&str, &str)]| {
+        rows.iter()
+            .map(|(name, capacity)| ((*name).to_owned(), (*capacity).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        lanes(home),
+        lane_table(&[
+            ("develop/heavy", "1"),
+            ("develop/light", "2"),
+            ("ops/heavy", "1")
+        ])
+    );
+
+    // `develop`'s `heavy` to 2: develop's waiting run starts at once, while ops's waits on.
+    server.push(&capacity_frame(1, "develop", "heavy", 2));
+    assert_eq!(answer_to(home, &server, 1), capacity_set(1, 2));
+    eventually_logged(home, "develop's waiting run starts", || ran("develop") == 2);
+    let set = lane_table(&[
+        ("develop/heavy", "2"),
+        ("develop/light", "2"),
+        ("ops/heavy", "1"),
+    ]);
+    assert_eq!(lanes(home), set);
+    let one = run_subcommand_args(home, &["queue", "develop/heavy"]);
+    assert_eq!(String::from_utf8_lossy(&one.stdout).trim(), "2");
+    std::thread::sleep(QUIET);
+    assert_eq!(ran("ops"), 1, "ops's waiting run started");
+    assert!(queued("ops"), "ops's second run no longer waits");
+
+    // A configuration the machine does not run, a misspelt queue, and a capacity past the bound
+    // are refused, and no lane moves.
+    server.push(&capacity_frame(2, "nightly", "heavy", 2));
+    assert_eq!(
+        answer_to(home, &server, 2),
+        answered(2, "refused", "this machine does not run nightly")
+    );
+    server.push(&capacity_frame(3, "develop", "hevy", 2));
+    assert_eq!(
+        answer_to(home, &server, 3),
+        answered(3, "refused", "develop has no queue hevy on this machine")
+    );
+    server.push(&capacity_frame(4, "develop", "heavy", 33));
+    assert_eq!(
+        answer_to(home, &server, 4),
+        answered(4, "refused", "capacity must be 0 to 32, not 33")
+    );
+    assert_eq!(lanes(home), set, "a refused frame moved a lane");
+
+    // `develop`'s `light`, which no service waits on, is set as well.
+    server.push(&capacity_frame(5, "develop", "light", 3));
+    assert_eq!(answer_to(home, &server, 5), capacity_set(5, 3));
+    let set = lane_table(&[
+        ("develop/heavy", "2"),
+        ("develop/light", "3"),
+        ("ops/heavy", "1"),
+    ]);
+    assert_eq!(lanes(home), set);
+
+    // A save in `ops` alone reads `ops` again and leaves `develop`'s lanes as the server set them.
+    let from = log(home).len();
+    assign(
+        &develop,
+        &laned("ops", &format!("{LANED_TESTER}\n// 運用 — saved again\n")),
+    );
+    eventually_logged(home, "the save reads ops again", || {
+        log_since(home, from).contains("configuration ops: config from")
+    });
+    assert!(
+        !log_since(home, from).contains("configuration develop: config from"),
+        "{}",
+        log_since(home, from)
+    );
+    assert_eq!(lanes(home), set);
+
+    // A save in `develop` that drops its `light` reads it again, and its `heavy` goes back to the
+    // declared capacity.
+    let saved = laned(
+        "develop",
+        &format!("{LANED_TESTER}\n// 監視 — saved again\n"),
+    );
+    assign(
+        &saved,
+        &laned("ops", &format!("{LANED_TESTER}\n// 運用 — saved again\n")),
+    );
+    eventually_logged(home, "the save puts develop's lane back", || {
+        log(home).contains("queue `develop/heavy` capacity back to the declared 1 (was 2)")
+    });
+    let declared = lane_table(&[("develop/heavy", "1"), ("ops/heavy", "1")]);
+    assert_eq!(lanes(home), declared);
+
+    // The queue the save dropped is no queue of `develop`'s any more, though the daemon keeps its
+    // lane: a frame for it is refused, and nothing moves.
+    server.push(&capacity_frame(6, "develop", "light", 4));
+    assert_eq!(
+        answer_to(home, &server, 6),
+        answered(6, "refused", "develop has no queue light on this machine")
+    );
+    assert_eq!(lanes(home), declared, "a refused frame moved a lane");
+
+    // `afkd reload` reads every configuration again, which puts a lane the server set back too.
+    server.push(&capacity_frame(7, "develop", "heavy", 3));
+    assert_eq!(answer_to(home, &server, 7), capacity_set(7, 3));
+    assert_eq!(
+        lanes(home),
+        lane_table(&[("develop/heavy", "3"), ("ops/heavy", "1")])
+    );
+    let reload = run_subcommand_args(home, &["reload"]);
+    assert_eq!(
+        reload.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&reload.stderr)
+    );
+    eventually_logged(home, "the reload puts develop's lane back", || {
+        log(home).contains("queue `develop/heavy` capacity back to the declared 1 (was 3)")
+    });
+    assert_eq!(lanes(home), declared);
+
+    assert_eq!(server.upgrades(), 1, "a call dropped the link");
+    let said = log(home);
+    let asks = |of: &str| format!("cloud: {} asks to set {of}", server.base_url());
+    for line in [
+        asks("develop's queue heavy to capacity 2"),
+        asks("nightly's queue heavy to capacity 2"),
+        asks("develop's queue hevy to capacity 2"),
+        asks("develop's queue heavy to capacity 33"),
+        asks("develop's queue light to capacity 3"),
+        asks("develop's queue light to capacity 4"),
+        asks("develop's queue heavy to capacity 3"),
+        "control from the server: queue develop/heavy capacity 2".to_owned(),
+        "control from the server: queue develop/light capacity 3".to_owned(),
+        "control from the server: queue develop/heavy capacity 3".to_owned(),
+    ] {
+        assert!(said.contains(&line), "no {line:?} in\n{said}");
+    }
+    for never in [
+        "control from the server: queue ops/",
+        "control from the server: queue develop/light capacity 4",
+    ] {
+        assert!(!said.contains(never), "{never:?} in\n{said}");
+    }
+    fs::write(home.join("gate"), "").expect("open the gate");
     drain(daemon);
 }
 

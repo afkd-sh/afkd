@@ -10,8 +10,10 @@
 //! run's trace, through its [`feed`]. The server may ask it to start, stop or restart a
 //! configuration's service: it does so to the copies it runs of that service alone, as `afkd
 //! start`, `afkd stop` and `afkd restart` do on the control socket, and answers whether it did.
-//! An organization not paid for runs nothing: its machine drains, then removes the plugins it
-//! installed for the configurations.
+//! The server may also ask it to set how many runs one of a configuration's queues admits at
+//! once: it sets its lane of that configuration's queue alone, as `afkd queue` does, and answers
+//! with the capacity the lane holds now. An organization not paid for runs nothing: its machine
+//! drains, then removes the plugins it installed for the configurations.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -20,10 +22,10 @@ use std::time::Duration;
 
 use afkd_engine::clock::Clock;
 use afkd_engine::control::{LifecycleOutcome, QUIT_REFUSAL};
-use afkd_lang::{fold_name, instance_base, unqualified};
+use afkd_lang::{fold_name, instance_base, unqualified, MAX_QUEUE_CAPACITY};
 use afkd_wire::cloud::{
     Answer, AnswerFrame, Assignment, CloudInstall, CloudStatus, Configuration, LinkState,
-    Membership, ProblemKind, Said, ServiceCall, ServiceVerb,
+    Membership, ProblemKind, QueueCapacityCall, Said, ServiceCall, ServiceVerb,
 };
 use afkd_wire::status::now_ms;
 
@@ -131,6 +133,13 @@ pub(crate) trait Daemon {
     /// `settled` how each one ended, in their order, once each has or [`ANSWER_WAIT`] has passed,
     /// off the caller's thread.
     fn control(&self, verb: ServiceVerb, services: Vec<String>, settled: Settled);
+    /// The lanes the last applied reload declares, each configuration's under its name,
+    /// `develop/heavy`.
+    fn lanes(&self) -> Vec<String>;
+    /// Sets `lane` to admit `capacity` runs at once, as `afkd queue` does on the control socket,
+    /// telling every attached dashboard and the daemon log: the capacity it admits now, `None`
+    /// with no such lane.
+    fn set_capacity(&self, lane: &str, capacity: u32) -> Option<u32>;
     /// Writes one line about the link to stderr and the daemon log.
     fn note(&self, line: &str);
 }
@@ -206,6 +215,19 @@ pub(crate) fn plan(
 pub(crate) fn of_configuration(name: &str, configuration: &str) -> bool {
     name.strip_prefix(configuration)
         .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The lane of `lanes`, a joined daemon's lanes each named under its configuration, that is
+/// `configuration`'s queue `queue` as the configuration declares it, matched as names fold:
+/// `None` when the configuration declares no such queue here.
+fn lane_of(configuration: &str, queue: &str, lanes: &[String]) -> Option<String> {
+    let wanted = fold_name(queue);
+    lanes
+        .iter()
+        .find(|lane| {
+            of_configuration(lane, configuration) && fold_name(unqualified(lane)) == wanted
+        })
+        .cloned()
 }
 
 /// Whether the live `name` is `service` or one of its `instances auto` copies, `service.2`.
@@ -463,6 +485,7 @@ impl Machine {
             }
             LinkEvent::Assignment(frame) => self.take(frame, &|_| false, daemon),
             LinkEvent::Service(call) => self.obey(call, daemon),
+            LinkEvent::QueueCapacity(call) => self.obey_capacity(call, daemon),
             LinkEvent::Skipped(what) => {
                 daemon.note(&format!(
                     "cloud: {server} sent a frame this daemon passes over ({what})"
@@ -507,14 +530,12 @@ impl Machine {
                 answer: Answer {
                     id: id.clone(),
                     said: Said::Refused(why),
+                    capacity: None,
                 },
             });
         };
-        if !self.running.contains(&configuration) {
-            refuse(self.faults.get(&configuration).map_or_else(
-                || format!("this machine does not run {configuration}"),
-                |fault| fault.line.clone(),
-            ));
+        if let Some(why) = self.unrun(&configuration) {
+            refuse(why);
             return;
         }
         let live = daemon.live();
@@ -533,10 +554,76 @@ impl Machine {
             Box::new(move |outcomes| {
                 let said = said(verb, &addressed, &live, &outcomes);
                 feed.answer(&AnswerFrame {
-                    answer: Answer { id, said },
+                    answer: Answer {
+                        id,
+                        said,
+                        capacity: None,
+                    },
                 });
             }),
         );
+    }
+
+    /// Sets this machine's lane of the queue the server's `call` names, in the configuration it
+    /// names and in no other, to admit the runs it asks at once, as `afkd queue` does on the
+    /// control socket, and answers over the link at once: done with the capacity the lane holds
+    /// now, or refused and why.
+    fn obey_capacity(&self, call: QueueCapacityCall, daemon: &dyn Daemon) {
+        let QueueCapacityCall {
+            id,
+            configuration,
+            queue,
+            capacity,
+        } = call;
+        daemon.note(&format!(
+            "cloud: {} asks to set {configuration}'s queue {queue} to capacity {capacity}",
+            self.membership.server
+        ));
+        let (said, capacity) = match self.set_lane(&configuration, &queue, capacity, daemon) {
+            Ok(now) => (Said::Done(format!("capacity {now}")), Some(now)),
+            Err(why) => (Said::Refused(why), None),
+        };
+        self.feed.answer(&AnswerFrame {
+            answer: Answer { id, said, capacity },
+        });
+    }
+
+    /// Sets this machine's lane of `configuration`'s `queue` to admit `capacity` runs at once:
+    /// the capacity it admits now, or why it was not set. A configuration the machine does not
+    /// run, as a paused or unpaid machine runs none, a queue it does not declare, and a capacity
+    /// past [`MAX_QUEUE_CAPACITY`] are refused, checked in that order, before anything is set.
+    fn set_lane(
+        &self,
+        configuration: &str,
+        queue: &str,
+        capacity: u32,
+        daemon: &dyn Daemon,
+    ) -> Result<u32, String> {
+        if let Some(why) = self.unrun(configuration) {
+            return Err(why);
+        }
+        let no_queue = || format!("{configuration} has no queue {queue} on this machine");
+        let lane = lane_of(configuration, queue, &daemon.lanes()).ok_or_else(no_queue)?;
+        // Refuse a capacity past the bound, which the socket would clamp, as `afkd queue` refuses
+        // one before it dials: the server asked for a number the lane cannot hold.
+        if capacity as usize > MAX_QUEUE_CAPACITY {
+            return Err(format!(
+                "capacity must be 0 to {MAX_QUEUE_CAPACITY}, not {capacity}"
+            ));
+        }
+        daemon.set_capacity(&lane, capacity).ok_or_else(no_queue)
+    }
+
+    /// Why this machine does not run `configuration`, as it answers the server: the
+    /// configuration's fault line, or that it does not run it; `None` while it runs it.
+    fn unrun(&self, configuration: &str) -> Option<String> {
+        if self.running.iter().any(|name| name == configuration) {
+            return None;
+        }
+        Some(self.faults.get(configuration).map_or_else(
+            || format!("this machine does not run {configuration}"),
+            |fault| fault.line.clone(),
+        ))
     }
 
     /// The copies of `configuration`'s service `name` this machine runs, by their names here and
@@ -1404,6 +1491,8 @@ mod tests {
         pinned: BTreeMap<String, String>,
         /// The plugins installed for an organization's configurations, and its name.
         marked: Mutex<BTreeMap<String, String>>,
+        /// The lanes the last reload declared, each under its configuration's name.
+        lanes: Vec<String>,
         calls: Mutex<Vec<String>>,
         notes: Mutex<Vec<String>>,
     }
@@ -1562,6 +1651,22 @@ mod tests {
                 services.join(" ")
             ));
             settled(vec![LifecycleOutcome::Completed; services.len()]);
+        }
+
+        fn lanes(&self) -> Vec<String> {
+            self.lanes.clone()
+        }
+
+        /// Records the call and sets a lane it holds as asked.
+        fn set_capacity(&self, lane: &str, capacity: u32) -> Option<u32> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("capacity {lane} {capacity}"));
+            self.lanes
+                .iter()
+                .any(|held| held == lane)
+                .then_some(capacity)
         }
 
         fn note(&self, line: &str) {
@@ -3721,5 +3826,173 @@ mod tests {
                 "{verb:?} of {targets:?} ending {outcomes:?}"
             );
         }
+    }
+
+    /// The server's `n`th call on a link, asking to set `configuration`'s `queue` to `capacity`.
+    fn capacity_call(n: u32, configuration: &str, queue: &str, capacity: u32) -> LinkEvent {
+        LinkEvent::QueueCapacity(QueueCapacityCall {
+            id: format!("5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:{n}"),
+            configuration: configuration.to_owned(),
+            queue: queue.to_owned(),
+            capacity,
+        })
+    }
+
+    /// The answer to the `n`th call that says its lane holds `capacity` now.
+    fn capacity_set(n: u32, capacity: u32) -> String {
+        let id = format!("5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:{n}");
+        format!(
+            r#"{{"answer":{{"id":"{id}","done":"capacity {capacity}","capacity":{capacity}}}}}"#
+        )
+    }
+
+    /// A machine running `develop` and `ops`, and `nightly`'s save refused for `why`, with the
+    /// lanes `lanes` declared.
+    fn laned_machine(why: &str, lanes: &[&str]) -> (Machine, Recorder) {
+        let mut daemon = Recorder {
+            applies: Some(Applied {
+                services: names(&["develop/builder", "ops/builder"]),
+                autostart: names(&["develop/builder", "ops/builder"]),
+                added: names(&["develop/builder", "ops/builder"]),
+                faults: BTreeMap::from([(
+                    "nightly".to_owned(),
+                    ConfigurationFault {
+                        why: why.to_owned(),
+                        lines: vec![why.to_owned()],
+                        kept: false,
+                    },
+                )]),
+                ..Applied::default()
+            }),
+            lanes: names(lanes),
+            ..Recorder::default()
+        };
+        let mut machine = machine();
+        machine.on_event(
+            3,
+            LinkEvent::Assignment(frame(&[
+                ("develop", "// 監視\n"),
+                ("nightly", "// 夜\n"),
+                ("ops", "// 運用\n"),
+            ])),
+            &mut daemon,
+        );
+        daemon.calls();
+        daemon.notes();
+        answers(&machine);
+        (machine, daemon)
+    }
+
+    #[test]
+    fn a_queue_capacity_frame_sets_its_configurations_lane_and_no_other() {
+        let (mut machine, mut daemon) = laned_machine(
+            "daemon.afk:5:9: error: invalid duration `soon`",
+            &["develop/heavy", "develop/jobs.heavy", "ops/heavy"],
+        );
+        // `develop`'s `heavy` is set alone: not `ops`'s, and not `develop`'s package's
+        // `jobs.heavy`, which ends with the same name.
+        machine.on_event(3, capacity_call(1, "develop", "heavy", 3), &mut daemon);
+        assert_eq!(daemon.calls(), ["capacity develop/heavy 3"]);
+        assert_eq!(answers(&machine), [capacity_set(1, 3)]);
+        assert_eq!(
+            daemon.notes(),
+            ["cloud: https://app.afkd.sh asks to set develop's queue heavy to capacity 3"],
+            "the daemon log says who asked for what"
+        );
+
+        // A name is matched as the configuration folds it; the same name in `ops` is `ops`'s
+        // lane; a package's queue is named as the configuration writes it; 0 pauses a lane, and
+        // the bound itself is taken.
+        machine.on_event(3, capacity_call(2, "develop", "Heavy", 2), &mut daemon);
+        machine.on_event(3, capacity_call(3, "ops", "heavy", 5), &mut daemon);
+        machine.on_event(3, capacity_call(4, "develop", "jobs.heavy", 0), &mut daemon);
+        machine.on_event(3, capacity_call(5, "develop", "HEAVY", 32), &mut daemon);
+        assert_eq!(
+            daemon.calls(),
+            [
+                "capacity develop/heavy 2",
+                "capacity ops/heavy 5",
+                "capacity develop/jobs.heavy 0",
+                "capacity develop/heavy 32",
+            ]
+        );
+        assert_eq!(
+            answers(&machine),
+            [
+                capacity_set(2, 2),
+                capacity_set(3, 5),
+                capacity_set(4, 0),
+                capacity_set(5, 32),
+            ]
+        );
+        assert_eq!(
+            daemon.notes(),
+            [
+                "cloud: https://app.afkd.sh asks to set develop's queue Heavy to capacity 2",
+                "cloud: https://app.afkd.sh asks to set ops's queue heavy to capacity 5",
+                "cloud: https://app.afkd.sh asks to set develop's queue jobs.heavy to capacity 0",
+                "cloud: https://app.afkd.sh asks to set develop's queue HEAVY to capacity 32",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_queue_capacity_frame_of_a_configuration_not_run_a_queue_it_lacks_or_past_the_bound_is_refused(
+    ) {
+        let why = "daemon.afk:5:9: error: invalid duration `soon` — 監視";
+        let (mut machine, mut daemon) = laned_machine(why, &["develop/heavy", "ops/light"]);
+
+        // A configuration the machine is not in, one whose config does not run, a queue only
+        // `ops` declares, a shorter name that `heavy` starts with, a misspelt one, a lane's name
+        // as the machine qualifies it, past the bound, and a misspelt name past the bound, which
+        // is refused for its name: the configuration is checked first, then the queue, then the
+        // capacity.
+        let asks = [
+            ("staging", "heavy", 2),
+            ("nightly", "heavy", 2),
+            ("develop", "light", 2),
+            ("develop", "heav", 2),
+            ("develop", "hevy", 2),
+            ("develop", "ops/light", 2),
+            ("develop", "heavy", 33),
+            ("develop", "hevy", 33),
+        ];
+        for (n, (configuration, queue, capacity)) in (1..).zip(asks) {
+            machine.on_event(
+                3,
+                capacity_call(n, configuration, queue, capacity),
+                &mut daemon,
+            );
+        }
+        assert_eq!(daemon.calls(), Vec::<String>::new(), "nothing was set");
+        assert_eq!(
+            answers(&machine),
+            [
+                answered(1, "refused", "this machine does not run staging"),
+                answered(2, "refused", &format!("nightly does not run: {why}")),
+                answered(3, "refused", "develop has no queue light on this machine"),
+                answered(4, "refused", "develop has no queue heav on this machine"),
+                answered(5, "refused", "develop has no queue hevy on this machine"),
+                answered(
+                    6,
+                    "refused",
+                    "develop has no queue ops/light on this machine"
+                ),
+                answered(7, "refused", "capacity must be 0 to 32, not 33"),
+                answered(8, "refused", "develop has no queue hevy on this machine"),
+            ]
+        );
+        assert_eq!(daemon.notes().len(), 8, "each ask is logged");
+
+        // An organization not paid for runs nothing, so it is asked for nothing either.
+        machine.on_event(3, LinkEvent::Assignment(unpaid()), &mut daemon);
+        daemon.calls();
+        answers(&machine);
+        machine.on_event(3, capacity_call(9, "develop", "heavy", 2), &mut daemon);
+        assert_eq!(daemon.calls(), Vec::<String>::new());
+        assert_eq!(
+            answers(&machine),
+            [answered(9, "refused", "this machine does not run develop")]
+        );
     }
 }

@@ -276,6 +276,13 @@ impl DaemonLog {
         self.event(&format!("control from service {service}: {command}"));
     }
 
+    /// A control command a joined machine's server sent over its link: a queue's capacity, in
+    /// the words an operator's command leaves, so a search of the transcript for the lane finds
+    /// it too.
+    pub(crate) fn control_from_server(&self, command: &str) {
+        self.event(&format!("control from the server: {command}"));
+    }
+
     /// The exit, always: the drain's reason and the exit code.
     pub(crate) fn exit(&self, reason: &str, code: u8) {
         self.event(&format!("exited: reason={reason} code={code}"));

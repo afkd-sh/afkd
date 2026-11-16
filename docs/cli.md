@@ -1679,10 +1679,27 @@ reload` leave the service stopped, until it is started again, the daemon restart
 configuration comes to the machine afresh, as when the machine is taken out of it and put back or
 the organization is paid for again; a change that removes the service removes it.
 
+The server may also ask the machine to set how many runs one of a configuration's queues admits
+at once, as a member does with the − and + on the queue's card on the configuration's Graph. The
+machine sets its lane of that configuration's queue as `afkd queue develop/heavy 3` does on its
+control socket, and no other configuration's lane of the same name, and answers with the capacity
+the lane holds now, `capacity 3`, or why not: it does not run that configuration, the
+configuration has no such queue on it, or the capacity is not 0 to 32. Each machine of the
+configuration has a lane of its own, so on each machine the queue runs that many at once. The
+capacity lives in the daemon's memory, as `afkd queue`'s does: a save in another configuration
+leaves it, while a change saved in this one, a machine put in or taken out of it, `afkd reload`
+and a restart put the declared capacity back. The daemon log names each ask, and the change in
+the words `afkd queue` leaves:
+
+```text
+cloud: https://app.afkd.sh asks to set develop's queue heavy to capacity 3
+control from the server: queue develop/heavy capacity 3
+```
+
 As its link opens, the daemon names the frames it reads besides its configurations, with the
-header `afkd-reads: service`, so the server asks nothing of an afkd older than these frames. A
-frame of a kind the daemon does not read is passed over, and the daemon log says so, while the
-link and everything the machine runs carry on.
+header `afkd-reads: service, queue_capacity`, so the server sends an afkd only the frames it
+names, and none to an afkd older than these frames. A frame of a kind the daemon does not read is
+passed over, and the daemon log says so, while the link and everything the machine runs carry on.
 
 A link that drops is opened again after a pause that grows from one second to a minute, and
 the machine is sent its configuration anew once it is back; the services it runs keep running
