@@ -811,6 +811,9 @@ Some tests fail now and then for reasons of their own. A proc that runs a comman
 ```afk
 retry :: proc(cmd: str, tries := 3, ~pause := 30s) -> bool {
   for _ in 0..<tries {
+    if afkd.is_stopping() {
+      fail("stopped before #{cmd} passed")
+    }
     r := sh(cmd, timeout=30m)
     match r {
       .ok(_) => return true
@@ -845,13 +848,15 @@ nightly :: service(daily) {
 
 `0..<tries` counts from `0` up to `tries`, not including it, and `time.sleep` waits, from `import "std:time"`.
 
-A loop can also stop on the clock. This one calls the researcher with one row of a catalogue at a time, and stops after half an hour even if rows remain:
+`afkd.is_stopping()`, from `import "afkd"`, is `true` once `afkd stop`, a restart or a quit drains the run. A stop lets the run finish and wakes `time.sleep` at once, so a loop that did not check would run its remaining tries back to back. `retry` checks before each try and ends the run with the reason.
+
+A loop can also stop on the clock. This one calls the researcher with one row of a catalogue at a time, and stops after half an hour even if rows remain, or as soon as a stop drains the run, rather than calling the researcher on after `afkd stop`:
 
 <!-- validate: steps -->
 ```afk
 start := time.now()
 for _ in 0..<50 {
-  if time.since(start) > 30m {
+  if afkd.is_stopping() || time.since(start) > 30m {
     break
   }
   match researcher(
@@ -1347,7 +1352,7 @@ Full rules: [lists and maps](reference.md#23-lists-and-maps), [`for`](reference.
 
 ### 6.5 The whole config
 
-`run_check` runs one check and keeps its output in the run's directory. `fix` hands a failing check to the fixer with its hint, and both services walk `CHECKS`.
+`run_check` runs one check and keeps its output in the run's directory. `fix` hands a failing check to the fixer with its hint, and both services walk `CHECKS`. `nightly` checks `afkd.is_stopping()` before it hands a check to the fixer, as section 5.2's loops check before each try, so a stop does not wait for a fixer per failing check.
 
 ```afk
 import "afkd"
@@ -1413,6 +1418,9 @@ nightly :: service(daily) {
   on_run proc(run) {
     for check in CHECKS {
       if !run_check(check, run) {
+        if afkd.is_stopping() {
+          fail("stopped before fixing #{check.name}")
+        }
         fix(check, run)
         if !run_check(check, run) {
           fail("#{check.name} still fails after the fixer")
@@ -1655,6 +1663,9 @@ nightly :: service(daily) {
     }
     for check in CHECKS {
       if fs.is_file("#{run.scratch_dir}/#{check.name}.failed") {
+        if afkd.is_stopping() {
+          fail("stopped before fixing #{check.name}")
+        }
         fix(check, run)
       }
     }
@@ -1847,6 +1858,9 @@ nightly :: service(daily) {
     }
     for check in CHECKS {
       if fs.is_file("#{run.scratch_dir}/#{check.name}.failed") {
+        if afkd.is_stopping() {
+          fail("stopped before fixing #{check.name}")
+        }
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
@@ -2085,6 +2099,9 @@ nightly :: service(daily) {
     }
     for check in CHECKS {
       if fs.is_file("#{run.scratch_dir}/#{check.name}.failed") {
+        if afkd.is_stopping() {
+          fail("stopped before fixing #{check.name}")
+        }
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
@@ -2252,6 +2269,9 @@ match json.decode[Page](page.stdout) {
   .err(err) => fail("catalog: #{err.message}")
 }
 for row in rows {
+  if afkd.is_stopping() {
+    break
+  }
   match researcher("Fill catalog row #{row.id} — 日本語の行も.") {
     .ok(_) => { }
     .err(e) => fail("researcher: #{e.message}")
@@ -2260,6 +2280,7 @@ for row in rows {
 ```
 
 - `json.decode[Page]` reads the whole answer as a `Page`. Each object is read as its struct, every key it holds a field, and `items` as a list of `Row`s in order. An answer with no rows gives an empty `items`, so nothing is sent.
+- `afkd.is_stopping()` ends the loop when a stop drains the run (section 5.2). The rows left are still missing at the API, so the next run's request finds them.
 - The `.err` arm runs when the answer cannot be read as a `Page`: text that is not JSON, a row whose `id` is missing or not a string, as in `items[1].id is missing, not a string`, or a key the struct does not declare, as in `items[0].note is not a field of Row`. A field typed `str?` is `nil` where the answer leaves it out or writes `null`.
 - The type goes in brackets after `json.decode`, or comes from a typed local when the decode is the left side of its `??`: an answer that is a bare array of rows reads as `rows: list[Row] = json.decode(page.stdout) ?? [ ]`. The error's `path` says where the answer falls short of the type, as in `items[1].id`.
 
@@ -2387,6 +2408,9 @@ nightly :: service(daily) {
     }
     for check in CHECKS {
       if fs.is_file("#{run.scratch_dir}/#{check.name}.failed") {
+        if afkd.is_stopping() {
+          fail("stopped before fixing #{check.name}")
+        }
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
@@ -2647,6 +2671,9 @@ nightly :: service(daily) {
     }
     for check in CHECKS {
       if fs.is_file("#{run.scratch_dir}/#{check.name}.failed") {
+        if afkd.is_stopping() {
+          fail("stopped before fixing #{check.name}")
+        }
         with git.worktree("HEAD") {
           fix(check, run)
           with env.vars({ CARGO_TARGET_DIR: "#{REPO}/target" }) {
@@ -2818,6 +2845,9 @@ critic :: claude.agent(
 build_and_review :: proc(run: afkd.Run) {
   verdict := "#{run.scratch_dir}/review.ok"
   for round in 0..<3 {
+    if afkd.is_stopping() {
+      fail("stopped before round #{round + 1}")
+    }
     match builder(
       "Implement the card in $AFKD_SCRATCH_DIR/task.md, and address review.md there if it exists.",
     ) {
@@ -2843,6 +2873,7 @@ build_and_review :: proc(run: afkd.Run) {
 - `session=.per_item` keeps one conversation per card, so the builder's second round remembers its first. It needs a tracker: a clock or a hand claims nothing.
 - The critic may read and run what it likes, but `deny` takes away editing and committing, so it can only judge.
 - `break` leaves the loop as soon as the verdict file exists. The run's directory is new for each attempt, so a verdict from an earlier attempt never counts.
+- `afkd.is_stopping()` is checked before each round, so a stop waits for the round in flight, not for every round left, and the run fails with the reason.
 - The agents run inside a sandbox, through the service's `sandbox` setting. An agent's command-line tool needs the network and its own files, so this sandbox lets it reach its vendor's API and binds its configuration, unlike chapter 7's `build_jail`. It finds that configuration through the `HOME` the sandbox passes, and afkd starts it by name, through the `PATH`. The plugin's actions run in the plugin's own process, outside it.
 
 Full rules: [agents and replies](reference.md#7-agents-and-replies), [sessions](reference.md#75-sessions), [applying a sandbox](reference.md#82-applying-a-sandbox).
@@ -2916,6 +2947,9 @@ BOARD :: "https://trello.com/b/BOARDID/app"
 build_and_review :: proc(run: afkd.Run, card: trello.Card) {
   verdict := "#{run.scratch_dir}/review.ok"
   for round in 0..<3 {
+    if afkd.is_stopping() {
+      fail("stopped before round #{round + 1}")
+    }
     match builder(`
       Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.
       If $AFKD_SCRATCH_DIR/review.md exists, address every point in it first.

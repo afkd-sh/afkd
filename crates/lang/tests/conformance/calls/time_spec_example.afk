@@ -1,5 +1,6 @@
 // case: check
-// spec: 14.8
+// spec: 14.4, 14.8
+import "afkd"
 import "std:time"
 import "svc:manual"
 import "ai:claude"
@@ -12,7 +13,7 @@ catalogue :: service(manual) {
   on_run proc(run) {
     start := time.now()
     for _ in 0..<50 {
-      if time.since(start) > 30m { break }
+      if afkd.is_stopping() || time.since(start) > 30m { break }
       match researcher(NEXT_ROW_PROMPT) {
         .ok(said) => {
           if said == "done" { break }

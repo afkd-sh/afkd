@@ -1,5 +1,6 @@
 // case: check
-// spec: 14.10
+// spec: 14.4, 14.10
+import "afkd"
 import "std:env"
 import "std:json"
 import "svc:manual"
@@ -26,6 +27,7 @@ catalog :: service(manual) {
     match json.decode[Page](page.stdout) {
       .ok(found) => {
         for row in found.items {
+          if afkd.is_stopping() { break }
           match researcher("Fill catalog row #{row.id}.") {
             .ok(_) => { }
             .err(e) => fail("researcher: #{e.message}")

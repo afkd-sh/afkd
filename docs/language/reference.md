@@ -4915,7 +4915,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 
 | Import | Binds | Provides | Section |
 | --- | --- | --- | --- |
-| `import "afkd"` | `afkd` | the runtime's types, `afkd.Run`, `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error` and `afkd.Daemon_Error`, and the daemon's calls, `afkd.start`, `afkd.stop`, `afkd.restart`, `afkd.run`, `afkd.reload`, `afkd.quit`, `afkd.get_capacity`, `afkd.set_capacity` and `afkd.reset_capacity` | §2.8, §2.9, §14.6, §14.7 |
+| `import "afkd"` | `afkd` | the runtime's types, `afkd.Run`, `afkd.Outcome`, `afkd.Scope`, `afkd.Service`, `afkd.Sandbox`, `afkd.Queue`, `afkd.Daemon`, `afkd.Process_Result`, `afkd.Process_Error`, `afkd.Error` and `afkd.Daemon_Error`, the daemon's calls, `afkd.start`, `afkd.stop`, `afkd.restart`, `afkd.run`, `afkd.reload`, `afkd.quit`, `afkd.get_capacity`, `afkd.set_capacity`, `afkd.reset_capacity` and `afkd.connect`, and `afkd.is_stopping` | §2.8, §2.9, §14.6, §14.7 |
 | `import "std:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.list_dir`, `fs.glob`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.stat`, `fs.sha256`, `fs.symlink`, `fs.temp_dir`, `fs.lock`, `fs.Stat`, `fs.Error` | §14.3, §14.13 |
 | `import "std:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
 | `import "std:env"` | `env` | `env.get`, `env.vars` | §14.5 |
@@ -5417,7 +5417,7 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 | Package | Binds | Provides | Section |
 | --- | --- | --- | --- |
 | the prelude | nothing: built in | `sh`, `exec`, `sandbox`, `len`, `delete_key`, `has_key`, `contains`, `sort`, `reverse`, `slice`, `unique`, `keys`, `values`, `int`, `float`, `fail` | §14.2 |
-| `afkd` | `afkd` | the runtime's types, and the running daemon: its services, itself and its lanes | §2.8, §14.6, §14.7 |
+| `afkd` | `afkd` | the runtime's types, the running daemon: its services, itself and its lanes, and whether a stop is draining the run | §2.8, §14.6, §14.7 |
 | `std:fs` | `fs` | files and directories, and their checksums | §14.3, §14.13 |
 | `std:git` | `git` | the repository: reading it, committing, rebasing, pushing, cloning, and worktrees | §14.4 |
 | `std:env` | `env` | the daemon's environment, and overlays for child processes | §14.5 |
@@ -5954,6 +5954,7 @@ match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
 | --- | --- | --- |
 | `afkd.reload(~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | re-reads the config and applies it between runs | no |
 | `afkd.quit(~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | quits afkd, which exits 0 for its process manager to start it again | no |
+| `afkd.is_stopping() -> bool` | whether a stop, a restart or a quit is draining the run | no |
 | `afkd.get_capacity(q: str, ~daemon: afkd.Daemon? = nil) -> result[int, afkd.Daemon_Error]` | reads lane `q`'s capacity as it is now (§9.3) | no |
 | `afkd.set_capacity(q: str, capacity: int, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | sets lane `q`'s capacity, 0 to 32, in memory (§9.3) | no |
 | `afkd.reset_capacity(q: str, ~daemon: afkd.Daemon? = nil) -> result[nil, afkd.Daemon_Error]` | restores lane `q`'s declared capacity | no |
@@ -5961,11 +5962,12 @@ match afkd.stop("lunchbox.develop", wait=true, daemon=orion, timeout=2h) {
 
 - **`afkd.reload`** asks for a reload and returns. The run that asked finishes on the config it started with, and the reload applies between runs, as `afkd reload` does (§16.1). While the daemon quits, nothing is queued and the call gives an `.err`.
 - **`afkd.quit`** asks afkd to drain and exit, and returns at once. The run that asked goes on to its end, as every run in flight does (§17.6).
+- **`afkd.is_stopping`** is `true` once a stop, a restart or a quit drains the run it is called in, and `false` until then (§17.6). It reads the drain that wakes `time.sleep` (§14.8), so it is `true` wherever a stop cuts a sleep short: in the run's code and the procs it calls, a `parallel` branch, an agent's tool, `on_start` when a stop lands during it, and `on_stop` after a stop. A tracker's hooks run to their end whatever the stop, so a hook reads `false`. It reads the run, not a daemon, and takes no `daemon`. In a script, which no stop drains, it is `false` until Ctrl-C ends the run at its next statement (§18.3). A loop checks it before each try (§17.6).
 - **`q`** is the lane's name as a string, its identity as for a service, matched as `afkd queue` matches one, case aside. A literal in a daemon config's code with no `daemon` is checked at load against the config's own queues, as a service's is (§14.6).
 - **`daemon`** is the daemon the call reaches, as for a service (§14.6): `nil` is the local one, and with a daemon the call is the one `afkd @host reload`, `afkd @host queue` or a quit sends, with the same results.
 - **`afkd.get_capacity`** returns `.ok` of the capacity lane `q` has now, the declared one or the one `afkd.set_capacity`, the CLI or the dashboard last set until a reload or a restart restores it (§9.3). It returns a result, read with `match` or `??` (§4.13). A lane it cannot read gives an `.err` of an `afkd.Daemon_Error` whose `service` is `""`.
 - **`afkd.set_capacity`** with a capacity known at load outside 0 to 32 is a load error. One computed at run time is the call's error, `capacity must be 0 to 32, not 40`. A capacity set this way lasts until a restart or a reload.
-- In a script, every call with no `daemon` asks the local daemon (§18.4).
+- In a script, every call that takes a `daemon` and is given none asks the local daemon (§18.4).
 - **`afkd.connect`** names a daemon as the CLI's `@host[:port]` target does: a host name or an IP address, the port 8788 unless written, and an IPv6 address in brackets when it carries a port, as in `[2001:db8::1]:9000`. It dials nothing and never fails: each call made with it dials, so a host that is down, a refused password or an endpoint that is not a `host[:port]` is that call's error. An endpoint written as a literal that is not one is a load error.
 - **`password`** is the one the daemon's `daemon { password }` gates its endpoint with. It is the only password the call dials with: `nil`, written or left out, dials with none, in a script and in a service's code alike. A gated daemon's call with no password gives an `.err` that says to write one, and never prompts.
 
@@ -6006,6 +6008,7 @@ $ echo "heavy on lab: #{on_lab}"
 - `std namespace afkd has no member "<name>"`, with the nearest or every member as its hint: `afkd.get_capcity` gets `did you mean "get_capacity"?`.
 - `afkd.Run is a type, not a value`, for one of its types read as a value. Hint: `write it where a type goes, as in p: afkd.Run`.
 - `std namespace afkd is not a value`. Hint: `name one of its members, as in afkd.<name>`.
+- `afkd.is_stopping() cannot run at load`, at the call, in a constant, a setting or a parameter's default. Hint: `a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call afkd.is_stopping in a slot`.
 
 ### 14.8 `time`
 
@@ -7286,7 +7289,7 @@ deploy :: service(manual) {
 - **Faults.** A run that fails ends with its fault, which names where it happened: `<file>:<line>: <reason>`, the line of the statement that was running, in that statement's file. A fault inside a proc names the proc's line, and reaches every caller unchanged.
 - **Teardown.** Every open `with` scope tears down when its block ends, for any reason: success, `return`, `break`, `continue`, `fail(…)`, a fault, a timeout or a stop. Nested scopes tear down innermost first (§4.12).
 - **Deferred actions.** `afkd.stop(self)`, `afkd.restart(self)` and `afkd.run(self)` are queued, and sent when the slot's code ends, whether it ended well or not (§14.6). A proc has no service of its own, so a call in a proc on the service that runs it is sent when the slot that called the proc ends.
-- **Stops drain.** A stop or a restart of a service during a run, from `afkd stop`, the dashboard or `afkd.stop`, and a quit of the daemon, let the run finish. The step that is running is not signalled and runs to its end, and so does every statement after it. A `time.sleep`, and an `afkd.*` call's wait, return at once. No further attempt, poll or claim starts. The run decides its own outcome, and a tracker's hooks run as they would have. Then `on_stop` runs to its end, and the service stops, or starts again after a restart.
+- **Stops drain.** A stop or a restart of a service during a run, from `afkd stop`, the dashboard or `afkd.stop`, and a quit of the daemon, let the run finish. The step that is running is not signalled and runs to its end, and so does every statement after it. A `time.sleep`, and an `afkd.*` call's wait, return at once. `afkd.is_stopping()` is `true` from then on (§14.7), so a loop can end its work instead of running its remaining iterations back to back. No further attempt, poll or claim starts. The run decides its own outcome, and a tracker's hooks run as they would have. Then `on_stop` runs to its end, and the service stops, or starts again after a restart.
 - **Lane waits.** A `with queue(…)` block waiting for its place is a wait too: a stop or a drain ends it, and the run fails at the `with` with `stopped while waiting on queue <lane>`, its block not run (§9.4).
 - **Cutting a run.** Only `afkd stop --abandon`, on a service that is already stopping, and a second interrupt during a quit cut a run short. An abandon kills the run's process groups, and the run fails with `stopped` at its next statement.
 - **Timeouts.** A command's timeout signals that command only: SIGTERM to its process group, then SIGKILL 10 seconds later. Whether that fails the run is §4.13's rule: a `$` line on its own does, and a call's result only says so. An agent call that runs past its agent's `timeout` is an `.err`, `timed out after 20m` (§7.3).
@@ -7303,6 +7306,9 @@ watcher :: service(interval) {
 
   on_run proc(run) {
     for _ in 0..<10 {
+      if afkd.is_stopping() {
+        return
+      }
       match sh("curl -fsS http://localhost:5173/", timeout=10s) {
         .ok(_) => return
         .err(_) => { }
@@ -7319,7 +7325,7 @@ watcher :: service(interval) {
 }
 ```
 
-A stop during the loop wakes the `time.sleep`, so the loop runs its remaining tries without waiting between them, the run ends, and then `on_stop` runs. `afkd.stop(self)` acts once `on_run` has returned.
+A stop during the loop wakes the `time.sleep`, and `afkd.is_stopping()` is then `true`, so the run returns at the next try instead of running the tries left back to back and paging about a server it stopped watching. Then `on_stop` runs. `afkd.stop(self)` acts once `on_run` has returned.
 
 ### 17.7 The run tree
 
@@ -7415,7 +7421,7 @@ afkd ~/Desktop/do_something.afk feature/x    # or ./do_something.afk feature/x
 - **Output.** `$` lines and `sh` calls write to the terminal untagged, their stdout to stdout and their stderr to stderr, as from a shell. `io.print` and `io.println` write to stdout and `io.eprintln` to stderr (§14.11). Once stdout is closed, as when the script is piped into `head`, the next print ends the script with exit 0. So stdout holds only what the script prints. afkd writes on stderr only what went wrong: a failed or refused call's `[ERR]` or `[SIG]` line, with the `[wf]` line before an agent's `[SIG]` that names the deadline it ran past, an agent's own stderr when it did not finish, and the error a failed run ends with. `afkd -v FILE` (`--verbose`) adds the step narration and an agent's live output, in the daemon console's format. `--log-format json` before the path writes each of afkd's lines as a JSON record naming the script as its `service`, the closing `afkd:` lines aside.
 - **Input.** `io.read_line` reads a line the user types, or one piped in, after showing its prompt on stderr (§14.11). In a service run, which has no user, it is `nil`.
 - **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, all of them on stderr, the verdict line too, and exits 1. So do words after the path of a script whose `main` takes nothing, which print `afkd: <file> takes no arguments, given <n>` (§18.2).
-- **Interrupting.** Ctrl-C (SIGINT), or SIGTERM, stops the script. The running step's commands and agents get SIGTERM, then SIGKILL 10 seconds later, or at once on a second interrupt. The run then stops: the signalled step fails, or the next statement fails with `stopped`. Every open `with` scope tears down innermost first (§17.6). The exit code is 130, and the scratch directory is kept. SIGHUP is not caught, so closing the terminal ends the script.
+- **Interrupting.** Ctrl-C (SIGINT), or SIGTERM, stops the script. The running step's commands and agents get SIGTERM, then SIGKILL 10 seconds later, or at once on a second interrupt. The run then stops: the signalled step fails, or the next statement fails with `stopped`. Every open `with` scope tears down innermost first (§17.6). The exit code is 130, and the scratch directory is kept. SIGHUP is not caught, so closing the terminal ends the script. An interrupt cancels the run rather than draining it: `afkd.is_stopping()` is `false` until it, and the run ends at its next statement (§14.7).
 - **Confinement.** None, unless the script opens `with sandbox(…)` (§8.2). The sandbox binds the scratch directory, as everywhere.
 
 A script run with no argument fails at its first statement:
@@ -7428,7 +7434,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 ### 18.4 Daemon calls
 
-- Every `afkd` call with no `daemon` asks the local daemon, over the control socket the CLI's verbs use, and sends what `afkd stop`, `afkd queue` and `afkd reload` send.
+- Every `afkd` call that takes a `daemon` and is given none asks the local daemon, over the control socket the CLI's verbs use, and sends what `afkd stop`, `afkd queue` and `afkd reload` send. `afkd.is_stopping()` takes none and asks no daemon: it reads the script's own run (§14.7).
 - **A script names a service or a lane by a string**, as a daemon config does (§14.6, §14.7): `afkd.stop("lunchbox.develop", wait=true)`, `afkd.set_capacity("ops.heavy", 1)`. No load checks the name, since the daemon a script reaches has its own config: the daemon judges it when the call runs. Code outside a script's services cannot name one as a value (§18.1).
 - **A call with a `daemon` asks that daemon**, on this machine or another, over TCP as `afkd @host stop` does, with the password the call wrote and no other (§14.7). So a script steers a daemon on another machine as it steers its own:
 

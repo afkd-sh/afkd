@@ -928,6 +928,13 @@ static FUNCTIONS: &[StdFn] = &[
         StdError::Daemon,
         "quits afkd, which exits 0 for its process manager to start it again",
     ),
+    fun(
+        Some("afkd"),
+        "is_stopping",
+        &[],
+        Some(StdTy::Bool),
+        "whether a stop, a restart or a quit is draining the run",
+    ),
     StdFn {
         error: Some(StdError::Daemon),
         ..fun(
@@ -2033,6 +2040,7 @@ mod tests {
                 "run",
                 "reload",
                 "quit",
+                "is_stopping",
                 "get_capacity",
                 "set_capacity",
                 "reset_capacity",
@@ -2475,6 +2483,17 @@ mod tests {
         assert!(matches!(get.params[0].ty, ParamTy::LaneName), "{get:?}");
         assert_eq!(get.params[0].presence, Presence::Required);
         assert!(!get.params[0].named_only);
+    }
+
+    #[test]
+    fn daemon_is_stopping_takes_nothing_and_gives_a_bool() {
+        let stopping = lookup(Some("afkd"), "is_stopping").unwrap();
+        let sig = stopping.signature();
+        assert!(sig.params.is_empty(), "it takes no daemon: {sig:?}");
+        assert_eq!(sig.rets, [Type::Bool]);
+        assert!(stopping.error.is_none(), "reading the run cannot fail");
+        assert!(!stopping.at_load, "a load has no run to read");
+        assert!(!stopping.value, "it is no proc value");
     }
 
     #[test]

@@ -76,7 +76,8 @@ impl StopToken {
     }
 
     /// Whether the token is winding down, the level a reader checks before starting
-    /// something: a poll, a claim, an attempt, another wait.
+    /// something: a poll, a claim, an attempt, another wait. The afk language reads it as
+    /// `afkd.is_stopping()`, so a run's own loop can end its work too.
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         lock(&self.inner.state).stopped

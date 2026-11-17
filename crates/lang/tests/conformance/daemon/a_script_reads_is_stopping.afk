@@ -1,0 +1,16 @@
+// case: check
+// spec: 3.7, 14.4
+// A script reads afkd.is_stopping() as its own run's, asking no daemon, and binds it to a
+// local or branches on it.
+import "afkd"; import "std:io"
+
+main :: proc(args: list[str]) {
+  stopping := afkd.is_stopping()
+  io.println("stopping: #{stopping} — 停止")
+  for branch in args {
+    if afkd.is_stopping() {
+      return
+    }
+    io.println("- #{branch}")
+  }
+}

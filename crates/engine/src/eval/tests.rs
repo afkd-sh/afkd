@@ -2372,6 +2372,74 @@ fn a_wound_down_run_runs_to_its_end() {
     assert!(stop.is_stopped() && !stop.is_cancelled());
 }
 
+#[test]
+fn afkd_is_stopping_reads_whether_a_drain_has_wound_the_run_down() {
+    // Read before the first command winds the run down, and after it.
+    let h = Harness::new(
+        "$ echo 日本 #{afkd.is_stopping()}\n$ echo \"ünï ✓\" #{afkd.is_stopping()}",
+        "",
+    );
+    let stop = StopToken::new();
+    let commands = WindsDownOnRun {
+        stop: stop.clone(),
+        inner: MockCommands::new(),
+    };
+    assert_eq!(
+        h.run_over(&commands, &h.ctx().with_stop(stop)),
+        Signal::Proceed
+    );
+    assert_eq!(
+        commands.inner.seen(),
+        ["echo 日本 'false'", "echo \"ünï ✓\" 'true'"]
+    );
+
+    // A `parallel` branch runs under a child of the run's token, born wound down under a
+    // wound-down run.
+    let h = Harness::new(
+        "parallel(max=1) {\n  $ echo a #{afkd.is_stopping()}\n  $ echo b #{afkd.is_stopping()}\n}",
+        "",
+    );
+    let ctx = h.ctx();
+    ctx.stop.wind_down();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo a 'true'", "echo b 'true'"]);
+
+    // A tracker's hook runs under a live token of its own, which the drain of the run it
+    // brackets never reaches; and a run no stop drains reads false.
+    let h = Harness::new("$ echo #{afkd.is_stopping()}", "");
+    let drained = h.ctx();
+    drained.stop.wind_down();
+    for ctx in [drained.with_live_stop(), h.ctx()] {
+        assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    }
+    assert_eq!(h.commands.seen(), ["echo 'false'", "echo 'false'"]);
+}
+
+#[test]
+fn a_polling_loop_that_checks_is_stopping_ends_when_a_drain_wakes_its_sleep() {
+    // The guide's idiom: the check at the top of each try ends the loop once the drain has
+    // woken the sleep, where without it the four tries left would run back to back.
+    let h = Harness::new(
+        "for i in 0..<5 {\n  if afkd.is_stopping() {\n    $ echo stopping at #{i}\n    break\n  }\n  $ echo poll #{i}\n  time.sleep(1h)\n}",
+        "",
+    );
+    let stop = StopToken::new();
+    let commands = WindsDownOnRun {
+        stop: stop.clone(),
+        inner: MockCommands::new(),
+    };
+    assert_eq!(
+        h.run_over(&commands, &h.ctx().with_stop(stop)),
+        Signal::Proceed
+    );
+    assert_eq!(
+        commands.inner.seen(),
+        ["echo poll '0'", "echo stopping at '1'"]
+    );
+    // The clock's script is empty, so the one sleep returned only because the drain woke it.
+    assert_eq!(h.clock.inner.waits(), [Duration::from_secs(3600)]);
+}
+
 // --- §15 `with` ------------------------------------------------------------------------
 
 /// The scope kinds a `with` block opens, each torn down in its own code (`worktree_scope`,

@@ -1,0 +1,39 @@
+// case: check
+// spec: 7.5, 12.3, 14.4, 19.7
+// afkd.is_stopping() reads the drain of the run it is called in: a proc's polling loop checks
+// it before each try, a slot binds it to a typed local, a parallel branch and on_stop branch
+// on it.
+import "afkd"; import "std:fs"; import "std:time"; import "svc:manual"
+
+/// Whether `path` appears within `tries` tries 30s apart; `false` once a stop drains the run.
+poll :: proc(path: str, tries := 10) -> bool {
+  for _ in 0..<tries {
+    if afkd.is_stopping() {
+      return false
+    }
+    if fs.exists(path) {
+      return true
+    }
+    time.sleep(30s)
+  }
+  false
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    stopping: bool = afkd.is_stopping()
+    ready := poll("#{run.scratch_dir}/ready — 準備.flag")
+    parallel {
+      $ echo #{stopping} #{ready}
+      if !afkd.is_stopping() {
+        $ echo still running
+      }
+    }
+  }
+
+  on_stop proc() {
+    if afkd.is_stopping() {
+      $ echo drained — 停止
+    }
+  }
+}

@@ -1,6 +1,7 @@
 //! End-to-end **one-shot control verb** tests (ADR-0079 §2a): `afkd start|stop|restart|run
 //! <service>` and `afkd stop --abandon <service>` driven as a real process against a real
-//! daemon over a real socket.
+//! daemon over a real socket, and what a run reads of a verb that drains it,
+//! `afkd.is_stopping()`.
 //!
 //! The sibling of `e2e_top.rs`, minus the PTY: these verbs have no terminal, so the
 //! observables are the process's own stdout/stderr, its exit code, and the daemon's own
@@ -57,6 +58,31 @@ develop :: service(interval) {
       }
       .err(_) => { }
     }
+  }
+}
+"#;
+
+/// A `lunchbox` package whose hand-run `develop` polls five times an hour apart, checking
+/// `afkd.is_stopping()` before each poll, and appends each read to `seen.txt`. A poll writes its
+/// read before it touches `polling.marker`, so a verb sent once the marker exists comes after
+/// that read; the next read follows an hour's `time.sleep` only a drain can cut short. `on_stop`
+/// appends its own read.
+const POLLER: &str = r#"import "afkd"; import "std:time"; import "svc:manual"
+develop :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    for i in 0..<5 {
+      if afkd.is_stopping() {
+        $ echo poll #{i} stopping >> seen.txt
+        break
+      }
+      $ echo poll #{i} #{afkd.is_stopping()} >> seen.txt
+      $ touch polling.marker
+      time.sleep(1h)
+    }
+  }
+
+  on_stop proc() {
+    $ echo on_stop #{afkd.is_stopping()} >> seen.txt
   }
 }
 "#;
@@ -329,6 +355,68 @@ fn control_stop_abandon_cuts_the_rest_of_a_draining_run() {
         Some(0),
         "an abandoned service no longer holds the drain"
     );
+}
+
+/// `afkd.is_stopping()` is `false` until a drain reaches the run, and `true` from then on,
+/// whichever of a stop, a restart and a quit drains it. Each leg runs [`POLLER`]'s `develop`
+/// by hand, waits for its first poll, and drains it: the first poll read `false` before the
+/// verb was sent, the poll the drain woke reads `true` and ends the loop rather than running
+/// the three polls left, and `on_stop` reads `true` too. The quit leg's first poll also shows
+/// that the run after a restart reads `false` again.
+#[test]
+fn afkd_is_stopping_turns_true_when_a_stop_a_restart_or_a_quit_drains_the_run() {
+    let (dir, daemon) = daemon_with("", POLLER);
+    assert!(
+        wait_for_log(dir.path(), "service lunchbox.develop: armed"),
+        "the service never armed; log=\n{}",
+        log(dir.path())
+    );
+    let marker = dir.path().join("polling.marker");
+    let seen = dir.path().join("seen.txt");
+    let leg = ["poll 0 false", "poll 1 stopping", "on_stop true"];
+    // Run `develop`, and wait until its first poll has read `false` and written it down.
+    let first_poll = || {
+        let _ = std::fs::remove_file(&marker);
+        let (code, _, err) = control(dir.path(), &["run", SVC]);
+        assert_eq!(code, Some(0), "the run was delivered; stderr=\n{err}");
+        assert!(
+            wait_for(&marker, BUDGET),
+            "the run never polled; log=\n{}",
+            log(dir.path())
+        );
+    };
+    // Wait for `seen.txt` to hold `legs` legs' lines, and hold it to those and no more.
+    let assert_seen = |legs: usize| {
+        let want = leg.repeat(legs);
+        let deadline = std::time::Instant::now() + BUDGET;
+        let mut lines = Vec::new();
+        while lines.len() < want.len() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            let text = std::fs::read_to_string(&seen).unwrap_or_default();
+            lines = text.lines().map(str::to_owned).collect();
+        }
+        assert_eq!(lines, want, "log=\n{}", log(dir.path()));
+    };
+
+    first_poll();
+    let (code, _, err) = control(dir.path(), &["stop", SVC]);
+    assert_eq!(code, Some(0), "the stop drained the run; stderr=\n{err}");
+    assert_seen(1);
+    let (code, _, err) = control(dir.path(), &["start", SVC]);
+    assert_eq!(code, Some(0), "the start re-armed it; stderr=\n{err}");
+
+    first_poll();
+    let (code, _, err) = control(dir.path(), &["restart", SVC]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the restart drained and re-armed it; stderr=\n{err}"
+    );
+    assert_seen(2);
+
+    first_poll();
+    drain(daemon);
+    assert_seen(3);
 }
 
 // --- no daemon reachable --------------------------------------------------------------

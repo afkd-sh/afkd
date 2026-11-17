@@ -1,0 +1,14 @@
+// case: run
+// spec: 14.4
+// A run no stop drains reads afkd.is_stopping() as false, before a sleep and after it.
+import "afkd"; import "std:time"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    $ echo #{afkd.is_stopping()}
+    time.sleep(10ms)
+    if !afkd.is_stopping() {
+      $ echo still running — 実行中
+    }
+  }
+}

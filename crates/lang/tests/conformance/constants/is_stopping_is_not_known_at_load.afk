@@ -1,0 +1,28 @@
+// case: fail
+// spec: 4.1, 5.2, 14.4
+// No run exists at load, so afkd.is_stopping() does not run there: a constant, a setting and a
+// parameter's default that call it are each one error that says so, and a constant that calls
+// a top-level proc names the call the proc reaches.
+import "afkd"; import "svc:manual"
+
+STOPPING :: afkd.is_stopping() // error: afkd.is_stopping() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call afkd.is_stopping in a slot
+
+/// Whether a stop is draining the run.
+draining :: proc() -> bool {
+  afkd.is_stopping()
+}
+
+READ :: draining() // error: draining() cannot run at load: it reaches afkd.is_stopping at daemon.afk:12 // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run afkd.is_stopping in a slot
+
+/// Says whether the run was drained, by default read when it is called.
+report :: proc(drained := afkd.is_stopping()) { // error: afkd.is_stopping() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call afkd.is_stopping in a slot
+  $ echo drained: #{drained}
+}
+
+site :: service(manual) {
+  work_dir "/srv/#{afkd.is_stopping()}" // error: afkd.is_stopping() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call afkd.is_stopping in a slot
+  on_run proc(run: afkd.Run) {
+    report()
+    $ echo #{STOPPING} #{READ}
+  }
+}

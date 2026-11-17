@@ -660,6 +660,53 @@ main :: proc(args: list[str]) {
     );
 }
 
+/// A script reads `afkd.is_stopping()` as `false`: nothing drains a script's run, and its
+/// Ctrl-C cancels the run rather than draining it, so the interrupt wakes the sleep and the run
+/// ends at the next statement, before it reads the call again.
+#[test]
+fn a_script_reads_is_stopping_as_false_and_its_ctrl_c_is_no_drain() {
+    let place = Place::new();
+    let script = place.write(
+        "poll.afk",
+        r#"import "afkd"
+import "std:io"
+import "std:time"
+
+main :: proc(args: list[str]) {
+  io.println("before #{afkd.is_stopping()} — 前")
+  $ touch #{args[0]}
+  time.sleep(1h)
+  io.println("after #{afkd.is_stopping()}")
+}
+"#,
+    );
+    let marker = place.files.path().join("sleeping.marker");
+    let child = place
+        .command(
+            place.files.path(),
+            &[script.to_str().unwrap(), marker.to_str().unwrap()],
+            &[],
+        )
+        .spawn()
+        .expect("spawn the script");
+    let child = Daemon::new(child);
+    assert!(
+        wait_for(&marker, BUDGET),
+        "the script never reached its sleep"
+    );
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, BUDGET);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(130), "stderr=\n{stderr}");
+    assert_eq!(
+        text(&out.stdout),
+        "before false — 前\n",
+        "stderr=\n{stderr}"
+    );
+    assert!(stderr.contains("afkd: interrupted"), "stderr=\n{stderr}");
+}
+
 #[test]
 fn a_sibling_afk_file_is_never_read() {
     let place = Place::new();

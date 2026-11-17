@@ -2,19 +2,19 @@
 //! `contains`, `sort`, `reverse`, `slice`, `unique`, `keys` and `values` (§14.1): each over
 //! the seam or the interpreter's leaf that does it, its outcome a value, or a result of a
 //! value or `nil` and a package's error; and the agent packages' `session` (§9.5), which
-//! only makes a value. `time.now` reads both clocks, and it, the other
-//! `time` calls but `time.sleep`, `json.decode` and `json.encode`, `afkd.get_capacity` in a
-//! daemon's run, `io.read_line`, which asks the run's reporter,
-//! `io.print`, `io.println` and `io.eprintln`, which write through the command seam,
-//! `os.platform`, `os.hostname` and `os.which`, which read the host seam, `str.sha256` and
-//! `fs.sha256`, which reads through the file seam, the `re`, `math`, `csv` and other `str`
-//! calls, the `path` calls, of which `path.home` reads the host seam, and the `rnd` calls,
-//! which draw from the random seam, open no node. A script's `afkd` call on a service or a
-//! lane opens a `Lifecycle` node around the request its reporter sends to the daemon. The
-//! `git` calls but `git.worktree` run in [`super::git`], each as a `Cmd` node. A `net` call
-//! opens an `Http` node around the request it sends through the http seam. `fs.list_dir`,
-//! `fs.glob`, `fs.stat`, `fs.copy`, `fs.move`, `fs.append_file` and `fs.symlink` run in
-//! [`super::fs`], where the three reads open no node either.
+//! only makes a value. `time.now` reads both clocks, and it, the other `time` calls but
+//! `time.sleep`, `json.decode` and `json.encode`, `afkd.get_capacity` in a daemon's run,
+//! `afkd.is_stopping`, which reads the run's stop token, `io.read_line`, which asks the
+//! run's reporter, `io.print`, `io.println` and `io.eprintln`, which write through the
+//! command seam, `os.platform`, `os.hostname` and `os.which`, which read the host seam,
+//! `str.sha256` and `fs.sha256`, which reads through the file seam, the `re`, `math`, `csv`
+//! and other `str` calls, the `path` calls, of which `path.home` reads the host seam, and
+//! the `rnd` calls, which draw from the random seam, open no node. A script's `afkd` call
+//! on a service or a lane opens a `Lifecycle` node around the request its reporter sends to
+//! the daemon. The `git` calls but `git.worktree` run in [`super::git`], each as a `Cmd`
+//! node. A `net` call opens an `Http` node around the request it sends through the http
+//! seam. `fs.list_dir`, `fs.glob`, `fs.stat`, `fs.copy`, `fs.move`, `fs.append_file` and
+//! `fs.symlink` run in [`super::fs`], where the three reads open no node either.
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -833,6 +833,10 @@ impl Evaluator<'_, '_> {
                     None => Interpreter::quit(ctx),
                 };
                 Ok(done(fault.map(|fault| daemon_error("", fault))))
+            }
+            (Some("afkd"), "is_stopping") => {
+                self.bind(frame, args, [], ctx)?;
+                Ok(Val::Bool(ctx.stop.is_stopped()))
             }
             (Some("afkd"), "set_capacity") => {
                 let [queue, capacity, daemon] =
