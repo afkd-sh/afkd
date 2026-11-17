@@ -16,7 +16,7 @@ Three kinds of example live here:
   end, so you can read or copy it in isolation. The two lessons about packages,
   [`12-import`](gallery/12-import/) and [`28-drop-in-directory`](gallery/28-drop-in-directory/),
   carry the package they import in a subdirectory beside it. Every example passes
-  `afkd validate`.
+  `afkd validate`, the webhook lesson with the `DEPLOY_HOOK_SECRET` it reads set.
 
 - **Plugin** — [`plugins/@examples/web_ui/`](plugins/@examples/web_ui/) is the one thing
   under this directory that is not a config: an installable
@@ -55,7 +55,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`16-control-flow`](gallery/16-control-flow/) | `if` / `&&` / `\|\|` / `!` / `else` / `fail(…)` over whether a command worked — guard on a short-circuiting condition, end the run explicitly, and fail on a missing value with `?? fail(…)`. |
 | [`19-monthly-report`](gallery/19-monthly-report/) | `service(monthly)` + `day` / `at` / `timezone` — run on given days of the month, including the `last` day. |
 | [`20-self-update`](gallery/20-self-update/) | `afkd.quit()` — pull, re-install, and quit the whole daemon; the process manager relaunches it into the freshly built binary. |
-| [`21-webhook-doorbell`](gallery/21-webhook-doorbell/) | `service(webhook)` + `secret` / `listen` — run on an authenticated inbound HTTP request (a capability-URL doorbell). |
+| [`21-webhook-doorbell`](gallery/21-webhook-doorbell/) | `service(webhook)` + `secret` / `listen` — run on an authenticated inbound HTTP request (a capability-URL doorbell), its secret read from the environment with `env.get(…) ?? fail(…)`. |
 | [`22-on-demand`](gallery/22-on-demand/) | `service(manual)` — a service with no schedule that runs only when you run it. |
 | [`23-service-control`](gallery/23-service-control/) | `afkd.stop` / `afkd.start` / `afkd.restart` / `afkd.run` — one service orchestrating others by name; plus `afkd.set_capacity` and `afkd.reset_capacity`, which hold a shared lane down for the length of a swap. |
 | [`24-constants`](gallery/24-constants/) | `NAME :: value` + `#{NAME}` and list `+` — name a value once and use, interpolate or extend it everywhere. |

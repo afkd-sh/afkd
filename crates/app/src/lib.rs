@@ -1890,7 +1890,8 @@ mod tests {
         // One authoritative, data-driven guard over EVERY config tree we ship under
         // `examples/`: load + validate + per-service trigger kind. Hermetic: it only
         // reads in-repo files via CARGO_MANIFEST_DIR and constructs/drops config
-        // models; `load`/`validate` do no network, no spawn, no filesystem mutation.
+        // models; `configload::strict_with_env` and `build_hermetic` do no network,
+        // no spawn, no filesystem mutation.
 
         // (1) Total coverage: the directory and the manifest must name the SAME set of
         // entry files. A new example slipped in untested, or a renamed / deleted one,
@@ -1913,12 +1914,20 @@ mod tests {
         // (2) Per tree: loads and validates through the binary's load → build_services
         // path (minus the supervisor), then the trigger kind per service, in load
         // order. An `interval` silently lowered as `fswatch`, or a dropped/extra
-        // service, fails here.
+        // service, fails here. The load reads the docs' check environment, which sets the
+        // secrets an example reads at load as the machine that runs it does, so a tree
+        // loads the same whatever this process's environment holds.
+        let providers = ProviderRegistry::builtin();
         for entry in SHIPPED_EXAMPLES {
             let path = format!("{EXAMPLES_ROOT}/{}", entry.entry);
-            let config = load(&path, &ProviderRegistry::builtin())
-                .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.entry));
-            validate(&path, &ProviderRegistry::builtin())
+            let config = configload::strict_with_env(
+                Path::new(&path),
+                &providers.plugins,
+                agents(),
+                &afkd_lang::fence::doc_env,
+            )
+            .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.entry));
+            build_hermetic(&providers, &config)
                 .unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.entry));
             let kinds: Vec<String> = service_plan(&config).map(|d| d.trigger_kind).collect();
             assert_eq!(kinds, entry.kinds, "{} trigger kinds differ", entry.entry);

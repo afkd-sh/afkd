@@ -5001,6 +5001,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 ```afk
 import "afkd" as rt
 import "ai:claude" as claude_agent
+import "std:env"
 import "std:fs" as std_fs
 import "std:int"
 import "svc:webhook" as hook
@@ -5018,7 +5019,7 @@ ready :: proc(run: rt.Run) -> bool {
 }
 
 triage :: service(hook) {
-  secret "0123456789abcdef0123456789abcdef"
+  secret env.get("TRIAGE_HOOK_SECRET") ?? fail("TRIAGE_HOOK_SECRET is unset")
 
   on_run proc(run, request) {
     if !ready(run) { return }

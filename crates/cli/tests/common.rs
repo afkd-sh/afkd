@@ -1065,6 +1065,17 @@ pub(crate) fn run_subcommand(dir: &Path, sub: &str) -> Output {
     run_subcommand_with_env(dir, sub, &[])
 }
 
+/// The docs' check environment for the binary: each of the
+/// [`afkd_lang::fence::DOC_SECRETS`] set to [`afkd_lang::fence::DOC_SECRET`], as a machine
+/// that runs the docs' examples sets them and as the in-process check reads them. An
+/// `extra_env` for [`run_subcommand_with_env`] or [`run_subcommand_args_with_env`].
+pub(crate) fn doc_secret_env() -> Vec<(&'static str, &'static str)> {
+    afkd_lang::fence::DOC_SECRETS
+        .iter()
+        .map(|name| (*name, afkd_lang::fence::DOC_SECRET))
+        .collect()
+}
+
 /// Like [`run_subcommand`], but sets each `(name, value)` in `extra_env` on the child
 /// in addition to the pinned `HOME` — the one-shot counterpart of
 /// [`spawn_headless_with_env`]. `doctor` needs it: an executable readiness probe

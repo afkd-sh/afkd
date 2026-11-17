@@ -59,6 +59,7 @@ pub const DOC_SECRETS: &[&str] = &[
     "TELEGRAM_BOT_TOKEN",
     "TRELLO_API_KEY",
     "TRELLO_TOKEN",
+    "TRIAGE_HOOK_SECRET",
 ];
 
 /// What each of the [`DOC_SECRETS`] reads in a check: 32 characters, the length a webhook
@@ -428,9 +429,11 @@ fn outside(diagnostic: &Diagnostic) -> Diagnostic {
     mapped
 }
 
-/// What a [`check`] reads from the environment: [`DOC_HOME`] for `HOME`, [`DOC_SECRET`] for
-/// each of the [`DOC_SECRETS`], and every other name unset.
-fn doc_env(name: &str) -> Option<String> {
+/// What a [`check`] reads from the environment, the docs' check environment: [`DOC_HOME`] for
+/// `HOME`, [`DOC_SECRET`] for each of the [`DOC_SECRETS`], and every other name unset. A load
+/// of a shipped example reads it too, so the example loads the same on every machine.
+#[must_use]
+pub fn doc_env(name: &str) -> Option<String> {
     if name == "HOME" {
         Some(DOC_HOME.to_owned())
     } else {

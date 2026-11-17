@@ -20,7 +20,8 @@
 //! file takes `nil` for an optional key, and refuses it, with the nil hint, for any other. A
 //! `fail(…)` on the right of `??` in a constant, a setting or a plugin's settings file fails the
 //! load at the `fail` only when its variable is unset. A setting's `int.from_str(…) ?? fallback`
-//! is range-checked as the `.ok` value it loads to, and as its fallback on `.err`.
+//! is range-checked as the `.ok` value it loads to, and as its fallback on `.err`. The webhook
+//! lesson fails its load naming `DEPLOY_HOOK_SECRET` while that variable is unset.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -147,11 +148,18 @@ fn every_shipped_example_passes_the_real_validate_binary() {
     }
 
     // The positional path overrides the `$HOME` default, so the seeded config is
-    // irrelevant — the temp dir is only there to keep `$HOME` off the developer's own.
+    // irrelevant — the temp dir is only there to keep `$HOME` off the developer's own. The
+    // docs' check environment sets the secrets an example reads at load, as the machine that
+    // runs it does.
     let dir = dir_with_config("");
+    let secrets = doc_secret_env();
     let mut read = std::collections::BTreeSet::new();
     for entry in &entries {
-        let out = run_subcommand_args(dir.path(), &["validate", &entry.display().to_string()]);
+        let out = run_subcommand_args_with_env(
+            dir.path(),
+            &["validate", &entry.display().to_string()],
+            &secrets,
+        );
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -181,6 +189,63 @@ fn every_shipped_example_passes_the_real_validate_binary() {
         unread.is_empty(),
         "no example's load reads these files, so nothing proves they validate: {unread:?}"
     );
+}
+
+#[test]
+fn the_webhook_lesson_fails_its_load_without_its_secret() {
+    // The webhook lesson reads its secret from the environment rather than writing it in the
+    // file, so a reader who copies it commits no credential. With the variable unset the load
+    // fails at the read, naming the variable; with it set the lesson validates clean.
+    const SECRET: &str = "DEPLOY_HOOK_SECRET";
+    let lesson =
+        std::fs::canonicalize(format!("{EXAMPLES}/gallery/21-webhook-doorbell/daemon.afk"))
+            .expect("the webhook lesson resolves");
+    let text = std::fs::read_to_string(&lesson).expect("read the webhook lesson");
+    let read = format!("secret env.get(\"{SECRET}\") ?? fail(\"{SECRET} is unset\")");
+    let (line, col) = text
+        .lines()
+        .enumerate()
+        .find_map(|(idx, l)| {
+            l.contains(&read)
+                .then(|| (idx + 1, l.find("fail(").expect("the read fails") + 1))
+        })
+        .unwrap_or_else(|| panic!("the webhook lesson has no `{read}` line:\n{text}"));
+    let lesson = lesson.display().to_string();
+    let dir = dir_with_config("");
+
+    let mut unset = std::process::Command::new(bin_path());
+    let out = clear_layout_env(&mut unset)
+        .env_remove(SECRET)
+        .current_dir(dir.path())
+        .envs(home_env(dir.path()))
+        .args(["validate", &lesson])
+        .output()
+        .expect("run afkd validate");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    let failed = format!("daemon.afk:{line}:{col}: error: failed at load: {SECRET} is unset");
+    assert_eq!(
+        stderr.lines().filter(|l| l.contains(": error: ")).count(),
+        1,
+        "{stderr}"
+    );
+    assert!(stderr.contains(&failed), "{failed}\n{stdout}{stderr}");
+
+    let out = run_subcommand_args_with_env(
+        dir.path(),
+        &["validate", &lesson],
+        &[(SECRET, "0123456789abcdef-秘密 ✓-0123456789abcdef")],
+    );
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
 }
 
 /// `body` (already indented for the slot) as the `on_run` of a `service(kind)` named `name`

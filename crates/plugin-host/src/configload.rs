@@ -40,6 +40,22 @@ pub fn strict_script(
     strict_as(path, plugins, agents, true)
 }
 
+/// [`strict`] reading the environment from `env` in place of the process's: what each
+/// `env.get(…)` the config evaluates at load gives. A check that must load a config the same on
+/// every machine passes one, such as the docs' check environment, [`afkd_lang::fence::doc_env`].
+///
+/// # Errors
+///
+/// Returns the [`ConfigError`] of the first fault that stops the load.
+pub fn strict_with_env(
+    path: &Path,
+    plugins: &Plugins,
+    agents: &'static [AgentDecl],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Config, ConfigError> {
+    first_fault(collect(Tree::Disk, path, plugins, agents, false, env))
+}
+
 /// The strict load of a config held in memory, `files` keyed by their `/`-separated path from
 /// the config root, whose entry is `daemon.afk`: a configuration's files as the server sends
 /// them. Its imports resolve among `files` alone, and nothing is read from disk but the
@@ -59,6 +75,7 @@ pub fn strict_memory(
         plugins,
         agents,
         false,
+        &process_env,
     ))
 }
 
@@ -77,6 +94,7 @@ pub fn missing_plugins(
         plugins,
         agents,
         false,
+        &process_env,
     );
     let installed = plugins.lang_installed();
     let mut missing: Vec<String> = outcome
@@ -97,7 +115,14 @@ fn strict_as(
     agents: &'static [AgentDecl],
     by_hand: bool,
 ) -> Result<Config, ConfigError> {
-    first_fault(collect(Tree::Disk, path, plugins, agents, by_hand))
+    first_fault(collect(
+        Tree::Disk,
+        path,
+        plugins,
+        agents,
+        by_hand,
+        &process_env,
+    ))
 }
 
 /// The strict reading of `outcome`: its config, or its first fault.
@@ -119,6 +144,7 @@ pub fn headline(finding: &Finding) -> String {
     }
 }
 
+/// The process's own environment, which every load but [`strict_with_env`]'s reads.
 fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
@@ -127,7 +153,7 @@ fn process_env(name: &str) -> Option<String> {
 /// fault rather than the first.
 #[must_use]
 pub fn collecting(path: &Path, plugins: &Plugins, agents: &'static [AgentDecl]) -> LoadOutcome {
-    collect(Tree::Disk, path, plugins, agents, false)
+    collect(Tree::Disk, path, plugins, agents, false, &process_env)
 }
 
 /// [`collecting`] over a config held in memory, `files` as [`strict_memory`] takes them: every
@@ -144,6 +170,7 @@ pub fn collecting_memory(
         plugins,
         agents,
         false,
+        &process_env,
     )
 }
 
@@ -155,16 +182,18 @@ pub fn collecting_script(
     plugins: &Plugins,
     agents: &'static [AgentDecl],
 ) -> LoadOutcome {
-    collect(Tree::Disk, path, plugins, agents, true)
+    collect(Tree::Disk, path, plugins, agents, true, &process_env)
 }
 
-/// [`collecting`] over `files`, the entry file run by hand when `by_hand`.
+/// [`collecting`] over `files`, the entry file run by hand when `by_hand`, each `env.get(…)` it
+/// evaluates at load answered by `env`.
 fn collect(
     files: Tree<'_>,
     path: &Path,
     plugins: &Plugins,
     agents: &'static [AgentDecl],
     by_hand: bool,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> LoadOutcome {
     let installed = plugins.lang_installed();
     let schemas = LangSchemas {
@@ -179,7 +208,7 @@ fn collect(
         &afkd_lang::V2Options {
             installed: &installed,
             schemas: &schemas,
-            env: &process_env,
+            env,
             hostname: &|| SystemHost.hostname(),
             by_hand,
         },
@@ -303,6 +332,44 @@ mod tests {
         assert_eq!(
             first.to_string(),
             "tools/tools.afk:4:3: error: unknown setting \"evrey\" for service(interval)"
+        );
+    }
+
+    /// [`strict_with_env`] answers each `env.get(…)` the config evaluates at load from the
+    /// environment it is handed, never the process's: a set variable is the value the setting
+    /// holds, and an unset one fails the load at its `?? fail(…)`, with the reason written.
+    #[test]
+    fn strict_with_env_reads_the_environment_it_is_handed() {
+        const NAME: &str = "AFKD_CONFIGLOAD_HOOK_SECRET";
+        const SECRET: &str = "0123456789abcdef-秘密 ✓-0123456789abcdef";
+        let read = format!("secret env.get(\"{NAME}\") ?? fail(\"{NAME} is unset — 監視\")");
+        let text = format!(
+            "import \"afkd\"\nimport \"std:env\"\nimport \"svc:webhook\"\n\n\
+             hook :: service(webhook) {{\n  {read}\n\n  \
+             on_run proc(run: afkd.Run, request: webhook.Request) {{\n    $ echo ジョブ\n  }}\n}}\n"
+        );
+        let (_dir, entry) = write_tree(&[("daemon.afk", text.as_str())]);
+        let plugins = Plugins::default();
+
+        let set = |name: &str| (name == NAME).then(|| SECRET.to_owned());
+        let config = strict_with_env(&entry, &plugins, agents(), &set).expect("the secret is set");
+        let [service] = config.services.as_slice() else {
+            panic!("one service, not {:?}", config.services);
+        };
+        // The lowered model keeps a webhook's secret under the trigger's `id`.
+        assert_eq!(
+            service.trigger.settings.scalar("id").expect("a str secret"),
+            SECRET
+        );
+
+        let unset = |_: &str| None;
+        let failed =
+            strict_with_env(&entry, &plugins, agents(), &unset).expect_err("the secret is unset");
+        // The read is indented two spaces, and a column counts from 1.
+        let col = 3 + read.find("fail(").expect("the read fails");
+        assert_eq!(
+            failed.to_string(),
+            format!("daemon.afk:6:{col}: error: failed at load: {NAME} is unset — 監視")
         );
     }
 

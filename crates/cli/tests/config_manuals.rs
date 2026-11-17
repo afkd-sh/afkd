@@ -39,8 +39,8 @@
 //!    scanner live in `afkd_lang::fence`, which the site's in-browser checker runs too, so
 //!    the in-process check of the same fences ([`fence::check`]) is held to the same
 //!    corpus here: what the browser shows a reader is what this test accepts. Both set each
-//!    of [`DOC_SECRETS`] to [`DOC_SECRET`]: a fence that reads a secret at load fails the
-//!    load without it, as it does on a machine that lacks the secret.
+//!    of [`DOC_SECRETS`] to [`fence::DOC_SECRET`]: a fence that reads a secret at load fails
+//!    the load without it, as it does on a machine that lacks the secret.
 //!    **Every such fence is also in `afkd fmt`'s style**, and so is every
 //!    ```` ```afk fragment ```` one: its text is exactly what [`fence::format_block`] prints
 //!    for it, formatted inside the frame its shape is checked in with only its own lines
@@ -75,9 +75,10 @@
 //! and a model — meets first.
 //!
 //! A seventh keeps secrets honest: **no page or example gives a secret a literal
-//! fallback**. No line of a published page under `docs/`, `README.md`, `llms.txt`, an
-//! `.afk` file under `examples/` or the seeded template, comments included, reads a
-//! secret's variable as `env.get("NAME") ?? "…"`: each reads it so that an unset variable
+//! fallback or writes one in place**. No line of a published page under `docs/`,
+//! `README.md`, `llms.txt`, an `.afk` file under `examples/` or the seeded template, comments
+//! included, reads a secret's variable as `env.get("NAME") ?? "…"`, or writes a webhook's
+//! `secret` as a literal other than [`PLACEHOLDER`]: each reads it so that an unset variable
 //! fails the load, naming it.
 //!
 //! The inventory is read **live** off the v2 schemas in `afkd_lang::schema`, so a key a
@@ -92,13 +93,13 @@ use std::time::Duration;
 
 use afkd_lang::fence::{
     self, define_before_use, frame_definitions, stand_ins, tree_path_fault, Frame, Shape,
-    DOC_SECRET, DOC_SECRETS, ENTRY_FILE, PLACEHOLDER,
+    DOC_SECRETS, ENTRY_FILE, PLACEHOLDER,
 };
 use afkd_lang::schema::{self, ValueType};
 use afkd_lang::FormatError;
 
 use crate::common::{
-    config_dir, daemon_afk, dir_with_config, run_subcommand, run_subcommand_args,
+    config_dir, daemon_afk, dir_with_config, doc_secret_env, run_subcommand, run_subcommand_args,
     run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE, NEUTRAL,
 };
 
@@ -1024,9 +1025,9 @@ fn snippet_failure(at: &str, shape: Shape, block: &str, text: &str, output: &str
 }
 
 /// Writes `files` (config-dir-relative path, text) under a fresh `$HOME` with
-/// [`seed_v2_plugins`]' plugins installed, and runs `afkd validate` there with each of
-/// [`DOC_SECRETS`] set to [`DOC_SECRET`], as [`fence::check`] reads them: whether it exited
-/// 0, and everything it printed. Exit 0 is the criterion; warnings are tolerated.
+/// [`seed_v2_plugins`]' plugins installed, and runs `afkd validate` there in the docs' check
+/// environment ([`doc_secret_env`]), as [`fence::check`] reads it: whether it exited 0, and
+/// everything it printed. Exit 0 is the criterion; warnings are tolerated.
 fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
     let home = tempfile::TempDir::new().expect("tempdir");
     seed_v2_plugins(home.path());
@@ -1039,8 +1040,7 @@ fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
         daemon_afk(home.path()).is_file(),
         "every check writes the entry file, or `validate` would load nothing"
     );
-    let secrets: Vec<(&str, &str)> = DOC_SECRETS.iter().map(|name| (*name, DOC_SECRET)).collect();
-    let out = run_subcommand_with_env(home.path(), "validate", &secrets);
+    let out = run_subcommand_with_env(home.path(), "validate", &doc_secret_env());
     let combined = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -4266,6 +4266,78 @@ fn no_page_or_example_gives_a_secret_a_literal_fallback() {
     );
 }
 
+/// The literal a `secret` setting on `line` is written as, if it is written as one: the text of
+/// a `secret "…"` that opens the line's code, after any `//` that comments the line out, unless
+/// it is the docs' [`PLACEHOLDER`] or interpolates a value with `#{…}`.
+fn secret_written_in_place(line: &str) -> Option<&str> {
+    let code = line.trim_start();
+    let code = code
+        .strip_prefix("//")
+        .map_or(code, |rest| rest.trim_start_matches('/').trim_start());
+    let rest = code.strip_prefix("secret")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let quoted = rest.trim_start().strip_prefix('"')?;
+    let literal = quoted
+        .split_once('"')
+        .map_or(quoted, |(literal, _)| literal);
+    (literal != PLACEHOLDER && !literal.contains("#{")).then_some(literal)
+}
+
+#[test]
+fn a_secret_written_in_place_is_found() {
+    let hits = [
+        (
+            "  secret \"3f8a1c9e2b7d4056a1f3e8c2d9b6740af2e5c81d3a9074b6e1c8f52d0a7b3e69\" // x",
+            "3f8a1c9e2b7d4056a1f3e8c2d9b6740af2e5c81d3a9074b6e1c8f52d0a7b3e69",
+        ),
+        (
+            "//   secret \"0123456789abcdef0123456789abcdef\"",
+            "0123456789abcdef0123456789abcdef",
+        ),
+        ("\tsecret\t\"秘密 — ✓ 0123\"", "秘密 — ✓ 0123"),
+        ("/// secret \"\"", ""),
+    ];
+    for (line, literal) in hits {
+        assert_eq!(secret_written_in_place(line), Some(literal), "{line}");
+    }
+    let misses = [
+        "  secret env.get(\"DEPLOY_HOOK_SECRET\") ?? fail(\"DEPLOY_HOOK_SECRET is unset\")",
+        "  secret \"#{HOOK_SECRET}\"",
+        "  secret HOOK_SECRET",
+        "  secrets \"x\"",
+        "  secret_file \"/run/hook\"",
+        "page says the secret \"is the authentication, so make it long and random\".",
+        "- `missing required setting \"secret\"`. Hint: `add secret \"…\"`.",
+        "| `trigger webhook { id \"s\" }` | `service(webhook)` + `secret \"s\"` |  |",
+        "HOOK :: \"0123456789abcdef0123456789abcdef\"",
+    ];
+    for line in misses {
+        assert_eq!(secret_written_in_place(line), None, "{line}");
+    }
+    let placeholder = format!("  secret \"{PLACEHOLDER}\"");
+    assert_eq!(secret_written_in_place(&placeholder), None, "{placeholder}");
+}
+
+#[test]
+fn no_page_or_example_writes_a_secret_in_place() {
+    // A webhook's `secret` is the hook's only credential. An example that writes it in place
+    // teaches committing it, readable by anyone who reads the config, so each reads it from
+    // the environment and fails the load when the variable is unset. Only the docs'
+    // placeholder may stand in for one.
+    let offenders =
+        reader_config_offenders(|line| secret_written_in_place(line).map(|_| String::new()));
+    assert!(
+        offenders.is_empty(),
+        "{} secret(s) are written in place; read each as \
+         `secret env.get(\"NAME\") ?? fail(\"NAME is unset\")`, which fails the load, and add \
+         NAME to `afkd_lang::fence::DOC_SECRETS`:\n  {}",
+        offenders.len(),
+        offenders.join("\n  ")
+    );
+}
+
 /// Whether `line` wraps a required read of the environment in a proc of the config's own:
 /// it names `required_env`, the name such a proc goes by, or reads
 /// `env.get(name) ?? fail(…)` with `name` an identifier, a variable a caller passes in, as
@@ -4363,8 +4435,9 @@ fn secrets_read_at_load(body: &str) -> Vec<&str> {
 #[test]
 fn the_doc_secrets_are_the_secrets_the_docs_read_at_load() {
     // Both oracles of the snippet gate set each of `DOC_SECRETS`, so a fence that reads a
-    // secret at load loads in the check. The list holds exactly the names the fences read:
-    // a name the docs stop reading leaves it, and a name they start reading joins it.
+    // secret at load loads in the check, and so do the checks of the examples, each a file
+    // a reader copies whole. The list holds exactly the names the fences and the examples
+    // read: a name they stop reading leaves it, and a name they start reading joins it.
     let mut read = BTreeSet::new();
     for (page, doc, _) in SNIPPET_PAGES {
         for snippet in conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}")) {
@@ -4375,10 +4448,22 @@ fn the_doc_secrets_are_the_secrets_the_docs_read_at_load() {
             );
         }
     }
+    let mut by_examples = BTreeSet::new();
+    for file in example_config_files() {
+        let text = std::fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+        by_examples.extend(secrets_read_at_load(&text).into_iter().map(str::to_owned));
+    }
+    assert!(
+        by_examples.contains("DEPLOY_HOOK_SECRET"),
+        "the webhook lesson reads its secret at load, but the examples read {by_examples:?}"
+    );
+    read.extend(by_examples);
     let listed: BTreeSet<String> = DOC_SECRETS.iter().map(|name| (*name).to_owned()).collect();
     assert_eq!(
         read, listed,
-        "DOC_SECRETS must name exactly the secrets the snippet pages read at load"
+        "DOC_SECRETS must name exactly the secrets the snippet pages and the examples read at \
+         load"
     );
     assert_eq!(
         secrets_read_at_load(
