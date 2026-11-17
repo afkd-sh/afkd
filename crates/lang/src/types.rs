@@ -1217,8 +1217,8 @@ pub(crate) const CSV_ERROR_FIELDS: [&str; 3] = ["message", "line", "column"];
 /// and a plugin's `<leaf>.Error` (§5.4).
 pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
 
-/// The fields of an `afkd.Run` (§14.7).
-pub(crate) const RUN_FIELDS: [&str; 2] = ["id", "scratch_dir"];
+/// The fields of an `afkd.Run` (§14.7): its `instance` is an int.
+pub(crate) const RUN_FIELDS: [&str; 5] = ["id", "scratch_dir", "machine", "service", "instance"];
 
 /// The fields of an `afkd.Outcome` (§13.8).
 pub(crate) const OUTCOME_FIELDS: [&str; 2] = ["duration", "error"];
@@ -1275,7 +1275,11 @@ pub(crate) fn builtin_field(
             (fields.contains(&name).then_some(Type::String), fields)
         }
         Type::Run => (
-            RUN_FIELDS.contains(&name).then_some(Type::String),
+            match name {
+                "id" | "scratch_dir" | "machine" | "service" => Some(Type::String),
+                "instance" => Some(Type::Int),
+                _ => None,
+            },
             &RUN_FIELDS,
         ),
         Type::Outcome => (

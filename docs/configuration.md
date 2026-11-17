@@ -882,8 +882,12 @@ its hooks) and what each is passed.
   type, is an error whose hint writes the head: `write on_run proc(run, changes)`.
 - Every run slot is passed the run first, an `afkd.Run`: `run.id` is the run's directory
   name under `runs/<identity>/` — what `afkd runs` lists — and `run.scratch_dir` its
-  scratch directory. There is no ambient run: code that needs run data takes it from this
-  parameter, and a proc that needs it is passed it.
+  scratch directory. `run.machine` is the machine's name in the organization it joined on
+  app.afkd.sh, or its hostname while it has joined none; `run.service` is the `<identity>`,
+  the service as `afkd trace` takes it before the slash; and `run.instance` is the copy's
+  index, an `int`, as `$AFKD_INSTANCE` holds it, 0 for a service that is not copied. So
+  `afkd trace <service>/<id>` finds the run. There is no ambient run: code that needs run
+  data takes it from this parameter, and a proc that needs it is passed it.
 - Slots return no value, are never called directly, and no proc is assigned to one.
 
 Commands also find the scratch directory in `$AFKD_SCRATCH_DIR`, and a copy its index in

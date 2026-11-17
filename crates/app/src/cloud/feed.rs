@@ -199,6 +199,9 @@ struct Entry {
     /// When the trigger next checks (epoch ms), as its last beat said: cleared by a run's start
     /// and by a disarm.
     next_ms: Option<u64>,
+    /// The run dir the ending run wrote, named right before its end is reported and taken by
+    /// that end.
+    run_id: Option<String>,
 }
 
 impl Entry {
@@ -219,8 +222,9 @@ impl Entry {
 /// What a feed holds, under its one lock.
 #[derive(Debug, Default)]
 struct State {
-    /// Whether a machine is joined: a daemon on its own files tells no server anything.
-    on: bool,
+    /// The joined machine's name in its organization, while one is joined: a daemon on its own
+    /// files tells no server anything.
+    machine: Option<String>,
     /// The configurations the machine runs, by name.
     configurations: BTreeSet<String>,
     /// The services the machine's last reload loaded, and those still finishing a run after it.
@@ -242,6 +246,11 @@ struct State {
 }
 
 impl State {
+    /// Whether a machine is joined.
+    fn on(&self) -> bool {
+        self.machine.is_some()
+    }
+
     /// The lines frame of the services the machine runs: each one the last reload loaded or
     /// still finishing a run, and each armed one beside them, under its configuration.
     fn frame(&self) -> String {
@@ -356,7 +365,7 @@ impl std::fmt::Debug for Feed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = self.state();
         f.debug_struct("Feed")
-            .field("on", &state.on)
+            .field("machine", &state.machine)
             .field("configurations", &state.configurations)
             .field("entries", &state.entries.len())
             .field("pending", &state.pending.len())
@@ -393,17 +402,23 @@ impl Feed {
         &self.problems
     }
 
-    /// A machine joined: it runs nothing yet, and every service is heard of from now on.
-    pub(crate) fn start(&self) {
+    /// A machine joined as `machine`: it runs nothing yet, and every service is heard of from
+    /// now on.
+    pub(crate) fn start(&self, machine: &str) {
         let mut state = self.state();
         *state = State {
-            on: true,
+            machine: Some(machine.to_owned()),
             ..State::default()
         };
         state.lines = state.frame();
         drop(state);
         self.tails().clear();
         self.problems.forget_machine();
+    }
+
+    /// The joined machine's name in its organization; `None` while none is joined.
+    pub(crate) fn machine(&self) -> Option<String> {
+        self.state().machine.clone()
     }
 
     /// The machine left: it tells nothing more, and nothing it queued is sent.
@@ -424,7 +439,7 @@ impl Feed {
     ) {
         let now = (self.now)();
         let mut state = self.state();
-        if !state.on {
+        if !state.on() {
             return;
         }
         state.configurations = configurations.iter().cloned().collect();
@@ -451,7 +466,7 @@ impl Feed {
         let mut state = self.state();
         state.pending.clear();
         state.starting = None;
-        if !state.on {
+        if !state.on() {
             return Vec::new();
         }
         let mut frames = vec![state.lines.clone()];
@@ -470,7 +485,7 @@ impl Feed {
     /// asked no such call.
     pub(crate) fn answer(&self, answer: &AnswerFrame) {
         let mut state = self.state();
-        if !state.on {
+        if !state.on() {
             return;
         }
         if let Ok(text) = serde_json::to_string(answer) {
@@ -482,7 +497,7 @@ impl Feed {
     /// `None` while no machine is joined or for a service of no configuration it runs.
     fn place_of(&self, service: &str) -> Option<(String, String)> {
         let state = self.state();
-        if !state.on {
+        if !state.on() {
             return None;
         }
         state
@@ -537,7 +552,7 @@ impl Feed {
     fn change(&self, service: &str, change: impl FnOnce(&mut Entry, u64)) {
         let now = (self.now)();
         let mut state = self.state();
-        if !state.on {
+        if !state.on() {
             return;
         }
         change(
@@ -573,7 +588,7 @@ impl Feed {
     fn run_started(&self, service: &str) {
         let now = (self.now)();
         let mut state = self.state();
-        if !state.on {
+        if !state.on() {
             return;
         }
         state.forget_steps(service);
@@ -666,16 +681,24 @@ impl Feed {
         });
     }
 
+    /// The run of `service` that is ending wrote its run dir `run`.
+    fn run_named(&self, service: &str, run: &str) {
+        self.change(service, |entry, _| entry.run_id = Some(run.to_owned()));
+    }
+
     /// A run of `service` ended, failed for the reason `failed` holds or ok: its line idles,
-    /// and of a service the machine runs, its instance's problem says how it failed, with the
-    /// end of its output, or goes.
+    /// and of a service the machine runs, its instance's problem says how it failed, naming the
+    /// run when it wrote a run dir, with the end of its output, or goes.
     fn run_ended(&self, service: &str, failed: Option<&str>) {
+        // Take the name, so a run that names none never carries the last one's.
+        let mut run = None;
         self.change(service, |entry, now| {
             entry.failures = if failed.is_some() {
                 entry.failures.saturating_add(1)
             } else {
                 0
             };
+            run = entry.run_id.take();
             end(entry, now);
         });
         let failures = {
@@ -690,6 +713,7 @@ impl Feed {
             Some(reason) => self.problems.run_failed(
                 service,
                 place,
+                run,
                 RunEnd::Failed(failures),
                 reason,
                 self.tail(service),
@@ -702,8 +726,14 @@ impl Feed {
     /// says so, with the end of its run's output.
     fn crashed(&self, service: &str, reason: &str) {
         if let Some(place) = self.place_of(service) {
-            self.problems
-                .run_failed(service, place, RunEnd::Crashed, reason, self.tail(service));
+            self.problems.run_failed(
+                service,
+                place,
+                None,
+                RunEnd::Crashed,
+                reason,
+                self.tail(service),
+            );
         }
     }
 
@@ -712,7 +742,7 @@ impl Feed {
     fn next_run(&self, service: &str, remaining: Option<Duration>) {
         let now = (self.now)();
         let mut state = self.state();
-        if !state.on {
+        if !state.on() {
             return;
         }
         let Some(entry) = state.entries.get_mut(service) else {
@@ -786,12 +816,15 @@ fn idle(now: u64) -> Entry {
         armed: false,
         failures: 0,
         next_ms: None,
+        run_id: None,
     }
 }
 
-/// Ends `entry`'s run or wait at `now`: it idles from then. One idle already keeps its time.
+/// Ends `entry`'s run or wait at `now`: it idles from then, and any run name it held goes. One
+/// idle already keeps its time.
 fn end(entry: &mut Entry, now: u64) {
     entry.run = None;
+    entry.run_id = None;
     if entry.line.state != LineState::Idle {
         entry.line = idle(now).line;
     }
@@ -872,6 +905,11 @@ impl Reporter for FeedReporter {
         self.feed.run_item(service, item);
     }
 
+    fn run_named(&self, service: &str, run: &str) {
+        self.inner.run_named(service, run);
+        self.feed.run_named(service, run);
+    }
+
     fn step_entered(&self, service: &str, breadcrumb: &str) {
         self.inner.step_entered(service, breadcrumb);
     }
@@ -939,6 +977,10 @@ impl Reporter for FeedReporter {
         self.inner.daemon_call(service, target, request, stop)
     }
 
+    fn machine(&self, service: &str) -> Option<String> {
+        self.feed.machine().or_else(|| self.inner.machine(service))
+    }
+
     fn draining(&self) {
         self.inner.draining();
     }
@@ -1001,7 +1043,7 @@ mod tests {
         let feed = Arc::new(Feed::stamped_by(move || {
             clock.fetch_add(1000, Ordering::SeqCst) + 1000
         }));
-        feed.start();
+        feed.start("orbit");
         feed.place(
             &names(&["develop"]),
             &names(&["develop/builder.0", "develop/triage"]),
@@ -1608,7 +1650,7 @@ mod tests {
         headless.set_status(Arc::clone(&status));
         // The feed stamps lines by the system clock, as `afkd status` does.
         let feed = Arc::new(Feed::new());
-        feed.start();
+        feed.start("orbit");
         feed.place(&names(&["develop"]), &services);
         let reporter = FeedReporter::new(
             Arc::clone(&headless) as Arc<dyn Reporter>,
@@ -2118,5 +2160,68 @@ mod tests {
         assert_eq!(problems(&feed).len(), 1);
         feed.place(&names(&["develop"]), &names(&["develop/builder.0"]));
         assert_eq!(problems(&feed), Vec::<Shown>::new());
+    }
+
+    #[test]
+    fn a_failed_runs_problem_names_its_run_and_one_that_named_none_or_a_crash_names_none() {
+        let (feed, reporter) = develop(noop());
+        let run_of = |feed: &Feed| -> Vec<Option<String>> {
+            feed.problems()
+                .list()
+                .into_iter()
+                .map(|problem| problem.run)
+                .collect()
+        };
+        reporter.run_started("develop/builder.0");
+        reporter.run_named("develop/builder.0", "261117-152930-nightly-1");
+        reporter.run_failed("develop/builder.0", "exit 1 — 失败", Duration::ZERO);
+        assert_eq!(
+            run_of(&feed),
+            [Some("261117-152930-nightly-1".to_owned())],
+            "the run dir named before the end"
+        );
+
+        // A run refused before it wrote a run dir names none, not the last run's.
+        reporter.run_started("develop/builder.0");
+        reporter.run_failed("develop/builder.0", "exit 1 — 失败", Duration::ZERO);
+        assert_eq!(run_of(&feed), [None]);
+
+        // A name heard while no machine is joined is not kept for the run after the join.
+        feed.stop();
+        reporter.run_named("develop/builder.0", "261117-152930-nightly-2");
+        feed.start("orbit");
+        feed.place(&names(&["develop"]), &names(&["develop/builder.0"]));
+        reporter.run_started("develop/builder.0");
+        reporter.run_failed("develop/builder.0", "exit 1", Duration::ZERO);
+        assert_eq!(run_of(&feed), [None]);
+
+        // A crash is of the service, not of a run.
+        reporter.run_started("develop/builder.0");
+        reporter.run_named("develop/builder.0", "261117-152930-nightly-3");
+        reporter.service_crashed("develop/builder.0", "trigger loop faulted");
+        assert_eq!(run_of(&feed), [None]);
+    }
+
+    #[test]
+    fn a_run_reads_the_joined_machines_name_until_it_leaves() {
+        let feed = Arc::new(Feed::new());
+        let reporter = FeedReporter::new(RecordingReporter::shared(), Arc::clone(&feed));
+        assert_eq!(
+            reporter.machine("develop/builder.0"),
+            None,
+            "a daemon on its own files has joined nothing"
+        );
+        feed.start("orbit ✓ 日本");
+        assert_eq!(
+            reporter.machine("develop/builder.0").as_deref(),
+            Some("orbit ✓ 日本"),
+            "a joined machine is named as its organization names it"
+        );
+        feed.stop();
+        assert_eq!(
+            reporter.machine("develop/builder.0"),
+            None,
+            "a machine that left is named by its host again"
+        );
     }
 }

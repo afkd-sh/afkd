@@ -895,7 +895,10 @@ order, leaving their types to the kind — `on_run proc(run, card)` is checked a
 is simply unused. A type that is written must be the kind's. A missing or extra parameter, or
 another type, is a load error whose hint writes the head. The run comes first, as an
 `afkd.Run` (`on_claim` gets none): `run.id` is the run directory's name, what `afkd runs`
-lists, and `run.scratch_dir` its scratch directory.
+lists, and `run.scratch_dir` its scratch directory. `run.machine` is the machine's name in
+the organization it joined on app.afkd.sh, or its hostname; `run.service` is the service as
+`afkd trace` takes it before the slash; and `run.instance` is the copy's index, an `int`, 0
+for a service that is not copied.
 **There is no ambient run**: code reads run data from this parameter, and procs take it as
 an argument. Commands also find the scratch directory in `$AFKD_SCRATCH_DIR` — an
 environment variable the shell or the agent expands, never afkd — so write `run.scratch_dir`

@@ -351,6 +351,10 @@ pub struct Problem {
     /// The instance of a failed run, by its name under its configuration; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
+    /// The id of a failed run, its run dir's name, which `afkd trace <service>/<run>` takes;
+    /// absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
     /// The end of a failed run's output, its lines joined by newlines; absent otherwise, and
     /// in `status.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -987,7 +991,7 @@ mod tests {
         );
     }
 
-    const REPORT: &str = r#"{"problems":[{"kind":"config","at_ms":1762900007000,"what":"The config of develop does not load","lines":["daemon.afk:4:3: error: unknown setting `evry` — did you mean `every`?","jobs/ジョブ.afk:2:1: error: `<b>` is not a name"],"configuration":"develop"},{"kind":"run","at_ms":1762900005000,"what":"builder.0 failed twice","lines":["exit 1 in \"cargo test\""],"configuration":"develop","service":"builder","instance":"builder.0","log":"[builder.0] $ cargo test\n監視 failed"},{"kind":"disk","at_ms":1762900000000,"what":"Disk is 94 % full","lines":["/srv/afkd/state has 11 GB left. A build stops when it runs out."]}]}"#;
+    const REPORT: &str = r#"{"problems":[{"kind":"config","at_ms":1762900007000,"what":"The config of develop does not load","lines":["daemon.afk:4:3: error: unknown setting `evry` — did you mean `every`?","jobs/ジョブ.afk:2:1: error: `<b>` is not a name"],"configuration":"develop"},{"kind":"run","at_ms":1762900005000,"what":"builder.0 failed twice","lines":["exit 1 in \"cargo test\""],"configuration":"develop","service":"builder","instance":"builder.0","run":"261117-152930-nightly-1","log":"[builder.0] $ cargo test\n監視 failed"},{"kind":"disk","at_ms":1762900000000,"what":"Disk is 94 % full","lines":["/srv/afkd/state has 11 GB left. A build stops when it runs out."]}]}"#;
 
     #[test]
     fn a_report_round_trips_its_problems_and_leaves_out_what_a_problem_is_not_of() {
@@ -1001,16 +1005,26 @@ mod tests {
             "jobs/ジョブ.afk:2:1: error: `<b>` is not a name"
         );
         assert_eq!(
-            (config.service.as_deref(), config.log.as_deref()),
-            (None, None)
+            (
+                config.service.as_deref(),
+                config.run.as_deref(),
+                config.log.as_deref()
+            ),
+            (None, None, None)
         );
         assert_eq!(
             (
                 run.configuration.as_deref(),
                 run.service.as_deref(),
-                run.instance.as_deref()
+                run.instance.as_deref(),
+                run.run.as_deref()
             ),
-            (Some("develop"), Some("builder"), Some("builder.0"))
+            (
+                Some("develop"),
+                Some("builder"),
+                Some("builder.0"),
+                Some("261117-152930-nightly-1")
+            )
         );
         assert_eq!(
             run.log.as_deref(),

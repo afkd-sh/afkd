@@ -625,6 +625,7 @@ mod tests {
                 configuration: Some("媒体 builds".to_owned()),
                 service: None,
                 instance: None,
+                run: None,
                 log: None,
             }],
         };

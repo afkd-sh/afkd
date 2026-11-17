@@ -9,7 +9,7 @@ import "@test/kanban"
 typed :: service(fswatch) {
   paths [ "src" ]
   on_run proc(run: afkd.Run, changes: list[str]) {
-    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id and scratch_dir
+    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
     more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats, two durations, two strings or two lists
     shout(run) // error: expected str, found afkd.Run // note: parameter text of shout is declared here (daemon.afk:52)
   }
@@ -18,7 +18,7 @@ typed :: service(fswatch) {
 untyped :: service(fswatch) {
   paths [ "src" ]
   on_run proc(run, changes) {
-    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id and scratch_dir
+    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
     more := changes + 1 // error: cannot apply + to list[str] and int // hint: + takes two ints, two floats, two durations, two strings or two lists
     shout(run) // error: expected str, found afkd.Run // note: parameter text of shout is declared here (daemon.afk:52)
   }

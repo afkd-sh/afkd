@@ -349,7 +349,7 @@ impl Machine {
         feed: Arc<Feed>,
         events: impl Fn(u64, LinkEvent) + Send + 'static,
     ) -> Self {
-        feed.start();
+        feed.start(&membership.machine);
         let link = connect.map(|connect| {
             Link::start(
                 &membership,

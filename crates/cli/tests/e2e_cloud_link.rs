@@ -3540,9 +3540,10 @@ fn an_installed_plugin_that_does_not_load_shows_until_a_save_loads_with_it_mende
     drain(daemon);
 }
 
-/// A configuration whose `flaky`, run by hand, prints a line, then fails until the file
-/// `cloud-fixed` is there.
-const CLOUD_FLAKY: &str = r#"import "afkd"; import "svc:interval"
+/// A configuration whose `flaky`, run by hand, adds the line its `run` names it by, its machine,
+/// service and id, to [`FLAKY_RUNS`], prints a line, then fails until the file `cloud-fixed` is
+/// there.
+const CLOUD_FLAKY: &str = r##"import "afkd"; import "std:fs"; import "svc:interval"
 
 // @MARKER@ — 失败 until cloud-fixed is there
 flaky :: service(interval) {
@@ -3550,10 +3551,46 @@ flaky :: service(interval) {
   work_dir "@HOME@"
 
   on_run proc(run: afkd.Run) {
+    match fs.append_file("@HOME@/cloud-runs", "#{run.machine} #{run.service} #{run.id}\n") {
+      .ok(_) => { }
+      .err(err) => fail(err.message)
+    }
     $ sh -c "echo flaky-output-9c1e 監視; test -e cloud-fixed"
   }
 }
-"#;
+"##;
+
+/// The file each run of [`CLOUD_FLAKY`] adds its line to, in the home.
+const FLAKY_RUNS: &str = "cloud-runs";
+
+/// The machine, service and id of each run of [`CLOUD_FLAKY`] under `home`, oldest first, as
+/// the runs wrote them.
+fn flaky_runs(home: &Path) -> Vec<[String; 3]> {
+    fs::read_to_string(home.join(FLAKY_RUNS))
+        .expect("the runs wrote their lines")
+        .lines()
+        .map(|line| {
+            let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            words
+                .try_into()
+                .unwrap_or_else(|words| panic!("a line is three words: {words:?}"))
+        })
+        .collect()
+}
+
+/// Asserts that `afkd trace <service>/<id>`, from a line [`CLOUD_FLAKY`] wrote, finds the run.
+fn traces(home: &Path, service: &str, id: &str) {
+    let pair = format!("{service}/{id}");
+    let trace = run_subcommand_args(home, &["trace", &pair]);
+    assert_eq!(
+        trace.status.code(),
+        Some(0),
+        "the written pair `{pair}` did not resolve: {}",
+        String::from_utf8_lossy(&trace.stderr)
+    );
+    let tree = String::from_utf8_lossy(&trace.stdout);
+    assert!(tree.contains("flaky-output-9c1e"), "{pair}: {tree}");
+}
 
 /// Runs `develop/flaky` by hand under `home`, as `afkd run` does.
 fn run_flaky(home: &Path) {
@@ -3611,6 +3648,15 @@ fn a_failed_run_shows_with_its_service_and_output_until_a_run_of_it_ends_ok() {
     );
     let log = problem["log"].as_str().expect("the end of its output");
     assert!(log.contains("flaky-output-9c1e 監視"), "{log}");
+    // The problem names the run as the run names itself: on the machine the organization
+    // knows, and by the id `afkd trace` takes.
+    let [[machine, service, id]] = flaky_runs(home.path()).try_into().expect("one run");
+    assert_eq!(
+        (machine.as_str(), service.as_str()),
+        ("orbit", "develop/flaky")
+    );
+    assert_eq!(problem["run"], serde_json::json!(id), "{problem}");
+    traces(home.path(), &service, &id);
     eventually_logged(home.path(), "afkd cloud lists it", || {
         cloud_rows(home.path()).contains(&format!("  {}  flaky failed\n", minute_of(&problem)))
     });
@@ -3634,6 +3680,10 @@ fn a_failed_run_shows_with_its_service_and_output_until_a_run_of_it_ends_ok() {
                 .is_some_and(|problem| problem["what"] == "flaky failed twice")
         },
     );
+    let [_, [_, service, second]] = flaky_runs(home.path()).try_into().expect("two runs");
+    let problem = flaky_problem(&last_problems(&server)).expect("just seen");
+    assert_eq!(problem["run"], serde_json::json!(second), "{problem}");
+    traces(home.path(), &service, &second);
     fs::write(home.path().join("cloud-fixed"), "").expect("fix the service");
     run_flaky(home.path());
     eventually_sent(

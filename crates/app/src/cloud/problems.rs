@@ -206,12 +206,13 @@ impl Problems {
     }
 
     /// Records that a run of `service`, the instance `instance` of `configuration`, ended as
-    /// `end` for `reason`, with `log` the end of its output: dated now, in place of the last
-    /// one of the instance unless it says the same.
+    /// `end` for `reason`, with `run` its run dir's name when it wrote one and `log` the end of
+    /// its output: dated now, in place of the last one of the instance unless it says the same.
     pub(crate) fn run_failed(
         &self,
         service: &str,
         (configuration, instance): (String, String),
+        run: Option<String>,
         end: RunEnd,
         reason: &str,
         log: Option<String>,
@@ -235,6 +236,7 @@ impl Problems {
                 ),
                 configuration: Some(configuration),
                 instance: Some(instance),
+                run,
                 log,
             };
             let same = slots.runs.get(service).is_some_and(|held| {
@@ -304,6 +306,7 @@ impl Problems {
             configuration: None,
             service: None,
             instance: None,
+            run: None,
             log: None,
         });
         while slots.daemon.len() > DAEMON_ERRORS_HELD {
@@ -342,6 +345,7 @@ impl Problems {
                 configuration: None,
                 service: None,
                 instance: None,
+                run: None,
                 log: None,
             });
             let changed = next != slots.disk;
@@ -370,6 +374,7 @@ fn configuration_problem(name: &str, fault: &ConfigurationProblem, now: u64) -> 
         configuration: Some(name.to_owned()),
         service: None,
         instance: None,
+        run: None,
         log: None,
     }
 }
@@ -505,6 +510,7 @@ mod tests {
                 configuration: Some("develop".to_owned()),
                 service: None,
                 instance: None,
+                run: None,
                 log: None,
             }
         );
@@ -594,6 +600,7 @@ mod tests {
         problems.run_failed(
             "develop/builder.0",
             builder(),
+            Some("260722-141802-card-IZBI0GeQ-1".to_owned()),
             RunEnd::Failed(1),
             "exit 1 in \"cargo test\"\n\n",
             Some(log.clone()),
@@ -609,11 +616,12 @@ mod tests {
                 configuration: Some("develop".to_owned()),
                 service: Some("builder".to_owned()),
                 instance: Some("builder.0".to_owned()),
+                run: Some("260722-141802-card-IZBI0GeQ-1".to_owned()),
                 log: Some(log),
             }
         );
         let worded = |end: RunEnd| {
-            problems.run_failed("develop/builder.0", builder(), end, "exit 1", None);
+            problems.run_failed("develop/builder.0", builder(), None, end, "exit 1", None);
             problems.list()[0].what.clone()
         };
         assert_eq!(worded(RunEnd::Failed(2)), "builder.0 failed twice");
@@ -643,6 +651,7 @@ mod tests {
             problems.run_failed(
                 service,
                 (configuration.to_owned(), instance.to_owned()),
+                None,
                 RunEnd::Crashed,
                 "trigger loop faulted",
                 None,
@@ -699,6 +708,7 @@ mod tests {
         problems.run_failed(
             "ops/deploy",
             ("ops".to_owned(), "deploy".to_owned()),
+            Some("261117-152930-deploy-1".to_owned()),
             RunEnd::Failed(1),
             "exit 2",
             None,
@@ -706,6 +716,7 @@ mod tests {
         problems.run_failed(
             "develop/builder.0",
             builder(),
+            None,
             RunEnd::Failed(1),
             "exit 1",
             None,
@@ -721,20 +732,25 @@ mod tests {
                 },
             ),
         ]);
-        let order: Vec<(ProblemKind, Option<String>)> = problems
+        // Only a failed run's problem names a run, and only when its run wrote a run dir.
+        let order: Vec<(ProblemKind, Option<String>, Option<String>)> = problems
             .list()
             .into_iter()
-            .map(|problem| (problem.kind, problem.configuration))
+            .map(|problem| (problem.kind, problem.configuration, problem.run))
             .collect();
         assert_eq!(
             order,
             [
-                (ProblemKind::Config, Some("ops".to_owned())),
-                (ProblemKind::Plugin, Some("develop".to_owned())),
-                (ProblemKind::Run, Some("develop".to_owned())),
-                (ProblemKind::Run, Some("ops".to_owned())),
-                (ProblemKind::Disk, None),
-                (ProblemKind::Daemon, None),
+                (ProblemKind::Config, Some("ops".to_owned()), None),
+                (ProblemKind::Plugin, Some("develop".to_owned()), None),
+                (ProblemKind::Run, Some("develop".to_owned()), None),
+                (
+                    ProblemKind::Run,
+                    Some("ops".to_owned()),
+                    Some("261117-152930-deploy-1".to_owned())
+                ),
+                (ProblemKind::Disk, None, None),
+                (ProblemKind::Daemon, None, None),
             ]
         );
     }

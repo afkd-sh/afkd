@@ -1,11 +1,14 @@
 // case: check
 // spec: 14.7, 19.2
-// Run data is the run slot's `run` parameter, passed on to procs as an argument; the
+// Run data is the run slot's `run` parameter, passed on to procs as an argument: its id and
+// scratch dir, the machine it runs on, and its service and copy as `afkd trace` names them; the
 // commands' environment carries `$AFKD_SCRATCH_DIR` and the instance variables.
 import "afkd"; import "std:fs"; import "svc:manual"
 
 note :: proc(run: afkd.Run, text: str) {
-  match fs.write_file("#{run.scratch_dir}/note-#{run.id}.md", text) {
+  copy: int = run.instance
+  line := "#{text} — #{run.machine} #{run.service}/#{run.id} copy #{copy}"
+  match fs.write_file("#{run.scratch_dir}/note-#{run.id}.md", line) {
     .ok(_) => { }
     .err(err) => fail(err.message)
   }

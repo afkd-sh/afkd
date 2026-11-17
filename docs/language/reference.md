@@ -923,7 +923,7 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
-| `afkd.Run` | `id`, `scratch_dir` | a run's slots (§10.3) |
+| `afkd.Run` | `id`, `scratch_dir`, `machine`, `service`, `instance` | a run's slots (§10.3) |
 | `afkd.Outcome` | `duration`, `error` | a tracker's `on_done`, `on_park` and `on_fail` hooks (§11.9) |
 | `afkd.Process_Result` | `stdout`, `stderr`, `duration` | the `.ok` of `sh`, `exec`, `git.fetch` and a `$` command used as a value (§4.10) |
 | `afkd.Service` | `name` | `self` and a reference to a service |
@@ -4197,7 +4197,7 @@ The rules:
 - **A proc always.** Every slot is a setting whose value is a proc. One written in place is `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
 - **Every parameter, its type left to the kind.** A slot names every parameter its kind passes, in the kind's order. The names are free, `_` skips one, and a parameter the slot does not read is simply unused. A parameter's type may be left out, and is then the one the kind passes there: `on_run proc(run, changes)` is checked exactly as `run: afkd.Run, changes: list[str]` written out would be, and its body gets the same errors. A type that is written must be the kind's, and a head may mix the two. A missing or extra parameter, or a written type other than the kind's, is an error whose hint writes the head, each parameter's name without its type. Only a slot written in place takes its types from its place: a declared proc writes every parameter's type (§6.2).
 - **A proc by its name.** A slot may name a proc instead, its package's own or an imported one: `on_run build`, `on_claim deploy.claim`. The proc's type (§2.7) must fit the slot's signature: the same parameter types in order and the same return, the names free. The proc is the slot's code. It runs as the slot written in place with its body would, in the service's sandbox, env and work_dir, and its `return` ends the slot. The call graph has an edge from the slot to the proc (§6.3), and a reload sees an edit to the proc's body as an edit to every service that names it. A `~` parameter is part of a proc's type, so a proc with one, even with a default, is no slot's code.
-- **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, an `afkd.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
+- **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, an `afkd.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. `run.machine` is the machine's name in the organization it joined on app.afkd.sh, or its hostname while it has joined none. `run.service` is the service as `afkd trace` takes it before the slash, its run directory's segment: `lunchbox.develop.1` for a copy, `develop/builder.0` in a joined configuration. `run.instance` is the copy's index, an `int`, as `$AFKD_INSTANCE` holds it, and 0 for a service that is not copied. So `afkd trace <service>/<id>`, written from the two, finds the run. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
 - **No run before the run.** A hook that runs before the run, such as a tracker's `on_claim`, is passed the claimed item and no run, since none exists yet. `on_start`, `on_stop` and such a hook have no run, so calling a proc that takes an `afkd.Run` from them, or naming one as their code, is an error.
 - **Commands see the run too.** Every command a run slot starts has `$AFKD_SCRATCH_DIR` in its environment, and every sandbox binds that directory (§8.1).
 - **Nothing calls a slot.** A slot returns no value, and `return` ends it early (§4.8). Nothing calls a slot.
@@ -7279,7 +7279,7 @@ There is no ambient run. A run's data arrives as its slots' parameters (§10.3),
 
 | Datum | Reaches | Holds |
 | --- | --- | --- |
-| `run: afkd.Run` | `on_run`, and each hook that runs after the run (§11.9) | `run.id`, the run directory's name that `afkd runs` lists, and `run.scratch_dir`, the run's scratch directory |
+| `run: afkd.Run` | `on_run`, and each hook that runs after the run (§11.9) | `run.id`, the run directory's name that `afkd runs` lists; `run.scratch_dir`, the run's scratch directory; `run.machine`, the machine's name in the organization it joined, or its hostname; `run.service`, the service as `afkd trace` takes it before the slash; and `run.instance`, the copy's index, 0 for a service that is not copied |
 | `outcome: afkd.Outcome` | each hook that runs after the run | the deciding attempt's `duration` and `error` (§11.9) |
 | the trigger's payload | as its kind passes it | `changes`, `request`, or a plugin's claimed item (§11.6, §11.7, §11.9) |
 | `$AFKD_SCRATCH_DIR` | every command and agent a run slot starts | the run's scratch directory, as `run.scratch_dir` holds it |

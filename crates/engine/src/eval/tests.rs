@@ -4245,6 +4245,53 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
 }
 
 #[test]
+fn machine_service_and_instance_reach_a_slot_and_a_proc_passed_run() {
+    // lang-v2 §14.7: a run names its machine, and its service and copy as `afkd trace` takes
+    // them.
+    let src = service(
+        "$ echo #{run.machine} #{run.service} #{run.instance}\nnote(run)",
+        "note :: proc(r: afkd.Run) {\n  copy: int = r.instance\n  \
+         $ note #{r.service} copy #{copy} on #{r.machine}\n}\n",
+    );
+    let joined = Arc::new(RecordingReporter::new().joined_as("orbit ✓ 日本"));
+    for (configuration, service, segment, instance) in [
+        // A copy's name, as its run dir's segment: folded, and its index read off it.
+        (None, "Lunchbox.Develop.1", "lunchbox.develop.1", 1),
+        // A joined configuration's copy, which `afkd trace` resolves before its last slash.
+        (Some("develop"), "develop/builder.0", "develop/builder.0", 0),
+        // A service that is not copied is copy 0.
+        (None, "afkd.review", "afkd.review", 0),
+        // A tail no mint makes is part of the name, not an index.
+        (None, "worker.10", "worker.10", 0),
+    ] {
+        let h = Harness::files(&[("daemon.afk", &src)]);
+        let (h, site) = match configuration {
+            Some(configuration) => (h.under(configuration), format!("{configuration}/site")),
+            None => (h, "site".to_owned()),
+        };
+        let body = Harness::slot(h.service(&site).on_trigger.as_ref());
+        let mut expected = Vec::new();
+        // Unjoined, the machine is the host's name; joined, its name in the organization.
+        for (report, machine) in [
+            (h.reporter.handle(service), "afkd-test-host"),
+            (joined.handle(service), "orbit ✓ 日本"),
+        ] {
+            let ctx = h.ctx().with_service(service).with_report(report);
+            assert_eq!(
+                h.run_body(&h.commands, &body, &ctx),
+                Signal::Proceed,
+                "{service}"
+            );
+            let (machine, segment) = (shell_quote(machine), shell_quote(segment));
+            let instance = shell_quote(&instance.to_string());
+            expected.push(format!("echo {machine} {segment} {instance}"));
+            expected.push(format!("note {segment} copy {instance} on {machine}"));
+        }
+        assert_eq!(h.commands.seen(), expected, "{service}");
+    }
+}
+
+#[test]
 fn a_slot_naming_a_proc_runs_it_in_the_services_sandbox_and_work_dir() {
     // lang-v2 §12.6: `on_run build` runs `build` as the slot's code, built and confined
     // as the daemon builds a service's body, in the service's work_dir; its `return`

@@ -2439,6 +2439,9 @@ pub struct RecordingReporter {
     /// What `daemon_call` answers, in order, set by [`Self::answering`]; once they run out
     /// each call is `nil`.
     answers: Mutex<VecDeque<DaemonReply>>,
+    /// The machine's name in the organization it joined, set by [`Self::joined_as`]; `None`
+    /// for one that has joined none.
+    machine: Option<String>,
 }
 
 impl RecordingReporter {
@@ -2513,6 +2516,14 @@ impl RecordingReporter {
     #[must_use]
     pub fn answering(self, replies: impl IntoIterator<Item = DaemonReply>) -> Self {
         *lock(&self.answers) = replies.into_iter().collect();
+        self
+    }
+
+    /// Answers `machine` with `machine`, as the reporter of a daemon joined to an organization
+    /// under that name does.
+    #[must_use]
+    pub fn joined_as(mut self, machine: &str) -> Self {
+        self.machine = Some(machine.to_owned());
         self
     }
 
@@ -2696,6 +2707,11 @@ impl Reporter for RecordingReporter {
         // Emitted only on a detached run's `afkd.*` call, never on a drain.
         self.push(format!("daemon_call:{service}:{target:?}:{request:?}"));
         lock(&self.answers).pop_front().unwrap_or(Ok(None))
+    }
+    fn machine(&self, _service: &str) -> Option<String> {
+        // Not recorded: every run passed its `run` asks, which would splice an entry into the
+        // vectors of every test that runs one.
+        self.machine.clone()
     }
     fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
         // Inert unless `recording_next_run()` opted in: a drive loop emits this every

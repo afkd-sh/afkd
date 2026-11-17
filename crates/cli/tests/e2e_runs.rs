@@ -595,3 +595,106 @@ develop :: service(interval) {
     assert!(home.join("started").exists(), "on_start ran");
     assert!(home.join("cleaned-up").exists(), "on_stop ran on the drain");
 }
+
+// --- a run names itself as `afkd trace` takes it ---------------------------------------------
+
+/// The file each run of [`named_runs_daemon`] adds its line to, in the daemon's work dir.
+const WRITTEN: &str = "written";
+
+/// Two copies of `develop` in the `lunchbox` package on [`one_run_daemon`]'s hour-long interval,
+/// every run kept, each run adding to [`WRITTEN`] the line its `run` names it by: its machine,
+/// service, copy and id.
+fn named_runs_daemon() -> (tempfile::TempDir, Daemon) {
+    daemon_with(
+        "",
+        &[(
+            "lunchbox",
+            &format!(
+                r##"import "afkd"; import "std:fs"; import "svc:interval"
+develop :: service(interval) {{
+  every     1h
+  instances 2
+  keep_runs always
+
+  on_run proc(run: afkd.Run) {{
+    line := "#{{run.machine}} #{{run.service}} #{{run.instance}} #{{run.id}}\n"
+    match fs.append_file("{WRITTEN}", line) {{
+      .ok(_) => {{ }}
+      .err(err) => fail(err.message)
+    }}
+    $ {RUN_CMD}
+  }}
+}}
+"##
+            ),
+        )],
+    )
+}
+
+/// Each copy of a service of two instances writes `run.machine`, `run.service`, `run.instance`
+/// and `run.id` from `on_run`, and the service and id it wrote are the `afkd trace` argument
+/// that finds the run.
+#[test]
+fn a_runs_machine_service_instance_and_id_name_it_to_afkd_trace() {
+    let (dir, daemon) = named_runs_daemon();
+    let home = dir.path();
+    let copies = [format!("{SVC}.0"), format!("{SVC}.1")];
+    for copy in &copies {
+        assert!(
+            wait_for_log(home, &format!("service {copy}: armed")),
+            "{copy} never armed; log=\n{}",
+            log(home)
+        );
+    }
+    for copy in &copies {
+        let (code, out, err) = afkd(home, &["run", copy]);
+        assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
+        // Settled: the run is listed ok, so its line is written and its trace closed.
+        let deadline = std::time::Instant::now() + BUDGET;
+        loop {
+            let (code, out, _) = afkd(home, &["runs", copy]);
+            if code == Some(0) && out.lines().any(|row| row.ends_with("ok")) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the run of {copy} never settled; listing=\n{out}\nlog=\n{}",
+                log(home)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    let written = std::fs::read_to_string(home.join(WRITTEN)).expect("the runs wrote their lines");
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .expect("read the kernel's hostname")
+        .trim()
+        .to_owned();
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.len(), 2, "one line per run; written=\n{written}");
+    for (index, (line, copy)) in lines.iter().zip(&copies).enumerate() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let [machine, service, instance, id] = fields[..] else {
+            panic!("a line is four words: {line:?}");
+        };
+        // A machine that has joined no organization is its hostname.
+        assert_eq!(machine, hostname, "{line:?}");
+        assert_eq!(service, copy, "{line:?}");
+        assert_eq!(instance, index.to_string(), "{line:?}");
+
+        // The written words, handed to a real `afkd trace`.
+        let pair = format!("{service}/{id}");
+        let (code, tree, err) = afkd(home, &["trace", &pair]);
+        assert_eq!(
+            code,
+            Some(0),
+            "the written pair `{pair}` did not resolve; stderr=\n{err}"
+        );
+        assert!(
+            tree.contains(RUN_CMD),
+            "the traced run is not the one that wrote `{line}`; tree=\n{tree}"
+        );
+    }
+
+    drain(daemon);
+}

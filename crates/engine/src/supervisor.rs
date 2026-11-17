@@ -200,6 +200,10 @@ impl StepsRunner for ReportingRunner {
         let started = std::time::Instant::now();
         let facts = self.inner.run_once_facts(&base);
         let elapsed = started.elapsed();
+        // Name the run dir before its end, so a front-end can point a failure at the run.
+        if let Some(run) = &facts.run_id {
+            self.handle.run_named(run);
+        }
         match &facts.outcome {
             Signal::Fault(reason) => {
                 self.handle.run_failed(reason, elapsed);
@@ -2297,12 +2301,14 @@ mod tests {
 
     /// Records the `elapsed` span the run-completion events carried, so a test can
     /// assert the duration `run_once_facts` stamps *is* the one handed to
-    /// `run_ok`/`run_failed` — a private recorder for this one assertion (per the
-    /// single-exact-match-vector rule, not the shared `RecordingReporter`).
+    /// `run_ok`/`run_failed`, and the order the run's name and end arrived in — a private
+    /// recorder for this one assertion (per the single-exact-match-vector rule, not the
+    /// shared `RecordingReporter`).
     #[derive(Default)]
     struct RunSpanRecorder {
         ok: Mutex<Option<Duration>>,
         failed: Mutex<Option<Duration>>,
+        ends: Mutex<Vec<String>>,
     }
 
     impl Reporter for RunSpanRecorder {
@@ -2310,12 +2316,23 @@ mod tests {
         fn service_paused(&self, _service: &str, _paused: bool) {}
         fn service_stopping(&self, _service: &str) {}
         fn run_started(&self, _service: &str) {}
-        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-        fn run_ok(&self, _service: &str, elapsed: Duration) {
-            *self.ok.lock().unwrap() = Some(elapsed);
+        fn run_named(&self, service: &str, run: &str) {
+            self.ends
+                .lock()
+                .unwrap()
+                .push(format!("run_named:{service}:{run}"));
         }
-        fn run_failed(&self, _service: &str, _reason: &str, elapsed: Duration) {
+        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+        fn run_ok(&self, service: &str, elapsed: Duration) {
+            *self.ok.lock().unwrap() = Some(elapsed);
+            self.ends.lock().unwrap().push(format!("run_ok:{service}"));
+        }
+        fn run_failed(&self, service: &str, _reason: &str, elapsed: Duration) {
             *self.failed.lock().unwrap() = Some(elapsed);
+            self.ends
+                .lock()
+                .unwrap()
+                .push(format!("run_failed:{service}"));
         }
         fn agent_finished(
             &self,
@@ -2375,24 +2392,38 @@ mod tests {
         // cost/turns/tokens aggregate rides through untouched, and so does the run name
         // the ServiceRunner stamped one layer down (the two stamps are on disjoint
         // fields, ADR-0064 as amended), so a faulting run still names the run.log that
-        // holds the fault for an `on_fail` comment.
+        // holds the fault for an `on_fail` comment. The run is named to the reporter before
+        // its end, and a run whose facts name no run dir names nothing.
         let rows = [
             (
                 Signal::Proceed,
                 1.25,
                 Some(4),
                 Some(90),
-                "260722-141802-card-IZBI0GeQ-1",
+                Some("260722-141802-card-IZBI0GeQ-1"),
+                vec!["run_named:svc:260722-141802-card-IZBI0GeQ-1", "run_ok:svc"],
             ),
             (
                 Signal::Fault("boom — 失败".into()),
                 0.0,
                 None,
                 None,
-                "260722-141802-card-IZBI0GeQ-2",
+                Some("260722-141802-card-IZBI0GeQ-2"),
+                vec![
+                    "run_named:svc:260722-141802-card-IZBI0GeQ-2",
+                    "run_failed:svc",
+                ],
+            ),
+            (
+                Signal::Fault("refused before the run began".into()),
+                0.0,
+                None,
+                None,
+                None,
+                vec!["run_failed:svc"],
             ),
         ];
-        for (outcome, cost, turns, tokens, run_id) in rows {
+        for (outcome, cost, turns, tokens, run_id, ends) in rows {
             let recorder = Arc::new(RunSpanRecorder::default());
             let inner = Arc::new(CraftedFactsRunner(RunFacts {
                 outcome: outcome.clone(),
@@ -2400,7 +2431,7 @@ mod tests {
                 cost,
                 turns,
                 tokens,
-                run_id: Some(run_id.into()),
+                run_id: run_id.map(str::to_owned),
             }));
             let runner = reporting_runner_over(inner, Arc::clone(&recorder));
             let facts = runner.run_once_facts(&base());
@@ -2416,7 +2447,12 @@ mod tests {
             };
             assert_eq!(
                 reported, expected,
-                "{run_id}: returned span == the one reported"
+                "{run_id:?}: returned span == the one reported"
+            );
+            assert_eq!(
+                *recorder.ends.lock().unwrap(),
+                ends,
+                "{run_id:?}: the run is named before it ends"
             );
             assert_eq!(
                 (
@@ -2426,7 +2462,7 @@ mod tests {
                     facts.tokens,
                     facts.run_id.as_deref()
                 ),
-                (outcome, cost, turns, tokens, Some(run_id)),
+                (outcome, cost, turns, tokens, run_id),
             );
         }
     }

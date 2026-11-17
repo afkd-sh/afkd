@@ -836,6 +836,10 @@ impl Reporter for Autoscale {
         self.inner.run_item(service, item);
     }
 
+    fn run_named(&self, service: &str, run: &str) {
+        self.inner.run_named(service, run);
+    }
+
     fn step_entered(&self, service: &str, breadcrumb: &str) {
         self.inner.step_entered(service, breadcrumb);
     }
@@ -932,6 +936,10 @@ impl Reporter for Autoscale {
         stop: &StopToken,
     ) -> DaemonReply {
         self.inner.daemon_call(service, target, request, stop)
+    }
+
+    fn machine(&self, service: &str) -> Option<String> {
+        self.inner.machine(service)
     }
 
     fn reload_requested(&self, service: &str) -> Result<(), String> {
@@ -1682,6 +1690,34 @@ mod tests {
         assert_eq!(
             seen.snapshot(),
             ["run_started:bosse.1", "run_item:bosse.1:ENG-1718"]
+        );
+    }
+
+    #[test]
+    fn a_run_asks_the_reporter_the_pool_decorates_for_its_machine() {
+        let joined = Arc::new(RecordingReporter::new().joined_as("orbit ✓ 日本"));
+        let daemon = Arc::new(DaemonLog::disabled());
+        let status = Arc::new(HeadlessReporter::new(
+            Arc::new(crate::headless::InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+            Arc::new(crate::headless::NoDialer),
+        ));
+        let (control, _controls) = control_channel();
+        let autoscale = Autoscale::install(
+            joined as Arc<dyn Reporter>,
+            status,
+            control,
+            daemon,
+            None,
+            ManualClock::new() as Arc<dyn Clock + Send + Sync>,
+            TEST_COOL_DOWN,
+            Arc::new(load_src(POOLED)),
+        );
+        assert_eq!(
+            autoscale.machine("bosse.1").as_deref(),
+            Some("orbit ✓ 日本"),
+            "a pooled copy's run names the machine the feed under the pool was joined as"
         );
     }
 

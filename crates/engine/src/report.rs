@@ -39,6 +39,14 @@ pub trait Reporter: Send + Sync {
         let _ = (service, item);
     }
 
+    /// The run that is ending wrote its run dir `run`, the id `afkd runs` lists and `afkd
+    /// trace` takes: fired right before [`run_ok`](Reporter::run_ok) or
+    /// [`run_failed`](Reporter::run_failed) for a run whose facts name one, and never for
+    /// another.
+    fn run_named(&self, service: &str, run: &str) {
+        let _ = (service, run);
+    }
+
     /// A breadcrumb-worthy step was entered inside a run or a lifecycle body.
     fn step_entered(&self, service: &str, breadcrumb: &str);
 
@@ -134,6 +142,14 @@ pub trait Reporter: Send + Sync {
             "{}: this run reaches no daemon",
             request.call_name()
         ))
+    }
+
+    /// The name of the machine `service` runs on in the organization it has joined, which a
+    /// run reads as its `run.machine`; `None` while it has joined none, and the run reads its
+    /// hostname.
+    fn machine(&self, service: &str) -> Option<String> {
+        let _ = service;
+        None
     }
 
     /// The run crossed the drain edge: an interrupt arrived. Fired once, daemon-wide, at the
@@ -309,6 +325,11 @@ impl ReportHandle {
         self.reporter.run_item(&self.service, item);
     }
 
+    /// Forwards [`Reporter::run_named`] for the bound service.
+    pub fn run_named(&self, run: &str) {
+        self.reporter.run_named(&self.service, run);
+    }
+
     /// Forwards [`Reporter::step_entered`] for the bound service.
     pub fn step_entered(&self, breadcrumb: &str) {
         self.reporter.step_entered(&self.service, breadcrumb);
@@ -390,6 +411,12 @@ impl ReportHandle {
             .daemon_call(&self.service, target, request, stop)
     }
 
+    /// Forwards [`Reporter::machine`] for the bound service, and its answer.
+    #[must_use]
+    pub fn machine(&self) -> Option<String> {
+        self.reporter.machine(&self.service)
+    }
+
     /// Forwards [`Reporter::service_next_run`] for the bound service.
     pub fn next_run(&self, remaining: Option<Duration>) {
         self.reporter.service_next_run(&self.service, remaining);
@@ -436,6 +463,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("item:{service}:{}:{}", item.id, item.key));
+        }
+        fn run_named(&self, service: &str, run: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("named:{service}:{run}"));
         }
         fn step_entered(&self, service: &str, breadcrumb: &str) {
             self.0
@@ -484,6 +517,10 @@ mod tests {
                 .unwrap()
                 .push(format!("abandoned:{service}:{reason}"));
         }
+        fn machine(&self, service: &str) -> Option<String> {
+            self.0.lock().unwrap().push(format!("machine:{service}"));
+            Some("orbit".to_owned())
+        }
         fn draining(&self) {
             self.0.lock().unwrap().push("draining".to_owned());
         }
@@ -529,6 +566,7 @@ mod tests {
         handle.run_started();
         handle.run_item(&Item::new("ENG-1718", "linear:ENG-1718"));
         handle.step_entered("in_worktree");
+        handle.run_named("260722-141802-card-IZBI0GeQ-1");
         handle.run_ok(Duration::from_millis(29));
         handle.run_failed("boom", Duration::from_millis(7));
         handle.agent_finished(Some(3), Some(20_078), Some(0.05));
@@ -552,6 +590,8 @@ mod tests {
                 // The claimed item forwards whole, its id and its key.
                 "item:svc:ENG-1718:linear:ENG-1718",
                 "step:svc:in_worktree",
+                // The run's id forwards whole, the run dir's name.
+                "named:svc:260722-141802-card-IZBI0GeQ-1",
                 // The engine-measured `elapsed` forwards verbatim through the handle.
                 "ok:svc:29",
                 "failed:svc:boom:7",
@@ -574,6 +614,23 @@ mod tests {
                 "checking:svc",
                 "check_done:svc",
             ],
+        );
+    }
+
+    #[test]
+    fn handle_asks_for_the_machine_of_the_bound_service_and_a_noop_one_has_none() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let handle = ReportHandle::new(Arc::<Recorder>::clone(&rec), "develop/builder.1");
+        assert_eq!(
+            handle.machine().as_deref(),
+            Some("orbit"),
+            "the reporter's answer comes back through the handle"
+        );
+        assert_eq!(*rec.0.lock().unwrap(), vec!["machine:develop/builder.1"]);
+        assert_eq!(
+            ReportHandle::noop().machine(),
+            None,
+            "a run that reaches no daemon has joined no organization"
         );
     }
 }

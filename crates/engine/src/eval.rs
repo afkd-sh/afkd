@@ -380,7 +380,7 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
             code.file.clone(),
             code.line,
             &code.slot_params,
-            slot::slot_args(ctx, code.passed_run),
+            slot::slot_args(ctx, code.passed_run, interp.host),
         );
         evaluator.block(&mut frame, &code.body, ctx).map(drop)
     } else {

@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"; import "std:env"
 
 nightly :: service(manual) {
   on_run proc(env: afkd.Run) {
-    with env.vars({ LANG: "C" }) { // error: afkd.Run has no field "vars" // hint: its fields are id and scratch_dir
+    with env.vars({ LANG: "C" }) { // error: afkd.Run has no field "vars" // hint: its fields are id, scratch_dir, machine, service and instance
       $ echo 日本
     }
   }

@@ -34,7 +34,7 @@ cards :: service(kanban) {
       $ echo #{card}
     }
     n := outcome + 1 // error: cannot apply + to afkd.Outcome and int // hint: + takes two ints, two floats, two durations, two strings or two lists
-    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id and scratch_dir
+    cost := run.cost // error: afkd.Run has no field "cost" // hint: its fields are id, scratch_dir, machine, service and instance
     why := outcome.eror // error: afkd.Outcome has no field "eror" // hint: did you mean "error"?
   }
   on_run proc(run: afkd.Run, card: kanban.Card) { }

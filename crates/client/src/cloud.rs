@@ -1555,6 +1555,7 @@ mod tests {
             configuration: None,
             service: None,
             instance: None,
+            run: None,
             log: None,
         };
         assert_eq!(problems_block(None), "");

@@ -1731,7 +1731,7 @@ MAIN_REPO :: Repo{ url: "/srv/リポ", branch: "main", zzz: 1 }
 daemon.afk:3:16: error: afkd.Run has no field "cost"
   $ echo #{run.cost}
                ^^^^
-  hint: its fields are id and scratch_dir
+  hint: its fields are id, scratch_dir, machine, service and instance
 == check/agent_field_its_kind_lacks ==
 daemon.afk:6:21: error: codex.Agent has no field "cost"
   $ echo #{reviewer.cost}
