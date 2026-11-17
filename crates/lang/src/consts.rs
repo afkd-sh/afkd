@@ -1056,8 +1056,8 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// The shape of field chain `expr`'s value, its root and members looked up as
-    /// [`eval_chain`](Self::eval_chain) looks them up: `E.m` and `pkg.E.m` are an
-    /// enum's, and `pkg.NAME` is that constant's.
+    /// [`eval_chain`](Self::eval_chain) looks them up: `E.m`, `pkg.E.m` and a plugin's
+    /// `leaf.E.m` are an enum's, and `pkg.NAME` is that constant's.
     fn chain_shape(&mut self, cx: Cx, expr: &'p Expr) -> Shape<'p> {
         let (root, members) = flatten(expr);
         let member = members[0].0;
@@ -1079,6 +1079,12 @@ impl<'p> Resolver<'p, '_> {
                 }
                 Some(Target::Decl { pkg, decl }) if is_enum(pkg, decl) => (Shape::Enum, 1),
                 Some(Target::Decl { pkg, decl }) => (self.decl_shape(cx.file, pkg, decl), 0),
+                Some(Target::Plugin)
+                    if members.len() > 1
+                        && self.plugin_declares_enum(cx.file, name, &member_key(member)) =>
+                {
+                    (Shape::Enum, 2)
+                }
                 _ => return Shape::Other,
             },
             _ => (self.expr_shape(cx, root), 0),
@@ -1153,11 +1159,16 @@ impl<'p> Resolver<'p, '_> {
                 self.typed_shape(file, inner, aliases, given),
                 Shape::Optional,
             ),
-            TypeKind::Named(name) => self
-                .decl_named(file, name)
-                .map_or(Shape::Other, |(pkg, decl)| {
-                    self.named_shape(file, pkg, decl, aliases)
-                }),
+            TypeKind::Named(name) => match self.decl_named(file, name) {
+                Some((pkg, decl)) => self.named_shape(file, pkg, decl, aliases),
+                // A plugin's enum, `leaf.Enum`, takes its members bare as afkd's own does (§16.3).
+                None => match name.segments.as_slice() {
+                    [leaf, ty] if self.plugin_declares_enum(file, &leaf.name, &ty.name) => {
+                        Shape::Enum
+                    }
+                    _ => Shape::Other,
+                },
+            },
             TypeKind::Applied { name, args } => match self.decl_named(file, name) {
                 Some((
                     pkg,
@@ -1215,8 +1226,15 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// Whether the provider plugin `file` imports as `leaf` declares an enum `name` (§16.3),
+    /// whose members a setting takes bare as it takes afkd's own.
+    fn plugin_declares_enum(&self, file: FileId, leaf: &str, name: &str) -> bool {
+        self.plugin_schema(file, leaf)
+            .is_some_and(|schema| schema.enums.contains_key(name))
+    }
+
     /// The shape field `index` of schema `name` of `pkg` takes a setting in: its type's,
-    /// or its default's when it is written `name := default` (§5.4). `None` for a field
+    /// or its default's when it is written `name := default` (§5.11). `None` for a field
     /// with neither, which the parser reports.
     fn field_shape(&mut self, pkg: &'p str, name: &'p str, index: usize) -> Option<Shape<'p>> {
         let file = self.tables[pkg][name].file;

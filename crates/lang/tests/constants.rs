@@ -9,8 +9,8 @@ use afkd_lang::Value;
 use afkd_lang::{resolve, InstalledPlugin, PluginShape};
 
 use crate::support::{
-    assert_check, assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck,
-    values, with_env,
+    assert_check, assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, provider,
+    typecheck, values, with_env,
 };
 
 /// Each top-level name of package `pkg` of `dir`'s config and its value.
@@ -1025,6 +1025,170 @@ named :: Target {
             );
         }
     }
+}
+
+#[test]
+fn a_field_typed_with_a_plugins_enum_holds_its_bare_word_as_the_member() {
+    // A field of a provider plugin's enum takes its members bare as a field of a config's own
+    // enum does (§4.3, §16.3): the enum written as the type, through an alias, as a list's item,
+    // lone or not, as a map's value and as an optional, and a `name := default` field whose
+    // default is the enum's member or a list of one. `bare` holds each member's name, `dotted`
+    // and `full` hold what `bare` does, and a misspelt word is the checker's one error per key.
+    const FIELDS: [&str; 8] = [
+        "prio", "ranks", "one", "by", "maybe", "alias", "floor", "lanes",
+    ];
+    const SPELLINGS: [&str; 2] = ["dotted", "full"];
+    const SCHEMA: &str = r#"import "@test/tracker"
+
+Rank :: tracker.Priority
+
+Target :: schema {
+  prio:  tracker.Priority,
+  ranks: list[tracker.Priority],
+  one:   list[tracker.Priority],
+  by:    map[str, tracker.Priority],
+  maybe: tracker.Priority?,
+  alias: Rank,
+  floor := tracker.Priority.normal,
+  lanes := [ tracker.Priority.normal ],
+}
+"#;
+    let mut src = SCHEMA.to_owned()
+        + r#"
+bare :: Target {
+  prio  high
+  ranks urgent, low
+  one   high
+  by    { web: normal, "docs — 日本": low }
+  maybe urgent
+  alias high
+  floor low
+  lanes urgent, low
+}
+
+dotted :: Target {
+  prio  .high
+  ranks .urgent, .low
+  one   .high
+  by    { web: .normal, "docs — 日本": .low }
+  maybe .urgent
+  alias .high
+  floor .low
+  lanes .urgent, .low
+}
+
+full :: Target {
+  prio  tracker.Priority.high
+  ranks [ tracker.Priority.urgent, tracker.Priority.low ]
+  one   [ tracker.Priority.high ]
+  by    { web: tracker.Priority.normal, "docs — 日本": tracker.Priority.low }
+  maybe tracker.Priority.urgent
+  alias Rank.high
+  floor tracker.Priority.low
+  lanes [ tracker.Priority.urgent, tracker.Priority.low ]
+}
+
+"#;
+    for instance in ["bare"].iter().chain(&SPELLINGS) {
+        for field in FIELDS {
+            let constant = format!("{instance}_{field}").to_uppercase();
+            let _ = writeln!(src, "{constant} :: {instance}.{field}");
+        }
+    }
+    let dir = config_dir(&[("daemon.afk", src.as_str())]);
+    let installed = [provider(dir.path(), "@test/tracker")];
+    assert_typecheck(dir.path(), &installed, &[], "");
+    let values = evaluated(dir.path(), &installed, &[], "main");
+    for (field, member) in [
+        ("prio", r#""high""#),
+        ("ranks", r#"[ "urgent", "low" ]"#),
+        ("one", r#"[ "high" ]"#),
+        ("by", r#"{ "docs — 日本": "low", web: "normal" }"#),
+        ("maybe", r#""urgent""#),
+        ("alias", r#""high""#),
+        ("floor", r#""low""#),
+        ("lanes", r#"[ "urgent", "low" ]"#),
+    ] {
+        let constant = format!("BARE_{}", field.to_uppercase());
+        assert_eq!(
+            value_of(&values, &constant),
+            member,
+            "bare.{field} holds the member's name"
+        );
+    }
+    for field in FIELDS {
+        let bare = value_of(&values, &format!("BARE_{}", field.to_uppercase()));
+        for instance in SPELLINGS {
+            let constant = format!("{instance}_{field}").to_uppercase();
+            assert_eq!(
+                value_of(&values, &constant),
+                bare,
+                "{instance}.{field} holds what bare.{field} holds"
+            );
+        }
+    }
+
+    let src = SCHEMA.to_owned()
+        + r"
+bad :: Target {
+  prio  hgh
+  ranks high, lw
+  one   hgh
+  by    { web: urgnt }
+  maybe nrmal
+  alias hig
+  floor lw
+  lanes urgnt
+}
+";
+    let dir = config_dir(&[("daemon.afk", src.as_str())]);
+    let installed = [provider(dir.path(), "@test/tracker")];
+    assert_typecheck(
+        dir.path(),
+        &installed,
+        &[],
+        r#"daemon.afk:17:9: error: prio has no value "hgh"
+  prio  hgh
+        ^^^
+  hint: did you mean "high"?
+  note: prio takes urgent, high, normal or low
+daemon.afk:18:15: error: ranks has no value "lw"
+  ranks high, lw
+              ^^
+  hint: did you mean "low"?
+  note: ranks takes urgent, high, normal or low
+daemon.afk:19:9: error: one has no value "hgh"
+  one   hgh
+        ^^^
+  hint: did you mean "high"?
+  note: one takes urgent, high, normal or low
+daemon.afk:20:16: error: by has no value "urgnt"
+  by    { web: urgnt }
+               ^^^^^
+  hint: did you mean "urgent"?
+  note: by takes urgent, high, normal or low
+daemon.afk:21:9: error: maybe has no value "nrmal"
+  maybe nrmal
+        ^^^^^
+  hint: did you mean "normal"?
+  note: maybe takes urgent, high, normal or low
+daemon.afk:22:9: error: alias has no value "hig"
+  alias hig
+        ^^^
+  hint: did you mean "high"?
+  note: alias takes urgent, high, normal or low
+daemon.afk:23:9: error: floor has no value "lw"
+  floor lw
+        ^^
+  hint: did you mean "low"?
+  note: floor takes urgent, high, normal or low
+daemon.afk:24:9: error: lanes has no value "urgnt"
+  lanes urgnt
+        ^^^^^
+  hint: did you mean "urgent"?
+  note: lanes takes urgent, high, normal or low
+"#,
+    );
 }
 
 /// `files`' config loaded, resolved and checked on a 2 MiB thread, the default for a
