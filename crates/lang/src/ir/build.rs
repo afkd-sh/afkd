@@ -389,6 +389,15 @@ fn name_entries(hoisted: &Hoisted, file: FileId, entries: Entries) -> Option<Ent
         .collect()
 }
 
+/// Whether an item of type `ty`, a list's or a map's, takes words (§5.2): afkd's, a plugin's
+/// enum, or a key's value-or-words.
+fn takes_words(ty: &ValueType) -> bool {
+    matches!(
+        ty,
+        ValueType::Enum(_) | ValueType::DeclaredEnum(_) | ValueType::Or(..)
+    )
+}
+
 impl<'a> Builder<'a> {
     fn fault(&mut self, file: FileId, span: Span, message: impl Into<String>) {
         self.diags.push(FileDiagnostic {
@@ -986,9 +995,10 @@ impl<'a> Builder<'a> {
     }
 
     /// `expr`, a setting's value or an item of one, as a key of type `ty` takes it: a
-    /// word, bare or as code writes it, stays a word where `ty` takes one (§5.2, §17.1), any
-    /// other value of an enum is folded to the member it is, a sandbox or queue is a
-    /// reference, and anything else is evaluated.
+    /// word, bare or as code writes it, stays a word where `ty` takes one (§5.2, §17.1), an
+    /// optional key's value is read as the type it holds, a map literal of words holds each
+    /// word as its name, any other value of an enum is folded to the member it is, a sandbox
+    /// or queue is a reference, and anything else is evaluated.
     fn typed(&mut self, cx: &mut Cx<'_>, ty: &ValueType, expr: &ast::Expr) -> SettingValue {
         // A word, bare or `.word`, is a word. A key that takes a value or words, such as
         // `instances`, reads only a written one so: a quoted "auto", a constant holding it or
@@ -997,12 +1007,8 @@ impl<'a> Builder<'a> {
             return SettingValue::Word(word.to_owned());
         }
         match (ty, &expr.kind) {
-            (ValueType::List(item), ExprKind::List(items))
-                if matches!(
-                    **item,
-                    ValueType::Enum(_) | ValueType::DeclaredEnum(_) | ValueType::Or(..)
-                ) =>
-            {
+            (ValueType::Optional(inner, _), _) => self.typed(cx, inner, expr),
+            (ValueType::List(item), ExprKind::List(items)) if takes_words(item) => {
                 SettingValue::List(items.iter().map(|i| self.typed(cx, item, i)).collect())
             }
             // A lone item is a list of one; a value that already is a list is that list.
@@ -1011,6 +1017,26 @@ impl<'a> Builder<'a> {
                     Some(word) => SettingValue::List(vec![SettingValue::Word(word.to_owned())]),
                     None => schema::lone_value(item, self.fold(cx, expr)),
                 }
+            }
+            (ValueType::Map(item, _), ExprKind::Map(entries)) if takes_words(item) => {
+                // Fold every entry, so each fault in the map is reported.
+                let mut map = Vec::with_capacity(entries.len());
+                let mut ok = true;
+                for entry in entries {
+                    let value = match schema::setting_word(item, &entry.value) {
+                        Some(word) => Some(Value::Str(word.to_owned())),
+                        None => self.fold_value(cx, &entry.value),
+                    };
+                    match value {
+                        Some(value) => map.push((entry.key.name.clone(), value)),
+                        None => ok = false,
+                    }
+                }
+                SettingValue::Value(if ok {
+                    Value::Map(Entries::first_wins(map))
+                } else {
+                    poisoned()
+                })
             }
             // A member in full, a constant or a call at load: the member's word.
             (ValueType::Enum(_) | ValueType::DeclaredEnum(_), _) => {

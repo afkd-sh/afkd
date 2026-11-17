@@ -1,0 +1,28 @@
+// case: check
+// spec: 5.2, 16.3
+// A plugin trigger kind's setting takes each of its words bare wherever it takes `.word`: an
+// optional key of the plugin's enum or of an `enum` of words, an optional list of the enum,
+// lone, as a comma list or in brackets, and a map's entries.
+import "afkd"
+import "@local/probe"
+
+all :: service(probe) {
+  floor   high
+  mode    fast
+  level   high, low
+  weights { web: urgent, "docs — 日本": low }
+
+  on_run proc(run: afkd.Run) { }
+}
+
+bracketed :: service(probe) {
+  level [ high, low ]
+
+  on_run proc(run: afkd.Run) { }
+}
+
+lone :: service(probe) {
+  level high
+
+  on_run proc(run: afkd.Run) { }
+}

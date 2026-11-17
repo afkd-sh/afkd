@@ -1138,3 +1138,35 @@ fn a_provider_settings_file_takes_each_word_as_code_writes_it() {
         assert!(stdout.contains(": valid"), "{line}:\n{stdout}");
     }
 }
+
+#[test]
+fn a_plugin_kinds_setting_takes_each_word_bare() {
+    // A plugin trigger kind's setting takes each of its words bare wherever it takes `.word`,
+    // and builds it (lang-v2 §5.2, §16.3): an optional key of the plugin's enum or of an
+    // `enum` of words, an optional list of the enum, lone, as a comma list or in brackets,
+    // and a map's entries.
+    const PROBE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../lang/tests/conformance/services/",
+        "a_plugin_kinds_setting_takes_its_words_bare/plugins/@local/probe/afkd-plugin.toml"
+    ));
+    for line in [
+        "floor high",
+        "mode fast",
+        "level high",
+        "level high, low",
+        "level [ high ]",
+        "weights { web: urgent, \"docs — 日本\": low }",
+    ] {
+        let config = main(&format!(
+            "import \"@local/probe\"\n\n{}",
+            service("one", "probe", &format!("  {line}"), "")
+        ));
+        let dir = dir_with_config(&config);
+        write_sibling(dir.path(), "plugins/@local/probe/afkd-plugin.toml", PROBE);
+        let (stdout, stderr, code) = validate(dir.path());
+        assert_eq!(code, Some(0), "{line}:\n{stdout}{stderr}");
+        assert!(!stderr.contains("error: "), "{line}:\n{stderr}");
+        assert!(stdout.contains(": valid"), "{line}:\n{stdout}");
+    }
+}

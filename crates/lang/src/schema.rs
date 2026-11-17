@@ -1866,11 +1866,13 @@ pub(crate) fn shaped(ty: &ValueType, value: Value) -> ir::SettingValue {
 }
 
 /// The value of a list key written as something other than a list or one of its words
-/// (§4.3), `value`, as the list it means: a list as itself, anything else as the list of
-/// it, each member of an enum item as its word.
+/// (§4.3), `value`, as the list it means: a list as itself, `nil` as the optional list's
+/// own value, as the checker takes it, anything else as the list of it, each member of an
+/// enum item as its word.
 pub(crate) fn lone_value(item: &ValueType, value: Value) -> ir::SettingValue {
     let words = matches!(item, ValueType::Enum(_) | ValueType::DeclaredEnum(_));
     match value {
+        nil @ Value::Nil => ir::SettingValue::Value(nil),
         Value::List(items) if words => {
             ir::SettingValue::List(items.into_iter().map(|v| shaped(item, v)).collect())
         }

@@ -327,8 +327,8 @@ impl Hooks {
 /// Lowers the trigger settings to the JSON `hello` carries, exactly as the tree spells them:
 /// the plugin owns its keys' meaning. `move_to "Done" { at top }` becomes
 /// `{"@value":"Done","at":"top"}`; `@` is the const sigil, so no settings key collides. A key
-/// in `repeatable` is always an array, so a plugin never gets a string for one value and an
-/// array for two.
+/// in `repeatable` is always one array of its items, so a plugin never gets a string for one
+/// value and an array for two, nor an array of arrays for a list written in one entry.
 fn settings_json(repeatable: &[String], tree: &SettingsTree) -> serde_json::Value {
     serde_json::Value::Object(tree_json(repeatable, tree))
 }
@@ -341,12 +341,17 @@ fn tree_json(
     let mut object = serde_json::Map::new();
     for entry in tree.entries() {
         let value = entry_json(entry);
-        // A list written `nil` is `null`, never a list holding it.
+        // A list written `nil` is `null`, never a list holding it, and a list written in one
+        // entry adds its items, as the entries of one item each do.
         if repeatable.contains(&entry.key) && !value.is_null() {
+            let items = match value {
+                serde_json::Value::Array(items) => items,
+                one => vec![one],
+            };
             match object.get_mut(&entry.key) {
-                Some(serde_json::Value::Array(held)) => held.push(value),
+                Some(serde_json::Value::Array(held)) => held.extend(items),
                 _ => {
-                    object.insert(entry.key.clone(), serde_json::Value::Array(vec![value]));
+                    object.insert(entry.key.clone(), serde_json::Value::Array(items));
                 }
             }
         } else {
@@ -3109,6 +3114,20 @@ main = true
             serde_json::json!(["bug", "ops"]),
             "a second entry joins the array the first opened"
         );
+        let mut listed = tree.entries().to_vec();
+        listed.push(entry(
+            "label",
+            Some(SettingsValue::List(vec![
+                "ops".into(),
+                "ドキュメント".into(),
+            ])),
+            None,
+        ));
+        assert_eq!(
+            settings_json(&repeatable, &SettingsTree::from_entries(listed))["label"],
+            serde_json::json!(["bug", "ops", "ドキュメント"]),
+            "a list written in one entry adds its items, not an array of them"
+        );
         assert_eq!(
             settings_json(&repeatable, &SettingsTree::from_entries(Vec::new())),
             serde_json::json!({}),
@@ -3135,6 +3154,85 @@ main = true
                 "workspace": {"api_key": "lin_api_abc123", "team": null},
             })
         );
+    }
+
+    #[test]
+    fn a_kinds_bare_word_reaches_the_plugin_as_its_name() {
+        // A trigger kind's setting (lang-v2 §5.2, §16.3): a word written bare or as code
+        // writes it, in an optional key, an `enum?`, an optional list and a map's entries, is
+        // sent as the member's name, both in the `hello` the kind's plugin gets and as
+        // `typed_settings` types the kind's keys, and a lone item of the list as a list of one.
+        const MANIFEST: &str = include_str!(
+            "../../lang/tests/conformance/services/a_plugin_kinds_setting_takes_its_words_bare/plugins/@local/probe/afkd-plugin.toml"
+        );
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("@local/probe");
+        std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+        std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), MANIFEST).expect("manifest");
+        let decl = discovered(root.path(), "@local/probe.check");
+        let probe = afkd_lang::fence::StandIn {
+            install: "@local/probe".into(),
+            shape: afkd_lang::PluginShape::Provider,
+            manifest: MANIFEST.to_owned(),
+            skills: Vec::new(),
+        };
+        let plugins = afkd_lang::fence::Plugins::new(&[probe], &[]).expect("the stand-in installs");
+        // The `hello` JSON and the typed JSON of one service setting `lines`.
+        let sent = |lines: &str| {
+            let daemon = format!(
+                "import \"afkd\"\nimport \"@local/probe\"\n\none :: service(probe) {{\n{lines}\n  on_run proc(run: afkd.Run) {{ }}\n}}\n"
+            );
+            let files = [(afkd_lang::fence::ENTRY_FILE.to_owned(), daemon)];
+            let (found, program) = afkd_lang::fence::build_tree(&files, &plugins, &|_| None);
+            let program = program.unwrap_or_else(|| panic!("{lines}: {found:#?}"));
+            let written: Vec<_> = program.services[0]
+                .settings
+                .entries
+                .iter()
+                .map(|setting| (setting.key.clone(), setting.value.clone()))
+                .collect();
+            let typed = crate::pluginaction::typed_settings(
+                Some(&decl.schema.triggers["check"].settings),
+                &written,
+            );
+            let config =
+                afkd_lang::lower(&program).unwrap_or_else(|errors| panic!("{lines}: {errors:?}"));
+            let hello = settings_json(&decl.repeatable, &config.services[0].trigger.settings);
+            (hello, typed)
+        };
+        let both = serde_json::json!({
+            "floor": "high",
+            "mode": "fast",
+            "level": ["high", "low"],
+            "weights": { "web": "urgent", "docs — 日本": "low" },
+        });
+        for lines in [
+            "  floor high\n  mode fast\n  level high, low\n  weights { web: urgent, \"docs — 日本\": low }",
+            "  floor .high\n  mode .fast\n  level [ .high, .low ]\n  weights { web: .urgent, \"docs — 日本\": .low }",
+        ] {
+            let (hello, typed) = sent(lines);
+            assert_eq!(hello, both, "hello: {lines}");
+            assert_eq!(typed, both, "typed: {lines}");
+        }
+        for lines in ["  level high", "  level .high", "  level [ high ]"] {
+            let (hello, typed) = sent(lines);
+            assert_eq!(
+                hello["level"],
+                serde_json::json!(["high"]),
+                "hello: {lines}"
+            );
+            assert_eq!(
+                typed["level"],
+                serde_json::json!(["high"]),
+                "typed: {lines}"
+            );
+        }
+        for lines in ["  floor nil", "  level nil"] {
+            let key = lines.split_whitespace().next().expect("a key");
+            let (hello, typed) = sent(lines);
+            assert_eq!(hello[key], serde_json::Value::Null, "hello: {lines}");
+            assert_eq!(typed[key], serde_json::Value::Null, "typed: {lines}");
+        }
     }
 
     /// The settings block every test arms with unless it is testing the block itself.
@@ -3867,6 +3965,29 @@ main = true
                 "a pool copy's `{field}` is its base's: {copy}"
             );
         }
+    }
+
+    #[test]
+    fn a_list_written_in_one_entry_crosses_hello_as_one_array() {
+        // `label "bug", "ops — 運用"` is one settings entry holding the list: the child is sent
+        // the array of its items, as two `label` entries would send it.
+        let plugin = Plugin::by_call(&[], &[]);
+        let mut settings = credentials();
+        settings.push(entry(
+            "label",
+            Some(SettingsValue::List(vec!["bug".into(), "ops — 運用".into()])),
+            None,
+        ));
+        let armed = Armed::new(&plugin, settings);
+        let runner = Arc::new(ScriptRunner::proceeding());
+        assert_eq!(
+            drive_bounded(&armed.trigger, &runner, &one_beat(), &StopToken::new()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(
+            plugin.call("hello")["settings"]["label"],
+            serde_json::json!(["bug", "ops — 運用"])
+        );
     }
 
     /// The `poll` reply every `finish` scenario below claims its one unit from.

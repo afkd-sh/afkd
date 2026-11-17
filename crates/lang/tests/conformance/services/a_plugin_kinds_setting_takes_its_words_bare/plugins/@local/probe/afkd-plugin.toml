@@ -1,0 +1,43 @@
+# A provider `@local/probe` whose trigger kind `check` takes its enum's members in every shape a
+# kind's setting holds them: `floor`, a `Priority?`; `mode`, an `enum?` of its words; `level`, a
+# `list[Priority]?`; and `weights`, a `map[str, Priority]`.
+name = "@local/probe"
+version = "0.1.0"
+source = "https://example.com/afkd-probe"
+proto = 2
+shape = "provider"
+exec = "afkd-probe"
+
+[[enum]]
+name = "Priority"
+values = ["urgent", "high", "normal", "low"]
+
+[[kind]]
+name = "check"
+role = "trigger"
+main = true
+
+  [[kind.setting]]
+  name = "floor"
+  type = "Priority?"
+
+  [[kind.setting]]
+  name = "mode"
+  type = "enum?"
+  values = ["fast", "safe"]
+
+  [[kind.setting]]
+  name = "level"
+  type = "list[Priority]?"
+
+  [[kind.setting]]
+  name = "weights"
+  type = "map[str, Priority]"
+  default = {}
+
+  [[kind.slot]]
+  name = "on_run"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"

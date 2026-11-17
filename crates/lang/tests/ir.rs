@@ -2305,6 +2305,81 @@ fn a_provider_config_file_reads_each_word_written_as_code_writes_it_as_its_bare_
     );
 }
 
+#[test]
+fn a_plugin_kinds_setting_builds_each_bare_word_as_its_dotted_spelling() {
+    // The conformance case's trigger kind `probe.check` takes its enum's members in an
+    // optional key, an `enum?`, an optional list and a map (§5.2, §16.3). Each line written
+    // with bare words builds the settings its dotted spelling builds: a word as a word, a
+    // list of them, lone or not, as a list of words, and a map's entry as the member's name.
+    const CASE: &str = "tests/conformance/services/a_plugin_kinds_setting_takes_its_words_bare";
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(CASE)
+        .join("plugins/@local/probe/afkd-plugin.toml");
+    let probe = StandIn {
+        install: "@local/probe".into(),
+        shape: PluginShape::Provider,
+        manifest: fs::read_to_string(&manifest)
+            .unwrap_or_else(|err| panic!("{}: {err}", manifest.display())),
+        skills: Vec::new(),
+    };
+    let plugins = Plugins::new(&[probe], support::agents()).unwrap_or_else(|err| panic!("{err}"));
+    let settings = |lines: &str| {
+        let daemon = format!(
+            "import \"afkd\"\nimport \"@local/probe\"\n\none :: service(probe) {{\n{lines}\n  on_run proc(run: afkd.Run) {{ }}\n}}\n"
+        );
+        let (found, program) = build_tree(&[(ENTRY_FILE.into(), daemon)], &plugins, &|_| None);
+        let Some(program) = program else {
+            panic!("{lines}: expected a clean build, got:\n{found:#?}");
+        };
+        program.services[0].settings.clone()
+    };
+    for (bare, dotted) in [
+        ("  floor high", "  floor .high"),
+        ("  mode fast", "  mode .fast"),
+        ("  level high", "  level .high"),
+        ("  level high, low", "  level .high, .low"),
+        ("  level [ high, low ]", "  level [ .high, .low ]"),
+        ("  level high, low", "  level [ .high, .low ]"),
+        (
+            "  weights { web: urgent, \"docs — 日本\": low }",
+            "  weights { web: .urgent, \"docs — 日本\": .low }",
+        ),
+    ] {
+        assert_eq!(settings(dotted), settings(bare), "{bare}");
+    }
+    let word = |w: &str| SettingValue::Word(w.into());
+    let all = settings(
+        "  floor   high\n  mode    fast\n  level   high, low\n  weights { web: urgent, \"docs — 日本\": low }",
+    );
+    assert_eq!(all.get("floor"), Some(&word("high")));
+    assert_eq!(all.get("mode"), Some(&word("fast")));
+    assert_eq!(
+        all.get("level"),
+        Some(&SettingValue::List(vec![word("high"), word("low")]))
+    );
+    let weights = Entries::from([
+        ("web".to_owned(), text("urgent")),
+        ("docs — 日本".to_owned(), text("low")),
+    ]);
+    assert_eq!(
+        all.get("weights"),
+        Some(&SettingValue::Value(Value::Map(weights)))
+    );
+    // A lone member of the optional list is the list of it.
+    assert_eq!(
+        settings("  level high").get("level"),
+        Some(&SettingValue::List(vec![word("high")]))
+    );
+    // `nil` is an optional key's own value, an optional list's included.
+    for key in ["floor", "mode", "level"] {
+        assert_eq!(
+            settings(&format!("  {key} nil")).get(key),
+            Some(&SettingValue::Value(Value::Nil)),
+            "{key} nil"
+        );
+    }
+}
+
 /// What every row of `a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling`
 /// declares above the definition it sets: a constant, a proc and a struct for each value code
 /// writes in place of a setting's own spelling.
