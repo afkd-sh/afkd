@@ -187,7 +187,8 @@ impl<'a> Checker<'a> {
                 self.push(sc.file, std_function(item, shown, std.as_deref()));
                 Item::Reported
             }
-            Holds::Other => Item::Other(ty),
+            // Report it as the proc it holds, the nil of a map read aside.
+            Holds::Other => Item::Other(ty.non_nil().clone()),
         }
     }
 

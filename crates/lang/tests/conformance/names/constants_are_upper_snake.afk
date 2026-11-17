@@ -5,7 +5,7 @@ sites     :: { blog: "/srv/blog", "web-ui": "/srv/ui" } // error: constant "site
 gitWrites :: [ "Bash(git push *)" ] // error: constant "gitWrites" is not UPPER_SNAKE // hint: rename it to "GIT_WRITES"
 Site      :: struct { dir: str }
 afkd_repo :: Site{ dir: "/srv/日本/afkd" } // error: constant "afkd_repo" is not UPPER_SNAKE // hint: rename it to "AFKD_REPO"
-ports     :: "#{sites["blog"]}:8000" // error: constant "ports" is not UPPER_SNAKE // hint: rename it to "PORTS"
+ports     :: "#{sites["blog"] ?? ""}:8000" // error: constant "ports" is not UPPER_SNAKE // hint: rename it to "PORTS"
 
 REPO       :: "/srv/afkd"
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]

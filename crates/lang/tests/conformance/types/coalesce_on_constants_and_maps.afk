@@ -1,16 +1,16 @@
 // case: fail
 // spec: 5.1, 6.4
-// `PORTS["shop"]` and `(PORTS)["api"]` are constant reads, checked at load and never
-// nil, whatever their parentheses. `m["blog"] ?? m["api"]` is a `str?`, which
-// chains.
+// `PORTS["api"]` and `(PORTS)["api"]` are map reads, an `int?` whatever their
+// parentheses, so `??` takes them, and a key the constant lacks is a load error, `??` or
+// not. `m["blog"] ?? m["api"]` is a `str?`, which chains.
 import "std:env"
 
 PORTS :: { blog: 8788, api: 8789 }
 API   :: env.get("HOOK_API") ?? "dev-hook"
-PORT  :: PORTS["shop"] ?? 8000 // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+PORT  :: PORTS["shop"] ?? 8000 // error: constant map PORTS has no key "shop" // hint: its keys are api, blog
 BAD   :: false ?? true // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 MIXED :: env.get("HOOK_API") ?? 1 // error: expected str, found int // hint: write "1"
-LOOSE :: (PORTS)["api"] ?? 8000 // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+LOOSE :: (PORTS)["api"] ?? 8000
 
 hook :: proc(n: int, m: map[str, str]) {
   a := env.get("HOOK_#{n}") ?? ""
@@ -22,6 +22,6 @@ hook :: proc(n: int, m: map[str, str]) {
   g := m["blog"] ?? 3 // error: expected str, found int // hint: write "3"
   h := m["blog"] ?? m["api"] ?? "日本 none"
   i := m["blog"] ?? nil // error: expected str, found nil // hint: only a str? holds nil; a str never does
-  j := (PORTS)["api"] ?? 1 // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+  j := (PORTS)["api"] ?? 1
   $ echo #{a} #{b} #{c} #{d} #{e} #{h} #{LOOSE}
 }

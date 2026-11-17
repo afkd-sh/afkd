@@ -371,7 +371,8 @@ const DAEMON_SPACE: libc::rlim_t = 640 << 20;
 fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_serving() {
     // A reload loads on the daemon's main thread, so a load that runs out of memory takes
     // the daemon down. 5,000 map literals nested 100 deep, 505,000 values that read
-    // nothing, load inside the cap, and the service the reload adds reads a leaf of one.
+    // nothing, load inside the cap, and the service the reload adds reads a leaf of one, a
+    // key at a time, since each key read is a `V?`.
     let home = home_with_tree();
     let daemon = spawn_headless_capped(home.path(), &[], DAEMON_SPACE);
     assert!(
@@ -384,8 +385,16 @@ fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_se
         for i in 0..5_000 {
             let _ = write!(s, "X{i} :: {line}");
         }
-        let _ = writeln!(s, "DEEP :: X4999{}", r#"["a"]"#.repeat(100));
-        s += "\nmapped :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo #{DEEP} ✓ 日本 > mapped.txt\n  }\n}\n";
+        s += "\nmapped :: service(manual) {\n  on_run proc(run: afkd.Run) {\n";
+        for i in 1..=100 {
+            let base = if i == 1 {
+                "X4999".to_owned()
+            } else {
+                format!("a{}", i - 1)
+            };
+            let _ = writeln!(s, "    a{i} := {base}[\"a\"] ?? fail(\"no key a\")");
+        }
+        s += "    $ echo #{a100} ✓ 日本 > mapped.txt\n  }\n}\n";
         s
     });
     let out = run_subcommand(home.path(), "reload");

@@ -306,15 +306,6 @@ impl Cx<'_> {
     }
 }
 
-/// How an expression is used, for the case that depends on it.
-#[derive(Clone, Copy, Default)]
-struct Pos {
-    /// The direct left side of `??`, where a missing literal key is `nil`.
-    nil_ok: bool,
-}
-
-const VALUE: Pos = Pos { nil_ok: false };
-
 /// How a block's last statement is lowered.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tail {
@@ -799,7 +790,7 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(|(def, item)| ToolItem {
                 def,
-                proc: self.expr(cx, item, VALUE),
+                proc: self.expr(cx, item),
             })
             .collect();
         ToolList { at, items }
@@ -1043,7 +1034,7 @@ impl<'a> Builder<'a> {
                 schema::shaped(ty, self.fold(cx, expr))
             }
             (ValueType::Sandbox | ValueType::Queue, _) => {
-                if let Expr::Def(def) = self.expr(cx, expr, VALUE) {
+                if let Expr::Def(def) = self.expr(cx, expr) {
                     SettingValue::Ref(def)
                 } else {
                     self.not_known(cx.file, expr.span);
@@ -1059,22 +1050,16 @@ impl<'a> Builder<'a> {
         self.fold_value(cx, expr).unwrap_or_else(poisoned)
     }
 
-    /// `expr`'s value at load; `None` for a fault, reported.
+    /// `expr`'s value at load; `None` for a fault, which is reported. Each plugin struct's
+    /// secret field it holds is one every run masks (§16.3).
     fn fold_value(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> Option<Value> {
-        self.fold_nil_ok(cx, expr, false)
-    }
-
-    /// `expr`'s value at load, the direct left side of `??` (§6.4) when `nil_ok`, where
-    /// a missing literal key is `nil`. `None` for a fault, which is reported. Each plugin
-    /// struct's secret field it holds is one every run masks (§16.3).
-    fn fold_nil_ok(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Option<Value> {
-        let value = self.fold_unmasked(cx, expr, nil_ok)?;
+        let value = self.fold_unmasked(cx, expr)?;
         schema::secrets_in(&value, self.opts.schemas, &mut self.out.secrets);
         Some(value)
     }
 
-    /// [`fold_nil_ok`](Self::fold_nil_ok), the secrets it holds left to the caller.
-    fn fold_unmasked(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Option<Value> {
+    /// [`fold_value`](Self::fold_value), the secrets it holds left to the caller.
+    fn fold_unmasked(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> Option<Value> {
         let file = cx.file;
         let value = match &expr.kind {
             ExprKind::Int(value) => Value::Int(*value),
@@ -1103,7 +1088,7 @@ impl<'a> Builder<'a> {
             ExprKind::StructLit { name, fields, .. } => {
                 self.fold_struct(cx, expr.span, name, fields)?
             }
-            ExprKind::Paren(inner) => return self.fold_nil_ok(cx, inner, nil_ok),
+            ExprKind::Paren(inner) => return self.fold_value(cx, inner),
             ExprKind::Unary { op, operand } => {
                 let value = self.fold_value(cx, operand)?;
                 self.applied(file, expr.span, apply_unary(*op, value))?
@@ -1115,10 +1100,7 @@ impl<'a> Builder<'a> {
                 ..
             } => {
                 // Both sides are evaluated, as a constant's are.
-                let (left, right) = (
-                    self.fold_nil_ok(cx, lhs, true),
-                    self.fold_nil_ok(cx, rhs, nil_ok),
-                );
+                let (left, right) = (self.fold_value(cx, lhs), self.fold_value(cx, rhs));
                 coalesced(left?, right?)
             }
             ExprKind::Binary { op, lhs, rhs, .. } => {
@@ -1126,7 +1108,7 @@ impl<'a> Builder<'a> {
                 self.applied(file, expr.span, apply_binary(*op, lhs?, rhs?))?
             }
             ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
-                let built = self.expr(cx, expr, Pos { nil_ok });
+                let built = self.expr(cx, expr);
                 self.settle(file, expr.span, built)?
             }
             // `env.get(…)` reads when it is evaluated, which in a setting is at load.
@@ -1275,7 +1257,7 @@ impl<'a> Builder<'a> {
 
     /// What a name, a field chain or an index at `span`, built as `built`, is at load
     /// (§6.5). A literal key path off a constant is folded already, so a key missing
-    /// here is a read the checker typed `V?`: `nil`.
+    /// here is one read at run time: `nil`.
     fn settle(&mut self, file: FileId, span: Span, built: Expr) -> Option<Value> {
         let value = match built {
             Expr::Value(value) => value,
@@ -1490,7 +1472,7 @@ impl<'a> Builder<'a> {
                 self.fault(file, key_name.span, format!("unknown setting \"{shown}\""));
                 continue;
             };
-            match self.expr(cx, &arg.value, VALUE) {
+            match self.expr(cx, &arg.value) {
                 Expr::Value(value) => entries.push(Setting {
                     key: key_name.name.clone(),
                     value: schema::shaped(&key.ty, value),
@@ -1559,7 +1541,7 @@ impl<'a> Builder<'a> {
                 let value = if self.made_agents.contains_key(&(cx.file, name.span)) {
                     self.made_agent(cx, name, value)
                 } else {
-                    self.expr(cx, value, VALUE)
+                    self.expr(cx, value)
                 };
                 cx.locals.push(name.name.clone());
                 StmtKind::Let {
@@ -1568,7 +1550,7 @@ impl<'a> Builder<'a> {
                 }
             }
             ast::StmtKind::LetMany { names, value } => {
-                let value = self.expr(cx, value, VALUE);
+                let value = self.expr(cx, value);
                 let names = names
                     .iter()
                     .map(|name| (name.name != "_").then(|| name.name.clone()))
@@ -1580,19 +1562,19 @@ impl<'a> Builder<'a> {
                 target,
                 op: AssignOp::Set,
                 value,
-            } if target.is_discard() => StmtKind::Discard(self.expr(cx, value, VALUE)),
+            } if target.is_discard() => StmtKind::Discard(self.expr(cx, value)),
             ast::StmtKind::Assign { target, op, value } => StmtKind::Assign {
-                target: self.expr(cx, target, VALUE),
+                target: self.expr(cx, target),
                 op: *op,
-                value: self.expr(cx, value, VALUE),
+                value: self.expr(cx, value),
                 secret: self.secret_places.contains(&(cx.file, target.span)),
             },
             ast::StmtKind::AssignMany { targets, value } => StmtKind::AssignMany {
                 targets: targets
                     .iter()
-                    .map(|target| (!target.is_discard()).then(|| self.expr(cx, target, VALUE)))
+                    .map(|target| (!target.is_discard()).then(|| self.expr(cx, target)))
                     .collect(),
-                value: self.expr(cx, value, VALUE),
+                value: self.expr(cx, value),
                 secret: targets
                     .iter()
                     .map(|target| self.secret_places.contains(&(cx.file, target.span)))
@@ -1600,7 +1582,7 @@ impl<'a> Builder<'a> {
             },
             ast::StmtKind::If(stmt) => StmtKind::If(self.if_stmt(cx, stmt, Tail::None)),
             ast::StmtKind::Match(stmt) => StmtKind::Match {
-                value: self.expr(cx, &stmt.value, VALUE),
+                value: self.expr(cx, &stmt.value),
                 arms: stmt
                     .arms
                     .iter()
@@ -1609,28 +1591,25 @@ impl<'a> Builder<'a> {
             },
             ast::StmtKind::For(stmt) => StmtKind::For(self.for_stmt(cx, stmt)),
             ast::StmtKind::Parallel { max, body } => StmtKind::Parallel {
-                max: max.as_ref().map(|max| self.expr(cx, max, VALUE)),
+                max: max.as_ref().map(|max| self.expr(cx, max)),
                 body: match body {
                     ast::ParallelBody::Block(block) => ParallelBody::Block(self.block(cx, block)),
                     ast::ParallelBody::For(stmt) => ParallelBody::For(self.for_stmt(cx, stmt)),
                 },
             },
             ast::StmtKind::With { scope, body } => StmtKind::With {
-                scope: self.expr(cx, scope, VALUE),
+                scope: self.expr(cx, scope),
                 body: self.block(cx, body),
             },
-            ast::StmtKind::Return(values) => StmtKind::Return(
-                values
-                    .iter()
-                    .map(|value| self.expr(cx, value, VALUE))
-                    .collect(),
-            ),
+            ast::StmtKind::Return(values) => {
+                StmtKind::Return(values.iter().map(|value| self.expr(cx, value)).collect())
+            }
             ast::StmtKind::Break => StmtKind::Break,
             ast::StmtKind::Continue => StmtKind::Continue,
             ast::StmtKind::Block(block) => StmtKind::Block(self.block(cx, block)),
             ast::StmtKind::Expr(value) => match value.fail_call().filter(|_| cx.is_top("fail")) {
-                Some(reason) => StmtKind::Fail(reason.map(|reason| self.expr(cx, reason, VALUE))),
-                None => StmtKind::Expr(self.expr(cx, value, VALUE)),
+                Some(reason) => StmtKind::Fail(reason.map(|reason| self.expr(cx, reason))),
+                None => StmtKind::Expr(self.expr(cx, value)),
             },
             ast::StmtKind::Shell(line) => StmtKind::Shell(self.shell_line(cx, line)),
             ast::StmtKind::Decl(_) => return None,
@@ -1661,7 +1640,7 @@ impl<'a> Builder<'a> {
 
     fn if_stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::IfStmt, tail: Tail) -> If {
         If {
-            cond: self.expr(cx, &stmt.cond, VALUE),
+            cond: self.expr(cx, &stmt.cond),
             then: self.block_as(cx, &stmt.then, tail),
             else_: stmt.else_.as_ref().map(|else_| match else_ {
                 ast::Else::If(stmt) => Else::If(Box::new(self.if_stmt(cx, stmt, tail))),
@@ -1673,7 +1652,7 @@ impl<'a> Builder<'a> {
     /// A `match` where a value stands (§7.12).
     fn match_value(&mut self, cx: &mut Cx<'_>, stmt: &ast::MatchStmt) -> Expr {
         Expr::Match {
-            value: Box::new(self.expr(cx, &stmt.value, VALUE)),
+            value: Box::new(self.expr(cx, &stmt.value)),
             arms: stmt
                 .arms
                 .iter()
@@ -1685,7 +1664,7 @@ impl<'a> Builder<'a> {
     /// A `with` where a value stands (§7.8).
     fn with_value(&mut self, cx: &mut Cx<'_>, scope: &ast::Expr, body: &ast::Block) -> Expr {
         Expr::With {
-            scope: Box::new(self.expr(cx, scope, VALUE)),
+            scope: Box::new(self.expr(cx, scope)),
             body: self.block_as(cx, body, Tail::Value),
         }
     }
@@ -1741,10 +1720,10 @@ impl<'a> Builder<'a> {
     fn for_stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::ForStmt) -> For {
         // The iterated value is in the scope around the `for`.
         let iter = match &stmt.head.iter {
-            ast::ForIter::Expr(iter) => Iter::Expr(self.expr(cx, iter, VALUE)),
+            ast::ForIter::Expr(iter) => Iter::Expr(self.expr(cx, iter)),
             ast::ForIter::Range { lo, hi } => Iter::Range {
-                lo: self.expr(cx, lo, VALUE),
-                hi: self.expr(cx, hi, VALUE),
+                lo: self.expr(cx, lo),
+                hi: self.expr(cx, hi),
             },
         };
         let binds: Vec<Option<String>> = stmt
@@ -1760,7 +1739,7 @@ impl<'a> Builder<'a> {
         For { binds, iter, body }
     }
 
-    fn expr(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, pos: Pos) -> Expr {
+    fn expr(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> Expr {
         match &expr.kind {
             ExprKind::Int(value) => Expr::Value(Value::Int(*value)),
             ExprKind::Float(value) => Expr::Value(Value::Float(*value)),
@@ -1773,16 +1752,13 @@ impl<'a> Builder<'a> {
             ExprKind::EnumValue(member) => Expr::Value(Value::Str(member.name.clone())),
             ExprKind::SelfRef => Expr::SelfRef,
             ExprKind::Name(name) => self.name(cx, name, expr.span),
-            ExprKind::List(items) => Expr::List(
-                items
-                    .iter()
-                    .map(|item| self.expr(cx, item, VALUE))
-                    .collect(),
-            ),
+            ExprKind::List(items) => {
+                Expr::List(items.iter().map(|item| self.expr(cx, item)).collect())
+            }
             ExprKind::Map(entries) => Expr::Map(
                 entries
                     .iter()
-                    .map(|entry| (entry.key.name.clone(), self.expr(cx, &entry.value, VALUE)))
+                    .map(|entry| (entry.key.name.clone(), self.expr(cx, &entry.value)))
                     .collect(),
             ),
             // A struct is a map at run time, a plugin's one of every field (§16.3).
@@ -1791,14 +1767,14 @@ impl<'a> Builder<'a> {
                 None => Expr::Map(
                     fields
                         .iter()
-                        .map(|field| (field.name.name.clone(), self.expr(cx, &field.value, VALUE)))
+                        .map(|field| (field.name.name.clone(), self.expr(cx, &field.value)))
                         .collect(),
                 ),
             },
-            ExprKind::Paren(inner) => self.expr(cx, inner, pos),
+            ExprKind::Paren(inner) => self.expr(cx, inner),
             ExprKind::Unary { op, operand } => Expr::Unary {
                 op: *op,
-                operand: Box::new(self.expr(cx, operand, VALUE)),
+                operand: Box::new(self.expr(cx, operand)),
             },
             ExprKind::Binary {
                 op: BinaryOp::Coalesce,
@@ -1806,23 +1782,16 @@ impl<'a> Builder<'a> {
                 rhs,
                 ..
             } if self.result_fallbacks.contains(&(cx.file, expr.span)) => Expr::UnwrapOr {
-                result: Box::new(self.expr(cx, lhs, VALUE)),
-                fallback: Box::new(self.expr(cx, rhs, Pos { nil_ok: pos.nil_ok })),
+                result: Box::new(self.expr(cx, lhs)),
+                fallback: Box::new(self.expr(cx, rhs)),
             },
-            ExprKind::Binary { op, lhs, rhs, .. } => {
-                let coalesce = *op == BinaryOp::Coalesce;
-                let lhs_pos = Pos { nil_ok: coalesce };
-                let rhs_pos = Pos {
-                    nil_ok: coalesce && pos.nil_ok,
-                };
-                Expr::Binary {
-                    op: *op,
-                    lhs: Box::new(self.expr(cx, lhs, lhs_pos)),
-                    rhs: Box::new(self.expr(cx, rhs, rhs_pos)),
-                }
-            }
-            ExprKind::Field { .. } => self.chain(cx, expr, pos.nil_ok),
-            ExprKind::Index { base, index } => self.index(cx, base, index, pos.nil_ok),
+            ExprKind::Binary { op, lhs, rhs, .. } => Expr::Binary {
+                op: *op,
+                lhs: Box::new(self.expr(cx, lhs)),
+                rhs: Box::new(self.expr(cx, rhs)),
+            },
+            ExprKind::Field { .. } => self.chain(cx, expr),
+            ExprKind::Index { base, index } => self.index(cx, base, index),
             // A setting's call the resolver ran at load; code's calls are never among them.
             ExprKind::Call { .. }
                 if self.resolved.load_calls.contains_key(&(cx.file, expr.span)) =>
@@ -1834,10 +1803,10 @@ impl<'a> Builder<'a> {
                 built_result(expr),
             ) {
                 (Some(reason), _) => {
-                    Expr::Fail(reason.map(|reason| Box::new(self.expr(cx, reason, VALUE))))
+                    Expr::Fail(reason.map(|reason| Box::new(self.expr(cx, reason))))
                 }
                 (None, Some((ok, [arg]))) => {
-                    let value = Box::new(self.expr(cx, &arg.value, VALUE));
+                    let value = Box::new(self.expr(cx, &arg.value));
                     if ok {
                         Expr::Ok(value)
                     } else {
@@ -1847,10 +1816,7 @@ impl<'a> Builder<'a> {
                 (None, _) => match self.member_calls.get(&(cx.file, callee.span)) {
                     Some(name) => Expr::Member {
                         name: name.clone(),
-                        values: args
-                            .iter()
-                            .map(|arg| self.expr(cx, &arg.value, VALUE))
-                            .collect(),
+                        values: args.iter().map(|arg| self.expr(cx, &arg.value)).collect(),
                     },
                     None => self.call(cx, callee, args),
                 },
@@ -1883,7 +1849,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|arg| Arg {
                 name: arg.name.as_ref().map(|name| name.name.clone()),
-                value: self.expr(cx, &arg.value, VALUE),
+                value: self.expr(cx, &arg.value),
             })
             .collect();
         ShellLine {
@@ -1897,7 +1863,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|part| match part {
                 StrPart::Text(text) => Part::Text(text.clone()),
-                StrPart::Interp(inner) => Part::Interp(self.expr(cx, inner, VALUE)),
+                StrPart::Interp(inner) => Part::Interp(self.expr(cx, inner)),
             })
             .collect()
     }
@@ -1958,7 +1924,7 @@ impl<'a> Builder<'a> {
         let mut entries: Vec<(String, Expr)> = fields
             .iter()
             .map(|field| {
-                let value = self.expr(cx, &field.value, VALUE);
+                let value = self.expr(cx, &field.value);
                 (field.name.name.clone(), secret(&field.name.name, value))
             })
             .collect();
@@ -2141,7 +2107,7 @@ impl<'a> Builder<'a> {
     /// A field chain, `a.b.c` (§6.5): its static part, a package's member or a plugin's
     /// member, then each field of the value, folded while the chain is a literal key path
     /// off a constant.
-    fn chain(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Expr {
+    fn chain(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> Expr {
         let (root, members) = flatten(expr);
         let (file, span) = (cx.file, expr.span);
         let resolved = self.resolved;
@@ -2182,10 +2148,10 @@ impl<'a> Builder<'a> {
                 Some(Target::Decl { pkg, decl }) => {
                     match self.plugin_alias_member(file, span, (pkg, decl), first) {
                         Some(member) => (member, 1),
-                        None => (self.expr(cx, root, VALUE), 0),
+                        None => (self.expr(cx, root), 0),
                     }
                 }
-                Some(Target::Prelude(_)) => (self.expr(cx, root, VALUE), 0),
+                Some(Target::Prelude(_)) => (self.expr(cx, root), 0),
                 Some(Target::Std(ns)) if members.len() > 1 => {
                     let agents = self.program.agents;
                     match consts::std_enum_member(ns, first, members[1].0, agents).map(Expr::Value)
@@ -2219,28 +2185,24 @@ impl<'a> Builder<'a> {
                 }
                 _ => (self.not_a_value(file, span), members.len()),
             },
-            _ => (self.expr(cx, root, VALUE), 0),
+            _ => (self.expr(cx, root), 0),
         };
         let constant = Self::constant_path(cx, root);
         for (i, &(member, base_span)) in members.iter().enumerate().skip(used) {
             value = match (member, value) {
                 (Member::Name(name), Expr::Value(Value::Map(mut entries))) if constant => {
-                    match entries.remove(&name.name) {
-                        Some(item) => Expr::Value(item),
-                        // The checker reports `??` on it as never nil.
-                        None if nil_ok && i + 1 == members.len() => Expr::Value(Value::Nil),
-                        None => {
-                            let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
-                            // The root is shown without the parentheses around it.
-                            let base_span = if i == 0 {
-                                root.unparen().span
-                            } else {
-                                base_span
-                            };
-                            self.missing_key(file, base_span, name.span, &name.name, &keys);
-                            return Expr::Value(poisoned());
-                        }
-                    }
+                    let Some(item) = entries.remove(&name.name) else {
+                        let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
+                        // The root is shown without the parentheses around it.
+                        let base_span = if i == 0 {
+                            root.unparen().span
+                        } else {
+                            base_span
+                        };
+                        self.missing_key(file, base_span, name.span, &name.name, &keys);
+                        return Expr::Value(poisoned());
+                    };
+                    Expr::Value(item)
                 }
                 (Member::Name(name), Expr::Value(Value::Struct { mut fields, .. }))
                     if constant && fields.contains_key(&name.name) =>
@@ -2278,7 +2240,8 @@ impl<'a> Builder<'a> {
     }
 
     /// Whether `root`, the base of a chain or an index, is a literal key path off a
-    /// constant (§5.7), whose reads are folded here and typed plain by the checker.
+    /// constant (§5.7), whose reads are folded here, so a key the constant does not have is
+    /// a load error.
     fn constant_path(cx: &Cx<'_>, root: &ast::Expr) -> bool {
         root.literal_path_root()
             .is_some_and(|(_, name)| name != "_" && !cx.is_local(name))
@@ -2286,32 +2249,25 @@ impl<'a> Builder<'a> {
 
     /// `base[index]` (§6.5): a list's, map's or service's item. A plain literal key off a
     /// constant path is folded.
-    fn index(
-        &mut self,
-        cx: &mut Cx<'_>,
-        base: &ast::Expr,
-        index: &ast::Expr,
-        nil_ok: bool,
-    ) -> Expr {
-        let built = self.expr(cx, base, VALUE);
+    fn index(&mut self, cx: &mut Cx<'_>, base: &ast::Expr, index: &ast::Expr) -> Expr {
+        let built = self.expr(cx, base);
         let key = index
             .literal_key()
             .filter(|_| Self::constant_path(cx, base));
         match (built, key) {
-            (Expr::Value(Value::Map(mut entries)), Some(key)) => match entries.remove(&key) {
-                Some(item) => Expr::Value(item),
-                // The checker reports `??` on it as never nil.
-                None if nil_ok => Expr::Value(Value::Nil),
-                None => {
+            (Expr::Value(Value::Map(mut entries)), Some(key)) => {
+                if let Some(item) = entries.remove(&key) {
+                    Expr::Value(item)
+                } else {
                     let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
                     let (base, index) = (base.unparen(), index.unparen());
                     self.missing_key(cx.file, base.span, index.span, &key, &keys);
                     Expr::Value(poisoned())
                 }
-            },
+            }
             (built, _) => Expr::Index {
                 base: Box::new(built),
-                index: Box::new(self.expr(cx, index, VALUE)),
+                index: Box::new(self.expr(cx, index)),
             },
         }
     }
@@ -2322,8 +2278,8 @@ impl<'a> Builder<'a> {
             // The prompt is the one positional argument; each named one is a setting the
             // call sets for itself (§9.3).
             if let Some(prompt) = args.iter().find(|arg| arg.name.is_none()) {
-                let agent = Box::new(self.expr(cx, callee, VALUE));
-                let prompt = Box::new(self.expr(cx, &prompt.value, VALUE));
+                let agent = Box::new(self.expr(cx, callee));
+                let prompt = Box::new(self.expr(cx, &prompt.value));
                 let mut settings = Vec::new();
                 let mut tools = None;
                 for arg in args {
@@ -2337,7 +2293,7 @@ impl<'a> Builder<'a> {
                     settings.push(MadeArg {
                         key: name.name.clone(),
                         line: self.line(cx.file, name.span),
-                        value: self.expr(cx, &arg.value, VALUE),
+                        value: self.expr(cx, &arg.value),
                         word: name.name == EFFORT,
                     });
                 }
@@ -2351,7 +2307,7 @@ impl<'a> Builder<'a> {
         }
         if self.is_std(cx, callee, "env", "get") {
             if let [arg] = args {
-                return Expr::EnvGet(Box::new(self.expr(cx, &arg.value, VALUE)));
+                return Expr::EnvGet(Box::new(self.expr(cx, &arg.value)));
             }
         }
         let (instances, decode_shapes) = (self.instances, self.decode_shapes);
@@ -2363,7 +2319,7 @@ impl<'a> Builder<'a> {
             // The type in the brackets is in the shape; the text is the call's one argument.
             if let Some(text) = args.iter().find(|arg| arg.name.is_none()) {
                 return Expr::JsonDecode {
-                    text: Box::new(self.expr(cx, &text.value, VALUE)),
+                    text: Box::new(self.expr(cx, &text.value)),
                     shape: Box::new(shape.clone()),
                 };
             }
@@ -2383,8 +2339,8 @@ impl<'a> Builder<'a> {
                     .iter()
                     .find(|arg| arg.name.as_ref().is_some_and(|name| name.name == "indent"));
                 return Expr::JsonEncode {
-                    value: Box::new(self.expr(cx, &value.value, VALUE)),
-                    indent: indent.map(|arg| Box::new(self.expr(cx, &arg.value, VALUE))),
+                    value: Box::new(self.expr(cx, &value.value)),
+                    indent: indent.map(|arg| Box::new(self.expr(cx, &arg.value))),
                     shape: Box::new(shape.clone()),
                 };
             }
@@ -2395,7 +2351,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|arg| Arg {
                 name: arg.name.as_ref().map(|name| name.name.clone()),
-                value: self.expr(cx, &arg.value, VALUE),
+                value: self.expr(cx, &arg.value),
             })
             .collect();
         // An empty list's sum is its item type's zero, which the list does not carry.
@@ -2448,7 +2404,7 @@ impl<'a> Builder<'a> {
     /// What a call calls, by the checker's rules (§6.6, §8.2, §14, §16.3).
     fn callee(&mut self, cx: &mut Cx<'_>, callee: &ast::Expr) -> Callee {
         if self.value_calls.contains(&(cx.file, callee.span)) {
-            return Callee::Value(Box::new(self.expr(cx, callee, VALUE)));
+            return Callee::Value(Box::new(self.expr(cx, callee)));
         }
         // A proc that takes type parameters is called as the instance the checker read its
         // types for (§8.7), whether its brackets hold them or not.
@@ -2478,11 +2434,11 @@ impl<'a> Builder<'a> {
         } = &callee.kind
         {
             return Callee::Slot {
-                instance: Box::new(self.expr(cx, base, VALUE)),
+                instance: Box::new(self.expr(cx, base)),
                 slot: slot.name.clone(),
             };
         }
-        Callee::Value(Box::new(self.expr(cx, callee, VALUE)))
+        Callee::Value(Box::new(self.expr(cx, callee)))
     }
 
     /// Whether `callee` names a proc that takes type parameters, by its name or through its

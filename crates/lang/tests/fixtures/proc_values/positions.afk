@@ -58,8 +58,11 @@ go :: proc() {
   for each in steps.checks {
     _ = each("list item")
   }
-  // a map item, along a constant's literal path and through a key
-  _ = HOOKS["lint"]("map item")
+  // a map item, read off a constant and through a key, each checked before the call
+  hook := HOOKS["lint"]
+  if hook != nil {
+    _ = hook("map item")
+  }
   m := HOOKS
   key := "test"
   t := m[key]

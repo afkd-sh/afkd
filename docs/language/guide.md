@@ -3266,7 +3266,7 @@ publish :: service(manual) {
   on_run proc(run) {
     status := sh("git status --porcelain")
     match status { .ok(s) => { if s.stdout != "" { fail("the tree is dirty") } }; .err(e) => fail(e.message) }
-    match reviewer("Review the last commit and post a summary to #{CHANNELS["ops"]}.") {
+    match reviewer("Review the last commit and post a summary to #{CHANNELS["ops"] ?? "#general"}.") {
       .ok(_) => { }
       .err(e) => fail(e.message)
     }
@@ -3300,7 +3300,9 @@ publish :: service(manual) {
       }
       .err(e) => fail(e.message)
     }
-    match reviewer("Review the last commit and post a summary to #{CHANNELS["ops"]}.") {
+    match reviewer(
+      "Review the last commit and post a summary to #{CHANNELS["ops"] ?? "#general"}.",
+    ) {
       .ok(_) => { }
       .err(e) => fail(e.message)
     }

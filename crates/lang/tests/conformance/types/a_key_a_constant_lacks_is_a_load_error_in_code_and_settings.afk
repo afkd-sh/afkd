@@ -1,0 +1,40 @@
+// case: fail
+// spec: 5.7, 6.4, 6.5
+// A literal key off a constant is checked at load in code, in a parameter's default and in
+// a setting, whatever parentheses wrap it, so one the constant does not have is a load
+// error whose hint names the nearest key or lists them, on the left of `??` too. The
+// fallback stands in only for a key read at run time.
+import "afkd"; import "svc:manual"
+
+SITES :: { blog: "/srv/日本 blog", "web-ui": "/srv/ui" }
+
+Checkout :: struct { path: str, ports: map[str, int] }
+
+REPO :: Checkout{ path: "/srv/repo", ports: { web: 8080 } }
+
+need :: proc(s: str) {
+  $ echo #{s}
+}
+
+port :: proc(n: int) {
+  $ echo #{n}
+}
+
+reads :: proc(name: str) {
+  need(SITES["blog"] ?? "/srv")
+  need(SITES["shop"] ?? "/srv") // error: constant map SITES has no key "shop" // hint: its keys are blog, web-ui
+  need((SITES)[("web-uj")] ?? "/srv") // error: constant map SITES has no key "web-uj" // hint: did you mean "web-ui"?
+  port(REPO.ports["webb"] ?? 80) // error: constant map REPO.ports has no key "webb" // hint: did you mean "web"?
+  need(SITES[name] ?? "/srv")
+}
+
+fallback :: proc(d: str = SITES["shop 日本"] ?? "/srv") { // error: constant map SITES has no key "shop 日本" // hint: its keys are blog, web-ui
+  need(d)
+}
+
+site :: service(manual) {
+  work_dir SITES["shop"] ?? "/srv" // error: constant map SITES has no key "shop" // hint: its keys are blog, web-ui
+  on_run proc(run: afkd.Run) {
+    need(SITES["web-ui"] ?? "/srv")
+  }
+}

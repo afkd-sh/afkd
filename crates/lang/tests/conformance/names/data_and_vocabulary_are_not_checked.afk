@@ -7,13 +7,13 @@ import "@test/kanban"
 
 KEYS :: { myKey: "/srv/a", "Web-UI": "/srv/ui", Blog: "/srv/blog" }
 hooks :: service(manual) {
-  work_dir KEYS["Web-UI"]
+  work_dir KEYS["Web-UI"] ?? "/srv"
   on_run proc(run: afkd.Run) {
-    $ make deploy #{KEYS["Blog"]}
+    $ make deploy #{KEYS["Blog"] ?? ""}
   }
 }
 Repo :: struct { path: str }
-FIRST :: Repo{ path: KEYS["myKey"] }
+FIRST :: Repo{ path: KEYS["myKey"] ?? "." }
 
 b :: claude.agent(
   effort=.high,

@@ -5635,13 +5635,6 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Whether `expr` is a literal key path off a constant (§5.7): the IR builder reads
-    /// its keys at load and reports a missing one, so its map reads are never nil.
-    fn constant_path(sc: &Scope<'a>, expr: &Expr) -> bool {
-        expr.literal_path_root()
-            .is_some_and(|(_, name)| sc.local(name).is_none() && name != "_")
-    }
-
     /// `expr`, a field or index node, typed by `f`. The outermost node of a path (its
     /// run of fields, indexes and parentheses) reports the map keys read along it with
     /// a dot once, over the whole path, with a hint that writes them in brackets; the
@@ -5686,15 +5679,12 @@ impl<'a> Checker<'a> {
     }
 
     /// A field chain, `a.b.c`: its static part, a package's member or a std
-    /// namespace's, then each field of the value.
-    /// A map key read along it is a `V?`, unless the chain is a literal key path off a
-    /// constant (§5.7). A map key is read with brackets, so a key read with a dot is
-    /// noted for [`Checker::path`] to report.
+    /// namespace's, then each field of the value. A map key is read with brackets, so a
+    /// key read with a dot is noted for [`Checker::path`] to report.
     fn chain(&mut self, sc: &mut Scope<'a>, expr: &'a Expr) -> Type {
         let slot_call = std::mem::take(&mut self.slot_call);
         let (root, members) = flatten(expr);
         let head = self.chain_head(sc, root, &members);
-        let constant = Self::constant_path(sc, root);
         // The bare local the first member is read off, for a nil check's hint.
         let local = match &root.kind {
             ExprKind::Name(name) if head.used == 0 && sc.local(name).is_some() => {
@@ -5777,11 +5767,7 @@ impl<'a> Checker<'a> {
                 ty = next;
                 continue;
             }
-            ty = if key && !constant {
-                Type::optional(next)
-            } else {
-                next
-            };
+            ty = next;
         }
         ty
     }
@@ -6146,8 +6132,8 @@ impl<'a> Checker<'a> {
         (Type::Unknown, false)
     }
 
-    /// `base[index]`, read at `expr`: a map's key read is a `V?`, unless the IR builder
-    /// reads it at load (§5.7).
+    /// `base[index]`, read at `expr`: a map's key read is a `V?`, whatever the map is
+    /// (§5.7).
     fn index(
         &mut self,
         sc: &mut Scope<'a>,
@@ -6197,8 +6183,7 @@ impl<'a> Checker<'a> {
         }
         let ty = self.expr(sc, base, None, VALUE);
         let item = self.index_value(sc, &ty, base, index);
-        let literal = index.literal_key().is_some();
-        if matches!(ty, Type::Map(..)) && !(literal && Self::constant_path(sc, base)) {
+        if matches!(ty, Type::Map(..)) {
             return Type::optional(item);
         }
         item

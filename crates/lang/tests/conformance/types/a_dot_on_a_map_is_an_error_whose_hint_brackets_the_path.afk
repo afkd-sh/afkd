@@ -2,7 +2,8 @@
 // spec: 4.3, 5.1, 6.5
 // A read gives one error per path, over the whole path, whose hint brackets every
 // map key along it; a write gives one per target. A settings line, an interpolation in
-// one and an instance's setting are no different.
+// one and an instance's setting are no different. A dot after a key read in brackets
+// reads a field of a `V?`, which is the nil error, off a constant as off a local.
 import "afkd"; import "std:env"; import "svc:webhook"
 
 SITES :: {
@@ -37,12 +38,12 @@ reads :: proc(m: map[str, str], ports: map[str, int], cfg: Cfg, ~cm: map[str, st
   a := m.blog // error: a map key is read with brackets // hint: write m["blog"]
   p := ports.web ?? 8080 // error: a map key is read with brackets // hint: write ports["web"]
   b := SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
-  c := SITES["web-ui"].dir // error: a map key is read with brackets // hint: write SITES["web-ui"]["dir"]
+  c := SITES["web-ui"].dir // error: cannot read .dir of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := SITES["web-ui"], then if x != nil { … }
   e := (SITES.blog).dir // error: a map key is read with brackets // hint: write (SITES["blog"])["dir"]
   g := (SITES // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
     .blog
     .dir)
-  ui := (SITES // error: a map key is read with brackets // hint: write SITES["web-ui"]["dir"]
+  ui := (SITES // error: cannot read .dir of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := …, then if x != nil { … }
     ["web-ui"]
     .dir)
   // error-next: a map key is read with brackets // hint: write SITES["blog"]["dir"]
@@ -68,7 +69,7 @@ hook :: service(webhook) {
   work_dir    SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
   description "#{SITES.blog.dir} — ブログ 📝" // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
   env {
-    SITE: "#{SITES["web-ui"].dir}", // error: a map key is read with brackets // hint: write SITES["web-ui"]["dir"]
+    SITE: "#{SITES["web-ui"].dir}", // error: cannot read .dir of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := SITES["web-ui"], then if x != nil { … }
     PORT: "#{WEB.ports.web}", // error: a map key is read with brackets // hint: write WEB.ports["web"]
   }
   on_run proc(run: afkd.Run, request: webhook.Request) {

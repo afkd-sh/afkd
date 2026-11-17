@@ -297,7 +297,7 @@ ci :: service(manual) {
         .err(r) => fail("#{check}: #{r.message}")
       }
     }
-    $ ls #{SITES["blog"]} #{SITES["web-ui"]}
+    $ ls #{SITES["blog"] ?? ""} #{SITES["web-ui"] ?? ""}
   }
 }
 ```
@@ -581,7 +581,7 @@ Full rules: [schemas](../lang-v2.md#511-schemas).
 
 `nil` means "nothing here", and only a type that says so can hold it: `str?` is a string or `nil`, `Problem?` a `Problem` or `nil`. A plain `str` is never `nil`, so it needs no check. A `T?` is checked before it is used as a `T`: inside `if x != nil { ... }`, and after `if x == nil { return }`, `x` is a `T`. `??` gives the value to use when the left side is `nil`. `nil` only ever means absence, never a failure: a call that can fail reports it as an error value, below.
 
-Reading a map key gives a `T?`, since the key may be missing, and so does `env.get("NAME")`, since the variable may be unset. A constant read with written keys, `PORTS["web"]`, is checked at load instead and is a plain value. A map is read with brackets, whatever the key. An empty variable is a value: `""`.
+Reading a map key gives a `T?`, since the key may be missing, a constant's map too, and so does `env.get("NAME")`, since the variable may be unset. A key written out on a constant, `PORTS["web"]`, is also checked at load, so one the constant does not have is a load error. A map is read with brackets, whatever the key. An empty variable is a value: `""`.
 
 ```afk
 import "std:env"
@@ -608,7 +608,7 @@ probe :: service(manual) {
     if problem != nil {
       fail(problem.reason)
     }
-    $ echo #{HOOK} #{port} #{PORTS["web"]}
+    $ echo #{HOOK} #{port} #{PORTS["web"] ?? 80}
   }
 }
 ```

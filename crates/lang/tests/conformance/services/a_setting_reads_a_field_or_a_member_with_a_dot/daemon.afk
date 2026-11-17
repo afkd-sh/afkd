@@ -16,7 +16,7 @@ blog :: Target { dir "#{shared.SITE.path}/ブログ 📝" }
 
 build :: service(manual) {
   work_dir    REPO.path
-  description "#{blog.dir} · #{shared.GREETING} · #{REPO.labels["bug 🐞"]}"
+  description "#{blog.dir} · #{shared.GREETING} · #{REPO.labels["bug 🐞"] ?? "none"}"
 
   on_run proc(run: afkd.Run) { }
 }

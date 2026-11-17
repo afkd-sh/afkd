@@ -5,6 +5,6 @@ develop :: service(manual) {
   queue shared.develp // error: package shared has no name "develp" // hint: did you mean "develop" (shared/queues.afk:1)?
   on_run proc(run: afkd.Run) {
     // error-next: package shared has no name "REPO" // hint: did you mean "REPOS" (shared/queues.afk:2)?
-    $ echo #{shared.REPOS["blog"]} #{shared.REPO}
+    $ echo #{shared.REPOS["blog"] ?? ""} #{shared.REPO}
   }
 }

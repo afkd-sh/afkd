@@ -1,7 +1,7 @@
 // case: check
 // spec: 5.7
 import "std:env"; import "std:fs"
-SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+SITES :: { blog: "/srv/日本 blog", "web-ui": "/srv/ui" }
 HOME  :: env.get("HOME") ?? "/root"
 
 named :: proc(name: str?, ~fallback: str? = nil) -> str {
@@ -28,7 +28,7 @@ go :: proc(p: str, name: str?, hooks: map[str, str], ~key: str) {
   if ui == nil {
     return
   }
-  $ echo #{ui} #{api} #{SITES["blog"]["dir"]} #{SITES["web-ui"]["dir"]}
+  $ echo #{ui} #{api} #{SITES["blog"] ?? ""} #{SITES["web-ui"] ?? ""}
   maybes := [ name, nil, "x" ]
   table := { a: name, b: nil }
   first := maybes[0] ?? table["a"] ?? "—"

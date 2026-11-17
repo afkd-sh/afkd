@@ -805,8 +805,8 @@ local_repo :: proc(path: str) -> Repo {
 - **Using.** Reading a field of a `T?`, indexing or iterating it, calling it, passing it for a `T`, interpolating it, and using it as an operand or a condition are errors. Check it first, or give a fallback with `??` (§3.5).
 - **Narrowing.** Inside `if x != nil { … }`, `x` is a `T`. So it is in the `else` of `if x == nil`, and in the rest of a block after `if x == nil { return }` or `{ fail(…) }` with no `else`, and in a `for` after `{ break }` or `{ continue }` (§4.7). The condition may combine checks with `&&`, `||`, `!` and parentheses: `x` is narrowed on the right of `x != nil && …`, and after `if a == nil || b == nil { return }`.
 - Only a local or a parameter narrows, never a field path such as `a.b`: copy it into a local first. The exception is the `error` of a local or parameter that is an `afkd.Outcome`, whose fields are read-only: `outcome.error` narrows as `x` does, so `if outcome.error != nil { fail(outcome.error.message) }` checks. An item's `outcomes[0].error` does not. An `=` to the local, or a destructuring that assigns it, ends the narrowing from there on, and a `for` whose body assigns it anywhere has it un-narrowed in the whole loop. `x += 1` keeps it, and so does writing a field through it, `x.f = v`.
-- **Reads that may be nil.** A map read `m["k"]` or `m[k]` is a `T?` for a map of `T`. `env.get(name)` is a `str?`: an unset variable is `nil`, and an empty one is `""`.
-- **Reads that are not.** A key path of literal keys off a constant, `SITES["blog"]["dir"]`, is a plain `T`: its keys are checked at load, so a missing one is a load error. Parentheses do not change that. A computed key, a key held in a name, and a read off a local, a parameter or a literal are `T?`.
+- **Reads that may be nil.** A map read `m["k"]` or `m[k]` is a `T?` for a map of `T`, whatever the map is: a local's, a parameter's, a literal's or a constant's. Copying a constant into a local changes the type of no read. `env.get(name)` is a `str?`: an unset variable is `nil`, and an empty one is `""`.
+- **Keys checked at load.** A path of literal keys off a constant, `SITES["blog"]`, `shared.SITES["web-ui"]` or `REPO.labels["bug"]`, is still a `T?`, but its keys are checked at load, in code and in a setting as in a constant: a key the constant does not have is a load error, `constant map SITES has no key "shop"`, whose hint names the nearest key or lists them. That holds on the left of `??` too, so the fallback after a key the constant has is never taken. Parentheses do not change that. A computed key and a key held in a name are read at run time, `nil` when missing.
 - **Comparing.** A `T?` compares with `nil`, with a `T` and with another `T?`. `x == nil` with a plain `T` is an error, and so is `nil == nil`.
 - **`nil` is absence only.** A `T?` says a value is not there, never that something failed. A failure is an error value (§2.9), or the `.err` of a result (§2.13).
 
@@ -1461,7 +1461,7 @@ if name != "" && len(notes) > 0 || fs.exists("RELEASE.md") {
 
 `left ?? right` is `left`, or `right` when `left` is `nil`. On a `result[T, E]` (§2.13) it is the `.ok` value, or `right` on `.err`.
 
-- The left side is a `T?` or a result: a `T?` local, parameter, field or call, a map read, or `env.get(name)`. A side that is never `nil`, such as `false` or a constant read `SITES["blog"]`, is an error: `??` is not a falsy check, and an empty string is kept.
+- The left side is a `T?` or a result: a `T?` local, parameter, field or call, a map read, or `env.get(name)`. A side that is never `nil`, such as `false` or a `str` constant `REPO`, is an error: `??` is not a falsy check, and an empty string is kept.
 - The right side is a `T`, and so is the result. A right side that is a `T?` makes the result a `T?`, which is how `a ?? b ?? c` chains.
 - `x ?? nil` is an error, since it says nothing. On a result whose `T` is a `T?` itself, such as `git.current_branch()`'s `result[str?, git.Error]`, `?? nil` gives that `str?`, `nil` on `.err` as on a detached head.
 - The right side may be `fail(…)` (§4.9): `branch := state["branch"] ?? fail("no branch")` is a plain `str`, and the `fail` runs only when the left side is `nil`.
@@ -1497,7 +1497,7 @@ index = postfix '[' expr ']'
 
 - `a.b` reads a field of a struct, a schema instance, a handle or a built-in value (§2.5, §2.8, §2.10). On a package, a std package or a plugin it selects a member: `shared.REPO`, `fs.read_file`, `kanban.Card`. On a service, `.1` selects an instance copy (§10.6).
 - `m[key]` reads a map's key, any key of its key type: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`, and `counts[.staging]` for a map keyed by an enum. `m.b` on a map is an error, in code and in a setting alike: a dot never reads a key.
-- A key read is a `T?` (§2.6), except a path of literal keys off a constant, `SITES["blog"]["dir"]`, which is a plain `T` whose keys are checked at load.
+- A key read is a `T?` (§2.6), off a constant too. A path of literal keys off a constant, `SITES["blog"]`, is checked at load besides: a key the constant does not have is a load error, on the left of `??` too. A read past a key, `SITES["blog"]["dir"]`, indexes a `T?`, which is an error: read the key into a local or give it a fallback first.
 - `xs[i]` indexes a list from `0`. A negative or out-of-range index fails the run, and in a constant it is a load error.
 
 <!-- validate: decl -->
@@ -1507,7 +1507,8 @@ SITES :: {
   "web-ui": { dir: "/srv/web ui", owner: "グレース" },
 }
 
-BLOG_DIR :: SITES["blog"]["dir"]
+BLOG     :: SITES["blog"] ?? { dir: "/srv", owner: "nobody" }
+BLOG_DIR :: BLOG["dir"] ?? "/srv"
 
 owner_of :: proc(site: str) -> str {
   entry := SITES[site]
@@ -1526,7 +1527,7 @@ first_check :: proc(checks: list[str]) -> str {
 **Errors**
 
 - `a map key is read with brackets`, once per path. Its hint writes the whole path in brackets, each key as the map's key type takes it: `write SITES["blog"]["dir"]`, `write m[.b]` for a map keyed by an enum, or for a write, `write m["b"] = "v"`.
-- `constant map SITES has no key "<key>"`. Hint: `did you mean "blog"?`, or `its keys are blog`.
+- `constant map SITES has no key "<key>"`, for a literal key the constant does not have, on the left of `??` too. Hint: `did you mean "blog"?`, or `its keys are blog`.
 - `index 5 is out of range for a list of 3 items`, in a constant. Hint: `its indexes are 0 to 2`. At run time the same message fails the run.
 - `.1 selects a service's instance copy`, with the note `this is a map[str, str]`. Hint: `drop .1`.
 - `package shared is not a value`, and `std namespace fs is not a value` and `plugin kanban is not a value`. Hint: `name one of its members, as in shared.<name>`.
@@ -2443,7 +2444,8 @@ SITES :: {
   blog: { dir: "/srv/blog", host: "blog.example.com" },
   "web-ui": { dir: "/srv/web ui", host: "ウェブ.example.com" },
 }
-BLOG_DIR :: SITES["blog"]["dir"]
+BLOG     :: SITES["blog"] ?? { dir: "/srv", host: "localhost" }
+BLOG_DIR :: BLOG["dir"] ?? "/srv"
 HAS_BLOG :: has_key(SITES, "blog") && len(SITES) > 1
 ```
 
@@ -2531,7 +2533,7 @@ required_env :: proc(name: str) -> str {
 
 TOKEN     :: required_env("GH_TOKEN")
 DOC_PATHS :: [ "docs", "README.md" ]
-SITES     :: { blog: { dir: "/srv/blog" }, "web-ui": { dir: "/srv/web ui" } }
+SITES     :: { blog: "/srv/blog", "web-ui": "/srv/web ui" }
 
 docs :: service(fswatch) {
   paths    DOC_PATHS
@@ -2540,9 +2542,9 @@ docs :: service(fswatch) {
   ignore   "**/node_modules/**", "**/下書き/**", "*.tmp"
   debounce 2s
 
-  work_dir    SITES["blog"]["dir"]
+  work_dir    SITES["blog"] ?? "/srv"
   autostart   false
-  description "Rebuilds #{SITES["web-ui"]["dir"]} when the docs change — ドキュメント"
+  description "Rebuilds #{SITES["web-ui"] ?? "the site"} when the docs change — ドキュメント"
   env         { GH_TOKEN: TOKEN, LOG_LEVEL: "info" }
 
   on_run proc(run, changes) {

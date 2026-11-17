@@ -1,0 +1,73 @@
+// case: fail
+// spec: 5.7, 6.5
+// A map read off a constant is a `V?`, as every map read is, whatever parentheses wrap
+// it and wherever it is read: in code, in a constant, in a parameter's default, in a
+// schema field's default and in a setting. A copy of the constant in a local reads alike,
+// and so do a computed key, a key taken from a name and a map literal. Where a `str` is
+// wanted, the read takes a fallback or a check, and a read past a key indexes a `V?`.
+import "afkd"; import "svc:manual"
+
+SITES  :: { blog: "/srv/日本 blog", "web-ui": "/srv/ui" }
+NESTED :: { blog: { dir: "/srv/日本 blog" } }
+KEY    :: "blog"
+
+Checkout :: struct { path: str, labels: map[str, str] }
+
+REPO :: Checkout{ path: "/srv/repo", labels: { "bug 🐞": "triage" } }
+
+Target :: schema {
+  dir:    str,
+  labels: map[str, str],
+  root:   str = SITES["web-ui"] ?? "/srv",
+  bare:   str = SITES["web-ui"], // error: expected str, found str?
+}
+
+blog :: Target {
+  dir    "/srv/日本 blog"
+  labels { a: "ラベル ✓" }
+}
+
+DIR  :: SITES["blog"] ?? "/srv"
+BARE :: SITES["blog"]
+DEEP :: NESTED["blog"]["dir"] // error: cannot index a map[str, str]?, which may be nil // hint: NESTED["blog"] may be nil: give a fallback with NESTED["blog"] ?? …, or copy it into a local and check that: x := NESTED["blog"], then if x != nil { … }
+
+need :: proc(s: str) {
+  $ echo #{s}
+}
+
+kept :: proc(d: str = SITES["blog"] ?? "/srv") {
+  need(d)
+}
+
+plain :: proc(d: str = SITES["blog"]) { // error: expected str, found str?
+  need(d)
+}
+
+reads :: proc(name: str) {
+  need(SITES["blog"]) // error: expected str, found str? // hint: SITES["blog"] may be nil: give a fallback with SITES["blog"] ?? …, or copy it into a local and check that: x := SITES["blog"], then if x != nil { … }
+  need((SITES)["blog"]) // error: expected str, found str? // hint: (SITES)["blog"] may be nil
+  need(SITES[("web-ui")]) // error: expected str, found str? // hint: SITES[("web-ui")] may be nil
+  need(REPO.labels["bug 🐞"]) // error: expected str, found str? // hint: REPO.labels["bug 🐞"] may be nil
+  need(blog.labels["a"]) // error: expected str, found str? // hint: blog.labels["a"] may be nil
+  need(BARE) // error: expected str, found str? // hint: BARE may be nil
+  need(SITES[name]) // error: expected str, found str? // hint: SITES[name] may be nil
+  need(SITES[KEY]) // error: expected str, found str? // hint: SITES[KEY] may be nil
+  need({ a: "1" }["a"]) // error: expected str, found str? // hint: { a: "1" }["a"] may be nil
+  need(NESTED["blog"]["dir"]) // error: cannot index a map[str, str]?, which may be nil // hint: NESTED["blog"] may be nil
+  need(DIR)
+  need(SITES["blog"] ?? "/srv")
+  need(blog.root)
+  s := SITES
+  need(s["blog"] ?? "/srv")
+  b := SITES["blog"]
+  if b != nil {
+    need(b)
+  }
+}
+
+site :: service(manual) {
+  work_dir SITES["web-ui"] // error: expected str, found str? // note: setting "work_dir" takes a str
+  on_run proc(run: afkd.Run) {
+    $ echo #{SITES["blog"] ?? ""}
+  }
+}

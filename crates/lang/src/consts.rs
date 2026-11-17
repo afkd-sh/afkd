@@ -1271,17 +1271,10 @@ impl<'p> Resolver<'p, '_> {
 
     /// Evaluates `expr`; `None` is an error, reported already or the checker's.
     fn eval(&mut self, cx: Cx, expr: &'p Expr) -> Option<Value> {
-        self.eval_nil_ok(cx, expr, false)
-    }
-
-    /// Evaluates `expr`, the direct left side of `??` (§6.4) when `nil_ok`: there a
-    /// missing literal key is `nil` rather than an error, whose `??` the checker reports
-    /// as never nil.
-    fn eval_nil_ok(&mut self, cx: Cx, expr: &'p Expr, nil_ok: bool) -> Option<Value> {
         match &expr.kind {
-            ExprKind::Paren(inner) => self.eval_nil_ok(cx, inner, nil_ok),
-            ExprKind::Field { .. } => self.eval_chain(cx, expr, nil_ok),
-            ExprKind::Index { base, index } => self.eval_index(cx, expr.span, base, index, nil_ok),
+            ExprKind::Paren(inner) => self.eval(cx, inner),
+            ExprKind::Field { .. } => self.eval_chain(cx, expr),
+            ExprKind::Index { base, index } => self.eval_index(cx, expr.span, base, index),
             ExprKind::Binary {
                 op: BinaryOp::Coalesce,
                 lhs,
@@ -1289,8 +1282,7 @@ impl<'p> Resolver<'p, '_> {
                 ..
             } => {
                 // Both sides are evaluated, so every name in them resolves.
-                let left = self.eval_nil_ok(cx, lhs, true);
-                let right = self.eval_nil_ok(cx, rhs, nil_ok);
+                let (left, right) = (self.eval(cx, lhs), self.eval(cx, rhs));
                 Some(coalesced(left?, right?))
             }
             _ => self.eval_value(cx, expr),
@@ -1343,7 +1335,7 @@ impl<'p> Resolver<'p, '_> {
                 self.op_result(cx, span, apply_binary(*op, lhs?, rhs?))
             }
             ExprKind::Paren(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
-                self.eval_nil_ok(cx, expr, false)
+                self.eval(cx, expr)
             }
             ExprKind::Call { callee, args } if self.is_std(cx, callee, "env", "get") => {
                 self.env_get(cx, args)
@@ -1906,7 +1898,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// A field chain, `a.b.c` (§6.5): a package's member or a constant map's key.
-    fn eval_chain(&mut self, cx: Cx, expr: &'p Expr, nil_ok: bool) -> Option<Value> {
+    fn eval_chain(&mut self, cx: Cx, expr: &'p Expr) -> Option<Value> {
         let (root, members) = flatten(expr);
         let member = members[0].0;
         let through = |m: &Member| Span::new(root.span.start, member_span(m).end);
@@ -2040,7 +2032,6 @@ impl<'p> Resolver<'p, '_> {
         let constant = root.literal_path_root().is_some();
         let mut value = value;
         for (i, &(member, base_span)) in members.iter().enumerate().skip(used) {
-            let last = i + 1 == members.len();
             let mut entries = match value {
                 Value::Map(entries) => entries,
                 // A struct's missing field is the checker's, and a std error's (§5.4).
@@ -2059,8 +2050,8 @@ impl<'p> Resolver<'p, '_> {
             let key = member_key(member);
             value = match entries.remove(&key) {
                 Some(value) => value,
-                // Off a value that is not a constant the key is the checker's `V?`.
-                None if !constant || (nil_ok && last) => return Some(Value::Nil),
+                // Off a value that is not a constant the key is read as in a run.
+                None if !constant => return Some(Value::Nil),
                 None => {
                     let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
                     // The root is shown without the parentheses around it, as a part
@@ -2079,14 +2070,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// `base[index]` (§6.5): a list item or a map entry.
-    fn eval_index(
-        &mut self,
-        cx: Cx,
-        span: Span,
-        base: &'p Expr,
-        index: &'p Expr,
-        nil_ok: bool,
-    ) -> Option<Value> {
+    fn eval_index(&mut self, cx: Cx, span: Span, base: &'p Expr, index: &'p Expr) -> Option<Value> {
         if let ExprKind::Name(name) = &base.kind {
             let target = if name == "_" {
                 None
@@ -2134,12 +2118,9 @@ impl<'p> Resolver<'p, '_> {
             }
             (Some(Value::Map(mut entries)), Some(Value::Str(key))) => match entries.remove(&key) {
                 Some(value) => Some(value),
-                // A computed key, or one off a value that is not a constant, is the
-                // checker's `V?`.
-                None if nil_ok
-                    || base.literal_path_root().is_none()
-                    || index.literal_key().is_none() =>
-                {
+                // A computed key, or one off a value that is not a constant, reads `nil`,
+                // as in a run.
+                None if base.literal_path_root().is_none() || index.literal_key().is_none() => {
                     Some(Value::Nil)
                 }
                 None => {

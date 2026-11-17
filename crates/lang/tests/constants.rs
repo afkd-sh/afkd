@@ -58,7 +58,7 @@ NOTES  :: notes.TRIAGE
 UNSET  :: env.get("HOOK_UNSET") ?? "dev-hook"
 EMPTY  :: (env.get("HOOK_EMPTY")) ?? "dev-hook"
 SET    :: env.get("HOOK_SET") ?? "dev-hook"
-KEY    :: SITES["shop"] ?? { dir: "/srv/shop", port: 1 }
+KEY    :: SITES["blog"] ?? { dir: "/srv/shop", port: 1 }
 "##,
         ),
         (
@@ -81,7 +81,7 @@ BLOG [BLOG] = "/srv/blog"
 CHECKS [CHECKS] = true
 EMPTY [EMPTY] = ""
 EQ [EQ] = [ true, true, true ]
-KEY [KEY] = { dir: "/srv/shop", port: 1 }
+KEY [KEY] = { dir: "/srv/blog", port: 8080 }
 LAST [LAST] = 3
 LIST [LIST] = [ 1, 2, 3 ]
 LONG [LONG] = 90m
@@ -288,15 +288,15 @@ N :: why()
 }
 
 #[test]
-fn a_parenthesized_constant_read_is_plain_in_a_constant() {
-    // `DIR` and `WEB` are plain strings, as `SITES["blog"]["dir"]` is, so they pass where a
-    // `str` is expected.
+fn a_parenthesized_constant_read_folds_in_a_constant() {
+    // A parenthesized read off a constant is a `str?`, as every map read is, so each takes a
+    // fallback, and folds at load to the key's value.
     let dir = config_dir(&[(
         "daemon.afk",
         r#"
-SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
-DIR :: (SITES)["blog"]["dir"]
-WEB :: ((SITES))["web-ui"]["dir"]
+SITES :: { blog: "/srv/日本 blog", "web-ui": "/srv/ui" }
+DIR :: (SITES)["blog"] ?? "none"
+WEB :: ((SITES))[("web-ui")] ?? "none"
 
 need :: proc(s: str) {
   $ echo #{s}
@@ -312,7 +312,7 @@ go :: proc() {
     assert_text(
         &evaluated(dir.path(), &[], &[], "main"),
         r#"DIR [DIR] = "/srv/日本 blog"
-SITES [SITES] = { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+SITES [SITES] = { blog: "/srv/日本 blog", "web-ui": "/srv/ui" }
 WEB [WEB] = "/srv/ui"
 go [go] = -
 need [need] = -
@@ -350,7 +350,7 @@ WRAPPED [WRAPPED] = "[] 挨拶 ✓"
 #[test]
 fn a_computed_key_may_be_nil_in_a_constant() {
     // A computed key reads `nil` when it is missing. A literal one is checked at load:
-    // `constants/a_literal_key_is_never_nil_and_a_computed_one_may_be`.
+    // `constants/a_missing_literal_key_is_a_load_error_beside_a_fallback`.
     let dir = config_dir(&[(
         "daemon.afk",
         r#"
