@@ -51,7 +51,7 @@ use crate::tool::{ToolDef, TOOLS};
 use crate::types::{
     agent_field, agent_fields, article, builtin_field, failure_field, kind_text, show_types,
     type_vars, with_article as a, worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence,
-    ProcParam, ProcSig, SigParam, Signature, Type, AGENT_TYPES, EFFORT_TYPE, INTERPOLATES_HINT,
+    ProcParam, ProcSig, SigParam, Signature, Type, AGENT_TYPES, INTERPOLATES_HINT,
 };
 
 use generic::{type_param_hint, Reading};
@@ -4722,8 +4722,8 @@ impl<'a> Checker<'a> {
 
     /// Each enum with `member` that `file` sees, as the file writes it, with the member as
     /// a hint writes it built, `failed(…, …)`: its package's, bare, those of the packages it
-    /// imports, qualified, and an imported agent package's `Effort` under the name the file
-    /// binds it (§9.2).
+    /// imports, qualified, and an imported std package's enums, an agent package's `Effort`
+    /// (§9.2) and `time.Weekday` (§14.8), under the name the file binds it.
     fn enums_with(&self, file: FileId, member: &str) -> Vec<(String, String)> {
         let resolved = self.resolved;
         let mut packages: Vec<(&str, String)> = Vec::new();
@@ -4756,10 +4756,12 @@ impl<'a> Checker<'a> {
                 let Some(package) = scope.std.bound(bound) else {
                     continue;
                 };
-                let has = collection::std_enum(package.binds(), EFFORT_TYPE, scope.std.agents())
-                    .is_some_and(|ty| matches!(ty, Type::Enum(e) if e.has(member)));
-                if has {
-                    found.push((format!("{bound}.{EFFORT_TYPE}"), member.to_owned()));
+                for ty in package.types() {
+                    let has = collection::std_enum(package.binds(), ty, scope.std.agents())
+                        .is_some_and(|enum_ty| matches!(enum_ty, Type::Enum(e) if e.has(member)));
+                    if has {
+                        found.push((format!("{bound}.{ty}"), member.to_owned()));
+                    }
                 }
             }
             // An imported provider's enums, under the name the file binds it (§16.3).

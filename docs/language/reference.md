@@ -693,7 +693,7 @@ release :: service(kanban) {
 
 - `an enum declares at least one member`. Hint: ``write its members: `Name :: enum { a, b }` ``.
 - `member "<member>" is declared twice`, with a note at the first. Hint: `delete one`.
-- `cannot tell which enum .<member> belongs to`. Hint: `write it in full: Target.staging`, or, when several enums have the member, `write it in full, as in Http.get or Method.get`. For a local, `t := .staging`, the hint writes the local with its type: `write t: Target = .staging`, or `write it with its enum, as in y: Http = .get or y: Method = .get`. An agent package's `Effort` counts among the enums, so `effort := .high` is `write effort: claude.Effort = .high`.
+- `cannot tell which enum .<member> belongs to`. Hint: `write it in full: Target.staging`, or, when several enums have the member, `write it in full, as in Http.get or Method.get`. For a local, `t := .staging`, the hint writes the local with its type: `write t: Target = .staging`, or `write it with its enum, as in y: Http = .get or y: Method = .get`. A std package's enums count among them, an agent package's `Effort` and `time.Weekday`, so `effort := .high` is `write effort: claude.Effort = .high` and `day := .fri` is `write day: time.Weekday = .fri`.
 - `<Enum> has no member "<member>"`. Hint: `did you mean Target.staging?`, or `its members are Target.staging and Target.production`, for a member written in full; for a bare `.member` they are `did you mean .staging?` and `its members are .staging and .production`.
 - `expected Target, found str`, for a string where the enum goes. Hint: `write .staging`.
 - `expected str, found Target`. Hint: `interpolate it: "#{t}"`.
@@ -919,7 +919,7 @@ run_all :: proc(dir: str, on_fail: proc(name: str)? = nil) {
 
 ### 2.8 Runtime and agent types
 
-The runtime's own values have types in `import "afkd"`, a webhook's request in `import "svc:webhook"`, a moment in time in `import "std:time"`, an answer to a request in `import "std:net"`, and each compiled-in agent kind's in its agent package, `import "ai:claude"` and `import "ai:codex"`.
+The runtime's own values have types in `import "afkd"`, a webhook's request in `import "svc:webhook"`, a moment in time and a day of the week in `import "std:time"`, an answer to a request in `import "std:net"`, and each compiled-in agent kind's in its agent package, `import "ai:claude"` and `import "ai:codex"`.
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -933,6 +933,7 @@ The runtime's own values have types in `import "afkd"`, a webhook's request in `
 | `afkd.Scope` | none | a withable, valid only directly after `with` (§4.12) |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `time.Time` | none | `time.now`, `time.from_unix`, `time.today`, `time.add` and `time.parse` (§14.8) |
+| `time.Weekday` | none | `time.weekday`, the enum of `mon` to `sun` a `daily` or `hourly` service's `day` takes (§11.3): `time.Weekday.fri`, or `.fri` where the type is known |
 | `net.Http_Response` | `status`, `headers`, `body` | `net.http_get`, `net.http_post` and `net.http_request` (§14.17) |
 | `fs.Stat` | `size`, `modified`, `is_file`, `is_dir`, `is_link` | `fs.stat` (§14.3) |
 | `claude.Agent`, `claude.Session` | `cost`, `turns`, `duration` | a reference to a claude agent, and `claude.session` (§7.5) |
@@ -978,6 +979,7 @@ The other rules:
 - There is no subtyping: a `codex.Agent` does not fit a `claude.Agent`, nor a `codex.Session` a `claude.Session`, nor a `codex.Effort` a `claude.Effort`. There is no kind-neutral agent type, so a parameter that takes an agent names its kind.
 - An `afkd.Daemon` is a handle, as a session is (§7.5): copies name one daemon, two are `==` when they were named alike, and it does not interpolate. Its password shows in no message, trace or log.
 - `claude.Effort` and `codex.Effort` are enums (§2.4) whose members are their kind's `effort` words, so a local, a field or a parameter may hold one, `effort: claude.Effort = .high`, and pass it to the call that makes an agent (§7.2). A plugin worker kind has no `Effort`.
+- `time.Weekday` is an enum (§2.4) of `mon`, `tue`, `wed`, `thu`, `fri`, `sat` and `sun`, Monday first, so a local, a field, a parameter or a constant may hold one, `PAYDAY :: time.Weekday.fri`, set a `day` with it and compare it with `==` against what `time.weekday` reads (§14.8).
 
 <!-- validate: decl -->
 ```afk
@@ -2505,7 +2507,7 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
 - **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, an interpolated string, a list or map literal, an enum's member as code writes it, `.high` or `Stage.canary`, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
-- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs on_fail`, `priority high`, or as code writes it, `priority .high`. A key or field of a declared enum, a config's own or a plugin's, takes its member either way, `stage canary` or `stage .canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A quoted word is an error, and `afkd fmt` keeps a member as it is written.
+- **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs on_fail`, `priority high`, or as code writes it, `priority .high`. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member either way, `stage canary` or `stage .canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A quoted word is an error, and `afkd fmt` keeps a member as it is written.
 - **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`. A word among them may be written as code writes it, `events .create, .modify`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
@@ -4452,11 +4454,12 @@ inbox_sync :: service(interval) {
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `at` | `list[str]` of `"HH:MM"` times | required | when each day the service runs |
-| `day` | `list` of `mon`, `tue`, `wed`, `thu`, `fri`, `sat` and `sun` | every day | the days it runs on |
+| `day` | `list[time.Weekday]`: `mon`, `tue`, `wed`, `thu`, `fri`, `sat` and `sun` | every day | the days it runs on |
 | `timezone` | `str`, an IANA zone name | the system's | the zone `at` and `day` are read in |
 | `catch_up` | `bool` | `false` | make up one time missed while afkd was down |
 
 - `at` times are 24-hour, `"02:30"`, `"17:05"`.
+- **`day`** holds `time.Weekday` members (§14.8), written bare, `day mon, fri`, or as code writes them, `.fri` or `time.Weekday.fri`, or a constant or a call at load that gives one or a list of them (§5.3). So code compares the day it reads with the setting's own with `==`, as the second example does.
 - **`catch_up`.** Without it, a time that passes while afkd is down is skipped. With it, one missed time runs once when afkd is back, however many passed.
 - `timezone` names a zone such as `"Europe/Oslo"` or `"Asia/Tokyo"`, in any case: `"asia/tokyo"` is
   Tokyo too. A name afkd's zone database does not know is an error.
@@ -4476,10 +4479,44 @@ standup :: service(daily) {
 }
 ```
 
+Payroll runs on the day a constant names, and the timesheet sync, every weekday, reads the day and reminds on that same one:
+
+```afk
+import "std:time"
+import "svc:daily"
+import "svc:hourly"
+
+PAYDAY :: time.Weekday.fri
+
+payroll :: service(daily) {
+  at  "16:00"
+  day PAYDAY
+
+  on_run proc(run) {
+    $ ./run-payroll.sh --team 経理
+  }
+}
+
+timesheets :: service(hourly) {
+  at      ":00"
+  between "09:00", "16:00"
+  day     mon, tue, wed, thu, fri
+
+  on_run proc(run) {
+    $ ./sync-timesheets.sh
+    if time.weekday(time.now()) == PAYDAY {
+      $ ./remind-timesheets.sh --due-today
+    }
+  }
+}
+```
+
 **Errors**
 
 - `` Invalid daily setting `at`: `25:00` is not a `HH:MM` time ``, at the setting's line.
-- `day has no value "mnday"`, with the note `day takes mon, tue, wed, thu, fri, sat or sun`. Hint: `write one of its words, such as day mon`. A quoted day is `tue is a bare word here`, hint `write tue, without quotes`.
+- `day has no value "mnday"`, for `day mnday` or `day .mnday`, with the note `day takes mon, tue, wed, thu, fri, sat or sun`. Hint: `write one of its words, such as day mon`. A quoted day is `tue is a bare word here`, hint `write tue, without quotes`.
+- `expected time.Weekday, found int`, for `day [ .mon, LIMIT ]` with `LIMIT :: 3`, with the note `setting "day" takes a list[time.Weekday]`. Hint: `write one of mon, tue, wed, thu, fri, sat or sun`. A lone value of another type is `expected list[time.Weekday], found Weekday`, for `day OURS` with `OURS :: Weekday.fri` of a config's own `Weekday`, which is another enum.
+- `time.Weekday has no member "mnday"`, for `day time.Weekday.mnday`. Hint: `its members are time.Weekday.mon, time.Weekday.tue, time.Weekday.wed, time.Weekday.thu, time.Weekday.fri, time.Weekday.sat and time.Weekday.sun`.
 - `unknown name "yes"`, for `catch_up yes`. Hint: `did you mean "true"?`.
 - `unknown timezone "Europe/Olso"`. Hint: `did you mean "Europe/Oslo"?`. A name with no zone near it, `"Mars/Olympus"`, has the hint `write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone`.
 
@@ -4489,7 +4526,7 @@ standup :: service(daily) {
 | --- | --- | --- | --- |
 | `at` | `list[str]` of `":MM"` minutes | required | the minutes past each hour the service runs at |
 | `between` | `list[str]` of two `"HH:MM"` times | all day | the window of hours it runs in: from the first time, up to but not including the second |
-| `day` | `list` of weekday words | every day | as for `daily` |
+| `day` | `list[time.Weekday]` | every day | as for `daily` |
 | `timezone` | `str`, an IANA zone name | the system's | as for `daily` |
 | `catch_up` | `bool` | `false` | as for `daily` |
 
@@ -4929,7 +4966,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.list_dir`, `fs.glob`, `fs.copy`, `fs.move`, `fs.append_file`, `fs.stat`, `fs.sha256`, `fs.symlink`, `fs.temp_dir`, `fs.lock`, `fs.Stat`, `fs.Error` | §14.3, §14.13 |
 | `import "std:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.rev_parse`, `git.current_branch`, `git.is_clean`, `git.changed_files`, `git.checkout`, `git.reset`, `git.rebase`, `git.add`, `git.commit`, `git.push`, `git.clone`, `git.Error` | §14.4 |
 | `import "std:env"` | `env` | `env.get`, `env.vars` | §14.5 |
-| `import "std:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Error` | §14.8 |
+| `import "std:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.from_unix`, `time.today`, `time.add`, `time.weekday`, `time.format`, `time.parse`, `time.Time`, `time.Weekday`, `time.Error` | §14.8 |
 | `import "std:int"` | `int` | `int.from_str`, `int.to_str`, `int.Error` | §14.9 |
 | `import "std:float"` | `float` | `float.from_str`, `float.to_str`, `float.Error` | §14.9 |
 | `import "std:bool"` | `bool` | `bool.from_str`, `bool.to_str`, `bool.parse_str`, `bool.Error` | §14.9 |
@@ -6036,7 +6073,7 @@ $ echo "heavy on lab: #{on_lab}"
 | `time.from_unix(seconds: int) -> time.Time` | the time `seconds` whole seconds from 1970-01-01T00:00:00 UTC | no |
 | `time.today() -> time.Time` | the first second of today's date in the daemon's zone, its midnight | no |
 | `time.add(t: time.Time, d: duration) -> time.Time` | `t` moved by `d`, back when `d` is negative | no |
-| `time.weekday(t: time.Time) -> int` | `t`'s day of the week in the daemon's zone, Monday 1 to Sunday 7 | no |
+| `time.weekday(t: time.Time) -> time.Weekday` | `t`'s day of the week in the daemon's zone, `mon` to `sun` | no |
 | `time.format(t: time.Time, layout: str) -> str` | `t` written by the strftime `layout` in the daemon's zone | no |
 | `time.parse(text: str, layout: str) -> result[time.Time, time.Error]` | the time `text` names when read by the strftime `layout`; or the error of why it names none | no |
 
@@ -6049,7 +6086,7 @@ $ echo "heavy on lab: #{on_lab}"
 - **The zone** of `time.format`, `time.today` and `time.weekday` is the daemon's local zone, which `TZ` sets, and so is `time.parse`'s when the text gives no offset or zone of its own.
 - **`time.add`** moves the wall reading by `d`'s whole seconds, rounded down, so `time.add(t, 1500ms)` moves `time.to_unix(t)` on by 1 and `time.add(t, -500ms)` back by 1. It moves a monotonic reading by `d` exactly. A day is `24h` of elapsed time, so on the day summer time starts or ends, `time.add(time.today(), 24h)` is 01:00 or 23:00.
 - **`time.today`** is the first second of today's date: its midnight, or, where a change of offset skips midnight, the first second after it.
-- **`time.weekday`** counts as ISO 8601 does: Monday is 1 and Sunday is 7.
+- **`time.weekday`** gives a `time.Weekday` (§2.8), Monday first as ISO 8601 counts, the enum a `daily` or `hourly` service's `day` takes, so `time.weekday(time.now()) == PAYDAY` compares with a setting's day (§11.3). It is not ordered, so the weekend is `day == .sat || day == .sun`; `#{day}` writes `sat`, and `time.format(t, "%u")` gives the number, Monday 1.
 - **A layout** is strftime's, as `date +FORMAT` writes it, and every other character in it is written as it is. `%-d` and the like drop a number's padding. `%c`, `%x`, `%X` and `%r` are the POSIX locale's, `Fri Oct  9 15:16:05 2026`, and the names are English. The full set is that of the Rust crate `jiff`'s strftime. A `%` that names no conversion is written as it is: `time.format(t, "%Y %Ö")` is `2026 %Ö`. So `time.format` cannot fail. The common conversions, for Friday 2026-10-09 15:16:05 in a zone at `+02:00`:
 
   | Conversion | Writes | Conversion | Writes |
@@ -6065,7 +6102,7 @@ $ echo "heavy on lab: #{on_lab}"
   | `%A` | `Friday` | `%:z` | `+02:00` |
   | `%b` | `Oct` | `%Z` | `CEST`, the zone's abbreviation |
   | `%B` | `October` | `%Q` | `Europe/Oslo`, the zone's name |
-  | `%u` | `5`, as `time.weekday` gives | `%%` | `%` |
+  | `%u` | `5`, Monday 1 to Sunday 7 | `%%` | `%` |
 
 - **`time.parse`** reads `text`, the whitespace around it trimmed, as strptime does, and the whole of it must match `layout`. The layout must give a date. A time of day left out is midnight, and fractions of a second are dropped. The text's place in time is the `%s` or the offset (`%z`, `%:z`) it gives, else the zone `%Q` reads, else the daemon's zone, where a local time a change of offset skips moves on by the gap and one it repeats is the earlier of the two.
 - **A parse's error** has one field, its `message`: `cannot read "<text>" as "<layout>": <why>`, the text as it was given and the layout each quoted as a string literal writes them, and `<why>` the parser's own reason, such as `strptime parsing failed: %F failed: %m failed: failed to parse month number: parameter 'month' is not in the required range of 1..=12`. It is the `.err` of `time.parse`'s result, read with `match`, and `??` gives the time or a fallback (§4.13).
@@ -6108,7 +6145,8 @@ import "std:time"
 
 main :: proc(args: list[str]) {
   now := time.now()
-  if time.weekday(now) >= 6 {
+  day := time.weekday(now)
+  if day == .sat || day == .sun {
     $ echo no releases at the weekend — 週末 ✓
     return
   }
@@ -6145,6 +6183,10 @@ main :: proc(args: list[str]) {
 - `expected duration, found int`, for `time.add(t, 5)`. Note: `parameter d of time.add takes a duration`.
 - `expected time.Time, found result[time.Time, time.Error]`, for `time.parse(…)` where a time is expected, and `time.parse(…) gives one result[time.Time, time.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match time.parse(…) { .ok(t) => …; .err(err) => … }`, with the call as written.
 - `result[time.Time, time.Error] values cannot be compared`, for `time.parse(…) == nil` (§2.13).
+- `cannot compare time.Weekday with int`, for `time.weekday(t) >= 6`. Hint: `compare values of one type`.
+- `cannot order time.Weekday`, for `time.weekday(t) < time.weekday(u)`. Hint: `enum values are not ordered: compare them with == or !=`.
+- `expected int, found time.Weekday`, for `s: int = time.weekday(t)`, with a note at the local.
+- `time.Weekday is a type, not a value`, for `v := time.Weekday`. Hint: `write it where a type goes, as in p: time.Weekday`.
 - `time.Time has no field "year"`. Hint: `a field is read off a struct, a handle, a map or an afkd value`.
 - `time.Error has no field "path"`. Hint: `its fields are message`.
 - `cannot apply + to time.Time and duration`. Hint: `+ takes two ints, two floats, two durations, two strings or two lists`.

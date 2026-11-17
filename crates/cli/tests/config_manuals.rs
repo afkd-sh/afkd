@@ -521,6 +521,7 @@ fn language_words() -> BTreeSet<String> {
     fn walk(ty: &ValueType, into: &mut BTreeSet<String>) {
         match ty {
             ValueType::Enum(words) => into.extend(words.iter().cloned()),
+            ValueType::DeclaredEnum(e) => into.extend(e.members.iter().cloned()),
             ValueType::Or(base, words) => {
                 into.extend(words.iter().cloned());
                 walk(base, into);

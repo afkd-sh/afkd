@@ -23,6 +23,8 @@ enum StdTy {
     Duration,
     /// `time.Time`
     Time,
+    /// `time.Weekday`
+    Weekday,
     /// `map[str, str]`
     Env,
     Sandbox,
@@ -155,6 +157,7 @@ impl StdTy {
             Self::Str | Self::ServiceName | Self::LaneName => Type::String,
             Self::Duration => Type::Duration,
             Self::Time => Type::Time,
+            Self::Weekday => Type::weekday(),
             Self::Env => Type::Map(Box::new(Type::String), Box::new(Type::String)),
             Self::Sandbox => Type::Sandbox,
             Self::Queue => Type::Queue,
@@ -1175,8 +1178,8 @@ static FUNCTIONS: &[StdFn] = &[
         Some("time"),
         "weekday",
         &[pos("t", StdTy::Time)],
-        Some(StdTy::Int),
-        "`t`'s day of the week in the daemon's zone, Monday 1 to Sunday 7",
+        Some(StdTy::Weekday),
+        "`t`'s day of the week in the daemon's zone, `mon` to `sun`",
     ),
     fun(
         Some("time"),
@@ -3116,7 +3119,7 @@ mod tests {
                 &[t, param("d", &Type::Duration)][..],
                 &[Type::Time][..],
             ),
-            ("weekday", &[t][..], &[Type::Int][..]),
+            ("weekday", &[t][..], &[Type::weekday()][..]),
             ("format", &[t, layout][..], &[Type::String][..]),
             (
                 "parse",

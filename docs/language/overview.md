@@ -2116,7 +2116,7 @@ Full rules: [`interval`](../lang-v2.md#131-interval).
 
 ### `daily`
 
-`at` lists wall-clock times, `day` limits them to weekdays, and `timezone` takes an IANA zone name, the system's own by default. A time that passed while nothing ran is skipped, not replayed, unless `catch_up` is set.
+`at` lists wall-clock times, `day` limits them to days of the week, `time.Weekday`'s `mon` to `sun`, the enum `time.weekday` reads in code, and `timezone` takes an IANA zone name, the system's own by default. A time that passed while nothing ran is skipped, not replayed, unless `catch_up` is set.
 
 ```afk
 import "svc:daily"

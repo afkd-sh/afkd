@@ -111,7 +111,7 @@ pub use tool::{Tool, ToolDef};
 pub use triggers::{
     daily_config, fswatch_config, hourly_config, monthly_config, webhook_config, DailyConfig,
     DayTargetToken, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
-    WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS,
+    WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS, WEEKDAY_TOKENS,
 };
 
 pub mod agent;

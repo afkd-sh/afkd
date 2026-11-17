@@ -1,0 +1,44 @@
+// case: fail
+// spec: 13.2, 13.3, 14.8, 5.2
+// A `daily` or `hourly` service's `day` takes only `time.Weekday`'s members: a config's own
+// enum of the same members is another type, and an int is no weekday, each the mismatch any
+// typed setting gives, hinted with the members. A dotted word that is no member is the error
+// its bare word gives, and a member in full that the enum lacks is the enum's error.
+import "afkd"; import "std:time"; import "svc:daily"; import "svc:hourly"
+
+Weekday :: enum { mon, tue, wed, thu, fri, sat, sun }
+
+OURS  :: Weekday.fri
+LIMIT :: 3
+
+payroll :: service(daily) {
+  at  "16:00"
+  day OURS // error: expected list[time.Weekday], found Weekday // note: setting "day" takes a list[time.Weekday] // note: "OURS" is a Weekday, declared here (daemon.afk:11)
+  on_run proc(run: afkd.Run) {
+    $ ./run-payroll.sh --team 経理
+  }
+}
+
+timesheets :: service(hourly) {
+  at  ":00"
+  day [ .mon, LIMIT ] // error: expected time.Weekday, found int // note: setting "day" takes a list[time.Weekday] // note: "LIMIT" is an int, declared here (daemon.afk:12) // hint: write one of mon, tue, wed, thu, fri, sat or sun
+  on_run proc(run: afkd.Run) {
+    $ ./sync-timesheets.sh
+  }
+}
+
+standup :: service(daily) {
+  at  "09:15"
+  day .mnday // error: day has no value "mnday" // hint: write one of its words, such as day mon // note: day takes mon, tue, wed, thu, fri, sat or sun
+  on_run proc(run: afkd.Run) {
+    $ echo "standup — 朝会"
+  }
+}
+
+review :: service(daily) {
+  at  "14:00"
+  day [ time.Weekday.mnday ] // error: time.Weekday has no member "mnday" // hint: its members are time.Weekday.mon, time.Weekday.tue, time.Weekday.wed, time.Weekday.thu, time.Weekday.fri, time.Weekday.sat and time.Weekday.sun
+  on_run proc(run: afkd.Run) {
+    $ echo "review — レビュー"
+  }
+}

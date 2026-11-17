@@ -23,7 +23,7 @@ use afkd_lang::schema::{
     hook_params, run_params, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
     PluginSchema, Schema, Schemas, SlotSig, Timing, ValueType,
 };
-use afkd_lang::types::Type;
+use afkd_lang::types::{EnumType, Type};
 use afkd_lang::{
     CheckOptions, Config, InstalledPlugin, LoadOptions, PluginShape, Queue, QueuePriority,
     ResolveOptions, Secrets, Value,
@@ -8167,12 +8167,53 @@ $ echo #{d} #{time.to_unix(d)} #{time.format(d, "%F")}"#,
         h.commands.seen(),
         [
             "echo '@5' '5' '%A %-d — 日本 ✓@5' '@5'",
-            "echo '4' '3' '5'",
+            "echo 'thu' 'wed' 'fri'",
             "echo '@1791504000' '1791504000' '%F@1791504000'",
         ]
     );
     let kinds: Vec<NodeKind> = h.opened().into_iter().map(|(.., kind, _)| kind).collect();
     assert_eq!(kinds, [NodeKind::Cmd; 3], "a time call opens no node");
+}
+
+#[test]
+fn time_weekday_gives_the_members_of_time_weekday() {
+    // The fake calendar's 1970-01-01 is a Thursday and its now a Friday. A day read is its
+    // `time.Weekday` member, written as its name, which `==` and `!=` compare with a member
+    // and a member in full.
+    let h = Harness::new(
+        r"for k in 0..<7 {
+  $ echo #{time.weekday(time.from_unix(k * 86400))}
+}
+now := time.weekday(time.now())
+$ echo #{now == .fri} #{now == time.Weekday.thu} #{now != .sat} #{now}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let seen = h.commands.seen();
+    assert_eq!(
+        seen,
+        [
+            "echo 'thu'",
+            "echo 'fri'",
+            "echo 'sat'",
+            "echo 'sun'",
+            "echo 'mon'",
+            "echo 'tue'",
+            "echo 'wed'",
+            "echo 'true' 'false' 'true' 'fri'",
+        ]
+    );
+    let mut week: Vec<&str> = seen[..7]
+        .iter()
+        .map(|line| line.trim_start_matches("echo '").trim_end_matches('\''))
+        .collect();
+    week.sort_unstable();
+    let mut members = EnumType::weekday().members;
+    members.sort_unstable();
+    assert_eq!(
+        week, members,
+        "a week of days gives each member of the checker's time.Weekday once"
+    );
 }
 
 /// A proc showing what `time.parse` gives: the time its `.ok` holds, or `Err:` and its error's

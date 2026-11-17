@@ -7,7 +7,8 @@
 //! Scope: a `daily` wall-clock trigger, run deterministically via the `AFKD_FAKE_NOW`
 //! now-override seam so no real wall time passes, on a plain day and across a
 //! spring-forward; `daily` and `hourly` running only on the
-//! weekdays their `day` names; and a config that confines only through
+//! weekdays their `day` names; a weekday read in code compared with the `time.Weekday`
+//! constant a `day` is set to; and a config that confines only through
 //! `with sandbox(…)` — nested under `with env.vars`/`with git.worktree`/`parallel`, two proc
 //! levels down, wrapped in a `for` loop, and as `parallel`'s branches — still getting a
 //! confinement backend through the whole binary.
@@ -160,6 +161,67 @@ hourly_thu :: service(hourly) {
             "a `day thu` service ran on a Wednesday: {name}"
         );
     }
+}
+
+/// A weekday read in code is the `time.Weekday` a `day` setting names, through the whole
+/// binary. The daemon's zone is UTC and the fake now `2026-06-24T12:59:59Z`, a Wednesday one
+/// second before the `13:00` and `:00` boundaries. The `daily` service's `day` is the constant
+/// `MIDWEEK`, so it runs, and its code compares the day `time.weekday` reads with that same
+/// constant, a member and a member in full. The `hourly` one is set to `time.Weekday.thu` and
+/// waits for Thursday; the sentinel writer sleeps a second first, so had it fired on that
+/// tick, its file would be there.
+#[test]
+fn a_weekday_read_in_code_is_the_day_its_setting_names() {
+    let dir = dir_with_config(
+        r#"import "afkd"; import "std:time"; import "svc:daily"; import "svc:hourly"
+
+MIDWEEK :: time.Weekday.wed
+
+payroll :: service(daily) {
+  at       "13:00"
+  day      MIDWEEK
+  timezone "UTC"
+
+  on_run proc(run: afkd.Run) {
+    match sh("test ! -f done.marker") {
+      .ok(_) => {
+        today := time.weekday(time.now())
+        $ echo #{today} #{today == MIDWEEK} #{today == .wed} #{today != time.Weekday.thu} 水曜 ✓ > result.txt
+        $ sleep 1
+        $ touch done.marker
+      }
+      .err(_) => { }
+    }
+  }
+}
+
+timesheets :: service(hourly) {
+  at       ":00"
+  day      time.Weekday.thu
+  timezone "UTC"
+
+  on_run proc(run: afkd.Run) {
+    $ echo 木曜 ✗ > thu.txt
+  }
+}
+"#,
+    );
+
+    let out = run_observing_with_env(
+        dir.path(),
+        &[("TZ", "UTC0"), ("AFKD_FAKE_NOW", "2026-06-24T12:59:59Z")],
+        DONE,
+    );
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "result.txt"),
+        "wed true true true 水曜 ✓"
+    );
+    assert!(
+        !dir.path().join("thu.txt").exists(),
+        "a service set to time.Weekday.thu ran on a Wednesday"
+    );
 }
 
 /// A **4-level** nest, `with env.vars > with git.worktree("HEAD") > with

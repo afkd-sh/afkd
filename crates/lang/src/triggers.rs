@@ -20,9 +20,9 @@ pub const FSWATCH_DURATION_KEYS: &[&str] = &["debounce"];
 /// The `events` flag-list tokens.
 pub(crate) const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
 
-/// The `day` flag-list tokens of `daily` and `hourly`, Monday first: the index is the
-/// weekday's ordinal.
-pub(crate) const WEEKDAY_TOKENS: &[&str] = &["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+/// The members of `time.Weekday`, Monday first, which `daily`'s and `hourly`'s `day` takes
+/// and `time.weekday` returns (§14.8): the index is the weekday's Monday-first ordinal.
+pub const WEEKDAY_TOKENS: &[&str] = &["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 /// The class words a `monthly` ordinal's second half accepts beside a named weekday.
 /// Not in [`WEEKDAY_TOKENS`], so `daily { day weekday }` stays a fault.

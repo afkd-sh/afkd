@@ -25,6 +25,7 @@ use afkd_lang::stdcore::num::{parse_bool, parse_flag, parse_float, parse_int};
 use afkd_lang::stdcore::{self, path, str};
 use afkd_lang::{
     csv, fold_name, re, Float, LifecycleAction, Queue, ReplyShape, MAX_QUEUE_CAPACITY,
+    WEEKDAY_TOKENS,
 };
 
 use super::frame::Frame;
@@ -604,7 +605,10 @@ impl Evaluator<'_, '_> {
                 let [t] = self.bind(frame, args, ["t"], ctx)?;
                 let t = time(frame, t, "time.weekday's time")?;
                 let weekday = self.seams.unix.weekday(t.unix);
-                Ok(Val::Int(i64::from(weekday.index()) + 1))
+                // Give the `time.Weekday` member, whose value is its name.
+                Ok(Val::Str(
+                    WEEKDAY_TOKENS[usize::from(weekday.index())].to_owned(),
+                ))
             }
             (Some("time"), "format") => {
                 let [t, layout] = self.bind(frame, args, ["t", "layout"], ctx)?;

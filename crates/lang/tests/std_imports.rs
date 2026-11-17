@@ -505,8 +505,8 @@ fn time_sleep_is_std_time() {
 }
 
 /// A service that reads the clock and the calendar with `std:time` beside procs that take
-/// a time and a `time.Error?`, the file's std imports `imports` and the package read off
-/// `ns`.
+/// a time, a `time.Error?` and a `time.Weekday`, the file's std imports `imports` and the
+/// package read off `ns`.
 fn stopwatch(imports: &str, ns: &str) -> String {
     format!(
         r##"import "afkd"; import "svc:manual"{imports}
@@ -518,6 +518,10 @@ later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
 why :: proc(err: {ns}.Error?) -> str {{
   if err == nil {{ return "" }}
   return err.message
+}}
+
+weekend :: proc(day: {ns}.Weekday) -> bool {{
+  return day == .sat || day == .sun
 }}
 
 stopwatch :: service(manual) {{
@@ -532,7 +536,7 @@ stopwatch :: service(manual) {{
     stamp := {ns}.format(then, "%y%m%d_%H%M — 日本 ✓")
     read := {ns}.parse(stamp, "%y%m%d_%H%M — 日本 ✓")
     match read {{
-      .ok(t) => $ echo "開始 — #{{start}} ✓ #{{took}} #{{unix}} #{{later(start, t)}} #{{weekday}}"
+      .ok(t) => $ echo "開始 — #{{start}} ✓ #{{took}} #{{unix}} #{{later(start, t)}} #{{weekday}} #{{weekday == {ns}.Weekday.sat}} #{{weekend(weekday)}}"
       .err(err) => $ echo "#{{why(err)}}"
     }}
   }}
@@ -543,8 +547,8 @@ stopwatch :: service(manual) {{
 
 #[test]
 fn time_reads_are_std_time() {
-    // `time`'s calls, `time.Time` and `time.Error` are `std:time`'s (§14.8), read off the
-    // name the file binds. Without the import they are an error:
+    // `time`'s calls, `time.Time`, `time.Weekday` and `time.Error` are `std:time`'s (§14.8),
+    // read off the name the file binds. Without the import they are an error:
     // `packages/time_now_without_its_import`.
     let reads = [
         (Some("time"), "now"),

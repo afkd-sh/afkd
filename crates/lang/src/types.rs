@@ -13,6 +13,7 @@ use crate::ast::{self, TypeKind};
 use crate::diag::Span;
 use crate::naming::Case;
 use crate::package::{leaf, FileId};
+use crate::triggers::WEEKDAY_TOKENS;
 
 /// A checked type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,6 +217,13 @@ impl Type {
             members: members.iter().map(ToString::to_string).collect(),
             carries: false,
         })))
+    }
+
+    /// The day of the week, `std:time`'s enum (§14.8): what `time.Weekday` names,
+    /// `time.weekday` returns and `daily`'s and `hourly`'s `day` takes.
+    #[must_use]
+    pub fn weekday() -> Self {
+        Self::Enum(Arc::new(EnumType::weekday()))
     }
 
     /// `T?`: `ty` or `nil`. An optional or `Unknown` is returned as it is.
@@ -1035,7 +1043,8 @@ impl fmt::Display for ErrorOf {
 /// An enum's name and members (§5.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumType {
-    /// A user enum's package and name; `None` for afkd's or a plugin's set of words.
+    /// A named enum's package and name: a config's own, a plugin's, an agent package's
+    /// `Effort` or `time.Weekday`; `None` for afkd's or a plugin's set of words.
     pub name: Option<(String, String)>,
     /// For a local one (§4.4), its file and the start of its name, so two of one name
     /// are two types.
@@ -1049,6 +1058,19 @@ pub struct EnumType {
 }
 
 impl EnumType {
+    /// `time.Weekday` (§14.8): `std:time`'s enum of [`WEEKDAY_TOKENS`], Monday first, whose
+    /// members carry nothing. Its package is the import path, which no config package can
+    /// be, so it is never a config's own `Weekday`.
+    #[must_use]
+    pub fn weekday() -> Self {
+        Self {
+            name: Some(("std:time".to_owned(), "time.Weekday".to_owned())),
+            local: None,
+            members: WEEKDAY_TOKENS.iter().map(ToString::to_string).collect(),
+            carries: false,
+        }
+    }
+
     /// Whether `member` is one of its members.
     #[must_use]
     pub fn has(&self, member: &str) -> bool {
@@ -1552,6 +1574,29 @@ mod tests {
             assert!(ty.comparable() && ty.interpolates(), "{ty}");
             assert!(!ty.ordered() && !ty.is_string(), "{ty}");
         }
+    }
+
+    #[test]
+    fn weekday_is_std_times_enum_of_the_day_words() {
+        let weekday = Type::weekday();
+        assert_eq!(weekday.to_string(), "time.Weekday");
+        let Type::Enum(e) = &weekday else {
+            panic!("time.Weekday is an enum: {weekday:?}");
+        };
+        assert_eq!(
+            e.members, WEEKDAY_TOKENS,
+            "its members are the day words, Monday first"
+        );
+        assert!(!e.carries, "no member carries a value");
+        assert!(weekday.fits(&Type::weekday()), "it fits itself");
+        assert!(
+            weekday.comparable() && weekday.interpolates() && !weekday.ordered(),
+            "it compares with == and interpolates, as every enum does, but is not ordered"
+        );
+        // A config's own enum of the same members is another type.
+        let own = user_enum("main", "Weekday", WEEKDAY_TOKENS);
+        assert!(!weekday.fits(&own) && !own.fits(&weekday));
+        assert!(!weekday.fits(&Type::String) && !weekday.fits(&Type::Int));
     }
 
     #[test]

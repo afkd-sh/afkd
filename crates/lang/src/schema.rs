@@ -171,9 +171,9 @@ pub enum ValueType {
     /// reported: it takes whatever it is set to, walked for its own consistency only,
     /// and is never missing.
     Unread,
-    /// A member of an enum a config or a plugin declares (§5.2, §16.3): in a setting the bare
-    /// word or any value of the enum as code writes it, `.member` in code, its name as a JSON
-    /// string on the wire.
+    /// A member of an enum a config, a plugin or a std package declares (§5.2, §16.3, §14.8),
+    /// such as `time.Weekday`: in a setting the bare word or any value of the enum as code
+    /// writes it, `.member` in code, its name as a JSON string on the wire.
     DeclaredEnum(Arc<EnumType>),
     /// A value of a struct a plugin declares (§16.3): a literal or a constant of it in code
     /// and in a setting, an object holding every field on the wire.
@@ -1016,7 +1016,8 @@ pub fn monthly_day_words() -> Vec<String> {
 #[must_use]
 pub fn trigger(kind: &str) -> Option<KindSchema> {
     let strings = || ValueType::list(ValueType::string());
-    let day = || Key::new("day", ValueType::list(ValueType::words(WEEKDAY_TOKENS)));
+    let weekdays = || ValueType::list(ValueType::DeclaredEnum(Arc::new(EnumType::weekday())));
+    let day = || Key::new("day", weekdays());
     let timezone = || Key::new("timezone", ValueType::string());
     let catch_up = || Key::new("catch_up", ValueType::Bool).default(Value::Bool(false));
     let at = || Key::new("at", strings()).required();
@@ -2724,6 +2725,42 @@ mod tests {
         };
         assert_eq!((sig.timing, sig.shown()), (Timing::Base, "none".into()));
         assert_eq!(sig.head("on_start"), "on_start proc()");
+    }
+
+    #[test]
+    fn daily_and_hourly_day_take_what_time_weekday_returns() {
+        let rets = stdlib::lookup(Some("time"), "weekday")
+            .unwrap()
+            .signature()
+            .rets;
+        let [weekday] = rets.as_slice() else {
+            panic!("time.weekday returns one value: {rets:?}");
+        };
+        assert_eq!(*weekday, Type::weekday());
+        let day = |kind: &str| {
+            trigger(kind)
+                .unwrap()
+                .settings
+                .key("day")
+                .unwrap()
+                .ty
+                .clone()
+        };
+        for kind in ["daily", "hourly"] {
+            assert_eq!(
+                day(kind).ty(),
+                Some(Type::List(Box::new(weekday.clone()))),
+                "{kind}'s day is a list of what time.weekday returns"
+            );
+        }
+        // A monthly day is a day of the month, not of the week.
+        assert_eq!(
+            day("monthly"),
+            ValueType::list(ValueType::Or(
+                Box::new(ValueType::Int { min: 1, max: 31 }),
+                monthly_day_words(),
+            ))
+        );
     }
 
     #[test]

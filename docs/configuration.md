@@ -1012,8 +1012,8 @@ Runs at minutes past the hour, optionally within a window, on chosen weekdays.
 | Key        | Type                                             | Default      |
 |------------|--------------------------------------------------|--------------|
 | `at`       | `list[str]` of `":MM"`                           | required     |
-| `between`  | `list[str]` of exactly two `"HH:MM"`, half-open    | all day    |
-| `day`      | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
+| `between`  | `list[str]` of exactly two `"HH:MM"`, half-open  | all day      |
+| `day`      | `list[time.Weekday]`: `mon` … `sun`              | every day    |
 | `timezone` | `str`, an IANA zone name                         | system local |
 | `catch_up` | `bool`                                           | `false`      |
 
@@ -1038,7 +1038,7 @@ Runs at wall-clock times, on chosen weekdays.
 | Key        | Type                                             | Default      |
 |------------|--------------------------------------------------|--------------|
 | `at`       | `list[str]` of `"HH:MM"`, 24-hour                | required     |
-| `day`      | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
+| `day`      | `list[time.Weekday]`: `mon` … `sun`              | every day    |
 | `timezone` | `str`, an IANA zone name                         | system local |
 | `catch_up` | `bool`                                           | `false`      |
 

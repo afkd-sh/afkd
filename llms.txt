@@ -980,11 +980,11 @@ overlap.
 | `interval` | `catch_up` | `bool`                                     | `false`            |
 | `hourly`   | `at`       | `list[str]` of `":MM"`                     | **required**       |
 | `hourly`   | `between`  | `list[str]` of two `"HH:MM"`, half-open    | all day            |
-| `hourly`   | `day`      | `list` of `mon` … `sun`                    | every day          |
+| `hourly`   | `day`      | `list[time.Weekday]`: `mon` … `sun`        | every day          |
 | `hourly`   | `timezone` | `str`, an IANA zone                        | system local       |
 | `hourly`   | `catch_up` | `bool`                                     | `false`            |
 | `daily`    | `at`       | `list[str]` of `"HH:MM"`                   | **required**       |
-| `daily`    | `day`      | `list` of `mon` … `sun`                    | every day          |
+| `daily`    | `day`      | `list[time.Weekday]`: `mon` … `sun`        | every day          |
 | `daily`    | `timezone` | `str`, an IANA zone                        | system local       |
 | `daily`    | `catch_up` | `bool`                                     | `false`            |
 | `monthly`  | `day`      | `list` of day tokens                       | **required**       |

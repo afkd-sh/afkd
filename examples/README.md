@@ -40,7 +40,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 | Lesson | Teaches |
 |--------|---------|
 | [`02-interval-job`](gallery/02-interval-job/) | `service(interval)` + `every 1h` — run on a fixed interval; afkd as a plain scheduler. |
-| [`03-daily-schedule`](gallery/03-daily-schedule/) | `service(daily)` + `at` / `day` / `timezone` / `catch_up` — wall-clock times on chosen weekdays. |
+| [`03-daily-schedule`](gallery/03-daily-schedule/) | `service(daily)` + `at` / `day` / `timezone` / `catch_up` — wall-clock times on chosen weekdays, and `time.weekday`, the `time.Weekday` that `day` lists. |
 | [`04-hourly-window`](gallery/04-hourly-window/) | `service(hourly)` + `at ":MM"` / `between` — minutes past the hour, inside an active window. |
 | [`05-watch-rebuild`](gallery/05-watch-rebuild/) | `service(fswatch)` + `paths` / `events` / `match` / `ignore` / `debounce`, and `on_run proc(run, changes)` — react to filesystem changes. |
 | [`06-sandbox`](gallery/06-sandbox/) | A reusable `name :: sandbox { … }` policy applied two ways: a `with sandbox(name) { … }` region and the whole-service `sandbox name` setting. |

@@ -139,7 +139,7 @@ pub const PACKAGES: [StdPackage; 26] = [
     std_package("std:fs", "fs", &["Error", "Stat"], true),
     std_package("std:git", "git", &["Error"], true),
     std_package("std:env", "env", &[], true),
-    std_package("std:time", "time", &["Time", "Error"], true),
+    std_package("std:time", "time", &["Time", "Weekday", "Error"], true),
     std_package("std:int", "int", &["Error"], true),
     std_package("std:float", "float", &["Error"], true),
     std_package("std:bool", "bool", &["Error"], true),
@@ -204,7 +204,7 @@ fn by_name(name: &str, agents: &'static [AgentDecl]) -> Option<PackageRef> {
 }
 
 /// The enum type `ty` of the std package bound as `ns`, read as `ns.ty.member` (§5.2): an
-/// agent package's `Effort`; `None` for any other type or name.
+/// agent package's `Effort` or `time.Weekday`; `None` for any other type or name.
 pub(crate) fn std_enum(ns: &str, ty: &str, agents: &'static [AgentDecl]) -> Option<Type> {
     type_of(by_name(ns, agents)?, ty).filter(|ty| matches!(ty, Type::Enum(_)))
 }
@@ -960,6 +960,7 @@ fn type_of(package: PackageRef, ty: &str) -> Option<Type> {
         RUNTIME => Type::afkd(ty),
         "svc:webhook" => Some(Type::WebhookRequest),
         "std:time" if ty == "Time" => Some(Type::Time),
+        "std:time" if ty == "Weekday" => Some(Type::weekday()),
         "std:net" if ty == "Http_Response" => Some(Type::HttpResponse),
         "std:net" => Some(Type::Error(ErrorOf::Http)),
         "std:fs" if ty == "Stat" => Some(Type::FsStat),
@@ -1236,6 +1237,10 @@ mod tests {
             type_of(pkg("std:time"), "Error").map(|t| t.to_string()),
             Some("time.Error".into())
         );
+        assert_eq!(type_of(pkg("std:time"), "Weekday"), Some(Type::weekday()));
+        // `time.Weekday` is an enum, read as `time.Weekday.fri`; `time.Time` is none.
+        assert_eq!(std_enum("time", "Weekday", agents()), Some(Type::weekday()));
+        assert_eq!(std_enum("time", "Time", agents()), None);
         assert_eq!(
             type_of(pkg("std:net"), "Http_Response").map(|t| t.to_string()),
             Some("net.Http_Response".into())

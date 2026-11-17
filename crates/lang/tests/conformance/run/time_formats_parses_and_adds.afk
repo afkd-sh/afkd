@@ -17,7 +17,7 @@ stamp :: service(manual) {
       .ok(_) => { }
       .err(same) => fail("#{shown} is not what date writes")
     }
-    weekday_check := "test \"$(date -d \"@$N\" +%u)\" = \"$DAY\""
+    weekday_check := "test \"$(LC_ALL=C date -d \"@$N\" +%a | tr A-Z a-z)\" = \"$DAY\""
     match sh(weekday_check, env={ N: "#{n}", DAY: "#{time.weekday(t)}" }) {
       .ok(_) => { }
       .err(day) => fail("weekday #{time.weekday(t)} is not date's")

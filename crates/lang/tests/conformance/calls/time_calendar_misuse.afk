@@ -2,8 +2,10 @@
 // spec: 14.8, 5.4
 // The calendar calls take exactly what their signatures write: a missing argument is named,
 // a wrong type is a type error, and `time.today` takes none. `time.parse` returns a result,
-// which a time cannot stand for and `== nil` cannot compare; `??` reads its time. A misspelt member is the no-member error, near a member or not, a
-// function is called, not read, and `today` is no prelude function.
+// which a time cannot stand for and `== nil` cannot compare; `??` reads its time. A misspelt
+// member is the no-member error, near a member or not, a function is called, not read, and
+// `today` is no prelude function. `time.weekday` gives a `time.Weekday`, an enum, which is no
+// int and is not ordered; `.fri` alone is hinted with it, and the type is no value.
 import "afkd"; import "svc:manual"; import "std:time"
 
 stamp :: service(manual) {
@@ -18,7 +20,7 @@ stamp :: service(manual) {
     g := time.from_unix("1793379900") // error: expected int, found str // note: parameter seconds of time.from_unix takes an int // hint: write 1793379900 without quotes
     h := time.add(t, 5) // error: expected duration, found int // note: parameter d of time.add takes a duration
     i := time.format(5, "%Y — 日本 ✓") // error: expected time.Time, found int // note: parameter t of time.format takes a time.Time
-    j: time.Time = time.parse("2026-11-02", "%F") // error: expected time.Time, found result[time.Time, time.Error] // note: local j is declared here (daemon.afk:21)
+    j: time.Time = time.parse("2026-11-02", "%F") // error: expected time.Time, found result[time.Time, time.Error] // note: local j is declared here (daemon.afk:23)
     k := time.parse("2026-11-02", "%F") ?? time.from_unix(0)
     if time.parse("02.11.26", "%d.%m.%y") == nil { return } // error: result[time.Time, time.Error] values cannot be compared // hint: read a result with match or ??
     l := time.fromunix(0) // error: std namespace time has no member "fromunix" // hint: did you mean "from_unix"?
@@ -26,6 +28,12 @@ stamp :: service(manual) {
     n := time.strftime(t, "%F") // error: std namespace time has no member "strftime" // hint: its members are sleep, now, since, to_unix, from_unix, today, add, weekday, format and parse
     o := time.format // error: time.format is a function // hint: call it: time.format(…)
     p := today() // error: unknown name "today" // hint: did you mean "time.today()"?
+    q := time.weekday(t) >= 6 // error: cannot compare time.Weekday with int // hint: compare values of one type
+    r := time.weekday(t) < time.weekday(t) // error: cannot order time.Weekday // hint: enum values are not ordered: compare them with == or !=
+    s: int = time.weekday(t) // error: expected int, found time.Weekday // note: local s is declared here (daemon.afk:33)
+    u := .fri // error: cannot tell which enum .fri belongs to // hint: write u: time.Weekday = .fri
+    v := time.Weekday // error: time.Weekday is a type, not a value // hint: write it where a type goes, as in p: time.Weekday
     $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{g} #{h} #{i} #{j} #{k} #{l} #{m} #{n} #{o} #{p}
+    $ echo #{q} #{r} #{s} #{u} #{v}
   }
 }

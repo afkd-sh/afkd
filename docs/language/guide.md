@@ -244,7 +244,7 @@ digest :: service(daily) {
 }
 ```
 
-`at` takes 24-hour times, and several are written with commas between them, `at "08:30", "17:00"`. `day` limits the days, and `timezone` names the zone the times are read in, the system's own if you leave it out. A time that passes while afkd is down is skipped, unless the service sets `catch_up true`.
+`at` takes 24-hour times, and several are written with commas between them, `at "08:30", "17:00"`. `day` limits the days, the members `mon` to `sun` of `time.Weekday`, which `time.weekday` reads in code, and `timezone` names the zone the times are read in, the system's own if you leave it out. A time that passes while afkd is down is skipped, unless the service sets `catch_up true`.
 
 Full rules: [`daily`](reference.md#113-daily).
 
@@ -3590,7 +3590,7 @@ A script reaches past `afkd` and `io` through more std packages, each imported b
 
 - It can look at the machine it runs on through the `os` package, `import "std:os"`: `os.platform()` is `"linux"`, `"macos"` or `"windows"`, `os.hostname()` is the machine's name, and `os.which("rsync")` is the path of `rsync` on `PATH`, or `nil` when it is not installed. So a script says what is missing before a command fails halfway: `if os.which("rsync") == nil { fail("install rsync first") }`.
 - It can tell whether something changed by its checksum, with `std:str` and `std:fs`: `str.sha256(text)` and `fs.sha256(path)` give the checksum `sha256sum` prints, so a script that keeps the last one in a file skips work it has already done. `fs.sha256` reads the file in pieces, so a large archive is fine, and like `fs.read_file` it returns a result, the checksum or its error: `digest := fs.sha256("dist/site.tar") ?? ""`.
-- It reads and writes dates without `date` through the `time` package, `import "std:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `time.weekday(time.now()) >= 6` is the weekend, Monday being 1, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { .ok(t) => …; .err(err) => … }`.
+- It reads and writes dates without `date` through the `time` package, `import "std:time"`: `time.format(time.now(), "%y%m%d_%H%M")` stamps a run as `date +%y%m%d_%H%M` would, with the strftime layout `date` takes, in the daemon's time zone. `day := time.weekday(time.now())` is today's `time.Weekday`, `.mon` to `.sun`, the enum a `daily` service's `day` takes, so `day == .sat || day == .sun` is the weekend, `time.today()` is midnight, `time.add(t, 24h)` moves a time and `time.from_unix(seconds)` makes one. `time.parse(text, layout)` reads a date back and, like `fs.read_file`, returns a result: `match time.parse(last.stdout, "%Y-%m-%dT%H:%M:%S%z") { .ok(t) => …; .err(err) => … }`.
 
 - It matches text without `grep` or `sed` through the `re` package, `import "std:re"`: `re.match(pattern, s)` says whether the pattern matches, `re.find_all` lists the matches, or each match's first group, and `re.replace` rewrites them, `$1` naming a group. Each returns a result of its answer or an `re.Error`, so `ids := re.find_all("PROJ-(\\d+)", log) ?? [ ]`. A pattern written in the code is checked when the file loads, so a typo such as an unclosed `(` is an error before anything runs.
 

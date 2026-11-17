@@ -1,0 +1,61 @@
+// case: check
+// spec: 13.2, 13.3, 14.8, 5.2
+// A `daily` or `hourly` service's `day` takes `time.Weekday`, the enum `time.weekday` returns:
+// written bare, as code writes it, `.fri` or `time.Weekday.fri`, or a constant or a call at
+// load that gives one or a list of them, mixed, with brackets or without. Code reads the day
+// with `time.weekday` and compares it with `==` against the constant the setting names.
+import "afkd"; import "std:time"; import "svc:daily"; import "svc:hourly"
+
+PAYDAY  :: time.Weekday.fri
+WEEKEND :: [ time.Weekday.sat, time.Weekday.sun ]
+
+rest_days :: proc() -> list[time.Weekday] {
+  WEEKEND
+}
+
+payroll :: service(daily) {
+  at  "16:00"
+  day PAYDAY
+  on_run proc(run: afkd.Run) {
+    today := time.weekday(time.now())
+    if today == PAYDAY && today != .sat && !contains(WEEKEND, today) {
+      $ ./run-payroll.sh --team 経理 --day #{today}
+    }
+    match today {
+      .mon => $ echo "週の始まり — the week starts ✓"
+      _ => $ echo "#{today}"
+    }
+  }
+}
+
+backups :: service(daily) {
+  at  "03:00"
+  day rest_days()
+  on_run proc(run: afkd.Run) {
+    $ ./backup.sh --full
+  }
+}
+
+standup :: service(daily) {
+  at  "09:15"
+  day [ .thu, time.Weekday.fri ]
+  on_run proc(run: afkd.Run) {
+    $ echo "standup — 朝会"
+  }
+}
+
+timesheets :: service(hourly) {
+  at  ":00"
+  day mon, .tue, time.Weekday.wed, PAYDAY
+  on_run proc(run: afkd.Run) {
+    $ ./sync-timesheets.sh
+  }
+}
+
+watch :: service(hourly) {
+  at  ":30"
+  day WEEKEND
+  on_run proc(run: afkd.Run) {
+    $ ./watch.sh --weekend
+  }
+}

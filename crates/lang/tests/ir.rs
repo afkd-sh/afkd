@@ -2383,9 +2383,9 @@ fn a_plugin_kinds_setting_builds_each_bare_word_as_its_dotted_spelling() {
 /// What every row of `a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling`
 /// declares above the definition it sets: a constant, a proc and a struct for each value code
 /// writes in place of a setting's own spelling.
-const SPELLED_HEADER: &str = r#"import "afkd"; import "std:env"
-import "svc:manual"; import "svc:fswatch"; import "svc:daily"; import "svc:monthly"; import "svc:interval"
-import "@test/tracker"
+const SPELLED_HEADER: &str = r#"import "afkd"; import "std:env"; import "std:time"
+import "svc:manual"; import "svc:fswatch"; import "svc:daily"; import "svc:hourly"; import "svc:monthly"
+import "svc:interval"; import "@test/tracker"
 
 PRIO   :: tracker.Priority.urgent
 PRIOS  :: [ tracker.Priority.urgent, tracker.Priority.high ]
@@ -2398,9 +2398,15 @@ EVERY  :: 5m
 OFF    :: false
 NOBODY :: env.get("AFKD_NO_SUCH_VAR")
 OPS    :: env.get("AFKD_OPS")
+FRI    :: time.Weekday.fri
+DAYS   :: [ time.Weekday.mon, FRI ]
 
 top_priority :: proc() -> tracker.Priority {
   .urgent
+}
+
+work_days :: proc() -> list[time.Weekday] {
+  DAYS
 }
 
 heavy :: queue
@@ -2418,12 +2424,14 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
     let paths = "site :: service(fswatch) {\n  @\n  on_run proc(run: afkd.Run, changes: list[str]) { }\n}\n";
     let daily =
         "site :: service(daily) {\n  at \"09:00\"\n  @\n  on_run proc(run: afkd.Run) { }\n}\n";
+    let hourly =
+        "site :: service(hourly) {\n  at \":00\"\n  @\n  on_run proc(run: afkd.Run) { }\n}\n";
     let monthly =
         "site :: service(monthly) {\n  at \"09:00\"\n  @\n  on_run proc(run: afkd.Run) { }\n}\n";
     let interval = "site :: service(interval) {\n  @\n  on_run proc(run: afkd.Run) { }\n}\n";
     let tracker = "site :: service(tracker) {\n  team \"ENG — 開発\"\n  @\n  on_run proc(run, workspace, issue) { }\n}\n";
     let queue = "lane :: queue {\n  @\n}\nsite :: service(manual) {\n  queue lane\n  on_run proc(run: afkd.Run) { }\n}\n";
-    let rows: [(&str, &str, &str, &[&str]); 19] = [
+    let rows: [(&str, &str, &str, &[&str]); 22] = [
         ("afkd's word", manual, "priority high", &["priority .high"]),
         (
             "afkd's word",
@@ -2444,6 +2452,30 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
             &["events [ .create, .modify ]"],
         ),
         ("a lone word of a list", daily, "day mon", &["day .mon"]),
+        (
+            "a list of time.Weekday",
+            daily,
+            "day mon, fri",
+            &[
+                "day .mon, .fri",
+                "day time.Weekday.mon, FRI",
+                "day [ .mon, time.Weekday.fri ]",
+                "day DAYS",
+                "day work_days()",
+            ],
+        ),
+        (
+            "a lone time.Weekday",
+            daily,
+            "day fri",
+            &["day FRI", "day time.Weekday.fri", "day [ FRI ]"],
+        ),
+        (
+            "an hourly list of time.Weekday",
+            hourly,
+            "day mon, fri",
+            &["day DAYS", "day [ .mon, FRI ]"],
+        ),
         (
             "words beside values",
             monthly,
@@ -2567,6 +2599,30 @@ fn a_setting_written_as_code_writes_it_builds_and_lowers_as_its_own_spelling() {
             "only PRIO",
             "only",
             SettingValue::List(vec![word("urgent")]),
+        ),
+        (
+            daily,
+            "day time.Weekday.mon, FRI",
+            "day",
+            SettingValue::List(vec![word("mon"), word("fri")]),
+        ),
+        (
+            daily,
+            "day DAYS",
+            "day",
+            SettingValue::List(vec![word("mon"), word("fri")]),
+        ),
+        (
+            hourly,
+            "day DAYS",
+            "day",
+            SettingValue::List(vec![word("mon"), word("fri")]),
+        ),
+        (
+            daily,
+            "day FRI",
+            "day",
+            SettingValue::List(vec![word("fri")]),
         ),
     ] {
         assert_eq!(build(body, line).0.get(key), Some(&value), "{line}");

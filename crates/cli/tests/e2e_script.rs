@@ -3803,7 +3803,7 @@ main :: proc(args: list[str]) {
         format!(
             "{} {midnight} {}",
             date_at(CET, midnight, "%Y-%m-%dT%H:%M:%S%:z"),
-            date_at(CET, midnight, "%u")
+            date_at(CET, midnight, "%a").to_lowercase()
         ),
         date_at(CET, midnight + 24 * 3600, "%F %T %Z"),
         format!("{} true {now}", date_at(CET, now, "%Y-%m-%dT%H:%M:%S%:z")),
@@ -3817,7 +3817,7 @@ main :: proc(args: list[str]) {
         expected[..4],
         [
             "2026-10-25 02:30:00 CEST — 日本 ✓",
-            "2026-10-25T00:00:00+02:00 1792879200 7",
+            "2026-10-25T00:00:00+02:00 1792879200 sun",
             "2026-10-25 23:00:00 CET",
             "2026-10-25T02:30:00+02:00 true 1792888200",
         ],
