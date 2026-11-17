@@ -1126,7 +1126,7 @@ impl<'s> Printer<'s> {
             TypeKind::String => "str".into(),
             TypeKind::Duration => "duration".into(),
             TypeKind::List(item) => format!("list[{}]", self.ty(item)),
-            TypeKind::Map(item) => format!("map[{}]", self.ty(item)),
+            TypeKind::Map(key, value) => format!("map[{}, {}]", self.ty(key), self.ty(value)),
             TypeKind::Result(value, error) => {
                 format!("result[{}, {}]", self.ty(value), self.ty(error))
             }

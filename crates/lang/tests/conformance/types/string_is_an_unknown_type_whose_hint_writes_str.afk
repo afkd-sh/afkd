@@ -10,7 +10,7 @@ Card :: struct {
   title: string, // error: unknown type "string" // hint: write str
   labels: list[string], // error: unknown type "string" // hint: write str
   owner: string?, // error: unknown type "string" // hint: write str
-  names: map[string], // error: unknown type "string" // hint: write str
+  names: map[str, string], // error: unknown type "string" // hint: write str
   note: strng, // error: unknown type "strng" // hint: did you mean "str"?
 }
 

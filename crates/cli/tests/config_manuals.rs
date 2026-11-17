@@ -3711,7 +3711,7 @@ const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
     // A manifest's refused types, and the message that refuses them.
     (
         "docs/language/reference.md",
-        "A `string` type, `list[string]` and `map[string]` included",
+        "A `string` type, `list[string]` and `map[str, string]` included",
     ),
     (
         "docs/language/reference.md",
@@ -3719,12 +3719,12 @@ const STRING_TYPE_ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "docs/lang-v2.md",
-        "a field `string`, `list[string]` or `map[string]` is refused",
+        "a field `string`, `list[string]` or `map[str, string]` is refused",
     ),
     ("docs/plugins.md", "A field typed `string`,"),
     (
         "docs/plugins.md",
-        "`list[string]` or `map[string]` is refused",
+        "`list[string]` or `map[str, string]` is refused",
     ),
     ("docs/plugins.md", "with type `string`; a type is"),
     // The 0.2.0 release entry, which records what that grammar shipped.

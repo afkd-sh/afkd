@@ -91,8 +91,8 @@ fn the_brackets_before_a_call_hold_a_type_where_they_read_as_one() {
     assert_expr("json.decode[Row?](t)", "json.decode[<type Row?>](t)");
     assert_expr("json.decode[(Row)?](t)", "json.decode[<type Row?>](t)");
     assert_expr(
-        "j.decode[map[list[shared.Repo?]]?](t)",
-        "j.decode[<type map[list[shared.Repo?]]?>](t)",
+        "j.decode[map[str, list[shared.Repo?]]?](t)",
+        "j.decode[<type map[str, list[shared.Repo?]]?>](t)",
     );
     // An expression that also spells a type stays an expression, which the resolver reads
     // as a type after json.decode.
@@ -142,7 +142,7 @@ retry  :: proc(cmd: str, tries := 3, ~pause: duration = 5s, ~into: str) -> bool 
   return true
 }
 names  :: proc() -> list[str] { return [ ] }
-pick   :: proc(a: claude.Agent, b: claude.Agent, m: map[list[int]]) -> claude.Agent { return b }
+pick   :: proc(a: claude.Agent, b: claude.Agent, m: map[str, list[int]]) -> claude.Agent { return b }
 Target :: enum { staging, production }
 Verdict :: enum {
   ok,   // shipped
@@ -176,7 +176,7 @@ retry :: proc(cmd: str, tries := 3, ~pause: duration = 5s, ~into: str) -> bool
   return true
 names :: proc() -> list[str]
   return []
-pick :: proc(a: claude.Agent, b: claude.Agent, m: map[list[int]]) -> claude.Agent
+pick :: proc(a: claude.Agent, b: claude.Agent, m: map[str, list[int]]) -> claude.Agent
   return b
 Target :: enum { staging, production }
 Verdict :: enum { ok, no }
@@ -553,14 +553,14 @@ fn several_return_values_and_destructurings() {
 #[test]
 fn optional_types_and_nil() {
     assert_tree(
-        r#"check :: proc(path: str?, repos: list[str?]?, by: map[Repo?], ~hint: str? = nil) -> (int, Problem?) {
+        r#"check :: proc(path: str?, repos: list[str?]?, by: map[str, Repo?], ~hint: str? = nil) -> (int, Problem?) {
   if path != nil && by.x == nil {
     return 0, nil
   }
   return 1, Problem{ reason: path ?? "日本 missing", hint: nil }
 }
 "#,
-        r#"check :: proc(path: str?, repos: list[str?]?, by: map[Repo?], ~hint: str? = nil) -> (int, Problem?)
+        r#"check :: proc(path: str?, repos: list[str?]?, by: map[str, Repo?], ~hint: str? = nil) -> (int, Problem?)
   if ((path != nil) && (by.x == nil))
     return 0, nil
   return 1, Problem{reason: (path ?? "日本 missing"), hint: nil}
@@ -976,7 +976,7 @@ fn proc_types_and_their_optional_marks() {
     let src = r"Steps :: struct {
   run:    proc(dir: str) -> bool,
   hooks:  list[proc(name: str)],
-  by_key: map[proc() -> (int, str)],
+  by_key: map[str, proc() -> (int, str)],
 }
 
 make :: proc() -> proc(x: int) -> bool {
@@ -989,7 +989,7 @@ p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> (bo
 ";
     assert_tree(
         src,
-        r"Steps :: struct { run: proc(dir: str) -> bool, hooks: list[proc(name: str)], by_key: map[proc() -> (int, str)] }
+        r"Steps :: struct { run: proc(dir: str) -> bool, hooks: list[proc(name: str)], by_key: map[str, proc() -> (int, str)] }
 make :: proc() -> proc(x: int) -> bool
   return lint
 p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> bool?, e: int) -> (proc() -> bool)?
@@ -1127,6 +1127,41 @@ fn a_mark_after_several_return_types_is_eaten() {
     assert_eq!(
         support::tree(src),
         "ship :: proc(pick: proc(repo: str) -> (int, str?))\nf :: proc() -> (int, list[str])\n  return 1, [\"日本\"]\nTarget :: schema { on_done: proc() -> (int, str) }\n"
+    );
+}
+
+#[test]
+fn a_map_type_reads_its_key_then_its_value() {
+    // `map[K, V]` reads its key type, then its value type, as `result[T, E]` reads its two.
+    assert_tree(
+        "p :: proc(m: map[Target, list[map[str, int]]], n: map[shared.Repo, str?]?) {\n}\n",
+        "p :: proc(m: map[Target, list[map[str, int]]], n: map[shared.Repo, str?]?)\n",
+    );
+    // One type alone is one error over the whole type, read keyed by `str`, so nothing after
+    // it cascades; `Map` is its own error too, as `List` is.
+    let src = "p :: proc(m: map[list[int]], n: Map[Repo]) {\n  $ echo 日本 ✓\n}\n";
+    let found = support::parse_diagnostics(src);
+    assert_eq!(
+        found
+            .matches("error: a map's type names its key and its value")
+            .count(),
+        2,
+        "{found}"
+    );
+    assert!(found.contains("hint: write map[str, list[int]]"), "{found}");
+    assert!(found.contains("unknown type \"Map\""), "{found}");
+    assert!(found.contains("hint: write map[str, Repo]"), "{found}");
+    assert_eq!(
+        support::tree(src),
+        "p :: proc(m: map[str, list[int]], n: map[str, Repo])\n  $ echo 日本 ✓\n"
+    );
+    // A third type is no map's.
+    let found = support::parse_diagnostics("p :: proc(m: map[str, int, bool]) {\n}\n");
+    assert!(found.contains("expected `]`"), "{found}");
+    // The words a type is spelled with keep their order.
+    assert_eq!(
+        afkd_lang::type_words(),
+        ["int", "float", "bool", "str", "duration", "list", "map", "result"]
     );
 }
 

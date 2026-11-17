@@ -562,8 +562,8 @@ pub enum TypeKind {
     Duration,
     /// `list[T]`
     List(Box<Type>),
-    /// `map[T]`
-    Map(Box<Type>),
+    /// `map[K, V]`: its key type, then its value type.
+    Map(Box<Type>, Box<Type>),
     /// `result[T, E]`: a `T` that worked or an `E` that did not (lang-v2 §5.4).
     Result(Box<Type>, Box<Type>),
     /// `T?`, a `T` or `nil` (lang-v2 §5.7).

@@ -1104,8 +1104,9 @@ impl<'p> Resolver<'p, '_> {
             TypeKind::List(item) => {
                 Shape::wrapping(self.typed_shape(file, item, aliases, given), Shape::List)
             }
-            TypeKind::Map(item) => {
-                Shape::wrapping(self.typed_shape(file, item, aliases, given), Shape::Map)
+            // A key is written as a name whatever its type, so only the value has a shape.
+            TypeKind::Map(_, value) => {
+                Shape::wrapping(self.typed_shape(file, value, aliases, given), Shape::Map)
             }
             TypeKind::Optional(inner) => Shape::wrapping(
                 self.typed_shape(file, inner, aliases, given),

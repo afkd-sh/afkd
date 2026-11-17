@@ -20,9 +20,9 @@ develop :: service(manual) {
   }
 }
 
-ask :: proc(a: codex.Agent, prompt: str, m: map[str]) -> str {
+ask :: proc(a: codex.Agent, prompt: str, m: map[str, str]) -> str {
   r := a(prompt)
   s := a.cost // error: codex.Agent has no field "cost" // hint: its fields are turns and duration
-  x := m.1 // error: .1 selects a service's instance copy // note: this is a map[str] // hint: drop .1
+  x := m.1 // error: .1 selects a service's instance copy // note: this is a map[str, str] // hint: drop .1
   r ?? ""
 }

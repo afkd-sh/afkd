@@ -117,8 +117,8 @@ pub enum Shape {
     },
     /// `list[T]`
     List(Box<Self>),
-    /// `map[T]`
-    Map(Box<Self>),
+    /// `map[K, V]`: its key, a [`Shape::String`] or a [`Shape::Enum`], and its value.
+    Map(Box<Self>, Box<Self>),
     /// `T?`: a `T`, or `null` or absent.
     Optional(Box<Self>),
     /// A struct, by its index in [`ReplyShape::structs`].
@@ -314,13 +314,19 @@ impl ReplyShape {
                 schema
             }
             Shape::List(item) => json!({"type": "array", "items": self.position(item, form)}),
-            Shape::Map(item) => match form {
+            Shape::Map(key, item) => match form {
                 SchemaForm::Open => {
-                    json!({"type": "object", "additionalProperties": self.position(item, form)})
+                    let values = self.position(item, form);
+                    let mut schema = json!({"type": "object", "additionalProperties": values});
+                    // A key of an enum names its members; a string key is any property's.
+                    if **key != Shape::String {
+                        schema["propertyNames"] = self.position(key, form);
+                    }
+                    schema
                 }
                 SchemaForm::Strict => {
                     let pair = object(vec![
-                        ("key".to_owned(), json!({"type": "string"})),
+                        ("key".to_owned(), self.position(key, form)),
                         ("value".to_owned(), self.position(item, form)),
                     ]);
                     json!({"type": "array", "items": pair})
@@ -361,7 +367,7 @@ impl ReplyShape {
                     self.unpair_at(item, json, depth + 1);
                 }
             }
-            (Shape::Map(item), json @ Json::Array(_)) => {
+            (Shape::Map(_, item), json @ Json::Array(_)) => {
                 let Some(mut map) = pairs(json) else {
                     return;
                 };
@@ -370,7 +376,7 @@ impl ReplyShape {
                 }
                 *json = Json::Object(map);
             }
-            (Shape::Map(item), Json::Object(map)) => {
+            (Shape::Map(_, item), Json::Object(map)) => {
                 for json in map.values_mut() {
                     self.unpair_at(item, json, depth + 1);
                 }
@@ -474,7 +480,7 @@ mod tests {
     use super::*;
 
     /// `Report :: struct { level: Level, files: list[Bad_File], tree: Tree? }` with
-    /// `Bad_File :: struct { path: str, lines: map[int], score: float, ok: bool }` and
+    /// `Bad_File :: struct { path: str, lines: map[str, int], score: float, ok: bool }` and
     /// `Tree :: struct { name: str, kids: list[Tree] }`: every position there is.
     fn report() -> ReplyShape {
         let levels = Shape::Enum {
@@ -500,7 +506,10 @@ mod tests {
                     def: "Bad_File".into(),
                     fields: vec![
                         field("path", Shape::String),
-                        field("lines", Shape::Map(Box::new(Shape::Int))),
+                        field(
+                            "lines",
+                            Shape::Map(Box::new(Shape::String), Box::new(Shape::Int)),
+                        ),
                         field("score", Shape::Float),
                         field("ok", Shape::Bool),
                     ],
@@ -586,6 +595,70 @@ mod tests {
     }
 
     #[test]
+    fn a_map_keyed_by_an_enum_names_its_members_as_its_keys() {
+        // An enum key's members bound the keys in both forms; a `str` key bounds none, so
+        // its map is written as any other object of its values.
+        let src = "import \"ai:claude\"
+
+/// Where a build ships — 出荷先.
+Target :: enum { staging, production }
+
+counter :: claude.agent[map[Target, int]](
+  timeout=5m,
+)
+
+tally :: claude.agent[map[str, int]](
+  timeout=5m,
+)
+";
+        let config = crate::testload::v2(&[("daemon.afk", src)]);
+        let reply = |name: &str| {
+            config
+                .agents
+                .iter()
+                .find(|a| a.name == name)
+                .and_then(|a| a.reply.clone())
+                .unwrap_or_else(|| panic!("{name}'s reply shape"))
+        };
+        let target = json!({
+            "type": "string",
+            "enum": ["staging", "production"],
+            "description": "Where a build ships — 出荷先.",
+        });
+        let value = |schema: Json| strict_object(&json!({ "value": schema }), &["value"]);
+        let counter = reply("counter");
+        assert_eq!(counter.shown, "map[Target, int]");
+        assert_eq!(
+            counter.schema(SchemaForm::Open),
+            value(json!({
+                "type": "object",
+                "additionalProperties": {"type": "integer"},
+                "propertyNames": target,
+            })),
+            "open schema"
+        );
+        let pair = strict_object(
+            &json!({"key": target, "value": {"type": "integer"}}),
+            &["key", "value"],
+        );
+        assert_eq!(
+            counter.schema(SchemaForm::Strict),
+            value(json!({"type": "array", "items": pair})),
+            "strict schema"
+        );
+        let tally = reply("tally");
+        assert_eq!(
+            tally.schema(SchemaForm::Open),
+            value(json!({"type": "object", "additionalProperties": {"type": "integer"}})),
+            "a str key bounds no property name"
+        );
+        // A reply in the strict form folds back keyed by the members' names.
+        let mut written = json!({"value": [{"key": "staging", "value": 2}]});
+        counter.unpair(&mut written);
+        assert_eq!(written, json!({"value": {"staging": 2}}), "pairs folded");
+    }
+
+    #[test]
     fn the_schema_carries_the_descriptions_doc_comments_write() {
         // `///` lines describe a struct, an enum and a field, in both forms; a `//`
         // comment describes nothing. A field of a described enum's type carries both
@@ -606,7 +679,7 @@ Bad_File :: struct {
   /// Who reviewed it, if anyone did.
   reviewer: Owner?,
   /// Line counts by author.
-  lines: map[int],
+  lines: map[str, int],
   // Why it is wrong.
   reason: str,
 }
@@ -720,7 +793,7 @@ Sureness :: Level
 Level :: enum { low, high }
 
 /// Line counts by author.
-Counts :: map[int]
+Counts :: map[str, int]
 
 Path :: str
 
@@ -1035,7 +1108,7 @@ mooder :: claude.agent[Mood]()
 
 Expr :: enum { lit(int), add(list[Expr]), neg(Expr?, str) }
 
-parser :: codex.agent[map[Expr]]()
+parser :: codex.agent[map[str, Expr]]()
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
         let parser = config.agents.iter().find(|a| a.name == "parser");
@@ -1067,8 +1140,8 @@ parser :: codex.agent[map[Expr]]()
 
     #[test]
     fn unpair_folds_the_pairs_inside_a_members_values() {
-        // `Found :: enum { none, lines(map[int]), pair(string, map[int]) }`.
-        let ints = || Shape::Map(Box::new(Shape::Int));
+        // `Found :: enum { none, lines(map[str, int]), pair(string, map[str, int]) }`.
+        let ints = || Shape::Map(Box::new(Shape::String), Box::new(Shape::Int));
         let member = |name: &str, values| ShapeMember {
             name: name.into(),
             values,
@@ -1113,8 +1186,11 @@ parser :: codex.agent[map[Expr]]()
     #[test]
     fn a_shape_without_structs_has_no_defs() {
         let shape = ReplyShape {
-            shown: "map[str?]".into(),
-            root: Shape::Map(Box::new(Shape::Optional(Box::new(Shape::String)))),
+            shown: "map[str, str?]".into(),
+            root: Shape::Map(
+                Box::new(Shape::String),
+                Box::new(Shape::Optional(Box::new(Shape::String))),
+            ),
             structs: Vec::new(),
             enums: Vec::new(),
         };
@@ -1154,8 +1230,11 @@ parser :: codex.agent[map[Expr]]()
     #[test]
     fn unpair_leaves_what_is_not_the_strict_form_for_the_decode() {
         let shape = ReplyShape {
-            shown: "list[map[int]]".into(),
-            root: Shape::List(Box::new(Shape::Map(Box::new(Shape::Int)))),
+            shown: "list[map[str, int]]".into(),
+            root: Shape::List(Box::new(Shape::Map(
+                Box::new(Shape::String),
+                Box::new(Shape::Int),
+            ))),
             structs: Vec::new(),
             enums: Vec::new(),
         };

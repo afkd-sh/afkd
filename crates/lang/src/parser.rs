@@ -45,19 +45,17 @@ pub const PRIMITIVE_TYPES: [(&str, TypeKind); 5] = [
 /// Anywhere else it is an ordinary name, free for a local or a field.
 pub const RETIRED_STR: &str = "string";
 
-/// How an item type builds its type around the type in its brackets.
-pub type BuildItemType = fn(Box<Type>) -> TypeKind;
+/// The type that takes an item type in brackets (§5.1), `list[str]`.
+pub const LIST_TYPE: &str = "list";
 
-/// The types that take an item type in brackets (§5.1), `list[str]`, and what each
-/// builds around it.
-pub const ITEM_TYPES: [(&str, BuildItemType); 2] =
-    [("list", TypeKind::List), ("map", TypeKind::Map)];
+/// The type that takes a key type and a value type in brackets (§5.1), `map[str, int]`.
+pub const MAP_TYPE: &str = "map";
 
 /// The type that takes a value type and an error type in brackets (§5.4),
 /// `result[str, fs.Error]`.
 pub const RESULT_TYPE: &str = "result";
 
-/// The capitalised words the parser recognises as meaning an item type (§5.1), each with
+/// The capitalised words the parser recognises as meaning a container type (§5.1), each with
 /// that type's word: written as a type, each is an unknown type whose hint writes the word,
 /// and the type is read as the word's. Anywhere else each is a name a declared type cannot
 /// take.
@@ -127,20 +125,20 @@ pub(crate) fn result_member(name: &str) -> Option<bool> {
 /// The word after an import's path that names what it binds (§3.4): `import "x" as y`.
 pub const IMPORT_AS: &str = "as";
 
-/// Every word a type is spelled with: the primitives, the item types, then `result`.
+/// Every word a type is spelled with: the primitives, then `list`, `map` and `result`.
+#[must_use]
 pub fn type_words() -> Vec<&'static str> {
     PRIMITIVE_TYPES
         .iter()
         .map(|(word, _)| *word)
-        .chain(ITEM_TYPES.iter().map(|(word, _)| *word))
-        .chain([RESULT_TYPE])
+        .chain([LIST_TYPE, MAP_TYPE, RESULT_TYPE])
         .collect()
 }
 
 /// Whether `name` is the word of a global type that takes types in brackets (§5.1),
 /// `list`, `map` or `result`.
 pub(crate) fn is_global_type(name: &str) -> bool {
-    name == RESULT_TYPE || ITEM_TYPES.iter().any(|(item, _)| *item == name)
+    [LIST_TYPE, MAP_TYPE, RESULT_TYPE].contains(&name)
 }
 
 /// The error for the brackets of the call written `shown` that makes an agent, at
@@ -155,9 +153,12 @@ pub(crate) fn reply_not_a_type(span: Span, shown: &str) -> Diagnostic {
 
 /// The type expression `expr` spells, when it spells one (§3.7): a type argument's own
 /// type; a name, `Row` or `str`, and [`RETIRED_STR`] read as `str`; a qualified name,
-/// `shared.Repo`; `list[…]` or `map[…]` of one, with a recognised `List` or `Map` read as
-/// the type it means; a name or qualified name with one type in brackets, `Box[int]` (§5.8); or
-/// one in parentheses. Each part takes its expression's span.
+/// `shared.Repo`; `list[…]` of one, or `map[…]` of one read as keyed by `str`, as
+/// [`map_without_key`] reads it, with a recognised `List` or `Map` read as the type it means;
+/// a name or qualified name with one type in brackets, `Box[int]` (§5.8); or one in
+/// parentheses. Each part takes its expression's span. A map with its key, `map[str, int]`,
+/// reads as no expression, so the brackets it stands in read it as a type and it comes here
+/// as an [`ExprKind::Type`].
 pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
     let kind = match &expr.kind {
         ExprKind::Type(ty) => return Some((**ty).clone()),
@@ -190,10 +191,21 @@ pub(crate) fn expr_type(expr: &Expr) -> Option<Type> {
         }
         ExprKind::Index { base, index } => {
             if let ExprKind::Name(word) = &base.kind {
-                let word = retired_type(word).unwrap_or(word);
-                if let Some((_, build)) = ITEM_TYPES.iter().find(|(name, _)| *name == word) {
+                let item = || expr_type(index).map(Box::new);
+                let kind = match retired_type(word).unwrap_or(word) {
+                    LIST_TYPE => Some(TypeKind::List(item()?)),
+                    MAP_TYPE => {
+                        let key = Type {
+                            kind: TypeKind::String,
+                            span: base.span,
+                        };
+                        Some(TypeKind::Map(Box::new(key), item()?))
+                    }
+                    _ => None,
+                };
+                if let Some(kind) = kind {
                     return Some(Type {
-                        kind: build(Box::new(expr_type(index)?)),
+                        kind,
                         span: expr.span,
                     });
                 }
@@ -239,6 +251,14 @@ pub(crate) fn retired_type(word: &str) -> Option<&'static str> {
 /// writes `new`.
 pub(crate) fn retired_type_word(span: Span, old: &str, new: &str) -> Diagnostic {
     crate::resolve::unknown_type(span, old, format!("write {new}"))
+}
+
+/// The error at `span` for a map type written with one type, `value` as the source writes
+/// it, in its brackets (§5.1): a map's type names its key and its value, and the hint writes
+/// `value` keyed by `str`, the key such a type is read with.
+pub(crate) fn map_without_key(span: Span, value: &str) -> Diagnostic {
+    Diagnostic::error(span, "a map's type names its key and its value")
+        .hint(format!("write map[str, {}]", snippet(value)))
 }
 
 /// "nesting deeper than [`MAX_DEPTH`]" at `span`; the lexer reports a `#{…}` nested
@@ -612,7 +632,8 @@ struct Parser<'s> {
     /// The end of the last token consumed, where a node being built ends.
     last_end: usize,
     diags: Vec<Diagnostic>,
-    /// How many of `diags` report a type word the parser recognises, `List` or `string`.
+    /// How many of `diags` report a type word the parser recognises, `List` or `string`, or a
+    /// map written with one type, `map[int]`.
     retired: usize,
     /// The spans of the file's lexical errors.
     broken: &'s [Span],
@@ -1325,13 +1346,14 @@ impl<'s> Parser<'s> {
 
     /// The type after `Name ::` when the name is spelled as a type's and what follows reads
     /// as one (§5.12), or none, with the parse back where it was: a type that reads with no
-    /// error but a recognised type word's, `List` or `string`, and ends the declaration, and
-    /// whose name, if it is one, reads as a type's too. So `Step :: shared.Step` and `Paths ::
-    /// list[str]` name types, and `Step :: retry`, `Step :: MAX` and `Step ::
-    /// Verdict.approved` are values. A name a constant may have too, a lone capital such as
-    /// `A`, names a type only when no value is written so, so `A :: list[A]` and `A :: B?`
-    /// are aliases and `A :: B` a constant. A name among `params`, the type parameters in
-    /// brackets on the declaration's name, reads as a type, so `Id[T] :: T` is an alias.
+    /// error but a recognised type word's, `List` or `string`, or a map's written with one
+    /// type, `map[int]`, and ends the declaration, and whose name, if it is one, reads as a
+    /// type's too. So `Step :: shared.Step` and `Paths :: list[str]` name types, and `Step ::
+    /// retry`, `Step :: MAX` and `Step :: Verdict.approved` are values. A name a constant may
+    /// have too, a lone capital such as `A`, names a type only when no value is written so, so
+    /// `A :: list[A]` and `A :: B?` are aliases and `A :: B` a constant. A name among
+    /// `params`, the type parameters in brackets on the declaration's name, reads as a type,
+    /// so `Id[T] :: T` is an alias.
     fn alias_type(&mut self, name: &str, params: &[Ident]) -> Option<Type> {
         if !alias_like(name) {
             return None;
@@ -2151,24 +2173,23 @@ impl<'s> Parser<'s> {
                     self.retired += 1;
                     new.clone_into(&mut word);
                 }
-                let primitive = PRIMITIVE_TYPES.iter().find(|(name, _)| *name == word);
-                let item_type = ITEM_TYPES.iter().find(|(name, _)| *name == word);
-                match (primitive, item_type) {
-                    (Some((_, kind)), _) => kind.clone(),
+                match PRIMITIVE_TYPES.iter().find(|(name, _)| *name == word) {
+                    Some((_, kind)) => kind.clone(),
                     // Read the recognised word as the type it means, so nothing cascades.
-                    (None, None) if word == RETIRED_STR => {
+                    None if word == RETIRED_STR => {
                         self.diags.push(string_is_str(span));
                         self.retired += 1;
                         TypeKind::String
                     }
-                    (None, Some((_, build))) => {
-                        let what = format!("`[` and the item type, as in `{word}[str]`");
-                        self.expect(&TokenKind::LBracket, &what)?;
+                    None if word == LIST_TYPE => {
+                        let what = "`[` and the item type, as in `list[str]`";
+                        self.expect(&TokenKind::LBracket, what)?;
                         let item = Box::new(self.ty(owner)?);
                         self.expect(&TokenKind::RBracket, "`]`")?;
-                        build(item)
+                        TypeKind::List(item)
                     }
-                    (None, None) if word == RESULT_TYPE => {
+                    None if word == MAP_TYPE => self.map_type(owner, start, span)?,
+                    None if word == RESULT_TYPE => {
                         let what = "`[` and the value and error types, as in \
                                     `result[str, fs.Error]`";
                         self.expect(&TokenKind::LBracket, what)?;
@@ -2186,7 +2207,7 @@ impl<'s> Parser<'s> {
                         self.expect(&TokenKind::RBracket, "`]`")?;
                         TypeKind::Result(value, error)
                     }
-                    (None, None) => {
+                    None => {
                         if let Some(hint) = lowercase_builtin(&word, self.agents) {
                             let diag = crate::resolve::unknown_type(span, &word, hint);
                             self.diags.push(diag);
@@ -2208,6 +2229,30 @@ impl<'s> Parser<'s> {
             span: self.since(start),
         };
         Ok(self.optional_suffix(start, ty))
+    }
+
+    /// The brackets of a map type (§5.1), after its word at `word` in a type that starts at
+    /// `start`: `map[str, int]`, its key type then its value type. One type alone,
+    /// `map[int]`, is reported with a hint that writes it keyed by `str` and read so, as
+    /// `map[str, int]`, so nothing cascades.
+    fn map_type(&mut self, owner: Option<&str>, start: usize, word: Span) -> PResult<TypeKind> {
+        let what = "`[` and the key and value types, as in `map[str, int]`";
+        self.expect(&TokenKind::LBracket, what)?;
+        let first = self.ty(owner)?;
+        if self.eat(&TokenKind::Comma).is_some() {
+            let value = self.ty(owner)?;
+            self.expect(&TokenKind::RBracket, "`]`")?;
+            return Ok(TypeKind::Map(Box::new(first), Box::new(value)));
+        }
+        self.expect(&TokenKind::RBracket, "`,` or `]`")?;
+        let value = &self.src[first.span.start..first.span.end];
+        self.diags.push(map_without_key(self.since(start), value));
+        self.retired += 1;
+        let key = Type {
+            kind: TypeKind::String,
+            span: word,
+        };
+        Ok(TypeKind::Map(Box::new(key), Box::new(first)))
     }
 
     /// The type `name`, with the types in brackets after it if there are any: a reply

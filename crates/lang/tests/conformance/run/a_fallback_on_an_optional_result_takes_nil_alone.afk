@@ -23,7 +23,7 @@ site :: service(manual) {
       }
     }
     $ echo #{lane_of("ops") ?? .err("gone") ?? 7} #{lane_of("db") ?? .ok(2) ?? 7} #{lane_of("none") ?? .ok(3) ?? 7}
-    lanes: map[result[int, str]] = { web: .err("web is down — 停止"), ops: .ok(4) }
+    lanes: map[str, result[int, str]] = { web: .err("web is down — 停止"), ops: .ok(4) }
     for name in [ "web", "ops", "db" ] {
       match lanes[name] ?? .err("no entry for #{name}") {
         .ok(v) => $ echo ok #{v}

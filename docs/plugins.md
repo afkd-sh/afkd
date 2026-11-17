@@ -436,7 +436,7 @@ A `type` is one of:
 | `time` | a `time.Time`, `time.now()`: a parameter's, a field's or a reply field's, never a setting's; it crosses the wire as an integer of unix milliseconds, read to the whole second, and has no `default` |
 | `enum` | one of `values`, written bare or with its dot in a setting, `discuss_with anyone`, and `.anyone` as an action's argument |
 | `list[T]` | `[ a, b ]` of `T`, a scalar, `enum`, or one of your enums or structs |
-| `map[T]` | `{ key: v }` of `T`, a scalar or one of your enums |
+| `map[str, T]` | `{ key: v }` of `T`, a scalar or one of your enums, keyed by `str` |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
 | an enum's name, `Priority` | one of its members: a bare word or `.urgent` in a setting, `priority urgent`, and `.urgent` in code; a `default` is the member's name, `"normal"` |
 | a struct's name, `Account` | a value of it: a constant or a literal, `helpdesk.Account{ token: KEY }`; a `default` is a table of its fields |
@@ -464,15 +464,20 @@ read at load, when no `time.Time` exists. A `time` is whole seconds in a config,
 send loses its milliseconds, and one afkd sends you is a whole second's.
 
 The text type is `str` ([lang-v2 §22.68](lang-v2.md)). A field typed `string`,
-`list[string]` or `map[string]` is refused by `afkd install` and `afkd update`, and an
+`list[string]` or `map[str, string]` is refused by `afkd install` and `afkd update`, and an
 installed one is a load fault at its manifest, the refusal any type that is none gets,
 with the type it means written after:
-``declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T], map[T] or T?; write `str` ``.
+``declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?; write `str` ``.
 A list and a map are `list` and `map` ([lang-v2 §22.98](lang-v2.md)), and a field typed
 with `List` or `Map` is refused and faults the same way, with a fix that writes the type:
-``declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T], map[T] or T?; write `list[str]` ``.
+``declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?; write `list[str]` ``.
 A setting's list names no `time`; any other site's names it,
-``a type is int, float, bool, str, duration, time, enum, list[T], map[T] or T?``.
+``a type is int, float, bool, str, duration, time, enum, list[T], map[str, T] or T?``.
+A map's type names its key and its value, and a manifest's map is keyed by `str` alone
+([lang-v2 §22.118](lang-v2.md)): one written with one type is refused with
+``declares setting `labels` on kind `issue` with type `map[str]`; a map's type names its key and its value: write `map[str, str]` ``,
+and one with another key with
+``… with type `map[int, str]`; a plugin's map is keyed by str: write `map[str, str]` ``.
 
 **Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
 `~`: the caller writes `at=.top`. A positional parameter is `required` or has a `default`,
@@ -533,7 +538,7 @@ anything is placed, and names the rule.
   handle types or different values.
 - **A type the manifest does not declare**, named wherever a `type` is written. The refusal
   lists what it does declare:
-  ``declares parameter `priority` on action `open` with type `Prio`; a type is int, float, bool, str, duration, time, enum, list[T], map[T], T? or a type it declares (Priority, Ticket)``.
+  ``declares parameter `priority` on action `open` with type `Prio`; a type is int, float, bool, str, duration, time, enum, list[T], map[str, T], T? or a type it declares (Priority, Ticket)``.
 - **A struct where none may be**: a handle's or a struct's field typed as a struct, a
   struct's field typed as a handle, a `[config]` setting typed as a struct, a worker's reply
   field of a struct with a `secret` field, and a `map` of a struct anywhere:

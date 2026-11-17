@@ -1,0 +1,39 @@
+// case: fail
+// spec: 5.1, 14.10
+// A map's type names its key and its value. One written with its value type alone, as an
+// alias, a field, a parameter, a return, a local, a list's item or json.decode's type, is one
+// error over the whole type, whose hint writes it keyed by str, and the file is checked on as
+// if it said so: the map is keyed by str, and nothing cascades.
+import "afkd"; import "svc:manual"; import "std:json"
+
+Owners :: map[str]? // error: a map's type names its key and its value // hint: write map[str, str]
+
+Seat :: struct {
+  name: str,
+  tags: map[int], // error: a map's type names its key and its value // hint: write map[str, int]
+}
+
+count :: proc(seen: map[int], name: str) -> int { // error: a map's type names its key and its value // hint: write map[str, int]
+  (seen[name] ?? 0) + 1
+}
+
+served :: proc(names: list[str]) -> map[bool] { // error: a map's type names its key and its value // hint: write map[str, bool]
+  out: map[str, bool] = { }
+  for name in names {
+    out[name] = true
+  }
+  out
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    m: map[list[str]] = { } // error: a map's type names its key and its value // hint: write map[str, list[str]]
+    rows: list[map[bool]] = [ { "日本": true } ] // error: a map's type names its key and its value // hint: write map[str, bool]
+    raw := "{\"日本\": 3, \"Zoë 🦀\": 1}"
+    seen := json.decode[map[int]](raw) ?? { } // error: a map's type names its key and its value // hint: write map[str, int]
+    owners: Owners = { blog: "ada — 管理" }
+    seat := Seat{ name: "夜間", tags: { "日本": 1 } }
+    n := count(seen, "日本") + (seen["日本"] ?? 0) + 1 + len(m) + len(rows)
+    $ echo #{n} #{len(served([ "a" ]))} #{len(owners ?? { })} #{seat.tags["日本"] ?? 0}
+  }
+}

@@ -387,6 +387,11 @@ daemon.afk:1:22: error: unknown type "List"
 count :: proc(names: List[str]) -> int {
                      ^^^^
   hint: write list
+== parser/a_map_type_without_its_key ==
+daemon.afk:1:18: error: a map's type names its key and its value
+go :: proc(seen: map[int]) -> int {
+                 ^^^^^^^^
+  hint: write map[str, int]
 == parser/top_level_for ==
 daemon.afk:3:1: error: a `for` runs only inside a proc or a slot
 for repo, dir in REPOS {
@@ -1366,7 +1371,7 @@ daemon.afk:7:8: error: expected Target, found str
   note: parameter target of ship is declared here (daemon.afk:3)
   hint: write .staging
 == check/mismatch_struct_from_map ==
-daemon.afk:7:9: error: expected Repo, found map[str]
+daemon.afk:7:9: error: expected Repo, found map[str, str]
   build({ url: "/srv/リポ", branch: "main" })
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: parameter r of build is declared here (daemon.afk:3)
@@ -1725,10 +1730,15 @@ daemon.afk:7:8: error: Build.failed takes 2 values
        ^^^^^^^
   hint: write .failed(…, …) with a value for each of failed(str, int)
 == check/an_enum_carrying_values_keys_no_map ==
-daemon.afk:4:17: error: a Build cannot key a map
-  return counts[b] ?? 0
-                ^
-  hint: match it first, then key the map by what an arm reads
+daemon.afk:3:34: error: Build cannot key a map
+go :: proc(b: Build, counts: map[Build, int]) -> int {
+                                 ^^^^^
+  hint: a map is keyed by str or by an enum whose members carry no values, as in map[str, int]
+== check/a_map_keyed_by_an_int ==
+daemon.afk:1:19: error: int cannot key a map
+go :: proc(m: map[int, str]) {
+                  ^^^
+  hint: a map is keyed by str or by an enum whose members carry no values, as in map[str, str]
 == check/bare_enum_word ==
 daemon.afk:4:46: error: unknown name "top"
   _ = kanban.move_to(card, "Review — 査読", at=top)
@@ -1866,7 +1876,7 @@ daemon.afk:2:15: error: cannot iterate a list[str]?, which may be nil
 daemon.afk:2:10: error: .1 selects a service's instance copy
   x := m.1
          ^
-  note: this is a map[str]
+  note: this is a map[str, str]
   hint: drop .1
 == check/std_namespace_not_a_value ==
 daemon.afk:3:8: error: std namespace fs is not a value
@@ -2310,7 +2320,7 @@ Grows[T] :: struct { next: Grows1[Three[T, T, T]]? }
   hint: hold a struct with types that do not grow at each step, such as its own type parameters
 == check/generic_struct_reaches_too_many ==
 daemon.afk:1:24: error: Fan0 reaches more than 1024 structs, each with its types
-Fan0[T] :: struct { a: Fan1[list[T]]?, b: Fan1[map[T]]? }
+Fan0[T] :: struct { a: Fan1[list[T]]?, b: Fan1[map[str, T]]? }
                        ^^^^^^^^^^^^^^
   hint: hold fewer structs in its fields, or hold them with the types it is given rather than new ones built from them
 == check/alias_takes_no_types ==
@@ -2351,7 +2361,7 @@ daemon.afk:10:3: error: grow is given a type that is made of more than 256 types
   note: each call of grow from here is given a type that holds the one before
   hint: pass grow a value of a type that does not grow with each call
 == check/generic_instances_past_limit ==
-daemon.afk:3:3: error: building spread[map[list[list[list[list[list[list[list[list[list[int]]]]]]]]]]] would make more than 1024 procs from type parameters
+daemon.afk:3:3: error: building spread[map[str, list[list[list[list[list[list[list[list[list[int]]]]]]]]]]] would make more than 1024 procs from type parameters
   spread({ k: x })
   ^^^^^^
   hint: call procs with type parameters with fewer types, or write a proc out for the types that need one
@@ -3040,7 +3050,7 @@ volume 3
   hint: delete the file, or check the plugin's docs for where its settings go
 == warn/too_many_positionals ==
 daemon.afk:1:1: warning: `ship` takes 4 positional parameters, and at most 3 read at a call
-ship :: proc(target: str, site: str, names: list[str], counts: map[int]) {
+ship :: proc(target: str, site: str, names: list[str], counts: map[str, int]) {
 ^^^^
   hint: make the rest named-only with ~, or pass them as one struct
 == warn/too_many_lines ==

@@ -15,7 +15,7 @@ heavy :: queue
 ship :: service(manual) {
   on_run proc(run: afkd.Run) {
     $ echo "出荷 ✓"
-    with env.vars(1) { // error: expected map[str], found int // note: parameter vars of env.vars takes a map[str]
+    with env.vars(1) { // error: expected map[str, str], found int // note: parameter vars of env.vars takes a map[str, str]
       $ ./deploy.sh
     }
     with git.worktree(3) { // error: expected str, found int // note: parameter rev of git.worktree takes a str // hint: write "3"

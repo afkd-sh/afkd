@@ -1,0 +1,15 @@
+// case: fail
+// spec: 16.3
+// refused: declares field `labels` on handle `Shelf` with type `map[int, str]`; a plugin's map is keyed by str: write `map[str, str]`
+// A plugin manifest's map is keyed by str alone, `map[str, T]`: one keyed by another type is
+// refused at install and at load, naming the plugin and the field, with a fix that writes
+// the map keyed by str.
+import "afkd"; import "svc:interval"
+import "@test/shelf"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = shelf.restock("夜間 — Zoë 🦀")
+  }
+}

@@ -187,7 +187,7 @@ pub struct Manifest {
 }
 
 /// The `type` spellings, for the fault naming them.
-const TYPES: &str = "int, float, bool, str, duration, time, enum, list[T], map[T] or T?";
+const TYPES: &str = "int, float, bool, str, duration, time, enum, list[T], map[str, T] or T?";
 
 /// Reads the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
 /// header declares `shape`, or returns the one-line problem that refuses it.
@@ -591,11 +591,11 @@ impl Types<'_> {
     }
 
     /// Whether type `ty` names one of the plugin's enums or structs, bare or as the item of a
-    /// `list[…]` or a `map[…]`, optional or not.
+    /// `list[…]` or the value of a `map[str, …]`, optional or not.
     fn names_value(&self, ty: &str) -> bool {
         let ty = ty.trim_end_matches('?');
         let word = match ty.strip_suffix(']').and_then(|t| t.split_once('[')) {
-            Some((_, inner)) => inner,
+            Some((_, inner)) => inner.rsplit(',').next().unwrap_or(inner).trim(),
             None => ty,
         };
         self.enums.contains_key(word) || self.struct_names.contains(word)
@@ -1381,8 +1381,11 @@ fn setting_type(ty: &str, values: Option<&[String]>) -> Result<ValueType, String
     value_type(ty, values, Site::KindSetting, &none)
 }
 
-/// The fault listing what a type may be names the declared types the site takes
-/// ([`Types::listed`]).
+/// The [`ValueType`] `written` spells at `site`, with the enum words `values`: a scalar, `time`
+/// where a value is not read at load, `enum` where the site takes one-off words, one of the
+/// plugin's enums or structs where the site takes it, or a `list[…]` of any of them or a
+/// `map[str, …]` of a scalar or an enum, each of them optional by one trailing `?`. The fault
+/// listing what a type may be names the declared types the site takes ([`Types::listed`]).
 fn value_type(
     written: &str,
     values: Option<&[String]>,
@@ -1450,20 +1453,32 @@ fn bare_type(
         Some((outer, inner)) => (outer, Some(inner)),
         None => (ty, None),
     };
-    // A word the loader recognises, the text type's or an item type's before one word in
+    // A word the loader recognises, the text type's or a container type's before words in
     // brackets, is the unknown type any misspelling is, ahead of what else is wrong, and the
-    // hint writes the type it means, every recognised word in it written as the language does.
+    // hint writes the type it means, every recognised word in it written as the language does
+    // and a map's lone type keyed by `str`.
     let item = |word: &str| {
         RETIRED_ITEM_TYPES
             .iter()
             .find(|(written, _)| *written == word)
             .map(|(_, meant)| *meant)
     };
-    let text = |word| if word == RETIRED_STR { "str" } else { word };
+    let parts: Vec<&str> =
+        inner.map_or_else(Vec::new, |inner| inner.split(',').map(str::trim).collect());
     let meant = match inner {
         _ if outer == RETIRED_STR => Some("str".to_owned()),
-        Some(inner) if !inner.contains('[') && (item(outer).is_some() || inner == RETIRED_STR) => {
-            Some(format!("{}[{}]", item(outer).unwrap_or(outer), text(inner)))
+        Some(inner)
+            if !inner.contains('[') && (item(outer).is_some() || parts.contains(&RETIRED_STR)) =>
+        {
+            let outer = item(outer).unwrap_or(outer);
+            let mut parts: Vec<&str> = parts
+                .iter()
+                .map(|part| if *part == RETIRED_STR { "str" } else { part })
+                .collect();
+            if outer == "map" && parts.len() == 1 {
+                parts.insert(0, "str");
+            }
+            Some(format!("{outer}[{}]", parts.join(", ")))
         }
         _ => None,
     };
@@ -1539,7 +1554,19 @@ fn bare_type(
                 None => Err(unknown()),
             },
         },
-        ("map", Some(item)) => {
+        ("map", Some(inner)) => {
+            let Some((key, item)) = inner.split_once(',') else {
+                return Err(format!(
+                    "type `{written}`; a map's type names its key and its value: write \
+                     `map[str, {inner}]`"
+                ));
+            };
+            let item = item.trim();
+            if key.trim() != "str" {
+                return Err(format!(
+                    "type `{written}`; a plugin's map is keyed by str: write `map[str, {item}]`"
+                ));
+            }
             let item = match scalar(item) {
                 Some(item) => item,
                 None if types.struct_names.contains(item) => {

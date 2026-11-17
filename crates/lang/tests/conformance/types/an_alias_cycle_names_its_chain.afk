@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"
 A :: list[A] // error: alias cycle: A -> A // hint: an alias names a type that already exists; declare a struct for a type that holds itself
 Left :: Right // error: alias cycle: Left -> Right -> Left // hint: an alias names a type that already exists; declare a struct for a type that holds itself
 Right :: Left
-B :: map[C] // error: alias cycle: B -> C -> B // hint: an alias names a type that already exists; declare a struct for a type that holds itself
+B :: map[str, C] // error: alias cycle: B -> C -> B // hint: an alias names a type that already exists; declare a struct for a type that holds itself
 C :: proc(b: B?) -> bool
 
 Tree :: struct {
@@ -19,7 +19,7 @@ Kids :: list[Tree]
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    Loop :: map[Loop]? // error: alias cycle: Loop -> Loop // hint: an alias names a type that already exists; declare a struct for a type that holds itself
+    Loop :: map[str, Loop]? // error: alias cycle: Loop -> Loop // hint: an alias names a type that already exists; declare a struct for a type that holds itself
     tree := Tree{ name: "根", kids: [ Tree{ name: "leaf", kids: [ ] } ] }
     $ echo "#{len(tree.kids)} #{run.id}"
   }

@@ -10,7 +10,7 @@ Stage :: enum { canary, stable }
 Target :: schema {
   stage: Stage,
   order: list[Stage],
-  by:    map[Stage],
+  by:    map[str, Stage],
 }
 
 LIVE :: Stage.canary

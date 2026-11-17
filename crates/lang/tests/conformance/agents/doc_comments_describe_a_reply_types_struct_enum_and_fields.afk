@@ -35,7 +35,7 @@ Owner :: struct { name: str }
 ASK :: "audit the dir"
 
 auditor :: claude.agent[list[Finding]](model="sonnet")
-counter :: codex.agent[map[Finding]]()
+counter :: codex.agent[map[str, Finding]]()
 
 /// Reads the findings a file holds.
 read :: proc(text: str) -> int {

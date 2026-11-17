@@ -12,14 +12,14 @@ die :: proc(msg: str) -> ! {
 greet :: proc(name: str) { }
 names :: proc(xs: list[str]) { }
 
-count :: proc(m: map[int], key: str) -> int {
+count :: proc(m: map[str, int], key: str) -> int {
   if key == "" {
     return die("no key — 日本 ✓")
   }
   m[key] ?? die("no #{key}")
 }
 
-label :: proc(state: map[str]) -> str {
+label :: proc(state: map[str, str]) -> str {
   branch := state["branch"]
   if branch == nil { die("no branch") }
   greet(branch)
@@ -33,7 +33,7 @@ first :: proc(xs: list[str]) -> str {
   die("every item is empty")
 }
 
-go :: proc(state: map[str], ok: bool, n: int) {
+go :: proc(state: map[str, str], ok: bool, n: int) {
   plain := state["web-ui"] ?? die("no web-ui")
   greet(plain)
   greet(die("no name"))

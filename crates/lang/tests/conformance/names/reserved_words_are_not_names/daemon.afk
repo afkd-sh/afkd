@@ -24,7 +24,7 @@ report :: proc() {
 }
 sort :: 1 // error: "sort" is a reserved word and cannot be a name // hint: pick another name
 reverse :: proc() { } // error: "reverse" is a reserved word and cannot be a name // hint: pick another name
-tally :: proc(values: map[int]) { // error: "values" is a reserved word and cannot be a name // hint: pick another name
+tally :: proc(values: map[str, int]) { // error: "values" is a reserved word and cannot be a name // hint: pick another name
   keys := [ "naïve — 素朴" ] // error: "keys" is a reserved word and cannot be a name // hint: pick another name
   for slice in [ 1 ] { } // error: "slice" is a reserved word and cannot be a name // hint: pick another name
   for unique, _ in { a: 1 } { } // error: "unique" is a reserved word and cannot be a name // hint: pick another name

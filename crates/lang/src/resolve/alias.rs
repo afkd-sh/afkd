@@ -495,12 +495,10 @@ fn names_of(ty: &ast::Type) -> Vec<&QName> {
 /// Pushes every name type `ty` holds onto `names`, in the order written.
 pub(crate) fn named_in<'t>(ty: &'t ast::Type, names: &mut Vec<&'t QName>) {
     match &ty.kind {
-        TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => {
-            named_in(item, names);
-        }
-        TypeKind::Result(value, error) => {
-            named_in(value, names);
-            named_in(error, names);
+        TypeKind::List(item) | TypeKind::Optional(item) => named_in(item, names),
+        TypeKind::Map(one, other) | TypeKind::Result(one, other) => {
+            named_in(one, names);
+            named_in(other, names);
         }
         TypeKind::Named(name) => names.push(name),
         TypeKind::Applied { name, args } => {

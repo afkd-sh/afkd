@@ -40,7 +40,7 @@ settle :: proc(r: result[nil, fs.Error]? = nil) -> str {
   }
 }
 
-tally :: proc(runs: list[Ran], made: map[result[nil, fs.Error]]) -> int {
+tally :: proc(runs: list[Ran], made: map[str, result[nil, fs.Error]]) -> int {
   n := 0
   for ran in runs {
     if check(ran.result) && len(ran.replies) > 0 {

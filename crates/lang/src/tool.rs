@@ -106,7 +106,7 @@ file_finding :: proc(
   level: Level,
   build: Build,
   tree: Tree,
-  scores: list[map[float]],
+  scores: list[map[str, float]],
   note: str?,
   line := 1,
   ~reviewer: str,

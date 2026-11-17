@@ -295,7 +295,7 @@ fn a_type_alias_paints_as_a_declaration_and_its_type() {
     // words keep the roles they have in a parameter, a package's type and a local alias's
     // included. The package before a `.` paints by its position, as every package does.
     use Role::*;
-    let src = "/// One step of a check — 一歩.\nStep   :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool\nPaths  :: list[str]\nOwners :: map[str]?\nMine   :: shared.Steps\n\nrun_all :: proc(step: Step, dirs: Paths, mine: shared.Steps) {\n  Pick :: proc(n: int) -> bool\n  $ echo #{len(dirs)} ✓\n}\n";
+    let src = "/// One step of a check — 一歩.\nStep   :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool\nPaths  :: list[str]\nOwners :: map[str, str]?\nMine   :: shared.Steps\n\nrun_all :: proc(step: Step, dirs: Paths, mine: shared.Steps) {\n  Pick :: proc(n: int) -> bool\n  $ echo #{len(dirs)} ✓\n}\n";
     assert_roles(
         src,
         &[
@@ -742,7 +742,7 @@ fn primitive_types_are_names_and_int_float_calls_stay_the_prelude() {
     // A primitive type is a name wherever it is written; `int` and `float` before a `(` are
     // the prelude's conversions, and a package's own proc after a `.` keeps the ink.
     use Role::*;
-    let src = "prompt :: proc(name: str) -> str {\n  return name\n}\n\nratio :: proc(n: int, total: float, ok: bool, wait: duration) -> list[str]? {\n  seen: map[bool] = {}\n  a := int(x) + float (y) + json.int(x) + json.int\n  b := json.string(x) + json.bool(x) // ünï\n  list := 1\n  return nil\n}\n";
+    let src = "prompt :: proc(name: str) -> str {\n  return name\n}\n\nratio :: proc(n: int, total: float, ok: bool, wait: duration) -> list[str]? {\n  seen: map[str, bool] = {}\n  a := int(x) + float (y) + json.int(x) + json.int\n  b := json.string(x) + json.bool(x) // ünï\n  list := 1\n  return nil\n}\n";
     assert_roles(
         src,
         &[
@@ -830,7 +830,7 @@ fn the_global_types_paint_before_a_bracket_and_a_local_named_list_elsewhere() {
     // `list`, `map` or `result` is a plain name, but before a `[`, where nothing tells an
     // index from a type, it paints as the type does.
     use Role::*;
-    let src = "lanes :: proc(names: list[str], owners: map[int]) -> result[int, str] {\n  list := [ \"日本\", \"Zoë\" ]\n  map := { a: 1 }\n  result := list[0]\n  return .ok(map[\"a\"] + len(result))\n}\n";
+    let src = "lanes :: proc(names: list[str], owners: map[str, int]) -> result[int, str] {\n  list := [ \"日本\", \"Zoë\" ]\n  map := { a: 1 }\n  result := list[0]\n  return .ok(map[\"a\"] + len(result))\n}\n";
     assert_roles(
         src,
         &[

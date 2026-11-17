@@ -351,7 +351,7 @@ Target :: schema {
   mode5:   Mode = MODE_LIST[0],
   mode6:   Mode = PRESET.mode,
   tags:    list[Stage] = [ Stage.canary ],
-  labels:  map[Stage] = { a: Stage.canary },
+  labels:  map[str, Stage] = { a: Stage.canary },
   names:   list[str] = [ "日本" ],
 }
 "#;

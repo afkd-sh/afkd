@@ -12,7 +12,7 @@ BAD   :: false ?? true // error: the left side of ?? is never nil // hint: ?? gi
 MIXED :: env.get("HOOK_API") ?? 1 // error: expected str, found int // hint: write "1"
 LOOSE :: (PORTS)["api"] ?? 8000 // error: the left side of ?? is never nil // hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 
-hook :: proc(n: int, m: map[str]) {
+hook :: proc(n: int, m: map[str, str]) {
   a := env.get("HOOK_#{n}") ?? ""
   b := m["blog"] ?? "x"
   c := m["web-ui"] ?? "y"

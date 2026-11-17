@@ -600,7 +600,7 @@ impl<'a> Checker<'a> {
             (Value::List(items), Type::List(item)) => self
                 .named_items(work, items, |_| Some((**item).clone()), at)
                 .map(Value::List),
-            (Value::Map(entries), Type::Map(item)) => self
+            (Value::Map(entries), Type::Map(_, item)) => self
                 .named_entries(work, entries, |_| Some((**item).clone()), at)
                 .map(Value::Map),
             (Value::Struct { name, fields }, Type::Struct { .. }) => {

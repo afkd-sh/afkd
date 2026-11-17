@@ -1283,7 +1283,7 @@ exec = "webui"
                 ),
                 Says::Exactly(
                     "declares field `url` on handle `Card` with type `string`; a type is int, \
-                     float, bool, str, duration, time, list[T], map[T] or T?; write `str`"
+                     float, bool, str, duration, time, list[T], map[str, T] or T?; write `str`"
                         .into(),
                 ),
             ),
@@ -1298,7 +1298,7 @@ exec = "webui"
                 ),
                 Says::Exactly(
                     "declares field `titles` on handle `Card` with type `List[str]`; a type is \
-                     int, float, bool, str, duration, time, list[T], map[T] or T?; write \
+                     int, float, bool, str, duration, time, list[T], map[str, T] or T?; write \
                      `list[str]`"
                         .into(),
                 ),

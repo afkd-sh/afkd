@@ -20,7 +20,7 @@ named :: proc(x: float, ~show := float.to_str) -> str { show(x) } // error: a de
 
 listed :: proc(n: int, fs: list[proc(n: int) -> str] = [ int.to_str ]) -> str { fs[0](n) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
 
-mapped :: proc(n: int, m: map[proc(n: int) -> str] = { "日本 ✓": int.to_str }) -> str { (m["日本 ✓"] ?? int.to_str)(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
+mapped :: proc(n: int, m: map[str, proc(n: int) -> str] = { "日本 ✓": int.to_str }) -> str { (m["日本 ✓"] ?? int.to_str)(n) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: int.to_str is not known at load; drop the default and pass it, or name it in the body
 
 labelled :: proc(x: float, l: Label = Label{ name: "比率", show: float.to_str }) -> str { l.show(x) } // error: a default is a load-time value: literals, constants and calls of top-level procs and of the std functions that run at load // hint: float.to_str is not known at load; drop the default and pass it, or name it in the body
 

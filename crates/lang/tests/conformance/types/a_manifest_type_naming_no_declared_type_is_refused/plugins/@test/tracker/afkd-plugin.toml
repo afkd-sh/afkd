@@ -48,7 +48,7 @@ name = "Issue"
 
   [[handle.field]]
   name = "weights"
-  type = "map[Priority]"
+  type = "map[str, Priority]"
 
 [[kind]]
 name = "issue"
@@ -182,7 +182,7 @@ name = "weigh"
 
   [[action.param]]
   name = "weights"
-  type = "map[Priority]"
+  type = "map[str, Priority]"
   required = true
 
 [config]

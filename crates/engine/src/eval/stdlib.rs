@@ -274,7 +274,7 @@ impl Evaluator<'_, '_> {
                 .collect::<Result<_, _>>()?,
             Some(other) => {
                 let what = format!("net.{name}'s headers");
-                return Err(frame.fault(expected(&what, "a map[str]", &other)));
+                return Err(frame.fault(expected(&what, "a map[str, str]", &other)));
             }
         };
         let timeout = match timeout {

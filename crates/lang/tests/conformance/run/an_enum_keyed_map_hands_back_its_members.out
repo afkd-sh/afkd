@@ -1,0 +1,7 @@
+production: 本番 2
+deploy --target production
+staging: 試験 1
+deploy --target staging
+left 1 true false
+decoded 2, staging 2
+["nope 🦀"]: ["nope 🦀"] is "nope 🦀", not one of "staging", "production"

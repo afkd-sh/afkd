@@ -14,7 +14,7 @@ greet :: proc() {
 
 FIRST :: sort([ true ]) // error: expected a list of strings or numbers, found list[bool]
 
-go :: proc(names: list[str], counts: map[int]) {
+go :: proc(names: list[str], counts: map[str, int]) {
   _ = sort() // error: missing argument xs of sort
   _ = sort(3) // error: expected a list of strings or numbers, found int
   _ = sort([ true ]) // error: expected a list of strings or numbers, found list[bool]

@@ -54,7 +54,7 @@ Bad_File :: struct {
   // Why it is wrong.
   reason: str,
   /// Lines found wrong, by author.
-  lines: map[int],
+  lines: map[str, int],
 }"#;
 
 /// The description of `BAD_FILE`, as the schema writes it.

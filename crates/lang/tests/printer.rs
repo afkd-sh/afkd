@@ -194,12 +194,12 @@ fn fmt_keeps_a_type_argument_as_written() {
     // spells one prints as the expression, either way a type once more when read again.
     let before = "import \"std:json\" as j\n\nmain :: proc(args: list[str]) {\n  \
                   a := j.decode[ list[ Row? ] ](args[0])\n  \
-                  b := j.decode[map[ int ]](args[0])\n  \
+                  b := j.decode[map[ str,int ]](args[0])\n  \
                   c := j.decode[shared.Repo](args[0])\n  \
                   d := j.decode[( Row )?](args[0])\n}\n";
     let after = "import \"std:json\" as j\n\nmain :: proc(args: list[str]) {\n  \
                  a := j.decode[list[Row?]](args[0])\n  \
-                 b := j.decode[map[int]](args[0])\n  \
+                 b := j.decode[map[str, int]](args[0])\n  \
                  c := j.decode[shared.Repo](args[0])\n  \
                  d := j.decode[Row?](args[0])\n}\n";
     assert_format(before, after);
@@ -652,7 +652,7 @@ pair :: proc() -> (str, proc(dir: str) -> bool) {
 maybe :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: (proc())?, e: proc() -> (bool)?, g: (proc() -> bool?)?) -> (proc() -> bool)? {
   x: (int) = 1
   names: list[(str)] = [ "日本 🦀" ]
-  by_key: map[proc() -> (int, str)] = { }
+  by_key: map[str, proc() -> (int, str)] = { }
   f: proc(x: int) -> proc() -> bool = make
   nil
 }
@@ -684,7 +684,7 @@ maybe :: proc(
 ) -> (proc() -> bool)? {
   x: int = 1
   names: list[str] = [ "日本 🦀" ]
-  by_key: map[proc() -> (int, str)] = { }
+  by_key: map[str, proc() -> (int, str)] = { }
   f: proc(x: int) -> proc() -> bool = make
   nil
 }
@@ -699,7 +699,7 @@ fn an_agents_reply_type_prints_in_its_calls_brackets() {
     assert_format_keeps_values(
         r#"import "ai:claude"
 
-Bad_File :: struct { path: str, reason: str, lines: map[int] }
+Bad_File :: struct { path: str, reason: str, lines: map[str, int] }
 
 finder :: claude.agent[list[Bad_File]](
   model="sonnet",
@@ -709,7 +709,7 @@ plain :: claude.agent(model="opus — 日本")
 "#,
         r#"import "ai:claude"
 
-Bad_File :: struct { path: str, reason: str, lines: map[int] }
+Bad_File :: struct { path: str, reason: str, lines: map[str, int] }
 
 finder :: claude.agent[list[Bad_File]](model="sonnet")
 worst  :: claude.agent[Bad_File?]()
@@ -762,8 +762,8 @@ fn a_written_agent_types_reply_type_prints_in_brackets() {
     assert_format_keeps_values(
         r#"import "ai:claude"; import "ai:codex"
 
-Bad_File :: struct { path: str, reason: str, lines: map[int] }
-Crew :: struct { finder: claude.Agent[ list[Bad_File] ], counts: list[codex.Reply[map[int]]] }
+Bad_File :: struct { path: str, reason: str, lines: map[str, int] }
+Crew :: struct { finder: claude.Agent[ list[Bad_File] ], counts: list[codex.Reply[map[str, int]]] }
 
 finder :: claude.agent[list[Bad_File]]()
 
@@ -775,8 +775,8 @@ review :: proc(a:claude.Agent [list[Bad_File]], b: claude.Agent[(list[Bad_File])
         r#"import "ai:claude"
 import "ai:codex"
 
-Bad_File :: struct { path: str, reason: str, lines: map[int] }
-Crew :: struct { finder: claude.Agent[list[Bad_File]], counts: list[codex.Reply[map[int]]] }
+Bad_File :: struct { path: str, reason: str, lines: map[str, int] }
+Crew :: struct { finder: claude.Agent[list[Bad_File]], counts: list[codex.Reply[map[str, int]]] }
 
 finder :: claude.agent[list[Bad_File]]()
 
@@ -943,7 +943,7 @@ fn an_alias_keeps_its_line_and_aligns_with_the_constants_beside_it() {
     let before = r"/// One step of a check: a command, tried until it passes — 日本 ✓.
 Step :: proc(cmd: str, tries: int = _, ~pause: duration = _, ~timeout: duration = _, ~retry_after: duration = _) -> (bool)
 Paths    ::    list[str]
-Owners :: map[str] ?
+Owners :: map[str, str] ?
 MAX :: 3
 Check :: struct { name: str, step: Step }
 
@@ -957,7 +957,7 @@ run_all :: proc(checks: list[Check]) {
     let after = r"/// One step of a check: a command, tried until it passes — 日本 ✓.
 Step   :: proc(cmd: str, tries: int = _, ~pause: duration = _, ~timeout: duration = _, ~retry_after: duration = _) -> bool
 Paths  :: list[str]
-Owners :: map[str]?
+Owners :: map[str, str]?
 MAX    :: 3
 
 Check :: struct { name: str, step: Step }
@@ -1211,7 +1211,7 @@ fn optional_types_print_their_mark_and_nil_keeps_its_annotation() {
     // default takes the type of its fallback.
     let before = r#"Problem::struct{reason:str,hint:str?}
 
-check::proc(path:str?,repos:list[str?]?,by:map[Problem?],~hint:str?=nil,~label:str=env.get("LABEL")??"日本")->(int,Problem?) {
+check::proc(path:str?,repos:list[str?]?,by:map[str, Problem?],~hint:str?=nil,~label:str=env.get("LABEL")??"日本")->(int,Problem?) {
   if path!=nil&&path!="" {
     return 1,nil
   }
@@ -1223,7 +1223,7 @@ check::proc(path:str?,repos:list[str?]?,by:map[Problem?],~hint:str?=nil,~label:s
 check :: proc(
   path: str?,
   repos: list[str?]?,
-  by: map[Problem?],
+  by: map[str, Problem?],
   ~hint: str? = nil,
   ~label := env.get("LABEL") ?? "日本",
 ) -> (int, Problem?) {
@@ -1699,7 +1699,7 @@ Repo :: struct {
 
   branch: str,
 }
-Wide :: struct { description: str, maintainers: list[str], labels: map[str], homepage: str, since: duration }
+Wide :: struct { description: str, maintainers: list[str], labels: map[str, str], homepage: str, since: duration }
 ";
     let after = r"Point :: struct { x: int, y: int }
 Repo :: struct {
@@ -1710,7 +1710,7 @@ Repo :: struct {
 Wide :: struct {
   description: str,
   maintainers: list[str],
-  labels: map[str],
+  labels: map[str, str],
   homepage: str,
   since: duration,
 }
@@ -1914,7 +1914,7 @@ Build :: enum {
   failed(str,int),
   changes(list[str]), // one line each
 }
-Short :: enum {idle,ran(int,map[str])}
+Short :: enum {idle,ran(int,map[str, str])}
 
 report :: proc(b: Build = .running( 7 )) -> int {
   match b {
@@ -1938,7 +1938,7 @@ Build :: enum {
   failed(str, int),
   changes(list[str]), // one line each
 }
-Short :: enum { idle, ran(int, map[str]) }
+Short :: enum { idle, ran(int, map[str, str]) }
 
 report :: proc(b: Build = .running(7)) -> int {
   match b {
@@ -2047,10 +2047,10 @@ fn param_defaults_drop_a_type_their_value_gives() {
     let before = r#"TRIES :: 3
 LOOP_A :: LOOP_B
 LOOP_B :: LOOP_A
-retry :: proc(tries: int = 3, ratio: float = 0.5, name: str = "nightly", verbose: bool = !false, tags: list[str] = [ "a", "b" ], repo: Repo = Repo{ path: "." }, limit: int = TRIES, labels: map[str] = { lang: "ja" }, total: int = (2 + 3) * 4, late: bool = 1 < 2, home: str = env.get("HOME") ?? "/root", ~pause: duration = -5s) {
+retry :: proc(tries: int = 3, ratio: float = 0.5, name: str = "nightly", verbose: bool = !false, tags: list[str] = [ "a", "b" ], repo: Repo = Repo{ path: "." }, limit: int = TRIES, labels: map[str, str] = { lang: "ja" }, total: int = (2 + 3) * 4, late: bool = 1 < 2, home: str = env.get("HOME") ?? "/root", ~pause: duration = -5s) {
   return
 }
-open :: proc(mode: Mode = .fast, stage: Mode = Mode.full, none: list[str] = [ ], empty: map[int] = { }, ratio: float = 1, mixed: list[float] = [ 1, 2.5 ], loop: int = LOOP_A, other: int = shared.TRIES, home: str? = env.get("HOME")) {
+open :: proc(mode: Mode = .fast, stage: Mode = Mode.full, none: list[str] = [ ], empty: map[str, int] = { }, ratio: float = 1, mixed: list[float] = [ 1, 2.5 ], loop: int = LOOP_A, other: int = shared.TRIES, home: str? = env.get("HOME")) {
   return
 }
 poll :: proc(cmd: str, limit := shared.TRIES, home := env.get("HOME"), tries := 3) {
@@ -2084,7 +2084,7 @@ open :: proc(
   mode: Mode = .fast,
   stage: Mode = Mode.full,
   none: list[str] = [ ],
-  empty: map[int] = { },
+  empty: map[str, int] = { },
   ratio: float = 1,
   mixed: list[float] = [ 1, 2.5 ],
   loop: int = LOOP_A,
@@ -2126,7 +2126,7 @@ fn the_fail_expression_form_round_trips() {
 
 greet :: proc(name: str) { }
 
-count :: proc(state: map[str]) -> int {
+count :: proc(state: map[str, str]) -> int {
   branch := state["web-ui"] ?? fail("no branch for 日本 ✓")
   greet(fail())
   names := [ fail("a"), "b" ]
@@ -2183,7 +2183,7 @@ Repo :: struct {
   path: str,
 }
 
-retry :: proc(cmd: str, tries: int = TRIES, ~pause: duration = 5s, ~tags: list[str] = [ "ci", "夜間" ], ~repo: Repo = Repo{ path: "." }, ~labels: map[str] = { lang: "ja" }, ~verbose: bool = !false, ~ratio: float = 0.5, ~home: str = env.get("HOME") ?? "/root") -> bool {
+retry :: proc(cmd: str, tries: int = TRIES, ~pause: duration = 5s, ~tags: list[str] = [ "ci", "夜間" ], ~repo: Repo = Repo{ path: "." }, ~labels: map[str, str] = { lang: "ja" }, ~verbose: bool = !false, ~ratio: float = 0.5, ~home: str = env.get("HOME") ?? "/root") -> bool {
   for _ in 0..<tries {
     match sh(cmd) {
       .ok(_) => return true
@@ -2749,7 +2749,7 @@ test :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test --workspace
 }
 
-table :: proc() -> map[str] {
+table :: proc() -> map[str, str] {
   return { "日本": "✓" }
 }
 
@@ -2837,7 +2837,7 @@ test :: proc() -> result[afkd.Process_Result, afkd.Process_Error] {
   return $ cargo test --workspace
 }
 
-table :: proc() -> map[str] {
+table :: proc() -> map[str, str] {
   return { "日本": "✓" }
 }
 

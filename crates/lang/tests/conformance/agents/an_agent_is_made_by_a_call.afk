@@ -27,7 +27,7 @@ finder :: claude.agent[list[Bad_File]](
 )
 text :: claude.agent[str](model="opus — 日本")
 maybe :: claude.agent[Report?](effort=.xhigh)
-deep :: codex.agent[map[list[Bad_File?]]](model="gpt-5.1-codex", effort=.minimal)
+deep :: codex.agent[map[str, list[Bad_File?]]](model="gpt-5.1-codex", effort=.minimal)
 counter :: codex.agent[int](timeout=90s)
 
 count :: proc(a: claude.Agent[list[Bad_File]], effort: claude.Effort = .high) -> int {

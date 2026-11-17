@@ -11,7 +11,7 @@ SITES :: {
 }
 X :: SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
 
-Cfg :: struct { name: str, ports: map[int] }
+Cfg :: struct { name: str, ports: map[str, int] }
 
 WEB :: Cfg{ name: "web", ports: { web: 8080 } }
 
@@ -33,7 +33,7 @@ mk :: proc(s: str?) -> Cfg {
   Cfg{ name: s ?? "", ports: {} }
 }
 
-reads :: proc(m: map[str], ports: map[int], cfg: Cfg, ~cm: map[str], ~line: str) {
+reads :: proc(m: map[str, str], ports: map[str, int], cfg: Cfg, ~cm: map[str, str], ~line: str) {
   a := m.blog // error: a map key is read with brackets // hint: write m["blog"]
   p := ports.web ?? 8080 // error: a map key is read with brackets // hint: write ports["web"]
   b := SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
@@ -51,7 +51,7 @@ reads :: proc(m: map[str], ports: map[int], cfg: Cfg, ~cm: map[str], ~line: str)
   LOCAL :: SITES.blog.dir // error: a map key is read with brackets // hint: write SITES["blog"]["dir"]
   mm := { a: { b: "日本 ✓" } }
   n1 := mm.a.b // error: a map key is read with brackets // hint: write mm["a"]["b"]
-  n2 := mm["a"].b // error: cannot read .b of a map[str]?, which may be nil // hint: copy it into a local and check that: x := mm["a"], then if x != nil { … }
+  n2 := mm["a"].b // error: cannot read .b of a map[str, str]?, which may be nil // hint: copy it into a local and check that: x := mm["a"], then if x != nil { … }
   q := ports[cm.name] ?? 0 // error: a map key is read with brackets // hint: write cm["name"]
   v := env[cm.name] // error: std namespace env is not a value // hint: write env.get(cm.name) // error: a map key is read with brackets // hint: write cm["name"]
   w := mk(m.a).name // error: a map key is read with brackets // hint: write m["a"]

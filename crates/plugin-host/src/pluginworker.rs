@@ -1211,7 +1211,7 @@ main = true
 
   [[kind.reply]]
   name = "lines"
-  type = "map[int]"
+  type = "map[str, int]"
 "#;
 
     /// [`MANIFEST_V2`] installed as `@test/echoer` under `root`, `body` its executable, and

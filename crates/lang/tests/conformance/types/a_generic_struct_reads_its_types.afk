@@ -19,7 +19,7 @@ Swapped[A, B] :: struct { here: A, back: Swapped[B, A]? }
 
 Tree[T] :: struct { value: T, kids: list[Tree[T]] }
 
-Holder[T] :: struct { pair: Pair[T, str], boxes: map[Box[T]] }
+Holder[T] :: struct { pair: Pair[T, str], boxes: map[str, Box[T]] }
 
 Left[T] :: struct { right: Right[int]? }
 

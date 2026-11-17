@@ -8,7 +8,7 @@
 import "std:json"
 
 Level :: enum { low, high }
-Row :: struct { name: str, level: Level, seats: int?, tags: map[float] }
+Row :: struct { name: str, level: Level, seats: int?, tags: map[str, float] }
 Tree :: struct { name: str, kids: list[Tree] }
 
 main :: proc(args: list[str]) {
@@ -21,8 +21,8 @@ main :: proc(args: list[str]) {
   all: result[list[Row], json.Error] = json.decode[list[Row]](t)
   some: result[list[Row?], json.Error] = json.decode[list[Row?]](t)
   one: result[Row?, json.Error] = json.decode[Row?](t)
-  by_key: result[map[list[Row]], json.Error] = json.decode[map[list[Row]]](t)
-  per_key: result[map[int], json.Error] = json.decode[map[int]](t)
+  by_key: result[map[str, list[Row]], json.Error] = json.decode[map[str, list[Row]]](t)
+  per_key: result[map[str, int], json.Error] = json.decode[map[str, int]](t)
   match json.decode[Row](t) {
     .ok(row) => {
       name := row.name

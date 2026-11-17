@@ -16,7 +16,7 @@ Step :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
 Text :: str
 Paths :: list[str]
 Dirs :: Paths
-Owners :: map[str]?
+Owners :: map[str, str]?
 Job :: Check
 Mood :: Verdict
 Run_Of :: afkd.Run
@@ -40,7 +40,7 @@ Batch :: struct {
   job: Job,
   names: list[Text],
   sets: list[Paths],
-  owned: map[Owners],
+  owned: map[str, Owners],
 }
 
 Target :: schema {
@@ -91,7 +91,7 @@ step_of :: proc(job: Job, mood: Mood) -> Step {
   job.step
 }
 
-paths_of :: proc(names: list[Text], sets: map[Paths]) -> Paths {
+paths_of :: proc(names: list[Text], sets: map[str, Paths]) -> Paths {
   names + (sets["src"] ?? [ ])
 }
 
@@ -144,7 +144,7 @@ maybe :: proc(step: Step?, dirs: Paths?) -> bool {
   len(dirs ?? [ ]) > 0
 }
 
-steps :: proc(jobs: list[Job], moods: map[Mood], held: list[Card_Of], ~places: map[Place]) -> list[Step] {
+steps :: proc(jobs: list[Job], moods: map[str, Mood], held: list[Card_Of], ~places: map[str, Place]) -> list[Step] {
   out: list[Step] = [ ]
   for job in jobs {
     out += [ job.step ]

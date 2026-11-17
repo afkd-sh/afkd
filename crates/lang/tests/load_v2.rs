@@ -907,7 +907,8 @@ fn an_8000_list_alias_cycle_is_one_error_at_its_first_alias() {
 fn nested_alias_cycles_are_each_reported_at_their_first_alias() {
     // `Inner` starts a cycle of its own inside `Outer`'s, and `Back`, named only by the
     // earlier `Inner`, starts none.
-    let text = "Outer :: list[Inner]\n\nInner :: map[Back]\n\nBack :: proc(a: Inner) -> Outer\n";
+    let text =
+        "Outer :: list[Inner]\n\nInner :: map[str, Back]\n\nBack :: proc(a: Inner) -> Outer\n";
     let outcome = load_memory(&[("daemon.afk", text)], "daemon.afk");
     let rendered = rendered_errors(&outcome);
     assert_eq!(rendered.matches("alias cycle:").count(), 2, "{rendered}");

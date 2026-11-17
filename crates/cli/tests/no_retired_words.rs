@@ -65,10 +65,15 @@
 //! expects it, their comment lines, and a page's lines that name it.
 //!
 //! So are the capitalised container types: no manual page, no `.afk` file and no plugin
-//! manifest writes `List[`, `Map[` or `Result[`, which `list[T]`, `map[T]` and
+//! manifest writes `List[`, `Map[` or `Result[`, which `list[T]`, `map[K, V]` and
 //! `result[T, E]` replaced (§2.1), but for the lines of the one case that pins their errors
 //! ([`CONTAINER_WORD_CASE`]) and the lines that quote the manifest refusal
 //! ([`CONTAINER_WORD_ALLOWED`]).
+//!
+//! So is a map type without its key: no manual page, no `.afk` file and no plugin manifest
+//! writes `map[V]` with one type, since a map's type names its key and its value, `map[K, V]`
+//! (§2.1), but for the lines that quote its error and the refused manifest's line
+//! ([`ONE_TYPE_MAP_ALLOWED`]).
 //!
 //! So are the old reads of a failure: no manual page and no `.afk` file reads a call's
 //! failure off `nil` or `.error`, which its result's `.err`, read with `match` or `??`,
@@ -272,7 +277,7 @@ const GONE_TOOL_LINES: &[(&str, &str)] = &[
 ];
 
 /// The capitalised container type words, each matched case and all before its `[`, where a
-/// word starts and not after a `.`: a list, a map and a result are `list[T]`, `map[T]` and
+/// word starts and not after a `.`: a list, a map and a result are `list[T]`, `map[K, V]` and
 /// `result[T, E]` (§2.1).
 const CONTAINER_WORDS: &[&str] = &["List[", "Map[", "Result["];
 
@@ -319,6 +324,20 @@ const TILDE_ARGUMENT_ERROR: &str = "a named argument takes no ~";
 /// The grammar productions of a `~` at a call, as the spec (`"~" IDENT`) and the reference
 /// (`'~' identifier`) would write one, where a signature's marker is `[ "~" ]`.
 const TILDE_ARGUMENT_GRAMMAR: &[&str] = &["\"~\" IDENT", "'~' identifier"];
+
+/// The error a map type written with one type in its brackets is (§2.1): a line that quotes it
+/// writes such a type on purpose.
+const ONE_TYPE_MAP_ERROR: &str = "a map's type names its key and its value";
+
+/// The lines that write a map type with one type to be refused, as `(path, fragment)`: the
+/// refused manifest's type. Each is allowed in its own file only, and must still be there.
+const ONE_TYPE_MAP_ALLOWED: &[(&str, &str)] = &[(
+    concat!(
+        "crates/lang/tests/conformance/types/a_manifest_map_type_without_its_key_is_refused",
+        "/plugins/@test/shelf/afkd-plugin.toml"
+    ),
+    "type = \"map[str]\"",
+)];
 
 /// The kind of text a tracked file holds, for the files the gate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1461,23 +1480,97 @@ fn the_old_tool_settings_are_found_on_a_page_and_in_a_config() {
     );
 }
 
-/// The [`CONTAINER_WORDS`] `line` writes, each once, in their order. A word starts at the
-/// line's start, after a byte that is neither a word's nor a `.`, or after a `\n` or `\t`
-/// escape, so a type inside an escaped string is found too.
-fn container_words(line: &str) -> Vec<&'static str> {
+/// Whether a type's word starts at byte `at` of `line`: at the line's start, after a byte
+/// that is neither a word's nor a `.`, or after a `\n` or `\t` escape, so a type inside an
+/// escaped string is found too.
+fn starts_type(line: &str, at: usize) -> bool {
     let bytes = line.as_bytes();
+    match at.checked_sub(1).map(|i| bytes[i]) {
+        None => true,
+        Some(b'n' | b't') if at >= 2 && bytes[at - 2] == b'\\' => true,
+        Some(byte) => !is_word_byte(byte) && byte != b'.',
+    }
+}
+
+/// The [`CONTAINER_WORDS`] `line` writes, each once, in their order, each where a type's word
+/// starts ([`starts_type`]).
+fn container_words(line: &str) -> Vec<&'static str> {
     CONTAINER_WORDS
         .iter()
         .filter(|word| {
             line.match_indices(**word)
-                .any(|(at, _)| match at.checked_sub(1).map(|i| bytes[i]) {
-                    None => true,
-                    Some(b'n' | b't') if at >= 2 && bytes[at - 2] == b'\\' => true,
-                    Some(byte) => !is_word_byte(byte) && byte != b'.',
-                })
+                .any(|(at, _)| starts_type(line, at))
         })
         .copied()
         .collect()
+}
+
+/// The map types `line` writes with one type in their brackets, `map[int]`, each as written,
+/// those nested in another type included. One starts where a type's word does
+/// ([`starts_type`]) and is `map[` with brackets that close on the line, whose content holds
+/// no `"` and starts as a type does: a capitalised word, a primitive, `list[`, `map[`,
+/// `result[`, `proc(`, `(`, `…`, or a package's type, `shared.Repo`. So an index, `m["a"]`,
+/// `map[0]` or `seen.map[k]`, is none, and neither is a map with its key, `map[str, int]`.
+fn one_type_maps(line: &str) -> Vec<String> {
+    line.match_indices("map[")
+        .filter(|(at, _)| starts_type(line, *at))
+        .filter_map(|(at, _)| {
+            let open = at + "map".len();
+            let close = closing_bracket(line, open)?;
+            let content = &line[open + 1..close];
+            let one =
+                !content.contains('"') && starts_as_type(content) && !has_top_level_comma(content);
+            one.then(|| line[at..=close].to_owned())
+        })
+        .collect()
+}
+
+/// The byte where the `[` at byte `open` of `line` closes, on the line, or `None`.
+fn closing_bracket(line: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, byte) in line.bytes().enumerate().skip(open) {
+        match byte {
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `content`, what a map type's brackets hold, starts as a written type does.
+fn starts_as_type(content: &str) -> bool {
+    const PRIMITIVES: [&str; 6] = ["int", "float", "bool", "str", "string", "duration"];
+    const OPENERS: [&str; 6] = ["list[", "map[", "result[", "proc(", "(", "…"];
+    let word = content
+        .bytes()
+        .take_while(|byte| is_word_byte(*byte))
+        .count();
+    let capitalised = |text: &str| text.starts_with(|c: char| c.is_ascii_uppercase());
+    capitalised(content)
+        || PRIMITIVES.contains(&&content[..word])
+        || OPENERS.iter().any(|opener| content.starts_with(opener))
+        || (word > 0 && content[word..].strip_prefix('.').is_some_and(capitalised))
+}
+
+/// Whether `content` holds a `,` outside any bracket or parenthesis of its own: a map's key
+/// and value, `str, list[int]`.
+fn has_top_level_comma(content: &str) -> bool {
+    let mut depth = 0usize;
+    for byte in content.bytes() {
+        match byte {
+            b'[' | b'(' => depth += 1,
+            b']' | b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// What [`container_word_lines`] reads in one file.
@@ -1524,8 +1617,42 @@ fn container_word_lines(path: &str, lines: Vec<(usize, String)>) -> ContainerWor
     read
 }
 
-#[test]
-fn no_manual_page_afk_file_or_manifest_writes_a_capitalised_container_type() {
+/// What [`each_page_config_and_manifest`] read: each manual page's path, and how many `.afk`
+/// files and plugin manifests.
+#[derive(Debug, Default)]
+struct Walked {
+    pages: Vec<String>,
+    configs: usize,
+    manifests: usize,
+}
+
+impl Walked {
+    /// Asserts the walk reached the whole tree: every page of [`PAGES`], and more `.afk` files
+    /// and manifests than a walk that went astray would find.
+    fn assert_whole(&self) {
+        for page in PAGES {
+            assert!(
+                self.pages.iter().any(|read| read == page),
+                "{page} was not read — is it still tracked?"
+            );
+        }
+        assert!(
+            self.configs > 1000,
+            "only {} .afk files read — the walk is not reaching the tree",
+            self.configs
+        );
+        assert!(
+            self.manifests >= 10,
+            "only {} afkd-plugin.toml files read — the walk is not reaching them",
+            self.manifests
+        );
+    }
+}
+
+/// Hands each manual page, `.afk` file and plugin manifest the repository tracks to `each`, as
+/// its path and its numbered lines: a page's as [`page_lines`] reads them, an `.afk` file's
+/// or a manifest's whole. Returns what it read.
+fn each_page_config_and_manifest(mut each: impl FnMut(&str, Vec<(usize, String)>)) -> Walked {
     let root = Path::new(REPO_ROOT);
     let output = Command::new("git")
         .arg("-C")
@@ -1539,8 +1666,7 @@ fn no_manual_page_afk_file_or_manifest_writes_a_capitalised_container_type() {
         root.display()
     );
     let listing = String::from_utf8(output.stdout).expect("git lists UTF-8 paths");
-    let (mut pages, mut configs, mut manifests) = (Vec::new(), 0, 0);
-    let (mut pinned, mut allowed, mut found) = (None, BTreeSet::new(), Vec::new());
+    let mut walked = Walked::default();
     for path in listing.split('\0').filter(|p| !p.is_empty()) {
         let surface = surface(path);
         let manifest = path.rsplit('/').next() == Some("afkd-plugin.toml");
@@ -1554,19 +1680,28 @@ fn no_manual_page_afk_file_or_manifest_writes_a_capitalised_container_type() {
             Err(e) => panic!("cannot read {path}: {e}"),
         };
         let lines = if surface == Some(Surface::Page) {
-            pages.push(path);
+            walked.pages.push(path.to_owned());
             page_lines(path, &text)
         } else {
             if manifest {
-                manifests += 1;
+                walked.manifests += 1;
             } else {
-                configs += 1;
+                walked.configs += 1;
             }
             text.lines()
                 .enumerate()
                 .map(|(index, line)| (index + 1, line.to_owned()))
                 .collect()
         };
+        each(path, lines);
+    }
+    walked
+}
+
+#[test]
+fn no_manual_page_afk_file_or_manifest_writes_a_capitalised_container_type() {
+    let (mut pinned, mut allowed, mut found) = (None, BTreeSet::new(), Vec::new());
+    let walked = each_page_config_and_manifest(|path, lines| {
         let read = container_word_lines(path, lines);
         if path == CONTAINER_WORD_CASE {
             pinned = Some(read.pinned);
@@ -1577,21 +1712,8 @@ fn no_manual_page_afk_file_or_manifest_writes_a_capitalised_container_type() {
                 .into_iter()
                 .map(|(line, text)| format!("{path}:{line}: {text}")),
         );
-    }
-    for page in PAGES {
-        assert!(
-            pages.contains(page),
-            "{page} was not read — is it still tracked?"
-        );
-    }
-    assert!(
-        configs > 1000,
-        "only {configs} .afk files read — the walk is not reaching the tree"
-    );
-    assert!(
-        manifests >= 10,
-        "only {manifests} afkd-plugin.toml files read — the walk is not reaching them"
-    );
+    });
+    walked.assert_whole();
     // Two fields, an alias, a typed agent, a parameter, a return and json.decode's type in
     // brackets.
     assert!(
@@ -1606,7 +1728,7 @@ fn no_manual_page_afk_file_or_manifest_writes_a_capitalised_container_type() {
     }
     assert!(
         found.is_empty(),
-        "a list, a map and a result are list[T], map[T] and result[T, E] (§2.1), and \
+        "a list, a map and a result are list[T], map[K, V] and result[T, E] (§2.1), and \
          List, Map and Result are no types:\n{}",
         found.join("\n")
     );
@@ -1656,7 +1778,7 @@ fn container_words_are_types_and_only_the_listed_quotes_pass() {
         3
     );
     let quote = "``declares setting `labels` on kind `issue` with type `List[str]`; a type is \
-                 int, float, bool, str, duration, enum, list[T], map[T] or T?; write \
+                 int, float, bool, str, duration, enum, list[T], map[str, T] or T?; write \
                  `list[str]` ``.";
     let page = format!("# Manifests\n\n{quote}\nA type is `List[str]` no more.\n");
     let read = container_word_lines("docs/plugins.md", page_lines("docs/plugins.md", &page));
@@ -1670,6 +1792,118 @@ fn container_words_are_types_and_only_the_listed_quotes_pass() {
         read.found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
         [3, 4]
     );
+}
+
+/// What [`one_type_map_lines`] reads in one file.
+#[derive(Debug, Default)]
+struct OneTypeMaps {
+    /// The lines that write a map type with one type, as `(line, trimmed text)`.
+    found: Vec<(usize, String)>,
+    /// The [`ONE_TYPE_MAP_ALLOWED`] entries that let a line pass.
+    allowed: BTreeSet<(&'static str, &'static str)>,
+}
+
+/// The map types with one type the file at `path` writes on `lines`, its numbered lines, but
+/// on a line that quotes their error.
+fn one_type_map_lines(path: &str, lines: Vec<(usize, String)>) -> OneTypeMaps {
+    let mut read = OneTypeMaps::default();
+    for (number, line) in lines {
+        if one_type_maps(&line).is_empty() || line.contains(ONE_TYPE_MAP_ERROR) {
+            continue;
+        }
+        let entry = ONE_TYPE_MAP_ALLOWED
+            .iter()
+            .find(|(at, fragment)| *at == path && line.contains(fragment));
+        match entry {
+            Some(entry) => {
+                read.allowed.insert(*entry);
+            }
+            None => read.found.push((number, line.trim().to_owned())),
+        }
+    }
+    read
+}
+
+#[test]
+fn no_manual_page_afk_file_or_manifest_writes_a_map_type_without_its_key() {
+    let (mut allowed, mut found) = (BTreeSet::new(), Vec::new());
+    let walked = each_page_config_and_manifest(|path, lines| {
+        let read = one_type_map_lines(path, lines);
+        allowed.extend(read.allowed);
+        found.extend(
+            read.found
+                .into_iter()
+                .map(|(line, text)| format!("{path}:{line}: {text}")),
+        );
+    });
+    walked.assert_whole();
+    for (path, fragment) in ONE_TYPE_MAP_ALLOWED {
+        assert!(
+            allowed.contains(&(*path, *fragment)),
+            "allowed line {path} {fragment:?} matches no line"
+        );
+    }
+    assert!(
+        found.is_empty(),
+        "a map's type names its key and its value, `map[K, V]` (§2.1):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn one_type_maps_are_found_and_two_type_maps_pass() {
+    for (hit, written) in [
+        ("x: map[int]", "map[int]"),
+        ("rows: list[map[str]] = [ ]", "map[str]"),
+        ("pick[T] :: proc(m: map[T]) -> T?", "map[T]"),
+        ("by: map[shared.Repo]?", "map[shared.Repo]"),
+        ("labels: map[…]", "map[…]"),
+        (r#""a\nmap[int]""#, "map[int]"),
+        (r#"type = "map[Priority]""#, "map[Priority]"),
+        ("m: map[str, map[int]]", "map[int]"),
+        (
+            "m: map[proc(a: int, b: str) -> 日本]",
+            "map[proc(a: int, b: str) -> 日本]",
+        ),
+    ] {
+        assert_eq!(one_type_maps(hit), [written], "{hit:?}");
+    }
+    for miss in [
+        "map[str, int]",
+        "counts: map[Target, list[map[str, int]]] = { }",
+        r#"m := map["a"]"#,
+        "map[0]",
+        "map[i]",
+        "x.map[k]",
+        "cmap[cp]",
+        "map[",
+        "the map[ of nothing",
+    ] {
+        assert!(one_type_maps(miss).is_empty(), "{miss:?} is found");
+    }
+    let numbered = |text: &str| -> Vec<(usize, String)> {
+        text.lines()
+            .enumerate()
+            .map(|(index, line)| (index + 1, line.to_owned()))
+            .collect()
+    };
+    // A line that quotes the error passes; the refused manifest's line passes in its own file.
+    let case = "seen: map[int] = { } // error: a map's type names its key and its value\n\
+                seen: map[int] = { }\n\
+                type = \"map[str]\"\n";
+    let read = one_type_map_lines("x/y.afk", numbered(case));
+    assert_eq!(
+        read.found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert!(read.allowed.is_empty());
+    let (path, _) = ONE_TYPE_MAP_ALLOWED[0];
+    let read = one_type_map_lines(path, numbered(case));
+    assert_eq!(
+        read.found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(read.allowed.len(), 1);
 }
 
 #[test]

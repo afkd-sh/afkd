@@ -966,7 +966,7 @@ mod tests {
              [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
              [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
              [[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n\
-             [[config.setting]]\nname = \"limits\"\ntype = \"map[int]\"\n\
+             [[config.setting]]\nname = \"limits\"\ntype = \"map[str, int]\"\n\
              [[config.setting]]\nname = \"title\"\ntype = \"str\"\n\
              [[config.setting]]\nname = \"theme\"\ntype = \"enum\"\n\
              values = [\"dark\", \"light\"]\ndefault = \"dark\"\n\

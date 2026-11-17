@@ -10,7 +10,7 @@ import "afkd"; import "svc:manual"; import "std:re"; import "std:rnd"
 draw :: service(manual) {
   on_run proc(run: afkd.Run) {
     inside := true
-    seen: map[bool] = { }
+    seen: map[str, bool] = { }
     for _ in 0..<2000 {
       n := rnd.int(-3, 4)
       inside = inside && n >= -3 && n < 4

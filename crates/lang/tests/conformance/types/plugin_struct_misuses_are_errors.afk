@@ -14,7 +14,7 @@ TWICE :: tracker.Workspace{ api_key: "a", api_key: "b" } // error: field "api_ke
 nightly :: service(interval) {
   every 1h
   on_run proc(run: afkd.Run) {
-    ws: tracker.Workspace = { api_key: "k" } // error: expected tracker.Workspace, found map[str] // note: ws is declared here // hint: build a tracker.Workspace with tracker.Workspace{ … }
+    ws: tracker.Workspace = { api_key: "k" } // error: expected tracker.Workspace, found map[str, str] // note: ws is declared here // hint: build a tracker.Workspace with tracker.Workspace{ … }
     real := tracker.Workspace{ api_key: "lin_api_日本", watch: [ .urgent, .later ] } // error: tracker.Priority has no member "later" // hint: its members are .urgent, .high, .normal and .low
     // error-next: cannot interpolate a tracker.Workspace // hint: interpolate one of its fields: #{real.<field>}
     $ echo "#{real}"

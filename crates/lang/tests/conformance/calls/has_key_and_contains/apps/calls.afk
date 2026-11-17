@@ -1,7 +1,7 @@
 // Where a build ships.
 Target :: enum { staging, production }
 
-Site :: struct { name: str, owners: map[str] }
+Site :: struct { name: str, owners: map[str, str] }
 
 TARGETS :: [ Target.staging ]
 OWNERS  :: { blog: "ada", "web-ui": "グレース", "日本": "花子" }
@@ -10,8 +10,8 @@ report :: proc(found: bool) {
   $ echo found=#{found}
 }
 
-ship :: proc(t: Target, m: map[int], site: Site, ~names: list[str]) {
-  counts := { staging: 1, production: 2 }
+ship :: proc(t: Target, m: map[str, int], site: Site, ~names: list[str]) {
+  counts: map[Target, int] = { staging: 1, production: 2 }
   if has_key(counts, t) {
     $ echo #{counts[t] ?? 0}
   }

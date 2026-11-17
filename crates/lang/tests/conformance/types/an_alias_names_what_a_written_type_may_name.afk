@@ -11,7 +11,7 @@ Nope :: kanban.Nope // error: plugin kanban has no handle type "Nope" // hint: i
 Crads :: list[kanban.Crad] // error: plugin kanban has no handle type "Crad" // hint: did you mean "kanban.Card"?
 Scoped :: afkd.Scope // error: afkd.Scope cannot be named by a type alias // hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 HTTPRequest :: list[str] // error: type alias "HTTPRequest" is not Ada_Case // hint: rename it to "Http_Request"
-List :: map[str] // error: "List" is read as the global type list and cannot be declared // hint: pick another name
+List :: map[str, str] // error: "List" is read as the global type list and cannot be declared // hint: pick another name
 
 merge :: proc(p: kanban.Nope) { // error: plugin kanban has no handle type "Nope" // hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent
   $ echo merging

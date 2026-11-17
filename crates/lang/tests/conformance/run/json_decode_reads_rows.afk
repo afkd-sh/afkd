@@ -7,7 +7,7 @@
 import "afkd"; import "svc:manual"; import "std:json"
 
 Level :: enum { low, high }
-Row :: struct { name: str, level: Level, seats: int, note: str?, tags: map[int] }
+Row :: struct { name: str, level: Level, seats: int, note: str?, tags: map[str, int] }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -20,7 +20,7 @@ site :: service(manual) {
       }
       .err(err) => fail("#{err.path}: #{err.message}")
     }
-    counts := json.decode[map[int]]("{\"ünï\": 9223372036854775807, \"\": -1}") ?? fail("no counts")
+    counts := json.decode[map[str, int]]("{\"ünï\": 9223372036854775807, \"\": -1}") ?? fail("no counts")
     $ echo #{counts["ünï"] ?? 0} #{counts[""] ?? 0}
     level := json.decode[Level]("\"high\"") ?? Level.low
     $ echo #{level}

@@ -4712,7 +4712,7 @@ fn a_sends_value_is_its_final_message_and_its_span_the_agents_duration() {
 
 /// A typed agent (§9.3): a struct of each JSON type there is, a map keyed by wide text,
 /// an optional field, and a list of the struct as the reply.
-const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: str, level: Level, lines: map[int], note: str? }\n\nfinder :: claude.agent[list[Bad_File]](\n  timeout=20m,\n)\n";
+const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: str, level: Level, lines: map[str, int], note: str? }\n\nfinder :: claude.agent[list[Bad_File]](\n  timeout=20m,\n)\n";
 
 #[test]
 fn a_typed_reply_reads_as_the_agents_type() {
@@ -4747,7 +4747,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
 fn a_local_typed_agent_replies_with_its_type() {
     // A typed agent declared inside the slot is hoisted with its reply's shape.
     let h = Harness::new(
-        "counter :: codex.agent[map[int]](\n  timeout=5m,\n)\nr := counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
+        "counter :: codex.agent[map[str, int]](\n  timeout=5m,\n)\nr := counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
         "",
     );
     h.worker.push(finished(
@@ -4763,7 +4763,7 @@ fn a_local_typed_agent_replies_with_its_type() {
         .reply
         .as_ref()
         .expect("the hoisted agent keeps its shape");
-    assert_eq!(shape.shown, "map[int]");
+    assert_eq!(shape.shown, "map[str, int]");
 }
 
 /// A reply that is not JSON, does not fit the type, that the agent gave up fitting or
@@ -9357,7 +9357,7 @@ fn the_json_decode_example_sends_each_high_row() {
 
 const SHOW_DECODED: &str = r##"
 Level :: enum { low, high }
-Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[int] }
+Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int] }
 
 show_rows :: proc(text: str) -> str {
   match json.decode[list[Seat_Row]](text) {
@@ -9443,7 +9443,7 @@ fn the_json_encode_example_posts_the_row() {
 
 const SHOW_ENCODED: &str = r"
 Level :: enum { low, high }
-Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[int], price: float }
+Seat_Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int], price: float }
 ";
 
 #[test]

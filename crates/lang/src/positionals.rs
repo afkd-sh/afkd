@@ -49,10 +49,10 @@ impl ProcVisitor for Found {
 fn type_procs(found: &mut Vec<Diagnostic>, ty: &Type, name: Option<&Ident>) {
     match &ty.kind {
         TypeKind::Optional(inner) => type_procs(found, inner, name),
-        TypeKind::List(inner) | TypeKind::Map(inner) => type_procs(found, inner, None),
-        TypeKind::Result(value, error) => {
-            type_procs(found, value, None);
-            type_procs(found, error, None);
+        TypeKind::List(inner) => type_procs(found, inner, None),
+        TypeKind::Map(one, other) | TypeKind::Result(one, other) => {
+            type_procs(found, one, None);
+            type_procs(found, other, None);
         }
         TypeKind::Applied { args, .. } => {
             for arg in args {

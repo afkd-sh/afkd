@@ -8,7 +8,7 @@
 import "afkd"; import "svc:manual"; import "ai:claude"; import "std:fs"; import "std:json"
 
 Report :: struct { summary: str, files: list[str], owner: str? }
-Note :: struct { title: str, string: int, tags: map[str] }
+Note :: struct { title: str, string: int, tags: map[str, str] }
 
 Target :: schema {
   host:    str,
@@ -62,7 +62,7 @@ ask :: proc(a: claude.Agent[str]) -> str {
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     label: str = greet("Zoë 🦀", nil)
-    labels: map[str] = { en: "build", ja: "ビルド" }
+    labels: map[str, str] = { en: "build", ja: "ビルド" }
     string := len(label)
     note := Note{ title: "夜間 ✓", string, tags: labels }
     lane: result[int, str] = lane_of("ops 🚦")

@@ -19,7 +19,7 @@ release :: proc(tag: str, site: str, dir: str, ~notes: list[str] = [ ], ~dry := 
   $ echo #{tag} #{site} #{dir} #{len(notes)} #{dry} #{via}
 }
 
-ship :: proc(t: str, m: map[int], site: str, names: list[str]) { // warning: `ship` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
+ship :: proc(t: str, m: map[str, int], site: str, names: list[str]) { // warning: `ship` takes 4 positional parameters, and at most 3 read at a call // hint: make the rest named-only with ~, or pass them as one struct
   $ echo "#{t} → #{site} 日本" #{len(m)} #{len(names)}
 }
 

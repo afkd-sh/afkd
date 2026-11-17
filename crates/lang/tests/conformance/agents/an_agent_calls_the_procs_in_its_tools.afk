@@ -65,7 +65,7 @@ file_finding :: proc(
   ~level: Level,
   ~build: Build,
   ~tree: Tree,
-  ~counts: map[list[int]],
+  ~counts: map[str, list[int]],
   ~tags: list[str]?,
   ~reviewer: str? = nil,
   ~urgent: bool,

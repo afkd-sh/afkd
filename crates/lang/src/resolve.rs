@@ -25,7 +25,7 @@ use crate::package::{
     is_main, leaf, settle, FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin,
     PluginShape, Program, MAIN,
 };
-use crate::parser::{self, ITEM_TYPES, PRIMITIVE_TYPES};
+use crate::parser::{self, LIST_TYPE, MAP_TYPE, PRIMITIVE_TYPES};
 use crate::positionals;
 use crate::proc_lines;
 use crate::schema::{listed_scratch, PluginSchema, Schemas, StructSchema, TRIGGER_KINDS};
@@ -1841,12 +1841,12 @@ impl<'p> Resolver<'p, '_> {
 
     fn walk_type(&mut self, file: FileId, ty: &ast::Type, used: TypeUse) {
         match &ty.kind {
-            TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => {
+            TypeKind::List(item) | TypeKind::Optional(item) => {
                 self.walk_type(file, item, used);
             }
-            TypeKind::Result(value, error) => {
-                self.walk_type(file, value, used);
-                self.walk_type(file, error, used);
+            TypeKind::Map(one, other) | TypeKind::Result(one, other) => {
+                self.walk_type(file, one, used);
+                self.walk_type(file, other, used);
             }
             TypeKind::Named(name) => self.check_type_name(file, name, used),
             TypeKind::Applied { name, args } => {
@@ -2055,7 +2055,7 @@ impl<'p> Resolver<'p, '_> {
             // A primitive, `list` or `map`: a type that is not a struct.
             (_, [word], _)
                 if used == TypeUse::Literal
-                    && (is_primitive(word) || ITEM_TYPES.iter().any(|(item, _)| item == word)) =>
+                    && (is_primitive(word) || [LIST_TYPE, MAP_TYPE].contains(word)) =>
             {
                 self.push(
                     file,
@@ -2079,7 +2079,7 @@ impl<'p> Resolver<'p, '_> {
                             .first()
                             .map_or_else(String::new, |d| format!("{}.Agent and ", d.kind));
                         format!(
-                            "the types are int, float, bool, str, duration, list[T], map[T], \
+                            "the types are int, float, bool, str, duration, list[T], map[K, V], \
                              result[T, E], an enum, struct, schema or type alias of this \
                              package or an imported one, and qualified types: a std \
                              package's types such as {agent}fs.Error, and a plugin's \
@@ -2994,9 +2994,10 @@ impl<'p> Resolver<'p, '_> {
 
     /// Reports each recognised type word in `expr`, an expression read as a type, which
     /// [`parser::expr_type`] reads as the type it means: a bare [`parser::RETIRED_STR`], read
-    /// as `str` in `json.decode[list[string]](text)`, and a capitalised item type before its
-    /// brackets, read as `list` in `json.decode[List[str]](text)`. A type the parser read as
-    /// one reported its own already.
+    /// as `str` in `json.decode[list[string]](text)`, and a capitalised container type before
+    /// its brackets, read as `list` in `json.decode[List[str]](text)`; and each map written
+    /// with one type, read as keyed by `str` in `json.decode[map[int]](text)`. A type the
+    /// parser read as one reported its own already.
     fn retired_types(&mut self, file: FileId, expr: &Expr) {
         match &expr.kind {
             ExprKind::Name(word) if word == parser::RETIRED_STR => {
@@ -3004,8 +3005,13 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Index { base, index } => {
                 if let ExprKind::Name(word) = &base.kind {
-                    if let Some(new) = parser::retired_type(word) {
+                    let new = parser::retired_type(word);
+                    if let Some(new) = new {
                         self.push(file, parser::retired_type_word(base.span, word, new));
+                    }
+                    if new.unwrap_or(word) == MAP_TYPE {
+                        let value = self.text(file, index.span).to_owned();
+                        self.push(file, parser::map_without_key(expr.span, &value));
                     }
                 }
                 self.retired_types(file, index);

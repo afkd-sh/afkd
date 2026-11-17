@@ -11,7 +11,7 @@ bad :: proc(argv: list[str], ints: list[int], maybe: str?) {
   _ = sh(ints) // error: sh takes a string // hint: write exec(ints)
   _ = sh(3) // error: expected str, found int // note: parameter cmd of sh takes a str
   _ = sh(maybe) // error: expected str, found str? // note: parameter cmd of sh takes a str // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
-  _ = sh({K: "v"}) // error: expected str, found map[str] // note: parameter cmd of sh takes a str
+  _ = sh({K: "v"}) // error: expected str, found map[str, str] // note: parameter cmd of sh takes a str
   _ = sh(nil) // error: expected str, found nil
   _ = sh("./server --port 8788", detached=true, timeout=1m) // error: detached=true cannot take a timeout // hint: drop the timeout, or set detached=false
 }

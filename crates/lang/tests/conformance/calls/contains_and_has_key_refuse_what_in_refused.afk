@@ -7,7 +7,7 @@ Target :: enum { staging, production }
 
 TARGETS :: [ Target.staging ]
 
-go :: proc(name: str, xs: list[str], m: map[int], ~maybe: list[str]?) {
+go :: proc(name: str, xs: list[str], m: map[str, int], ~maybe: list[str]?) {
   a := contains([ "a", "日本" ], 3) // error: cannot compare int with str // hint: the second argument of contains is one item of the list
   b := contains("abc", name) // error: expected a list, found str // hint: did you mean "str.contains()"? add import "std:str" at the top of the file
   c := has_key(xs, "a") // error: expected a map, found list[str]

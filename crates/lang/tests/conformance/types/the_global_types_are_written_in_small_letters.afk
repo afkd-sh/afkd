@@ -12,16 +12,16 @@ Bad_File :: struct { path: str, reason: str }
 Repo :: struct {
   path: str,
   checks: list[str],
-  owners: map[int],
-  lanes: map[list[int]]?,
+  owners: map[str, int],
+  lanes: map[str, list[int]]?,
   spare: Lanes?,
 }
 
-Lanes :: map[list[int]]
+Lanes :: map[str, list[int]]
 
 Target :: schema {
   labels: list[str],
-  weights: map[int]? = nil,
+  weights: map[str, int]? = nil,
 }
 
 nightly :: Target {
@@ -45,7 +45,7 @@ listing :: proc(path: str) -> result[list[str], fs.Error] {
   .ok([ "📁 #{path}" ])
 }
 
-deepest :: proc(rows: list[map[list[int]]], extra: list[str]?, seen: map[int]?) -> int {
+deepest :: proc(rows: list[map[str, list[int]]], extra: list[str]?, seen: map[str, int]?) -> int {
   total := len(extra ?? [ ]) + len(seen ?? { })
   for row in rows {
     for _, items in row {

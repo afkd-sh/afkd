@@ -10,7 +10,7 @@ reviewer :: claude.agent(model="sonnet")
 listed :: claude.agent([ ]) // error: skills is named-only // hint: pass it by name: skills=[ ]
 
 ping :: proc(~at := 0) { }
-tag :: proc(name: str, ~labels: list[str]? = nil, ~env: map[str] = { "A": "1" }) { }
+tag :: proc(name: str, ~labels: list[str]? = nil, ~env: map[str, str] = { "A": "1" }) { }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

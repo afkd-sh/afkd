@@ -23,7 +23,7 @@ enum StdTy {
     Duration,
     /// `time.Time`
     Time,
-    /// `map[str]`
+    /// `map[str, str]`
     Env,
     Sandbox,
     Queue,
@@ -51,7 +51,7 @@ enum StdTy {
     IntList,
     /// `list[list[str]]`
     StrListList,
-    /// `list[map[str]]`
+    /// `list[map[str, str]]`
     StrMapList,
     /// `net.Http_Response`
     HttpResponse,
@@ -66,9 +66,9 @@ enum StdTy {
     Session,
     /// A list, map or string.
     Sized,
-    /// A map of any value type.
+    /// A map of any key and value type.
     AnyMap,
-    /// A map's key: a string or an enum value.
+    /// A key of the call's map, of its key type.
     Key,
     /// A list of any item type.
     AnyList,
@@ -84,6 +84,8 @@ enum StdTy {
     Same,
     /// A list of the value type of the call's map.
     Values,
+    /// A list of the key type of the call's map.
+    Keys,
     /// `!`: `fail`'s, which never returns.
     Never,
     /// `sh`'s command, a `str`; a list is `exec`'s.
@@ -157,7 +159,7 @@ impl StdTy {
             Self::Str | Self::ServiceName | Self::LaneName => Type::String,
             Self::Duration => Type::Duration,
             Self::Time => Type::Time,
-            Self::Env => Type::Map(Box::new(Type::String)),
+            Self::Env => Type::Map(Box::new(Type::String), Box::new(Type::String)),
             Self::Sandbox => Type::Sandbox,
             Self::Queue => Type::Queue,
             Self::Daemon => Type::Daemon,
@@ -170,7 +172,10 @@ impl StdTy {
             Self::StrList => Type::List(Box::new(Type::String)),
             Self::IntList => Type::List(Box::new(Type::Int)),
             Self::StrListList => Type::List(Box::new(Type::List(Box::new(Type::String)))),
-            Self::StrMapList => Type::List(Box::new(Type::Map(Box::new(Type::String)))),
+            Self::StrMapList => Type::List(Box::new(Type::Map(
+                Box::new(Type::String),
+                Box::new(Type::String),
+            ))),
             Self::HttpResponse => Type::HttpResponse,
             Self::FsStat => Type::FsStat,
             Self::ProcessResult => Type::ProcessResult,
@@ -188,6 +193,7 @@ impl StdTy {
             | Self::Sliceable
             | Self::Same
             | Self::Values
+            | Self::Keys
             | Self::Command
             | Self::Argv
             | Self::Number
@@ -357,8 +363,8 @@ impl StdFn {
     }
 
     /// The type a call gives when its list, map or string argument is `collection`, for a
-    /// function whose return type is taken from it: `sort`, `reverse`, `slice`, `unique`
-    /// and `values`. `None` for every other, whose signature fixes its type.
+    /// function whose return type is taken from it: `sort`, `reverse`, `slice`, `unique`,
+    /// `keys` and `values`. `None` for every other, whose signature fixes its type.
     #[must_use]
     pub(crate) fn ret_from(&self, collection: &Type) -> Option<Type> {
         match self.ret? {
@@ -366,8 +372,12 @@ impl StdFn {
                 Type::Never => Type::Unknown,
                 ty => ty.clone(),
             }),
+            StdTy::Keys => Some(Type::List(Box::new(match collection {
+                Type::Map(key, _) => (**key).clone(),
+                _ => Type::Unknown,
+            }))),
             StdTy::Values => Some(Type::List(Box::new(match collection {
-                Type::Map(value) => (**value).clone(),
+                Type::Map(_, value) => (**value).clone(),
                 _ => Type::Unknown,
             }))),
             _ => None,
@@ -643,8 +653,7 @@ static FUNCTIONS: &[StdFn] = &[
         "delete_key",
         &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
         None,
-        "removes `key`, a `str` or an enum value, from a map that a local holds (§4.4); a \
-         statement only",
+        "removes `key` from a map that a local holds (§4.4); a statement only",
     ),
     loads(fun(
         None,
@@ -697,7 +706,7 @@ static FUNCTIONS: &[StdFn] = &[
         None,
         "keys",
         &[pos("m", StdTy::AnyMap)],
-        Some(StdTy::StrList),
+        Some(StdTy::Keys),
         "the keys of map `m` in byte-wise order",
     )),
     loads(fun(
@@ -1908,7 +1917,10 @@ pub fn std_at_load() -> Vec<(Option<&'static str>, &'static str)> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::types::EnumType;
 
     /// `result[value, <ns>.Error]`: what a std call of package `ns` that can fail returns.
     fn result(value: Type, ns: &'static str) -> Type {
@@ -2048,14 +2060,33 @@ mod tests {
         }
         assert_eq!(ret("slice", &Type::String), Some(Type::String));
         assert_eq!(ret("sort", &Type::Never), Some(Type::Unknown));
+        // `keys` gives the map's key type, an enum included, and `values` its value type.
+        let target = Type::Enum(Arc::new(EnumType {
+            name: Some(("main".into(), "Target".into())),
+            local: None,
+            members: vec!["staging".into(), "production".into()],
+            carries: false,
+        }));
+        let by_target = Type::Map(Box::new(target.clone()), Box::new(Type::Float));
+        assert_eq!(ret("keys", &by_target), Some(Type::List(Box::new(target))));
         assert_eq!(
-            ret("values", &Type::Map(Box::new(Type::Float))),
+            ret("values", &by_target),
             Some(Type::List(Box::new(Type::Float)))
         );
-        assert_eq!(ret("keys", &Type::Map(Box::new(Type::Float))), None);
+        let by_name = Type::Map(Box::new(Type::String), Box::new(Type::Float));
+        assert_eq!(
+            ret("keys", &by_name),
+            Some(Type::List(Box::new(Type::String)))
+        );
+        // An argument that is no map, already reported, gives a list of no known type.
+        for name in ["keys", "values"] {
+            assert_eq!(
+                ret(name, &Type::Int),
+                Some(Type::List(Box::new(Type::Unknown))),
+                "{name}"
+            );
+        }
         assert_eq!(ret("len", &ints), None);
-        let keys = lookup(None, "keys").unwrap().signature();
-        assert_eq!(keys.rets, [Type::List(Box::new(Type::String))]);
         let slice = lookup(None, "slice").unwrap().signature();
         let to = &slice.params[2];
         assert_eq!((to.name.as_str(), to.named_only), ("to", true));
@@ -2915,7 +2946,10 @@ mod tests {
         for (name, rows) in [
             (
                 "decode",
-                Type::List(Box::new(Type::Map(Box::new(Type::String)))),
+                Type::List(Box::new(Type::Map(
+                    Box::new(Type::String),
+                    Box::new(Type::String),
+                ))),
             ),
             ("decode_rows", Type::List(Box::new(strings.clone()))),
         ] {
@@ -2949,7 +2983,7 @@ mod tests {
     fn http_calls_take_a_url_and_named_headers_and_timeout() {
         // Each returns a result holding a response or a `net.Http_Error`, as `fs.read_file`
         // does; a status of 400 or more is still a response (§14.17).
-        let headers = Type::Map(Box::new(Type::String));
+        let headers = Type::Map(Box::new(Type::String), Box::new(Type::String));
         let url = ("url", Some(&Type::String), false, Presence::Required);
         let named = [
             ("headers", Some(&headers), true, Presence::Default),

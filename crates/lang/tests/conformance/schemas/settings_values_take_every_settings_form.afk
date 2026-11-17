@@ -21,7 +21,7 @@ Target :: schema {
   backup:  Hook?,
   notify:  str?,
   repo:    Repo,
-  labels:  map[str] = { team: "ops" },
+  labels:  map[str, str] = { team: "ops" },
   home:    str = env.get("HOME") ?? "/home/afkd",
 }
 

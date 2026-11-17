@@ -1,14 +1,14 @@
 // case: check
 // spec: 14.16, 5.4
-// `csv.decode` returns a result holding a `list[map[str]]` and `csv.decode_rows` one holding
+// `csv.decode` returns a result holding a `list[map[str, str]]` and `csv.decode_rows` one holding
 // a `list[list[str]]`, or a `csv.Error` whose `line` and `column` are ints; `csv.encode`
 // gives a `str` alone.
 import "std:csv"
 
 COMMA :: ","
 
-tally :: proc(text: str) -> (list[map[str]], list[list[str]], str) {
-  maps: list[map[str]] = [ ]
+tally :: proc(text: str) -> (list[map[str, str]], list[list[str]], str) {
+  maps: list[map[str, str]] = [ ]
   match csv.decode(text) {
     .ok(decoded) => maps = decoded
     .err(err) => {

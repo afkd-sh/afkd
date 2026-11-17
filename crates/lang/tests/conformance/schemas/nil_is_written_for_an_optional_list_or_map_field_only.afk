@@ -1,10 +1,10 @@
 // case: fail
 // spec: 5.11
-// `nil` may be written for a `T?` field, a `list[T]?` or `map[T]?` one included, which
+// `nil` may be written for a `T?` field, a `list[T]?` or `map[str, T]?` one included, which
 // is then `nil`; a `list[T]` field never holds it.
 Target :: schema {
   hosts:   list[str]?,
-  labels:  map[str]?,
+  labels:  map[str, str]?,
   tags:    list[str]?,
   retries: list[int],
 }

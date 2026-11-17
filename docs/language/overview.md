@@ -280,7 +280,7 @@ Full rules: [literals](../lang-v2.md#26-literals).
 
 ### Lists and maps
 
-A list is `[ a, b, c ]` and a map is `{ key: value }`, with commas between items. On one line there is no trailing comma; spread over lines, every item ends with one, the last included. Items share one type, and map keys are strings: a bare key is its own spelling, and a key that is not an identifier is quoted.
+A list is `[ a, b, c ]` and a map is `{ key: value }`, with commas between items. On one line there is no trailing comma; spread over lines, every item ends with one, the last included. Items share one type, and map keys are strings or an enum's members, as its type says: a bare key is its own spelling, and a key that is not an identifier is quoted.
 
 ```afk
 import "svc:manual"
@@ -417,7 +417,7 @@ Every expression has a type, known at load. Six are built in:
 | `str`    | text | `"..."`, or a backtick string |
 | `duration` | lengths of time | `500ms`, `30s`, `4h` |
 | `list[T]` | ordered items of one type | `[ "a", "b" ]` |
-| `map[T]` | string keys to values of one type | `{ blog: "/srv/blog" }` |
+| `map[K, V]` | keys of type `K`, a `str` or an enum, to values of type `V` | `{ blog: "/srv/blog" }` |
 
 ```afk
 import "svc:manual"
@@ -430,7 +430,7 @@ announce :: proc(
   took: duration,
   ~passed: bool,
   ~tags: list[str],
-  ~owners: map[str],
+  ~owners: map[str, str],
 ) {
   $ echo #{title} #{attempt} #{took} #{passed} #{len(tags)} #{owners["blog"] ?? "nobody"}
 }
@@ -1016,7 +1016,7 @@ import "svc:manual"
 
 OWNERS :: { blog: "ada", shop: "grace" }
 
-owner_of :: proc(owners: map[str], site: str) -> str {
+owner_of :: proc(owners: map[str, str], site: str) -> str {
   owners[site] ?? "ops"
 }
 

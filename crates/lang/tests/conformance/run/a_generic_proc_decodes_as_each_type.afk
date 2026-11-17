@@ -37,7 +37,7 @@ site :: service(manual) {
     for row in rows {
       $ echo #{row.name} / #{row.level} / #{row.note ?? "no note"}
     }
-    seats: map[int] = again("{\"ünï\": 7, \"\": -1}") ?? { }
+    seats: map[str, int] = again("{\"ünï\": 7, \"\": -1}") ?? { }
     $ echo #{seats["ünï"] ?? 0} #{seats[""] ?? 0}
     match parse[list[Row]]("[{\"name\":\"a\",\"level\":\"huge\"}]") {
       .ok(got) => $ echo #{len(got)}

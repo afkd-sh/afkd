@@ -27,7 +27,7 @@ apply[T] :: proc(f: proc(x: T) -> T, x: T) -> T {
   f(x)
 }
 
-value_of[T] :: proc(m: map[T], key: str) -> T? {
+value_of[T] :: proc(m: map[str, T], key: str) -> T? {
   m[key]
 }
 

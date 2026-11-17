@@ -404,10 +404,14 @@ impl Typed<'_> {
                 }
                 Val::List(list)
             }
-            (Shape::Map(item), Value::Object(members)) => {
+            (Shape::Map(keyed, item), Value::Object(members)) => {
                 let mut map = BTreeMap::new();
                 for (key, value) in members {
                     at.push(Step::Entry(key.clone()));
+                    // A key of an enum is one of its members, as that enum's value is.
+                    if **keyed != Shape::String {
+                        self.decode(Some(&Value::String(key.clone())), keyed, at)?;
+                    }
                     map.insert(key.clone(), self.decode(Some(value), item, at)?);
                     at.pop();
                 }
@@ -601,7 +605,7 @@ impl Serialize for Encoded<'_> {
             (Shape::List(item), Val::List(items)) => {
                 serializer.collect_seq(items.iter().map(|value| self.part(value, item)))
             }
-            (Shape::Map(item), Val::Map(entries)) => serializer.collect_map(
+            (Shape::Map(_, item), Val::Map(entries)) => serializer.collect_map(
                 entries
                     .iter()
                     .map(|(key, value)| (key, self.part(value, item))),
@@ -679,7 +683,7 @@ fn needs(shape: &Shape, reply: &ReplyShape) -> String {
             format!("one of {}", words.join(", "))
         }
         Shape::List(_) => "an array".to_owned(),
-        Shape::Map(_) | Shape::Struct(_) => "an object".to_owned(),
+        Shape::Map(..) | Shape::Struct(_) => "an object".to_owned(),
         Shape::Optional(inner) | Shape::Described { shape: inner, .. } => needs(inner, reply),
         Shape::Tagged(i) => {
             let declared = &reply.enums[*i];
@@ -1258,8 +1262,8 @@ mod tests {
     }
 
     /// `Report :: struct { level: Level, files: list[Bad_File], tree: Tree?, counts:
-    /// map[int] }`, with `Bad_File :: struct { path: str, score: float, ok: bool, lines:
-    /// map[int] }` and the recursive `Tree :: struct { name: str, kids: list[Tree] }`.
+    /// map[str, int] }`, with `Bad_File :: struct { path: str, score: float, ok: bool, lines:
+    /// map[str, int] }` and the recursive `Tree :: struct { name: str, kids: list[Tree] }`.
     fn report() -> ReplyShape {
         let field = |name: &str, shape| ShapeField {
             name: name.to_owned(),
@@ -1272,7 +1276,7 @@ mod tests {
             fields,
             description: None,
         };
-        let map_of_ints = || Shape::Map(Box::new(Shape::Int));
+        let map_of_ints = || Shape::Map(Box::new(Shape::String), Box::new(Shape::Int));
         ReplyShape {
             shown: "Report".into(),
             root: Shape::Struct(0),
@@ -1522,7 +1526,7 @@ mod tests {
             ),
             Ok(file("src/ünï.rs", false))
         );
-        let ints = decoding(Shape::Map(Box::new(Shape::Int)));
+        let ints = decoding(Shape::Map(Box::new(Shape::String), Box::new(Shape::Int)));
         assert_eq!(
             decode(r#"{"ünï": -9223372036854775808, "": 0, "a.b": 1}"#, &ints),
             Ok(map(&[
@@ -1653,10 +1657,32 @@ mod tests {
             ))
         );
         // A key the getters' paths quote is quoted in the path too.
-        let ints = decoding(Shape::Map(Box::new(Shape::Int)));
+        let ints = decoding(Shape::Map(Box::new(Shape::String), Box::new(Shape::Int)));
         assert_eq!(
             decode(r#"{"a.b":"x"}"#, &ints),
             Err(misfit(r#"["a.b"]"#, r#"["a.b"] is a string, not an int"#))
+        );
+        // A map keyed by an enum takes its members' names as keys and no other key, which
+        // is refused as that enum's value would be, before its value is read.
+        let targets = Shape::Enum {
+            members: vec!["staging".into(), "production".into()],
+            description: None,
+        };
+        let by_target = decoding(Shape::Map(Box::new(targets), Box::new(Shape::Int)));
+        assert_eq!(
+            decode(r#"{"staging": 2, "production": 0}"#, &by_target),
+            Ok(map(&[
+                ("production", Val::Int(0)),
+                ("staging", Val::Int(2))
+            ]))
+        );
+        assert_eq!(decode("{}", &by_target), Ok(map(&[])));
+        assert_eq!(
+            decode(r#"{"staging": 2, "出荷": "x"}"#, &by_target),
+            Err(misfit(
+                r#"["出荷"]"#,
+                r#"["出荷"] is "出荷", not one of "staging", "production""#
+            ))
         );
     }
 
@@ -1835,7 +1861,10 @@ mod tests {
             ("a.b", Val::Int(5)),
         ]);
         assert_eq!(
-            compact(&keys, Shape::Map(Box::new(Shape::Int))),
+            compact(
+                &keys,
+                Shape::Map(Box::new(Shape::String), Box::new(Shape::Int))
+            ),
             r#"{"":3,"B":2,"a.b":5,"b":1,"日本":4}"#
         );
         // A struct's fields come out in declaration order, a nil optional as null.
@@ -1857,7 +1886,13 @@ mod tests {
             compact(&Val::List(vec![]), Shape::List(Box::new(Shape::Int))),
             "[]"
         );
-        assert_eq!(compact(&map(&[]), Shape::Map(Box::new(Shape::Int))), "{}");
+        assert_eq!(
+            compact(
+                &map(&[]),
+                Shape::Map(Box::new(Shape::String), Box::new(Shape::Int))
+            ),
+            "{}"
+        );
         let empty = ReplyShape {
             shown: "Empty".into(),
             root: Shape::Struct(0),

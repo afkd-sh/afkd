@@ -577,6 +577,11 @@ fn cases() -> Vec<Case> {
             "count :: proc(names: List[str]) -> int {\n  len(names) // 日本 ✓\n}\n",
         ),
         main_case(
+            "parser/a_map_type_without_its_key",
+            "a map's type names its key and its value",
+            "go :: proc(seen: map[int]) -> int {\n  seen[\"日本 — ✓\"] ?? 0\n}\n",
+        ),
+        main_case(
             "parser/top_level_for",
             "runs only inside a proc or a slot",
             "REPOS :: { blog: \"/srv/blog\", \"日本\": \"/srv/日本\" }\n\nfor repo, dir in REPOS {\n  hooks[repo] :: queue\n}\n",
@@ -1367,7 +1372,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/alias_cycle",
             "alias cycle",
-            "Steps :: list[Each]\nEach :: map[Steps]\n",
+            "Steps :: list[Each]\nEach :: map[str, Steps]\n",
         ),
         main_case(
             "resolve/type_param_twice",
@@ -1585,7 +1590,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/mismatch_struct_from_map",
-            "expected Repo, found map[str]",
+            "expected Repo, found map[str, str]",
             "Repo :: struct { url: str, branch: str }\n\nbuild :: proc(r: Repo) {\n}\n\ngo :: proc() {\n  build({ url: \"/srv/リポ\", branch: \"main\" })\n}\n",
         ),
         main_case(
@@ -1940,8 +1945,13 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/an_enum_carrying_values_keys_no_map",
-            "a Build cannot key a map",
-            "Build :: enum { queued, running(int), failed(str, int) }\n\ngo :: proc(b: Build, counts: map[int]) -> int {\n  return counts[b] ?? 0\n}\n",
+            "Build cannot key a map",
+            "Build :: enum { queued, running(int), failed(str, int) }\n\ngo :: proc(b: Build, counts: map[Build, int]) -> int {\n  return counts[b] ?? 0\n}\n",
+        ),
+        main_case(
+            "check/a_map_keyed_by_an_int",
+            "int cannot key a map",
+            "go :: proc(m: map[int, str]) {\n  $ echo #{m[0] ?? \"日本 — ✓\"}\n}\n",
         ),
         main_case(
             "check/bare_enum_word",
@@ -2077,7 +2087,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/copy_selector",
             "selects a service's instance copy",
-            "go :: proc(m: map[str]) {\n  x := m.1\n}\n",
+            "go :: proc(m: map[str, str]) {\n  x := m.1\n}\n",
         ),
         main_case(
             "check/std_namespace_not_a_value",
@@ -2127,7 +2137,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/map_key_with_a_dot",
             "a map key is read with brackets",
-            "go :: proc(m: map[str]) {\n  blog := m.blog\n}\n",
+            "go :: proc(m: map[str, str]) {\n  blog := m.blog\n}\n",
         ),
         // --- Calls and scopes ---------------------------------------------------------
         main_case(
@@ -2515,7 +2525,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/generic_struct_reaches_too_many",
             "Fan0 reaches more than 1024 structs, each with its types",
-            "Fan0[T] :: struct { a: Fan1[list[T]]?, b: Fan1[map[T]]? }\n\nFan1[T] :: struct { a: Fan2[list[T]]?, b: Fan2[map[T]]? }\n\nFan2[T] :: struct { a: Fan3[list[T]]?, b: Fan3[map[T]]? }\n\nFan3[T] :: struct { a: Fan4[list[T]]?, b: Fan4[map[T]]? }\n\nFan4[T] :: struct { a: Fan5[list[T]]?, b: Fan5[map[T]]? }\n\nFan5[T] :: struct { a: Fan6[list[T]]?, b: Fan6[map[T]]? }\n\nFan6[T] :: struct { a: Fan7[list[T]]?, b: Fan7[map[T]]? }\n\nFan7[T] :: struct { a: Fan8[list[T]]?, b: Fan8[map[T]]? }\n\nFan8[T] :: struct { a: Fan9[list[T]]?, b: Fan9[map[T]]? }\n\nFan9[T] :: struct { a: Fan10[list[T]]?, b: Fan10[map[T]]? }\n\nFan10[T] :: struct { v: T }\n",
+            "Fan0[T] :: struct { a: Fan1[list[T]]?, b: Fan1[map[str, T]]? }\n\nFan1[T] :: struct { a: Fan2[list[T]]?, b: Fan2[map[str, T]]? }\n\nFan2[T] :: struct { a: Fan3[list[T]]?, b: Fan3[map[str, T]]? }\n\nFan3[T] :: struct { a: Fan4[list[T]]?, b: Fan4[map[str, T]]? }\n\nFan4[T] :: struct { a: Fan5[list[T]]?, b: Fan5[map[str, T]]? }\n\nFan5[T] :: struct { a: Fan6[list[T]]?, b: Fan6[map[str, T]]? }\n\nFan6[T] :: struct { a: Fan7[list[T]]?, b: Fan7[map[str, T]]? }\n\nFan7[T] :: struct { a: Fan8[list[T]]?, b: Fan8[map[str, T]]? }\n\nFan8[T] :: struct { a: Fan9[list[T]]?, b: Fan9[map[str, T]]? }\n\nFan9[T] :: struct { a: Fan10[list[T]]?, b: Fan10[map[str, T]]? }\n\nFan10[T] :: struct { v: T }\n",
         ),
         main_case(
             "check/alias_takes_no_types",
@@ -3260,7 +3270,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/too_many_positionals",
             "takes 4 positional parameters",
-            "ship :: proc(target: str, site: str, names: list[str], counts: map[int]) {\n  $ echo \"#{target} → #{site} 日本\" #{len(names)} #{len(counts)}\n}\n",
+            "ship :: proc(target: str, site: str, names: list[str], counts: map[str, int]) {\n  $ echo \"#{target} → #{site} 日本\" #{len(names)} #{len(counts)}\n}\n",
         ),
         main_case(
             "warn/too_many_lines",
@@ -3575,7 +3585,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 460;
+const SITES: usize = 461;
 
 #[test]
 fn the_catalogue_covers_every_site() {

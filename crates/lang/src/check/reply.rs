@@ -86,6 +86,7 @@ impl<'a> Checker<'a> {
         // A fault inside the reply type is the one to fix first, so the whole type is
         // judged only once nothing in it is reported.
         let before = self.diags.len();
+        self.map_keys(file, ret);
         self.reply_types(file, ret);
         if self.diags.len() > before {
             return;
@@ -361,12 +362,12 @@ impl<'a> Checker<'a> {
     /// type of a kind declared with a reply has a reply type, and it is JSON data.
     pub(super) fn reply_types(&mut self, file: FileId, ty: &ast::Type) {
         match &ty.kind {
-            ast::TypeKind::List(item)
-            | ast::TypeKind::Map(item)
-            | ast::TypeKind::Optional(item) => self.reply_types(file, item),
-            ast::TypeKind::Result(value, error) => {
-                self.reply_types(file, value);
-                self.reply_types(file, error);
+            ast::TypeKind::List(item) | ast::TypeKind::Optional(item) => {
+                self.reply_types(file, item);
+            }
+            ast::TypeKind::Map(one, other) | ast::TypeKind::Result(one, other) => {
+                self.reply_types(file, one);
+                self.reply_types(file, other);
             }
             ast::TypeKind::Proc(sig) => {
                 let params = sig.params.iter().filter_map(|p| p.ty.as_ref());
@@ -491,11 +492,10 @@ impl<'a> Checker<'a> {
             (Type::List(item), ast::TypeKind::List(w)) => Shape::List(Box::new(
                 self.shape_written(item, Some((file, &**w)), defs)?,
             )),
-            (Type::Map(item), ast::TypeKind::Map(w)) => Shape::Map(Box::new(self.shape_written(
-                item,
-                Some((file, &**w)),
-                defs,
-            )?)),
+            (Type::Map(key, value), ast::TypeKind::Map(_, w)) => Shape::Map(
+                Box::new(self.key_shape(key)),
+                Box::new(self.shape_written(value, Some((file, &**w)), defs)?),
+            ),
             (Type::Optional(item), ast::TypeKind::Optional(w)) => Shape::Optional(Box::new(
                 self.shape_written(item, Some((file, &**w)), defs)?,
             )),
@@ -526,6 +526,19 @@ impl<'a> Checker<'a> {
         Some((alias_file, &alias.ty, alias.description.as_deref()))
     }
 
+    /// The shape of a map's key of type `key`: its members for an enum whose members carry
+    /// none, so a reply's key is one of them (§9.3), and a string for any other, `str` or a
+    /// key type already reported.
+    fn key_shape(&self, key: &Type) -> Shape {
+        match key {
+            Type::Enum(e) if !e.carries => Shape::Enum {
+                members: e.members.clone(),
+                description: self.plain_description(e),
+            },
+            _ => Shape::String,
+        }
+    }
+
     /// [`shape`](Self::shape) of `ty` at its top, its parts shaped as no place writes them.
     fn shape_of(&self, ty: &Type, defs: &mut Defs) -> Result<Shape, Misfit> {
         Ok(match ty {
@@ -539,7 +552,10 @@ impl<'a> Checker<'a> {
                 description: self.plain_description(e),
             },
             Type::List(item) => Shape::List(Box::new(self.shape(item, defs)?)),
-            Type::Map(item) => Shape::Map(Box::new(self.shape(item, defs)?)),
+            Type::Map(key, value) => Shape::Map(
+                Box::new(self.key_shape(key)),
+                Box::new(self.shape(value, defs)?),
+            ),
             Type::Optional(inner) => Shape::Optional(Box::new(self.shape(inner, defs)?)),
             Type::Struct {
                 pkg,

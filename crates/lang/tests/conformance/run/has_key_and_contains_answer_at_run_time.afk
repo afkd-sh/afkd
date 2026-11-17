@@ -13,7 +13,8 @@ site :: service(manual) {
     names := [ "naïve — 素朴", "日本 🦀" ]
     $ echo #{contains(names, "日本 🦀")} #{contains(names, "日本")} #{!contains(names, "x")} #{contains([ 1, 2, 3 ], 3)} #{contains([ -0.0 ], 0.0)} #{contains([ ], "x")}
     t := Target.production
-    $ echo #{contains(TARGETS, .staging)} #{contains(TARGETS, t)} #{has_key(COUNTS, t)} #{has_key(COUNTS, Target.staging)}
+    counts: map[Target, int] = { production: 2 }
+    $ echo #{contains(TARGETS, .staging)} #{contains(TARGETS, t)} #{has_key(counts, t)} #{has_key(counts, .staging)}
   }
 }
 
@@ -21,4 +22,3 @@ Target :: enum { staging, production }
 
 TARGETS :: [ Target.staging ]
 SITES   :: { blog: "ada", "web-ui": "グレース" }
-COUNTS  :: { production: 2 }

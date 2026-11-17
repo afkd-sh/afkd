@@ -6,7 +6,7 @@
 import "std:json"
 
 Level :: enum { low, high }
-Row :: struct { name: str, level: Level, seats: int?, tags: map[float] }
+Row :: struct { name: str, level: Level, seats: int?, tags: map[str, float] }
 Tree :: struct { name: str, kids: list[Tree] }
 
 main :: proc(args: list[str]) {

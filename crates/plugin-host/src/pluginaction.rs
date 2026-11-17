@@ -568,7 +568,7 @@ pub(crate) fn spelled(ty: &ValueType) -> String {
         ValueType::Enum(values) => words(values),
         ValueType::Or(base, values) => format!("{} or {}", spelled(base), words(values)),
         ValueType::List(item) => format!("list[{}]", spelled(item)),
-        ValueType::Map(item, _) => format!("map[{}]", spelled(item)),
+        ValueType::Map(item, keys) => format!("map[{}, {}]", keys.key_type(), spelled(item)),
         other => other
             .ty()
             .map_or_else(|| "a value no plugin takes".to_owned(), |ty| ty.to_string()),
@@ -1349,7 +1349,7 @@ mod tests {
             (
                 &json!([one.clone()]),
                 &map,
-                "a map[tracker.Workspace] that is not a JSON object",
+                "a map[str, tracker.Workspace] that is not a JSON object",
             ),
             (
                 &json!(KEY),

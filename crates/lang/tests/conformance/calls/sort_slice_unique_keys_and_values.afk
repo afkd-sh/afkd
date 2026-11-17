@@ -9,7 +9,7 @@ import "std:math"
 
 Target :: enum { staging, production }
 
-Site :: struct { name: str, owners: map[str] }
+Site :: struct { name: str, owners: map[str, str] }
 
 OWNERS :: { blog: "ada", "web-ui": "グレース", "日本": "花子" }
 
@@ -17,7 +17,7 @@ report :: proc(names: list[str]) {
   $ echo #{len(names)}
 }
 
-ship :: proc(names: list[str], counts: map[int], sites: list[Site], ~title: str) {
+ship :: proc(names: list[str], counts: map[str, int], sites: list[Site], ~title: str) {
   ns: list[int] = sort([ 3, -1, 2 ])
   zs: list[float] = sort([ 2.5, -0.0 ])
   ws: list[str] = reverse(names)

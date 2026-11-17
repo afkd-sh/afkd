@@ -55,7 +55,7 @@ run_step :: proc(step: proc(n: int) -> int, job: Job) {
   _ = helper("Passed.", tools=[ passed ]) // error: tools takes procs known at load, and which proc passed holds is known only as the run goes // note: parameter step is declared here // hint: name the proc in the list, or fn.partial(…) it there
 }
 
-run_steps :: proc(steps: list[proc(n: int) -> int], named: map[proc(n: int) -> int]) {
+run_steps :: proc(steps: list[proc(n: int) -> int], named: map[str, proc(n: int) -> int]) {
   _ = helper("First.", tools=[ steps[0] ]) // error: tools takes procs known at load, and which proc steps[0] holds is known only as the run goes // hint: name the proc in the list, or fn.partial(…) it there
   _ = helper("Double.", tools=[ named["double"] ]) // error: tools takes procs known at load, and which proc named["double"] holds is known only as the run goes // hint: name the proc in the list, or fn.partial(…) it there
   for each in steps {

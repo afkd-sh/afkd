@@ -12,7 +12,7 @@ Rollout :: enum { canary, rolled }
 Target :: schema {
   stage: Stage,
   order: list[Stage],
-  by:    map[Stage],
+  by:    map[str, Stage],
 }
 
 PICKED :: Rollout.canary
@@ -27,7 +27,7 @@ typo :: Target {
 foreign :: Target {
   stage Rollout.canary // error: expected Stage, found Rollout // note: setting "stage" takes a Stage // hint: write one of canary or stable
   order [ .canary, Rollout.rolled ] // error: expected Stage, found Rollout // note: setting "order" takes a list[Stage] // hint: write one of canary or stable
-  by    WORDS // error: expected map[Stage], found map[str] // note: setting "by" takes a map[Stage] // note: "WORDS" is a map[str], declared here (daemon.afk:19)
+  by    WORDS // error: expected map[str, Stage], found map[str, str] // note: setting "by" takes a map[str, Stage] // note: "WORDS" is a map[str, str], declared here (daemon.afk:19)
 }
 
 named :: Target {

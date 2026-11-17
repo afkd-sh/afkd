@@ -416,9 +416,13 @@ impl Canon<'_> {
             ExprKind::List(items) => {
                 TypeKind::List(Box::new(synthesized(self.one_type(items.iter(), seen)?)))
             }
-            ExprKind::Map(entries) => TypeKind::Map(Box::new(synthesized(
-                self.one_type(entries.iter().map(|e| &e.value), seen)?,
-            ))),
+            // A literal's keys are names, so it is keyed by `str` (§5.1).
+            ExprKind::Map(entries) => TypeKind::Map(
+                Box::new(synthesized(TypeKind::String)),
+                Box::new(synthesized(
+                    self.one_type(entries.iter().map(|e| &e.value), seen)?,
+                )),
+            ),
             ExprKind::Binary { op, lhs, rhs, .. } => match op {
                 BinaryOp::Or | BinaryOp::And => TypeKind::Bool,
                 op if op.is_comparison() => TypeKind::Bool,

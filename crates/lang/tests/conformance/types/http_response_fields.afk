@@ -1,6 +1,6 @@
 // case: fail
 // spec: 14.17, 5.4
-// A `net.Http_Response`'s `status` is an int, its `headers` a `map[str]` and its `body` a
+// A `net.Http_Response`'s `status` is an int, its `headers` a `map[str, str]` and its `body` a
 // string; it has no other field. A `net.Http_Error` has its `message` alone.
 import "std:net"
 

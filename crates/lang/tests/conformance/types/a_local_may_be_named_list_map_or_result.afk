@@ -4,7 +4,7 @@
 // typed `result[…]` among them, and is a value wherever it is written, before brackets
 // too, as an index, as an argument or as json.decode's text. In json.decode's brackets a
 // word is a type whatever local of that name is in scope, so the decodes below read
-// `list[…]` and `map[…]` with the locals `list` and `map` declared before them.
+// `list[…]` and `map[…, …]` with the locals `list` and `map` declared before them.
 import "afkd"; import "svc:manual"; import "std:json"; import "std:io"
 
 site :: service(manual) {
@@ -13,8 +13,8 @@ site :: service(manual) {
     map := { a: 1, b: 2 }
     result: result[int, str] = .ok(len(list))
     rows := json.decode[list[str]]("[\"日本\", \"Zoë 🦀\"]") ?? [ ]
-    counts := json.decode[map[int]]("{\"夜間\": 1, \"ünï\": 2}") ?? { }
-    nested := json.decode[list[map[int]]]("[{\"🦀\": 3}]") ?? [ ]
+    counts := json.decode[map[str, int]]("{\"夜間\": 1, \"ünï\": 2}") ?? { }
+    nested := json.decode[list[map[str, int]]]("[{\"🦀\": 3}]") ?? [ ]
     night := json.decode[str](list[0]) ?? ""
     total := map["a"] ?? 0
     sizes := len(list) + len(map) + len(rows) + len(counts) + len(nested)

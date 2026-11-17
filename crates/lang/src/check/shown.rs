@@ -12,6 +12,7 @@ use super::{key, Checker, Scope, Why};
 use crate::ast::{self, DeclValue, TypeKind};
 use crate::diag::{Diagnostic, LabelKind, Span};
 use crate::package::FileId;
+use crate::parser::{MAP_TYPE, RESULT_TYPE};
 use crate::types::Type;
 
 /// Each written type, by where it is written, as a mismatch shows it: `None` for one that
@@ -149,18 +150,21 @@ impl<'a> Checker<'a> {
             TypeKind::List(item) => self
                 .shown_type(file, item, aliases)
                 .map(|item| format!("list[{item}]")),
-            TypeKind::Map(item) => self
-                .shown_type(file, item, aliases)
-                .map(|item| format!("map[{item}]")),
-            TypeKind::Result(value, error) => {
-                let shown_value = self.shown_type(file, value, aliases);
-                let shown_error = self.shown_type(file, error, aliases);
-                if shown_value.is_none() && shown_error.is_none() {
+            // A map's key and value, or a result's value and error, each as written when it
+            // names an alias and as checked otherwise.
+            TypeKind::Map(one, other) | TypeKind::Result(one, other) => {
+                let shown_one = self.shown_type(file, one, aliases);
+                let shown_other = self.shown_type(file, other, aliases);
+                if shown_one.is_none() && shown_other.is_none() {
                     return None;
                 }
-                let value = shown_value.unwrap_or_else(|| self.checked(file, value));
-                let error = shown_error.unwrap_or_else(|| self.checked(file, error));
-                Some(format!("result[{value}, {error}]"))
+                let one = shown_one.unwrap_or_else(|| self.checked(file, one));
+                let other = shown_other.unwrap_or_else(|| self.checked(file, other));
+                let word = match ty.kind {
+                    TypeKind::Map(..) => MAP_TYPE,
+                    _ => RESULT_TYPE,
+                };
+                Some(format!("{word}[{one}, {other}]"))
             }
             TypeKind::Optional(inner) => {
                 let shown = self.shown_type(file, inner, aliases)?;

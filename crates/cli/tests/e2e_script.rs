@@ -357,7 +357,7 @@ import "std:rnd"
 
 main :: proc() {
   inside := true
-  seen: map[bool] = { }
+  seen: map[str, bool] = { }
   below := true
   for _ in 0..<1000 {
     n := rnd.int(10, 13)
@@ -816,6 +816,70 @@ fn a_std_package_name_that_begins_one_packages_calls_hints_its_import() {
         "{report}"
     );
     assert!(!report.contains("日本"), "the script never ran: {report}");
+}
+
+#[test]
+fn a_map_type_without_its_key_fails_to_load_with_its_fix() {
+    // A map's type names its key and its value: a script that writes one with its value type
+    // alone never runs, and the script route and `afkd validate` print the same card, its one
+    // error over the type with the fix that keys the map by str.
+    let place = Place::new();
+    let path = place.write(
+        "seen.afk",
+        "main :: proc(args: list[str]) {\n  seen: map[int] = { }\n  for a in args {\n    \
+         seen[a] = (seen[a] ?? 0) + 1\n  }\n  $ echo #{len(seen)} 日本 ✓\n}\n",
+    );
+    let path = path.to_str().unwrap();
+    let run = place.run(&[path, "日本", "Zoë 🦀", "日本"]);
+    let validate = place.run(&["validate", path]);
+    let card = the_card_validate_prints(&run, &validate, "seen.afk");
+    assert!(
+        card.contains("error: a map's type names its key and its value"),
+        "{card}"
+    );
+    assert!(card.contains("hint: write map[str, int]"), "{card}");
+    assert!(
+        card.contains("invalid — 1 error"),
+        "one error, nothing cascades: {card}"
+    );
+    assert!(!card.contains("日本 ✓"), "the script never ran: {card}");
+}
+
+#[test]
+fn an_enum_keyed_maps_keys_come_back_as_its_members() {
+    // `keys` of a map keyed by an enum gives the enum's members, which a proc that takes the
+    // enum takes and a `match` reads, and `has_key` and an index take a `.member` as the key.
+    let place = Place::new();
+    let path = place.write(
+        "ship.afk",
+        r"/// Where a build ships — 出荷先.
+Target :: enum { staging, production }
+
+deploy :: proc(t: Target) {
+  match t {
+    .staging => $ echo deploy #{t} — 出荷 試験
+    .production => $ echo deploy #{t} — 出荷 本番
+  }
+}
+
+main :: proc() {
+  counts: map[Target, int] = { production: 2 }
+  counts[.staging] = 1
+  for t in keys(counts) {
+    deploy(t)
+  }
+  delete_key(counts, .production)
+  $ echo #{has_key(counts, .staging)} #{has_key(counts, .production)} #{counts[.staging] ?? 0}
+}
+",
+    );
+    let out = place.run(&[path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "deploy production — 出荷 本番\ndeploy staging — 出荷 試験\ntrue false 1\n"
+    );
+    assert_eq!(text(&out.stderr), "", "nothing went wrong");
 }
 
 #[test]
@@ -2083,7 +2147,7 @@ main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
   sep := ";"
   if len(args) > 1 { sep = args[1] }
-  prices: list[map[str]] = [ ]
+  prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=sep) {
     .ok(rows) => prices = rows
     .err(bad) => {
@@ -2159,7 +2223,7 @@ import "std:json"
 
 Level :: enum { low, high }
 
-Row :: struct { name: str, level: Level, seats: int?, tags: map[int] }
+Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int] }
 
 main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")
@@ -2445,7 +2509,7 @@ import "std:json"
 
 Level :: enum { low, high }
 
-Row :: struct { name: str, level: Level, seats: int?, tags: map[int], price: float }
+Row :: struct { name: str, level: Level, seats: int?, tags: map[str, int], price: float }
 
 main :: proc(args: list[str]) {
   text := fs.read_file(args[0]) ?? fail("cannot read #{args[0]}")

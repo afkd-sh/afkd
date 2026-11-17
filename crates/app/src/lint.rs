@@ -308,7 +308,7 @@ sync_dir :: proc(from: str, to: str, mode: str) {
   $ cp -#{mode} #{from} #{to}
 }
 
-ship :: proc(t: str, m: map[int], site: str, names: list[str]) {
+ship :: proc(t: str, m: map[str, int], site: str, names: list[str]) {
   $ echo #{t} #{len(m)} #{site} #{len(names)}
 }
 

@@ -8,7 +8,7 @@
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 Level :: enum { low, high }
-Bad_File :: struct { path: str, reason: str, level: Level, lines: map[int] }
+Bad_File :: struct { path: str, reason: str, level: Level, lines: map[str, int] }
 Report :: struct { files: list[Bad_File], note: str? }
 Tree :: struct { name: str, kids: list[Tree] }
 
@@ -22,10 +22,10 @@ one :: claude.agent[(Bad_File)]()
 finder :: claude.agent[list[Bad_File]](
   model="sonnet",
 )
-counts :: codex.agent[map[int]]()
+counts :: codex.agent[map[str, int]]()
 reporter :: claude.agent[Report?]()
 mapper :: codex.agent[Tree]()
-deep :: claude.agent[map[list[Bad_File?]]]()
+deep :: claude.agent[map[str, list[Bad_File?]]]()
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -37,7 +37,7 @@ site :: service(manual) {
     l: Level = grader("how bad?") ?? .low
     found := finder("find all invalid files in the dir — 日本")
     files: list[Bad_File] = found ?? []
-    m: map[int] = counts("count them") ?? {}
+    m: map[str, int] = counts("count them") ?? {}
     d := deep("group them") ?? {}
     $ echo "#{label} #{same} #{n} #{x} #{ok} #{l} #{len(files)} #{len(m)} #{len(d)}"
     match one("the worst one") {

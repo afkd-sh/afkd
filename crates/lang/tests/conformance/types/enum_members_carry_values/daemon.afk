@@ -88,6 +88,6 @@ go :: proc(name: str, level: Level) {
   io.println("#{b != RED} #{SAME} #{state_of(name) == state_of("ops")}")
   io.println(review(shared.Verdict.reject("unsafe — 危険")))
   io.println(review(shared.Verdict.change([ "rename x" ])))
-  counts: map[int] = { low: 1, high: 2 }
+  counts: map[Level, int] = { low: 1, high: 2 }
   io.println("#{level} #{counts[level] ?? 0}")
 }

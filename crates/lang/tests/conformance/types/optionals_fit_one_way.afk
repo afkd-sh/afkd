@@ -1,7 +1,7 @@
 // case: fail
 // spec: 5.7
 // A `T` fits a `T?` (`branch: s`); a `T?` fits no `T`, as a field, a list item, an
-// argument and a return. A `map[str?]`'s read is a `str?`, never `str??`.
+// argument and a return. A `map[str, str?]`'s read is a `str?`, never `str??`.
 import "std:fs"
 Repo :: struct { path: str, branch: str? }
 
@@ -13,7 +13,7 @@ takes :: proc(s: str) {
   $ echo #{s}
 }
 
-fit :: proc(s: str, m: map[str?]) -> str {
+fit :: proc(s: str, m: map[str, str?]) -> str {
   maybe := m["k"]
   r := Repo{ path: maybe, branch: s } // error: expected str, found str? // note: field path of Repo is declared here (daemon.afk:6) // note: "maybe" is a str?, declared here (daemon.afk:17) // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
   names([ s, m["a"] ]) // error: expected str, found str? // hint: m["a"] may be nil: give a fallback with m["a"] ?? …, or copy it into a local and check that: x := m["a"], then if x != nil { … }

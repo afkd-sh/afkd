@@ -16,7 +16,7 @@ waits :: claude.agent[duration]() // error: a reply is JSON data, not a duration
 boxed :: codex.agent[afkd.Sandbox]() // error: a reply is JSON data, not an afkd.Sandbox
 nested :: claude.agent[list[claude.Agent]]() // error: a reply is JSON data, not a list[claude.Agent]
 files :: claude.agent[list[Bad_File]]() // error: a reply is JSON data, and Bad_File.when is a duration
-forest :: codex.agent[map[Tree?]]() // error: a reply is JSON data, and Tree.run is an afkd.Run?
+forest :: codex.agent[map[str, Tree?]]() // error: a reply is JSON data, and Tree.run is an afkd.Run?
 lanes :: claude.agent[Lane]() // error: a reply is JSON data, and Lane.after is a duration
 gates :: codex.agent[list[Gate?]]() // error: a reply is JSON data, and Gate.failed.1 is a duration
 writer :: scribe.agent[list[str]](model="scribe-2") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: scribe.agent(…)

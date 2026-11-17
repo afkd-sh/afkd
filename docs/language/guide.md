@@ -2999,7 +2999,7 @@ Every name you declare is written in the case of what it names:
 
 A type named in `PascalCase`, `DeployTarget`, is the one exception: it loads and works as `Deploy_Target` would, and `afkd lint` warns at its declaration with the `Ada_Case` spelling as its hint, since `Ada_Case` is the language's style.
 
-The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters: a list, a map and a result are `list[T]`, `map[T]` and `result[T, E]`, and `List`, `Map` or `Result` where a type goes is a load error whose hint writes the small letters, `write list`. As names `list`, `map` and `result` stay free, and no struct, enum, schema or alias may take one of them.
+The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters: a list, a map and a result are `list[T]`, `map[K, V]` and `result[T, E]`, and `List`, `Map` or `Result` where a type goes is a load error whose hint writes the small letters, `write list`. As names `list`, `map` and `result` stay free, and no struct, enum, schema or alias may take one of them.
 
 A name out of case is an error, and its hint writes the name in case:
 
@@ -3147,7 +3147,7 @@ Full rules: [declarations](reference.md#51-declarations), [packages](reference.m
 Three types hold several values under names. Pick by what the names are:
 
 - **A struct** when the names are fixed, and known when you write the code. Each field has its own type, and a misspelt field is a load error. `Check` and `Site` are structs. A list of structs, such as `CHECKS`, holds records.
-- **A `map`** when the names are data. Its keys are strings, its values share one type, as in `map[str]`, and reading a key gives a `T?`, since the key may be missing. `has_key` asks whether it holds a key, `delete_key` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `keys` lists its keys in that order and `values` its values. `contains` asks the same of a `list` of plain values, and `sort`, `reverse`, `unique` and `slice` give a new list from one; `slice` cuts a string too.
+- **A `map`** when the names are data. Its type names its key and its value: a key is a `str`, `map[str, int]`, or a member of an enum whose members carry no values, `map[Target, int]`, and every value has the value type. Reading a key gives a `V?`, since the key may be missing. `has_key` asks whether it holds a key, `delete_key` removes one from a map a local holds, `len` counts its entries, and `for name, value in m` walks it in key order. `keys` lists its keys in that order and `values` its values. `contains` asks the same of a `list` of plain values, and `sort`, `reverse`, `unique` and `slice` give a new list from one; `slice` cuts a string too.
 - **A schema** when the config itself should declare records as settings bodies, each a named instance that afkd checks at load, and each with code of its own in slots:
 
 <!-- validate: decl -->
@@ -3319,8 +3319,8 @@ check_site :: proc(site: Site) -> bool {
   }
 }
 
-find_down_sites :: proc() -> map[str] {
-  down: map[str] = { }
+find_down_sites :: proc() -> map[str, str] {
+  down: map[str, str] = { }
   for site in SITES {
     if contains(MUTED, site.name) {
       $ echo #{site.name} is muted
@@ -3335,7 +3335,7 @@ find_down_sites :: proc() -> map[str] {
   down
 }
 
-recheck_down_sites :: proc(down: map[str]) -> map[str] {
+recheck_down_sites :: proc(down: map[str, str]) -> map[str, str] {
   still := down
   for site in SITES {
     if has_key(still, site.name) && check_site(site) {
@@ -3345,7 +3345,7 @@ recheck_down_sites :: proc(down: map[str]) -> map[str] {
   still
 }
 
-write_report :: proc(down: map[str], run: afkd.Run) -> str {
+write_report :: proc(down: map[str, str], run: afkd.Run) -> str {
   report := "#{len(down)} site(s) down:\n"
   for name, team in down {
     report += "- #{name}: page #{team}\n"

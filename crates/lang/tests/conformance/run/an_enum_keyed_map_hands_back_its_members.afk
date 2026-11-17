@@ -1,0 +1,37 @@
+// case: run
+// spec: 5.2, 6.7, 14.10
+// A map keyed by an enum hands its keys back as the enum's members: keys gives each to a match
+// and to a proc that takes the enum, a key is set, read and deleted by its member, and
+// json.decode reads a map keyed by the enum and refuses a key that is no member, at that key.
+import "afkd"; import "svc:manual"; import "std:json"
+
+/// Where a build ships — 出荷先.
+Target :: enum { staging, production }
+
+deploy :: proc(t: Target) {
+  $ echo deploy --target #{t}
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    counts: map[Target, int] = { production: 2 }
+    counts[.staging] = 1
+    for t in keys(counts) {
+      match t {
+        .staging => $ echo #{t}: 試験 #{counts[t] ?? 0}
+        .production => $ echo #{t}: 本番 #{counts[t] ?? 0}
+      }
+      deploy(t)
+    }
+    delete_key(counts, .production)
+    $ echo left #{len(counts)} #{has_key(counts, .staging)} #{has_key(counts, .production)}
+    match json.decode[map[Target, int]]("{\"staging\": 2, \"production\": 0}") {
+      .ok(read) => $ echo decoded #{len(read)}, staging #{read[.staging] ?? -1}
+      .err(e) => $ echo #{e.path}: #{e.message}
+    }
+    match json.decode[map[Target, int]]("{\"staging\": 1, \"nope 🦀\": 1}") {
+      .ok(read) => $ echo decoded #{len(read)}
+      .err(e) => $ echo #{e.path}: #{e.message}
+    }
+  }
+}

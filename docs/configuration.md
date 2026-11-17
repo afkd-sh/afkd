@@ -714,7 +714,7 @@ plugin's, may declare one:
 | `sandbox`      | a sandbox's name                       | unconfined               | wraps every slot, hooks included ([Sandboxes](#sandboxes)) |
 | `queue`        | a lane's name                          | no lane                  | [Queues](#queues) |
 | `priority`     | `low`, `normal` or `high`              | `normal`                 | requires `queue` |
-| `env`          | `map[str]`                             | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
+| `env`          | `map[str, str]`                        | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
 | `autostart`    | `bool`                                 | `true`                   | `false` keeps the service stopped at boot |
 | `keep_runs`    | `always` or `on_fail`                  | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
 | `stop_on_fail` | `bool`                                 | `false`                  | stop the service after its first faulted run |

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crate::agent::{AgentDecl, Bypass};
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
-use crate::check::{env_field, is_nil, mismatch_hint, strip_parens, NEVER_NIL_HINT};
+use crate::check::{env_field, is_nil, mismatch_hint, no_member_of, strip_parens, NEVER_NIL_HINT};
 use crate::consts::{load_time_value, Entries, Value};
 use crate::diag::{Diagnostic, Span};
 use crate::env::{env_name, is_env_name};
@@ -153,7 +153,7 @@ pub enum ValueType {
     /// A `map` of the type, keyed as the rule says.
     Map(Box<Self>, MapKeys),
     /// `nil`, a value that may be `nil`, or a value the first type takes: a user
-    /// schema's `list[T]?`, `map[T]?` or enum `E?` field (§5.11), of the declared type.
+    /// schema's `list[T]?`, `map[K, T]?` or enum `E?` field (§5.11), of the declared type.
     Optional(Box<Self>, Type),
     /// A sandbox's name.
     Sandbox,
@@ -213,7 +213,10 @@ impl ValueType {
             Self::Time => Type::Time,
             Self::Or(base, _) => return base.ty(),
             Self::List(item) => Type::List(Box::new(item.ty().unwrap_or(Type::Unknown))),
-            Self::Map(item, _) => Type::Map(Box::new(item.ty().unwrap_or(Type::Unknown))),
+            Self::Map(item, keys) => Type::Map(
+                Box::new(keys.key_type()),
+                Box::new(item.ty().unwrap_or(Type::Unknown)),
+            ),
             Self::Optional(_, ty) | Self::Typed(ty) => ty.clone(),
             Self::Sandbox => Type::Sandbox,
             Self::Queue => Type::Queue,
@@ -239,7 +242,7 @@ impl ValueType {
                 carries: false,
             })),
             Self::List(item) => Type::List(Box::new(item.checked())),
-            Self::Map(item, _) => Type::Map(Box::new(item.checked())),
+            Self::Map(item, keys) => Type::Map(Box::new(keys.key_type()), Box::new(item.checked())),
             Self::Optional(item, _) => Type::optional(item.checked()),
             ty => ty.ty().unwrap_or(Type::Unknown),
         }
@@ -267,12 +270,36 @@ pub enum StrRule {
 }
 
 /// What a map key's keys must be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MapKeys {
     /// Any string.
     Any,
     /// Environment variable names, `[A-Za-z_][A-Za-z0-9_]*` (§12.1).
     EnvNames,
+    /// The members of an enum whose members carry no values (§5.2): a user schema's
+    /// `map[Target, T]` field.
+    Members(Arc<EnumType>),
+}
+
+impl MapKeys {
+    /// The keys a map keyed by `key` takes: an enum's members when its members carry no
+    /// values, any string for any other key type, `str` or one already reported.
+    #[must_use]
+    pub fn of(key: &Type) -> Self {
+        match key {
+            Type::Enum(e) if !e.carries => Self::Members(Arc::clone(e)),
+            _ => Self::Any,
+        }
+    }
+
+    /// The key type of a map keyed so: the enum for its members, else `str`.
+    #[must_use]
+    pub fn key_type(&self) -> Type {
+        match self {
+            Self::Any | Self::EnvNames => Type::String,
+            Self::Members(e) => Type::Enum(Arc::clone(e)),
+        }
+    }
 }
 
 /// When a code slot runs (§12.3, §12.6, §13.8).
@@ -1371,10 +1398,17 @@ fn check_value<'a, C: SettingsCx<'a>>(
         ValueType::Map(item, keys) => match &expr.kind {
             ExprKind::Map(entries) => {
                 for entry in entries {
-                    if *keys == MapKeys::EnvNames && !is_env_name(&entry.key.name) {
-                        let name = &entry.key.name;
-                        let hint = format!("write {}", env_name(name));
-                        cx.push(not_an_env_name(entry.key.span, name, hint));
+                    let name = &entry.key.name;
+                    match keys {
+                        MapKeys::EnvNames if !is_env_name(name) => {
+                            let hint = format!("write {}", env_name(name));
+                            cx.push(not_an_env_name(entry.key.span, name, hint));
+                        }
+                        MapKeys::Members(e) if !e.has(name) => {
+                            let span = entry.key.span;
+                            cx.push(no_member_of(span, &keys.key_type(), e, name, ""));
+                        }
+                        _ => {}
                     }
                     let entry_key = format!("{}:", cx.text(entry.key.span));
                     check_value(cx, key, &entry.value, item, &entry_key);
@@ -2242,12 +2276,12 @@ impl FileCx<'_> {
 
     /// A list literal's items, or a map literal's values when not `list`: each typed
     /// against the expected collection's item type, the collection of the one type they
-    /// share. Items of more than one type are not reported: a collection typed whole here
-    /// is never where one fits (a list key checks item by item), so the value holding it
-    /// is reported instead.
+    /// share, a map keyed by the expected map's key type, else by `str`. Items of more than
+    /// one type are not reported: a collection typed whole here is never where one fits (a
+    /// list key checks item by item), so the value holding it is reported instead.
     fn collection(&mut self, values: Vec<&Expr>, expected: Option<&Type>, list: bool) -> Type {
         let item = match (expected, list) {
-            (Some(Type::List(item)), true) | (Some(Type::Map(item)), false) => Some(&**item),
+            (Some(Type::List(item)), true) | (Some(Type::Map(_, item)), false) => Some(&**item),
             _ => None,
         };
         let mut common: Option<Type> = None;
@@ -2259,10 +2293,10 @@ impl FileCx<'_> {
             });
         }
         let item = Box::new(common.or_else(|| item.cloned()).unwrap_or(Type::Unknown));
-        if list {
-            Type::List(item)
-        } else {
-            Type::Map(item)
+        match expected {
+            _ if list => Type::List(item),
+            Some(Type::Map(key, _)) => Type::Map(key.clone(), item),
+            _ => Type::Map(Box::new(Type::String), item),
         }
     }
 

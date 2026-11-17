@@ -10,7 +10,7 @@ Target :: schema {
   pinned: Stage,
   order:  list[Stage],
   one:    list[Stage],
-  by:     map[Stage],
+  by:     map[str, Stage],
 }
 
 LIVE  :: Stage.canary

@@ -809,7 +809,7 @@ the trigger's first, a blank line, the service's, then the slots.
 | `sandbox`      | a sandbox's name                  | unconfined               |
 | `queue`        | a lane's name                     | no lane                  |
 | `priority`     | `low`, `normal` or `high`         | `normal`                 |
-| `env`          | `map[str]`                        | empty                    |
+| `env`          | `map[str, str]`                   | empty                    |
 | `autostart`    | `bool`                            | `true`                   |
 | `keep_runs`    | `always` or `on_fail`             | `on_fail`                |
 | `stop_on_fail` | `bool`                            | `false`                  |

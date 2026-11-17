@@ -10,7 +10,7 @@ site :: service(manual) {
     t := pick(true)
     ship(t)
     $ echo shipped to #{t} — 出荷
-    counts := { staging: 1, production: 2 }
+    counts: map[Target, int] = { staging: 1, production: 2 }
     if has_key(counts, t) {
       $ echo count #{counts[t] ?? 0}
     }

@@ -17,7 +17,7 @@ joins :: proc(first: str, last: str, name: str, ~n: int, ~key: str) {
   label := name + "-日本 🦀"
   label += " (#{n})"
   name += "\n"
-  m: map[str] = { k: "v" }
+  m: map[str, str] = { k: "v" }
   m["k"] += "x"
   m[key] += "y"
   xs: list[str] = [ "a", "b" ]

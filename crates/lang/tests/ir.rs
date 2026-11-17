@@ -870,7 +870,7 @@ fn json_decode_lowers_to_its_shape() {
             r#"import "std:json"{import}
 
 Level :: enum {{ low, high }}
-Row :: struct {{ name: str, level: Level, note: str?, tags: map[int] }}
+Row :: struct {{ name: str, level: Level, note: str?, tags: map[str, int] }}
 
 read :: proc(text: str) {{
   rows := {ns}.decode[list[Row]](text)
@@ -897,7 +897,10 @@ read :: proc(text: str) {{
                 shape_field("name", Shape::String),
                 shape_field("level", levels()),
                 shape_field("note", Shape::Optional(Box::new(Shape::String))),
-                shape_field("tags", Shape::Map(Box::new(Shape::Int))),
+                shape_field(
+                    "tags",
+                    Shape::Map(Box::new(Shape::String), Box::new(Shape::Int)),
+                ),
             ],
         };
         assert_eq!(

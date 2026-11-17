@@ -1,8 +1,8 @@
 // case: fail
 // spec: 6.3
 // A value of an enum whose members carry values is no word: it does not interpolate and
-// keys no map. It compares only when every value it carries compares, and never with a
-// value of another enum.
+// keys no map, neither one keyed by str nor as a map's key type. It compares only when
+// every value it carries compares, and never with a value of another enum.
 Build :: enum { queued, running(int), failed(str, int) }
 
 Hook :: enum { none, run(proc()) }
@@ -11,12 +11,14 @@ Step :: enum { idle, ran(result[int, str]) }
 
 Other :: enum { queued, running(int) }
 
-go :: proc(b: Build, hook: Hook, step: Step, ~other: Other, ~counts: map[int]) {
+go :: proc(b: Build, hook: Hook, step: Step, ~other: Other, ~counts: map[str, int]) {
   $ echo #{b} // error: cannot interpolate a Build // hint: match it first, then interpolate what an arm reads
-  n := counts[b] ?? 0 // error: a Build cannot key a map // hint: match it first, then key the map by what an arm reads
-  if has_key(counts, b) { // error: a Build cannot key a map // hint: match it first, then key the map by what an arm reads
+  n := counts[b] ?? 0 // error: expected str, found Build // hint: match it first, then interpolate what an arm reads
+  if has_key(counts, Build.running(1)) { // error: expected str, found Build // hint: match it first, then interpolate what an arm reads
     $ echo #{n}
   }
+  by_build: map[Build, int] = { } // error: Build cannot key a map // hint: a map is keyed by str or by an enum whose members carry no values, as in map[str, int]
+  $ echo #{len(by_build)}
   if hook == .none { // error: Hook values cannot be compared // hint: match them and compare what the arms read
     $ echo none
   }

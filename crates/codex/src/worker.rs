@@ -1054,7 +1054,7 @@ mod tests {
         log_stderr("agent", &multi);
     }
 
-    /// `list[Bad_File]` with `Bad_File :: struct { path: str, lines: map[int] }`: a map
+    /// `list[Bad_File]` with `Bad_File :: struct { path: str, lines: map[str, int] }`: a map
     /// inside a list, the position the strict schema writes as pairs.
     fn bad_files() -> ReplyShape {
         use afkd_lang::{ReplyStruct, Shape, ShapeField};
@@ -1071,7 +1071,10 @@ mod tests {
                 def: "Bad_File".into(),
                 fields: vec![
                     field("path", Shape::String),
-                    field("lines", Shape::Map(Box::new(Shape::Int))),
+                    field(
+                        "lines",
+                        Shape::Map(Box::new(Shape::String), Box::new(Shape::Int)),
+                    ),
                 ],
                 description: None,
             }],

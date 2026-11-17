@@ -16,8 +16,9 @@ use std::sync::Arc;
 use crate::agent::{self, AgentDecl};
 use crate::ast::{
     self, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind,
-    FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MatchStmt, Member, ParallelBody,
-    PatternKind, Proc, QName, SettingValue, ShellLine, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
+    FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MapEntry, MatchStmt, Member,
+    ParallelBody, PatternKind, Proc, QName, SettingValue, ShellLine, Stmt, StmtKind, StrLit,
+    StrPart, UnaryOp,
 };
 use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
@@ -564,8 +565,8 @@ struct Scope<'a> {
     /// The locals narrowed here, innermost last; a block drops those it added.
     narrowed: Vec<Narrowed<'a>>,
     /// The map keys read with a dot along the field and index path being typed, each as
-    /// the span from its base's end to the key's end, and the key; `None` outside a path
-    /// (§6.5).
+    /// the span from its base's end to the key's end, and the key as an index writes it,
+    /// `"blog"` or `.staging`; `None` outside a path (§6.5).
     key_dots: Option<Vec<(Span, String)>>,
     /// The code body the walk is in: the first block it entered since [`Checker::in_code`],
     /// whose assignments an `sh` call that runs a local looks through (§18.3).
@@ -2772,8 +2773,9 @@ impl<'a> Checker<'a> {
                     .iter()
                     .all(|(_, field, ..)| self.comparable_in(field, seen))
             }
-            Type::List(item) | Type::Map(item) | Type::Optional(item) => {
-                self.comparable_in(item, seen)
+            Type::List(item) | Type::Optional(item) => self.comparable_in(item, seen),
+            Type::Map(key, value) => {
+                self.comparable_in(key, seen) && self.comparable_in(value, seen)
             }
             ty => ty.comparable(),
         }
@@ -3575,8 +3577,9 @@ impl<'a> Checker<'a> {
                     );
                     return (Type::Unknown, root);
                 }
-                if let (Type::Map(_), Member::Name(name)) = (&ty, member) {
-                    dots.push((Span::new(base.span.end, name.span.end), name.name.clone()));
+                if let (Type::Map(..), Member::Name(name)) = (&ty, member) {
+                    let key = written_key(&ty, &name.name);
+                    dots.push((Span::new(base.span.end, name.span.end), key));
                 }
                 // What a plugin struct's secret field is set to is masked from then on.
                 if let (Some(of), Member::Name(name)) = (self.plugin_struct(&ty), member) {
@@ -3586,7 +3589,7 @@ impl<'a> Checker<'a> {
                 }
                 if matches!(
                     ty,
-                    Type::Map(_) | Type::Struct { .. } | Type::PluginStruct { .. } | Type::Unknown
+                    Type::Map(..) | Type::Struct { .. } | Type::PluginStruct { .. } | Type::Unknown
                 ) {
                     return (self.member(sc, &ty, member).0, root);
                 }
@@ -3826,7 +3829,7 @@ impl<'a> Checker<'a> {
             Type::Int => format!("compare it: {shown} > 0"),
             Type::Float => format!("compare it: {shown} > 0.0"),
             Type::Duration => format!("compare it: {shown} > 0s"),
-            Type::List(_) | Type::Map(_) => format!("test its length: len({shown}) > 0"),
+            Type::List(_) | Type::Map(..) => format!("test its length: len({shown}) > 0"),
             Type::Result(value, _) if **value == Type::Nil => {
                 format!("match it: match {shown} {{ .ok(_) => …; .err(e) => … }}")
             }
@@ -3921,8 +3924,12 @@ impl<'a> Checker<'a> {
                 self.collection(sc, expr.span, values, expected.map(Type::non_nil), true)
             }
             ExprKind::Map(entries) => {
+                let expected = expected.map(Type::non_nil);
+                if let Some(Type::Map(key, _)) = expected {
+                    self.literal_keys(sc.file, entries, key);
+                }
                 let values = entries.iter().map(|e| &e.value).collect();
-                self.collection(sc, expr.span, values, expected.map(Type::non_nil), false)
+                self.collection(sc, expr.span, values, expected, false)
             }
             ExprKind::StructLit {
                 name,
@@ -4853,10 +4860,10 @@ impl<'a> Checker<'a> {
             // Beside a `fail(…)`, which gives no type.
             Some(Type::Never) => Type::Unknown,
             Some(ty @ (Type::List(_) | Type::Unknown)) if list => ty.clone(),
-            Some(ty @ (Type::Map(_) | Type::Unknown)) if !list => ty.clone(),
+            Some(ty @ (Type::Map(..) | Type::Unknown)) if !list => ty.clone(),
             // Not a collection: the mismatch is the caller's.
             Some(_) if list => Type::List(Box::new(Type::Unknown)),
-            Some(_) => Type::Map(Box::new(Type::Unknown)),
+            Some(_) => Type::Map(Box::new(Type::Unknown), Box::new(Type::Unknown)),
             // The setting's schema types it.
             None if sc.site == Site::Setting => Type::Unknown,
             None => {
@@ -4871,8 +4878,26 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Reports each key of a map literal's `entries` that is no member of `key`, the key type
+    /// of the map expected of it, when that is an enum (§5.1): such a literal writes each key
+    /// as a member's name, bare or quoted. An enum whose members carry values keys no map,
+    /// which its written type reports.
+    fn literal_keys(&mut self, file: FileId, entries: &[MapEntry], key: &Type) {
+        let Type::Enum(e) = key else {
+            return;
+        };
+        if e.carries {
+            return;
+        }
+        for entry in entries.iter().filter(|entry| !e.has(&entry.key.name)) {
+            let diag = no_member_of(entry.key.span, key, e, &entry.key.name, "");
+            self.push(file, diag);
+        }
+    }
+
     /// A list literal's items, or a map literal's values when not `list`: each of the
-    /// expected collection's item type, else of the one type they share.
+    /// expected collection's item type, else of the one type they share. A map literal is
+    /// keyed by the expected map's key type, else by `str`, its keys being names (§5.1).
     fn collection(
         &mut self,
         sc: &mut Scope<'a>,
@@ -4885,7 +4910,7 @@ impl<'a> Checker<'a> {
             return self.empty(sc, span, expected, list);
         }
         let item = match (expected, list) {
-            (Some(Type::List(item)), true) | (Some(Type::Map(item)), false) => {
+            (Some(Type::List(item)), true) | (Some(Type::Map(_, item)), false) => {
                 for value in values {
                     self.expect(sc, value, item, VALUE, Why::Plain);
                 }
@@ -4896,10 +4921,10 @@ impl<'a> Checker<'a> {
                 Box::new(self.common(sc, &values, what))
             }
         };
-        if list {
-            Type::List(item)
-        } else {
-            Type::Map(item)
+        match expected {
+            _ if list => Type::List(item),
+            Some(Type::Map(key, _)) => Type::Map(key.clone(), item),
+            _ => Type::Map(Box::new(Type::String), item),
         }
     }
 
@@ -5081,7 +5106,7 @@ impl<'a> Checker<'a> {
         let has_key = format!("{not}has_key({xs}, {x})");
         let contains = format!("{not}contains({xs}, {x})");
         let hint = match (&strip_parens(rhs).kind, &container) {
-            (ExprKind::Map(_), _) | (_, Type::Map(_)) => format!("write {has_key}"),
+            (ExprKind::Map(_), _) | (_, Type::Map(..)) => format!("write {has_key}"),
             (ExprKind::List(_), _) | (_, Type::List(_)) => format!("write {contains}"),
             _ => format!("write {has_key} over a map, or {contains} over a list"),
         };
@@ -5183,9 +5208,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The two sides of a binary operator. An empty literal, a plain string literal or a
-    /// `.member` takes its type from the other side, which is typed first (§5.3). Two
-    /// empty literals take `expected`.
+    /// The two sides of a binary operator. An empty literal, a plain string literal, a
+    /// `.member` or a map literal takes its type from the other side, which is typed first
+    /// (§5.3), so a map literal's keys are the members of an enum the other side's map is
+    /// keyed by. Of two such sides, an empty literal, a `.member` or `nil` takes its type from
+    /// a string or map literal beside it, `{ } == { a: 1 }`. Two empty literals take
+    /// `expected`.
     fn operands(
         &mut self,
         sc: &mut Scope<'a>,
@@ -5194,7 +5222,7 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
     ) -> (Type, Type) {
         let (l_ctx, r_ctx) = (contextual(lhs), contextual(rhs));
-        if l_ctx && !r_ctx {
+        if l_ctx && (!r_ctx || (takes_context(lhs) && !takes_context(rhs))) {
             let r = self.expr(sc, rhs, None, VALUE);
             let l = self.expr(sc, lhs, Some(&r), VALUE);
             return (l, r);
@@ -5718,7 +5746,10 @@ impl<'a> Checker<'a> {
                 }
             }
             if let (true, Member::Name(name)) = (key, member) {
-                let dot = (Span::new(base.end, name.span.end), name.name.clone());
+                let dot = (
+                    Span::new(base.end, name.span.end),
+                    written_key(&ty, &name.name),
+                );
                 sc.key_dots
                     .as_mut()
                     .expect("a chain is typed in a path")
@@ -5969,7 +6000,7 @@ impl<'a> Checker<'a> {
                 self.push(sc.file, no_field(name.span, ty, field, &names));
                 return (Type::Unknown, false);
             }
-            Type::Map(item) => return ((**item).clone(), true),
+            Type::Map(_, value) => return ((**value).clone(), true),
             Type::Schema { .. } => {
                 let declared = self.schema_fields(ty).unwrap_or_default();
                 match declared.iter().find(|f| f.field.name.name == field) {
@@ -6147,7 +6178,7 @@ impl<'a> Checker<'a> {
         let ty = self.expr(sc, base, None, VALUE);
         let item = self.index_value(sc, &ty, base, index);
         let literal = index.literal_key().is_some();
-        if matches!(ty, Type::Map(_)) && !(literal && Self::constant_path(sc, base)) {
+        if matches!(ty, Type::Map(..)) && !(literal && Self::constant_path(sc, base)) {
             return Type::optional(item);
         }
         item
@@ -6182,9 +6213,9 @@ impl<'a> Checker<'a> {
                 self.expect(sc, index, &Type::Int, VALUE, Why::Plain);
                 (**item).clone()
             }
-            Type::Map(item) => {
-                self.map_key(sc, index);
-                (**item).clone()
+            Type::Map(key, value) => {
+                self.map_key(sc, index, key);
+                (**value).clone()
             }
             Type::Service => {
                 self.expect(sc, index, &Type::Int, VALUE, Why::Plain);
@@ -6214,25 +6245,13 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A map's key: a string or an enum value, whose member names the key (§5.2). A value
-    /// of an enum whose members carry values names no key.
-    fn map_key(&mut self, sc: &mut Scope<'a>, key: &'a Expr) {
-        let ty = self.expr(sc, key, None, VALUE);
-        if let Type::Enum(e) = &ty {
-            if e.carries {
-                self.push(
-                    sc.file,
-                    Diagnostic::error(key.span, format!("{} cannot key a map", a(&ty)))
-                        .hint("match it first, then key the map by what an arm reads"),
-                );
-            }
-            return;
-        }
-        if !matches!(
-            ty,
-            Type::String | Type::Enum(_) | Type::Never | Type::Unknown
-        ) {
-            self.mismatch(sc, key, &Type::String, &ty, &Why::Plain);
+    /// A map's key, typed as `key_type`, the map's key type, so a `.member` takes the map's
+    /// enum (§5.2). A map whose key type is already reported takes any key.
+    fn map_key(&mut self, sc: &mut Scope<'a>, key: &'a Expr, key_type: &Type) {
+        if *key_type == Type::Unknown {
+            self.expr(sc, key, Some(&Type::Unknown), VALUE);
+        } else {
+            self.expect(sc, key, key_type, VALUE, Why::Plain);
         }
     }
 
@@ -7003,10 +7022,11 @@ impl<'a> Checker<'a> {
     }
 
     /// Checks what the resolver leaves to the checker in type `ty`, written in `file`: a
-    /// provider's handle type its manifest lacks (§5.9, §16.4) and a written reply type
-    /// (§9.3).
+    /// provider's handle type its manifest lacks (§5.9, §16.4), a map's key type (§5.1) and
+    /// a written reply type (§9.3).
     fn written_type_faults(&mut self, file: FileId, ty: &ast::Type) {
         self.plugin_types(file, ty);
+        self.map_keys(file, ty);
         self.struct_types(file, ty);
         self.reply_types(file, ty);
     }
@@ -7015,12 +7035,12 @@ impl<'a> Checker<'a> {
     /// manifest does not declare is reported (§5.9, §16.4).
     fn plugin_types(&mut self, file: FileId, ty: &ast::Type) {
         match &ty.kind {
-            ast::TypeKind::List(item)
-            | ast::TypeKind::Map(item)
-            | ast::TypeKind::Optional(item) => self.plugin_types(file, item),
-            ast::TypeKind::Result(value, error) => {
-                self.plugin_types(file, value);
-                self.plugin_types(file, error);
+            ast::TypeKind::List(item) | ast::TypeKind::Optional(item) => {
+                self.plugin_types(file, item);
+            }
+            ast::TypeKind::Map(one, other) | ast::TypeKind::Result(one, other) => {
+                self.plugin_types(file, one);
+                self.plugin_types(file, other);
             }
             ast::TypeKind::Proc(sig) => {
                 let params = sig.params.iter().filter_map(|p| p.ty.as_ref());
@@ -7033,6 +7053,49 @@ impl<'a> Checker<'a> {
                 self.plugin_type_name(file, name);
                 for arg in args {
                     self.plugin_types(file, arg);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Reports each map in type `ty`, written in `file`, keyed by a type other than `str` or
+    /// an enum whose members carry no values (§5.1): a key is a name at run time, which only
+    /// such an enum's value is.
+    fn map_keys(&mut self, file: FileId, ty: &ast::Type) {
+        match &ty.kind {
+            ast::TypeKind::Map(key, value) => {
+                let keyed = self.written_type(file, key);
+                let keys = match &keyed {
+                    Type::String | Type::Unknown => true,
+                    Type::Enum(e) => !e.carries,
+                    _ => false,
+                };
+                if !keys {
+                    let written = snippet(self.text(file, value.span));
+                    let diag = Diagnostic::error(key.span, format!("{keyed} cannot key a map"))
+                        .hint(format!(
+                            "a map is keyed by str or by an enum whose members carry no \
+                             values, as in map[str, {written}]"
+                        ));
+                    self.push(file, diag);
+                }
+                self.map_keys(file, value);
+            }
+            ast::TypeKind::List(item) | ast::TypeKind::Optional(item) => self.map_keys(file, item),
+            ast::TypeKind::Result(value, error) => {
+                self.map_keys(file, value);
+                self.map_keys(file, error);
+            }
+            ast::TypeKind::Proc(sig) => {
+                let params = sig.params.iter().filter_map(|p| p.ty.as_ref());
+                for ty in params.chain(&sig.rets) {
+                    self.map_keys(file, ty);
+                }
+            }
+            ast::TypeKind::Applied { args, .. } => {
+                for arg in args {
+                    self.map_keys(file, arg);
                 }
             }
             _ => {}
@@ -7262,6 +7325,9 @@ impl<'a> Checker<'a> {
         // empty `[ ]` that takes its item type from the item. Only a signature with an item
         // defers its `[ ]`.
         let mut item: Option<Type> = None;
+        // `has_key`'s and `delete_key`'s map (§6.7): its key type, which the key is typed
+        // against, so a `.member` key takes the map's enum.
+        let mut key: Option<Type> = None;
         let mut deferred: Option<&'a Arg> = None;
         let has_item = params.iter().any(|p| matches!(p.ty, ParamTy::Item));
         let mut follows: Option<Type> = None;
@@ -7471,7 +7537,9 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                ParamTy::Key => self.map_key(sc, &arg.value),
+                ParamTy::Key => {
+                    self.map_key(sc, &arg.value, key.as_ref().unwrap_or(&Type::Unknown));
+                }
                 ParamTy::Command => self.command(sc, &arg.value, args, param, shown, pos),
                 ParamTy::Argv => self.argv(sc, &arg.value, args, param, shown, pos),
                 ParamTy::ServiceName | ParamTy::LaneName => {
@@ -7537,7 +7605,9 @@ impl<'a> Checker<'a> {
                     let unknown = matches!(ty, Type::Never | Type::Unknown);
                     let (fits, wanted) = match param.ty {
                         ParamTy::Sized => (
-                            matches!(ty, Type::List(_) | Type::Map(_)) || ty.is_string() || unknown,
+                            matches!(ty, Type::List(_) | Type::Map(..))
+                                || ty.is_string()
+                                || unknown,
                             "a list, map or str",
                         ),
                         ParamTy::AnyList => {
@@ -7586,7 +7656,13 @@ impl<'a> Checker<'a> {
                             matches!(ty, Type::List(_)) || ty.is_string() || unknown,
                             "a list or str",
                         ),
-                        _ => (matches!(ty, Type::Map(_)) || unknown, "a map"),
+                        _ => {
+                            key = Some(match &ty {
+                                Type::Map(key, _) => (**key).clone(),
+                                _ => Type::Unknown,
+                            });
+                            (matches!(ty, Type::Map(..)) || unknown, "a map")
+                        }
                     };
                     if fits {
                         // `unique` finds a repeat by `==` (§6.3).
@@ -8443,8 +8519,12 @@ pub(crate) fn mismatch_hint(
                 format!("an enum value is one of {}", or_list(&dotted))
             }
         }
-        (Type::Struct { .. } | Type::PluginStruct { .. }, Type::Map(_)) => {
+        (Type::Struct { .. } | Type::PluginStruct { .. }, Type::Map(..)) => {
             format!("build {} with {expected}{{ … }}", a(expected))
+        }
+        // A value of an enum whose members carry values is no word, so it does not interpolate.
+        (Type::String, Type::Enum(e)) if e.carries => {
+            "match it first, then interpolate what an arm reads".to_owned()
         }
         (Type::String, Type::Int | Type::Float | Type::Duration | Type::Bool | Type::Enum(_)) => {
             if is_literal(inner) {
@@ -8615,12 +8695,13 @@ fn worker_types(install: &str, schema: &PluginSchema) -> Vec<(String, Type)> {
     types
 }
 
-/// The types a `for` over a value of type `ty` binds to its `n` names (§7.5), or
-/// `None` when it cannot be iterated.
+/// The types a `for` over a value of type `ty` binds to its `n` names (§7.5), the first of
+/// two a list's index or a map's key, of the map's key type, or `None` when it cannot be
+/// iterated.
 fn bind_types(ty: &Type, n: usize) -> Option<Vec<Type>> {
     let (key, value) = match ty {
         Type::List(item) => (Type::Int, (**item).clone()),
-        Type::Map(item) => (Type::String, (**item).clone()),
+        Type::Map(key, value) => ((**key).clone(), (**value).clone()),
         Type::Unknown | Type::Never => (Type::Unknown, Type::Unknown),
         _ => return None,
     };
@@ -8965,19 +9046,29 @@ fn key_dot(span: Span, hint: String) -> Diagnostic {
 }
 
 /// `text`, the source from offset `start`, with each `.key` in `dots`, in source order,
-/// written `["key"]`: `SITES.blog.dir` as `SITES["blog"]["dir"]`. A key read with a dot
-/// is an identifier, so it needs no escape. A path spread over lines inside parentheses
+/// written in brackets as `dots` writes the key: `SITES.blog.dir` as `SITES["blog"]["dir"]`,
+/// and `counts.staging` as `counts[.staging]`. A path spread over lines inside parentheses
 /// comes out on one line.
 fn bracketed(text: &str, start: usize, dots: &[(Span, String)]) -> String {
     let mut out = String::with_capacity(text.len() + 4 * dots.len());
     let mut at = 0;
     for (dot, key) in dots {
         out.push_str(&text[at..dot.start - start]);
-        let _ = write!(out, "[\"{key}\"]");
+        let _ = write!(out, "[{key}]");
         at = dot.end - start;
     }
     out.push_str(&text[at..]);
     one_line(&out)
+}
+
+/// Key `name`, read with a dot off `map`, as an index of it writes the key (§6.5): a member,
+/// `.staging`, for a map keyed by an enum, else a string, `"blog"`. A key read with a dot is
+/// an identifier, so it needs no escape.
+fn written_key(map: &Type, name: &str) -> String {
+    match map {
+        Type::Map(key, _) if matches!(**key, Type::Enum(_)) => format!(".{name}"),
+        _ => format!("\"{name}\""),
+    }
 }
 
 /// `text` with each line break and the indentation around it dropped where it parts a
@@ -9016,7 +9107,9 @@ fn is_comparison(expr: &Expr) -> bool {
 fn empty_collection(expr: &Expr) -> Option<Type> {
     match &strip_parens(expr).kind {
         ExprKind::List(items) if items.is_empty() => Some(Type::List(Box::new(Type::Unknown))),
-        ExprKind::Map(entries) if entries.is_empty() => Some(Type::Map(Box::new(Type::Unknown))),
+        ExprKind::Map(entries) if entries.is_empty() => {
+            Some(Type::Map(Box::new(Type::Unknown), Box::new(Type::Unknown)))
+        }
         _ => None,
     }
 }
@@ -9038,11 +9131,12 @@ fn takes_context(expr: &Expr) -> bool {
         || matches!(strip_parens(expr).kind, ExprKind::Nil)
 }
 
-/// An empty literal, a plain string literal, a `.member`, a `.member(…)` or `nil`: each
-/// takes its type from the other side of an operator.
+/// An empty literal, a plain string literal, a `.member`, a `.member(…)`, `nil` or a map
+/// literal: each takes its type from the other side of an operator.
 fn contextual(expr: &Expr) -> bool {
     takes_context(expr)
         || matches!(&strip_parens(expr).kind, ExprKind::Str(lit) if lit.plain().is_some())
+        || matches!(strip_parens(expr).kind, ExprKind::Map(_))
 }
 
 /// The type of enum `decl` of package `pkg`, at `local` when it is a local one (§4.4).
@@ -9060,7 +9154,7 @@ fn enum_type(pkg: &str, decl: &ast::Decl, local: Option<(FileId, usize)>) -> Typ
 
 /// `Target has no member "stagng"` at `span`, `ty` being enum `e` as the message names it,
 /// with its nearest member or all of them, each written after `prefix`: `.` or `Target.`.
-fn no_member_of(
+pub(crate) fn no_member_of(
     span: Span,
     ty: &impl std::fmt::Display,
     e: &EnumType,

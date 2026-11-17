@@ -10,7 +10,7 @@ scale :: proc(x: float, ~by: float = 2.0) -> float {
   x * by
 }
 
-floats :: proc(n: int, x: float, xs: list[float], ~m: map[float]) {
+floats :: proc(n: int, x: float, xs: list[float], ~m: map[str, float]) {
   a := x + 0.5 - x * 2.0 / 1_000.25
   b := -x
   c := x < 1.5 && x >= 0.0 && x == 2.0 && x != -0.5 && contains(xs, 0.5)

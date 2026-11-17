@@ -12,7 +12,7 @@ Repo :: struct {
 Fleet :: struct {
   primary: Repo,
   mirrors: list[Repo],
-  by_host: map[Repo],
+  by_host: map[str, Repo],
   remote:  shared.Remote,
   stage:   Stage,
 }

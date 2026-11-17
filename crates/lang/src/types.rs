@@ -29,8 +29,8 @@ pub enum Type {
     Duration,
     /// `list[T]`
     List(Box<Self>),
-    /// `map[T]`
-    Map(Box<Self>),
+    /// `map[K, V]`: a `K`, a `str` or an enum, to `V`s.
+    Map(Box<Self>, Box<Self>),
     /// `result[T, E]` (§5.4): a `T` that `.ok(…)` holds or an `E` that `.err(…)` holds.
     Result(Box<Self>, Box<Self>),
     /// `T?`: a `T` or `nil` (§5.7). Never of an `Optional` or of `Unknown`; build one
@@ -143,7 +143,10 @@ impl Type {
             TypeKind::String => Self::String,
             TypeKind::Duration => Self::Duration,
             TypeKind::List(item) => Self::List(Box::new(Self::from_ast(item, named))),
-            TypeKind::Map(item) => Self::Map(Box::new(Self::from_ast(item, named))),
+            TypeKind::Map(key, value) => Self::Map(
+                Box::new(Self::from_ast(key, named)),
+                Box::new(Self::from_ast(value, named)),
+            ),
             TypeKind::Result(value, error) => Self::Result(
                 Box::new(Self::from_ast(value, named)),
                 Box::new(Self::from_ast(error, named)),
@@ -274,8 +277,10 @@ impl Type {
         match (self, expected) {
             (Self::Unknown | Self::Never, _) | (_, Self::Unknown) => true,
             (Self::List(actual), Self::List(expected))
-            | (Self::Map(actual), Self::Map(expected))
             | (Self::Optional(actual), Self::Optional(expected)) => actual.fits(expected),
+            (Self::Map(key, value), Self::Map(want_key, want_value)) => {
+                key.fits(want_key) && value.fits(want_value)
+            }
             (Self::Result(value, error), Self::Result(want_value, want_error)) => {
                 value.fits(want_value) && error.fits(want_error)
             }
@@ -310,7 +315,9 @@ impl Type {
             (Self::Unknown, other) | (other, Self::Unknown) => other.clone(),
             (a, b) if a == b => a.clone(),
             (Self::List(a), Self::List(b)) => Self::List(Box::new(a.join(b)?)),
-            (Self::Map(a), Self::Map(b)) => Self::Map(Box::new(a.join(b)?)),
+            (Self::Map(k, a), Self::Map(j, b)) => {
+                Self::Map(Box::new(k.join(j)?), Box::new(a.join(b)?))
+            }
             (Self::Result(a, e), Self::Result(b, f)) => {
                 Self::Result(Box::new(a.join(b)?), Box::new(e.join(f)?))
             }
@@ -369,7 +376,8 @@ impl Type {
             | Self::Schema { .. }
             | Self::Proc(_)
             | Self::Var(_) => false,
-            Self::List(item) | Self::Map(item) | Self::Optional(item) => item.comparable(),
+            Self::List(item) | Self::Optional(item) => item.comparable(),
+            Self::Map(key, value) => key.comparable() && value.comparable(),
             _ => true,
         }
     }
@@ -431,13 +439,13 @@ impl Type {
         matches!(self, Self::String)
     }
 
-    /// Whether this type nests deeper than `levels`, a list or map being one level more
-    /// than its item, an optional as deep as its `T`, and any other type one level: the
-    /// rule a constant's value nests by (§4.1). Looks at most `levels + 1` lists or maps
-    /// deep, however deep the type is.
+    /// Whether this type nests deeper than `levels`, a list being one level more than its
+    /// item and a map one more than its value, its key a leaf, an optional as deep as its
+    /// `T`, and any other type one level: the rule a constant's value nests by (§4.1). Looks
+    /// at most `levels + 1` lists or maps deep, however deep the type is.
     pub(crate) fn nests_deeper_than(&self, levels: usize) -> bool {
         match self {
-            Self::List(item) | Self::Map(item) => match levels.checked_sub(1) {
+            Self::List(item) | Self::Map(_, item) => match levels.checked_sub(1) {
                 Some(inner) => item.nests_deeper_than(inner),
                 None => true,
             },
@@ -450,7 +458,8 @@ impl Type {
     /// was reported already, or is not typeable here.
     pub(crate) fn holds_unknown(&self) -> bool {
         match self {
-            Self::List(item) | Self::Map(item) | Self::Optional(item) => item.holds_unknown(),
+            Self::List(item) | Self::Optional(item) => item.holds_unknown(),
+            Self::Map(key, value) => key.holds_unknown() || value.holds_unknown(),
             ty => *ty == Self::Unknown,
         }
     }
@@ -466,7 +475,7 @@ impl Type {
                 .and_then(Option::as_ref)
                 .map_or_else(|| self.clone(), Clone::clone),
             Self::List(item) => Self::List(Box::new(sub(item))),
-            Self::Map(item) => Self::Map(Box::new(sub(item))),
+            Self::Map(key, value) => Self::Map(Box::new(sub(key)), Box::new(sub(value))),
             Self::Result(value, error) => Self::Result(Box::new(sub(value)), Box::new(sub(error))),
             Self::Optional(inner) => Self::optional(sub(inner)),
             Self::Agent(kind, reply) => Self::Agent(kind.clone(), Box::new(sub(reply))),
@@ -537,12 +546,10 @@ impl Type {
             return true;
         };
         match self {
-            Self::List(item) | Self::Map(item) | Self::Optional(item) => {
-                item.holds_deeper_than(inner)
-            }
+            Self::List(item) | Self::Optional(item) => item.holds_deeper_than(inner),
             Self::Agent(_, reply) | Self::Session(_, reply) => reply.holds_deeper_than(inner),
-            Self::Result(value, error) => {
-                value.holds_deeper_than(inner) || error.holds_deeper_than(inner)
+            Self::Map(one, other) | Self::Result(one, other) => {
+                one.holds_deeper_than(inner) || other.holds_deeper_than(inner)
             }
             Self::Struct { args, .. } => args.iter().any(|arg| arg.holds_deeper_than(inner)),
             Self::Proc(sig) => {
@@ -573,9 +580,11 @@ impl Type {
         };
         *left = rest;
         match self {
-            Self::List(item) | Self::Map(item) | Self::Optional(item) => item.counts_past(left),
+            Self::List(item) | Self::Optional(item) => item.counts_past(left),
             Self::Agent(_, reply) | Self::Session(_, reply) => reply.counts_past(left),
-            Self::Result(value, error) => value.counts_past(left) || error.counts_past(left),
+            Self::Map(one, other) | Self::Result(one, other) => {
+                one.counts_past(left) || other.counts_past(left)
+            }
             Self::Struct { args, .. } => args.iter().any(|arg| arg.counts_past(left)),
             Self::Proc(sig) => {
                 sig.params.iter().any(|param| param.ty.counts_past(left))
@@ -597,9 +606,11 @@ impl Type {
     fn any_part(&self, which: &dyn Fn(&Self) -> bool) -> bool {
         which(self)
             || match self {
-                Self::List(item) | Self::Map(item) | Self::Optional(item) => item.any_part(which),
+                Self::List(item) | Self::Optional(item) => item.any_part(which),
                 Self::Agent(_, reply) | Self::Session(_, reply) => reply.any_part(which),
-                Self::Result(value, error) => value.any_part(which) || error.any_part(which),
+                Self::Map(one, other) | Self::Result(one, other) => {
+                    one.any_part(which) || other.any_part(which)
+                }
                 Self::Struct { args, .. } => args.iter().any(|arg| arg.any_part(which)),
                 Self::Proc(sig) => {
                     sig.params.iter().any(|param| param.ty.any_part(which))
@@ -674,9 +685,12 @@ pub(crate) fn unify(
             }
         }
         (Type::List(pattern), Type::List(actual))
-        | (Type::Map(pattern), Type::Map(actual))
         | (Type::Optional(pattern), Type::Optional(actual)) => unify(pattern, actual, owner, types),
         (Type::Optional(pattern), actual) => unify(pattern, actual, owner, types),
+        (Type::Map(key, value), Type::Map(got_key, got)) => {
+            unify(key, got_key, owner, types);
+            unify(value, got, owner, types);
+        }
         (Type::Result(value, error), Type::Result(got, failed)) => {
             unify(value, got, owner, types);
             unify(error, failed, owner, types);
@@ -862,9 +876,10 @@ impl ProcSig {
 fn same_type(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (Type::Unknown, _) | (_, Type::Unknown) => true,
-        (Type::List(a), Type::List(b))
-        | (Type::Map(a), Type::Map(b))
-        | (Type::Optional(a), Type::Optional(b)) => same_type(a, b),
+        (Type::List(a), Type::List(b)) | (Type::Optional(a), Type::Optional(b)) => same_type(a, b),
+        (Type::Map(key, value), Type::Map(other_key, other_value)) => {
+            same_type(key, other_key) && same_type(value, other_value)
+        }
         (Type::Result(value, error), Type::Result(other_value, other_error)) => {
             same_type(value, other_value) && same_type(error, other_error)
         }
@@ -1052,9 +1067,11 @@ impl fmt::Display for Type {
             Self::Duration => f.write_str("duration"),
             // An empty literal where no collection was expected.
             Self::List(item) if **item == Self::Unknown => f.write_str("list"),
-            Self::Map(item) if **item == Self::Unknown => f.write_str("map"),
+            Self::Map(key, value) if **key == Self::Unknown && **value == Self::Unknown => {
+                f.write_str("map")
+            }
             Self::List(item) => write!(f, "list[{item}]"),
-            Self::Map(item) => write!(f, "map[{item}]"),
+            Self::Map(key, value) => write!(f, "map[{key}, {value}]"),
             Self::Result(value, error) => write!(f, "result[{value}, {error}]"),
             // `?` binds to the nearest type, so a proc that returns something is
             // parenthesized: `(proc() -> bool)?`, as `afkd fmt` prints it.
@@ -1250,7 +1267,7 @@ pub(crate) fn builtin_field(
         Type::WebhookRequest => (
             match name {
                 "method" | "path" | "body" => Some(Type::String),
-                "headers" => Some(Type::Map(Box::new(Type::String))),
+                "headers" => Some(Type::Map(Box::new(Type::String), Box::new(Type::String))),
                 _ => None,
             },
             &WEBHOOK_FIELDS,
@@ -1258,7 +1275,7 @@ pub(crate) fn builtin_field(
         Type::HttpResponse => (
             match name {
                 "status" => Some(Type::Int),
-                "headers" => Some(Type::Map(Box::new(Type::String))),
+                "headers" => Some(Type::Map(Box::new(Type::String), Box::new(Type::String))),
                 "body" => Some(Type::String),
                 _ => None,
             },
@@ -1602,12 +1619,40 @@ mod tests {
     }
 
     #[test]
-    fn types_print_as_written() {
+    fn a_map_fits_and_joins_a_map_of_its_key_type_only() {
+        let map = |key, value| Type::Map(Box::new(key), Box::new(value));
+        let target = user_enum("main", "Target", &["staging", "production"]);
+        let by_target = map(target.clone(), Type::Int);
+        let by_name = map(Type::String, Type::Int);
+        assert!(by_target.fits(&by_target) && by_name.fits(&by_name));
+        assert!(!by_target.fits(&by_name) && !by_name.fits(&by_target));
+        assert_eq!(by_target.join(&by_name), None);
+        // The value widens as a list's item does, under the one key type.
         assert_eq!(
-            Type::Map(Box::new(list(Type::String))).to_string(),
-            "map[list[str]]"
+            by_target.join(&map(target.clone(), Type::optional(Type::Int))),
+            Some(map(target.clone(), Type::optional(Type::Int)))
+        );
+        // An empty `{ }`, of no known key or value, takes both from the other side.
+        let empty = map(Type::Unknown, Type::Unknown);
+        assert!(empty.fits(&by_target));
+        assert_eq!(empty.join(&by_target), Some(by_target.clone()));
+        assert!(by_target.comparable() && !map(Type::String, Type::Run).comparable());
+    }
+
+    #[test]
+    fn types_print_as_written() {
+        let map = |key, value| Type::Map(Box::new(key), Box::new(value));
+        assert_eq!(
+            map(Type::String, list(Type::String)).to_string(),
+            "map[str, list[str]]"
         );
         let target = user_enum("shared", "Target", &["staging", "production"]);
+        assert_eq!(
+            map(target.clone(), list(Type::String)).to_string(),
+            "map[Target, list[str]]"
+        );
+        // An empty `{ }` where no map was expected shows neither side.
+        assert_eq!(map(Type::Unknown, Type::Unknown).to_string(), "map");
         assert_eq!(target.to_string(), "Target");
         assert_eq!(list(target.clone()).to_string(), "list[Target]");
         assert_eq!(with_article(&target), "a Target");
@@ -1762,7 +1807,7 @@ mod tests {
             local: None,
             args: Vec::new(),
         };
-        let fields = Type::Map(Box::new(Type::String));
+        let fields = Type::Map(Box::new(Type::String), Box::new(Type::String));
         assert!(repo("main").fits(&repo("main")));
         assert!(!repo("main").fits(&repo("shared")));
         assert!(!repo("main").fits(&fields) && !fields.fits(&repo("main")));
@@ -1771,7 +1816,10 @@ mod tests {
         assert_eq!(repo("main").join(&repo("shared")), None);
         assert_eq!(repo("main").join(&Type::Unknown), Some(repo("main")));
         assert_eq!(repo("shared").to_string(), "Repo");
-        assert_eq!(Type::Map(Box::new(repo("main"))).to_string(), "map[Repo]");
+        assert_eq!(
+            Type::Map(Box::new(Type::String), Box::new(repo("main"))).to_string(),
+            "map[str, Repo]"
+        );
         assert!(!repo("main").interpolates() && !repo("main").ordered());
     }
 
@@ -1800,8 +1848,8 @@ mod tests {
         assert_eq!(maybe(Type::Int).non_nil(), &Type::Int);
         assert_eq!(Type::Int.non_nil(), &Type::Int);
         assert_eq!(
-            Type::Map(Box::new(maybe(list(repo.clone())))).to_string(),
-            "map[list[Repo]?]"
+            Type::Map(Box::new(Type::String), Box::new(maybe(list(repo.clone())))).to_string(),
+            "map[str, list[Repo]?]"
         );
         assert_eq!(with_article(&maybe(Type::Int)), "an int?");
         assert!(maybe(repo.clone()).comparable() && !maybe(Type::Run).comparable());
@@ -1978,7 +2026,10 @@ mod tests {
         assert!(!resp.comparable() && !resp.interpolates());
         for (field, ty) in [
             ("status", Some(Type::Int)),
-            ("headers", Some(Type::Map(Box::new(Type::String)))),
+            (
+                "headers",
+                Some(Type::Map(Box::new(Type::String), Box::new(Type::String))),
+            ),
             ("body", Some(Type::String)),
             ("code", None),
         ] {
@@ -2174,7 +2225,7 @@ mod tests {
             "(proc() -> bool)?",
             "proc() -> (proc() -> bool)?",
             "list[(proc(dir: str) -> bool)?]",
-            "map[proc() -> (proc()?, duration)]",
+            "map[str, proc() -> (proc()?, duration)]",
         ] {
             let src = format!("p :: proc(t: {written}) {{ }}\n");
             assert_eq!(
@@ -2250,9 +2301,9 @@ mod tests {
             "claude.Agent[list[int]]",
             "codex.Session[int?]",
             "claude.Session[list[bool]]?",
-            "list[codex.Agent[map[int]]?]",
+            "list[codex.Agent[map[str, int]]?]",
             "proc() -> claude.Agent[int]",
-            "map[claude.Session[list[map[bool?]]]]",
+            "map[str, claude.Session[list[map[str, bool?]]]]",
         ] {
             let (src, checked) = written_param(written);
             assert_eq!(
@@ -2379,11 +2430,22 @@ mod tests {
             unify(pattern, actual, owner, &mut types);
             types
         };
-        let map = |item| Type::Map(Box::new(item));
+        let map = |item| Type::Map(Box::new(Type::String), Box::new(item));
         assert_eq!(
             read(&list(map(t.clone())), &list(map(Type::String))),
             [Some(Type::String), None],
             "through a list of maps"
+        );
+        // A map's value is read, and its key, which a written type never makes a parameter,
+        // reads nothing of it.
+        let target = user_enum("main", "Target", &["staging", "production"]);
+        assert_eq!(
+            read(
+                &Type::Map(Box::new(Type::String), Box::new(t.clone())),
+                &Type::Map(Box::new(target), Box::new(list(Type::Int)))
+            ),
+            [Some(list(Type::Int)), None],
+            "off a map's value"
         );
         // A `T?` reads a plain type and an optional's `T` alike, a `T` an optional whole.
         let maybe_t = Type::optional(t.clone());
@@ -2577,9 +2639,9 @@ mod tests {
     #[test]
     fn a_type_nests_as_a_value_of_it_would() {
         let list = |item| Type::List(Box::new(item));
-        let map = |item| Type::Map(Box::new(item));
-        // The depth of each type: a list or map is one more than its item, an optional
-        // as deep as its `T`, anything else one.
+        let map = |item| Type::Map(Box::new(Type::String), Box::new(item));
+        // The depth of each type: a list is one more than its item and a map one more than
+        // its value, its key a leaf, an optional as deep as its `T`, anything else one.
         let rows = [
             (1, Type::Int),
             (1, Type::optional(Type::String)),

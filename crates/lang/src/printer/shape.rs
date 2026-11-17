@@ -402,10 +402,10 @@ fn string(lit: &mut StrLit) {
 fn ty(t: &mut Type) {
     clear(&mut t.span);
     match &mut t.kind {
-        TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => ty(item),
-        TypeKind::Result(value, error) => {
-            ty(value);
-            ty(error);
+        TypeKind::List(item) | TypeKind::Optional(item) => ty(item),
+        TypeKind::Map(one, other) | TypeKind::Result(one, other) => {
+            ty(one);
+            ty(other);
         }
         TypeKind::Named(name) => qname(name),
         TypeKind::Applied { name, args } => {

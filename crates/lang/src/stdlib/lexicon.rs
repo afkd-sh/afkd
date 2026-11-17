@@ -157,7 +157,8 @@ fn section<'a>(
 /// A function's signature as the reference writes it:
 /// `fs.read_file(path: str) -> result[str, fs.Error]`. A function that returns nothing
 /// writes no arrow, and one that never returns `-> !`; one whose type is taken from its
-/// collection writes `list[T]`, one that returns the number it was given writes `int or
+/// collection writes `list[T]`, `keys` and `values` the letters of a map's key and value,
+/// `list[K]` and `list[V]`, one that returns the number it was given writes `int or
 /// float`, one that takes a type in brackets writes `[T]` after its name and returns `T`, an
 /// agent's session, which replies as the agent it was given does, writes `[T]` on both,
 /// `fn.partial`, which sets parameters of its proc by name, writes `param=value, …` and a
@@ -175,8 +176,14 @@ fn written(f: &StdFn) -> String {
         let _ = write!(text, " -> {ret}");
         return text;
     }
-    if matches!(f.ret, Some(StdTy::Same | StdTy::Values)) {
-        text.push_str(" -> list[T]");
+    let collected = match f.ret {
+        Some(StdTy::Same) => Some('T'),
+        Some(StdTy::Keys) => Some('K'),
+        Some(StdTy::Values) => Some('V'),
+        _ => None,
+    };
+    if let Some(letter) = collected {
+        let _ = write!(text, " -> list[{letter}]");
         return text;
     }
     if let Some(session @ StdTy::Session) = f.ret {
@@ -223,7 +230,7 @@ fn written_param(f: &StdFn, p: &StdParam) -> String {
     match p.default {
         None if matches!(p.ty, StdTy::Agent) => format!("{mark}{name}: {ty}[T]"),
         None => format!("{mark}{name}: {ty}"),
-        Some(value) if matches!(ty, Type::Optional(_) | Type::Map(_)) => {
+        Some(value) if matches!(ty, Type::Optional(_) | Type::Map(..)) => {
             format!("{mark}{name}: {ty} = {value}")
         }
         Some(value) => format!("{mark}{name} := {value}"),
@@ -335,12 +342,13 @@ mod tests {
         assert_eq!(
             written_as(None, "sh"),
             "sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := \".\", \
-             ~env: map[str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]"
+             ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]"
         );
         assert_eq!(
             written_as(None, "exec"),
             "exec(argv: list[str], ~timeout := 10m, ~detached := false, ~capture := true, \
-             ~cwd := \".\", ~env: map[str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]"
+             ~cwd := \".\", ~env: map[str, str] = { }) -> \
+             result[afkd.Process_Result, afkd.Process_Error]"
         );
         assert_eq!(
             written_as(Some("afkd"), "start"),
@@ -449,8 +457,8 @@ mod tests {
             "slice(xs, from: int, ~to: int? = nil) -> list[T]"
         );
         assert_eq!(written_as(None, "unique"), "unique(xs) -> list[T]");
-        assert_eq!(written_as(None, "keys"), "keys(m) -> list[str]");
-        assert_eq!(written_as(None, "values"), "values(m) -> list[T]");
+        assert_eq!(written_as(None, "keys"), "keys(m) -> list[K]");
+        assert_eq!(written_as(None, "values"), "values(m) -> list[V]");
         assert_eq!(
             written_as(Some("math"), "round"),
             "math.round(x: float, ~places := 0) -> float"
@@ -465,7 +473,7 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("csv"), "decode"),
-            "csv.decode(text: str, ~sep := \",\") -> result[list[map[str]], csv.Error]"
+            "csv.decode(text: str, ~sep := \",\") -> result[list[map[str, str]], csv.Error]"
         );
         assert_eq!(
             written_as(Some("csv"), "decode_rows"),
@@ -478,18 +486,18 @@ mod tests {
         );
         assert_eq!(
             written_as(Some("net"), "http_get"),
-            "net.http_get(url: str, ~headers: map[str] = { }, ~timeout := 30s) -> \
+            "net.http_get(url: str, ~headers: map[str, str] = { }, ~timeout := 30s) -> \
              result[net.Http_Response, net.Http_Error]"
         );
         assert_eq!(
             written_as(Some("net"), "http_post"),
-            "net.http_post(url: str, body: str, ~headers: map[str] = { }, \
+            "net.http_post(url: str, body: str, ~headers: map[str, str] = { }, \
              ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]"
         );
         assert_eq!(
             written_as(Some("net"), "http_request"),
             "net.http_request(method: str, url: str, ~body := \"\", \
-             ~headers: map[str] = { }, ~timeout := 30s) \
+             ~headers: map[str, str] = { }, ~timeout := 30s) \
              -> result[net.Http_Response, net.Http_Error]"
         );
         assert_eq!(

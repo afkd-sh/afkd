@@ -1,0 +1,43 @@
+// case: fail
+// spec: 5.1, 5.2, 8.7, 9.3
+// A map is keyed by str or by an enum whose members carry no values, a config's own or a
+// plugin's: any other key type is an error at the key where the type is written, a type
+// parameter's, an alias's and an agent's reply type's included, whose hint writes the map
+// keyed by str.
+import "ai:claude"; import "@test/tracker"
+
+Target :: enum { staging, production }
+
+Build :: enum { queued, running(int), failed(str, int) }
+
+Counts[K] :: map[K, int] // error: K cannot key a map // hint: a map is keyed by str or by an enum whose members carry no values, as in map[str, int]
+
+by_number :: proc(m: map[int, str]) -> int { // error: int cannot key a map // hint: a map is keyed by str or by an enum whose members carry no values, as in map[str, str]
+  len(m)
+}
+
+maybe :: proc(m: map[str?, int]) -> int { // error: str? cannot key a map // hint: as in map[str, int]
+  len(m)
+}
+
+listed :: proc(m: map[list[str], list[int]]) -> int { // error: list[str] cannot key a map // hint: as in map[str, list[int]]
+  len(m)
+}
+
+built :: proc(m: map[Build, int]) -> int { // error: Build cannot key a map // hint: as in map[str, int]
+  len(m)
+}
+
+pick[T] :: proc(m: map[T, int]) -> int { // error: T cannot key a map // hint: as in map[str, int]
+  len(m)
+}
+
+counter :: claude.agent[map[int, str]](timeout=5m) // error: int cannot key a map // hint: as in map[str, str]
+
+tally :: claude.agent[list[map[Build, int]]](timeout=5m) // error: Build cannot key a map // hint: as in map[str, int]
+
+ranked :: claude.agent[map[Target, list[int]]](timeout=5m)
+
+clean :: proc(names: map[str, int], places: map[Target, list[str]], ranks: map[tracker.Priority, int]) -> int {
+  len(names) + len(places) + len(ranks)
+}

@@ -60,9 +60,9 @@ develop :: service(kanban) {
     if release.target == FIRST.target || release == FIRST {
       $ echo same
     }
-    counts := { staging: 1, production: 2 }
+    counts: map[Target, int] = { staging: 1, production: 2 }
     if has_key(counts, t) {
-      $ echo #{counts[t] ?? 0} on #{PORTS[t] ?? 0}
+      $ echo #{counts[t] ?? 0} on #{PORTS["#{t}"] ?? 0}
     }
     if contains(mixed, .staging) && !contains(mixed, x) {
       $ echo listed

@@ -28,8 +28,8 @@ first[T] :: proc(xs: list[T]) -> T? {
   nil
 }
 
-convert[A, B] :: proc() -> map[B] {
-  out: map[B] = { }
+convert[A, B] :: proc() -> map[str, B] {
+  out: map[str, B] = { }
   out
 }
 

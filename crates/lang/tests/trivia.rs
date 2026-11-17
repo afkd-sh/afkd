@@ -427,7 +427,7 @@ Bad_File :: struct {
   reason: str,
   /// Set apart by a blank line.
 
-  lines: map[int],
+  lines: map[str, int],
   /// A doc line, then a plain one.
   // plain
   owner: str,
@@ -482,7 +482,7 @@ fn a_doc_comment_describes_the_struct_enum_or_field_below_it() {
     assert_each_comment_once(DESCRIBED, &holders(&parsed.file), "the source");
     assert_eq!(
         support::tree(DESCRIBED),
-        r#"Bad_File :: struct { path: str /// "Where it is, from the repo root.", reason: str, lines: map[int], owner: str, team: str /// "Only this line.", four: str, block: str, late: bool, next: bool } /// "A file afkd found wrong.\n\n Indented once more.\nパス — ünï"
+        r#"Bad_File :: struct { path: str /// "Where it is, from the repo root.", reason: str, lines: map[str, int], owner: str, team: str /// "Only this line.", four: str, block: str, late: bool, next: bool } /// "A file afkd found wrong.\n\n Indented once more.\nパス — ünï"
 Level :: enum { low /// "Worth a look.", high, failed(str, int) /// "The gate said no: why, and the exit code." } /// "How bad a finding is."
 Plain :: struct { a: int }
 sweep :: proc()

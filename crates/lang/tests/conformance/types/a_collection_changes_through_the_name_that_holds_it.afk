@@ -4,7 +4,7 @@
 // changes only through the name that holds it.
 import "afkd"; import "svc:manual"
 
-make :: proc() -> map[str] {
+make :: proc() -> map[str, str] {
   return { "日本": "✓" }
 }
 

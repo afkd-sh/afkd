@@ -8,7 +8,7 @@ import "afkd"; import "svc:manual"; import "ai:claude"; import "std:json"
 
 Card :: struct {
   labels: List[str], // error: unknown type "List" // hint: write list
-  owners: list[Map[int]], // error: unknown type "Map" // hint: write map
+  owners: list[Map[str, int]], // error: unknown type "Map" // hint: write map
 }
 
 Paths :: List[str] // error: unknown type "List" // hint: write list

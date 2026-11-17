@@ -484,7 +484,7 @@ The language is statically typed: every expression's type is known at load, befo
 | `str` | text | `"…"`, a backtick string | §2.2 |
 | `duration` | lengths of time | `500ms`, `1h30m`, `7d` | §2.2 |
 | `list[T]` | ordered items of one type | `[ "blog", "docs" ]` | §2.3 |
-| `map[T]` | string keys to values of one type | `{ blog: "/srv/blog" }` | §2.3 |
+| `map[K, V]` | keys of type `K`, a `str` or an enum, to values of type `V` | `{ blog: "/srv/blog" }` | §2.3 |
 | `result[T, E]` | a `T` that worked or an `E` that did not | `.ok(3)`, `.err("no lane")` | §2.13 |
 | enum types | a member of a declared set | `Target.staging`, `.staging` | §2.4 |
 | struct types | declared records | `Repo{ path: "/srv/afkd" }` | §2.5 |
@@ -516,7 +516,7 @@ qualified_name = identifier [ '.' identifier ]
 
 **Errors**
 
-- `unknown type "<name>"`. Its hint names the nearest type, as in `did you mean "str"?` for `strng`, or else lists what a type can be: `the types are int, float, bool, str, duration, list[T], map[T], result[T, E], an enum, struct, schema or type alias of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card`.
+- `unknown type "<name>"`. Its hint names the nearest type, as in `did you mean "str"?` for `strng`, or else lists what a type can be: `the types are int, float, bool, str, duration, list[T], map[K, V], result[T, E], an enum, struct, schema or type alias of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card`.
 - `unknown type "string"`, for `string` where a type is written. Hint: `write str` (§2.2).
 - `unknown type "List"`, `unknown type "Map"` and `unknown type "Result"`, for `List`, `Map` or `Result` where a type is written, a type alias's included. Hint: `write list`, `write map` or `write result`. Each word is reported once, nested ones too, and the file is checked on as if it said `list`, `map` or `result`.
 - `unknown type "queue"`, and the same for `sandbox`, `scope` and `service`. Hint: ``built-in types live in afkd: write `afkd.Queue` ``. For `agent` the hint names the kind's own type, ``an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent` ``.
@@ -556,13 +556,16 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 
 - `` expected float, found int ``, for an int where a float goes. Hint: `write 1.0`. The reverse, `float(1.5)`, is `expected int, found float`, whose hint is `write int(1.5), which drops the fraction`.
 - `prelude function "int" is not a value`, and the same for `float`. Hint: `call it: int(…)`.
-- `unknown type "string"`, for `string` where a type is written, as in `proc(name: string)`. Hint: `write str`. It is reported once per site, inside `list[…]`, `map[…]`, a `?` and a proc type too.
+- `unknown type "string"`, for `string` where a type is written, as in `proc(name: string)`. Hint: `write str`. It is reported once per site, inside `list[…]`, `map[…, …]`, a `?` and a proc type too.
 - The operator errors are §3.2's and §3.3's.
 
 ### 2.3 Lists and maps
 
 - `list[T]` is an ordered sequence of `T`s, indexed from `0` (§3.6).
-- `map[T]` maps string keys to `T` values. An enum value is a key too, read as its member's name (§2.4). Reading a key gives a `T?`, since the key may be missing (§2.6).
+- `map[K, V]` maps keys of type `K` to `V` values. The key type is always written: a `str` or an enum whose members carry no values, as in `map[str, int]` and `map[Target, int]`.
+- An index, a `for`, `has_key` and `delete_key` take a `K`, so a `.member` key takes the map's enum, `counts[.staging]`, and `keys` gives a `list[K]` (§2.4, §14.2). A map keyed by `str` takes no enum value, and one keyed by an enum no string: `names["#{t}"]` keys a `str` map by a member's name.
+- A literal where a `map[Target, V]` is expected, or beside one across `==` or `!=`, writes each key as a member's name, `{ staging: 1 }`, as a `.member` there takes the enum (§2.4). Anywhere else a literal is keyed by `str`, so a constant map is a `map[str, V]`; a table keyed by an enum is a typed local's, or a proc's that returns a `map[Target, V]`.
+- Reading a key gives a `V?`, since the key may be missing (§2.6).
 - A literal's items, or its values, share one type: the first item's. A `.member` item takes the enum a typed context gives, or the one the first item names.
 - An empty `[ ]` or `{ }` takes its item type from where it stands: an argument, an assignment to a typed local or field, the other side of `+`. Where nothing gives it one, such as `x := [ ]`, it is an error.
 - A list or map is copied on assignment and on every call (§2.12), and changed only through the name that holds it (§4.4).
@@ -572,7 +575,7 @@ The `$` line prints `3/4 — 進捗 0.75 5 1m31s`.
 ```afk
 repos := [ "blog", "web-ui", "日本語サイト" ]
 ports := { blog: 8789, "web-ui": 8788 }
-served: map[bool] = { }
+served: map[str, bool] = { }
 for repo in repos {
   served[repo] = has_key(ports, repo)
 }
@@ -584,7 +587,10 @@ $ echo #{len(repos)} #{len(served)} #{ports["blog"] ?? 0}
 
 - `list items share one type: expected <type>, found <type>`, and `map values share one type: …`. The hint writes the item as the first one's type where a literal can be, as in `write "3"`, and otherwise says `every item has the first item's type, <type>`.
 - `cannot infer the item type of an empty list`, and `cannot infer the value type of an empty map`. Hint: `write it where its type is known, such as an argument or an assignment to a typed local`.
-- `expected str, found int`, for a key that is not a string. Hint: `write "1"`.
+- `expected str, found int`, for a key that is not of the map's key type, here `str`. Hint: `write "1"`. For a `map[Target, int]` keyed by `"staging"` it is `expected Target, found str`, hint `write .staging`.
+- `a map's type names its key and its value`, for a map type written with one type, as in `seen: map[int]`. Hint: `write map[str, int]`. The map is read as that, so nothing else is reported of it.
+- `<K> cannot key a map`, for any other key type, as `int cannot key a map` for `map[int, str]`, a type parameter's `T cannot key a map` for `map[T, int]` (§6.7), and an enum whose members carry values. Hint: `a map is keyed by str or by an enum whose members carry no values, as in map[str, str]`, with the map's own value type.
+- `Target has no member "stagng"`, for a literal's key where a `map[Target, V]` is expected. Hint: `did you mean staging?`.
 
 ### 2.4 Enums
 
@@ -598,7 +604,7 @@ member_build = enum_val '(' expr { ',' expr } [ ',' ] ')'      (.failed("red", 1
 An enum is a closed set of names, declared at the top level of a package or in a block (§5.1, §5.6). A member may carry values, each member its own.
 
 - The enum's name is `Ada_Case` and its members are `lower_snake` (§1.5). It has at least one member, no member twice, and no two members that differ only in case.
-- **`.member`** is a value wherever the expected enum is known: an argument, a return value, a parameter's default, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `contains` over a list of it, and an item of a list whose item type is known. Elsewhere the value is written in full, `Target.staging`, or `shared.Target.staging` for another package's enum.
+- **`.member`** is a value wherever the expected enum is known: an argument, a return value, a parameter's default, an assignment to a local or field that holds the enum, a struct literal's field, either side of `==` or `!=` whose other side is the enum, the second argument of `contains` over a list of it, a key of a map keyed by the enum, `counts[.staging]` and `has_key(counts, .staging)`, and an item of a list whose item type is known. Elsewhere the value is written in full, `Target.staging`, or `shared.Target.staging` for another package's enum.
 - Enum values compare with `==` and `!=`, only against values of the same enum, and are not ordered. They interpolate as the member's name, and they are list items and map keys.
 - An enum and a `str` never convert into each other: `"#{t}"` is the member's name as a string.
 - `Target` alone is a type, not a value, and no literal builds one.
@@ -612,7 +618,7 @@ An enum is a closed set of names, declared at the top level of a package or in a
 - **Building.** `.failed("clippy is red", 101)` builds one, its values in the member's order, wherever `.member` stands, and `Build.failed(…)` or `shared.Build.failed(…)` elsewhere. Each value is checked against its place's type. A constant and a parameter's default may be one, `X :: Build.running(2)`.
 - **Reading.** Only `match` reads the values, by position: `.failed(why, code)` binds each as a local of the arm, and `_` in a place binds nothing (§4.14). There is no field or index on such a value.
 - **Comparing.** Two values compare with `==` and `!=`, member and values both, when every place's type compares, as a struct's fields do (§2.5). A member that carries nothing is unequal to one that carries values.
-- **Text and keys.** An enum with a member that carries values does not interpolate and is no map key; match it first and use what an arm reads. It is still a list item.
+- **Text and keys.** An enum with a member that carries values does not interpolate and keys no map; match it first and use what an arm reads. It is still a list item.
 - **Descriptions.** `///` lines above a member describe it (§1.2), which is where it says what its places mean. A typed reply's schema carries them (§7.4).
 - **Settings.** An enum of plain members is set in a schema instance's settings bare, `stage canary`, or as code writes it, `stage .canary`, `stage Stage.canary` or a constant of it (§5.5). One with a member that carries values is set only as code writes it, `.running(2)` or `.queued`.
 - **`ok` and `err`.** A member named `ok` or `err` carries no values: `.ok(…)` and `.err(…)` build a result (§2.13), wherever they stand. A plain `ok` member, as in `Verdict :: enum { ok, no }`, is an ordinary member, written `.ok`.
@@ -706,7 +712,7 @@ release :: service(kanban) {
 - `Build.queued takes no values`, for `.queued(1)`. Hint: `write .queued`, the member as written.
 - `cannot tell which enum .running belongs to`, for `.running(2)` where no enum is expected, as for `.member`, with the hint `write it in full: Build.running(…)`, one `…` for each value. For a local, `x := .running(2)`, the hint is `write x: Build = .running(…)`, and for a parameter's default, `lane := .running(1)`, it is ``write `lane: T = default` ``.
 - `cannot interpolate a Build`, for an enum with a member that carries values. Hint: `match it first, then interpolate what an arm reads`.
-- `a Build cannot key a map`, for such an enum as a map's key, in `counts[b]`, `has_key` or `delete_key`. Hint: `match it first, then key the map by what an arm reads`.
+- `Build cannot key a map`, for such an enum as a map's key type, `map[Build, int]`. Hint: `a map is keyed by str or by an enum whose members carry no values, as in map[str, int]`. Its value as a key of a `str` map is `expected str, found Build`, hint `match it first, then interpolate what an arm reads`.
 - `Build values cannot be compared`, for an enum with a place whose type does not compare, as a proc or a result. Hint: `match them and compare what the arms read`.
 - `a member named ok cannot carry values`, and `a member named err cannot carry values`, for `ok(int)`. Hint: `.ok(…) builds a result; pick another name for the member`.
 
@@ -783,7 +789,7 @@ local_repo :: proc(path: str) -> Repo {
 - `field "<field>" is set twice`, with a note at the first. Hint: `remove one of them`.
 - `a field alone takes a plain name`, for `Repo{ cfg.path }` or `Repo{ pick() }`. Hint: `write path: cfg.path`, or `write name: pick()`. A value with no name of its own, `pick()`, fills no field, so the literal is also missing one.
 - `"<name>" is not declared`, for a field alone with nothing of its name in scope, a constant's value included, where no local is. Hint: `give it a value: path: …`. A field alone that is no field of the struct is `Repo has no field "<field>"`, as a written one is.
-- `expected Repo, found map[str]`, for a map where the struct goes. Hint: `build a Repo with Repo{ … }`.
+- `expected Repo, found map[str, str]`, for a map where the struct goes. Hint: `build a Repo with Repo{ … }`.
 - `struct "Repo" is a type, not a value`. Hint: `build one with Repo{ … }`. For a plugin's own struct it is `helpdesk.Account is a struct of plugin helpdesk, not a value`, hint `build it: helpdesk.Account{ … }`.
 - `int is not a struct`, for a literal of a type that is not one. Hint: `a literal Name{ field: value } builds a struct, declared with Name :: struct { … }`.
 - `cannot assign to constant "AFKD_REPO"`. Hint: `constants are immutable; copy it into a local with :=`.
@@ -1129,7 +1135,7 @@ note :: proc(card: kanban.Card, text: str) {
 tries := 3
 ratio: float = 1.5
 items: list[str] = [ ]
-seen: map[int] = { }
+seen: map[str, int] = { }
 maybe: str? = nil
 reply: result[str, claude.Error] = reviewer("Review the diff — 差分を確認して")
 match reply {
@@ -1244,7 +1250,7 @@ An alias is a second name for a type: `Name :: type` names exactly the type writ
 /// One step of a check: a command, tried until it passes.
 Step   :: proc(cmd: str, tries: int = _, ~pause: duration = _) -> bool
 Paths  :: list[str]
-Owners :: map[str]?
+Owners :: map[str, str]?
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
@@ -1458,7 +1464,7 @@ if name != "" && len(notes) > 0 || fs.exists("RELEASE.md") {
 - `x ?? nil` is an error, since it says nothing. On a result whose `T` is a `T?` itself, such as `json.string(text, path)`'s `result[str?, json.Error]`, `?? nil` gives that `str?`, `nil` on `.err` as where the path reaches nothing.
 - The right side may be `fail(…)` (§4.9): `branch := state["branch"] ?? fail("no branch")` is a plain `str`, and the `fail` runs only when the left side is `nil`.
 - On a result, the right side is a `T`, or a `fail(…)`: `lane := lane_of(name) ?? 0` is an `int`.
-- A `result[T, E]?` is a `T?` like any other: `??` gives the right side on `nil` alone, and keeps an `.ok` or an `.err` whole. So `lane_of(name) ?? .err("no lane")`, with `lane_of` returning a `result[int, str]?`, is a `result[int, str]`, for a `match` or a second `??` to read, and a map read of a `map[result[int, str]]` is the same.
+- A `result[T, E]?` is a `T?` like any other: `??` gives the right side on `nil` alone, and keeps an `.ok` or an `.err` whole. So `lane_of(name) ?? .err("no lane")`, with `lane_of` returning a `result[int, str]?`, is a `result[int, str]`, for a `match` or a second `??` to read, and a map read of a `map[str, result[int, str]]` is the same.
 - On a std call that can fail, such as `int.from_str(s)` or `fs.read_file(p)`, `??` reads its result: `fs.read_file(p) ?? ""` is the text, or `""` when the file cannot be read (§4.13).
 
 <!-- validate: steps -->
@@ -1488,7 +1494,7 @@ index = postfix '[' expr ']'
 ```
 
 - `a.b` reads a field of a struct, a schema instance, a handle or a built-in value (§2.5, §2.8, §2.10). On a package, a std package or a plugin it selects a member: `shared.REPO`, `fs.read_file`, `kanban.Card`. On a service, `.1` selects an instance copy (§10.6).
-- `m[key]` reads a map's key, whatever the key: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`. `m.b` on a map is an error, in code and in a setting alike: a dot never reads a key.
+- `m[key]` reads a map's key, any key of its key type: `m["blog"]`, `m[name]`, `m["web-ui"]`, `m["#{repo}-dir"]`, and `counts[.staging]` for a map keyed by an enum. `m.b` on a map is an error, in code and in a setting alike: a dot never reads a key.
 - A key read is a `T?` (§2.6), except a path of literal keys off a constant, `SITES["blog"]["dir"]`, which is a plain `T` whose keys are checked at load.
 - `xs[i]` indexes a list from `0`. A negative or out-of-range index fails the run, and in a constant it is a load error.
 
@@ -1517,10 +1523,10 @@ first_check :: proc(checks: list[str]) -> str {
 
 **Errors**
 
-- `a map key is read with brackets`, once per path. Its hint writes the whole path in brackets: `write SITES["blog"]["dir"]`, or for a write, `write m["b"] = "v"`.
+- `a map key is read with brackets`, once per path. Its hint writes the whole path in brackets, each key as the map's key type takes it: `write SITES["blog"]["dir"]`, `write m[.b]` for a map keyed by an enum, or for a write, `write m["b"] = "v"`.
 - `constant map SITES has no key "<key>"`. Hint: `did you mean "blog"?`, or `its keys are blog`.
 - `index 5 is out of range for a list of 3 items`, in a constant. Hint: `its indexes are 0 to 2`. At run time the same message fails the run.
-- `.1 selects a service's instance copy`, with the note `this is a map[str]`. Hint: `drop .1`.
+- `.1 selects a service's instance copy`, with the note `this is a map[str, str]`. Hint: `drop .1`.
 - `package shared is not a value`, and `std namespace fs is not a value` and `plugin kanban is not a value`. Hint: `name one of its members, as in shared.<name>`.
 - `package shared has no name "<name>"`, and `std namespace fs has no member "<name>"`. The hint names the nearest, or lists the members.
 - `std namespace env is not a value`, for `env[…]`, and `std namespace env has no member "HOME"`, for `env.HOME`. Hint: `write env.get("HOME")`.
@@ -1537,7 +1543,7 @@ arg  = [ identifier '=' ] ( expr | type )
 - Procs, values of a proc type, agents, sessions, the prelude's functions, the std packages' functions and plugins' actions are callable. An agent or a session is called with its prompt, `critic(prompt)` (§7.3).
 - Arguments bind positionally, in order. A parameter declared with `~` is named-only, and a call passes it as `name=value`, without the `~`: `sh("make", timeout=5m)`. The `~` is the signature's; the `=` already says the argument is named. A named argument follows every positional one.
 - **No short form.** A local passed to the parameter of its own name is written whole, `timeout=timeout`, and `afkd fmt` keeps it so.
-- **A type argument.** One call takes a type, in brackets before its arguments, as an agent's reply type is written (§7.4): `json.decode[T](text)`, whose `T` is written as §2.1 writes a type, `Row`, `list[Row]`, `map[int]`, `list[Row?]` or `shared.Repo` (§14.10). A type is not a value, so no call takes one among its arguments: tokens there that read as a type and not as an expression, such as `list[Row?]` and `Row?`, are `a type is not a value`. Inside `json.decode`'s brackets every word is read as a parameter's type is, whatever local, parameter, constant or proc of that name is in scope, so `json.decode[list[str]](raw)` decodes a `list[str]` beside a local named `list`, and `json.decode[n](text)` is `unknown type "n"`. `afkd fmt` prints the brackets as the type they hold.
+- **A type argument.** One call takes a type, in brackets before its arguments, as an agent's reply type is written (§7.4): `json.decode[T](text)`, whose `T` is written as §2.1 writes a type, `Row`, `list[Row]`, `map[str, int]`, `list[Row?]` or `shared.Repo` (§14.10). A type is not a value, so no call takes one among its arguments: tokens there that read as a type and not as an expression, such as `list[Row?]` and `Row?`, are `a type is not a value`. Inside `json.decode`'s brackets every word is read as a parameter's type is, whatever local, parameter, constant or proc of that name is in scope, so `json.decode[list[str]](raw)` decodes a `list[str]` beside a local named `list`, and `json.decode[n](text)` is `unknown type "n"`. `afkd fmt` prints the brackets as the type they hold.
 - An argument list over several lines follows the comma rules of lists (§1.7).
 - A value of a proc type is called as the proc it holds is, `step(dir)` or `c.run(dir)`: its positional arguments in order, its `~` ones by name, and a parameter its type marks `= _` left out at will, the proc filling it with its own default when the call runs (§2.7). A positional parameter's name is the type's own, `t` in `proc(c: str, t: int = _)`, and a call that fails through a value fails with a direct call's message, the callee named as written.
 - A call is an expression. A call that returns nothing stands only as a statement.
@@ -1984,7 +1990,7 @@ prompt :: proc(name: str) -> str {
   }
 }
 
-pick_branch :: proc(state: map[str], approved: bool) -> str {
+pick_branch :: proc(state: map[str, str], approved: bool) -> str {
   if !approved { fail() }
   state["branch"] ?? fail("no branch in the state — 状態にブランチなし")
 }
@@ -2189,7 +2195,7 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 | `int.from_str`, `float.from_str`, `bool.from_str` | `result[int, int.Error]`, `result[float, float.Error]`, `result[bool, bool.Error]` |
 | the `json` getters, `json.decode` | `result[str?, json.Error]` and the like (`nil` where the path reaches nothing), `result[list[str], json.Error]` for the list getters, `result[T, json.Error]` for `json.decode[T](text)` |
 | `re.match`, `re.find_all`, `re.replace` | `result[bool, re.Error]`, `result[list[str], re.Error]`, `result[str, re.Error]` |
-| `csv.decode`, `csv.decode_rows` | `result[list[map[str]], csv.Error]`, `result[list[list[str]], csv.Error]` |
+| `csv.decode`, `csv.decode_rows` | `result[list[map[str, str]], csv.Error]`, `result[list[list[str]], csv.Error]` |
 | `net.http_get`, `net.http_post`, `net.http_request` | `result[net.Http_Response, net.Http_Error]` |
 | a call to an agent or a session (§7.3) | `result[T, claude.Error]` and `result[T, codex.Error]`, `T` its reply type; for a plugin's worker kind `result[<leaf>.Reply, <leaf>.Error]`, or `result[str, <leaf>.Error]` when its manifest declares no reply fields |
 | a plugin action whose manifest names a handle type as its `returns` (§13.5) | `result[<leaf>.<Handle>, <leaf>.Error]`, such as `result[telegram.Message, telegram.Error]` |
@@ -2755,7 +2761,7 @@ deploy :: service(manual) {
 
 - `missing required setting "<field>" for instance of <Schema>`, at the instance's name. Hint: `add host "…"`, or for a slot that returns a value `add pick proc(xs) { … }`.
 - `unknown setting "<key>" for instance of <Schema>`. Hint: `did you mean "retries"?`.
-- `pick is missing parameter "xs"`, `parameter "xs" of pick is list[str], not map[str]` and `too many parameters: on_done takes none`, for a slot written with another signature. Hint: `write pick proc(xs)`, or `write on_done proc()`.
+- `pick is missing parameter "xs"`, `parameter "xs" of pick is list[str], not map[str, str]` and `too many parameters: on_done takes none`, for a slot written with another signature. Hint: `write pick proc(xs)`, or `write on_done proc()`.
 - `pick is proc(xs: list[str]) -> str, found proc(hosts: list[str]) -> int`, for a proc of another type named in a slot, with the note `first_len is declared here (daemon.afk:22)`. Hint: `write pick proc(xs)`.
 - `slot "<slot>" needs proc and its parameters`. Hint: `write pick proc(xs) { … }`.
 - `<slot> is a code slot`, for a value that is not a proc's name where a slot goes. Hint: `write on_done proc() { statements }`.
@@ -3216,7 +3222,7 @@ claimed :: proc(card: Card) {
 A proc takes type parameters in brackets after its name, so one proc works over any type, as `list[T]` (§2.3), `claude.agent[T]` (§7.4) and `json.decode[T]` (§14.10) do: `first[T] :: proc(xs: list[T]) -> T?`. The brackets go on the name, not after `proc`, since the type parameters hold for the whole of what `::` binds.
 
 - **Declaring them.** Each is named as a type is, in `Ada_Case` (§1.5), `T`, `Item`, `Key`, and the brackets hold one or more, `pair[A, B] :: proc(…)`. Only a top-level proc with a block takes them. A local definition inside the proc reads none of them, as it captures nothing (§5.6).
-- **Inside the proc** a type parameter goes wherever a type is written: a parameter, a return, a local's annotation, `list[T]`, `map[T]`, `T?`, `result[T, E]`, a proc type. Its name there is the type parameter, before any type of that name.
+- **Inside the proc** a type parameter goes wherever a type is written: a parameter, a return, a local's annotation, `list[T]`, `map[str, T]`, `T?`, `result[T, E]`, a proc type. Its name there is the type parameter, before any type of that name. It is no map's key: `map[T, int]` is `T cannot key a map` (§2.3).
 - **What a `T` allows.** The body may do with a `T` only what every type allows: pass it, store it, return it, put it in a list or a map. A `T` fits only a `T`, so `1` returned under `-> T` is a mismatch. Arithmetic, a comparison, a field, interpolation, and what needs JSON data, `json.encode` and an agent's reply type, are load errors at the proc, whether or not anything calls it.
 - **Calling it.** A call writes the types in brackets before its arguments, `first[int](nums)`, `pair[int, str](1, "Zoë")`: one for each type parameter, in the order the proc declares them. It may leave them out where they can be read. One in a parameter's type is read off the argument passed for it, and a later argument is checked against the type read. One that only the return types name is read from the declared type of the local the value goes to through `??`, as `json.decode`'s is (§14.10): `fallback: str = none() ?? "nobody"`. No other expected type is read.
 - **As a value.** Passed as a value, it takes its types from the proc type it fits: an argument for a parameter of a proc type, an annotated local, a return, a list item of a known type, and the proc an `fn` function takes (§14.21), whose parameter's type is the list's item type, `fn.map(names, wrap)`. A value read at load takes its types the same way: a struct field or list item of a known type in a constant (§5.2) or a setting, a parameter's default under its parameter's type, and a slot that names it (§10.3) under the slot's signature. `fn.partial` (§6.6), an agent's `tools` (§7.6) and a script's `main` (§18.2) take a proc whose every type is known.
@@ -3263,7 +3269,7 @@ show :: proc(names: list[str], nums: list[int]) {
 - `cannot apply + to T and int`, for `x + 1` with `x: T`, and alike `T has no field "name"`, `T values cannot be compared` and `cannot interpolate a T`. Hint: `T is a type parameter of first, so a T is only passed, stored, returned or put in a list or a map`.
 - `json.decode in parse reads JSON data, not an afkd.Run`, at the use that gives `parse` a `T` that is not JSON data, with the note `here T of parse is afkd.Run`, and `, through again` for each such proc it passed through. Hint: `give parse a type that is JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `deep is given a type that nests deeper than 32 levels`, at the use that would build it, such as `deep([ x ])` in `deep[T] :: proc(x: T)`, and `grow is given a type that is made of more than 256 types`, for one that holds its `T` twice and doubles with each call. Hint: `pass deep a value of a type that does not grow with each call`.
-- `building spread[map[list[int]]] would make more than 1024 procs from type parameters`. Hint: `call procs with type parameters with fewer types, or write a proc out for the types that need one`.
+- `building spread[map[str, list[int]]] would make more than 1024 procs from type parameters`. Hint: `call procs with type parameters with fewer types, or write a proc out for the types that need one`.
 - `first takes 1 type in its brackets, found 2`. Hint: `write one type for each of T, in order`. `helper takes no type in brackets`, after a proc that takes none. Hint: `drop the brackets: helper(…)`. `the brackets after first hold its types`, for `first[1](xs)`. Hint: `write a type, as in first[str](…)`.
 - `type parameters are written only on a proc, a struct or a type alias`, for `LIMIT[T] :: 3`; `the brackets after nothing name no type parameter`, for `nothing[]`; `type parameter "T" of twice is declared twice`; `a proc with type parameters is declared at the top level`, for one in a block; `type parameter "T" of keep cannot be read in a local definition`.
 - `fn.partial takes a proc without type parameters, and first has T`, and `a tool's proc takes no type parameters, and first has T`.
@@ -3513,7 +3519,7 @@ Bad_File :: struct {
   reason: str,
   level: Level,
   /// How many invalid lines each author wrote, by name.
-  lines: map[int],
+  lines: map[str, int],
 }
 
 finder :: claude.agent[list[Bad_File]](model="sonnet")
@@ -3864,7 +3870,7 @@ build_jail :: sandbox {
 - `"x:0" is not a network entry: the port must be 1 to 65535`.
 - `"git hub.com:443" is not a network entry: the name is not a host name`. Hint: `write a name such as "github.com:443"`.
 - `"GH-TOKEN" is not an environment variable name`, for an entry of `env`, with the note `a name is letters, digits and _, not starting with a digit`. Hint: `write "GH_TOKEN"`. For `"$HOME"` and `"${HOME}"` the hint is `write "HOME"`, since an entry names the variable rather than reading it, and for an entry with no letter or digit, such as `""`, it is `write a name, as "HOME"`.
-- `expected list[str], found map[str]`, with the note `setting "env" takes a list[str]`, for a service's map form, `env { HOME: "/home/you" }`, written in a sandbox.
+- `expected list[str], found map[str, str]`, with the note `setting "env" takes a list[str]`, for a service's map form, `env { HOME: "/home/you" }`, written in a sandbox.
 - `memory takes a size such as "8G", not "8 GB"`, and the same for `swap`. Hint: `write a whole number and one of K, M, G or T, counted in 1024s`.
 - `memory must be more than 0`. Hint: `a step with no memory cannot start; leave memory out for the default`.
 - Warning: `the run's scratch dir is bound automatically`, for a listed `run.scratch_dir`. Hint: `remove it: every sandbox binds the run's scratch dir read-write`.
@@ -4135,7 +4141,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `sandbox` | a sandbox | unconfined | confines every slot (§8.2) |
 | `queue` | a queue | no lane | the lane the service's runs take turns on (§9.2) |
 | `priority` | `low`, `normal` or `high` | `normal` | its place among the lane's waiting runs; needs a `queue` |
-| `env` | `map[str]` | `{ }` | environment variables for the commands and agents of every slot; each key a name of letters, digits and `_`, not starting with a digit |
+| `env` | `map[str, str]` | `{ }` | environment variables for the commands and agents of every slot; each key a name of letters, digits and `_`, not starting with a digit |
 | `autostart` | `bool` | `true` | `false` boots the service stopped, waiting to be started |
 | `keep_runs` | `always` or `on_fail` | `on_fail` | which run directories are kept (§10.5) |
 | `stop_on_fail` | `bool` | `false` | `true` stops the service after its first faulted run |
@@ -4607,7 +4613,7 @@ notes :: service(fswatch) {
 | --- | --- | --- |
 | `method` | `str` | the method as sent, such as `POST` |
 | `path` | `str` | the path with its secret replaced, `/hook/***`, then `?` and the query string when one was sent; the secret never reaches a run |
-| `headers` | `map[str]` | each header by its lower-cased name, its value trimmed; a header sent twice has its values joined with `", "` |
+| `headers` | `map[str, str]` | each header by its lower-cased name, its value trimmed; a header sent twice has its values joined with `", "` |
 | `body` | `str` | the body's `Content-Length` bytes, as text |
 
 - A body over 64 KiB is refused with `413` before anything runs. A chunked body, which declares no length, arrives empty.
@@ -5117,7 +5123,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 - **afkd provides the rest.** `<leaf>.Error` exists for every provider, and each worker kind's agent type, and its reply type when the kind declares reply fields, though no manifest declares them. A handle type may not take the agent or reply type's name of any worker kind, whether or not it declares reply fields. `id` and `key` are fields of every handle.
 - A member the manifest does not declare is a load error that names what it does declare.
 - **Secrets.** A struct's `secret` field holds a credential. afkd shows its value as `***` in every log line, the run's trace, `afkd top` and every error, a failed call's included, from the moment it enters the field, however it enters: a literal, a constant, an assignment, or a value the plugin hands over. Each form afkd writes it in is masked too, shell-quoted in a `$` line and escaped in the JSON a plugin is sent, so a `'`, a `"` or a `\` in it shows nothing. A secret a run registers is that run's alone. The command or plugin it is passed to still gets the real value. A string code derives from it, `str.upper(account.token)`, is a new value and is not masked.
-- **Types.** A manifest types a setting, a parameter, a handle field or a reply field by the plugin guide's grammar ([Manifest v2](../plugins.md#manifest-v2)): `int`, `float`, `bool`, `str`, `duration`, `time`, `enum`, `list[T]` or `map[T]`, a handle type's name on a parameter, or one of its own enums or structs, each optional by one trailing `?`, `int?`, and each where it can stand: an enum anywhere, a `map` of one included, and a struct in a kind's setting, a parameter, a slot's value, what an action returns and a reply field that holds no secret, never in a handle's or another struct's field, in a `map` or in the plugin's settings file. A `time` is a `time.Time` in code, crosses the wire as unix milliseconds read to the whole second, and is never a setting's, since a setting is read at load. A `T?` is `T` or `nil`, which crosses as JSON `null`; a `T?` struct field with no default may be left out of a literal and is then `nil`; a `T?` parameter passed `nil` is sent as `null`, while a named-only one left out is not sent at all; and a value of type `T` sent as `null` is malformed. A `string` type, `list[string]` and `map[string]` included, is refused by `afkd install` and `afkd update`, and an installed one is a load fault at its manifest, as a `[[value]]` table is (§13.6). So is a type written with `List` or `Map`, which are `list` and `map`.
+- **Types.** A manifest types a setting, a parameter, a handle field or a reply field by the plugin guide's grammar ([Manifest v2](../plugins.md#manifest-v2)): `int`, `float`, `bool`, `str`, `duration`, `time`, `enum`, `list[T]` or `map[str, T]`, a map keyed by `str` alone, a handle type's name on a parameter, or one of its own enums or structs, each optional by one trailing `?`, `int?`, and each where it can stand: an enum anywhere, a `map` of one included, and a struct in a kind's setting, a parameter, a slot's value, what an action returns and a reply field that holds no secret, never in a handle's or another struct's field, in a `map` or in the plugin's settings file. A `time` is a `time.Time` in code, crosses the wire as unix milliseconds read to the whole second, and is never a setting's, since a setting is read at load. A `T?` is `T` or `nil`, which crosses as JSON `null`; a `T?` struct field with no default may be left out of a literal and is then `nil`; a `T?` parameter passed `nil` is sent as `null`, while a named-only one left out is not sent at all; and a value of type `T` sent as `null` is malformed. A `string` type, `list[string]` and `map[str, string]` included, is refused by `afkd install` and `afkd update`, and an installed one is a load fault at its manifest, as a `[[value]]` table is (§13.6). So is a type written with `List` or `Map`, which are `list` and `map`.
 
 The plugin guide's `@local/helpdesk` declares the enum `Priority`, the struct `Account`, whose `token` is secret and whose `base_url` has a default, and the action `open`, which returns a `Ticket` whose `priority` is a `Priority` ([Enums and structs of your own](../plugins.md#enums-and-structs-of-your-own)):
 
@@ -5151,13 +5157,14 @@ watch :: service(interval) {
 
 **Errors**
 
-- ``Plugin manifest <path>: declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T], map[T] or T?; write `str` ``, at the manifest, the refusal a misspelt type gets with the type it means written after. `afkd install` prints the same after the staged manifest's path. For a handle's field it is ``… declares field `title` on handle `Issue` with type `string`; …``. A list's fix is `` write `list[str]` ``, and a map's `` write `map[str]` ``.
+- ``Plugin manifest <path>: declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?; write `str` ``, at the manifest, the refusal a misspelt type gets with the type it means written after. `afkd install` prints the same after the staged manifest's path. For a handle's field it is ``… declares field `title` on handle `Issue` with type `string`; …``. A list's fix is `` write `list[str]` ``, and a map's `` write `map[str, str]` ``.
 - ``Plugin manifest <path>: declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``, at the manifest, for a `returns` that names no type it declares, a scalar included; with none declared the tail is `; it declares no handle types`, and for a plugin that declares enums or structs it names every type it declares, `; the types it declares are Account, Priority and Ticket`. A list of anything but a declared handle type, enum or struct is ``declares action `issues` returning `list[Isue]`, a list of a type plugin @local/tracker does not declare; its handle types are Issue``. A `[[withable]]` with a `returns` is ``declares withable `lock` with `returns`; only an action returns a handle``.
-- ``Plugin manifest <path>: declares field `workspace` on handle `Issue` with type `Workspace`, a struct; a handle's field is never a struct``, and the same for a struct's field, `a struct's field is never a struct`. A struct's field typed with a handle type is ``… with type `Issue`, a handle type; a struct's field is never a handle``, and a `map` of a struct ``… with type `map[Workspace]`; a map's values are scalars or an enum's members``.
+- ``Plugin manifest <path>: declares field `workspace` on handle `Issue` with type `Workspace`, a struct; a handle's field is never a struct``, and the same for a struct's field, `a struct's field is never a struct`. A struct's field typed with a handle type is ``… with type `Issue`, a handle type; a struct's field is never a handle``, and a `map` of a struct ``… with type `map[str, Workspace]`; a map's values are scalars or an enum's members``.
 - ``Plugin manifest <path>: declares field `watch` on struct `Workspace` with `secret`, but its type is not `str`; only a str field is secret``.
 - ``Plugin manifest <path>: declares enum `Priority` with no `values`; an enum lists its members``, and ``declares struct `Workspace` with no `[[struct.field]]`; a struct declares its fields``. An enum's or a struct's name not in `Ada_Case`, a member or a field not in `lower_snake` or a keyword, a member or field listed twice, and an enum and a struct of one name, ``declares `Priority` as both an enum and a struct; a plugin's kinds, actions, withables, handle types, enums and structs share one namespace``, are refused alike.
-- ``Plugin manifest <path>: declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T], map[T] or T?; write `list[str]` ``, at the manifest, and `afkd install` prints the same after the staged manifest's path. A map's fix is `` write `map[str]` ``. The fix writes the whole type in the language's own words. Anywhere but a setting the list names `time` too, ``a type is int, float, bool, str, duration, time, enum, list[T], map[T] or T?``.
+- ``Plugin manifest <path>: declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?; write `list[str]` ``, at the manifest, and `afkd install` prints the same after the staged manifest's path. A map's fix is `` write `map[str, str]` ``. The fix writes the whole type in the language's own words. Anywhere but a setting the list names `time` too, ``a type is int, float, bool, str, duration, time, enum, list[T], map[str, T] or T?``.
 - ``Plugin manifest <path>: declares field `estimate` on handle `Issue` with type `int??`; a type is optional once: write `int?` ``.
+- ``Plugin manifest <path>: declares setting `labels` on kind `issue` with type `map[str]`; a map's type names its key and its value: write `map[str, str]` ``, and ``… with type `map[int, str]`; a plugin's map is keyed by str: write `map[str, str]` `` for another key.
 - ``Plugin manifest <path>: declares setting `since` on kind `issue` with type `time`; a setting is read at load, when no time.Time exists``, and for a struct holding one ``… with type `Window?`, whose field `start` holds a time; …``.
 - ``Plugin manifest <path>: declares parameter `issue` on slot `on_run` on kind `issue` with type `Issue?`; afkd always passes a slot its run, its outcome and its item, so none of them is optional``, and the same for `afkd.Run?` and `afkd.Outcome?`.
 
@@ -5441,20 +5448,20 @@ The prelude is built in. Everything else is the runtime's own package, `afkd`, o
 
 | Signature | Does | At load |
 | --- | --- | --- |
-| `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` warns at each (§16.4) | no |
-| `exec(argv: list[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `argv[0]` with each further item as one argument, and no shell | no |
+| `sh(cmd: str, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `cmd` in the shell, which reads a `#{…}` in it as shell text, and `afkd lint` warns at each (§16.4) | no |
+| `exec(argv: list[str], ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[str, str] = { }) -> result[afkd.Process_Result, afkd.Process_Error]` | runs `argv[0]` with each further item as one argument, and no shell | no |
 | `sandbox(s: afkd.Sandbox) -> afkd.Scope` | a withable: confines its block to `s` (§8.2) | no |
 | `queue(q: afkd.Queue) -> afkd.Scope` | a withable: runs its block on one place of lane `q` (§9.4) | no |
 | `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) | yes |
-| `delete_key(m, key)` | removes `key`, a `str` or an enum value, from a map that a local holds (§4.4); a statement only | no |
+| `delete_key(m, key)` | removes `key` from a map that a local holds (§4.4); a statement only | no |
 | `has_key(m, key) -> bool` | whether map `m` holds `key` (§3.3) | yes |
 | `contains(xs, x) -> bool` | whether an item of list `xs` equals `x` (§3.3) | yes |
 | `sort(xs) -> list[T]` | the strings of `xs` in byte-wise order, or its numbers from least to greatest (§3.3) | yes |
 | `reverse(xs) -> list[T]` | the items of `xs`, last first | yes |
 | `slice(xs, from: int, ~to: int? = nil) -> list[T]` | the items of a list, or the characters of a string, from `from` up to `to`, clamped to its length | yes |
 | `unique(xs) -> list[T]` | the items of `xs` without repeats, the first of each kept in order (§3.3) | yes |
-| `keys(m) -> list[str]` | the keys of map `m` in byte-wise order | yes |
-| `values(m) -> list[T]` | the values of map `m`, in the order of its keys | yes |
+| `keys(m) -> list[K]` | the keys of map `m` in byte-wise order | yes |
+| `values(m) -> list[V]` | the values of map `m`, in the order of its keys | yes |
 | `int(x: float) -> int` | drops the fraction, rounding toward zero (§2.2) | yes |
 | `float(x: int) -> float` | the nearest double, which is `x` exactly up to 2⁵³ | yes |
 | `fail(reason := "failed") -> !` | ends the run with a fault (§4.9); it never returns | yes |
@@ -5504,8 +5511,8 @@ $ echo #{count} #{len(name)} #{contains([ "a", "b" ], "b")}
 - **`reverse`** gives the items of a list, last first.
 - **`slice`** takes the items of a list, or the characters of a string as `len` counts them, from index `from` up to but not including `to`, the way `..<` counts (§4.6). A `to` left out, or `nil`, is the end. Each index is clamped to the length: an index past the end takes what is there, a negative one counts as `0`, and a `to` at or below `from` gives `[ ]` or `""`. Nothing counts from the end. On a string it gives a `str`, and on a list a list of the same items.
 - **`unique`** drops each item that is `==` an earlier one (§3.3), so the first of each stays, in order: `unique([ 0.0, -0.0 ])` is `[ 0.0 ]`. Its items must compare, so a list of procs or agents is a load error.
-- **`keys`** lists a map's keys in byte-wise order, and **`values`** its values in that same order. A key written as an enum value is its member's name.
-- A result has the type of the argument: `sort(xs)` over a `list[int]` is a `list[int]`, `slice(s, 0, to=3)` over a `str` is a `str`, and `values(m)` over a `map[float]` is a `list[float]`.
+- **`keys`** lists a map's keys in byte-wise order, and **`values`** its values in that same order. `keys` of a `map[K, V]` is a `list[K]`: an enum key comes back as its enum's member, which a `match` or a call taking the enum reads.
+- A result has the type of the argument: `sort(xs)` over a `list[int]` is a `list[int]`, `slice(s, 0, to=3)` over a `str` is a `str`, `values(m)` over a `map[str, float]` is a `list[float]`, and `keys(m)` over a `map[Target, float]` is a `list[Target]`.
 
 <!-- validate: steps -->
 ```afk
@@ -5851,7 +5858,7 @@ bump_plugins :: service(manual) {
 | Signature | Does | At load |
 | --- | --- | --- |
 | `env.get(name: str) -> str?` | the daemon's variable `name`; `nil` when it is unset, `""` when it is empty | yes |
-| `env.vars(vars: map[str]) -> afkd.Scope` | a withable: overlays `vars` on the child processes' environment for its block | no |
+| `env.vars(vars: map[str, str]) -> afkd.Scope` | a withable: overlays `vars` on the child processes' environment for its block | no |
 
 - **`env.get` reads when it is evaluated.** In a constant, a setting or a parameter default, that is at load (§17.1); in code, when the line runs. A variable is never required at load: a config that needs one gives it a fallback with `??`, or checks it against `nil`.
 - **It reads the daemon's own environment only.** It never sees a service's `env` setting or an `env.vars` overlay: those are for child processes, which read them as `$NAME` (§17.4).
@@ -6250,12 +6257,13 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 
 **Decoding.** `json.decode[T](text)` reads the whole of `text` as a value of `T`, so a loop over an array of objects reads each row whole rather than each field by its own path.
 
-- **`T` is a type**, written as §2.1 writes one, in brackets before the call's one argument, the text (§3.7): `Row`, `list[Row]`, `map[int]`, `list[Row?]`, `shared.Repo`. A word there is a type whatever local of that name is in scope, and brackets that spell no type are an error.
+- **`T` is a type**, written as §2.1 writes one, in brackets before the call's one argument, the text (§3.7): `Row`, `list[Row]`, `map[str, int]`, `list[Row?]`, `shared.Repo`. A word there is a type whatever local of that name is in scope, and brackets that spell no type are an error.
 - **Without brackets, `T` is the local's type.** A call that is the left side of a `??` in a typed local's value reads that local's type (§4.3), so `rows: list[Row] = json.decode(raw) ?? [ ]` decodes a `list[Row]` and `row: Row? = json.decode(raw) ?? nil` a `Row?`; in a chain `a ?? b ?? c` every operand but the last does, however it is parenthesized. A call with neither is an error: one assigned to a local already declared, returned, passed, or bound by `:=` or with no `??`.
 - **`T` is JSON data**, the set a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, a struct holding a list of itself included. Anything else is a load error. A schema (§5.4) is a settings type, so it is not one.
 - **The value is a `T`**, the `.ok` of a `result[T, json.Error]`, and where it falls short of `T` the call is an `.err`. For a `T` that is optional, as `Row?`, `null` gives `.ok(nil)`.
 - **All or nothing.** The first place the text falls short of `T` is the error, and no part of the value is kept. An object read as a struct holds each of its fields and no other key. A field of a `T?` type that is missing or `null` is `nil`. An `int` is a number written as an integer that fits in 64 bits, as `json.int` reads it, and an enum is a string that names one of its members. A member that carries values is read as a typed reply's is (§7.4): an object of its one key, holding its one value, or an object keyed `"0"`, `"1"` and on for several.
 - **A root `null`** gives `.ok(nil)` when `T` is optional, and an `.err` otherwise.
+- **A map keyed by an enum** takes its members' names as keys and no other: a key that is no member is the error, at the key, as that enum's value would be.
 - **The getters' limits hold**: 16 MiB of text and 128 levels of nesting.
 - **The error's `path`** is where the value fell short, in the getters' path syntax: `[1].reason`, `items[0].id`, `[0]["日本"]` for a map's key, and `""` for the root and for text that is not JSON or is over a limit. Its **`message`** says why, as a typed reply's misfit does without its lead: `[1].reason is missing, not a string`, `[0].size is not a field of Row`, `invalid JSON: EOF while parsing a value at line 1 column 5`.
 - A call opens no node in the run tree.
@@ -6294,7 +6302,7 @@ With `Level :: enum { low, high }` and `Row :: struct { name: str, level: Level,
 | Call | Gives |
 | --- | --- |
 | `json.decode[list[Row]](r)` | `.ok([ Row{ name: "Kia — 日本", level: .high, seats: 5 }, Row{ name: "VW", level: .low, seats: nil } ])` |
-| `json.decode[list[map[str]]](r)` | `.err`: `[0]["seats"]`: `[0]["seats"] is a number, not a string` |
+| `json.decode[list[map[str, str]]](r)` | `.err`: `[0]["seats"]`: `[0]["seats"] is a number, not a string` |
 | `json.decode[Row?]("null")` | `.ok(nil)` |
 | `json.decode[Row]("null")` | `.err`: `""`: `the document is null, not an object` |
 | `json.decode[Row]("{\"name\":\"a\",\"level\":\"low\"}")` | `.ok(Row{ name: "a", level: .low, seats: nil })` |
@@ -6302,6 +6310,7 @@ With `Level :: enum { low, high }` and `Row :: struct { name: str, level: Level,
 | `json.decode[list[Row]]("[{\"level\":\"low\"}]")` | `.err`: `[0].name`: `[0].name is missing, not a string` |
 | `json.decode[list[Row]]("[{\"name\":\"a\",\"level\":\"low\",\"seats\":1.5}]")` | `.err`: `[0].seats`: `[0].seats is 1.5, not an int` |
 | `json.decode[Level]("\"urgent\"")` | `.err`: `""`: `the document is "urgent", not one of "low", "high"` |
+| `json.decode[map[Level, int]]("{\"low\":1,\"huge\":2}")` | `.err`: `["huge"]`: `["huge"] is "huge", not one of "low", "high"` |
 | `json.decode[Build]("{\"failed\":{\"0\":\"red\",\"1\":101}}")` | `.ok(Build.failed("red", 101))`, with `Build :: enum { queued, running(int), failed(str, int) }` |
 | `json.decode[Build]("{\"failed\":{\"0\":\"red\"}}")` | `.err`: `failed.1`: `failed.1 is missing, not an int` |
 | `json.decode[Build]("\"merge\"")` | `.err`: `""`: `the document is "merge", not "queued", or an object keyed by "running" or "failed"` |
@@ -6363,7 +6372,7 @@ import "svc:manual"
 
 Level :: enum { low, high }
 
-Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str] }
+Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str, str] }
 
 researcher :: claude.agent()
 
@@ -6399,7 +6408,7 @@ import "svc:manual"
 
 Level :: enum { low, high }
 
-Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str] }
+Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str, str] }
 
 catalog :: service(manual) {
   on_run proc(run) {
@@ -6695,7 +6704,7 @@ main :: proc(args: list[str]) {
 
 | Signature | Does | At load |
 | --- | --- | --- |
-| `csv.decode(text: str, ~sep := ",") -> result[list[map[str]], csv.Error]` | each row after the header as a map from the header's names to its fields; or the error of where the text is not CSV | yes |
+| `csv.decode(text: str, ~sep := ",") -> result[list[map[str, str]], csv.Error]` | each row after the header as a map from the header's names to its fields; or the error of where the text is not CSV | yes |
 | `csv.decode_rows(text: str, ~sep := ",") -> result[list[list[str]], csv.Error]` | every row as its fields, the first row included; or the error of where the text is not CSV | yes |
 | `csv.encode(rows: list[list[str]], ~sep := ",") -> str` | the rows as CSV text, each ending in `\n`, a field quoted where it holds the separator, a `"`, a `\r` or a `\n` | yes |
 
@@ -6719,7 +6728,7 @@ import "std:io"
 
 main :: proc(args: list[str]) {
   text := fs.read_file("priser — 日本.csv") ?? fail("cannot read priser — 日本.csv")
-  prices: list[map[str]] = [ ]
+  prices: list[map[str, str]] = [ ]
   match csv.decode(text, sep=";") {
     .ok(rows) => prices = rows
     .err(bad) => fail("priser — 日本.csv: #{bad.message}")
@@ -6753,8 +6762,8 @@ main :: proc(args: list[str]) {
 - `expected list[list[str]], found str`, with the note `parameter rows of csv.encode takes a list[list[str]]`, for rows of another type, such as `csv.encode("a;b")`. For a `list[str]` local `names`, the hint is `write [ names ]`.
 - `expected str, found int`, with the note `parameter sep of csv.decode_rows takes a str`, for `sep=1`. Hint: `write "1"`.
 - `sep is named-only`, for a separator passed by position, such as `csv.decode(text, ";")`. Hint: `pass it by name: sep=";"`.
-- `expected list[map[str]], found result[list[map[str]], csv.Error]`, for `csv.decode(…)` where its rows are expected, and `csv.decode_rows(…) gives one result[list[list[str]], csv.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match csv.decode_rows(…) { .ok(rows) => …; .err(err) => … }`, with the call and the names as written.
-- `result[list[map[str]], csv.Error] values cannot be compared`, for `csv.decode(…) == nil` (§2.13).
+- `expected list[map[str, str]], found result[list[map[str, str]], csv.Error]`, for `csv.decode(…)` where its rows are expected, and `csv.decode_rows(…) gives one result[list[list[str]], csv.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match csv.decode_rows(…) { .ok(rows) => …; .err(err) => … }`, with the call and the names as written.
+- `result[list[map[str, str]], csv.Error] values cannot be compared`, for `csv.decode(…) == nil` (§2.13).
 - `csv.Error has no field "<field>"`. Hint: `its fields are message, line and column`.
 - `expected str, found int`, for `column: str = err.column`. Hint: `interpolate it: "#{err.column}"`.
 - `std namespace csv has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `csv.decod`, or else `its members are decode, decode_rows and encode`.
@@ -6768,11 +6777,11 @@ main :: proc(args: list[str]) {
 
 | Signature | Does | At load |
 | --- | --- | --- |
-| `net.http_get(url: str, ~headers: map[str] = { }, ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]` | the response to a `GET` of `url`; or the error of why no answer came | no |
-| `net.http_post(url: str, body: str, ~headers: map[str] = { }, ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]` | the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON; or the error of why no answer came | no |
-| `net.http_request(method: str, url: str, ~body := "", ~headers: map[str] = { }, ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]` | the response to a request of any `method` to `url`; or the error of why no answer came | no |
+| `net.http_get(url: str, ~headers: map[str, str] = { }, ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]` | the response to a `GET` of `url`; or the error of why no answer came | no |
+| `net.http_post(url: str, body: str, ~headers: map[str, str] = { }, ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]` | the response to a `POST` of `body` to `url`, sent as JSON when it parses as JSON; or the error of why no answer came | no |
+| `net.http_request(method: str, url: str, ~body := "", ~headers: map[str, str] = { }, ~timeout := 30s) -> result[net.Http_Response, net.Http_Error]` | the response to a request of any `method` to `url`; or the error of why no answer came | no |
 
-- **A `net.Http_Response`** has the fields `status`, an `int`, `headers`, a `map[str]`, and `body`, a `str`. It does not compare and does not interpolate, as `webhook.Request` does not.
+- **A `net.Http_Response`** has the fields `status`, an `int`, `headers`, a `map[str, str]`, and `body`, a `str`. It does not compare and does not interpolate, as `webhook.Request` does not.
 - **A status of 400 or more is a response, not an error.** A 404 or a 500 gives `.ok` of its response, so the caller reads `resp.status`. The `net.Http_Error` is only for a request that got no answer.
 - **A request that got no answer is an `.err`**, and holds no response.
 - **The method** is upper-cased, so `net.http_request("patch", …)` sends `PATCH`. Any method is sent, `PURGE` and `REPORT` too.
@@ -6826,7 +6835,7 @@ main :: proc(args: list[str]) {
 **Errors**
 
 - `missing argument url of net.http_get`, for `net.http_get()`, and `missing argument body of net.http_post`, for `net.http_post(url)`.
-- `expected map[str], found list[str]`, with the note `parameter headers of net.http_get takes a map[str]`, for headers of another type.
+- `expected map[str, str], found list[str]`, with the note `parameter headers of net.http_get takes a map[str, str]`, for headers of another type.
 - `expected duration, found int`, with the note `parameter timeout of net.http_get takes a duration`, for `timeout=30`. Hint: `a duration has a unit: write 30s or 30m`.
 - `body is named-only`, for a body passed to `net.http_request` by position, such as `net.http_request("PUT", url, "{}")`. Hint: `pass it by name: body="{}"`. `headers` and `timeout` are named-only too.
 - `expected net.Http_Response, found result[net.Http_Response, net.Http_Error]`, for `net.http_get(…)` where a response is expected, and `net.http_post(…) gives one result[net.Http_Response, net.Http_Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match net.http_post(…) { .ok(resp) => …; .err(err) => … }`, with the call and the names as written. `net.http_request` reads the same.

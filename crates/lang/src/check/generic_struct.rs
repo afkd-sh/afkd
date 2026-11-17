@@ -75,10 +75,10 @@ fn structs_in<'t>(ty: &'t Type, out: &mut Vec<&'t Type>) {
                 structs_in(arg, out);
             }
         }
-        Type::List(item) | Type::Map(item) | Type::Optional(item) => structs_in(item, out),
-        Type::Result(value, error) => {
-            structs_in(value, out);
-            structs_in(error, out);
+        Type::List(item) | Type::Optional(item) => structs_in(item, out),
+        Type::Map(one, other) | Type::Result(one, other) => {
+            structs_in(one, out);
+            structs_in(other, out);
         }
         Type::Agent(_, reply) | Type::Session(_, reply) => structs_in(reply, out),
         Type::Proc(sig) => {
@@ -234,12 +234,10 @@ impl<'a> Checker<'a> {
     /// §5.12).
     pub(super) fn struct_types(&mut self, file: FileId, ty: &ast::Type) {
         match &ty.kind {
-            TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => {
-                self.struct_types(file, item);
-            }
-            TypeKind::Result(value, error) => {
-                self.struct_types(file, value);
-                self.struct_types(file, error);
+            TypeKind::List(item) | TypeKind::Optional(item) => self.struct_types(file, item),
+            TypeKind::Map(one, other) | TypeKind::Result(one, other) => {
+                self.struct_types(file, one);
+                self.struct_types(file, other);
             }
             TypeKind::Proc(sig) => {
                 let params = sig.params.iter().filter_map(|p| p.ty.as_ref());

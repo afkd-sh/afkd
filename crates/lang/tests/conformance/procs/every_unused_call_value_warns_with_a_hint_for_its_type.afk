@@ -22,7 +22,7 @@ wrapped :: proc(path: str) -> fs.Error? {
   }
 }
 
-checks :: proc(xs: list[str], path: str, card: kanban.Card, ~web: afkd.Service, ~m: map[int]) {
+checks :: proc(xs: list[str], path: str, card: kanban.Card, ~web: afkd.Service, ~m: map[str, int]) {
   len(xs) // warning: the int that len returns is never used // hint: use it, as in a condition or an assignment, or drop it with _ = len(…)
   n := 1
   n + 1 // error: an expression statement must be a call // hint: assign it to a local with :=, or remove it

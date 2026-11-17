@@ -14,7 +14,7 @@ s :: service(manual) {
     r := $(timeout=1m, timeout=2m) cargo test
     // error-next: expected duration, found str
     _ = $(timeout="1m") cargo test
-    // error-next: expected map[str], found list // note: parameter env of $ takes a map[str]
+    // error-next: expected map[str, str], found list // note: parameter env of $ takes a map[str, str]
     $(env=[ ]) ls
     // error-next: a `$` command must start its line or follow `:=`, `=`, `return` or `=>` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
     x := 1 + $(timeout=1m) ls
