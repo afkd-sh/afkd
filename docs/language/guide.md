@@ -2194,7 +2194,7 @@ daemon.afk:8:5: warning: unused-value: the result[afkd.Process_Result, afkd.Proc
     sh("cargo clean --doc")
     ^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 21 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 22 rules over 1 file
 ```
 
 Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](reference.md#410-shell-lines), [expression statements](reference.md#42-expression-statements).
@@ -3037,7 +3037,7 @@ fetch_card :: proc(target: Deploy_Target) -> str {
 - A name splits into words at each `_` and where its case changes, so `fetchCard` is `fetch` and `Card`, and its hint is `fetch_card`.
 - Map keys are data, and are not checked: `{ "web-ui": 8788 }` is a fine map.
 - Words that afkd or a plugin defines are not checked either: a setting's words such as `bypass_permissions`, and a plugin's actions and fields.
-- The reserved words, such as `proc`, `service` and `len`, cannot be declared as names, though a field may carry one that is not a keyword: `r.len` is fine.
+- The keywords and the definition kinds, such as `proc` and `service`, cannot be declared as names. A prelude function's name, such as `len`, may name a local or a parameter, which then means the local, but nothing at the top level; a field may carry any word that is not a keyword: `r.len` is fine.
 
 Full rules: [naming conventions](reference.md#15-naming-conventions), [reserved words](reference.md#16-reserved-words).
 
@@ -3123,7 +3123,7 @@ develop :: service(trello) {
 
 - The run is `run`, a tracker's item is named for what it is, `card` or `issue`, a webhook's request is `request` and an `fswatch` service's list is `changes`. A post-run hook's last parameter is `outcome`.
 - A parameter that a slot does not read keeps its name, or takes `_`: `on_fail proc(_, card, outcome)`.
-- `self` is the service whose slot is running, an `afkd.Service`. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. The definition kinds, `agent`, `sandbox`, `queue` and `service`, are reserved words, so that parameter is `s`, not `service`.
+- `self` is the service whose slot is running, an `afkd.Service`. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. The definition kinds, `sandbox`, `queue` and `service`, are reserved words, so that parameter is `s`, not `service`.
 - A schema's slot (section 13.5) is the same: the instance names the schema's parameters, their types left to the schema, and the names are its own.
 
 Full rules: [slots](reference.md#103-slots), [`self` and service values](reference.md#107-self-and-service-values).

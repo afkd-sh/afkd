@@ -1,0 +1,6 @@
+import "std:time"
+
+go :: proc(pause: duration) {
+  time := pause
+  $ echo "待機 #{time}"
+}

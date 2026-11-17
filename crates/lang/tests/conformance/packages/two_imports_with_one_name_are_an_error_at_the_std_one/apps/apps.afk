@@ -4,6 +4,6 @@ import "afkd"
 git :: proc() { }
 
 go :: proc() {
-  afkd := 1 // error: "afkd" is already declared // note: the imported std package afkd is here (apps/apps.afk:2) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+  afkd := 1
   $ echo #{afkd}
 }

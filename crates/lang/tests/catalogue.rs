@@ -998,7 +998,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/reserved_name",
             "is a reserved word and cannot be a name",
-            "go :: proc() {\n  sh := 1\n}\n",
+            "go :: proc() {\n  service := 1\n}\n",
         ),
         main_case(
             "resolve/a_global_type_declared",
@@ -3283,6 +3283,11 @@ fn cases() -> Vec<Case> {
                 })
             ),
         ),
+        main_case(
+            "warn/shadowed_name",
+            "a loop variable of this proc shadows it",
+            "import \"std:path\"\n\ngo :: proc(dir: str) {\n  base := path.base(dir)\n  for path in [ \"#{dir}/リポ.md\" ] {\n    $ echo #{base} #{path}\n  }\n}\n",
+        ),
     ]
 }
 
@@ -3585,7 +3590,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 461;
+const SITES: usize = 462;
 
 #[test]
 fn the_catalogue_covers_every_site() {

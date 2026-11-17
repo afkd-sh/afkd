@@ -1,0 +1,17 @@
+// case: check
+// spec: 3.4, 3.5, 14.9
+// Where a file imports `std:bool`, a local or a parameter named `bool` shadows the std
+// package in its scope (§3.5), as `str` does beside `std:str`, while `bool` where a type is
+// written stays the type: `flag: bool` is a boolean beside the parameter `bool`.
+import "afkd"; import "svc:manual"; import "std:bool"
+
+shout :: proc(bool: str, flag: bool) {
+  $ echo #{bool} #{flag}
+}
+
+tidy :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    bool := "rapport — 日本 ✓"
+    $ echo #{bool}
+  }
+}

@@ -3,19 +3,19 @@ import "afkd"; import "std:fs"; import "ai:claude"
 GLOBAL :: 1
 
 shadowy :: proc(diff: str) {
-  early := 1 // error: "early" is already declared // note: the local definition early is here (apps/shadow.afk:8) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-  diff :: claude.agent(model="opus") // error: "diff" is already declared // note: the parameter diff is here (apps/shadow.afk:5) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+  early := 1 // error: "early" is already declared // note: the local definition early is here (apps/shadow.afk:8) // hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
+  diff :: claude.agent(model="opus") // error: "diff" is already declared // note: the parameter diff is here (apps/shadow.afk:5) // hint: a local definition cannot reuse a name around it, of the package or of an import; pick another name
   early :: proc() {
   }
-  GLOBAL :: 3 // error: "GLOBAL" is already declared // note: the top-level GLOBAL is here (apps/shadow.afk:3) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-  fs :: proc() { // error: "fs" is already declared // note: the imported std package fs is here (apps/shadow.afk:1) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+  GLOBAL :: 3 // error: "GLOBAL" is already declared // note: the top-level GLOBAL is here (apps/shadow.afk:3) // hint: a local definition cannot reuse a name around it, of the package or of an import; pick another name
+  fs :: proc() { // error: "fs" is already declared // note: the imported std package fs is here (apps/shadow.afk:1) // hint: a local definition cannot reuse a name around it, of the package or of an import; pick another name
   }
   OUTER :: 5
   {
-    OUTER :: 6 // error: "OUTER" is already declared // note: the local definition OUTER is here (apps/shadow.afk:13) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+    OUTER :: 6 // error: "OUTER" is already declared // note: the local definition OUTER is here (apps/shadow.afk:13) // hint: a local definition cannot reuse a name around it, of the package or of an import; pick another name
   }
   late :: claude.agent(model="opus")
-  late := 7 // error: "late" is already declared // note: the local definition late is here (apps/shadow.afk:17) // hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+  late := 7 // error: "late" is already declared // note: the local definition late is here (apps/shadow.afk:17) // hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
   TWICE :: 1
   TWICE :: 2 // error: "TWICE" is declared twice in this block // note: the first is here (apps/shadow.afk:19) // hint: rename one of them, or delete one
   Mixed :: struct { a: int }

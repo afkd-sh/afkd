@@ -1,0 +1,9 @@
+build :: proc(report: str) {
+  $ echo #{report}
+}
+
+notes :: proc() {
+  for report in [ "日本 ✓", "a b — ü" ] {
+    $ echo #{report}
+  }
+}

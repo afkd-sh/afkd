@@ -204,6 +204,19 @@ fn cases() -> Vec<Case> {
                        a proc reads best at 100 or fewer",
         },
         Case {
+            rule: "shadowed-name",
+            // `path` read as the std package, then a loop variable of the slot named so.
+            tree: entry(main(&format!(
+                "import \"std:path\"\n\n{}",
+                manual(
+                    "    base := path.base(\"/srv/ノート/today.md\")\n    for path in [ \"夜間 \
+                     — 日本.md\" ] {\n      $ echo #{base} #{path}\n    }\n"
+                )
+            ))),
+            headline: "daemon.afk:7:13: warning: shadowed-name: path here is the std package, and \
+                       a loop variable of this slot shadows it",
+        },
+        Case {
             rule: "scratch-dir-bound",
             tree: entry(main(&format!(
                 "jail :: sandbox {{\n  read_write [ \"/srv/リポ\", run.scratch_dir ]\n}}\n\n{}",

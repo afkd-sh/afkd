@@ -23,7 +23,7 @@ tally :: proc(path: str, items: list[str]) {
   }
   y = 1 // error: "y" is not declared // hint: declare it with `:=`: write `y := 1`
   y := 2 // error: "y" is already declared in this block // note: the first is here (daemon.afk:24) // hint: use `=` to reassign
-  int := 1 // error: "int" is a reserved word and cannot be a name // hint: pick another name
-  int := 2 // error: "int" is a reserved word and cannot be a name // hint: pick another name
-  _ = int + y + Count + COUNT + cOUNT + Path // error: unknown name "cOUNT" // hint: did you mean "COUNT" (daemon.afk:12)?
+  service := 1 // error: "service" is a reserved word and cannot be a name // hint: pick another name
+  service := 2 // error: "service" is a reserved word and cannot be a name // hint: pick another name
+  _ = service + y + Count + COUNT + cOUNT + Path // error: unknown name "cOUNT" // hint: did you mean "COUNT" (daemon.afk:12)?
 }

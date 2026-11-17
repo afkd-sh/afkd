@@ -289,7 +289,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 
 `sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
-- No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or plugin leaf name, not as an `import … as` name, and not as a package directory's name.
+- No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
 - Nothing else is reserved. The std packages, `afkd`, `fs`, `git`, `env`, `time`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path`, `str`, `rnd`, `fn` and `bool`, the agent packages `claude` and `codex`, and the trigger kinds are bound only in a file that imports them, and are free names anywhere else. `str` and `bool` stay the types wherever a type is written, imported or not (§14.19, §14.9). `int` and `float` stay the prelude's reserved words, and also name the std packages `std:int` and `std:float`, which bind them before a `.` (§14.9). `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
@@ -1664,7 +1664,7 @@ daemon.afk:9:5: warning: unused-value: the result[str, claude.Error] that review
     reviewer("Review the diff in #{run.scratch_dir}")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: match it, as in match reviewer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = reviewer(…)
-✗ /home/you/.config/afkd/daemon.afk: 1 finding — 21 rules over 1 file
+✗ /home/you/.config/afkd/daemon.afk: 1 finding — 22 rules over 1 file
 ```
 
 **Errors**
@@ -1687,7 +1687,7 @@ value  = expr | shell_value                                (§4.10)
 - `name := value` declares a local, typed by its value (§2.11). A local may hold an agent its value's call makes, `writer := claude.agent(model=model)` (§7.1). `name: T = value` declares one of type `T`, which the value must fit; `T` may be a `T?`, so `hint: str? = nil` is a local where `hint := nil` is an error. A `json.decode` without brackets on the left of a `??` in the value reads `T`, so `rows: list[Row] = json.decode(raw) ?? [ ]` decodes a `list[Row]` (§14.10). Either may take a `$` command as its value (§4.10).
 - `name: T` with no value is an error: a local needs a value. Only a plain name takes a type, so there is no typed destructuring.
 - Inside braces, `name :` on a line that reaches an `=` outside brackets is a typed local, so the braces are a block: `if ok { said: str = critic(task) ?? "" }`.
-- A local's name is new in its proc or slot: not declared earlier in the same block or an enclosing one, not a parameter, a loop variable, a declaration in scope or a top-level name of the package, and not a name the file imports.
+- A local's name is new in its proc or slot: not declared earlier in the same block or an enclosing one, and not a parameter, a loop variable or a local definition in scope. It may be a top-level name of the package, a name the file imports or a prelude function's name, which it shadows to the end of its block (§12.6).
 - `a, b := f()` takes a multi-value call apart, one new local per value, in order. There are exactly as many names as values. `_` drops its value and declares nothing, and a destructuring of only `_` is an error: write `_ = f()`. A call that returns a `result[T, E]` gives one value, which a `match` takes apart (§4.14), never a destructuring.
 
 <!-- validate: steps -->
@@ -1703,7 +1703,7 @@ $ echo #{verdict} #{attempts} #{reply ?? "no answer"} #{len(plan)} #{len(readme)
 **Errors**
 
 - `"<name>" is already declared in this block`, with a note at the first. Hint: ``use `=` to reassign``.
-- `"<name>" is already declared`, for a name an enclosing block, a parameter, a loop or the package already holds, with a note saying which. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
+- `"<name>" is already declared`, for a name a local, parameter, loop variable or local definition around it already holds, with a note saying which. Hint: `a local cannot reuse the name of a local, parameter or local definition around it; pick another name`.
 - `<n> names, but <call> gives <m> values`. Hint: `give one name per value; _ drops one`.
 - `<call> gives one <type>, not <n> values`, for a destructuring of a call that returns a result, as in `fs.read_file(p) gives one result[str, fs.Error], not 2 values`, at the call; `a, b = …` too. Hint: `match it: match fs.read_file(p) { .ok(text) => …; .err(err) => … }`, with the destructuring's own names, `_` kept as `_`. An assignment's targets are declared already, so for `text, err = …` the arms bind `v` and `e` and assign them: `.ok(v) => text = v; .err(e) => err = e`.
 - `` `:=` declares a plain name ``, for `m.k := v` or `m.k, b := …`. Hint: ``assign into a field or index with `=` ``.
@@ -2023,7 +2023,7 @@ A line that starts with `$` runs the rest of the line as a shell command. It is 
 - **Continuation.** A `$` line that ends in `\` continues on the next line, and the `\` and the line break reach the shell as they are. It is still one command in one shell, so a `cd` holds for its continued lines but not for the next `$` line.
 - **Options.** `$(name=value, …)`, its `(` right after the `$` with nothing between, gives the line `sh`'s named options (§14.2): `timeout`, `detached`, `capture`, `cwd` and `env`, as in `$(timeout=1h, cwd="web") cargo test`. They are checked as the named arguments of an `sh` call are (§3.7), each value any expression of its parameter's type, evaluated when the line runs, before the command's `#{…}`, and `detached=true` takes no `timeout`. They close at the `)` that balances their `(`, on the `$`'s line. The command after them keeps every rule here, its quoted `#{…}` included. A statement with options still fails the run on its command's failure; with `detached=true` it returns once the command is spawned, and `capture` changes nothing on it, as a statement keeps no result. A value with options runs as `sh` runs a call with them. `$ (cd web && make)`, with a blank after the `$`, is a command that starts with a subshell.
 - **`sh` for the rest.** A command held in a string, whether a constant, a script over several lines or one built in code, and a command where a value stands, in a condition or an argument, are `sh(…)`'s (§14.2), with the same options. A command built from data takes its arguments as a list, `exec([ "rm", path ])`, in which each item is exactly one argument. `sh` does not quote: `sh("rm #{path}")` inserts `path` as shell text, and `afkd lint` warns at each such `#{…}`, with the `$` line to write instead (§16.4).
-- **`afkd fmt`** writes an `sh("…")` call as a `$` value wherever the two run the same command: the call is the whole right side of `:=`, `=` or a one-value `return`, and its one argument is a plain, one-line string with no `#{…}`. `r := sh("cargo test --workspace")` becomes `r := $ cargo test --workspace`. A bare `sh("…")` statement stays as written, since a `$` line would fail the run where the call does not, and so does a call with options. A `$` line is kept as written, its options included.
+- **`afkd fmt`** writes an `sh("…")` call as a `$` value wherever the two run the same command: the call is the whole right side of `:=`, `=` or a one-value `return`, and its one argument is a plain, one-line string with no `#{…}`. `r := sh("cargo test --workspace")` becomes `r := $ cargo test --workspace`. A bare `sh("…")` statement stays as written, since a `$` line would fail the run where the call does not, and so does a call with options, and every `sh` call in a proc or slot that has a local or a parameter named `sh` anywhere, whose call may be the local's (§12.6). A `$` line is kept as written, its options included.
 
 ```afk
 import "afkd"
@@ -2248,7 +2248,7 @@ place      = name | '_'
 - On a result, `.ok(v)` takes a result that worked, binding `v` to its `T`, and `.err(e)` one that did not, binding `e` to its `E`: each member carries one value, so each pattern has one place. `_` in place of the name binds nothing.
 - On an enum, a member written `.low` takes that member. A member that carries values (§2.4) is written with one place for each, in order: `.failed(why, code)` binds each value to its place's name, and `_` in a place binds nothing, as in `.failed(why, _)`. Two places of one pattern bind no name twice.
 - `_` alone takes every case no arm above it names, and is the last arm.
-- Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of an enclosing block or the package. Two arms may each bind the same name.
+- Each name an arm binds is a local of that arm, under §4.3's rule that a local reuses no name of a local, parameter or local definition around it. Two arms may each bind the same name.
 - Every case is covered: a case no arm takes, an arm after `_` and a second arm for one case are each an error. A `_` that takes nothing left is allowed.
 - A `match` each of whose arms ends its path, with `return`, `break`, `continue` or a call typed `!` such as `fail(…)`, ends the path as they do (§4.8), so a proc needs no `return` after it, and code after it never runs, which is a warning.
 - An arm's statement may be a `$` line (§4.10) when the arm starts its line.
@@ -2305,7 +2305,7 @@ label :: proc(name: str) -> str {
 - `expected a name to bind, or _, found <token>`, inside `.ok(…)`, `.err(…)` or a member's places.
 - `.failed carries 2 values, found 1`, for a member pattern with fewer or more places than its member carries, and `.failed carries 2 values` for `.failed` alone. Hint: `write .failed(_, _)`, a `_` for each value. For a member that carries none, `.queued(x)`, it is `.queued carries no values`, hint `write .queued`. On a result it is `.ok carries 1 value, found 2`, and `.ok carries 1 value` for `.ok` alone, hint `write .ok(_)`.
 - A missing member that carries values is written with its places in the coverage hint: `match does not cover .failed`, hint `add an arm for it: .failed(_, _) => …, or _ => … for the rest`.
-- `"<name>" is already declared`, for an arm that binds a name in scope (§4.3).
+- `"<name>" is already declared`, for an arm that binds a name a local, parameter or local definition around it holds (§4.3).
 - Warning: `code after match never runs`, with the note `each arm of this match returns, breaks, continues or fails`.
 - `expected <first>, found <later>`, at the value of a later arm of another type, as in `expected int, found str`, with the note `the first arm gives <first> (<path>:<line>)`.
 - `the match is used as a value, but this arm gives nothing`, at the arm's last statement, or its empty block. Hint: `end it on the value it gives, or on return, break, continue or fail(…)`.
@@ -2783,7 +2783,7 @@ A constant, struct, enum, type alias, agent, sandbox or proc may be declared ins
 - **What stays top level.** A service, a queue, a schema, a schema instance and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there, and an instance is a top-level settings body.
 - **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's arguments, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A constant's value, a setting and a parameter default may call a top-level proc or a std function that runs at load, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
 - **Scope.** A local definition is visible in its whole block, before its declaration too, as top-level names are in a package, and in nested blocks and local procs. It is visible nowhere else: not to callers, other procs or slots, other files or packages, the CLI or the dashboard.
-- **No shadowing.** A local definition whose name is already in scope is an error, as for a local (§4.3): a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports. So is a local declared later in the block with its name, and so are two of one name in a block.
+- **No shadowing.** A local definition whose name is already in scope is an error: a local, parameter, loop variable, enclosing local definition, top-level name of the package or name the file imports, so unlike a local (§4.3) it never shadows a top-level or imported name. So is a local declared later in the block with its name, and so are two of one name in a block.
 - **Local procs capture nothing.** A local proc sees the constants and definitions in scope, never the locals or parameters of the code around it. It is a plain proc, and a value of it carries no state (§6.4).
 - **Identity.** A local agent, sandbox or proc is loaded under the hidden identity `<owner>::<name>`, where the owner is the top-level proc or service whose code holds it: `review::critic`, `selfdev.develop::scout`, and `review::helper::critic` for one inside a local proc. The identity shows where an agent's or a proc's name does, in a run's tree and in a worker's task, and it keys a local agent's conversations (§7.5). An agent a local's call makes (§7.1) takes the identity a local definition of its name would. A same-named local in a sibling block, or in another slot of the same service, gets `#2`, `#3`, … in source order, so reordering those blocks renumbers them.
 
@@ -2829,7 +2829,7 @@ review :: proc(run: afkd.Run, diff: str) -> bool {
 - `the daemon block is declared at the top level, not inside a proc or slot`. Hint: `move it to the top level of a file of package main: the daemon finds its block only there`.
 - `parameter "<name>" cannot be read in a local definition`, and `local "<name>"` or `loop variable "<name>"`, with the note `"GREETING" is evaluated at load, before any run, as a top-level definition is`. Hint: `use a literal, a constant or env.get(…)`.
 - `local proc "helper" cannot capture parameter "diff"`, and `local "<name>"`. Hint: `add a parameter to "helper" and pass diff in`.
-- `"<name>" is already declared`, with a note at what holds the name, such as `the parameter path is here (daemon.afk:1)` or `the local definition early is here (…)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
+- `"<name>" is already declared`, with a note at what holds the name, such as `the parameter path is here (daemon.afk:1)` or `the imported std package fs is here (…)`. Hint: `a local definition cannot reuse a name around it, of the package or of an import; pick another name`. A local declared later with the name of a local definition of its block gets §4.3's error, `the local definition early is here (…)`.
 - `"<name>" is declared twice in this block`, with a note at the first. Hint: `rename one of them, or delete one`.
 - `unknown name "<name>"`, for a local definition used outside its block (§1.4).
 
@@ -4945,7 +4945,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "ai:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Session`, `codex.Error`, `codex.session` | §7, §14.23 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "std:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "svc:interval" as periodic` gives `service(periodic)`, `import "svc:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "ai:claude" as claude_agent` gives `claude_agent.agent(…)` and `claude_agent.Agent`.
-- **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, a proc named `fs` beside `import "std:fs" as std_fs`, or a parameter named `afkd` in a file that does not import `afkd`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
+- **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, a proc named `fs` beside `import "std:fs" as std_fs`, or a parameter named `afkd` in a file that does not import `afkd`; and in a file that binds it, a local or a parameter may still take it, shadowing the import in its scope (§12.6). Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
 - **Built in.** The keywords and the prelude (§14.2) need no import. A value of an `afkd` type that arrives without the import, such as a slot's `run` or `sh`'s result, is usable: only writing the type's name, `afkd.Run`, needs `import "afkd"`.
 - **Settings files.** A plugin's config file takes no imports, and reads `env.get(…)` without one (§13.9).
 - **A missing import is one error.** A std name a file uses without its import is an error once per file and missing import, at the first use, whose hint writes the import: `fs.read_file(…)` without `import "std:fs"`, and `claude.agent(…)` without `import "ai:claude"`. The name still resolves to what it names, so nothing more is reported about it. A file that imports the package under another name has no such fallback: beside `import "std:fs" as std_fs`, `fs` is an unknown name, whose hint names `std_fs`.
@@ -5015,7 +5015,7 @@ A name that is not dotted resolves to the first of these that has it:
 4. a package, plugin or std package the file imports, under its default or `as` name;
 5. the prelude (§14.2).
 
-- **No shadowing.** A local or a local definition never reuses a name of levels 1 to 4 that is visible where it is declared (§4.3, §5.6).
+- **Shadowing.** A local or a parameter never reuses a name of levels 1 and 2 in its proc or slot (§4.3). It may take a top-level name, a name the file imports or a prelude function's name, levels 3 to 5, and shadows it in its scope: there the name means the local, as a value, a callee and a dotted name's first segment, while a written type still reads the package or the import, and a primitive type's word the type. `afkd lint` warns at each read of the shadowed name in the same top-level proc or slot, its local procs included (`shadowed-name`, §16.4). A local definition reuses no name of levels 1 to 5 (§5.6).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` or the type `shared.Step` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
 - **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `afkd`, `fs`, `git`, `env`, `time`, `int`, `float`, `json`, `io`, `os`, `re`, `math`, `csv`, `net`, `path` or `str`, a type such as `afkd.Run` or `webhook.Request`, and a kind such as `service(daily)` or `claude.agent(…)`. A file that imports the package under another name gets no such fallback. `int` and `float` resolve so only before a `.`: a bare one is the prelude's conversion, imported or not.
@@ -6193,7 +6193,7 @@ match int.from_str(count) {
 - **`bool.parse_str` reads a flag as people write one.** After trimming, the whole string is one of `true`, `t`, `yes`, `y`, `on` and `1`, which are `true`, or `false`, `f`, `no`, `n`, `off` and `0`, which are `false`, in any ASCII case: `"True"`, `"tRue"`, `" ON\n"` and `"No"` all read. Any other text is `nil`: `""`, `"2"`, `"01"`, `"enabled"`, `"yes please"`, and full-width `"ｔｒｕｅ"`.
 - **`bool.parse_str` returns a `bool?`, not a result**, since a text that holds no flag has no reason worth giving. Its `nil` says no flag is there (§5.7). Read it with `??`, as in `bool.parse_str(s) ?? false`, or compare it with `nil`. `match` takes no `bool?`.
 - **`bool.to_str(b)` is the text `"#{b}"` gives**, `true` or `false`, and it is a value of type `proc(b: bool) -> str`, as `int.to_str` is one. `bool.from_str` and `bool.parse_str` are only called.
-- **A file that imports `std:bool` cannot also name a local, a parameter or a local definition `bool`** (§4.3, §5.6), as with `str` (§14.19). To keep that name, import the package `as` another name, `import "std:bool" as flag`.
+- **A local or a parameter named `bool` shadows `std:bool`** in a file that imports it (§4.3, §12.6), as with `str` (§14.19): in its scope `bool.…` reads the local, while `bool` where a type is written stays the type, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `bool` is still `"bool" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:bool" as flag`.
 
 | Text | `bool.from_str` | `bool.parse_str` |
 | --- | --- | --- |
@@ -6229,7 +6229,6 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - `bool is not imported in this file` (§12.5). Hint: `add import "std:bool" at the top of the file`.
 - `std namespace bool has no member "flag"`. Hint: `its members are from_str, to_str and parse_str`.
 - `bool.parse_str is a function`, for `bool.parse_str` read without a call. Hint: `call it: bool.parse_str(…)`.
-- `"bool" is already declared`, for a local or a parameter `bool` in a file that imports `std:bool` (§4.3).
 
 ### 14.10 `json`
 
@@ -6867,7 +6866,7 @@ main :: proc(args: list[str]) {
 - **`path.abs` joins `p` onto the current directory** (§17.3), as `path.join` does: the service's `work_dir`, the worktree inside `with git.worktree(…)`, or afkd's own working directory when the service sets none, made absolute as a command's is. So `path.abs("x")` is the `$(pwd)/x` a `$` line in the same place prints. An absolute `p` comes back as written, and a `..` in it is kept.
 - **`path.home` reads `HOME`**, or `USERPROFILE` on Windows, from the daemon's environment, as `env.get` reads it (§14.5). It is `nil` when the variable is unset or empty, and when its value is not UTF-8, as `os.which` gives `nil` for absence (§14.12).
 - **None of the six can fail**, so none returns an error and there is no `path.Error`. They open no node in the run tree.
-- **A file that imports `std:path` cannot also name a local, a parameter or a local definition `path`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "std:path" as paths`, and call `paths.join(…)`.
+- **A local or a parameter named `path` shadows `std:path`** in a file that imports it (§4.3, §12.6): in its scope `path.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `path` is still `"path" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:path" as paths`, and call `paths.join(…)`.
 
 ```afk
 import "std:path"
@@ -6889,7 +6888,6 @@ main :: proc(args: list[str]) {
 - `expected str, found str?`, for `s: str = path.home()`. Hint: `path.home() may be nil: give a fallback with path.home() ?? …, or copy it into a local and check that: x := path.home(), then if x != nil { … }`.
 - `std namespace path has no member "<name>"`. Hint: the member it is close to, `did you mean "home"?` for `path.hom`, or else `its members are join, base, dir, ext, abs and home`.
 - `path.home is a function`, for `path.home` read without a call. Hint: `call it: path.home(…)`.
-- `"path" is already declared`, for a local or a parameter named `path` in a file that imports `std:path`, with the note `the imported std package path is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
 - `unknown name "home"`, for a bare `home()`. Hint: `did you mean "path.home()"?`, with the file's `as` name for `std:path`. A bare `base`, `dir` or `ext` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "path.join()"?` in a file that imports `std:path` and not `std:str`, `did you mean "str.join()"?` in one that imports only `std:str`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither. A bare `abs(…)` hints `did you mean "path.abs()"?` in a file that imports `std:path` and not `std:math`, `did you mean "math.abs()"?` in one that imports only `std:math`, and `did you mean "math.abs()" or "path.abs()"?` in one that imports neither.
 - `path is not imported in this file` (§12.5).
 
@@ -6919,7 +6917,7 @@ main :: proc(args: list[str]) {
 - **`str.lower` and `str.upper` use Unicode's default case mapping**, with no locale's: `str.upper("straße")` is `"STRASSE"`, longer than what it was given, `str.lower("ΟΔΟΣ")` is `"οδος"` with a final sigma, and `str.lower("İ")` is `"i̇"`, an `i` and a combining dot.
 - **`str.sha256`** gives the checksum of the string's UTF-8 bytes (§14.13).
 - **None of the eleven can fail**, so none returns an error and there is no `str.Error`. They open no node in the run tree.
-- **A file that imports `std:str` cannot also name a local, a parameter or a local definition `str`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "std:str" as text`, and call `text.trim(…)`.
+- **A local or a parameter named `str` shadows `std:str`** in a file that imports it (§4.3, §12.6): in its scope `str.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `str` is still `"str" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:str" as text`, and call `text.trim(…)`.
 
 ```afk
 import "std:str"
@@ -6946,7 +6944,6 @@ main :: proc(args: list[str]) {
 - `expected int, found list[str]`, for `n: int = str.lines(s)`, with the note `local n is declared here (<file>:<line>)`.
 - `std namespace str has no member "<name>"`. Hint: the member it is close to, `did you mean "upper"?` for `str.uper`, or else `its members are split, join, lines, trim, replace, contains, starts_with, ends_with, lower, upper and sha256`.
 - `str.trim is a function`, for `str.trim` read without a call. Hint: `call it: str.trim(…)`.
-- `"str" is already declared`, for a local or a parameter named `str` in a file that imports `std:str`, with the note `the imported std package str is here (<file>:<line>)`. Hint: `a local cannot reuse a name from an enclosing block or the package; pick another name`.
 - `unknown name "split"`, for a bare `split(…)`. Hint: `did you mean "str.split()"?`, with the file's `as` name for `std:str`. A bare `lines`, `trim`, `starts_with`, `ends_with`, `lower` or `upper` reads the same, its hint naming it. A bare `join(…)` hints `did you mean "str.join()"?` in a file that imports `std:str` and not `std:path`, `did you mean "path.join()"?` in one that imports only `std:path`, and `did you mean "path.join()" or "str.join()"?` in one that imports neither; a bare `replace(…)` does the same with `std:re`, `did you mean "re.replace()" or "str.replace()"?`. A bare `sha256(…)` hints `did you mean "str.sha256()"?` (§14.13).
 - `expected a list, found str`, for a bare `contains(…)` given a string, such as `contains("abc", "b")`: a bare `contains` is the prelude's, which tests a list's items (§14.2). Hint: `did you mean "str.contains()"?`, with the file's `as` name for `std:str`, and in a file that does not import `std:str`, `did you mean "str.contains()"? add import "std:str" at the top of the file`.
 - `unknown name "str"`, for `str.trim(…)` in a file that imports `std:str` under another name. Hint: `this file imports "std:str" as text: write text.trim`.
@@ -6966,7 +6963,7 @@ main :: proc(args: list[str]) {
 - **`rnd.uuid_v4` is RFC 9562's version 4**: 122 random bits, its version digit `4` and its variant digit one of `8`, `9`, `a` or `b`, written as 36 lowercase characters in groups of 8, 4, 4, 4 and 12 hex digits, such as `9b2c4f1e-3a7d-4c58-8e21-6f0d4b7a1c93`.
 - **None runs at load** (§5.2): a random value is only known at run time, so a constant, a setting or a parameter's default that calls one is an error, and so is a proc it calls that reaches one.
 - **None returns an error**, and there is no `rnd.Error`: a source that cannot be read fails the run, `rnd.float: the random source failed: <why>`. They open no node in the run tree.
-- **A file that imports `std:rnd` cannot also name a local, a parameter or a local definition `rnd`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "std:rnd" as chance`, and call `chance.int(…)`.
+- **A local or a parameter named `rnd` shadows `std:rnd`** in a file that imports it (§4.3, §12.6): in its scope `rnd.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `rnd` is still `"rnd" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:rnd" as chance`, and call `chance.int(…)`.
 
 ```afk
 import "std:rnd"
@@ -7013,7 +7010,7 @@ main :: proc(args: list[str]) {
 - **`compose` calls nothing.** Its value carries `f` and `g` and nothing else, so it is no closure (§6.4). A call through it, `h(x)`, runs `f(x)`, then `g` on what `f` returned, each its own node. In the call graph, a call through a value of its type reaches what a call through `f` and through `g` reach (§6.3).
 - **The proc's failure is the caller's.** A `fail` in the proc, or a fault, fails the run as at a direct call (§4.13), with the proc's own reason.
 - **At load** (§5.2), each runs as in a run. Each call through the proc pays the load's steps as any call does, and a `fail` in it fails the load. A proc an `fn` function calls at load is written in the call: by its name, as an `fn.partial` of one or as an `fn.compose` of those, and it only computes. A proc value held in a constant, a local or a parameter is a call through a value, which a call at load refuses, and a std value such as `int.to_str` is not known at load (§6.4). `compose` calls nothing, so a constant may hold `fn.compose(build, ship)` whatever `build` does.
-- **A file that imports `std:fn` cannot also name a local, a parameter or a local definition `fn`** (§4.3, §5.6). To keep that name, import the package `as` another name, `import "std:fn" as each`. `fn` before a name at the top level is still the error that says a proc is declared with `::` (§1.6).
+- **A local or a parameter named `fn` shadows `std:fn`** in a file that imports it (§4.3, §12.6): in its scope `fn.…` reads the local, and `afkd lint` warns (`shadowed-name`) where the same proc or slot also reads the package. A local definition named `fn` is still `"fn" is already declared` (§5.6). To keep both names, import the package `as` another name, `import "std:fn" as each`. `fn` before a name at the top level is still the error that says a proc is declared with `::` (§1.6).
 
 ```afk
 import "std:fn"
@@ -7224,6 +7221,7 @@ A warning reports something that loads but is likely a mistake. It is an `afkd l
 | `pascal-case` | `<kind> "<name>" is PascalCase, not Ada_Case`, as in `struct "DeployTarget" is PascalCase, not Ada_Case`, with the hint `rename it to "Deploy_Target"` | §1.5 |
 | `too-many-positionals` | `` `<name>` takes <n> positional parameters, and at most 3 read at a call ``, at a proc's name or the name a proc type is the type of, and `a proc type takes <n> positional parameters, and at most 3 read at a call` for one with no name, with the hint `make the rest named-only with ~, or pass them as one struct` | §6.2, §6.4 |
 | `too-many-lines` | `` `<name>` is <n> lines long, and a proc reads best at 100 or fewer ``, at a proc's name or a slot's key, when its body holds more than 100 lines of code between its braces: a blank line and a line of nothing but a comment are not counted, a string counts as the line it opens on, and a proc declared inside another counts toward it and is held on its own, with the hint `split it into procs that each do one step` | §6.1, §10.3 |
+| `shadowed-name` | `<name> here is <what>, and a <role> of this <proc or slot> shadows it`, at each read of a name that means a top-level name of the package, an import or a prelude function, `<what>` being `a top-level name of this package`, `the imported package`, `the imported plugin`, `the std package` or `the prelude function`, where the same top-level proc or slot, its local procs included, declares a local, a loop variable or a parameter of that name: before it, after its block, inside a local proc, or as a written type's package. The note is `the <role> <name> is here (daemon.afk:5)` and the hint `rename the <role>, so <name> means one thing in this <proc or slot>` | §12.6 |
 | `sh-duplicates-std` | `this sh command duplicates <function>`, and `this exec command duplicates <function>` | §14.2 |
 | `sh-interpolation` | `sh pastes #{<expr>} into the command unquoted`, at each `#{…}` of a string literal an `sh` call's command is made of, the whole argument or joined by `+` (one under `??`, an `if` or a call is not read), and at the call for a `:=` local the command is made of the same way that is given one, with the note `<local> is given #{<expr>} here (daemon.afk:4)`, and the hint that writes the `$` line or `exec` list that runs the same, or names the safe form | §4.10, §14.2 |
 | `unknown-skill` | `skill "<name>" is not provided by an installed plugin` | §7.2 |

@@ -1,0 +1,23 @@
+// case: check
+// spec: 3.4, 3.5, 14.18
+// Where a file imports `std:path`, a local or a parameter named `path` shadows the std
+// package in its scope (§3.5), as `time` does beside `std:time`. A proc or slot that never
+// reads the package beside its own `path` warns of nothing, and another proc of the file
+// still reads the package. Importing it `as` another name keeps both names
+// (`path_under_as_frees_the_name`).
+import "afkd"; import "svc:manual"; import "std:path"
+
+copy :: proc(path: str) {
+  $ cp #{path} /srv/site/
+}
+
+base_of :: proc(p: str) -> str {
+  path.base(p)
+}
+
+archive :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    path := "logs/rapport — 日本.md"
+    $ echo #{path} #{base_of(path)}
+  }
+}

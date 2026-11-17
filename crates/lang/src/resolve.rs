@@ -120,9 +120,15 @@ const SCHEMA_HINT: &str =
 pub(crate) const INSTANCE_FIXED: &str =
     "an instance is fixed at load; copy the field into a local with :=";
 
-/// Why a name cannot be a local, parameter or loop variable (§7.2).
+/// Why a local, parameter or loop variable cannot take a name (§7.2).
+const BLOCK_SHADOW_HINT: &str =
+    "a local cannot reuse the name of a local, parameter or local definition around it; pick \
+     another name";
+
+/// Why a local definition cannot take a name (§4.4).
 const SHADOW_HINT: &str =
-    "a local cannot reuse a name from an enclosing block or the package; pick another name";
+    "a local definition cannot reuse a name around it, of the package or of an import; pick \
+     another name";
 
 /// What [`resolve`] needs besides the program.
 pub struct ResolveOptions<'a> {
@@ -508,6 +514,28 @@ struct Hidden<'p> {
     frames: Frames<'p, Local<'p>>,
 }
 
+/// A top-level proc or a slot written in place, the body the `shadowed-name` warning reads
+/// (§3.5, §18.3), with every local proc and local definition in it.
+struct Unit<'p> {
+    /// What the warning calls the body: `proc` or `slot`.
+    noun: &'static str,
+    /// The first local, parameter or loop variable of each name the body declares, in walk
+    /// order.
+    declared: HashMap<&'p str, (Span, Role)>,
+    /// Each name the body reads outside every local, by the start of the read, so one the
+    /// walk reaches twice counts once.
+    reads: BTreeMap<usize, OuterRead>,
+}
+
+/// A name read where it means something outside every local: a top-level name of the
+/// package, an import or a prelude function.
+struct OuterRead {
+    name: String,
+    span: Span,
+    /// What the name means there, as the warning says it.
+    what: &'static str,
+}
+
 /// What the code walk is in, for `self` and an unbound `run`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum In {
@@ -616,6 +644,9 @@ pub(crate) struct Resolver<'p, 'o> {
     captured: HashSet<(FileId, usize)>,
     /// The locals set aside by the local definitions being walked, innermost last.
     hidden: Vec<Hidden<'p>>,
+    /// The top-level proc or slot being walked, whose reads of a name one of its own locals
+    /// shadows are warned of once it is walked.
+    unit: Option<Unit<'p>>,
     /// The type each type argument spells, by file and the brackets' contents' span.
     type_args: HashMap<(FileId, Span), ast::Type>,
     /// The type parameters of the proc being walked (§8.7), which a type's name may name;
@@ -669,6 +700,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             uses: HashMap::new(),
             captured: HashSet::new(),
             hidden: Vec::new(),
+            unit: None,
             type_args: HashMap::new(),
             type_params: Vec::new(),
             hidden_type_params: Vec::new(),
@@ -1683,6 +1715,8 @@ impl<'p> Resolver<'p, '_> {
                 }
             }
             DeclValue::Proc(proc) => {
+                // Make a top-level proc a unit; a local proc joins the one around it.
+                let unit = self.enter_unit("proc");
                 // Its type parameters are read wherever its signature and body write a
                 // type (§8.7).
                 let vars = self.type_params_of(w.file, decl);
@@ -1709,6 +1743,9 @@ impl<'p> Resolver<'p, '_> {
                 w.frames.pop();
                 w.at = at;
                 self.type_params = outer;
+                if unit {
+                    self.leave_unit(w.file);
+                }
             }
             // Its type parameters are read wherever its fields write a type (§5.8).
             DeclValue::Struct(fields) => {
@@ -1848,8 +1885,12 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_type(file, one, used);
                 self.walk_type(file, other, used);
             }
-            TypeKind::Named(name) => self.check_type_name(file, name, used),
+            TypeKind::Named(name) => {
+                self.type_read(file, name);
+                self.check_type_name(file, name, used);
+            }
             TypeKind::Applied { name, args } => {
+                self.type_read(file, name);
                 self.check_type_name(file, name, used);
                 for arg in args {
                     self.walk_type(file, arg, used);
@@ -2220,6 +2261,7 @@ impl<'p> Resolver<'p, '_> {
                     w.at = In::Load;
                 }
                 SettingValue::Slot(slot) => {
+                    let unit = self.enter_unit("slot");
                     for ty in slot.params.iter().filter_map(|p| p.ty.as_ref()) {
                         self.walk_type(w.file, ty, TypeUse::Signature);
                     }
@@ -2231,6 +2273,9 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_block(w, &slot.body);
                     w.frames.pop();
                     w.at = In::Load;
+                    if unit {
+                        self.leave_unit(w.file);
+                    }
                 }
                 SettingValue::Body(body) => self.walk_body(w, body, None, slot_at, of),
             }
@@ -2358,7 +2403,10 @@ impl<'p> Resolver<'p, '_> {
         let other = folded
             .get(&Folded(name))
             .map(|&id| &self.locals[id].decl.name);
-        if let Some(note) = self.shadowed(w, name) {
+        let shadowed = self
+            .shadowed_in_proc(w, name)
+            .or_else(|| self.shadowed_outside(file, name));
+        if let Some(note) = shadowed {
             self.push(
                 file,
                 Diagnostic::error(ident.span, format!("\"{name}\" is already declared"))
@@ -2601,6 +2649,7 @@ impl<'p> Resolver<'p, '_> {
                 types,
                 fields,
             } => {
+                self.type_read(w.file, name);
                 self.check_type_name(w.file, name, TypeUse::Literal);
                 for ty in types {
                     self.walk_type(w.file, ty, TypeUse::Signature);
@@ -2703,7 +2752,8 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Resolves the name `name` at `span` in the walk, reporting it when it is `_` or
-    /// undefined (unless `enum_word`). Returns the target when it is a package, plugin
+    /// undefined (unless `enum_word`), and recording it for the unit being walked when it
+    /// means something outside every local. Returns the target when it is a package, plugin
     /// or std namespace, for the caller to judge; `None` for anything else.
     fn walk_root(
         &mut self,
@@ -2719,7 +2769,13 @@ impl<'p> Resolver<'p, '_> {
         if w.local(name).is_some() {
             return None;
         }
-        match self.lookup_at(w.file, name, span) {
+        let target = self.lookup_at(w.file, name, span);
+        // Leave out a bare word a schema may take, which it reads as its own word before a
+        // std package of that name (§4.3).
+        if let Some(target) = target.filter(|t| !enum_word || !matches!(t, Target::Std(_))) {
+            self.outer_read(name, span, target);
+        }
+        match target {
             Some(target @ (Target::Package(_) | Target::Plugin | Target::Std(_))) => Some(target),
             Some(_) => None,
             // A gone import's error covers it.
@@ -3021,9 +3077,9 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// A field chain, `a.b.c`: its root is resolved, and the member a package must have
-    /// is checked. A std namespace's, a plugin's and a value's members are the type
-    /// checker's.
+    /// A field chain, `a.b.c`: its root is resolved, and recorded for the unit being walked
+    /// when it is no local, and the member a package must have is checked. A std
+    /// namespace's, a plugin's and a value's members are the type checker's.
     fn walk_chain(&mut self, w: &mut Walk<'p>, expr: &'p Expr) {
         let (root, members) = flatten(expr);
         let ExprKind::Name(name) = &root.kind else {
@@ -3050,6 +3106,7 @@ impl<'p> Resolver<'p, '_> {
             self.unbound(w, root.span, name, called);
             return;
         };
+        self.outer_read(name, root.span, target);
         if let Target::Package(pkg) = target {
             let key = member_key(member);
             if !self.tables[pkg].contains_key(key.as_str()) {
@@ -3194,8 +3251,12 @@ impl<'p> Resolver<'p, '_> {
         });
     }
 
-    /// Declares `ident` in the innermost frame as a `role`, after the §2.4, §2.5 and
-    /// §7.2 checks. `_` binds nothing: it is legal only as a loop variable.
+    /// Declares `ident` in the innermost frame as a `role`, after the §2.4, §2.5 and §7.2
+    /// checks: no keyword or definition kind, and no name of a local, parameter, loop variable
+    /// or local definition around it. A prelude function's name, a top-level name of the
+    /// package and an imported name it may take, shadowing it in its scope (§3.5); the unit
+    /// being walked records it, for the `shadowed-name` warning. `_` binds nothing: it is
+    /// legal only as a loop variable.
     fn declare(&mut self, w: &mut Walk<'p>, ident: &'p Ident, role: Role) {
         let (file, name) = (w.file, ident.name.as_str());
         if name == "_" {
@@ -3215,7 +3276,7 @@ impl<'p> Resolver<'p, '_> {
             span: ident.span,
             role,
         };
-        if is_reserved_word(name) {
+        if is_reserved_word(name) && !is_shadowable_prelude_word(name) {
             // Bound all the same, so its uses do not report again.
             self.reserved(file, ident.span, name);
             w.frames.bind(local);
@@ -3245,12 +3306,12 @@ impl<'p> Resolver<'p, '_> {
             self.push(file, diag);
             return;
         }
-        if let Some(note) = self.shadowed(w, name) {
+        if let Some(note) = self.shadowed_in_proc(w, name) {
             self.push(
                 file,
                 Diagnostic::error(ident.span, format!("\"{name}\" is already declared"))
                     .note(note)
-                    .hint(SHADOW_HINT),
+                    .hint(BLOCK_SHADOW_HINT),
             );
         } else if let Some(other) = w.frames.first_folded(name) {
             let note = format!(
@@ -3260,40 +3321,129 @@ impl<'p> Resolver<'p, '_> {
             );
             self.push(file, case_only(ident.span, name, other.name, note));
         }
+        if let Some(unit) = &mut self.unit {
+            unit.declared.entry(name).or_insert((ident.span, role));
+        }
         w.frames.bind(local);
     }
 
-    /// The note naming what `name` would shadow (§7.2, §4.4), if anything: a visible
-    /// local, parameter or loop variable, a local definition in scope, a top-level name
-    /// of the package, or a name imported in the file.
-    fn shadowed(&self, w: &Walk<'p>, name: &str) -> Option<String> {
+    /// The note naming what `name` would reuse in the proc or slot being walked (§7.2, §4.4),
+    /// if anything: a visible local, parameter or loop variable, or a local definition in
+    /// scope.
+    fn shadowed_in_proc(&self, w: &Walk<'p>, name: &str) -> Option<String> {
         if let Some(local) = w.local(name) {
             let at = self.at(w.file, local.span);
             return Some(format!("the {} {name} is here {at}", local.role.noun()));
         }
-        if let Some(id) = self.local_def(name) {
-            let site = &self.locals[id];
-            let at = self.at(site.file, site.decl.name.span);
-            return Some(format!("the local definition {name} is here {at}"));
-        }
-        if let Some(top) = self.top(w.file, name) {
+        let id = self.local_def(name)?;
+        let site = &self.locals[id];
+        let at = self.at(site.file, site.decl.name.span);
+        Some(format!("the local definition {name} is here {at}"))
+    }
+
+    /// The note naming what `name` would reuse outside the proc or slot in `file` (§3.5,
+    /// §4.4), if anything: a top-level name of the package, or a name imported in the file.
+    /// A local definition reuses none of them; a local shadows them.
+    fn shadowed_outside(&self, file: FileId, name: &str) -> Option<String> {
+        if let Some(top) = self.top(file, name) {
             let at = self.at(top.file, top.span);
             return Some(format!("the top-level {name} is here {at}"));
         }
-        let names = &self.names[&w.file];
+        let names = &self.names[&file];
         if let Some(package) = names.packages.get(name) {
-            let at = self.at(w.file, package.span);
+            let at = self.at(file, package.span);
             return Some(format!("the imported package {name} is here {at}"));
         }
         if let Some(plugin) = names.plugins.get(name) {
-            let at = self.at(w.file, plugin.span);
+            let at = self.at(file, plugin.span);
             return Some(format!("the imported plugin {name} is here {at}"));
         }
         if let Some(span) = names.std.span_of(name) {
-            let at = self.at(w.file, span);
+            let at = self.at(file, span);
             return Some(format!("the imported std package {name} is here {at}"));
         }
         None
+    }
+
+    /// Starts a unit called `noun`, `proc` or `slot`, unless one is being walked: a local
+    /// proc is part of the unit it is declared in. Returns whether it started one, which its
+    /// caller then leaves.
+    fn enter_unit(&mut self, noun: &'static str) -> bool {
+        if self.unit.is_some() {
+            return false;
+        }
+        self.unit = Some(Unit {
+            noun,
+            declared: HashMap::new(),
+            reads: BTreeMap::new(),
+        });
+        true
+    }
+
+    /// Ends the unit being walked in `file`, and warns at each read in it of a name one of
+    /// its own locals, parameters or loop variables shadows (§3.5, §18.3).
+    fn leave_unit(&mut self, file: FileId) {
+        let Some(unit) = self.unit.take() else {
+            return;
+        };
+        for read in unit.reads.values() {
+            let Some(&(at, role)) = unit.declared.get(read.name.as_str()) else {
+                continue;
+            };
+            let (name, role, noun) = (&read.name, role.noun(), unit.noun);
+            let warning = Diagnostic::warning(
+                Lint::ShadowedName,
+                read.span,
+                format!(
+                    "{name} here is {}, and a {role} of this {noun} shadows it",
+                    read.what
+                ),
+            )
+            .note(format!("the {role} {name} is here {}", self.at(file, at)))
+            .hint(format!(
+                "rename the {role}, so {name} means one thing in this {noun}"
+            ));
+            self.push(file, warning);
+        }
+    }
+
+    /// Records `name`, read at `span` where it means `target`, for the unit being walked:
+    /// a top-level name of the package, an import or a prelude function. A local definition
+    /// and an import that failed are not recorded.
+    fn outer_read(&mut self, name: &str, span: Span, target: Target<'p>) {
+        if self.unit.is_none() {
+            return;
+        }
+        let what = match target {
+            Target::Decl { .. } if self.local_def(name).is_some() => return,
+            Target::Decl { .. } => "a top-level name of this package",
+            Target::Package(_) => "the imported package",
+            Target::Plugin => "the imported plugin",
+            Target::Std(_) => "the std package",
+            Target::Prelude(_) => "the prelude function",
+            Target::Unknown => return,
+        };
+        if let Some(unit) = &mut self.unit {
+            let read = || OuterRead {
+                name: name.to_owned(),
+                span,
+                what,
+            };
+            unit.reads.entry(span.start).or_insert_with(read);
+        }
+    }
+
+    /// Records the first segment of `name`, a written type of two or more segments in `file`,
+    /// as a read for the unit being walked when it names a package, a plugin or a std package:
+    /// a type never reads a local (§3.5), so it reads the import in a local's scope too.
+    fn type_read(&mut self, file: FileId, name: &QName) {
+        let [first, _, ..] = name.segments.as_slice() else {
+            return;
+        };
+        let target = self.lookup(file, &first.name);
+        if let Some(target @ (Target::Package(_) | Target::Plugin | Target::Std(_))) = target {
+            self.outer_read(&first.name, first.span, target);
+        }
     }
 
     /// Checks the kind of an agent's call, `K.agent(…)`, or a `service(K)` (§4.2, §9.1, §13,
@@ -3528,10 +3678,20 @@ fn type_noun(decl: &DeclValue) -> &'static str {
     }
 }
 
-/// Whether `name` is one of §2.5's reserved words, which nothing may declare.
+/// Whether `name` is one of §2.5's reserved words, which nothing may declare. A local, a
+/// loop variable or a parameter may still take a prelude function's name
+/// ([`is_shadowable_prelude_word`]).
 #[must_use]
 pub fn is_reserved_word(name: &str) -> bool {
     RESERVED.contains(&name)
+}
+
+/// Whether `name` is a prelude function's name a local, a loop variable or a parameter may
+/// take, shadowing the function in its scope (§2.5, §3.5). `sandbox` and `queue` are
+/// definition kinds too, read by their spelling, so they stay reserved for every name.
+fn is_shadowable_prelude_word(name: &str) -> bool {
+    let kinds = [DefKind::Sandbox, DefKind::Queue].map(DefKind::as_str);
+    PRELUDE.contains(&name) && !kinds.contains(&name)
 }
 
 /// §2.5's reserved words, in the spec's order.

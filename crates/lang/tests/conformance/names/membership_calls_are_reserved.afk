@@ -1,8 +1,8 @@
 // case: fail
 // spec: 2.4, 2.5, 7.2, 7.3
-// `has_key` and `contains` are prelude functions (§6.7), so no declaration,
-// parameter or local takes either name.
+// `has_key` and `contains` are prelude functions (§6.7), so no declaration takes either
+// name; a parameter or a local may, which shadows the function in its scope (§3.5).
 has_key :: 1 // error: "has_key" is a reserved word and cannot be a name // hint: pick another name
-check :: proc(contains: list[str]) { // error: "contains" is a reserved word and cannot be a name // hint: pick another name
-  has_key := "鍵 ✓" // error: "has_key" is a reserved word and cannot be a name // hint: pick another name
+check :: proc(contains: list[str]) {
+  has_key := "鍵 ✓"
 }

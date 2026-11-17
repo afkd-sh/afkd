@@ -260,8 +260,8 @@ impl Locals {
 }
 
 /// Where the builder is: the file and its package, and the locals, parameters and loop
-/// variables in scope. §7.2 forbids shadowing, so a name is a local or not wherever it
-/// is looked up.
+/// variables in scope. A local, a parameter or a loop variable shadows a top-level, imported
+/// or prelude name in its scope (§3.5), so a name is looked up here before the package's.
 struct Cx<'b> {
     file: FileId,
     /// The file's path, as the loader read it.
@@ -1602,7 +1602,7 @@ impl<'a> Builder<'a> {
             ast::StmtKind::Break => StmtKind::Break,
             ast::StmtKind::Continue => StmtKind::Continue,
             ast::StmtKind::Block(block) => StmtKind::Block(self.block(cx, block)),
-            ast::StmtKind::Expr(value) => match value.fail_call() {
+            ast::StmtKind::Expr(value) => match value.fail_call().filter(|_| cx.is_top("fail")) {
                 Some(reason) => StmtKind::Fail(reason.map(|reason| self.expr(cx, reason, VALUE))),
                 None => StmtKind::Expr(self.expr(cx, value, VALUE)),
             },
@@ -1803,7 +1803,10 @@ impl<'a> Builder<'a> {
             {
                 Expr::Value(self.load_call(cx, expr.span).unwrap_or_else(poisoned))
             }
-            ExprKind::Call { callee, args } => match (expr.fail_call(), built_result(expr)) {
+            ExprKind::Call { callee, args } => match (
+                expr.fail_call().filter(|_| cx.is_top("fail")),
+                built_result(expr),
+            ) {
                 (Some(reason), _) => {
                     Expr::Fail(reason.map(|reason| Box::new(self.expr(cx, reason, VALUE))))
                 }

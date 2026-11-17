@@ -789,9 +789,9 @@ import "queue"
        ^^^^^^^
   hint: rename the directory
 == resolve/reserved_name ==
-daemon.afk:2:3: error: "sh" is a reserved word and cannot be a name
-  sh := 1
-  ^^
+daemon.afk:2:3: error: "service" is a reserved word and cannot be a name
+  service := 1
+  ^^^^^^^
   hint: pick another name
 == resolve/a_global_type_declared ==
 daemon.afk:1:1: error: "result" is a global type and cannot be declared
@@ -1079,7 +1079,7 @@ daemon.afk:3:5: error: "path" is already declared
     path := "x"
     ^^^^
   note: the parameter path is here (daemon.afk:1)
-  hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+  hint: a local cannot reuse the name of a local, parameter or local definition around it; pick another name
 == resolve/unknown_kind ==
 daemon.afk:1:17: error: unknown service kind "manul"
 site :: service(manul) {
@@ -1126,7 +1126,7 @@ daemon.afk:2:3: error: "path" is already declared
   path :: proc() {
   ^^^^
   note: the parameter path is here (daemon.afk:1)
-  hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+  hint: a local definition cannot reuse a name around it, of the package or of an import; pick another name
 == resolve/local_definition_reads_a_local ==
 daemon.afk:2:25: error: parameter "name" cannot be read in a local definition
   GREETING :: "hello, #{name}"
@@ -3058,3 +3058,9 @@ daemon.afk:1:1: warning: `deploy` is 101 lines long, and a proc reads best at 10
 deploy :: proc(tag: str) {
 ^^^^^^
   hint: split it into procs that each do one step
+== warn/shadowed_name ==
+daemon.afk:4:11: warning: path here is the std package, and a loop variable of this proc shadows it
+  base := path.base(dir)
+          ^^^^
+  note: the loop variable path is here (daemon.afk:5)
+  hint: rename the loop variable, so path means one thing in this proc

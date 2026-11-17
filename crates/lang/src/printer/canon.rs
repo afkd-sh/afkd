@@ -1,12 +1,13 @@
 //! What `afkd fmt` settles in the tree before it prints: the import order, and the
 //! spellings lang-v2 leaves to it (§8.1, §2.6, §7.11, §4.3, §7.6). A default drops a type
 //! its value already gives, an identifier map key loses its quotes, an `sh("…")` assigned
-//! whole becomes the `$` value that runs the same command, a setting's list of one
+//! whole becomes the `$` value that runs the same command, where no local or parameter of
+//! its proc or slot is named `sh` (§3.5), a setting's list of one
 //! becomes its item, a struct field `x: x` becomes `x`, and a `return` that ends a proc's
 //! body becomes the value it returns, each only where the result reads back the same.
 //! Nothing between a `// fmt: off` and its `// fmt: on` is touched: it prints as written.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::mem;
 
@@ -14,9 +15,9 @@ use super::shape;
 use super::verbatim::{self, Markers};
 use crate::ast::{
     AssignOp, BinaryOp, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter,
-    ForStmt, Ident, IfStmt, ImportKind, Item, MapKey, MatchStmt, ParallelBody, Param, QName,
-    SettingValue, ShellLine, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type, TypeKind,
-    UnaryOp,
+    ForStmt, Ident, IfStmt, ImportKind, Item, MapKey, MatchStmt, ParallelBody, Param, Proc, QName,
+    SettingValue, ShellLine, Slot, Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type,
+    TypeKind, UnaryOp,
 };
 use crate::diag::Span;
 use crate::lexer::{is_identifier, reads_back_as_a_dollar_line, Keyword};
@@ -48,6 +49,7 @@ pub(super) fn apply(file: &mut File, markers: &Markers) -> Vec<Span> {
         consts,
         markers,
         dropped: RefCell::default(),
+        sh_bound: Cell::new(false),
     };
     let kept = canon.kept(&file.items, &file.end, item_trivia);
     for (item, _) in file.items.iter_mut().zip(kept).filter(|(_, kept)| !kept) {
@@ -63,6 +65,7 @@ pub(super) fn apply_settings(body: &mut Body, markers: &Markers) {
         consts: HashMap::new(),
         markers,
         dropped: RefCell::default(),
+        sh_bound: Cell::new(false),
     };
     canon.body(body);
 }
@@ -74,6 +77,9 @@ struct Canon<'m> {
     markers: &'m Markers,
     /// Where each `return` dropped so far was written.
     dropped: RefCell<Vec<Span>>,
+    /// Whether the proc or slot being settled binds `sh`, as a local or a parameter
+    /// anywhere in it, which may shadow the prelude's: its `sh("…")` calls then stay calls.
+    sh_bound: Cell<bool>,
 }
 
 impl Canon<'_> {
@@ -121,6 +127,7 @@ impl Canon<'_> {
                 }
             }
             DeclValue::Proc(proc) => {
+                let outer = self.bind_sh(proc_binds(proc, SH));
                 for param in &mut proc.params {
                     self.param(param);
                 }
@@ -130,6 +137,7 @@ impl Canon<'_> {
                 if proc.rets.len() == 1 {
                     self.drop_return(&mut proc.body);
                 }
+                self.sh_bound.set(outer);
             }
             DeclValue::Schema(decl) => {
                 let kept = self.kept(&decl.fields, &decl.end, |field| &field.trivia);
@@ -227,11 +235,28 @@ impl Canon<'_> {
                     self.expr(lo);
                     self.expr(hi);
                 }
-                SettingValue::Block(block) => self.block(block),
-                SettingValue::Slot(slot) => self.block(&mut slot.body),
+                SettingValue::Block(block) => {
+                    let outer = self.bind_sh(block_binds(block, SH));
+                    self.block(block);
+                    self.sh_bound.set(outer);
+                }
+                SettingValue::Slot(slot) => {
+                    let outer = self.bind_sh(slot_binds(slot, SH));
+                    self.block(&mut slot.body);
+                    self.sh_bound.set(outer);
+                }
                 SettingValue::Body(body) => self.body(body),
             }
         }
+    }
+
+    /// Marks `sh` bound for the proc or slot about to be settled when `binds` is set, or when
+    /// the one around it is marked already. Returns the mark before, for the caller to
+    /// restore once it is settled.
+    fn bind_sh(&self, binds: bool) -> bool {
+        let outer = self.sh_bound.get();
+        self.sh_bound.set(outer || binds);
+        outer
     }
 
     fn block(&self, block: &mut Block) {
@@ -281,7 +306,9 @@ impl Canon<'_> {
             StmtKind::Decl(decl) => self.decl(decl),
             StmtKind::Break | StmtKind::Continue | StmtKind::Shell(_) => {}
         }
-        dollar(stmt);
+        if !self.sh_bound.get() {
+            dollar(stmt);
+        }
     }
 
     fn if_stmt(&self, stmt: &mut IfStmt) {
@@ -468,6 +495,132 @@ fn item_trivia(item: &Item) -> &Trivia {
         Item::Decl(decl) => &decl.trivia,
         Item::Daemon(daemon) => &daemon.trivia,
     }
+}
+
+/// The prelude function [`dollar`] rewrites a call of.
+const SH: &str = "sh";
+
+/// Whether `proc` binds `name`: a parameter, or a local, loop variable or match binding in
+/// a default or anywhere in its body, the blocks of an `if`, `match` or `with` value and
+/// its local definitions included.
+fn proc_binds(proc: &Proc, name: &str) -> bool {
+    proc.params.iter().any(|param| {
+        param.name.name == name || param.default.as_ref().is_some_and(|d| expr_binds(d, name))
+    }) || block_binds(&proc.body, name)
+}
+
+/// Whether `slot` binds `name`, as [`proc_binds`] reads a proc.
+fn slot_binds(slot: &Slot, name: &str) -> bool {
+    slot.params.iter().any(|param| param.name.name == name) || block_binds(&slot.body, name)
+}
+
+/// Whether any statement of `block` binds `name`, as [`proc_binds`] reads a proc's body.
+fn block_binds(block: &Block, name: &str) -> bool {
+    block.stmts.iter().any(|stmt| stmt_binds(stmt, name))
+}
+
+/// Whether `stmt` binds `name`, itself or in its blocks, its expressions or the local
+/// definition it declares.
+fn stmt_binds(stmt: &Stmt, name: &str) -> bool {
+    let own = match &stmt.kind {
+        StmtKind::Let { name: bound, .. } => bound.name == name,
+        StmtKind::LetMany { names, .. } => names.iter().any(|bound| bound.name == name),
+        StmtKind::If(stmt) => if_binds(stmt, name),
+        StmtKind::Match(stmt) => match_binds(stmt, name),
+        StmtKind::For(stmt) => for_binds(stmt, name),
+        StmtKind::Parallel { body, .. } => match body {
+            ParallelBody::Block(block) => block_binds(block, name),
+            ParallelBody::For(stmt) => for_binds(stmt, name),
+        },
+        StmtKind::With { body, .. } | StmtKind::Block(body) => block_binds(body, name),
+        StmtKind::Decl(decl) => decl_binds(decl, name),
+        StmtKind::Assign { .. }
+        | StmtKind::AssignMany { .. }
+        | StmtKind::Return(_)
+        | StmtKind::Break
+        | StmtKind::Continue
+        | StmtKind::Shell(_)
+        | StmtKind::Expr(_) => false,
+    };
+    own || stmt.exprs().into_iter().any(|expr| expr_binds(expr, name))
+}
+
+/// Whether `expr` binds `name` in the blocks of an `if`, `match` or `with` value in it.
+fn expr_binds(expr: &Expr, name: &str) -> bool {
+    let own = match &expr.kind {
+        ExprKind::If(stmt) => if_binds(stmt, name),
+        ExprKind::Match(stmt) => match_binds(stmt, name),
+        ExprKind::With(with) => block_binds(&with.body, name),
+        _ => false,
+    };
+    own || expr
+        .subexprs()
+        .into_iter()
+        .any(|inner| expr_binds(inner, name))
+}
+
+/// Whether a block of an `if` chain binds `name`; its conditions are its statement's or
+/// value's expressions.
+fn if_binds(stmt: &IfStmt, name: &str) -> bool {
+    let mut at = stmt;
+    loop {
+        if block_binds(&at.then, name) {
+            return true;
+        }
+        match &at.else_ {
+            Some(Else::If(next)) => at = next,
+            Some(Else::Block(block)) => return block_binds(block, name),
+            None => return false,
+        }
+    }
+}
+
+/// Whether an arm of a `match` binds `name`, by its pattern or its statement.
+fn match_binds(stmt: &MatchStmt, name: &str) -> bool {
+    stmt.arms.iter().any(|arm| {
+        arm.pattern
+            .bindings()
+            .iter()
+            .any(|bound| bound.name == name)
+            || stmt_binds(&arm.body, name)
+    })
+}
+
+/// Whether a `for` binds `name`, as a loop variable or in its body.
+fn for_binds(stmt: &ForStmt, name: &str) -> bool {
+    stmt.head.binds.iter().any(|bound| bound.name == name) || block_binds(&stmt.body, name)
+}
+
+/// Whether local definition `decl` binds `name` in what [`Canon::decl`] settles of it.
+fn decl_binds(decl: &Decl, name: &str) -> bool {
+    match &decl.value {
+        DeclValue::Const(value) => expr_binds(value, name),
+        DeclValue::Def(def) => {
+            def.call
+                .as_deref()
+                .is_some_and(|call| expr_binds(call, name))
+                || def.body.as_ref().is_some_and(|body| body_binds(body, name))
+        }
+        DeclValue::Proc(proc) => proc_binds(proc, name),
+        DeclValue::Schema(decl) => decl
+            .fields
+            .iter()
+            .filter_map(|field| field.default.as_ref())
+            .any(|default| expr_binds(default, name)),
+        DeclValue::Instance(decl) => body_binds(&decl.body, name),
+        DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Alias(_) => false,
+    }
+}
+
+/// Whether a setting of `body` binds `name`, in a value, a slot or a nested body.
+fn body_binds(body: &Body, name: &str) -> bool {
+    body.settings.iter().any(|setting| match &setting.value {
+        SettingValue::Expr(value) => expr_binds(value, name),
+        SettingValue::Jitter { lo, hi, .. } => expr_binds(lo, name) || expr_binds(hi, name),
+        SettingValue::Block(block) => block_binds(block, name),
+        SettingValue::Slot(slot) => slot_binds(slot, name),
+        SettingValue::Body(body) => body_binds(body, name),
+    })
 }
 
 /// A type the source did not write, so it has no span.

@@ -2397,6 +2397,41 @@ fn sh_with_interpolation_stays_a_call() {
 }
 
 #[test]
+fn an_sh_call_through_a_local_named_sh_stays_a_call() {
+    // A proc that binds `sh` anywhere, as a parameter, a loop variable or a local in the
+    // block of an `if` value, keeps every `sh("…")` in it as written; one that binds none
+    // has its call become the `$` value.
+    let kept = r#"ship :: proc(sh: proc(cmd: str) -> str) {
+  out := sh("make check")
+  $ echo #{out}
+}
+
+tidy :: proc(cmds: list[str]) {
+  for sh in cmds {
+    $ echo #{sh}
+  }
+  r := sh("make lint")
+  _ = r
+}
+
+gate :: proc(ok: bool, runner: proc(cmd: str) -> str) -> str {
+  x := if ok {
+    sh := runner
+    out := sh("make check — 日本")
+    out
+  } else {
+    ""
+  }
+  x
+}
+"#;
+    let before =
+        format!("{kept}\nbuild :: proc() {{\n  out := sh(\"make check\")\n  _ = out\n}}\n");
+    let after = format!("{kept}\nbuild :: proc() {{\n  out := $ make check\n  _ = out\n}}\n");
+    assert_format(&before, &after);
+}
+
+#[test]
 fn sh_a_dollar_line_cannot_spell_stays_a_call() {
     let canonical = "ship :: proc() {
   sh(\"printf 'a\\nb'\")

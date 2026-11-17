@@ -17,8 +17,8 @@ use crate::agent::{self, AgentDecl};
 use crate::ast::{
     self, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind,
     FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MapEntry, MatchStmt, Member,
-    ParallelBody, PatternKind, Proc, QName, SettingValue, ShellLine, Stmt, StmtKind, StrLit,
-    StrPart, UnaryOp,
+    ParallelBody, PatternKind, Proc, QName, SettingValue, ShellLine, SlotParam, Stmt, StmtKind,
+    StrLit, StrPart, UnaryOp,
 };
 use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
@@ -1494,23 +1494,23 @@ impl<'a> Checker<'a> {
     /// §15.1: every slot of a service wrapped entirely in the same `sandbox(…)` or
     /// `env.vars(…)` belongs in the service's own setting.
     fn slot_wrap(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, body: &'a Body) {
-        let slots: Vec<&Block> = body
+        let slots: Vec<(&Block, &[SlotParam])> = body
             .settings
             .iter()
             .filter(|s| s.key.name.starts_with("on_"))
             .filter_map(|s| match &s.value {
-                SettingValue::Block(block) => Some(block),
-                SettingValue::Slot(slot) => Some(&slot.body),
+                SettingValue::Block(block) => Some((block, &[][..])),
+                SettingValue::Slot(slot) => Some((&slot.body, slot.params.as_slice())),
                 _ => None,
             })
             .collect();
         let wraps: Option<Vec<(&str, &Expr)>> = slots
             .iter()
-            .map(|block| match block.stmts.as_slice() {
+            .map(|(block, params)| match block.stmts.as_slice() {
                 [Stmt {
                     kind: StmtKind::With { scope, .. },
                     ..
-                }] => self.withable(sc.file, scope),
+                }] => self.withable(sc.file, scope, params),
                 _ => None,
             })
             .collect();
@@ -1567,7 +1567,8 @@ impl<'a> Checker<'a> {
         let Some((call, arg)) = self.queue_scope(sc.file, scope) else {
             return;
         };
-        // A slot parameter of the same name hides the lane; the walk reports that read.
+        // A slot parameter of the same name hides the lane, and the read is the parameter's,
+        // which the checker types.
         let (root, _) = flatten(arg);
         if let ExprKind::Name(name) = &root.kind {
             if params.iter().any(|p| p.name.name == *name) {
@@ -1617,8 +1618,15 @@ impl<'a> Checker<'a> {
         Some((call, &arg.value))
     }
 
-    /// `sandbox(…)` or `env.vars(…)`, the scope `expr` enters, if it is one of them.
-    fn withable(&self, file: FileId, expr: &'a Expr) -> Option<(&'static str, &'a Expr)> {
+    /// `sandbox(…)` or `env.vars(…)`, the scope `expr` enters, if it is one of them: not when
+    /// its root names one of `params`, the parameters of the slot it wraps, which shadows
+    /// the import in the slot (§3.5).
+    fn withable(
+        &self,
+        file: FileId,
+        expr: &'a Expr,
+        params: &[SlotParam],
+    ) -> Option<(&'static str, &'a Expr)> {
         let call = strip_parens(expr);
         let ExprKind::Call { callee, .. } = &call.kind else {
             return None;
@@ -1627,6 +1635,9 @@ impl<'a> Checker<'a> {
         let ExprKind::Name(name) = &root.kind else {
             return None;
         };
+        if params.iter().any(|p| p.name.name == *name) {
+            return None;
+        }
         match (self.lookup(file, name, root.span), members.as_slice()) {
             (Some(Target::Prelude("sandbox")), []) => Some(("sandbox", call)),
             (Some(Target::Std("env")), [(Member::Name(vars), _)]) if vars.name == "vars" => {
@@ -4122,7 +4133,14 @@ impl<'a> Checker<'a> {
             StmtKind::Return(_) => EndKind::Return,
             StmtKind::Break if breaks => EndKind::Break,
             StmtKind::Continue if breaks => EndKind::Continue,
-            StmtKind::Expr(value) if value.fail_call().is_some() => EndKind::Fail,
+            // Take a `fail(…)` as the prelude's only when it is typed `!`: a local named `fail`
+            // may hold another proc.
+            StmtKind::Expr(value)
+                if value.fail_call().is_some()
+                    && self.never_calls.contains(&(file, strip_parens(value).span)) =>
+            {
+                EndKind::Fail
+            }
             StmtKind::Expr(value) => {
                 let call = strip_parens(value);
                 match &call.kind {
@@ -6623,8 +6641,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The std function `callee` names, the prelude's by its name or a package's as
-    /// [`std_callee`](Self::std_callee) finds it; looked at only, nothing reported. A prelude
-    /// word is reserved (§2.5), so no local shadows it.
+    /// [`std_callee`](Self::std_callee) finds it; looked at only, nothing reported. Called
+    /// only at load, in a constant's or a setting's value or a parameter's default, where no
+    /// local is visible (§5.2, §8.1), so a prelude word is the prelude's.
     fn std_fn(&self, sc: &Scope<'a>, callee: &Expr) -> Option<StdFn> {
         if let ExprKind::Name(name) = &callee.kind {
             return match self.lookup(sc.file, name, callee.span) {

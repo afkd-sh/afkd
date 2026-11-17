@@ -1,0 +1,6 @@
+// case: check
+// spec: 3.4, 3.5, 14.8
+// Where a file imports `std:time`, a local named `time` shadows the std package in its
+// scope (§3.5), as `fs` does beside `std:fs`. Where it is not imported the name is free
+// (`std_names_are_free_names`).
+import "apps"

@@ -1,0 +1,26 @@
+// case: run
+// spec: 3.5, 7.2, 7.10
+// A loop variable named for an imported std package, a local named for a prelude function
+// and locals named `fail` and `sh` are the locals at run time: the loop runs over its own
+// list, `len` holds its number, and `fail(…)` and `sh(…)` call the proc each holds, so the
+// run goes on past them.
+import "afkd"; import "svc:manual"; import "std:path"
+
+note :: proc(line: str) {
+  $ echo note: #{line}
+}
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    for path in [ "logs/日本.md", "a b/ü.txt" ] {
+      $ echo #{path}
+    }
+    len := 2
+    $ echo len #{len}
+    fail := note
+    fail("not the prelude's — 失敗")
+    $ echo "still running"
+    sh := note
+    sh("echo not a shell")
+  }
+}
