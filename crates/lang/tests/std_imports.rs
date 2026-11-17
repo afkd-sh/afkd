@@ -616,6 +616,34 @@ fn the_spec_s_std_examples_are_conformance_cases() {
     }
 }
 
+#[test]
+fn the_spec_s_library_paragraph_names_every_std_package() {
+    // §14 opens with one paragraph that names each package of `afkd` and `std` with its
+    // import, so a package the collection gains reddens it until the paragraph names it.
+    let spec = include_str!("../../../docs/lang-v2.md");
+    let paragraph = spec
+        .split_once("## 14. Standard library\n\n")
+        .and_then(|(_, rest)| rest.split("\n\n").next())
+        .expect("lang-v2.md has a §14");
+    assert!(
+        paragraph.starts_with("The prelude is unqualified"),
+        "{paragraph}"
+    );
+    let missing: Vec<&str> = afkd_lang::collection::PACKAGES
+        .iter()
+        .filter(|package| package.kind.is_none())
+        .filter(|package| {
+            !paragraph.contains(&format!("`{}`", package.binds))
+                || !paragraph.contains(&format!("`import \"{}\"`", package.path))
+        })
+        .map(|package| package.path)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "lang-v2 §14's opening paragraph does not name {missing:?}"
+    );
+}
+
 /// A service that reads numbers out of text and writes one back with `std:int` and
 /// `std:float`, the file's std imports `imports` and the packages read off `int` and `float`.
 fn tally(imports: &str, int: &str, float: &str) -> String {
