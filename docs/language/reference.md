@@ -2522,7 +2522,12 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
 import "std:env"
 import "svc:fswatch"
 
-TOKEN     :: env.get("GH_TOKEN") ?? ""
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
+TOKEN     :: required_env("GH_TOKEN")
 DOC_PATHS :: [ "docs", "README.md" ]
 SITES     :: { blog: { dir: "/srv/blog" }, "web-ui": { dir: "/srv/web ui" } }
 
@@ -4623,8 +4628,13 @@ notes :: service(fswatch) {
 import "std:env"
 import "svc:webhook"
 
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
 deploy :: service(webhook) {
-  secret env.get("DEPLOY_HOOK_SECRET") ?? "0123456789abcdef0123456789abcdef"
+  secret required_env("DEPLOY_HOOK_SECRET")
   listen "127.0.0.1:8787"
 
   on_run proc(run, request) {
@@ -5132,7 +5142,12 @@ import "std:env"
 import "svc:interval"
 import "@local/helpdesk"
 
-ACCOUNT :: helpdesk.Account{ token: env.get("DESK_TOKEN") ?? "" }
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
+ACCOUNT :: helpdesk.Account{ token: required_env("DESK_TOKEN") }
 LOUD    :: [ helpdesk.Priority.urgent, helpdesk.Priority.high ]
 
 watch :: service(interval) {
@@ -5860,7 +5875,7 @@ bump_plugins :: service(manual) {
 | `env.get(name: str) -> str?` | the daemon's variable `name`; `nil` when it is unset, `""` when it is empty | yes |
 | `env.vars(vars: map[str, str]) -> afkd.Scope` | a withable: overlays `vars` on the child processes' environment for its block | no |
 
-- **`env.get` reads when it is evaluated.** In a constant, a setting or a parameter default, that is at load (§17.1); in code, when the line runs. A variable is never required at load: a config that needs one gives it a fallback with `??`, or checks it against `nil`.
+- **`env.get` reads when it is evaluated.** In a constant, a setting or a parameter default, that is at load (§17.1); in code, when the line runs. A variable is never required at load: a config that needs one gives it a fallback with `??`, checks it against `nil`, or, for a secret, reads it through a top-level proc whose `env.get(…) ?? fail(…)` fails the load when it is unset (§5.2).
 - **It reads the daemon's own environment only.** It never sees a service's `env` setting or an `env.vars` overlay: those are for child processes, which read them as `$NAME` (§17.4).
 - A value that is not Unicode text fails the run when code reads it. At load it reads as unset.
 - **`with env.vars(vars)`** overlays `vars` for the commands and agents of its block, an inner overlay winning over an outer one. Leaving the block removes it.
@@ -6761,7 +6776,8 @@ Ticket :: struct { id: int, title: str }
 Ticket_Page :: struct { items: list[Ticket] }
 
 main :: proc(args: list[str]) {
-  auth := { authorization: "Bearer #{env.get("ACME_TOKEN") ?? ""}", accept: "application/json" }
+  token := env.get("ACME_TOKEN") ?? fail("ACME_TOKEN is unset")
+  auth := { authorization: "Bearer #{token}", accept: "application/json" }
   tickets: list[Ticket] = [ ]
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
     .ok(found) => {
@@ -7085,7 +7101,7 @@ import "std:env"
 daemon {
   runs_dir "/srv/afkd/runs"
   listen   "0.0.0.0:8788"
-  password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
+  password env.get("AFKD_PASSWORD")
 }
 ```
 

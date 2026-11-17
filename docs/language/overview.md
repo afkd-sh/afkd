@@ -2052,8 +2052,13 @@ import "std:env"
 import "svc:fswatch"
 import "svc:webhook"
 
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
 push_hook :: service(webhook) {
-  secret env.get("PUSH_HOOK_SECRET") ?? "8d1f4c2e9b7a4e05a3c6d2f1b0e9c8a7"
+  secret required_env("PUSH_HOOK_SECRET")
 
   work_dir "/srv/app"
 
@@ -2219,8 +2224,13 @@ import "svc:webhook"
 
 HOOKS :: "127.0.0.1:9000"
 
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
 deploy :: service(webhook) {
-  secret env.get("DEPLOY_HOOK_SECRET") ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
+  secret required_env("DEPLOY_HOOK_SECRET")
   listen HOOKS
 
   work_dir "/srv/app"
@@ -2235,7 +2245,7 @@ deploy :: service(webhook) {
 }
 
 rebuild :: service(webhook) {
-  secret env.get("REBUILD_HOOK_SECRET") ?? "b6e02d9f41c873a5e7f0c2d4196a8b3e5d7c"
+  secret required_env("REBUILD_HOOK_SECRET")
   listen HOOKS
 
   work_dir "/srv/app"
@@ -2282,10 +2292,15 @@ A tracker's trigger kinds come from a plugin, not from the binary: the plugin po
 import "std:env"
 import "@acme/kanban"
 
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
 triage :: service(kanban) {
   board     "Engineering"
-  api_key   env.get("KANBAN_API_KEY") ?? "REPLACE_ME"
-  token     env.get("KANBAN_TOKEN") ?? "REPLACE_ME"
+  api_key   required_env("KANBAN_API_KEY")
+  token     required_env("KANBAN_TOKEN")
   pick_from "Inbox"
 
   work_dir "/srv/app"

@@ -1,4 +1,4 @@
 // ~/.config/afkd/plugins/@examples/web_ui.afk
 port  8080
 theme dark
-token env.get("WEB_UI_TOKEN") ?? "REPLACE_ME"
+token "REPLACE_ME"

@@ -9180,8 +9180,15 @@ fn a_negative_http_timeout_fails_the_run() {
     assert_eq!(h.http.seen()[0].0.timeout, Duration::ZERO);
 }
 
-/// The §14.10 example, run with `catalog` as the answer of its `$` value.
+/// The key the §14.10 example reads from `CATALOG_KEY`.
+const CATALOG_KEY: &str = "ck_7f3a9e1b5d2c";
+
+/// The §14.10 example, run with `catalog` as the answer of its `$` value and
+/// [`CATALOG_KEY`] in the daemon's environment.
 fn json_example(catalog: &str) -> Harness {
+    // The example fails its run when the key is unset, as a machine without it does. Only
+    // this helper sets the variable, always to the same value, and never removes it.
+    std::env::set_var("CATALOG_KEY", CATALOG_KEY);
     let h = Harness::case(include_str!(
         "../../../lang/tests/conformance/calls/json_spec_example.afk"
     ));
@@ -9219,6 +9226,10 @@ fn the_json_example_loops_over_the_ids() {
     let fetch = format!("{:?}", h.commands.shells()[0].req.cmd);
     assert!(
         fetch.contains("'https://catalog.example.com/api/rows?missing=true&limit=50'"),
+        "{fetch}"
+    );
+    assert!(
+        fetch.contains(&format!("'Authorization: Bearer {CATALOG_KEY}'")),
         "{fetch}"
     );
 

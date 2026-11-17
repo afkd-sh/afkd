@@ -246,10 +246,17 @@ welcome :: service(interval) {
 // }
 
 // ---- webhook: an authenticated inbound request ------------------------------
-// Runs when a request for its secret URL arrives. Keep the secret long and random.
+// Runs when a request for its secret URL arrives. Keep the secret long and random, in
+// the daemon's environment: `required_env` fails the load when it is unset, so no
+// fallback stands in for it.
+// /// Reads the environment variable `name`, failing when it is unset.
+// required_env :: proc(name: str) -> str {
+//   env.get(name) ?? fail("#{name} is unset")
+// }
+//
 // deploy_hook :: service(webhook) {
-//   secret env.get("DEPLOY_HOOK_SECRET") ?? "REPLACE_ME" // embedded in the URL
-//   listen "127.0.0.1:8787"                               // default: 127.0.0.1:8787
+//   secret required_env("DEPLOY_HOOK_SECRET") // embedded in the URL
+//   listen "127.0.0.1:8787"                    // default: 127.0.0.1:8787
 //
 //   work_dir "/REPLACE_ME/project"
 //
@@ -273,10 +280,12 @@ welcome :: service(interval) {
 // DAEMON - where runs are kept and where `afkd top` may attach over TCP.
 // ===========================================================================
 // daemon {
-//   runs_dir "/REPLACE_ME/afkd-runs"                    // default: ~/.local/state/afkd/runs
-//   listen   "127.0.0.1:8788"                           // default: no TCP endpoint
-//   password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"   // required with `listen`; nil binds unauthenticated
+//   runs_dir "/REPLACE_ME/afkd-runs"  // default: ~/.local/state/afkd/runs
+//   listen   "127.0.0.1:8788"         // default: no TCP endpoint
+//   password env.get("AFKD_PASSWORD") // required with `listen`
 // }
 //
-// The dashboard client reads no file of its own: `afkd @host top` attaches to a daemon
-// that listens, and asks for its password.
+// An unset `AFKD_PASSWORD` fails the load, so no fallback stands in for the password,
+// and `password nil` binds unauthenticated, which `afkd lint` reports. The dashboard
+// client reads no file of its own: `afkd @host top` attaches to a daemon that listens,
+// and asks for its password.

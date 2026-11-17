@@ -500,7 +500,7 @@ fn a_conf_pack_imported_under_as_keeps_its_identity() {
 fn companion_config_files_load() {
     let dir = tree(&[
         ("daemon.afk", ""),
-        // §16.4's example.
+        // A companion's config file that reads its token from the environment.
         (
             "plugins/@examples/web_ui.afk",
             "// ~/.config/afkd/plugins/@examples/web_ui.afk\nport  8080\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",

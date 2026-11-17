@@ -7,7 +7,6 @@ import "svc:manual"
 import "ai:claude"
 
 BASE :: "https://catalog.example.com/api/rows"
-KEY :: env.get("CATALOG_KEY") ?? ""
 
 Row :: struct { id: str, key: str? }
 
@@ -17,7 +16,8 @@ researcher :: claude.agent()
 
 catalog :: service(manual) {
   on_run proc(run) {
-    auth := "Authorization: Bearer #{KEY}"
+    key := env.get("CATALOG_KEY") ?? fail("CATALOG_KEY is unset")
+    auth := "Authorization: Bearer #{key}"
     url := "#{BASE}?missing=true&limit=50"
     page_ran := $ curl -fsS -H #{auth} #{url}
     page := match page_ran {

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use afkd_lang::fence::{
     self, answer_check, answer_tokenize, build_tree, check, doc_example, format_block,
     frame_definitions, frame_imports, stand_ins, Found, Frame, Input, Plugins, Shape, StandIn,
-    COMPANION, DOC_HOME, ENTRY_FILE,
+    COMPANION, DOC_HOME, DOC_SECRETS, ENTRY_FILE,
 };
 use afkd_lang::{needs_std_import, Diagnostic, FormatError, PluginShape, Schemas, Severity, Span};
 use serde_json::Value;
@@ -398,7 +398,7 @@ fn every_finding_of_one_file_shares_its_one_source() {
 }
 
 #[test]
-fn env_home_reads_the_doc_home_and_nothing_else_is_set() {
+fn env_reads_the_doc_home_and_the_doc_secrets_and_leaves_any_other_name_unset() {
     // Unset, `HOME` falls back to a relative path, which `work_dir` refuses.
     let home = "import \"afkd\"\nimport \"std:env\"\nimport \"svc:manual\"\n\n\
                 HOME :: env.get(\"HOME\") ?? \".\"\n\n\
@@ -407,6 +407,54 @@ fn env_home_reads_the_doc_home_and_nothing_else_is_set() {
     assert!(found.is_empty(), "{}", rendered(&found));
     let other = home.replace("env.get(\"HOME\")", "env.get(\"AFKD_DOC_UNSET\")");
     assert!(!errors_of(&block(Shape::Complete, &other)).is_empty());
+}
+
+#[test]
+fn a_doc_secret_is_set_and_an_unset_one_fails_the_load_naming_it() {
+    // The docs read a secret through a proc that fails the load when it is unset, and the
+    // daemon's password bare, which its key refuses as nil. A check sets every secret the
+    // docs read, to a value long enough that a webhook takes it without a warning.
+    let hook = |name: &str| {
+        format!(
+            "import \"afkd\"\nimport \"std:env\"\nimport \"svc:webhook\"\n\n\
+             /// Reads the environment variable `name`, failing when it is unset.\n\
+             required_env :: proc(name: str) -> str {{\n  env.get(name) ?? fail(\"#{{name}} is unset\")\n}}\n\n\
+             hook :: service(webhook) {{\n  secret required_env(\"{name}\")\n\n  \
+             on_run proc(run: afkd.Run, request: webhook.Request) {{ }}\n}}\n"
+        )
+    };
+    let daemon = |name: &str| {
+        format!(
+            "import \"std:env\"\n\n\
+             daemon {{\n  listen   \"127.0.0.1:8788\"\n  password env.get(\"{name}\")\n}}\n"
+        )
+    };
+    assert!(DOC_SECRETS.contains(&"AFKD_PASSWORD"), "{DOC_SECRETS:?}");
+    for name in DOC_SECRETS.iter().filter(|name| **name != "AFKD_PASSWORD") {
+        let found = block(Shape::Complete, &hook(name));
+        assert!(found.is_empty(), "{name}: {}", rendered(&found));
+    }
+    let found = block(Shape::Complete, &daemon("AFKD_PASSWORD"));
+    assert!(found.is_empty(), "{}", rendered(&found));
+
+    let unset = block(Shape::Complete, &hook("AFKD_DOC_UNSET_SECRET"));
+    let errors = errors_of(&unset);
+    assert_eq!(errors.len(), 1, "{}", rendered(&unset));
+    assert_eq!(
+        errors[0].diagnostic.message,
+        "required_env() failed at load: AFKD_DOC_UNSET_SECRET is unset",
+        "{}",
+        rendered(&unset)
+    );
+    let unset = block(Shape::Complete, &daemon("AFKD_DOC_UNSET_PASSWORD"));
+    let errors = errors_of(&unset);
+    assert_eq!(errors.len(), 1, "{}", rendered(&unset));
+    assert_eq!(
+        errors[0].diagnostic.message,
+        "password is nil: AFKD_DOC_UNSET_PASSWORD is unset",
+        "{}",
+        rendered(&unset)
+    );
 }
 
 #[test]

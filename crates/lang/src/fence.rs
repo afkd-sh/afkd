@@ -39,8 +39,31 @@ pub const COMPANION: &str = "@examples/web_ui";
 /// The value a doc writes for every credential: a doc never needs a real secret.
 pub const PLACEHOLDER: &str = "REPLACE_ME";
 
-/// What `env.get("HOME")` reads in a check; every other name is unset, as on a reader's machine.
+/// What `env.get("HOME")` reads in a check. Every other name is unset, as on a reader's
+/// machine, except the [`DOC_SECRETS`], which a machine that runs the examples sets.
 pub const DOC_HOME: &str = "/home/you";
+
+/// The secrets the docs' examples read at load, sorted. An example fails the load when a
+/// secret it reads is unset, so a check sets each to [`DOC_SECRET`], as the machine that runs
+/// the example does.
+pub const DOC_SECRETS: &[&str] = &[
+    "AFKD_PASSWORD",
+    "DEPLOY_HOOK_SECRET",
+    "DESK_TOKEN",
+    "GH_TOKEN",
+    "KANBAN_API_KEY",
+    "KANBAN_TOKEN",
+    "PUBLISH_SECRET",
+    "PUSH_HOOK_SECRET",
+    "REBUILD_HOOK_SECRET",
+    "TELEGRAM_BOT_TOKEN",
+    "TRELLO_API_KEY",
+    "TRELLO_TOKEN",
+];
+
+/// What each of the [`DOC_SECRETS`] reads in a check: 32 characters, the length a webhook
+/// secret needs to load without a warning.
+pub const DOC_SECRET: &str = "0123456789abcdef0123456789abcdef";
 
 /// What `os.hostname()` gives a proc a constant calls at load in a check, so a doc, the
 /// site's checker and a conformance case load the same values on every machine.
@@ -350,7 +373,8 @@ impl Found {
 
 /// Checks `input` against `plugins`, as `afkd validate` would with them installed (up to
 /// what this crate holds; see the module doc): every error and warning, in order of file
-/// and then position. `env.get("HOME")` reads [`DOC_HOME`].
+/// and then position. `env.get("HOME")` reads [`DOC_HOME`], each of the [`DOC_SECRETS`]
+/// reads [`DOC_SECRET`], and every other name is unset.
 #[must_use]
 pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let (shape, source) = match input {
@@ -404,10 +428,14 @@ fn outside(diagnostic: &Diagnostic) -> Diagnostic {
     mapped
 }
 
-/// What a [`check`] reads from the environment: [`DOC_HOME`] for `HOME`, and every other
-/// name unset.
+/// What a [`check`] reads from the environment: [`DOC_HOME`] for `HOME`, [`DOC_SECRET`] for
+/// each of the [`DOC_SECRETS`], and every other name unset.
 fn doc_env(name: &str) -> Option<String> {
-    (name == "HOME").then(|| DOC_HOME.to_owned())
+    if name == "HOME" {
+        Some(DOC_HOME.to_owned())
+    } else {
+        DOC_SECRETS.contains(&name).then(|| DOC_SECRET.to_owned())
+    }
 }
 
 /// What a [`check`] gives for the machine's name: [`DOC_HOSTNAME`].

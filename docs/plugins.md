@@ -1374,7 +1374,12 @@ a deploy chat, marks it seen, answers it, deploys and edits its answer:
 import "std:env"
 import "@afkd/telegram"
 
-BOT_TOKEN :: env.get("TELEGRAM_BOT_TOKEN") ?? ""
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
+BOT_TOKEN :: required_env("TELEGRAM_BOT_TOKEN")
 
 deploys :: service(telegram) {
   token    BOT_TOKEN

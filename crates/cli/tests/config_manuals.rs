@@ -38,7 +38,9 @@
 //!    it is what an operator runs. The shapes, the frames, the stand-in plugins and the fence
 //!    scanner live in `afkd_lang::fence`, which the site's in-browser checker runs too, so
 //!    the in-process check of the same fences ([`fence::check`]) is held to the same
-//!    corpus here: what the browser shows a reader is what this test accepts.
+//!    corpus here: what the browser shows a reader is what this test accepts. Both set each
+//!    of [`DOC_SECRETS`] to [`DOC_SECRET`]: a fence that reads a secret at load fails the
+//!    load without it, as it does on a machine that lacks the secret.
 //!    **Every such fence is also in `afkd fmt`'s style**, and so is every
 //!    ```` ```afk fragment ```` one: its text is exactly what [`fence::format_block`] prints
 //!    for it, formatted inside the frame its shape is checked in with only its own lines
@@ -72,6 +74,12 @@
 //! the gallery a reader copies from, so a name defined further down is what a reader —
 //! and a model — meets first.
 //!
+//! A seventh keeps secrets honest: **no page or example gives a secret a literal
+//! fallback**. No line of a published page under `docs/`, `README.md`, `llms.txt`, an
+//! `.afk` file under `examples/` or the seeded template, comments included, reads a
+//! secret's variable as `env.get("NAME") ?? "…"`: each reads it so that an unset variable
+//! fails the load, naming it.
+//!
 //! The inventory is read **live** off the v2 schemas in `afkd_lang::schema`, so a key a
 //! schema gains reddens here until both manuals name it. What the schemas do not hold is
 //! listed by hand, each row naming its source: the language pages' §2.5 reserved words, each
@@ -84,7 +92,7 @@ use std::time::Duration;
 
 use afkd_lang::fence::{
     self, define_before_use, frame_definitions, stand_ins, tree_path_fault, Frame, Shape,
-    ENTRY_FILE, PLACEHOLDER,
+    DOC_SECRET, DOC_SECRETS, ENTRY_FILE, PLACEHOLDER,
 };
 use afkd_lang::schema::{self, ValueType};
 use afkd_lang::FormatError;
@@ -1015,7 +1023,8 @@ fn snippet_failure(at: &str, shape: Shape, block: &str, text: &str, output: &str
 }
 
 /// Writes `files` (config-dir-relative path, text) under a fresh `$HOME` with
-/// [`seed_v2_plugins`]' plugins installed, and runs `afkd validate` there: whether it exited
+/// [`seed_v2_plugins`]' plugins installed, and runs `afkd validate` there with each of
+/// [`DOC_SECRETS`] set to [`DOC_SECRET`], as [`fence::check`] reads them: whether it exited
 /// 0, and everything it printed. Exit 0 is the criterion; warnings are tolerated.
 fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
     let home = tempfile::TempDir::new().expect("tempdir");
@@ -1029,7 +1038,8 @@ fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
         daemon_afk(home.path()).is_file(),
         "every check writes the entry file, or `validate` would load nothing"
     );
-    let out = run_subcommand(home.path(), "validate");
+    let secrets: Vec<(&str, &str)> = DOC_SECRETS.iter().map(|name| (*name, DOC_SECRET)).collect();
+    let out = run_subcommand_with_env(home.path(), "validate", &secrets);
     let combined = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -4110,6 +4120,179 @@ fn home_paths(line: &str) -> Vec<String> {
                 .collect()
         })
         .collect()
+}
+
+/// The words that make an environment variable a secret: a name one of whose `_`-separated
+/// words is one of these, such as `DEPLOY_HOOK_SECRET` or `LAB_PW`, holds a credential.
+const SECRET_NAME_WORDS: &[&str] = &["SECRET", "TOKEN", "PASSWORD", "PASSWD", "KEY", "PW"];
+
+/// The secret `line` reads from the environment with a literal fallback, if it reads one:
+/// the `NAME` of an `env.get("NAME") ?? "…"` whose name is a secret's by
+/// [`SECRET_NAME_WORDS`].
+fn literal_secret_fallback(line: &str) -> Option<&str> {
+    const READ: &str = "env.get(\"";
+    line.match_indices(READ).find_map(|(at, _)| {
+        let (name, rest) = line[at + READ.len()..].split_once("\")")?;
+        let literal = rest
+            .trim_start()
+            .strip_prefix("??")?
+            .trim_start()
+            .starts_with('"');
+        let secret = name
+            .split('_')
+            .any(|word| SECRET_NAME_WORDS.contains(&word));
+        (literal && secret).then_some(name)
+    })
+}
+
+/// Whether the secret sweep reads `rel`, a path under the repo root: a published page
+/// (`docs/`, `README.md`, `llms.txt`), an example file or the seeded template.
+fn shows_a_reader_config(rel: &str) -> bool {
+    let extension = Path::new(rel).extension().and_then(|ext| ext.to_str());
+    (rel.starts_with("docs/") && extension == Some("md"))
+        || (rel.starts_with("examples/") && extension == Some("afk"))
+        || [
+            "README.md",
+            "llms.txt",
+            "crates/app/assets/default-config.afk",
+        ]
+        .contains(&rel)
+}
+
+#[test]
+fn a_secret_fallback_is_found_by_its_name_and_its_literal() {
+    let hits = [
+        (
+            "secret env.get(\"DEPLOY_HOOK_SECRET\") ?? \"3f7c\"",
+            "DEPLOY_HOOK_SECRET",
+        ),
+        (
+            "ACCOUNT :: x.Account{ token: env.get(\"DESK_TOKEN\") ?? \"\" }",
+            "DESK_TOKEN",
+        ),
+        (
+            "lab := afkd.connect(\"lab\", password=env.get(\"LAB_PW\") ?? \"s3cret — 秘密\")",
+            "LAB_PW",
+        ),
+        (
+            "`HOME ?? \"\"`, then `env.get(\"GH_TOKEN\")??\"x\"`",
+            "GH_TOKEN",
+        ),
+    ];
+    for (line, name) in hits {
+        assert_eq!(literal_secret_fallback(line), Some(name), "{line}");
+    }
+    let misses = [
+        "HOME :: env.get(\"HOME\") ?? \"/root\"",
+        "token: env.get(\"DESK_TOKEN\") ?? fail(\"DESK_TOKEN is unset\")",
+        "password env.get(\"AFKD_PASSWORD\") ?? nil",
+        "secret required_env(\"DEPLOY_HOOK_SECRET\")",
+        "hook := env.get(\"HOOK_API\") ?? \"dev-hook\"",
+        "layout := env.get(\"KEYBOARD\") ?? \"x\"",
+        "TOKEN :: env.get(\"GH_TOKEN\")",
+    ];
+    for line in misses {
+        assert_eq!(literal_secret_fallback(line), None, "{line}");
+    }
+}
+
+#[test]
+fn no_page_or_example_gives_a_secret_a_literal_fallback() {
+    // A webhook's secret is the hook's only credential, and a token, a key or a password is
+    // one too. An example that falls back to a literal when the variable is unset teaches a
+    // config that loads, and serves, with a secret anyone can read. So each reads it to fail
+    // the load when it is unset, naming the variable. Comments count: the seeded template's
+    // examples are commented out, and a reader uncomments them.
+    let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
+    let mut read = BTreeSet::new();
+    let mut offenders = Vec::new();
+    for path in sweepable_tree(&root) {
+        let rel = path
+            .strip_prefix(&root)
+            .expect("a swept path is under the root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !shows_a_reader_config(&rel) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        for (idx, line) in text.lines().enumerate() {
+            if let Some(name) = literal_secret_fallback(line) {
+                offenders.push(format!("{rel}:{}: {name}: {}", idx + 1, line.trim()));
+            }
+        }
+        read.insert(rel);
+    }
+    for must in [
+        "llms.txt",
+        "docs/lang-v2.md",
+        "crates/app/assets/default-config.afk",
+    ] {
+        assert!(read.contains(must), "the sweep never read {must}");
+    }
+    assert!(
+        read.iter().any(|rel| rel.starts_with("examples/gallery/")),
+        "the sweep read no gallery lesson"
+    );
+    assert!(
+        offenders.is_empty(),
+        "{} secret read(s) fall back to a literal; read each through a proc whose \
+         `env.get(…) ?? fail(\"… is unset\")` fails the load:\n  {}",
+        offenders.len(),
+        offenders.join("\n  ")
+    );
+}
+
+/// Every secret `body` reads at load the way the docs write one: the `NAME` of each
+/// `required_env("NAME")`, and of a `password env.get("NAME")`, which the key itself
+/// refuses as nil when the variable is unset.
+fn secrets_read_at_load(body: &str) -> Vec<&str> {
+    const CALL: &str = "required_env(\"";
+    const READ: &str = "env.get(\"";
+    let mut names = Vec::new();
+    for line in body.lines() {
+        names.extend(
+            line.match_indices(CALL)
+                .filter_map(|(at, _)| line[at + CALL.len()..].split_once('"'))
+                .map(|(name, _)| name),
+        );
+        let password = line
+            .trim_start()
+            .strip_prefix("password")
+            .and_then(|rest| rest.trim_start().strip_prefix(READ))
+            .and_then(|rest| rest.split_once('"'));
+        names.extend(password.map(|(name, _)| name));
+    }
+    names
+}
+
+#[test]
+fn the_doc_secrets_are_the_secrets_the_docs_read_at_load() {
+    // Both oracles of the snippet gate set each of `DOC_SECRETS`, so a fence that reads a
+    // secret at load loads in the check. The list holds exactly the names the fences read:
+    // a name the docs stop reading leaves it, and a name they start reading joins it.
+    let mut read = BTreeSet::new();
+    for (page, doc, _) in SNIPPET_PAGES {
+        for snippet in conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}")) {
+            read.extend(
+                secrets_read_at_load(&snippet.body)
+                    .into_iter()
+                    .map(str::to_owned),
+            );
+        }
+    }
+    let listed: BTreeSet<String> = DOC_SECRETS.iter().map(|name| (*name).to_owned()).collect();
+    assert_eq!(
+        read, listed,
+        "DOC_SECRETS must name exactly the secrets the snippet pages read at load"
+    );
+    assert_eq!(
+        secrets_read_at_load(
+            "  secret   required_env(\"A_SECRET\")\n  password  env.get(\"B_PW\")\n\
+             password := env.get(\"C_PW\")\n  token: env.get(\"D_TOKEN\") ?? \"\"\n"
+        ),
+        ["A_SECRET", "B_PW"]
+    );
 }
 
 #[test]

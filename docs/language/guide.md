@@ -283,8 +283,13 @@ To publish the rendered site when another machine asks, use `webhook`:
 
 <!-- validate: decl -->
 ```afk
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
 publish :: service(webhook) {
-  secret env.get("PUBLISH_SECRET") ?? "c41f0e9b27d85a63f1e0b4c79d2a68e5"
+  secret required_env("PUBLISH_SECRET")
 
   work_dir "/home/you/notes"
 
@@ -300,10 +305,10 @@ publish :: service(webhook) {
 The hook listens on `127.0.0.1:8787` unless the service sets `listen`, and the secret is the last segment of its URL:
 
 ```sh
-curl -X POST http://127.0.0.1:8787/hook/c41f0e9b27d85a63f1e0b4c79d2a68e5
+curl -X POST "http://127.0.0.1:8787/hook/$PUBLISH_SECRET"
 ```
 
-A request to any other path gets a `404`, so the secret is the hook's only credential. Keep a long random one in the daemon's environment: `env.get` reads `PUBLISH_SECRET` when the config loads, and `??` falls back to the literal when it is unset. Replace the literal with your own, made with a command such as this one:
+A request to any other path gets a `404`, so the secret is the hook's only credential. Keep a long random one in the daemon's environment, never in the file. `required_env` is a proc, a function of your own, which [chapter 5](#5-procs) teaches: `secret` calls it when the config loads, `env.get` reads `PUBLISH_SECRET`, and when that is unset, `??` runs `fail(…)`, which fails the load with a message naming the variable. Make the secret with a command such as this one:
 
 ```sh
 openssl rand -hex 16
@@ -311,7 +316,7 @@ openssl rand -hex 16
 
 `on_run` is passed the `request` that rang: its `method`, `path`, `headers` and `body`. A run you start by hand gets an empty one, so the `if` ends that run at once with `return`.
 
-Full rules: [`webhook`](reference.md#117-webhook), [`env`](reference.md#145-env).
+Full rules: [`webhook`](reference.md#117-webhook), [`env`](reference.md#145-env), [calls at load](reference.md#52-constants).
 
 ### 2.5 When you ask: `manual`
 
@@ -345,6 +350,11 @@ import "svc:manual"
 import "svc:webhook"
 
 NOTES :: "/home/you/notes"
+
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
 
 backup :: service(interval) {
   every    50m~70m
@@ -388,7 +398,7 @@ render :: service(fswatch) {
 }
 
 publish :: service(webhook) {
-  secret env.get("PUBLISH_SECRET") ?? "c41f0e9b27d85a63f1e0b4c79d2a68e5"
+  secret required_env("PUBLISH_SECRET")
 
   work_dir NOTES
 
@@ -2753,10 +2763,15 @@ Full rules: [importing a plugin](reference.md#131-importing-a-plugin), [leaves a
 ```afk
 import "@afkd/trello"
 
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
 develop :: service(trello) {
   board        "https://trello.com/b/BOARDID/app"
-  api_key      env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
-  token        env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
+  api_key      required_env("TRELLO_API_KEY")
+  token        required_env("TRELLO_TOKEN")
   pick_from    "Up for Grabs"
   every        1m~3m
   max_attempts 2
@@ -2784,10 +2799,15 @@ A tracker adds hooks, slots that run around the run, and actions, calls that wri
 ```afk
 import "@afkd/trello"
 
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
 develop :: service(trello) {
   board     "https://trello.com/b/BOARDID/app"
-  api_key   env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
-  token     env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
+  api_key   required_env("TRELLO_API_KEY")
+  token     required_env("TRELLO_TOKEN")
   pick_from "Up for Grabs"
 
   on_claim proc(card) {
@@ -2978,10 +2998,15 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
   $ git commit -am #{card.title}
 }
 
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
 develop :: service(trello) {
   board        BOARD
-  api_key      env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
-  token        env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
+  api_key      required_env("TRELLO_API_KEY")
+  token        required_env("TRELLO_TOKEN")
   pick_from    "Up for Grabs"
   every        1m~3m
   max_attempts 2

@@ -18,12 +18,13 @@ import "agents"
 // `runs_dir` is the root every service's run tree lives under: each run's `run.log`
 // and scratch dir go to `<runs_dir>/<service>/<run id>/`. Omit it for the default,
 // `~/.local/state/afkd/runs`. `listen` and `password` open a TCP endpoint for a
-// remote `afkd top`; `password nil` binds it unauthenticated, which `afkd lint` reports.
-// The block is valid only in `package main`.
+// remote `afkd top`; an unset `AFKD_PASSWORD` fails the load, and `password nil` binds
+// it unauthenticated, which `afkd lint` reports. The block is valid only in
+// `package main`.
 // daemon {
 //   runs_dir "/var/lib/afkd/runs"
 //   listen   "127.0.0.1:8788"
-//   password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
+//   password env.get("AFKD_PASSWORD")
 // }
 
 // A constant names a value once, so it is written once: this checkout's path appears

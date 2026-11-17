@@ -1,6 +1,5 @@
 // case: check
 // spec: 16.4, 17.1
-// env: WEB_UI_TOKEN=d6f1c0de-web-ui
 
 
 daemon {
