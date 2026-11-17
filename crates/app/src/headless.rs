@@ -1024,6 +1024,23 @@ fn headless_reload(
                 }
             }
 
+            // A returning definition adopts its running orphan: staging it, even unchanged,
+            // lifts the supervisor's orphan mark, so `r` restarts it again. An adopted service
+            // that changed without going stale (an autostart-only flip) is restaged here too,
+            // which only stages the recipe its next `r` adopts.
+            for name in result
+                .adopted
+                .iter()
+                .filter(|name| !result.stale.contains(name))
+            {
+                if let Some(recipe) = recipes.get(name) {
+                    control.send(ServiceControl::Restage {
+                        name: name.clone(),
+                        recipe: Box::new(recipe.clone()),
+                    });
+                }
+            }
+
             // Changed non-running services: staging is adoption, and the next `Start` arms
             // the new spec. Keyed on run state, not `changed - stale`: an autostart-only flip
             // on a running service is changed but never stale. Nothing here starts.
@@ -1057,9 +1074,11 @@ fn headless_reload(
                 ));
             }
 
-            // An orphan keeps running until it stops on its own; a dropped one's parked
-            // entry stays inert until a re-add's `Insert` replaces its recipe.
+            // An orphan keeps running until it stops on its own, marked so that a restart stops
+            // it and nothing re-arms it; a dropped one's parked entry stays inert until a
+            // re-add's `Insert` replaces its recipe.
             for name in &result.orphaned {
+                control.send(ServiceControl::Orphan(name.clone()));
                 log_detail(&format!(
                     "service `{name}` removed from config; \
                      leaving its running instance (orphan - will not re-arm)"
@@ -3217,9 +3236,24 @@ mod tests {
         running: &[&str],
         prep: impl FnOnce(&HeadlessReporter),
     ) -> (Vec<String>, Vec<String>) {
-        let (dir, path) = write_tree(new);
+        let (mut commands, log) = reload_chain(plugins, old, &[new], running, prep);
+        (commands.remove(0), log)
+    }
+
+    /// [`reload_run_with`] over a chain of reloads, `old` onto each of `news` in turn, on one
+    /// daemon: the config of record, the orphan stash and the running set carry from one
+    /// reload to the next. Hands back the commands of each reload, then the daemon log.
+    fn reload_chain(
+        plugins: &PluginsRoot,
+        old: &Tree,
+        news: &[&Tree],
+        running: &[&str],
+        prep: impl FnOnce(&HeadlessReporter),
+    ) -> (Vec<Vec<String>>, Vec<String>) {
+        let written: Vec<_> = news.iter().map(|tree| write_tree(tree)).collect();
+        let home = written[0].0.path();
         let daemon = Arc::new(DaemonLog::start(
-            dir.path(),
+            home,
             LogFormat::Console,
             Arc::new(SystemLogClock::new()),
         ));
@@ -3242,37 +3276,38 @@ mod tests {
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
-        let _ = headless_reload(
-            ConfigSource::Files(&path),
-            plugins,
-            None,
-            &ChildProcessGroups::new(),
-            &ActiveRuns::new(),
-            &QueueRegistry::new(),
-            &ProviderSettings::new(BTreeMap::new()),
-            &control,
-            &reporter,
-            &observer,
-            &mut cor,
-            LogFormat::Console,
-            None,
-            &daemon,
-            &test_autoscale(&reporter, &control, &daemon),
-            None,
-        );
-        drop(control);
-        let commands = control_rx
-            .into_iter()
-            .map(|req| match req.command {
-                ServiceControl::Insert(svc) => format!("Insert:{}", svc.name),
-                ServiceControl::Restage { name, .. } => format!("Restage:{name}"),
-                ServiceControl::Start { name, .. } => format!("Start:{name}"),
-                ServiceControl::Stop(name) => format!("Stop:{name}"),
-                ServiceControl::Restart { name } => format!("Restart:{name}"),
-                other => format!("{other:?}"),
-            })
-            .collect();
-        (commands, daemon_log_lines(dir.path()))
+        let label = |req: ControlRequest| match req.command {
+            ServiceControl::Insert(svc) => format!("Insert:{}", svc.name),
+            ServiceControl::Restage { name, .. } => format!("Restage:{name}"),
+            ServiceControl::Orphan(name) => format!("Orphan:{name}"),
+            ServiceControl::Start { name, .. } => format!("Start:{name}"),
+            ServiceControl::Stop(name) => format!("Stop:{name}"),
+            ServiceControl::Restart { name } => format!("Restart:{name}"),
+            other => format!("{other:?}"),
+        };
+        let mut commands = Vec::new();
+        for (_, path) in &written {
+            let _ = headless_reload(
+                ConfigSource::Files(path),
+                plugins,
+                None,
+                &ChildProcessGroups::new(),
+                &ActiveRuns::new(),
+                &QueueRegistry::new(),
+                &ProviderSettings::new(BTreeMap::new()),
+                &control,
+                &reporter,
+                &observer,
+                &mut cor,
+                LogFormat::Console,
+                None,
+                &daemon,
+                &test_autoscale(&reporter, &control, &daemon),
+                None,
+            );
+            commands.push(control_rx.try_iter().map(label).collect());
+        }
+        (commands, daemon_log_lines(home))
     }
 
     /// Reloads `src` onto `cor` through the real `headless_reload`, over a `queues` registry
@@ -4559,14 +4594,14 @@ mod tests {
                 &["Insert:infra.keeper", "Insert:infra.mongo"],
             ),
             // A rename is a remove plus an add: one parked `Insert` for the new name (not a
-            // second live instance polling the same board) and nothing at all for the orphan,
-            // whose run is its own.
+            // second live instance polling the same board) and one `Orphan` mark for the old,
+            // whose run is its own, so no restart re-arms it.
             (
                 "a rename of a running service",
                 drift_fixture(true, OLD_INIT),
                 renamed,
                 &["infra.keeper", "infra.mongo"],
-                &["Insert:infra.discuss"],
+                &["Insert:infra.discuss", "Orphan:infra.mongo"],
             ),
             // ADR-0028's never-bounce rule: one `Restage`, and no `Stop`/`Start`/`Restart`
             // on an in-flight instance.
@@ -4601,6 +4636,51 @@ mod tests {
         for (what, old, new, running, want) in rows {
             let (commands, _) = reload_run(&old, &new, running, |_| {});
             assert_eq!(commands, want, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_returning_orphan_lifts_its_mark_by_a_restage() {
+        // A reload removes the running `infra.mongo`, which marks it an orphan; a second reload
+        // brings its definition back, which adopts it. Pasted back verbatim it is neither
+        // changed nor stale, yet it is restaged, since that is what lifts the supervisor's
+        // mark and lets `r` restart it again. Drifted, it is stale, and its one stale
+        // `Restage` lifts the mark too: never a second one.
+        let removed: Tree = drift_fixture(false, OLD_INIT)
+            .into_iter()
+            .map(|(rel, text)| match text.find("mongo ::") {
+                Some(at) => (rel, text[..at].to_owned()),
+                None => (rel, text),
+            })
+            .collect();
+        let running = ["infra.keeper", "infra.mongo"];
+        for (what, back, adopt) in [
+            ("verbatim", drift_fixture(false, OLD_INIT), "adopted"),
+            (
+                "drifted",
+                drift_fixture(false, NEW_INIT),
+                "staged (restart to adopt)",
+            ),
+        ] {
+            let (commands, log) = reload_chain(
+                &PluginsRoot::default(),
+                &drift_fixture(false, OLD_INIT),
+                &[&removed, &back],
+                &running,
+                |_| {},
+            );
+            assert_eq!(
+                commands,
+                vec![
+                    vec!["Orphan:infra.mongo".to_owned()],
+                    vec!["Restage:infra.mongo".to_owned()],
+                ],
+                "{what}",
+            );
+            assert!(
+                log.iter().any(|line| line.contains(adopt)),
+                "{what}: the second reload adopted the orphan; log={log:?}"
+            );
         }
     }
 

@@ -1042,3 +1042,102 @@ fn a_service_a_reload_drops_and_adds_back_runs_its_new_step() {
 
     drain(daemon);
 }
+
+/// A `holder` service for the `lunchbox` package whose run touches `started.marker` and holds
+/// until `release.marker` exists, on a 100ms beat, so a re-arm shows as a fresh
+/// `started.marker` within a second of the release.
+const HOLDER: &str = r#"
+holder :: service(interval) {
+  every 100ms
+
+  on_run proc(run: afkd.Run) {
+    r := sh("touch started.marker; while [ ! -f release.marker ]; do sleep 0.05; done")
+  }
+}
+"#;
+
+/// A restart of an orphan is the stop `s` is: a reload removes `holder` while its run holds,
+/// and `afkd restart` on the orphan drains it rather than re-arming it. Once the run ends it
+/// is dropped, never armed again, and gone from `afkd status` and from the attach snapshot
+/// every client reads, so a second restart finds no such service.
+#[test]
+fn restarting_an_orphan_stops_it_and_never_arms_it_again() {
+    const HELD: &str = "lunchbox.holder";
+    let (dir, daemon) = daemon_with("", &format!("{DEVELOP}{HOLDER}"));
+    let (started, release) = (
+        dir.path().join("started.marker"),
+        dir.path().join("release.marker"),
+    );
+    assert!(
+        wait_for_log(dir.path(), &format!("service {HELD}: armed")) && wait_for(&started, BUDGET),
+        "the held run never started; log=\n{}",
+        log(dir.path())
+    );
+    let (code, out, err) = control(dir.path(), &["status"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert!(
+        out.contains(HELD),
+        "status lists the service; stdout=\n{out}"
+    );
+
+    write_tree(dir.path(), "", &[("lunchbox", DEVELOP)]);
+    let (code, out, err) = control(dir.path(), &["reload"]);
+    assert_eq!(code, Some(0), "the reload exits 0; stderr=\n{err}");
+    assert!(
+        out.starts_with("Config reloaded · 1 orphaned"),
+        "the reload leaves the held run an orphan; stdout=\n{out}"
+    );
+
+    let (code, out, err) = control_with_env(
+        dir.path(),
+        &["restart", HELD],
+        &[("AFKD_CONTROL_SETTLE_MS", "300")],
+    );
+    assert_eq!(code, Some(0), "the drain was accepted; stderr=\n{err}");
+    assert_eq!(out, format!("{HELD}: draining a run in flight"));
+
+    std::fs::remove_file(&started).expect("remove the held run's marker");
+    std::fs::write(&release, "").expect("release the held run");
+    assert!(
+        wait_for_log(
+            dir.path(),
+            &format!("service {HELD}: dropped (orphan stopped)")
+        ),
+        "the stopped orphan was never dropped; log=\n{}",
+        log(dir.path())
+    );
+
+    // Ten beats, any one of which a re-armed service would run on.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !started.exists(),
+        "the orphan ran again after its restart; log=\n{}",
+        log(dir.path())
+    );
+    assert_eq!(
+        log(dir.path())
+            .matches(&format!("service {HELD}: armed"))
+            .count(),
+        1,
+        "the orphan was armed again; log=\n{}",
+        log(dir.path())
+    );
+    let (code, out, err) = control(dir.path(), &["status"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    assert!(
+        !out.contains(HELD) && out.contains(SVC),
+        "status drops the orphan alone; stdout=\n{out}"
+    );
+    let (code, _, err) = control(dir.path(), &["restart", HELD]);
+    assert_eq!(
+        code,
+        Some(1),
+        "the dropped orphan is no service; stderr=\n{err}"
+    );
+    assert!(
+        err.contains(&format!("no service named {HELD}")),
+        "stderr=\n{err}"
+    );
+
+    drain(daemon);
+}

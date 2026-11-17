@@ -345,6 +345,12 @@ struct Service {
     /// `set_due_in`, which would undo a dispatch-time clear. Never set by a drain, so a
     /// graceful shutdown clears nothing.
     forget_due_on_settle: bool,
+    /// A reload removed this service's definition while it ran
+    /// ([`Orphan`](ServiceControl::Orphan)), so it is never re-armed: a `Restart` is
+    /// dispatched as a `Stop` and a recipe-less `Start` is a no-op. Never set on a
+    /// `Restarting` entry, since both arms that could meet one turn it into a stop. A
+    /// `Restage`, an `Insert` onto the parked entry or a `Start` carrying a recipe lifts it.
+    orphan: bool,
     /// The generation the armed thread is actually driving, and so the
     /// [`RunGate`](crate::run::RunGate) it is parked on. Never swapped under a live thread.
     spec: Arc<RetainedSpec>,
@@ -540,6 +546,7 @@ fn arm_all(
             name,
             Service {
                 forget_due_on_settle: false,
+                orphan: false,
                 spec,
                 staged: None,
                 state,
@@ -888,7 +895,7 @@ fn downgrade_restart(service: &mut Service) {
 ///   that stops another service cannot wedge the quit.
 /// - `Start`, `Run` and `Restart` are served while the target's stage has not begun, and
 ///   refused otherwise: they would start work the quit is stopping.
-/// - `Stop`, `Force`, `Crashed` and `Remove` are always served; none starts work.
+/// - `Stop`, `Force`, `Crashed`, `Remove` and `Orphan` are always served; none starts work.
 /// - `Insert` and `Restage` are refused: the restart reads the config anyway.
 ///
 /// A refusal with no ack to answer is written on the target's log sink and always to the
@@ -913,7 +920,8 @@ fn quit_control(
         ServiceControl::Stop(_)
         | ServiceControl::Force(_)
         | ServiceControl::Crashed { .. }
-        | ServiceControl::Remove(_) => None,
+        | ServiceControl::Remove(_)
+        | ServiceControl::Orphan(_) => None,
     };
     let Some((verb, name)) = refused else {
         dispatch_control(request, services, cx);
@@ -1167,9 +1175,11 @@ fn dispatch_family(
 /// - `Stop`: wind down that one service and off-load its join. A `Stop` of a stopped or
 ///   unknown service still emits `service_paused(true)`, so an optimistic front-end
 ///   `Stopping` badge can never strand. On `Restarting` it cancels the pending re-arm.
-/// - `Restart`: as `Stop`, but the settle re-arms; a `Stopped` service re-arms at once.
+/// - `Restart`: as `Stop`, but the settle re-arms; a `Stopped` service re-arms at once. An
+///   orphan's restart is dispatched as a `Stop`.
 /// - `Start`: only from `Stopped`, so it never double-spawns or races an unfinished
-///   `cleanup`. A carried recipe replaces the retained spec (and any staged one).
+///   `cleanup`, and never on an orphan without a recipe. A carried recipe replaces the
+///   retained spec (and any staged one).
 /// - `Run`: wake a `Running` service's trigger via
 ///   [`Trigger::run_now`].
 /// - `Force`: settle a service wedged in `Stopping`/`Restarting` as `Abandoned`, killing
@@ -1179,6 +1189,8 @@ fn dispatch_family(
 ///   Guarded on the thread's identity, so a notice that lands after a re-arm is dropped.
 /// - `Insert`: park a new service `Stopped` with its recipe, or replace a parked one's.
 /// - `Restage`: park a recipe beside the live one; the next re-arm adopts it.
+/// - `Orphan`: mark a service whose definition a reload removed, so nothing re-arms it; one
+///   caught `Restarting` is stopped instead.
 ///
 /// A second `Stop` on `Stopping` (or `Restart` on `Restarting`) joins the in-flight
 /// waiters rather than answering `NoOp`, since its question is not yet answered. The
@@ -1292,6 +1304,16 @@ fn dispatch_control(
                 resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
             };
+            // An orphan has no definition to re-arm onto, so its restart is the stop `s` sends.
+            if service.orphan {
+                let stop = ControlRequest {
+                    command: ServiceControl::Stop(name),
+                    ack,
+                    scope: ControlScope::One,
+                };
+                dispatch_control(stop, services, cx);
+                return;
+            }
             match std::mem::replace(&mut service.state, ServiceState::Stopped) {
                 ServiceState::Running { stop, handle } => {
                     // Wind down, never cancel; `finish_stop` re-arms on the edge.
@@ -1401,17 +1423,20 @@ fn dispatch_control(
             };
             // Only a fully `Stopped` entry re-arms: never double-spawn or race an unfinished
             // cleanup, and never arm beside an abandoned thread that may still hold the
-            // trigger's claim.
-            if !matches!(service.state, ServiceState::Stopped) {
+            // trigger's claim. An orphan without a recipe has no definition to arm onto.
+            if !matches!(service.state, ServiceState::Stopped)
+                || (service.orphan && recipe.is_none())
+            {
                 resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
             }
             // A supplied recipe replaces the retained spec, so a reloaded service arms onto
             // the current config; it is the newest generation, so it also discards any staged
-            // one that `rearm` would otherwise adopt over it.
+            // one that `rearm` would otherwise adopt over it, and gives an orphan a definition.
             if let Some(recipe) = recipe {
                 service.spec = build_retained(*recipe, reporter, sender, roster);
                 service.staged = None;
+                service.orphan = false;
             }
             // `Completed` means armed, not that `init` finished.
             rearm(service);
@@ -1428,6 +1453,7 @@ fn dispatch_control(
                     roster.insert(svc.name.clone());
                     slot.insert(Service {
                         forget_due_on_settle: false,
+                        orphan: false,
                         spec: build_retained(*svc, reporter, sender, roster),
                         staged: None,
                         state: ServiceState::Stopped,
@@ -1438,6 +1464,7 @@ fn dispatch_control(
                     if matches!(service.state, ServiceState::Stopped) {
                         service.spec = build_retained(*svc, reporter, sender, roster);
                         service.staged = None;
+                        service.orphan = false;
                     }
                 }
             }
@@ -1470,8 +1497,26 @@ fn dispatch_control(
             // Stage beside the live spec, never over it: `build_retained` mints a fresh
             // trigger and so a fresh `RunGate`, and the running thread is parked on the old
             // one, so overwriting `spec` would drop an operator `Run` until a restart.
+            // A returning definition adopts the running orphan, so the mark lifts.
             if let Some(service) = services.get_mut(&name) {
                 service.staged = Some(build_retained(*recipe, reporter, sender, roster));
+                service.orphan = false;
+            }
+            resolve_ack(ack, LifecycleOutcome::NoOp);
+        }
+        ServiceControl::Orphan(name) => {
+            // Its ack is always `None`; resolved only for totality.
+            if let Some(service) = services.get_mut(&name) {
+                service.orphan = true;
+                // A restart caught mid-drain would re-arm on the join: park it instead.
+                if matches!(service.state, ServiceState::Restarting { .. }) {
+                    let stop = ControlRequest {
+                        command: ServiceControl::Stop(name),
+                        ack: None,
+                        scope: ControlScope::One,
+                    };
+                    dispatch_control(stop, services, cx);
+                }
             }
             resolve_ack(ack, LifecycleOutcome::NoOp);
         }
@@ -5578,6 +5623,192 @@ mod tests {
         assert_eq!(count_of(&events, "paused:svc:false"), 0);
     }
 
+    #[test]
+    fn restarting_an_orphan_stops_it_and_never_rearms_it() {
+        // ADR-0028: `r` on an orphan is stop-only. A reload marks a service whose definition
+        // it removed while a run was in flight; a `Restart` then drains it as `Stop` does
+        // (`stopping` at the flip, `paused(true)` on the join, the waiter `Completed`), and
+        // nothing after it, a second `Restart` or a `Start`, arms it again.
+        let stop = StopToken::new();
+        let runner = GatedRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let (sender, events, signals, run) = spawn_run(vec![gated_service("svc", runner)]);
+        wait_flag(&entered, "entered");
+
+        sender.send(ServiceControl::Orphan("svc".into()));
+        let restart = pending(
+            &sender,
+            ServiceControl::Restart { name: "svc".into() },
+            &stop,
+        );
+        dispatched(&sender);
+        assert_eq!(
+            count_of(&events, "stopping:svc"),
+            1,
+            "the restart is announced as the stop it is"
+        );
+
+        set_flag(&gate);
+        assert_eq!(
+            settle(restart, &stop),
+            LifecycleOutcome::Completed,
+            "the restart rides the stop's `Stopped` edge",
+        );
+        wait_for(&events, "paused:svc:true");
+
+        sender.send(ServiceControl::Restart { name: "svc".into() });
+        sender.send(ServiceControl::Start {
+            name: "svc".into(),
+            recipe: None,
+        });
+        dispatched(&sender);
+
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert_eq!(
+            count_of(&events, "armed:svc"),
+            1,
+            "only the boot arm; saw {:?}",
+            *events.lock().unwrap()
+        );
+        assert_eq!(
+            count_of(&events, "paused:svc:false"),
+            0,
+            "nothing un-paused it"
+        );
+    }
+
+    #[test]
+    fn orphaning_a_restarting_service_parks_it() {
+        // A reload that orphans a service caught mid-restart (an `r` landed before the reload
+        // did) cancels the pending re-arm: the join parks it, and the restart's waiter hears
+        // `Superseded`, as when a `Stop` overtakes a restart.
+        let stop = StopToken::new();
+        let runner = GatedRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let (sender, events, signals, run) = spawn_run(vec![gated_service("svc", runner)]);
+        wait_flag(&entered, "entered");
+
+        let restart = pending(
+            &sender,
+            ServiceControl::Restart { name: "svc".into() },
+            &stop,
+        );
+        wait_for(&events, "stopping:svc");
+        sender.send(ServiceControl::Orphan("svc".into()));
+        dispatched(&sender);
+
+        set_flag(&gate);
+        assert_eq!(
+            settle(restart, &stop),
+            LifecycleOutcome::Superseded,
+            "the orphan mark cancelled the pending re-arm",
+        );
+        wait_for(&events, "paused:svc:true");
+        dispatched(&sender);
+
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert_eq!(
+            count_of(&events, "armed:svc"),
+            1,
+            "only the boot arm; saw {:?}",
+            *events.lock().unwrap()
+        );
+        assert_eq!(count_of(&events, "stopping:svc"), 1, "the park is silent");
+        assert_eq!(count_of(&events, "paused:svc:false"), 0);
+    }
+
+    #[test]
+    fn a_restage_an_insert_or_a_recipe_lifts_the_orphan_mark() {
+        // Each of the three ways a definition comes back lifts the mark, so the service
+        // restarts or starts again: a `Restage` adopts the running orphan, an `Insert` gives
+        // the stopped one a recipe a plain `Start` then arms, and a `Start` may carry one.
+        let stop = StopToken::new();
+        let names = ["restaged", "inserted", "recipe"];
+        let (sender, events, signals, run) = spawn_run(
+            names
+                .iter()
+                .map(|name| service(name, vec![Tick::UntilStop]))
+                .collect(),
+        );
+        for name in names {
+            wait_for(&events, &format!("armed:{name}"));
+            sender.send(ServiceControl::Orphan(name.into()));
+        }
+
+        sender.send(ServiceControl::Restage {
+            name: "restaged".into(),
+            recipe: Box::new(service("restaged", vec![Tick::UntilStop])),
+        });
+        assert_eq!(
+            awaited(
+                &sender,
+                ServiceControl::Restart {
+                    name: "restaged".into()
+                },
+                &stop
+            ),
+            LifecycleOutcome::Completed,
+        );
+        wait_for_count(&events, "armed:restaged", 2);
+        assert_eq!(
+            count_of(&events, "paused:restaged:true"),
+            0,
+            "a restaged service restarts, it never parks"
+        );
+
+        for name in ["inserted", "recipe"] {
+            assert_eq!(
+                awaited(&sender, ServiceControl::Stop(name.into()), &stop),
+                LifecycleOutcome::Completed,
+            );
+            assert_eq!(
+                awaited(
+                    &sender,
+                    ServiceControl::Start {
+                        name: name.into(),
+                        recipe: None
+                    },
+                    &stop
+                ),
+                LifecycleOutcome::NoOp,
+                "{name}: a stopped orphan has nothing to arm onto",
+            );
+        }
+        sender.send(ServiceControl::Insert(Box::new(service(
+            "inserted",
+            vec![Tick::UntilStop],
+        ))));
+        let starts = [
+            ("inserted", None),
+            (
+                "recipe",
+                Some(Box::new(service("recipe", vec![Tick::UntilStop]))),
+            ),
+        ];
+        for (name, recipe) in starts {
+            assert_eq!(
+                awaited(
+                    &sender,
+                    ServiceControl::Start {
+                        name: name.into(),
+                        recipe
+                    },
+                    &stop
+                ),
+                LifecycleOutcome::Completed,
+                "{name}: its definition is back",
+            );
+            wait_for_count(&events, &format!("armed:{name}"), 2);
+        }
+
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+    }
+
     /// An idle `manual`-triggered service whose drive returns **at once** (the first tick is
     /// `Interrupted` with no run pending, which `wait_or_run_now` reads as a drain), so a
     /// state-level test can arm a real thread and have it finish on its own — no token to
@@ -5666,6 +5897,7 @@ mod tests {
                 (*name).to_owned(),
                 Service {
                     forget_due_on_settle: false,
+                    orphan: false,
                     spec,
                     staged: None,
                     state: ServiceState::Running { stop, handle },
@@ -5759,6 +5991,7 @@ mod tests {
                     DUE_OWNER.to_owned(),
                     Service {
                         forget_due_on_settle: false,
+                        orphan: false,
                         spec,
                         staged: None,
                         state: ServiceState::Stopped,
@@ -5909,6 +6142,7 @@ mod tests {
                 DUE_OWNER.to_owned(),
                 Service {
                     forget_due_on_settle: false,
+                    orphan: false,
                     spec,
                     staged: None,
                     state: ServiceState::Running { stop, handle },
@@ -6388,6 +6622,34 @@ mod tests {
 
         // Release the restart's parked thread so the test leaves nothing running.
         assert!(finish_stop(name, &mut services, None));
+
+        // `restart` of a live orphan: dispatched as the stop it is, so it says exactly what a
+        // live `stop` says. **Prompt**, the same row as `stop`'s.
+        dispatch(
+            ServiceControl::Orphan(name.into()),
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+        );
+        let (said, settled) = dispatch_and_hear(
+            ServiceControl::Restart { name: name.into() },
+            &mut services,
+            &tx,
+            &reporter,
+            &events,
+            &sender,
+        );
+        assert_eq!(said, vec![format!("stopping:{name}")]);
+        assert_eq!(settled, None, "…and parks its waiter on the join");
+        assert!(finish_stop(name, &mut services, None));
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .contains(&format!("paused:{name}:true")),
+            "the orphan's restart parks it"
+        );
     }
 
     /// Dispatches one ack-less command straight against `services` — the state-level seam the
@@ -6768,6 +7030,7 @@ mod tests {
             "lunchbox.develop".to_owned(),
             Service {
                 forget_due_on_settle: false,
+                orphan: false,
                 spec,
                 staged: None,
                 state: ServiceState::Running { stop, handle },
@@ -6863,6 +7126,7 @@ mod tests {
             "lunchbox.develop".to_owned(),
             Service {
                 forget_due_on_settle: false,
+                orphan: false,
                 spec,
                 staged: None,
                 state: ServiceState::Running { stop, handle },
@@ -6943,6 +7207,7 @@ mod tests {
             "svc".to_owned(),
             Service {
                 forget_due_on_settle: false,
+                orphan: false,
                 spec,
                 staged: None,
                 state: ServiceState::Abandoned,
@@ -7007,6 +7272,7 @@ mod tests {
             "svc".to_owned(),
             Service {
                 forget_due_on_settle: false,
+                orphan: false,
                 spec,
                 staged: None,
                 state: ServiceState::Abandoned,
@@ -7073,6 +7339,7 @@ mod tests {
             "slow".to_owned(),
             Service {
                 forget_due_on_settle: false,
+                orphan: false,
                 spec: build_retained(
                     self_terminating_service("slow"),
                     &reporter,
@@ -7090,6 +7357,7 @@ mod tests {
             "ghost".to_owned(),
             Service {
                 forget_due_on_settle: false,
+                orphan: false,
                 spec: build_retained(
                     self_terminating_service("ghost"),
                     &reporter,

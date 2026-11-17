@@ -687,6 +687,9 @@ and only a `start`, a `restart` or a daemon restart re-arms it.
 anything else. It reports `restarted` once the fresh `on_start` has succeeded, and —
 like `start` — an `on_start` fault exits `1` with the fault's text.
 
+An orphan, a service a reload removed while it ran, has no definition left to
+re-arm: its restart is a `stop`, and prints a stop's lines.
+
 ### `afkd run SERVICE` — run it now
 
 Runs an armed service once, now, whatever its trigger says, and it is the only
@@ -768,9 +771,10 @@ and the verb exits `1` naming the shutdown: the restart reads the config anyway.
 
 Reloading is otherwise unchanged: added services arrive **parked** (a `start`
 arms them), a changed running service keeps its old recipe until it is restarted,
-and a removed running service becomes an orphan. The one thing a reload cannot
-apply is the `daemon` block's `listen` and `password` — the daemon holds the endpoint
-it bound at startup, and says so in its log rather than changing nothing silently.
+and a removed running service becomes an orphan: it keeps running, and `afkd restart`
+on it stops it as `afkd stop` does. The one thing a reload cannot apply is the `daemon`
+block's `listen` and `password` — the daemon holds the endpoint it bound at startup,
+and says so in its log rather than changing nothing silently.
 
 ### `afkd queue [NAME] [CAPACITY]` — read or set a lane's capacity
 

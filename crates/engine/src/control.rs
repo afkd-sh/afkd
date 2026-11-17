@@ -32,7 +32,8 @@ pub enum ServiceControl {
     Stop(String),
     /// Stops the named service and re-arms it on the `Stopped` edge, inside the supervisor so
     /// a `Stop` then `Start` cannot race the `Start` guard; a stopped service just starts.
-    /// A no-op while a stop is in flight.
+    /// A no-op while a stop is in flight. An orphan's restart is a stop: see
+    /// [`Orphan`](Self::Orphan).
     Restart {
         /// The service to stop-then-re-arm.
         name: String,
@@ -72,6 +73,12 @@ pub enum ServiceControl {
         /// The staged replacement recipe a later re-arm adopts.
         recipe: Box<SupervisedService>,
     },
+    /// Marks the named service an orphan: a reload removed its definition while it ran. It
+    /// keeps running, but is never re-armed: a `Restart` stops it as `Stop` does, a `Start`
+    /// without a recipe is a no-op, and one caught mid-restart parks instead. A `Restage`, an
+    /// `Insert` or a `Start` carrying a recipe gives it a definition again and lifts the mark.
+    /// A no-op on an unknown name.
+    Orphan(String),
 }
 
 impl std::fmt::Debug for ServiceControl {
@@ -104,6 +111,7 @@ impl std::fmt::Debug for ServiceControl {
                 .field("name", name)
                 .field("recipe", &"<recipe>")
                 .finish(),
+            Self::Orphan(name) => f.debug_tuple("Orphan").field(name).finish(),
         }
     }
 }

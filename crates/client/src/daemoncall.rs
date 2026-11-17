@@ -170,7 +170,7 @@ fn lifecycle(
     }
     // The timeout bounds the whole wait, the daemon's first answer included.
     let accept = control::accept_wait().min(timeout);
-    let verdicts = control::drive_family(verb, &mut members, &frames, accept, timeout, stop);
+    let verdicts = control::drive_family(&mut members, &frames, accept, timeout, stop);
     waited(verdicts, &members, timeout, &label)
 }
 
@@ -360,8 +360,7 @@ mod tests {
         let (_tx, rx) = channel(frames, open);
         let verb = ControlVerb::Stop;
         let mut members = [Member::in_state(verb, SVC, "armed")];
-        let verdicts =
-            control::drive_family(verb, &mut members, &rx, FAST, FAST, &StopToken::new());
+        let verdicts = control::drive_family(&mut members, &rx, FAST, FAST, &StopToken::new());
         waited(verdicts, &members, timeout, ENDPOINT)
     }
 
@@ -436,7 +435,7 @@ mod tests {
         stop.stop();
         let long = Duration::from_secs(30);
         let started = std::time::Instant::now();
-        let verdicts = control::drive_family(verb, &mut members, &rx, long, long, &stop);
+        let verdicts = control::drive_family(&mut members, &rx, long, long, &stop);
         assert!(started.elapsed() < long, "the stop ended the wait");
         assert_eq!(waited(verdicts, &members, long, ENDPOINT), Ok(None));
     }

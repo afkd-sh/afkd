@@ -6,7 +6,8 @@
 //! first and a `NoOp` is read against that snapshot's state ([`pre_report`]), never against
 //! whichever frame won a race. Some verbs emit nothing until a drain settles; the
 //! [`admission`] matrix says which must answer promptly. A base name addresses the service
-//! and every live copy, resolved off the snapshot.
+//! and every live copy, resolved off the snapshot. A restart addressed to an orphan is read
+//! as the stop the daemon makes of it.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -40,12 +41,13 @@ const ACCEPT_WAIT_ENV: &str = "AFKD_CONTROL_ACCEPT_MS";
 const SETTLE_WAIT_ENV: &str = "AFKD_CONTROL_SETTLE_MS";
 
 /// The service's state in the attach snapshot, taken before the command is sent, plus the
-/// poison bit. Both [`pre_report`] and [`admission`] read it, so a verdict never depends on
-/// which of two racing frames arrived first.
+/// poison and orphan bits. Both [`pre_report`] and [`admission`] read it, so a verdict never
+/// depends on which of two racing frames arrived first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pre {
     state: String,
     poisoned: bool,
+    orphan: bool,
 }
 
 impl Pre {
@@ -296,11 +298,13 @@ fn expired(
     }
 }
 
-/// One addressed family member: its snapshot state, whether its command was admitted, and
-/// its report once settled, with the deadline that settled it when one did.
+/// One addressed family member: the verb its frames are read as, its snapshot state, whether
+/// its command was admitted, and its report once settled, with the deadline that settled it
+/// when one did.
 #[derive(Debug)]
 pub(crate) struct Member {
     name: String,
+    verb: ControlVerb,
     pre: Pre,
     accepted: bool,
     report: Option<Report>,
@@ -308,11 +312,18 @@ pub(crate) struct Member {
 }
 
 impl Member {
-    /// One member, accepted at once when [`admission`] says `Drains`.
+    /// One member, accepted at once when [`admission`] says `Drains`. An orphan has no
+    /// definition to re-arm onto, so the daemon stops it on a `restart`, and its frames are
+    /// read as a `stop`'s.
     fn new(verb: ControlVerb, name: String, pre: Pre) -> Self {
+        let verb = match verb {
+            ControlVerb::Restart if pre.orphan => ControlVerb::Stop,
+            verb => verb,
+        };
         let accepted = admission(verb, &pre) == Admission::Drains;
         Self {
             name,
+            verb,
             pre,
             accepted,
             report: None,
@@ -329,6 +340,7 @@ impl Member {
         let pre = Pre {
             state: state.to_owned(),
             poisoned: false,
+            orphan: false,
         };
         Self::new(verb, name.to_owned(), pre)
     }
@@ -364,12 +376,11 @@ fn draining_refusal(verb: ControlVerb, message: &str) -> Report {
     Report::fail(format!("afkd {}: {message}", verb.invocation()))
 }
 
-/// Reads frames to a verdict for every member. `heard` is shared: one frame naming any
-/// unsettled member proves the daemon is answering. The budgets stay per member, since one
-/// may hold a settle budget while its sibling still holds an accept one. A flipped `stop`
-/// ends the read with the members settled so far.
+/// Reads frames to a verdict for every member, each against its own verb. `heard` is shared:
+/// one frame naming any unsettled member proves the daemon is answering. The budgets stay per
+/// member, since one may hold a settle budget while its sibling still holds an accept one. A
+/// flipped `stop` ends the read with the members settled so far.
 pub(crate) fn drive_family(
-    verb: ControlVerb,
     members: &mut [Member],
     frames: &mpsc::Receiver<Frame>,
     accept: Duration,
@@ -400,7 +411,7 @@ pub(crate) fn drive_family(
                 shortest = Some(shortest.map_or(remaining, |so_far| so_far.min(remaining)));
             } else {
                 member.report = Some(expired(
-                    verb,
+                    member.verb,
                     &member.pre,
                     &member.name,
                     deadline,
@@ -427,7 +438,7 @@ pub(crate) fn drive_family(
             Ok(frame) => {
                 for member in members.iter_mut().filter(|m| m.report.is_none()) {
                     heard |= frame_names(&frame, &member.name);
-                    match classify(verb, &member.pre, &member.name, &frame) {
+                    match classify(member.verb, &member.pre, &member.name, &frame) {
                         Verdict::Ignore => {}
                         Verdict::Admitted => member.accepted = true,
                         Verdict::Done(report) => member.report = Some(report),
@@ -452,18 +463,11 @@ fn drive(
     settle: Duration,
 ) -> Report {
     let mut members = [Member::new(verb, service.to_owned(), pre.clone())];
-    drive_family(
-        verb,
-        &mut members,
-        frames,
-        accept,
-        settle,
-        &StopToken::new(),
-    )
-    .reports(verb)
-    .into_iter()
-    .next()
-    .expect("one member in, one report out")
+    drive_family(&mut members, frames, accept, settle, &StopToken::new())
+        .reports(verb)
+        .into_iter()
+        .next()
+        .expect("one member in, one report out")
 }
 
 /// Sends one operator verb to a daemon and reports what it did, one line per addressed copy.
@@ -515,7 +519,6 @@ pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Targ
     };
     // The CLI's own run is never stopped from inside: an interrupt ends the process.
     drive_family(
-        verb,
         &mut members,
         &frames,
         accept_wait(),
@@ -567,6 +570,7 @@ pub(crate) fn send_family(
             let pre = Pre {
                 state: entry.state.clone(),
                 poisoned: entry.poisoned,
+                orphan: entry.orphan,
             };
             Some(Member::new(verb, name.clone(), pre))
         })
@@ -608,6 +612,7 @@ mod tests {
         Pre {
             state: state.to_owned(),
             poisoned: false,
+            orphan: false,
         }
     }
 
@@ -615,6 +620,7 @@ mod tests {
         Pre {
             state: state.to_owned(),
             poisoned: true,
+            orphan: false,
         }
     }
 
@@ -1251,6 +1257,66 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_of_an_orphan_reads_as_the_stop_it_is() {
+        // The daemon stops an orphan it is told to restart: it has no definition to re-arm
+        // onto. So the restart's frames are a stop's, `stopping` then `paused(true)` and never
+        // `armed`, and read as a restart they would wait out the settle into a false
+        // "restarting". The same frames at a service that is no orphan keep the restart's
+        // reading.
+        let orphan = |state: &str| Pre {
+            orphan: true,
+            ..pre(state)
+        };
+        let rows = [
+            (
+                "a drain that ends",
+                orphan("busy"),
+                vec![stopping(WIDE), paused(WIDE, true)],
+                Report::ok(format!("{WIDE}: stopped")),
+            ),
+            (
+                "a drain that outlives the settle",
+                orphan("busy"),
+                vec![stopping(WIDE)],
+                Report::ok(format!("{WIDE}: draining a run in flight")),
+            ),
+            (
+                "an orphan that already stopped",
+                orphan("crashed"),
+                vec![no_op(WIDE)],
+                Report::ok(format!("{WIDE}: already stopped")),
+            ),
+            (
+                "a drain that ends, at no orphan",
+                pre("busy"),
+                vec![stopping(WIDE), paused(WIDE, true)],
+                Report::ok(format!("{WIDE}: restarting - not armed yet")),
+            ),
+            (
+                "a drain that outlives the settle, at no orphan",
+                pre("busy"),
+                vec![stopping(WIDE)],
+                Report::ok(format!("{WIDE}: restarting - not armed yet")),
+            ),
+        ];
+        for (label, pre, frames, want) in rows {
+            let (_tx, rx) = channel(frames);
+            assert_eq!(
+                drive(
+                    ControlVerb::Restart,
+                    &pre,
+                    WIDE,
+                    &rx,
+                    FAST_ACCEPT,
+                    FAST_SETTLE
+                ),
+                want,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
     fn every_verb_maps_to_its_own_wire_command_and_word() {
         // The five words, the five wire commands, and the five settled spellings — no two
         // verbs share any of them (a copy-paste in `command`/`word`/`past` would collapse
@@ -1376,14 +1442,7 @@ mod tests {
             let mut m = members(verb, &family);
             let (_tx, rx) = channel(frames);
             assert_eq!(
-                drive_family(
-                    verb,
-                    &mut m,
-                    &rx,
-                    FAST_ACCEPT,
-                    FAST_SETTLE,
-                    &StopToken::new()
-                ),
+                drive_family(&mut m, &rx, FAST_ACCEPT, FAST_SETTLE, &StopToken::new()),
                 Verdicts::Members(want),
                 "{}",
                 verb.word()
@@ -1405,14 +1464,7 @@ mod tests {
         let (_tx, rx) = channel(Vec::new());
         let started = Instant::now();
         assert_eq!(
-            drive_family(
-                ControlVerb::Stop,
-                &mut m,
-                &rx,
-                FAST_ACCEPT,
-                FAST_SETTLE,
-                &StopToken::new()
-            ),
+            drive_family(&mut m, &rx, FAST_ACCEPT, FAST_SETTLE, &StopToken::new()),
             Verdicts::Members(vec![
                 Report::ok(format!("{}: draining a run in flight", family[0])),
                 Report::fail(format!("{}: the daemon did not answer", family[1])),
@@ -1472,15 +1524,8 @@ mod tests {
                 drop(tx);
             }
             assert_eq!(
-                drive_family(
-                    verb,
-                    &mut m,
-                    &rx,
-                    FAST_ACCEPT,
-                    FAST_SETTLE,
-                    &StopToken::new()
-                )
-                .reports(verb),
+                drive_family(&mut m, &rx, FAST_ACCEPT, FAST_SETTLE, &StopToken::new())
+                    .reports(verb),
                 std::slice::from_ref(&want),
                 "{}",
                 verb.word()
