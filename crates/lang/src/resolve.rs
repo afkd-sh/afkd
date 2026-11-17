@@ -2688,7 +2688,7 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_expr(w, index, VALUE);
             }
             ExprKind::Call { callee, args } => {
-                let enums = self.takes_enums(w, callee);
+                let enums = self.takes_enums(w, expr);
                 if let Some((base, index)) = self.type_bracket(w, callee) {
                     self.walk_expr(w, base, VALUE);
                     self.type_argument(w, base, index);
@@ -2889,8 +2889,21 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Whether a call to `callee` takes bare enum words: a std or plugin member.
-    fn takes_enums(&self, w: &Walk<'p>, callee: &Expr) -> bool {
+    /// Whether `call` takes bare enum words: its callee is a std or plugin member, read without
+    /// the brackets that give the call a type, `json.decode[T]` (§14.10) or an agent's reply
+    /// type, `claude.agent[T]` (§9.3), so the call takes the words it takes without them.
+    fn takes_enums(&self, w: &Walk<'p>, call: &Expr) -> bool {
+        let ExprKind::Call { callee, .. } = &call.kind else {
+            return false;
+        };
+        let callee = match &callee.kind {
+            ExprKind::Index { base, .. }
+                if self.takes_a_type(w, base) || ast::agent_callee(call).is_some() =>
+            {
+                base
+            }
+            _ => callee,
+        };
         let (root, members) = flatten(callee);
         let ExprKind::Name(name) = &root.kind else {
             return false;
