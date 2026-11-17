@@ -5,6 +5,9 @@
 //! [`failed`] then fails the command. The command runs on to its end either way, so one that
 //! acts between its lines, `afkd self-uninstall --yes` removing item after item or `afkd
 //! --install FILE` arming the services it reloaded, is never left half done.
+//!
+//! A daemon run prints no answer: the lines it prints before its log starts go through
+//! [`record`], under its log's rule, so a write that fails is dropped and never fails the run.
 
 use std::fmt::{Arguments, Display};
 use std::io::{self, ErrorKind, Write};
@@ -30,6 +33,12 @@ pub fn text(text: impl Display) {
     STDOUT.write(io::stdout().lock(), io::stderr(), format_args!("{text}"));
 }
 
+/// Prints `text` and a newline on stdout as a running daemon logs a record: a write that fails
+/// is dropped, says nothing and never makes [`failed`] true, whatever its fault.
+pub fn record(text: impl Display) {
+    record_to(io::stdout().lock(), format_args!("{text}\n"));
+}
+
 /// Writes to stdout through `write`, which holds a writer of its own, such as a coloured
 /// one, and flushes it. Runs nothing once a write has failed, and a fault it returns is handled
 /// as a [`line()`]'s fault is.
@@ -42,6 +51,11 @@ pub fn write_with(write: impl FnOnce() -> io::Result<()>) {
 #[must_use]
 pub fn failed() -> bool {
     STDOUT.failed()
+}
+
+/// Writes `args` to `out` and flushes it, dropping any fault.
+fn record_to(mut out: impl Write, args: Arguments<'_>) {
+    let _ = out.write_fmt(args).and_then(|()| out.flush());
 }
 
 /// One stream's state: [`OPEN`], [`CLOSED`] or [`FAILED`]. The first fault decides it.
@@ -122,6 +136,21 @@ mod tests {
         assert_eq!(String::from_utf8(out).unwrap(), "日本 ✓ 🚀\nno newline");
         assert_eq!(String::from_utf8_lossy(&err), "");
         assert!(!sink.failed());
+    }
+
+    #[test]
+    fn a_record_is_written_whole_and_its_fault_dropped() {
+        let mut out = Vec::new();
+        record_to(&mut out, format_args!("{}\n", "日本 ✓ 🚀"));
+        assert_eq!(String::from_utf8(out).unwrap(), "日本 ✓ 🚀\n");
+
+        let mut writes = 0;
+        let out = Failing {
+            kind: ErrorKind::StorageFull,
+            writes: &mut writes,
+        };
+        record_to(out, format_args!("line\n"));
+        assert_eq!(writes, 1, "a record is tried once and its fault dropped");
     }
 
     #[test]

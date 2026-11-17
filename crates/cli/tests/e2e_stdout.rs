@@ -3,10 +3,11 @@
 //! prints and not the command: it runs to its end, exits with its own code and says nothing
 //! about it. A stdout that fails another way, such as a full disk, is named on stderr and fails
 //! the command. `afkd runs` and `afkd trace` are held to it in `e2e_runs.rs`, and
-//! `self-uninstall` in `e2e_self_uninstall.rs`, beside the fixtures they need.
+//! `self-uninstall` in `e2e_self_uninstall.rs`, beside the fixtures they need. A daemon keeps
+//! its log's rule instead: what it prints on stdout is dropped when it cannot be written, and
+//! its exit code is the same whatever its stdout and its `--log-format`.
 
-use std::fs::File;
-use std::process::Stdio;
+use std::time::Duration;
 
 use crate::common::*;
 
@@ -63,16 +64,36 @@ fn a_closed_stdout_ends_the_output_and_not_the_command() {
 fn a_stdout_that_cannot_be_written_fails_the_command_with_its_reason() {
     let home = client_home();
     for args in [&["--version"][..], &["--help"], &["validate"], &["lint"]] {
-        let full = File::options()
-            .write(true)
-            .open("/dev/full")
-            .expect("open /dev/full");
-        let out = run_with_stdout(home.path(), args, b"", Stdio::from(full));
+        let out = run_with_stdout(home.path(), args, b"", full_stdout());
         assert_eq!(
             String::from_utf8_lossy(&out.stderr),
             "afkd: cannot write to stdout: No space left on device (os error 28)\n",
             "afkd {args:?} on a full stdout"
         );
         assert_eq!(out.status.code(), Some(1), "afkd {args:?} on a full stdout");
+    }
+}
+
+#[test]
+fn a_daemon_on_a_full_stdout_drains_to_its_own_exit_code() {
+    for args in [&[][..], &["--log-format", "json"]] {
+        let home = client_home();
+        let daemon = spawn_headless_with_stdout(home.path(), args, full_stdout());
+        assert!(
+            wait_for(&socket_path(home.path()), Duration::from_secs(10)),
+            "afkd {args:?} never bound its control socket"
+        );
+        signal_child(&daemon, libc::SIGINT);
+        let out = wait_or_kill(daemon, Duration::from_secs(10));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "afkd {args:?} on a full stdout:\n{err}"
+        );
+        assert!(
+            !err.contains("cannot write to stdout"),
+            "afkd {args:?} on a full stdout:\n{err}"
+        );
     }
 }

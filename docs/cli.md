@@ -2058,8 +2058,9 @@ A closed stdout, as `head` leaves it in `afkd runs | head` once it has its lines
 command prints as its answer and not the command: it runs to its end, says nothing about it and
 exits with its own code, so `afkd self-uninstall --yes | head` still removes all it lists. Any
 other fault writing that answer, such as a full disk, is named on stderr and turns a `0` into a
-`1`. Three writers keep their own rule. The records a running daemon logs on stdout are dropped
-when they cannot be written, and the daemon runs on with its exit code unchanged. `afkd
+`1`. Three writers keep their own rule. The lines a running daemon prints on stdout, the service
+plan or joined line it starts with and the records it logs, are dropped when they cannot be
+written, and the daemon runs on with its exit code unchanged, whatever its `--log-format`. `afkd
 tool-proxy`, the bridge afkd starts for an agent, ends with `1` once its stdout is gone. A
 script's print that cannot write ends the script there with exit 0
 ([`io`](language/reference.md#1411-io)).

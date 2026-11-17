@@ -1150,6 +1150,16 @@ pub(crate) fn closed_stdout() -> Stdio {
     Stdio::from(writer)
 }
 
+/// `/dev/full` opened for writing: every write to it fails with `ENOSPC`, as a full disk's
+/// would.
+pub(crate) fn full_stdout() -> Stdio {
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .expect("open /dev/full");
+    Stdio::from(full)
+}
+
 /// The spawn [`run_with_stdin_with_env`] and [`run_with_stdout`] share: `stdin` written to the
 /// child and closed after it, its stdout `stdout`, and a bounded wait.
 fn run_feeding(
@@ -1220,6 +1230,22 @@ pub(crate) fn spawn_headless_from(
     args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> Daemon {
+    let mut cmd = headless_command(bin, dir, args, extra_env);
+    Daemon::new(cmd.spawn().expect("spawn afkd (headless)"))
+}
+
+/// Like [`spawn_headless`], but with `stdout` as the daemon's stdout in place of a pipe the
+/// test reads, so its [`Output::stdout`] is empty.
+pub(crate) fn spawn_headless_with_stdout(dir: &Path, args: &[&str], stdout: Stdio) -> Daemon {
+    let mut cmd = headless_command(&bin_path(), dir, args, &[]);
+    cmd.stdout(stdout);
+    Daemon::new(cmd.spawn().expect("spawn afkd (headless)"))
+}
+
+/// The command [`spawn_headless_from`] and [`spawn_headless_with_stdout`] share: `bin args…`
+/// from `dir` with `HOME` pinned to it, every other anchor cleared and `extra_env` set, stdin
+/// null, stdout and stderr piped, and killed when the test process dies.
+fn headless_command(bin: &Path, dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(bin);
     clear_layout_env(&mut cmd)
         .current_dir(dir)
@@ -1230,7 +1256,7 @@ pub(crate) fn spawn_headless_from(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     arm_pdeathsig(&mut cmd);
-    Daemon::new(cmd.spawn().expect("spawn afkd (headless)"))
+    cmd
 }
 
 /// Like [`spawn_headless`], but the daemon gets at most `address_space` bytes of address

@@ -781,6 +781,24 @@ fn a_joined_daemon_starts_running_nothing() {
 }
 
 #[test]
+fn a_joined_daemon_on_a_full_stdout_drains_to_exit_0() {
+    let home = home_with_files();
+    plant_membership(home.path(), &closed_server());
+
+    let daemon = spawn_headless_with_stdout(home.path(), &[], full_stdout());
+    assert!(
+        wait_for(&socket_path(home.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    let out = drain(daemon);
+    assert!(
+        !stderr(&out).contains("cannot write to stdout"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn a_machine_that_cannot_reach_its_server_says_it_is_waiting_and_runs_nothing() {
     let home = home_with_files();
     let gone = closed_server();

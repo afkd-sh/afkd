@@ -792,10 +792,11 @@ pub(crate) fn runs_report(report: &RunsReport) {
     print_lines(&report.lines);
 }
 
-/// One line per configured service, printed before headless supervision starts.
+/// One line per configured service, printed before headless supervision starts. A line that
+/// cannot be written is dropped, as the daemon's log records are.
 pub(crate) fn service_plan(services: &[ServiceDescription]) {
     for svc in services {
-        stdout::line(service_plan_line(svc));
+        stdout::record(service_plan_line(svc));
     }
 }
 

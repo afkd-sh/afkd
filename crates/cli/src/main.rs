@@ -925,7 +925,7 @@ fn joined_mode(
     }
     // JSON suppresses the line, as it does the service plan: the stream must be pure JSON.
     if matches!(format, afkd_app::LogFormat::Console) {
-        stdout::line(format_args!(
+        stdout::record(format_args!(
             "afkd: {machine} is joined to {organization}: it runs none of this machine's files \
              (afkd cloud shows its configurations)"
         ));
