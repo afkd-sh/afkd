@@ -439,3 +439,78 @@ fn a_runs_lifecycle_calls_on_a_name_the_daemon_has_no_service_by_add_no_row() {
 
     drain(daemon);
 }
+
+// --- an orphan's stop drops its row --------------------------------------------------
+
+/// [`LUNCHBOX`] without `develop`: the package a reload swaps in to orphan it.
+const PARKED_ONLY: &str = r#"import "afkd"; import "svc:manual"
+parked :: service(manual) {
+  autostart false
+
+  on_run proc(run: afkd.Run) {
+    $ true
+  }
+}
+"#;
+
+/// A service a reload removed while it was armed stays listed while it runs, and leaves both
+/// `afkd status` and `status.json` once a stop drops it, as it leaves top: the drop is logged
+/// only after its row is gone, so the reads straight after the log line need no wait.
+#[test]
+fn a_stopped_orphan_leaves_status_once_it_is_dropped() {
+    let (dir, daemon) = daemon_with("", &[("lunchbox", LUNCHBOX)]);
+    let dir = dir.path();
+    assert!(
+        wait_for_log(dir, &format!("service {SVC}: armed")),
+        "the service never armed; log=\n{}",
+        log(dir)
+    );
+
+    write_tree(dir, "", &[("lunchbox", PARKED_ONLY)]);
+    let (code, out, err) = afkd(dir, &["reload"]);
+    assert_eq!(code, Some(0), "the reload was refused; stdout={out}\n{err}");
+    assert!(
+        wait_for_log(
+            dir,
+            &format!("service `{SVC}` removed from config; leaving its running instance")
+        ),
+        "the reload never orphaned the service; log=\n{}",
+        log(dir)
+    );
+    let (code, out, err) = afkd(dir, &["status"]);
+    assert_eq!(code, Some(0), "a running daemon exits 0; stderr=\n{err}");
+    assert!(
+        out.lines().any(|l| l.contains(SVC)),
+        "a running orphan is still listed; stdout=\n{out}"
+    );
+
+    let (code, out, err) = afkd(dir, &["stop", SVC]);
+    assert_eq!(code, Some(0), "the stop was refused; stdout={out}\n{err}");
+    assert!(
+        wait_for_log(dir, &format!("service {SVC}: dropped (orphan stopped)")),
+        "the stopped orphan was never dropped; log=\n{}",
+        log(dir)
+    );
+
+    let text = std::fs::read_to_string(state_dir(dir).join("status.json")).expect("status.json");
+    let status: serde_json::Value = serde_json::from_str(&text).expect("status json");
+    let names: Vec<&str> = status["services"]
+        .as_array()
+        .expect("a services list")
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    assert_eq!(names, [PARKED], "{status}");
+    let (code, out, err) = afkd(dir, &["status"]);
+    assert_eq!(code, Some(0), "a running daemon exits 0; stderr=\n{err}");
+    assert!(
+        !out.contains(SVC),
+        "the dropped orphan is still listed; stdout=\n{out}"
+    );
+    assert!(
+        out.lines().any(|l| l.contains(PARKED)),
+        "the configured service is still listed; stdout=\n{out}"
+    );
+
+    drain(daemon);
+}

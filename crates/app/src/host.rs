@@ -1035,10 +1035,11 @@ impl Reporter for BroadcastReporter {
                 paused,
             },
         );
-        // A stopped orphan has nothing left to show, so its card goes now. `release` is
-        // both test and act: only a removed-but-running name is stashed, so every other
-        // `paused(true)` emitter takes the false branch. After `emit`, whose husk-append
-        // would re-create the entry the drop prunes.
+        // A stopped orphan has nothing left to show, so its card and its status entry go
+        // now. `release` is both test and act: only a removed-but-running name is stashed, so
+        // every other `paused(true)` emitter takes the false branch. After `inner`, whose fold
+        // has just written the status entry `stopped`, and after `emit`, whose husk-append
+        // would re-create the card the drop prunes.
         if paused && self.orphans.release(service) {
             drop_card(&self.shared, service, "orphan stopped");
         }
@@ -2180,9 +2181,16 @@ fn carry_run_history(entry: &ServiceState, fresh: ServiceState) -> ServiceState 
     }
 }
 
-/// Pulls `service`'s card from every client and the seed registry under one lock, and
-/// narrates the drop with `reason`. One path for the orphan stop and the pool retire.
+/// Pulls `service`'s entry from the status snapshot, then its card from every client and the
+/// seed registry under one lock, and narrates the drop with `reason`. One path for the orphan
+/// stop and the pool retire.
 fn drop_card(shared: &Shared, service: &str, reason: &str) {
+    // Remove the status entry first, outside the lock, since it rewrites the file: whoever has
+    // seen the drop finds the service gone from `afkd status` too.
+    let status = lock(shared).status.clone();
+    if let Some(status) = status {
+        status.remove_service(service);
+    }
     let line = framed(&Frame::Meta(Meta::Dropped {
         service: service.to_owned(),
     }));
@@ -3470,22 +3478,27 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
-    /// Builds a [`StopEdge`]. The stashed defs are **real**
+    /// The orphan stash's contents for `stashed`. The defs are **real**
     /// [`crate::reconcile::EffectiveDef`]s the reload path stores, computed from a loaded
     /// config by the same `effective_def` — not a stand-in — so the stash under test holds
     /// what the daemon's really holds. Each stashed name carries the one def a loaded
     /// service has: the stash is keyed by name, and the shared orphan-group snapshot's
     /// packaged identities (`gamla.清理`) are names this config does not spell.
-    fn stop_edge(stashed: &[&str]) -> StopEdge {
+    fn stashed_defs(stashed: &[&str]) -> HashMap<String, crate::reconcile::EffectiveDef> {
         let config = crate::testconfig::load_src(
             "import \"afkd\"; import \"svc:interval\"\n\nrutin :: service(interval) {\n  \
              every 1h\n\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         let def = crate::reconcile::effective_def(&config, &config.services[0]);
-        let defs = stashed
+        stashed
             .iter()
             .map(|name| ((*name).to_owned(), def.clone()))
-            .collect();
+            .collect()
+    }
+
+    /// Builds a [`StopEdge`], its stash holding [`stashed_defs`] for `stashed`.
+    fn stop_edge(stashed: &[&str]) -> StopEdge {
+        let defs = stashed_defs(stashed);
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
@@ -3725,6 +3738,79 @@ mod tests {
         );
         drop(inner);
         drop(fx);
+    }
+
+    #[test]
+    fn stopping_an_orphan_drops_it_from_the_status_snapshot() {
+        // `afkd status` reads the status snapshot, not top's registry, so a stopped orphan
+        // must leave it in the same act that pulls its card. Wired as the daemon wires it: the
+        // headless reporter folds `stopped` into the one `StatusHandle` the host also holds,
+        // and the broadcasting reporter drops the orphan after that fold. The orphan shares its
+        // prefix with the configured service beside it, which keeps its entry.
+        use crate::headless::{HeadlessReporter, InterruptInbox};
+        use crate::status::StatusHandle;
+
+        const KEEPER: &str = "older.chore_backup";
+        let (host, path, _rx, dir) = started(&[STOPPED_ORPHAN, KEEPER]);
+        let status_path = dir.path().join("status.json");
+        let status = Arc::new(StatusHandle::new(
+            status_path.clone(),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &[STOPPED_ORPHAN.to_owned(), KEEPER.to_owned()],
+        ));
+        let headless = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(afkd_system::SignalListener::install().expect("install")),
+            Arc::new(DaemonLog::disabled()),
+            Arc::new(crate::headless::NoDialer),
+        ));
+        headless.set_status(Arc::clone(&status));
+        host.set_status(Arc::clone(&status));
+        let orphans = Arc::new(OrphanStash::new(stashed_defs(&[STOPPED_ORPHAN])));
+        let observer = host.reporter(headless, orphans);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        observer.service_armed(STOPPED_ORPHAN);
+        observer.service_armed(KEEPER);
+
+        // The model a status query answers with, and the file `afkd status` reads.
+        let listed = |json: &str| -> Vec<(String, String)> {
+            let doc: serde_json::Value = serde_json::from_str(json).expect("status json");
+            doc["services"]
+                .as_array()
+                .expect("a services list")
+                .iter()
+                .map(|s| {
+                    (
+                        s["name"].as_str().expect("a name").to_owned(),
+                        s["state"].as_str().expect("a state").to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let on_disk = || listed(&fs::read_to_string(&status_path).expect("status.json"));
+
+        observer.service_paused(STOPPED_ORPHAN, true);
+        loop {
+            if let Frame::Meta(Meta::Dropped { service }) = client.read::<Frame>() {
+                assert_eq!(
+                    service, STOPPED_ORPHAN,
+                    "the orphan, and only it, is dropped"
+                );
+                break;
+            }
+        }
+        // A client that has seen the drop reads a snapshot without the orphan.
+        let kept = vec![(KEEPER.to_owned(), "idle".to_owned())];
+        assert_eq!(listed(&status.compact_json()), kept, "the status model");
+        assert_eq!(on_disk(), kept, "status.json");
+
+        // A configured service's stop keeps its entry: the removal is the orphan's alone.
+        observer.service_paused(KEEPER, true);
+        let stopped = vec![(KEEPER.to_owned(), "stopped".to_owned())];
+        assert_eq!(listed(&status.compact_json()), stopped, "the status model");
+        assert_eq!(on_disk(), stopped, "status.json");
+        drop(host);
     }
 
     #[test]

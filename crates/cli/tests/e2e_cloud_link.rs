@@ -2790,11 +2790,16 @@ fn two_machines_joined_by_the_link_and_by_a_key_run_their_configurations_from_th
     }
 
     // Taken out of ops while ops's builder runs, orbit lets the run finish, then drops ops, and
-    // runs develop on.
+    // runs develop on. The waiting tester stops at once, and a stopped orphan leaves the list.
     orbit_server.set(&orbit_frame(&saved_develop, None));
     eventually_logged(orbit.path(), "ops drains", || {
-        status_row(orbit.path(), "ops/tester").contains("stopped")
+        log(orbit.path()).contains("service ops/tester: dropped (orphan stopped)")
     });
+    assert_eq!(
+        status_row(orbit.path(), "ops/tester"),
+        "",
+        "the stopped tester is no longer listed"
+    );
     assert!(
         status_row(orbit.path(), "ops/builder").contains("stopping"),
         "ops's builder finishes its run as it stops: {}",

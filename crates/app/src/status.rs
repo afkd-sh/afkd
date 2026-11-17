@@ -407,7 +407,8 @@ impl StatusHandle {
         });
     }
 
-    /// A reload dropped `name`; an orphan keeps its live entry.
+    /// Removes `name`: a reload drop, a pool retire, or an orphan's stop. A running orphan
+    /// keeps its live entry.
     pub(crate) fn remove_service(&self, name: &str) {
         self.update(|m| {
             m.services.remove(name);
