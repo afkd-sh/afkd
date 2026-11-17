@@ -17,7 +17,9 @@
 //! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
 //! A setting takes a word as code writes it, `priority .high`, and a schema's enum field a
 //! member in full or a constant of it, while code keeps its own spelling. A provider's settings
-//! file takes `nil` for an optional key, and refuses it, with the nil hint, for any other.
+//! file takes `nil` for an optional key, and refuses it, with the nil hint, for any other. A
+//! `fail(…)` on the right of `??` in a constant, a setting or a plugin's settings file fails the
+//! load at the `fail` only when its variable is unset.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -1222,5 +1224,87 @@ fn a_plugin_kinds_setting_takes_each_word_bare() {
         assert_eq!(code, Some(0), "{line}:\n{stdout}{stderr}");
         assert!(!stderr.contains("error: "), "{line}:\n{stderr}");
         assert!(stdout.contains(": valid"), "{line}:\n{stdout}");
+    }
+}
+
+#[test]
+fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
+    // A `fail(…)` on the right of `??` fails the load at the `fail` when its variable is
+    // unset, with its reason, and gives the variable's value when it is set (lang-v2 §4.1,
+    // §16.4). It does so in a constant, which the resolver reports, in a plugin's settings
+    // file, which the check reports, and in a setting, which the IR build reports, so each
+    // layer is driven through the real binary, one variable left out at a time.
+    const WEB_UI: &str = "name = \"@examples/web_ui\"\nversion = \"0.1.0\"\nproto = 2\n\
+                          shape = \"companion\"\nsource = \"https://example.com/afkd-web-ui\"\n\
+                          exec = \"web_ui\"\n\n[[config.setting]]\nname = \"token\"\n\
+                          type = \"str\"\nrequired = true\n";
+    let config = main(&format!(
+        "TOKEN :: env.get(\"AFKD_E2E_TOKEN\") ?? fail(\"AFKD_E2E_TOKEN is unset — 日本 ✓\")\n\n{}",
+        service(
+            "deploy",
+            "webhook",
+            "  secret env.get(\"AFKD_E2E_HOOK_SECRET\") ?? fail(\"AFKD_E2E_HOOK_SECRET is unset\")",
+            "    $ echo \"#{TOKEN}\"\n"
+        )
+    ));
+    let dir = dir_with_config(&config);
+    write_sibling(
+        dir.path(),
+        "plugins/@examples/web_ui/afkd-plugin.toml",
+        WEB_UI,
+    );
+    write_sibling(
+        dir.path(),
+        "plugins/@examples/web_ui.afk",
+        "token env.get(\"AFKD_E2E_WEB_UI_TOKEN\") ?? fail(\"AFKD_E2E_WEB_UI_TOKEN is unset\")\n",
+    );
+    let set = [
+        ("AFKD_E2E_TOKEN", "トークン ✓ 0123"),
+        (
+            "AFKD_E2E_HOOK_SECRET",
+            "0123456789abcdef-秘密 ✓-0123456789abcdef",
+        ),
+        ("AFKD_E2E_WEB_UI_TOKEN", "d6f1c0de-web-ui — 監視"),
+    ];
+    let validate_with = |vars: &[(&str, &str)]| {
+        let out = run_subcommand_with_env(dir.path(), "validate", vars);
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+        )
+    };
+    let (stdout, stderr, code) = validate_with(&set);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("error: "), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+
+    let hint = "hint: the fail(…) after ?? runs when the left side is nil or an .err at load; \
+                set what the left side reads, or give ?? a value to fall back on";
+    for (unset, failed) in [
+        (
+            "AFKD_E2E_TOKEN",
+            "daemon.afk:3:39: error: failed at load: AFKD_E2E_TOKEN is unset — 日本 ✓",
+        ),
+        (
+            "AFKD_E2E_HOOK_SECRET",
+            "daemon.afk:6:45: error: failed at load: AFKD_E2E_HOOK_SECRET is unset",
+        ),
+        (
+            "AFKD_E2E_WEB_UI_TOKEN",
+            "plugins/@examples/web_ui.afk:1:43: error: failed at load: \
+             AFKD_E2E_WEB_UI_TOKEN is unset",
+        ),
+    ] {
+        let vars: Vec<(&str, &str)> = set
+            .iter()
+            .copied()
+            .filter(|(name, _)| *name != unset)
+            .collect();
+        let (stdout, stderr, code) = validate_with(&vars);
+        assert_eq!(code, Some(1), "{unset}:\n{stdout}{stderr}");
+        assert_eq!(stderr.matches(failed).count(), 1, "{failed}:\n{stderr}");
+        assert_eq!(stderr.matches(hint).count(), 1, "{unset}:\n{stderr}");
+        assert_eq!(stderr.matches("error: ").count(), 1, "{unset}:\n{stderr}");
     }
 }

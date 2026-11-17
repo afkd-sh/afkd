@@ -238,6 +238,55 @@ UNSET [UNSET] = nil
 }
 
 #[test]
+fn a_fail_fallback_gives_the_variable_where_it_is_set() {
+    // A `fail(…)` on the right of `??` runs only when the left side gives no value: a set
+    // variable is the constant's value, an empty one `""`, a result's `.ok` its value, and
+    // the form gives its value in a list item and an interpolation too. An unset one fails
+    // that constant alone, and what reads it.
+    let dir = config_dir(&[(
+        "daemon.afk",
+        r##"import "std:env"; import "std:int"
+
+TOKEN  :: env.get("AFKD_TOKEN") ?? fail("AFKD_TOKEN is unset")
+EMPTY  :: env.get("AFKD_EMPTY") ?? (fail("AFKD_EMPTY is unset"))
+LANES  :: int.from_str(env.get("AFKD_LANES") ?? "") ?? fail("AFKD_LANES is no number")
+DIRS   :: [ env.get("AFKD_DIR") ?? fail("AFKD_DIR is unset"), "/srv/日本" ]
+SPLICE :: "[#{env.get("AFKD_TOKEN") ?? fail("AFKD_TOKEN is unset")}]"
+READER :: "#{TOKEN} ✓"
+"##,
+    )]);
+    let set = [
+        ("AFKD_TOKEN", "トークン ✓ 日本\nline two"),
+        ("AFKD_EMPTY", ""),
+        ("AFKD_LANES", "3"),
+        ("AFKD_DIR", "/srv/リポジトリ"),
+    ];
+    assert_check(dir.path(), &[], &set, "");
+    assert_typecheck(dir.path(), &[], &set, "");
+    assert_text(
+        &evaluated(dir.path(), &[], &set, "main"),
+        r#"DIRS [DIRS] = [ "/srv/リポジトリ", "/srv/日本" ]
+EMPTY [EMPTY] = ""
+LANES [LANES] = 3
+READER [READER] = "トークン ✓ 日本\nline two ✓"
+SPLICE [SPLICE] = "[トークン ✓ 日本\nline two]"
+TOKEN [TOKEN] = "トークン ✓ 日本\nline two"
+"#,
+    );
+    let unset = &set[1..];
+    let out = evaluated(dir.path(), &[], unset, "main");
+    for line in [
+        "TOKEN [TOKEN] = -\n",
+        "SPLICE [SPLICE] = -\n",
+        "READER [READER] = -\n",
+        "LANES [LANES] = 3\n",
+        "EMPTY [EMPTY] = \"\"\n",
+    ] {
+        assert!(out.contains(line), "{line:?} in:\n{out}");
+    }
+}
+
+#[test]
 fn a_failed_constant_has_no_value() {
     // The errors are `constants/value_errors`'s.
     let dir = config_dir(&[(

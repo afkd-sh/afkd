@@ -23,11 +23,12 @@ use crate::ast::{
     StrPart,
 };
 use crate::check::{
-    built_result, find_kind, names_proc, CheckOptions, Checked, FoundKind, ProcInstances,
+    built_result, find_kind, names_proc, strip_parens, CheckOptions, Checked, FoundKind,
+    ProcInstances,
 };
 use crate::consts::{
-    self, apply_binary, apply_unary, coalesced, BoundProc, Composed, Entries, OpFault, ProcRef,
-    Value,
+    self, apply_binary, apply_unary, coalesce_left, coalesced, BoundProc, Composed, Entries,
+    OpFault, ProcRef, Value,
 };
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
@@ -1099,9 +1100,28 @@ impl<'a> Builder<'a> {
                 rhs,
                 ..
             } => {
-                // Both sides are evaluated, as a constant's are.
-                let (left, right) = (self.fold_value(cx, lhs), self.fold_value(cx, rhs));
-                coalesced(left?, right?)
+                let left = self.fold_value(cx, lhs);
+                let Some(reason) = rhs.fail_call().filter(|_| cx.is_top("fail")) else {
+                    // Both sides are evaluated, as a constant's are.
+                    let right = self.fold_value(cx, rhs);
+                    return Some(coalesced(left?, right?));
+                };
+                // A `fail(…)` runs only when the left side gives no value, and fails the load
+                // there (§5.2). Its reason is evaluated whatever the left side gives, as a
+                // constant's is.
+                let folded = reason.map(|reason| self.fold_value(cx, reason));
+                let kept = coalesce_left(left?);
+                let reason = match &folded {
+                    None => Some("failed"),
+                    Some(Some(Value::Str(text))) => Some(text.as_str()),
+                    // A reason that did not fold was reported.
+                    Some(_) => None,
+                };
+                if let (None, Some(reason)) = (&kept, reason) {
+                    let diagnostic = consts::fallback_failed(strip_parens(rhs).span, reason);
+                    self.diags.push(FileDiagnostic { file, diagnostic });
+                }
+                kept?
             }
             ExprKind::Binary { op, lhs, rhs, .. } => {
                 let (lhs, rhs) = (self.fold_value(cx, lhs), self.fold_value(cx, rhs));

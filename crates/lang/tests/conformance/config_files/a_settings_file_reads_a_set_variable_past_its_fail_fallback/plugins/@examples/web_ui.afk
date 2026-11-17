@@ -1,0 +1,5 @@
+// ~/.config/afkd/plugins/@examples/web_ui.afk
+port    8080
+theme   dark
+token   env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset")
+origins [ env.get("WEB_UI_ORIGIN") ?? (fail("WEB_UI_ORIGIN is unset")), "https://例え.jp", env.get("WEB_UI_EMPTY") ?? fail("WEB_UI_EMPTY is unset") ]

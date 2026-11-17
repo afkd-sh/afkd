@@ -1,0 +1,35 @@
+// case: check
+// spec: 4.1, 6.4, 7.10
+// env: DEPLOY_TOKEN=d6f1c0de-deploy-token-日本 ✓-0123456789abcdef
+// env: AFKD_LANES=3
+// env: AFKD_EMPTY_TOKEN=
+// A `fail(…)` on the right of `??` in a constant runs only when the left side gives no
+// value, so a set variable is the constant's value and the load goes on. An empty variable
+// is set, a result's `.ok` is its value, and the form holds in parentheses, in a list item,
+// in an interpolation and in a local constant too. Each constant is a `str` or an `int`
+// where a setting needs one: the webhook's secret and the lane's capacity.
+import "afkd"; import "std:env"; import "std:int"; import "svc:manual"; import "svc:webhook"
+
+DEPLOY_TOKEN :: env.get("DEPLOY_TOKEN") ?? fail("DEPLOY_TOKEN is unset")
+LANES        :: int.from_str(env.get("AFKD_LANES") ?? "") ?? fail("AFKD_LANES is no number")
+EMPTY        :: env.get("AFKD_EMPTY_TOKEN") ?? (fail("AFKD_EMPTY_TOKEN is unset"))
+DIRS         :: [ env.get("HOME") ?? fail("HOME is unset"), "/srv/日本" ]
+GREETING     :: "token #{env.get("DEPLOY_TOKEN") ?? fail("DEPLOY_TOKEN is unset")} ✓"
+
+lane :: queue { capacity LANES }
+
+deploy :: service(webhook) {
+  secret DEPLOY_TOKEN
+  queue  lane
+
+  on_run proc(run: afkd.Run, request: webhook.Request) {
+    $ echo "#{EMPTY}" #{DIRS[0]} "#{GREETING}"
+  }
+}
+
+check :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    TOKEN :: env.get("DEPLOY_TOKEN") ?? fail("DEPLOY_TOKEN is unset")
+    $ echo "#{TOKEN}"
+  }
+}

@@ -283,13 +283,8 @@ To publish the rendered site when another machine asks, use `webhook`:
 
 <!-- validate: decl -->
 ```afk
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {
-  env.get(name) ?? fail("#{name} is unset")
-}
-
 publish :: service(webhook) {
-  secret required_env("PUBLISH_SECRET")
+  secret env.get("PUBLISH_SECRET") ?? fail("PUBLISH_SECRET is unset")
 
   work_dir "/home/you/notes"
 
@@ -308,7 +303,7 @@ The hook listens on `127.0.0.1:8787` unless the service sets `listen`, and the s
 curl -X POST "http://127.0.0.1:8787/hook/$PUBLISH_SECRET"
 ```
 
-A request to any other path gets a `404`, so the secret is the hook's only credential. Keep a long random one in the daemon's environment, never in the file. `required_env` is a proc, a function of your own, which [chapter 5](#5-procs) teaches: `secret` calls it when the config loads, `env.get` reads `PUBLISH_SECRET`, and when that is unset, `??` runs `fail(…)`, which fails the load with a message naming the variable. Make the secret with a command such as this one:
+A request to any other path gets a `404`, so the secret is the hook's only credential. Keep a long random one in the daemon's environment, never in the file. `env.get` reads `PUBLISH_SECRET` when the config loads, and when it is unset, `??` runs `fail(…)`, which fails the load with its message, so the hook never listens without its secret. Make the secret with a command such as this one:
 
 ```sh
 openssl rand -hex 16
@@ -350,11 +345,6 @@ import "svc:manual"
 import "svc:webhook"
 
 NOTES :: "/home/you/notes"
-
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {
-  env.get(name) ?? fail("#{name} is unset")
-}
 
 backup :: service(interval) {
   every    50m~70m
@@ -398,7 +388,7 @@ render :: service(fswatch) {
 }
 
 publish :: service(webhook) {
-  secret required_env("PUBLISH_SECRET")
+  secret env.get("PUBLISH_SECRET") ?? fail("PUBLISH_SECRET is unset")
 
   work_dir NOTES
 
@@ -2763,15 +2753,10 @@ Full rules: [importing a plugin](reference.md#131-importing-a-plugin), [leaves a
 ```afk
 import "@afkd/trello"
 
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {
-  env.get(name) ?? fail("#{name} is unset")
-}
-
 develop :: service(trello) {
   board        "https://trello.com/b/BOARDID/app"
-  api_key      required_env("TRELLO_API_KEY")
-  token        required_env("TRELLO_TOKEN")
+  api_key      env.get("TRELLO_API_KEY") ?? fail("TRELLO_API_KEY is unset")
+  token        env.get("TRELLO_TOKEN") ?? fail("TRELLO_TOKEN is unset")
   pick_from    "Up for Grabs"
   every        1m~3m
   max_attempts 2
@@ -2799,15 +2784,10 @@ A tracker adds hooks, slots that run around the run, and actions, calls that wri
 ```afk
 import "@afkd/trello"
 
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {
-  env.get(name) ?? fail("#{name} is unset")
-}
-
 develop :: service(trello) {
   board     "https://trello.com/b/BOARDID/app"
-  api_key   required_env("TRELLO_API_KEY")
-  token     required_env("TRELLO_TOKEN")
+  api_key   env.get("TRELLO_API_KEY") ?? fail("TRELLO_API_KEY is unset")
+  token     env.get("TRELLO_TOKEN") ?? fail("TRELLO_TOKEN is unset")
   pick_from "Up for Grabs"
 
   on_claim proc(card) {
@@ -2998,15 +2978,10 @@ build_and_review :: proc(run: afkd.Run, card: trello.Card) {
   $ git commit -am #{card.title}
 }
 
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {
-  env.get(name) ?? fail("#{name} is unset")
-}
-
 develop :: service(trello) {
   board        BOARD
-  api_key      required_env("TRELLO_API_KEY")
-  token        required_env("TRELLO_TOKEN")
+  api_key      env.get("TRELLO_API_KEY") ?? fail("TRELLO_API_KEY is unset")
+  token        env.get("TRELLO_TOKEN") ?? fail("TRELLO_TOKEN is unset")
   pick_from    "Up for Grabs"
   every        1m~3m
   max_attempts 2

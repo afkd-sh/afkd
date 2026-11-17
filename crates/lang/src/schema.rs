@@ -16,7 +16,7 @@ use crate::check::{
     env_field, found_nil, is_nil, mismatch_hint, no_member_of, only_optional_holds_nil,
     strip_parens, NEVER_NIL_HINT,
 };
-use crate::consts::{load_time_value, Entries, Value};
+use crate::consts::{fallback_failed, load_time_value, Entries, Value};
 use crate::diag::{Diagnostic, Span};
 use crate::env::{env_name, is_env_name};
 use crate::ir;
@@ -2111,7 +2111,8 @@ pub(crate) fn file_settings(
 }
 
 /// Checks settings-only `file` against `schema`: its values are literals, `nil` for a `T?`
-/// key, and `env.get(…)` only (§16.4).
+/// key, and `env.get(…)` only, whose `??` falls back on a literal or on a `fail(…)` that
+/// fails the load when the variable is unset (§16.4, §4.1).
 pub(crate) fn check_file(
     file: &SettingsFile,
     schema: &Schema,
@@ -2133,7 +2134,8 @@ pub(crate) fn check_file(
 
 const FILE_VALUE: &str = "a settings file value is a literal or env.get(…)";
 
-/// [`SettingsCx`] for a settings-only file: no names, no code, `env.get(…)` read at load.
+/// [`SettingsCx`] for a settings-only file: no names, no code, `env.get(…)` read at load,
+/// and a `fail(…)` only as the right side of `??`.
 struct FileCx<'f> {
     file: &'f SettingsFile,
     env: &'f dyn Fn(&str) -> Option<String>,
@@ -2177,6 +2179,45 @@ impl FileCx<'_> {
         }
     }
 
+    /// The call and its reason, when `expr` is a `fail(…)` through any parentheses with no
+    /// argument or one, passed in its place as `reason` is (§6.6): the right side of `??` that
+    /// fails the load (§4.1). A file binds no names, so `fail` is the prelude's.
+    fn fallback_fail(expr: &Expr) -> Option<(&Expr, Option<&Expr>)> {
+        let call = strip_parens(expr);
+        let ExprKind::Call { callee, args } = &call.kind else {
+            return None;
+        };
+        if !matches!(&callee.kind, ExprKind::Name(name) if name == "fail") {
+            return None;
+        }
+        match args.as_slice() {
+            [] => Some((call, None)),
+            [arg] if arg.name.is_none() => Some((call, Some(&arg.value))),
+            _ => None,
+        }
+    }
+
+    /// `call`, a `fail(…)` with `reason` that `lhs ?? …` falls back on: the reason is typed
+    /// as a `str`, and the load fails at the call when `lhs` is `nil` (§4.1).
+    fn fallback(&mut self, lhs: &Expr, call: &Expr, reason: Option<&Expr>) {
+        if let Some(reason) = reason {
+            let ty = self.typed(reason, Some(&Type::String));
+            if !ty.fits(&Type::String) {
+                self.not_a_string(reason, &ty, None);
+            }
+        }
+        if self.evaluate(lhs) != Some(Value::Nil) {
+            return;
+        }
+        let text = match reason.map(|reason| self.evaluate(reason)) {
+            None => "failed".to_owned(),
+            Some(Some(Value::Str(text))) => text,
+            // A reason that is not a string is reported above.
+            Some(_) => return,
+        };
+        self.diags.push(fallback_failed(call.span, &text));
+    }
+
     /// `expr`, of type `found`, where a string is needed, with `hint` when there is one.
     fn not_a_string(&mut self, expr: &Expr, found: &Type, hint: Option<String>) {
         let mut diag = Diagnostic::error(expr.span, format!("expected str, found {found}"));
@@ -2187,9 +2228,10 @@ impl FileCx<'_> {
     }
 
     /// `expr`'s type as a settings file types its values: a literal's own, `nil`'s the `T?` it
-    /// is `expected` as, and `env.get(…)`'s a `str?`, which `??` gives a fallback. What is
-    /// wrong inside `expr` is reported here, a `nil` where no `T?` is expected and a value of
-    /// any other form included, and typed `Unknown`, so the caller reports no second mismatch.
+    /// is `expected` as, and `env.get(…)`'s a `str?`, which `??` gives a fallback, a `fail(…)`
+    /// among them. What is wrong inside `expr` is reported here, a `nil` where no `T?` is
+    /// expected and a value of any other form included, and typed `Unknown`, so the caller
+    /// reports no second mismatch. A `fail(…)` fallback that runs is reported here too.
     fn typed(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
         match &expr.kind {
             ExprKind::Int(_) => Type::Int,
@@ -2260,7 +2302,8 @@ impl FileCx<'_> {
                 Type::optional(Type::String)
             }
             // `left ?? right` (§6.4): the left side is a `str?`, and the right side the
-            // string it falls back to, or a `str?` that chains on to another `??`.
+            // string it falls back to, a `str?` that chains on to another `??`, or a
+            // `fail(…)` that fails the load when the left side is `nil` (§4.1).
             ExprKind::Binary {
                 op: ast::BinaryOp::Coalesce,
                 lhs,
@@ -2274,7 +2317,13 @@ impl FileCx<'_> {
                             .hint(NEVER_NIL_HINT),
                     );
                 }
-                let ty = self.typed(rhs, Some(&Type::String));
+                let ty = match Self::fallback_fail(rhs) {
+                    Some((call, reason)) => {
+                        self.fallback(lhs, call, reason);
+                        Type::Never
+                    }
+                    None => self.typed(rhs, Some(&Type::String)),
+                };
                 if ty == Type::Unknown {
                     // A fallback already reported may be nil or not, so a `??` after it
                     // is not judged either.

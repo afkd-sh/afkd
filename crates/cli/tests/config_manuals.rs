@@ -4187,7 +4187,7 @@ fn a_secret_fallback_is_found_by_its_name_and_its_literal() {
         "HOME :: env.get(\"HOME\") ?? \"/root\"",
         "token: env.get(\"DESK_TOKEN\") ?? fail(\"DESK_TOKEN is unset\")",
         "password env.get(\"AFKD_PASSWORD\") ?? nil",
-        "secret required_env(\"DEPLOY_HOOK_SECRET\")",
+        "secret env.get(\"DEPLOY_HOOK_SECRET\") ?? fail(\"DEPLOY_HOOK_SECRET is unset\")",
         "hook := env.get(\"HOOK_API\") ?? \"dev-hook\"",
         "layout := env.get(\"KEYBOARD\") ?? \"x\"",
         "TOKEN :: env.get(\"GH_TOKEN\")",
@@ -4197,16 +4197,12 @@ fn a_secret_fallback_is_found_by_its_name_and_its_literal() {
     }
 }
 
-#[test]
-fn no_page_or_example_gives_a_secret_a_literal_fallback() {
-    // A webhook's secret is the hook's only credential, and a token, a key or a password is
-    // one too. An example that falls back to a literal when the variable is unset teaches a
-    // config that loads, and serves, with a secret anyone can read. So each reads it to fail
-    // the load when it is unset, naming the variable. Comments count: the seeded template's
-    // examples are commented out, and a reader uncomments them.
+/// Each file [`shows_a_reader_config`] names, by its path under the repo root, with its
+/// text: what the secret sweeps read. Comments count: the seeded template's examples are
+/// commented out, and a reader uncomments them.
+fn reader_configs() -> Vec<(String, String)> {
     let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
-    let mut read = BTreeSet::new();
-    let mut offenders = Vec::new();
+    let mut files = Vec::new();
     for path in sweepable_tree(&root) {
         let rel = path
             .strip_prefix(&root)
@@ -4217,48 +4213,145 @@ fn no_page_or_example_gives_a_secret_a_literal_fallback() {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
-        for (idx, line) in text.lines().enumerate() {
-            if let Some(name) = literal_secret_fallback(line) {
-                offenders.push(format!("{rel}:{}: {name}: {}", idx + 1, line.trim()));
-            }
-        }
-        read.insert(rel);
+        files.push((rel, text));
     }
     for must in [
         "llms.txt",
         "docs/lang-v2.md",
         "crates/app/assets/default-config.afk",
     ] {
-        assert!(read.contains(must), "the sweep never read {must}");
+        assert!(
+            files.iter().any(|(rel, _)| rel == must),
+            "the sweep never read {must}"
+        );
     }
     assert!(
-        read.iter().any(|rel| rel.starts_with("examples/gallery/")),
+        files
+            .iter()
+            .any(|(rel, _)| rel.starts_with("examples/gallery/")),
         "the sweep read no gallery lesson"
     );
+    files
+}
+
+/// Each line of [`reader_configs`] that `offends`, as `path:line: text`, with what it says
+/// of the line when it says anything.
+fn reader_config_offenders(offends: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut offenders = Vec::new();
+    for (rel, text) in reader_configs() {
+        for (idx, line) in text.lines().enumerate() {
+            if let Some(what) = offends(line) {
+                offenders.push(format!("{rel}:{}: {what}{}", idx + 1, line.trim()));
+            }
+        }
+    }
+    offenders
+}
+
+#[test]
+fn no_page_or_example_gives_a_secret_a_literal_fallback() {
+    // A webhook's secret is the hook's only credential, and a token, a key or a password is
+    // one too. An example that falls back to a literal when the variable is unset teaches a
+    // config that loads, and serves, with a secret anyone can read. So each reads it to fail
+    // the load when it is unset, naming the variable.
+    let offenders = reader_config_offenders(|line| {
+        literal_secret_fallback(line).map(|name| format!("{name}: "))
+    });
     assert!(
         offenders.is_empty(),
-        "{} secret read(s) fall back to a literal; read each through a proc whose \
-         `env.get(…) ?? fail(\"… is unset\")` fails the load:\n  {}",
+        "{} secret read(s) fall back to a literal; read each as \
+         `env.get(\"NAME\") ?? fail(\"NAME is unset\")`, which fails the load:\n  {}",
+        offenders.len(),
+        offenders.join("\n  ")
+    );
+}
+
+/// Whether `line` wraps a required read of the environment in a proc of the config's own:
+/// it names `required_env`, the name such a proc goes by, or reads
+/// `env.get(name) ?? fail(…)` with `name` an identifier, a variable a caller passes in, as
+/// the body of such a proc does.
+fn wraps_a_required_read(line: &str) -> bool {
+    const READ: &str = "env.get(";
+    let passed_in = |word: &str| {
+        word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    line.contains("required_env")
+        || line.match_indices(READ).any(|(at, _)| {
+            line[at + READ.len()..]
+                .split_once(')')
+                .and_then(|(arg, rest)| {
+                    let rest = rest.trim_start().strip_prefix("??")?;
+                    Some(passed_in(arg.trim()) && rest.trim_start().starts_with("fail("))
+                })
+                .unwrap_or(false)
+        })
+}
+
+#[test]
+fn a_wrapped_required_read_is_found() {
+    for line in [
+        "required_env :: proc(name: str) -> str {",
+        "  env.get(name) ?? fail(\"#{name} is unset\")",
+        "  secret required_env(\"X\")",
+    ] {
+        assert!(wraps_a_required_read(line), "{line}");
+    }
+    for line in [
+        "  secret env.get(\"X\") ?? fail(\"X is unset\")",
+        "HOME :: env.get(\"HOME\") ?? \"/root\"",
+        "token := env.get(\"ACME_TOKEN\") ?? fail(\"ACME_TOKEN is unset — 日本\")",
+        "  dir := env.get(name) ?? \"/srv\"",
+    ] {
+        assert!(!wraps_a_required_read(line), "{line}");
+    }
+}
+
+#[test]
+fn no_page_or_example_wraps_a_required_read_in_a_proc() {
+    // A constant, a setting and a plugin's config file read a variable they cannot do
+    // without as `env.get("NAME") ?? fail("NAME is unset")`, which fails the load where it
+    // is written, so no example teaches a proc of the config's own around the read.
+    let offenders = reader_config_offenders(|line| wraps_a_required_read(line).then(String::new));
+    assert!(
+        offenders.is_empty(),
+        "{} line(s) wrap a required read in a proc; write the read where it is used, as \
+         `env.get(\"NAME\") ?? fail(\"NAME is unset\")`:\n  {}",
         offenders.len(),
         offenders.join("\n  ")
     );
 }
 
 /// Every secret `body` reads at load the way the docs write one: the `NAME` of each
-/// `required_env("NAME")`, and of a `password env.get("NAME")`, which the key itself
-/// refuses as nil when the variable is unset.
+/// `env.get("NAME") ?? fail(…)` on a line that declares a constant, a struct literal's
+/// field in its value included, or that is a setting whose value starts with the read, and
+/// of a `password env.get("NAME")`, which the key itself refuses as nil when the variable
+/// is unset. A read on a `:=` or `=` line is code's, which reads when it runs, not at
+/// load.
 fn secrets_read_at_load(body: &str) -> Vec<&str> {
-    const CALL: &str = "required_env(\"";
     const READ: &str = "env.get(\"";
+    let is_key = |word: &str| {
+        !word.is_empty()
+            && word
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    };
     let mut names = Vec::new();
     for line in body.lines() {
-        names.extend(
-            line.match_indices(CALL)
-                .filter_map(|(at, _)| line[at + CALL.len()..].split_once('"'))
-                .map(|(name, _)| name),
-        );
-        let password = line
-            .trim_start()
+        let trimmed = line.trim_start();
+        let (key, value) = trimmed
+            .split_once(char::is_whitespace)
+            .unwrap_or((trimmed, ""));
+        let constant = line.contains("::") && !line.contains(":=");
+        let setting = is_key(key) && value.trim_start().starts_with(READ);
+        if constant || setting {
+            names.extend(line.match_indices(READ).filter_map(|(at, _)| {
+                let (name, rest) = line[at + READ.len()..].split_once("\")")?;
+                let rest = rest.trim_start().strip_prefix("??")?;
+                rest.trim_start().starts_with("fail(").then_some(name)
+            }));
+        }
+        let password = trimmed
             .strip_prefix("password")
             .and_then(|rest| rest.trim_start().strip_prefix(READ))
             .and_then(|rest| rest.split_once('"'));
@@ -4289,10 +4382,13 @@ fn the_doc_secrets_are_the_secrets_the_docs_read_at_load() {
     );
     assert_eq!(
         secrets_read_at_load(
-            "  secret   required_env(\"A_SECRET\")\n  password  env.get(\"B_PW\")\n\
-             password := env.get(\"C_PW\")\n  token: env.get(\"D_TOKEN\") ?? \"\"\n"
+            "  secret   env.get(\"A_SECRET\") ?? fail(\"A_SECRET is unset\")\n  \
+             password  env.get(\"B_PW\")\n\
+             password := env.get(\"C_PW\")\n  token: env.get(\"D_TOKEN\") ?? \"\"\n\
+             E :: x.Account{ token: env.get(\"E_TOKEN\") ?? fail(\"E_TOKEN is unset\") }\n\
+             key := env.get(\"F_KEY\") ?? fail(\"F_KEY is unset\")\n"
         ),
-        ["A_SECRET", "B_PW"]
+        ["A_SECRET", "B_PW", "E_TOKEN"]
     );
 }
 

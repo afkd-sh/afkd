@@ -17,7 +17,7 @@ use crate::ast::{
     ParallelBody, QName, SettingValue, ShellLine, Stmt, StmtKind, StrLit, StrPart, TypeKind,
 };
 use crate::collection::{self, PackageRef, StdBindings, StdFix, StdFixKey, StdType};
-use crate::consts::{Memo, ReadBudget, Size, Value};
+use crate::consts::{LoadSite, Memo, ReadBudget, Size, Value};
 use crate::diag::{Diagnostic, Lint, Span};
 use crate::frames::{Folded, Frames, Named};
 use crate::naming;
@@ -1729,7 +1729,7 @@ impl<'p> Resolver<'p, '_> {
                     if let Some(default) = &param.default {
                         self.walk_expr(w, default, VALUE);
                         // Every name in the default is resolved, so its calls run now.
-                        self.load_calls_in(w.file, None, default);
+                        self.load_calls_in(w.file, LoadSite::Default, default);
                     }
                 }
                 for ty in &proc.rets {
@@ -2211,10 +2211,10 @@ impl<'p> Resolver<'p, '_> {
         slot_at: In,
         of: BodyOf<'p>,
     ) {
-        let owner = match of {
+        let site = LoadSite::Setting(match of {
             BodyOf::Def(decl) => Some(decl),
             BodyOf::Daemon | BodyOf::Instance => None,
-        };
+        });
         let at_load = !matches!(of, BodyOf::Instance);
         for setting in &body.settings {
             // A sandbox path list, whose items, a lone one included, may name the run's
@@ -2282,10 +2282,10 @@ impl<'p> Resolver<'p, '_> {
             // Every name in the value is resolved, so its calls run now.
             if at_load {
                 match &setting.value {
-                    SettingValue::Expr(value) => self.load_calls_in(w.file, owner, value),
+                    SettingValue::Expr(value) => self.load_calls_in(w.file, site, value),
                     SettingValue::Jitter { lo, hi, .. } => {
-                        self.load_calls_in(w.file, owner, lo);
-                        self.load_calls_in(w.file, owner, hi);
+                        self.load_calls_in(w.file, site, lo);
+                        self.load_calls_in(w.file, site, hi);
                     }
                     SettingValue::Block(_) | SettingValue::Slot(_) | SettingValue::Body(_) => {}
                 }

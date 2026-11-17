@@ -1170,8 +1170,7 @@ whose secret matches runs the service; the secret is compared in constant time, 
 else is a uniform `404` with no side effect. So it must be a long, unguessable random string —
 a **capability URL**: a secret shorter than 32 characters loads, and `afkd lint` reports it.
 Choose something like `openssl rand -hex 32`, and keep it out of the config text: read it with
-`env.get(…)` in a proc whose `??` runs `fail(…)`, so an unset variable fails the load rather
-than loading a fallback.
+`env.get(…) ?? fail(…)`, so an unset variable fails the load rather than loading a fallback.
 
 **Exposure and TLS.** The default bind is loopback, and `listen` binds the address you name
 as written, so securing exposure is the operator's job. afkd speaks plain HTTP: put a reverse
@@ -1191,12 +1190,7 @@ replaces any still waiting, and a run asked for by hand gets an empty request.
 
 <!-- validate: decl -->
 ```conf
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {
-  env.get(name) ?? fail("#{name} is unset")
-}
-
-DEPLOY_HOOK :: required_env("DEPLOY_HOOK_SECRET")
+DEPLOY_HOOK :: env.get("DEPLOY_HOOK_SECRET") ?? fail("DEPLOY_HOOK_SECRET is unset")
 
 deploy :: service(webhook) {
   secret DEPLOY_HOOK

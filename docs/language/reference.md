@@ -1978,7 +1978,7 @@ version :: proc() -> str {
 
 - `fail` is a prelude function, `fail(reason: str = "failed") -> !`, and the checker knows it never returns. A `fail(…)` statement ends a path as `return` does (§4.8), and the rest of a block after `if x == nil { fail(…) }` sees `x` narrowed (§2.6).
 - Its type is `!`, the type of an expression that never gives a value, and `!` fits every type. So `fail(…)` stands wherever a value is expected: an argument, a list or map item, a side of an operator, a condition, a `return` value, an interpolation, a typed local's value, and the fallback of `??` (§3.5). Where it meets another type the result is that type, so `m[k] ?? fail("missing")` is a plain `T`.
-- It runs only when it is reached: `??` evaluates its right side only on `nil`, and `&&` and `||` short-circuit. Only a statement that is a call typed `!`, a `fail(…)` or a call of a proc that returns `!`, ends a path; one inside an expression does not.
+- It runs only when it is reached: `??` evaluates its right side only on `nil`, and `&&` and `||` short-circuit. As the right side of `??` in a constant, a setting or a plugin config file, it runs at load and fails the load instead (§5.2). Only a statement that is a call typed `!`, a `fail(…)` or a call of a proc that returns `!`, ends a path; one inside an expression does not.
 - Nothing gives `fail(…)` a type to bind, so `x := fail()`, `a, b := fail()` and `_ = fail()` are errors.
 - A proc may declare `-> !` (§6.1). A call of it is typed `!` as `fail(…)` is: it stands wherever `fail(…)` stands, ends a path as a `fail(…)` statement does, and has no value to bind.
 - A fault runs every enclosing `with` scope's teardown (§4.12), cancels the other branches of a `parallel` (§4.11), and ends the run faulted. A proc's caller cannot catch it.
@@ -2403,6 +2403,7 @@ A constant names a value that is known at load.
 
 - **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Five kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); an `fn.partial` of load-time values (§6.6); and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
 - **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `str?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `str`.
+- **A fallback that fails the load.** A `fail(…)` may stand as the right side of a `??` anywhere in the value: `GH_TOKEN :: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")` is a `str`. It runs only when the left side is `nil` or a result's `.err`, and then fails the load at the `fail` with its message, as a `fail` a proc reaches at load fails it at the call. Its reason is evaluated with the rest of the value, so a name in it is checked whether or not it runs. Both sides of every other `??` in the value are evaluated too, so a fallback inside another `??`'s right side runs whenever its own left side is `nil`: chain the reads instead, `env.get("A") ?? env.get("B") ?? fail("A and B are unset")`. This is how a config requires a variable it has nothing to fall back on, such as a secret. Any other `fail(…)` in a constant is refused, since the value is evaluated whole and it would always fail the load.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
 - **No cycles.** A constant that depends on itself, directly, through other constants or through a proc it calls, is an error that names the chain, each proc on it too. A proc's reads count whatever branch would run.
 - **Immutable, all of it.** `REPO = …`, `SITES["blog"] = …` and `CHECKS += [ … ]` are errors (§4.4). Copy a constant into a local to change the copy.
@@ -2416,7 +2417,7 @@ A constant names a value that is known at load.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
 - **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load calls run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep, and a proc that calls itself at load, as `fact` does for `FACTORIAL :: fact(5)`, runs under that bound (§6.3).
-- **Where a call runs.** A top-level or local constant, a setting of a queue, a sandbox, a service or the `daemon` block, and a parameter's default call at load; a field default, a schema instance's field and an agent's argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load.
+- **Where a call runs.** A top-level or local constant, a setting of a queue, a sandbox, a service or the `daemon` block, and a parameter's default call at load; a field default, a schema instance's field and an agent's argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load. A `fail(…)` fallback fails the load in a constant, in a setting and in the arguments of a call either makes; a field default, an instance's field, an agent's argument and a parameter's default take none, since a default stands in only for an argument a call leaves out.
 
 The limits on a constant's value:
 
@@ -2479,7 +2480,8 @@ repo_jail :: sandbox {
 
 **Errors**
 
-- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, for an agent call, a member build such as `.ok(3)`, a local proc, a call through a proc value and `fail(…)`, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load`. In a field default, an instance's field or an agent's argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`.
+- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, for an agent call, a member build such as `.ok(3)`, a local proc, a call through a proc value and a `fail(…)` anywhere but the right side of `??`, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load`. For that `fail(…)` the hint is `in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an .err: env.get("TOKEN") ?? fail("TOKEN is unset")`. In a field default, an instance's field or an agent's argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`, a `fail(…)` fallback's included.
+- `failed at load: GH_TOKEN is unset`, at the `fail(…)` on the right of `??` that ran, in a constant, a setting or a plugin config file (§13.9), with its message, `failed` for a bare `fail()`. Hint: `the fail(…) after ?? runs when the left side is nil or an .err at load; set what the left side reads, or give ?? a value to fall back on`.
 - `constant cycle: ROOT -> HOME -> ROOT`, at the first constant of the chain. Hint: `a constant cannot depend on itself`. A proc a read goes through is named between the constants: `constant cycle: ROOTS -> repo_dirs -> ROOTS`.
 - `repo_dirs() cannot run at load: it reaches sh at daemon.afk:12, through repo_dirs -> probe`, at the call, for what a proc reaches that does not only compute. The chain is left out when the called proc holds it itself. Hint: `a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot`, naming what it reaches, or, for a local definition, `a proc called at load declares no local definitions: move WIDTH to the top level`.
 - `repo_dirs() failed at load: REPO_DIR is unset`, at the call, with the message of the `fail(…)` it reached, `failed` for a bare `fail()`, or the fault's own, such as `index 5 is out of range for a list of 3 items`, or a std function's fault, such as `math.min: the list is empty`. Hint: `a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot`.
@@ -2509,7 +2511,7 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
-- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, an interpolated string, a list or map literal, an enum's member as code writes it, `.high` or `Stage.canary`, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
+- **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `str`, a `??` whose right side is `fail(…)`, which fails the load when the left side is `nil` (§5.2), an interpolated string, a list or map literal, an enum's member as code writes it, `.high` or `Stage.canary`, the name of a definition where the key takes one, such as `sandbox repo_jail`, or a call of a top-level proc or of a std function that runs at load, which runs at load as a constant's does (§5.2), its value checked as the key's type and rules check any value. A schema instance's body calls none (§5.5).
 - **Words.** A key that takes one of afkd's or a plugin's words takes it bare, `keep_runs on_fail`, `priority high`, or as code writes it, `priority .high`. A key or field of a declared enum, a config's own, a plugin's or a std one, as `day` takes `time.Weekday`'s, takes its member either way, `stage canary` or `stage .canary`, and any other value of the enum code writes: the member in full, `Stage.canary`, a constant that holds one, or a call at load that returns one. Each loads to what the bare word does. A quoted word is an error, and `afkd fmt` keeps a member as it is written.
 - **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `read_only "/usr", "/etc/ssl"`, `day mon, wed, fri`. A word among them may be written as code writes it, `events .create, .modify`.
   - One item is a list of one: `match "**/*.md"`.
@@ -2527,12 +2529,7 @@ The bodies of a queue, a sandbox, a service and a schema instance are settings b
 import "std:env"
 import "svc:fswatch"
 
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {
-  env.get(name) ?? fail("#{name} is unset")
-}
-
-TOKEN     :: required_env("GH_TOKEN")
+TOKEN     :: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")
 DOC_PATHS :: [ "docs", "README.md" ]
 SITES     :: { blog: "/srv/blog", "web-ui": "/srv/web ui" }
 
@@ -2635,6 +2632,7 @@ repo_jail :: sandbox {
 - The slot errors are §10.3's.
 - `near() cannot run at load: a proc called at load is a top-level one, and near is local`, at the call, for a local definition's setting that calls a local proc, directly, inside another call or in a string. Hint: `move near to the top level of the file`.
 - `sandbox cycle: repo_jail -> repo_dirs -> repo_jail`, at the call, for a setting whose proc reads back the definition the setting is of, naming each proc the read goes through; `service cycle: …` and `queue cycle: …` for the others. Hint: `a sandbox cannot depend on itself`. A call's other errors are §5.2's, each at the call: what the proc reaches that does not only compute, a `fail(…)` or fault it runs into, the load's steps, and how deep it nests.
+- `failed at load: GH_TOKEN is unset`, at a `fail(…)` on the right of `??` that ran, in the value or in the arguments of a call it makes (§5.2). A setting's own is reported once the load has no other error.
 
 ### 5.4 Schemas
 
@@ -4668,13 +4666,8 @@ notes :: service(fswatch) {
 import "std:env"
 import "svc:webhook"
 
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {
-  env.get(name) ?? fail("#{name} is unset")
-}
-
 deploy :: service(webhook) {
-  secret required_env("DEPLOY_HOOK_SECRET")
+  secret env.get("DEPLOY_HOOK_SECRET") ?? fail("DEPLOY_HOOK_SECRET is unset")
   listen "127.0.0.1:8787"
 
   on_run proc(run, request) {
@@ -5182,12 +5175,7 @@ import "std:env"
 import "svc:interval"
 import "@local/helpdesk"
 
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {
-  env.get(name) ?? fail("#{name} is unset")
-}
-
-ACCOUNT :: helpdesk.Account{ token: required_env("DESK_TOKEN") }
+ACCOUNT :: helpdesk.Account{ token: env.get("DESK_TOKEN") ?? fail("DESK_TOKEN is unset") }
 LOUD    :: [ helpdesk.Priority.urgent, helpdesk.Priority.high ]
 
 watch :: service(interval) {
@@ -5420,7 +5408,7 @@ log_lines 500
 ```
 
 - **Where.** The file is named by the plugin's install name and sits beside its install directory: `plugins/@examples/web_ui.afk` next to `plugins/@examples/web_ui/`, never inside it, since `afkd update` replaces that directory. Two plugins that share a leaf never share a file. A configuration a joined machine runs reads the file among its own files, `plugins/@examples/web_ui.afk` from its root, and never the machine's.
-- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, `nil` where the key's type is a `T?`, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5).
+- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, `nil` where the key's type is a `T?`, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5). The fallback is a literal, or a `fail(…)` that fails the load when the variable is unset, for a value the plugin cannot do without: `token env.get("WEB_UI_TOKEN") ?? fail("WEB_UI_TOKEN is unset")` (§5.2).
 - **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result: a companion at start and on every reload, a provider in each request that starts it for one action or withable (§13.5, §13.8). A reload's changed file reaches a provider's next call. A key written `nil` reaches the plugin as `null`, its default not filled in; a key left out takes its default, or is not sent when it has none.
 - **No file** means the manifest's defaults, and the companion still runs. A required key missing, in the file or with no file at all, is an error.
 - **Ignored files.** A file for a plugin that is not installed, for a conf pack, or for a companion or provider with no config schema, is a warning, and nothing reads it.
@@ -5432,6 +5420,7 @@ log_lines 500
 - `a settings file declares nothing`. Hint: `` write `key value` ``.
 - `a settings file holds no code`. Hint: `` code lives in the config tree's services; this file takes `key value` settings ``.
 - `a settings file value is a literal or env.get(…)`. Hint: `write the value itself, or env.get("NAME") ?? … to read it from the environment`.
+- `failed at load: WEB_UI_TOKEN is unset`, at a `fail(…)` on the right of `??` whose variable is unset, with its message, `failed` for a bare `fail()`. Hint: `the fail(…) after ?? runs when the left side is nil or an .err at load; set what the left side reads, or give ?? a value to fall back on`.
 - `unknown setting "<key>" for plugin @examples/web_ui`. Hint: `did you mean "port"?`.
 - `expected int, found str`, with the note `setting "port" takes an int`. Hint: `write 8080 without quotes`.
 - `expected int, found nil`, for `nil` where the key's type is not a `T?`. Hint: `only an int? holds nil; an int never does`.
@@ -5917,7 +5906,7 @@ bump_plugins :: service(manual) {
 | `env.get(name: str) -> str?` | the daemon's variable `name`; `nil` when it is unset, `""` when it is empty | yes |
 | `env.vars(vars: map[str, str]) -> afkd.Scope` | a withable: overlays `vars` on the child processes' environment for its block | no |
 
-- **`env.get` reads when it is evaluated.** In a constant, a setting or a parameter default, that is at load (§17.1); in code, when the line runs. A variable is never required at load: a config that needs one gives it a fallback with `??`, checks it against `nil`, or, for a secret, reads it through a top-level proc whose `env.get(…) ?? fail(…)` fails the load when it is unset (§5.2).
+- **`env.get` reads when it is evaluated.** In a constant, a setting or a parameter default, that is at load (§17.1); in code, when the line runs. A config that needs a variable gives it a fallback with `??`, checks it against `nil`, or requires it, as a secret is: `env.get("NAME") ?? fail("NAME is unset")` fails the load when it is unset (§5.2).
 - **It reads the daemon's own environment only.** It never sees a service's `env` setting or an `env.vars` overlay: those are for child processes, which read them as `$NAME` (§17.4).
 - A value that is not Unicode text fails the run when code reads it. At load it reads as unset.
 - **`with env.vars(vars)`** overlays `vars` for the commands and agents of its block, an inner overlay winning over an outer one. Leaving the block removes it.

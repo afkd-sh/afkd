@@ -1,0 +1,13 @@
+// case: check
+// spec: 16.4, 6.4
+// env: WEB_UI_TOKEN=d6f1c0de-web-ui — 監視 ✓
+// env: WEB_UI_ORIGIN=https://ui.example.com
+// env: WEB_UI_EMPTY=
+// A plugin's settings file reads a variable with a `fail(…)` on the right of `??`, which runs
+// only when the variable is unset, so a set one is the key's value, an empty one included,
+// in a `str` key and in a list's item, and through parentheses.
+
+daemon {
+  listen   "[::1]:8788"
+  password "none"
+}

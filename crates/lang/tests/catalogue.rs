@@ -1439,7 +1439,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "consts/not_known_at_load",
             "a constant must be known at load",
+            "shout :: proc() -> str {\n  \"日本 ✓\"\n}\n\nLOUD :: shout\nSTAMP :: LOUD()\n",
+        ),
+        main_case(
+            "consts/fail_outside_a_fallback",
+            "a constant must be known at load",
             "STAMP :: fail(\"no stamp — 日本\")\n",
+        ),
+        main_case(
+            "consts/fallback_fails_at_load",
+            "failed at load",
+            "import \"std:env\"\n\nTOKEN :: env.get(\"AFKD_UNSET_TOKEN\") ?? fail(\"AFKD_UNSET_TOKEN is unset — 日本 ✓\")\n",
         ),
         main_case(
             "consts/std_not_at_load",
@@ -3600,7 +3610,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 463;
+const SITES: usize = 465;
 
 #[test]
 fn the_catalogue_covers_every_site() {

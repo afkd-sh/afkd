@@ -710,36 +710,61 @@ fn every_installed_companion_and_configured_provider_is_an_item() {
 #[test]
 fn a_settings_file_reads_set_empty_and_unset_variables() {
     // A companion's file reads `env.get` through its own checker: empty is "", not unset,
-    // and only an unset one falls back.
-    let token = |vars: &[(&str, &str)]| {
+    // and only an unset one falls back, to a literal, or to a `fail(…)` that fails the load.
+    let build = |fallback: &str, vars: &[(&str, &str)]| {
         let dir = config_dir(&[
             ("daemon.afk", "\n"),
             (
                 "plugins/@examples/web_ui.afk",
-                "// 監視 — the token may be emptied\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
+                &format!(
+                    "// 監視 — the token may be emptied\ntoken env.get(\"WEB_UI_TOKEN\") ?? {fallback}\n"
+                ),
             ),
         ]);
         let installed = [companion(dir.path(), "@examples/web_ui")];
-        let program = build_ir(dir.path(), &installed, vars)
+        build_ir(dir.path(), &installed, vars)
+    };
+    let token = |fallback: &str, vars: &[(&str, &str)]| {
+        let program = build(fallback, vars)
             .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
         assert_eq!(program.companions[0].install, "@examples/web_ui");
         program.companions[0].settings.clone()
     };
-    for (vars, read) in [
-        (&[("WEB_UI_TOKEN", "d6f1 — 監視\t✓")][..], "d6f1 — 監視\t✓"),
-        (&[("WEB_UI_TOKEN", "")][..], ""),
-        (&[][..], "REPLACE_ME"),
+    let required = "fail(\"WEB_UI_TOKEN is unset — 監視\")";
+    for (fallback, vars, read) in [
+        (
+            "\"REPLACE_ME\"",
+            &[("WEB_UI_TOKEN", "d6f1 — 監視\t✓")][..],
+            "d6f1 — 監視\t✓",
+        ),
+        ("\"REPLACE_ME\"", &[("WEB_UI_TOKEN", "")][..], ""),
+        ("\"REPLACE_ME\"", &[][..], "REPLACE_ME"),
+        (
+            required,
+            &[("WEB_UI_TOKEN", "d6f1 — 監視\t✓")][..],
+            "d6f1 — 監視\t✓",
+        ),
+        (required, &[("WEB_UI_TOKEN", "")][..], ""),
     ] {
         assert_eq!(
-            token(vars).entries,
+            token(fallback, vars).entries,
             [Setting {
                 key: "token".into(),
                 value: SettingValue::Value(text(read)),
                 line: 2,
             }],
-            "{vars:?}"
+            "{fallback} {vars:?}"
         );
     }
+    let errors = build(required, &[]).expect_err("an unset token fails the load");
+    assert_eq!(
+        errors
+            .lines()
+            .filter(|l| l.contains(": error: "))
+            .collect::<Vec<_>>(),
+        ["plugins/@examples/web_ui.afk:2:34: error: failed at load: WEB_UI_TOKEN is unset — 監視"],
+        "{errors}"
+    );
 }
 
 #[test]
@@ -1420,6 +1445,7 @@ b :: claude.agent(
 
 site :: service(manual) {
   work_dir env.get("SITE_DIR") ?? fail("SITE_DIR is unset — 日本")
+  description fail("no description — 日本")
   on_run proc(run: afkd.Run) { }
 }
 "#,
@@ -1432,8 +1458,52 @@ site :: service(manual) {
         [
             "daemon.afk:3:25: error: integer overflow",
             "daemon.afk:6:11: error: duration overflow",
-            "daemon.afk:10:35: error: fail(\"SITE_DIR is unset — 日本\") cannot be evaluated at load",
+            "daemon.afk:10:35: error: failed at load: SITE_DIR is unset — 日本",
+            "daemon.afk:11:15: error: fail(\"no description — 日本\") cannot be evaluated at load",
         ],
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_setting_reads_a_set_variable_past_its_fail_fallback() {
+    // A `fail(…)` on the right of `??` in a setting runs only when the left side gives no
+    // value: a set variable is the setting's value, a result's `.ok` its value, and an unset
+    // one fails the load at the `fail`.
+    let src = r#"import "afkd"; import "std:env"; import "std:int"; import "svc:webhook"
+
+lanes :: queue { capacity int.from_str(env.get("AFKD_LANES") ?? "") ?? fail("AFKD_LANES is no number") }
+
+deploy :: service(webhook) {
+  secret env.get("DEPLOY_HOOK_SECRET") ?? fail("DEPLOY_HOOK_SECRET is unset — 日本")
+  queue  lanes
+  on_run proc(run: afkd.Run, request: webhook.Request) { }
+}
+"#;
+    let secret = "0123456789abcdef-秘密 ✓-0123456789abcdef";
+    let program = ir_of(src, &[("DEPLOY_HOOK_SECRET", secret), ("AFKD_LANES", "2")]);
+    assert_eq!(
+        service(&program, "deploy").get("secret"),
+        Some(&SettingValue::Value(text(secret)))
+    );
+    let lanes = program
+        .queues
+        .iter()
+        .find(|q| q.origin.identity == "lanes")
+        .expect("the lanes queue");
+    assert_eq!(
+        lanes.settings.get("capacity"),
+        Some(&SettingValue::Value(Value::Int(2)))
+    );
+    let dir = config_dir(&[("daemon.afk", src)]);
+    let errors = build_ir(dir.path(), &[], &[("AFKD_LANES", "2")])
+        .expect_err("an unset secret fails the load");
+    assert_eq!(
+        errors
+            .lines()
+            .filter(|l| l.contains(": error: "))
+            .collect::<Vec<_>>(),
+        ["daemon.afk:6:43: error: failed at load: DEPLOY_HOOK_SECRET is unset — 日本"],
         "{errors}"
     );
 }

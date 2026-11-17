@@ -247,16 +247,11 @@ welcome :: service(interval) {
 
 // ---- webhook: an authenticated inbound request ------------------------------
 // Runs when a request for its secret URL arrives. Keep the secret long and random, in
-// the daemon's environment: `required_env` fails the load when it is unset, so no
+// the daemon's environment: its `fail(...)` fails the load when it is unset, so no
 // fallback stands in for it.
-// /// Reads the environment variable `name`, failing when it is unset.
-// required_env :: proc(name: str) -> str {
-//   env.get(name) ?? fail("#{name} is unset")
-// }
-//
 // deploy_hook :: service(webhook) {
-//   secret required_env("DEPLOY_HOOK_SECRET") // embedded in the URL
-//   listen "127.0.0.1:8787"                    // default: 127.0.0.1:8787
+//   secret env.get("DEPLOY_HOOK_SECRET") ?? fail("DEPLOY_HOOK_SECRET is unset")
+//   listen "127.0.0.1:8787" // default: 127.0.0.1:8787
 //
 //   work_dir "/REPLACE_ME/project"
 //

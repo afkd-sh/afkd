@@ -1,0 +1,11 @@
+// case: fail
+// spec: 16.4, 6.4
+// A plugin's settings file fails the load at a `fail(…)` on the right of `??` when the
+// variable is unset, with its reason, or failed for a bare `fail()`, beside a list item the
+// harness's `HOME` sets. A `fail(…)` that is not a fallback, or one given two reasons or its
+// reason by name, which is passed in its place, is still no value a settings file holds.
+
+daemon {
+  listen   "[::1]:8788"
+  password "none"
+}

@@ -33,6 +33,7 @@ use crate::types::Type;
 
 pub use entries::Entries;
 pub use library::{call_at_load, call_with_procs_at_load, CallProc, LoadHost};
+pub(crate) use run::LoadSite;
 
 mod entries;
 mod library;
@@ -624,20 +625,34 @@ impl<'p> Memo<'p> {
 }
 
 /// Where an expression is evaluated: its file, whether the code walk reports its names,
-/// whether it may call, and whether it is a setting's.
+/// what it may call, and whether it is a setting's.
 #[derive(Clone, Copy)]
 struct Cx {
     file: FileId,
     /// A local constant's (§4.4), or a setting's, whose unknown names the code walk
     /// reports.
     local: bool,
-    /// A constant's own value, top-level or local, or a setting's or a parameter default's
-    /// call, which may call a proc or a std function that runs at load (§5.2).
-    calls: bool,
+    /// What it may call at load (§5.2).
+    calls: Calls,
     /// A setting's or a parameter default's call's argument (§5.3, §6.2): what is not
     /// known at load in it is the checker's or the IR builder's to report, as it is in the
     /// rest of the setting or the default.
     setting: bool,
+}
+
+/// What a value evaluated at load may call (§5.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Calls {
+    /// Nothing but `env.get(…)`: a field default's value, an instance's field and a constant
+    /// agent's argument.
+    Nothing,
+    /// A top-level proc and a std function that runs at load too: a parameter default's
+    /// call. The default stands in only for an argument a call leaves out, so a `fail(…)`
+    /// on the right of `??` in it fails no load.
+    Procs,
+    /// Those, and a `fail(…)` as the right side of `??`, which fails the load when the left
+    /// side gives no value: a constant's own value, top-level or local, and a setting's call.
+    ProcsAndFallbacks,
 }
 
 /// What a constant's value holds, top-level or local, where it is refused something.
@@ -653,18 +668,41 @@ const LOCAL_CONST_HINT: &str = "a constant holds literals, other constants, env.
 /// What `left ?? right` gives (§6.4): `right` for `nil` and for a result's `.err`, a result's
 /// `.ok` value, and `left` itself otherwise, as a run's `??` gives.
 pub(crate) fn coalesced(left: Value, right: Value) -> Value {
+    coalesce_left(left).unwrap_or(right)
+}
+
+/// What `left ?? …` keeps of its left side (§6.4): a result's `.ok` value, or `left` itself;
+/// `None` for `nil` and for a result's `.err`, where the right side stands in.
+pub(crate) fn coalesce_left(left: Value) -> Option<Value> {
     match left {
-        Value::Nil => right,
+        Value::Nil => None,
         Value::Member { name, mut values }
             if result_member(&name).is_some() && values.len() == 1 =>
         {
-            match values.pop() {
-                Some(ok) if name == OK_MEMBER => ok,
-                _ => right,
-            }
+            values.pop().filter(|_| name == OK_MEMBER)
         }
-        left => left,
+        left => Some(left),
     }
+}
+
+/// "failed at load: `reason`" at `span`, a `fail(…)` on the right of `??` in a constant, a
+/// setting or a plugin's config file, run because the left side gave no value (§5.2). The
+/// constant evaluator, the IR builder and a settings file's check report it alike.
+pub(crate) fn fallback_failed(span: Span, reason: &str) -> Diagnostic {
+    Diagnostic::error(span, format!("failed at load: {reason}")).hint(
+        "the fail(…) after ?? runs when the left side is nil or an .err at load; set what the \
+         left side reads, or give ?? a value to fall back on",
+    )
+}
+
+/// "a constant must be known at load: a call is not" at `span`, a `fail(…)` in a constant's
+/// value that is not the right side of `??`: evaluated with the rest of the value, it would
+/// always fail the load (§5.2).
+fn fail_outside_a_fallback(span: Span) -> Diagnostic {
+    Diagnostic::error(span, "a constant must be known at load: a call is not").hint(
+        "in a constant's value, fail(…) runs only as the right side of ??, when the left side \
+         is nil or an .err: env.get(\"TOKEN\") ?? fail(\"TOKEN is unset\")",
+    )
 }
 
 /// What an `if`, `match` or `with` value is called where a constant is refused it: code,
@@ -889,12 +927,15 @@ impl<'p> Resolver<'p, '_> {
                 let cx = Cx {
                     file,
                     local: false,
-                    calls: false,
+                    calls: Calls::Nothing,
                     setting: false,
                 };
                 match &decl.value {
                     DeclValue::Const(expr) => {
-                        let cx = Cx { calls: true, ..cx };
+                        let cx = Cx {
+                            calls: Calls::ProcsAndFallbacks,
+                            ..cx
+                        };
                         self.at_top(|this| (this.eval(cx, expr), this.expr_shape(cx, expr)))
                     }
                     DeclValue::Instance(instance) => {
@@ -923,7 +964,7 @@ impl<'p> Resolver<'p, '_> {
                 let cx = Cx {
                     file,
                     local: false,
-                    calls: false,
+                    calls: Calls::Nothing,
                     setting: false,
                 };
                 self.at_top(|this| {
@@ -944,7 +985,7 @@ impl<'p> Resolver<'p, '_> {
                 let cx = Cx {
                     file,
                     local: true,
-                    calls: true,
+                    calls: Calls::ProcsAndFallbacks,
                     setting: false,
                 };
                 let outer = self.scope.replace(scope);
@@ -1281,9 +1322,36 @@ impl<'p> Resolver<'p, '_> {
                 rhs,
                 ..
             } => {
-                // Both sides are evaluated, so every name in them resolves.
-                let (left, right) = (self.eval(cx, lhs), self.eval(cx, rhs));
-                Some(coalesced(left?, right?))
+                let left = self.eval(cx, lhs);
+                let Some((at, args)) = self
+                    .fallback_fail(cx.file, rhs)
+                    .filter(|_| cx.calls == Calls::ProcsAndFallbacks)
+                else {
+                    // Both sides are evaluated, so every name in them resolves.
+                    let right = self.eval(cx, rhs);
+                    return Some(coalesced(left?, right?));
+                };
+                // A `fail(…)` runs only when the left side gives no value, and fails the load
+                // there (§5.2). Its reason is evaluated whatever the left side gives, so every
+                // name in it resolves.
+                let reasons: Vec<Option<Value>> =
+                    args.iter().map(|arg| self.eval(cx, &arg.value)).collect();
+                let kept = coalesce_left(left?);
+                if kept.is_none() {
+                    let reason = match (args, reasons.as_slice()) {
+                        ([], _) => Some("failed"),
+                        ([arg], [Some(Value::Str(text))]) if arg.name.is_none() => {
+                            Some(text.as_str())
+                        }
+                        // A reason that is not a string, a named one or a second one is the
+                        // checker's.
+                        _ => None,
+                    };
+                    if let Some(reason) = reason {
+                        self.push(cx.file, fallback_failed(at, reason));
+                    }
+                }
+                kept
             }
             _ => self.eval_value(cx, expr),
         }
@@ -1348,7 +1416,7 @@ impl<'p> Resolver<'p, '_> {
                     let values = values.into_iter().collect::<Option<Vec<_>>>()?;
                     Some(Value::Member { name, values })
                 }
-                None if cx.calls => self.load_call(cx, span, callee, args, None),
+                None if cx.calls != Calls::Nothing => self.load_call(cx, span, callee, args, None),
                 None => self.not_load_time(cx, span, "a call"),
             },
             ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
@@ -1664,7 +1732,7 @@ impl<'p> Resolver<'p, '_> {
         let cx = Cx {
             file,
             local,
-            calls: false,
+            calls: Calls::Nothing,
             setting: false,
         };
         match &expr.kind {
@@ -1745,10 +1813,10 @@ impl<'p> Resolver<'p, '_> {
                 span,
                 format!("a constant must be known at load: {what} is not"),
             )
-            .hint(if cx.calls {
-                CONST_HINT
-            } else {
+            .hint(if cx.calls == Calls::Nothing {
                 LOCAL_CONST_HINT
+            } else {
+                CONST_HINT
             }),
         );
         None

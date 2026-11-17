@@ -16,6 +16,7 @@ use crate::ast::{
     ForStmt, IfStmt, MatchStmt, Member, Pattern, PatternKind, QName, Stmt, StmtKind, StrPart,
     TypeKind,
 };
+use crate::check::strip_parens;
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::package::FileId;
@@ -24,9 +25,9 @@ use crate::resolve::{flatten, identity, member_key, member_span, Resolver, Targe
 use crate::stdlib::{self, StdFn};
 
 use super::{
-    apply_binary, apply_unary, call_at_load, enum_member, measure, nests_deeper, std_enum_member,
-    value_too_deep, value_too_large, Bound, Cx, Entries, Given, LoadHost, Node, OpFault, ProcRef,
-    Size, State, Value, ALIAS_DEPTH,
+    apply_binary, apply_unary, call_at_load, enum_member, fail_outside_a_fallback, measure,
+    nests_deeper, std_enum_member, value_too_deep, value_too_large, Bound, Calls, Cx, Entries,
+    Given, LoadHost, Node, OpFault, ProcRef, Size, State, Value, ALIAS_DEPTH,
 };
 
 mod higher;
@@ -37,6 +38,16 @@ const MAX_LOAD_STEPS: usize = 1_000_000;
 /// The bytes of text one step pays for, where a value read, bound, assigned, passed or
 /// returned costs a step for each value it holds and for each this many bytes of its text.
 const TEXT_PER_STEP: usize = 64;
+
+/// Where a call at load outside a constant is made (§5.3, §6.2).
+#[derive(Clone, Copy)]
+pub(crate) enum LoadSite<'p> {
+    /// A setting's value, of the definition it is a setting of, which a proc it calls cannot
+    /// read back; `None` for the `daemon` block's.
+    Setting(Option<&'p ast::Decl>),
+    /// A parameter's default.
+    Default,
+}
 
 /// A top-level proc, as a call at load runs it.
 #[derive(Clone, Copy)]
@@ -423,24 +434,19 @@ impl<'p> Resolver<'p, '_> {
 
     /// Runs each call `expr`, a setting's value or a parameter's default written in `file`, makes
     /// at load (§5.3, §6.2), and records what it gives by the call's span: a top-level proc's or a
-    /// std function's that runs at load, `fn.partial`'s too. `owner` is the definition the setting
-    /// is of, which a proc it calls cannot read back. A call of a local proc is reported, as it is
-    /// not bound at load, and so is one of a std function that does not run at load, its arguments
-    /// unread. Any other call, and `env.get`, is the IR builder's, and its arguments are searched
-    /// for calls in turn; code is not, as it never runs at load.
-    pub(crate) fn load_calls_in(
-        &mut self,
-        file: FileId,
-        owner: Option<&'p ast::Decl>,
-        expr: &'p Expr,
-    ) {
+    /// std function's that runs at load, `fn.partial`'s too. `site` says which of the two `expr`
+    /// is. A call of a local proc is reported, as it is not bound at load, and so is one of a std
+    /// function that does not run at load, its arguments unread. Any other call, and `env.get`, is
+    /// the IR builder's, and its arguments are searched for calls in turn; code is not, as it
+    /// never runs at load.
+    pub(crate) fn load_calls_in(&mut self, file: FileId, site: LoadSite<'p>, expr: &'p Expr) {
         match &expr.kind {
             ExprKind::Call { callee, args } => match self.callee(file, &|_| false, callee) {
                 Callee::Proc(_) | Callee::Builtin("partial") => {
-                    self.record_load_call(file, owner, expr.span, callee, args);
+                    self.record_load_call(file, site, expr.span, callee, args);
                 }
                 Callee::Std(f) if !(f.ns == Some("env") && f.name == "get") => {
-                    self.record_load_call(file, owner, expr.span, callee, args);
+                    self.record_load_call(file, site, expr.span, callee, args);
                 }
                 Callee::NotAtLoad(name, random) => {
                     self.push(file, std_not_at_load(expr.span, &name, random));
@@ -450,36 +456,41 @@ impl<'p> Resolver<'p, '_> {
                         self.push(file, local_proc_at_load(expr.span, name));
                     }
                     for arg in args {
-                        self.load_calls_in(file, owner, &arg.value);
+                        self.load_calls_in(file, site, &arg.value);
                     }
                 }
             },
             ExprKind::If(_) | ExprKind::Match(_) | ExprKind::With(_) | ExprKind::Shell(_) => {}
             _ => {
                 for sub in expr.subexprs() {
-                    self.load_calls_in(file, owner, sub);
+                    self.load_calls_in(file, site, sub);
                 }
             }
         }
     }
 
-    /// Runs `callee(args)`, a call at `span` of `file` that a setting of `owner` or a
-    /// parameter's default makes, as a constant's call runs, and records its value. Its
-    /// arguments' reads count against one value's bound and the load's, as a constant's do
-    /// (§4.1).
+    /// Runs `callee(args)`, a call at `span` of `file` that a setting or a parameter's default
+    /// makes, as `site` says, as a constant's call runs, and records its value. A `fail(…)` on
+    /// the right of `??` in its arguments fails the load in a setting alone, as a default stands
+    /// in only for an argument a call leaves out. Its arguments' reads count against one value's
+    /// bound and the load's, as a constant's do (§4.1).
     fn record_load_call(
         &mut self,
         file: FileId,
-        owner: Option<&'p ast::Decl>,
+        site: LoadSite<'p>,
         span: Span,
         callee: &'p Expr,
         args: &'p [Arg],
     ) {
+        let (calls, owner) = match site {
+            LoadSite::Setting(owner) => (Calls::ProcsAndFallbacks, owner),
+            LoadSite::Default => (Calls::Procs, None),
+        };
         // The walk reported every name in the call already.
         let cx = Cx {
             file,
             local: true,
-            calls: true,
+            calls,
             setting: true,
         };
         let outer = std::mem::take(&mut self.memo.charge);
@@ -496,12 +507,29 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// The span of the call `expr`, written in `file`, and its arguments, when it is a
+    /// `fail(…)` through any parentheses: on the right of `??`, the fallback that fails the
+    /// load (§5.2).
+    pub(super) fn fallback_fail(&self, file: FileId, expr: &'p Expr) -> Option<(Span, &'p [Arg])> {
+        let call = strip_parens(expr);
+        let ExprKind::Call { callee, args } = &call.kind else {
+            return None;
+        };
+        matches!(
+            self.callee(file, &|_| false, callee),
+            Callee::Builtin("fail")
+        )
+        .then_some((call.span, args.as_slice()))
+    }
+
     /// `callee(args)`, called at `span` in a top-level constant's value, or in a setting of
     /// `reader`: a std function that runs at load, over its arguments evaluated as the
     /// constant's value is, or a top-level proc, run at load. A proc that reads `reader`
     /// back is a cycle. A local proc, in a setting or a default, is reported as not bound at
-    /// load, and a std function that does not run at load as one that cannot. Any other call
-    /// is reported as not known at load.
+    /// load, and a std function that does not run at load as one that cannot. A `fail(…)` in
+    /// a constant runs only as the right side of `??`, which the evaluator takes before it
+    /// gets here, so one that gets here is refused. Any other call is reported as not known
+    /// at load.
     pub(super) fn load_call(
         &mut self,
         cx: Cx,
@@ -524,6 +552,10 @@ impl<'p> Resolver<'p, '_> {
             // call, and reads no argument of a call it records.
             Callee::NotAtLoad(name, random) => {
                 self.push(cx.file, std_not_at_load(span, &name, random));
+                return None;
+            }
+            Callee::Builtin("fail") if !cx.setting => {
+                self.push(cx.file, fail_outside_a_fallback(span));
                 return None;
             }
             _ if cx.setting => {

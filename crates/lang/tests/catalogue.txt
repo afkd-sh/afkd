@@ -1211,10 +1211,20 @@ ROOT :: "#{HOME}/リポ"
 ^^^^
   hint: a constant cannot depend on itself
 == consts/not_known_at_load ==
+daemon.afk:6:10: error: a constant must be known at load: a call is not
+STAMP :: LOUD()
+         ^^^^^^
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
+== consts/fail_outside_a_fallback ==
 daemon.afk:1:10: error: a constant must be known at load: a call is not
 STAMP :: fail("no stamp — 日本")
          ^^^^^^^^^^^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load
+  hint: in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an .err: env.get("TOKEN") ?? fail("TOKEN is unset")
+== consts/fallback_fails_at_load ==
+daemon.afk:3:41: error: failed at load: AFKD_UNSET_TOKEN is unset — 日本 ✓
+TOKEN :: env.get("AFKD_UNSET_TOKEN") ?? fail("AFKD_UNSET_TOKEN is unset — 日本 ✓")
+                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: the fail(…) after ?? runs when the left side is nil or an .err at load; set what the left side reads, or give ?? a value to fall back on
 == consts/std_not_at_load ==
 daemon.afk:3:6: error: time.now() cannot run at load
 T :: time.now()

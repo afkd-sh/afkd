@@ -1,0 +1,31 @@
+// case: fail
+// spec: 4.1, 6.4, 7.10
+// A `fail(…)` on the right of `??` in a constant fails the load at the `fail`, with its
+// reason, when the left side is `nil` or a result's `.err`: a bare `fail()` says failed, and
+// an interpolated reason is evaluated. It does so from a list item, beside an item the
+// harness's `HOME` sets, from a local constant, and from the argument of a call a setting
+// makes. A reason passed by name is the checker's one error, as in code. A constant that reads
+// a failed one adds nothing, and the failed one keeps its type, a `str`, which no lane takes as
+// its capacity.
+import "afkd"; import "std:env"; import "std:int"; import "std:path"; import "svc:manual"
+
+PREFIX :: "AFKD"
+TOKEN  :: env.get("DEPLOY_TOKEN") ?? fail("DEPLOY_TOKEN is unset — 日本 ✓") // error: failed at load: DEPLOY_TOKEN is unset — 日本 ✓ // hint: the fail(…) after ?? runs when the left side is nil or an .err at load; set what the left side reads, or give ?? a value to fall back on
+BARE   :: env.get("AFKD_BARE") ?? fail() // error: failed at load: failed // hint: the fail(…) after ?? runs when
+NAMED  :: env.get("#{PREFIX}_NAMED") ?? fail("#{PREFIX}_NAMED is unset") // error: failed at load: AFKD_NAMED is unset // hint: the fail(…) after ?? runs when
+LANES  :: int.from_str(env.get("AFKD_LANES") ?? "x") ?? fail("AFKD_LANES is no number") // error: failed at load: AFKD_LANES is no number // hint: the fail(…) after ?? runs when
+DIRS   :: [ env.get("HOME") ?? fail("HOME is unset"), env.get("AFKD_DIR") ?? fail("AFKD_DIR is unset") ] // error: failed at load: AFKD_DIR is unset // hint: the fail(…) after ?? runs when
+PLACED :: env.get("AFKD_PLACED") ?? fail(reason="AFKD_PLACED is unset") // error: reason is positional // hint: pass it in its place
+READER :: "#{TOKEN} ✓"
+
+lane :: queue { capacity TOKEN } // error: expected int, found str
+
+site :: service(manual) {
+  work_dir path.join([ env.get("AFKD_ROOT") ?? fail("AFKD_ROOT is unset"), "site" ]) // error: failed at load: AFKD_ROOT is unset // hint: the fail(…) after ?? runs when
+  queue    lane
+
+  on_run proc(run: afkd.Run) {
+    LOCAL :: env.get("AFKD_LOCAL") ?? fail("AFKD_LOCAL is unset") // error: failed at load: AFKD_LOCAL is unset // hint: the fail(…) after ?? runs when
+    $ echo "#{LOCAL}" "#{READER}" "#{BARE}" "#{NAMED}" #{LANES} #{DIRS[1]}
+  }
+}

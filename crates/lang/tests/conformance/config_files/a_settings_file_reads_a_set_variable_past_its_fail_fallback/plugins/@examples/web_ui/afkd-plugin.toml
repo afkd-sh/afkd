@@ -1,0 +1,30 @@
+# A companion `@examples/web_ui` with a config schema, which replaces the repo's example
+# for this case: a required `token`, an enum `theme` and two lists, `origins` of strings
+# and `panels` of words.
+name = "@examples/web_ui"
+version = "0.1.0"
+proto = 2
+shape = "companion"
+
+[[config.setting]]
+name = "port"
+type = "int"
+
+[[config.setting]]
+name = "theme"
+type = "enum"
+values = ["light", "dark"]
+
+[[config.setting]]
+name = "token"
+type = "str"
+required = true
+
+[[config.setting]]
+name = "origins"
+type = "list[str]"
+
+[[config.setting]]
+name = "panels"
+type = "list[enum]"
+values = ["board", "runs", "log"]

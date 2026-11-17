@@ -1045,7 +1045,7 @@ for by hand gets `[ ]`.
 runs the service; the comparison is constant-time and anything else is a uniform `404`.
 The secret is the whole authentication, so make it long and random
 (`openssl rand -hex 32`) — `afkd lint` reports one under 32 characters — and keep it in the
-environment, read by a proc whose `env.get(…) ?? fail(…)` fails the load when it is unset,
+environment, read with `env.get(…) ?? fail(…)`, which fails the load when it is unset,
 never with a literal fallback.
 afkd speaks plain HTTP on `listen` (loopback by default): put a TLS-terminating proxy in
 front that does not log the hook path. Services sharing a `listen` share one server,
@@ -1068,12 +1068,7 @@ import "svc:manual"
 import "svc:monthly"
 import "svc:webhook"
 
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {
-  env.get(name) ?? fail("#{name} is unset")
-}
-
-HOOK_SECRET :: required_env("DEPLOY_HOOK_SECRET")
+HOOK_SECRET :: env.get("DEPLOY_HOOK_SECRET") ?? fail("DEPLOY_HOOK_SECRET is unset")
 
 heartbeat :: service(interval) {
   every    30m~40m

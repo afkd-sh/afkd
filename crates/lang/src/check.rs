@@ -363,6 +363,10 @@ struct Checker<'a> {
     float_sums: HashSet<(FileId, Span)>,
     /// Each `??` whose left side is a `result[T, E]`, by file and span.
     result_fallbacks: HashSet<(FileId, Span)>,
+    /// Each `fail(…)` on the right of `??` in a constant's own value, by file and span: it
+    /// runs at load, failing the load when the left side gives no value (§5.2), so it is
+    /// checked as a call where any other `fail(…)` there is the evaluator's to refuse.
+    load_fallback_fails: HashSet<(FileId, Span)>,
     /// The shape of each agent's reply that is not text, by the agent's file and name.
     agent_replies: HashMap<(FileId, Span), ReplyShape>,
     /// Each local a call makes an agent for, by its file and name, with the call's span.
@@ -908,6 +912,7 @@ impl<'a> Checker<'a> {
             never_calls: HashSet::new(),
             float_sums: HashSet::new(),
             result_fallbacks: HashSet::new(),
+            load_fallback_fails: HashSet::new(),
             agent_replies: HashMap::new(),
             made_agents: HashMap::new(),
             decode_shapes: HashMap::new(),
@@ -5282,6 +5287,11 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
     ) -> Type {
         let l = self.expr(sc, lhs, None, VALUE);
+        // A constant runs a `fail(…)` fallback at load, so it is checked as a call (§5.2).
+        if sc.site == Site::LoadTime && sc.load_calls && rhs.fail_call().is_some() {
+            self.load_fallback_fails
+                .insert((sc.file, strip_parens(rhs).span));
+        }
         let base = match l {
             // A result gives its `.ok` value, or the right side on `.err` (§5.4). The IR
             // builder, having no types, is told so by the span; a `result[T, E]?` is a `T?`.
@@ -6321,8 +6331,11 @@ impl<'a> Checker<'a> {
             // `env.get(…)` reads when it is evaluated, which in a constant or a default
             // is at load (§14.6).
             Site::LoadTime | Site::Default if self.is_env_get(sc, callee) => {}
-            // A constant and a parameter's default call these at load, typed as in code.
+            // A constant and a parameter's default call these at load, typed as in code, and a
+            // constant a `fail(…)` fallback too.
             Site::LoadTime if sc.load_calls && self.load_callee(sc, callee) => {}
+            Site::LoadTime
+                if sc.load_calls && self.load_fallback_fails.contains(&(sc.file, expr.span)) => {}
             Site::Default if self.load_callee(sc, callee) => {}
             // A local proc is not bound at load, which the resolver reports.
             Site::Default if self.local_proc_callee(sc, callee) => return vec![Type::Unknown],

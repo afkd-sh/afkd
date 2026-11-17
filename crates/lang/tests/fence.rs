@@ -411,15 +411,14 @@ fn env_reads_the_doc_home_and_the_doc_secrets_and_leaves_any_other_name_unset() 
 
 #[test]
 fn a_doc_secret_is_set_and_an_unset_one_fails_the_load_naming_it() {
-    // The docs read a secret through a proc that fails the load when it is unset, and the
-    // daemon's password bare, which its key refuses as nil. A check sets every secret the
-    // docs read, to a value long enough that a webhook takes it without a warning.
+    // The docs read a secret with `env.get(…) ?? fail(…)`, which fails the load when it is
+    // unset, and the daemon's password bare, which its key refuses as nil. A check sets
+    // every secret the docs read, to a value long enough that a webhook takes it without a
+    // warning.
     let hook = |name: &str| {
         format!(
             "import \"afkd\"\nimport \"std:env\"\nimport \"svc:webhook\"\n\n\
-             /// Reads the environment variable `name`, failing when it is unset.\n\
-             required_env :: proc(name: str) -> str {{\n  env.get(name) ?? fail(\"#{{name}} is unset\")\n}}\n\n\
-             hook :: service(webhook) {{\n  secret required_env(\"{name}\")\n\n  \
+             hook :: service(webhook) {{\n  secret env.get(\"{name}\") ?? fail(\"{name} is unset\")\n\n  \
              on_run proc(run: afkd.Run, request: webhook.Request) {{ }}\n}}\n"
         )
     };
@@ -442,7 +441,7 @@ fn a_doc_secret_is_set_and_an_unset_one_fails_the_load_naming_it() {
     assert_eq!(errors.len(), 1, "{}", rendered(&unset));
     assert_eq!(
         errors[0].diagnostic.message,
-        "required_env() failed at load: AFKD_DOC_UNSET_SECRET is unset",
+        "failed at load: AFKD_DOC_UNSET_SECRET is unset",
         "{}",
         rendered(&unset)
     );

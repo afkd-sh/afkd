@@ -1,0 +1,23 @@
+// case: fail
+// spec: 8.1, 4.1
+// env: AFKD_ROOT_SET=/srv/日本 ✓
+// A parameter's default stands in only for an argument a call leaves out, so a `fail(…)`
+// on the right of `??` never fails the load there: it is the default's one error, whether
+// the variable is set or not, written as the default or in the argument of a call it makes.
+import "std:env"; import "std:path"
+
+a :: proc(dir: str = env.get("AFKD_ROOT_SET") ?? fail("AFKD_ROOT_SET is unset")) -> str { // error: a default is a load-time value: // hint: a default holds literals
+  dir
+}
+
+b :: proc(dir: str = env.get("AFKD_ROOT_UNSET") ?? fail("AFKD_ROOT_UNSET is unset")) -> str { // error: a default is a load-time value: // hint: a default holds literals
+  dir
+}
+
+c :: proc(dir: str = path.join([ env.get("AFKD_ROOT_SET") ?? fail("AFKD_ROOT_SET is unset"), "x" ])) -> str { // error: a default is a load-time value: // hint: a default holds literals
+  dir
+}
+
+d :: proc(dir: str = path.join([ env.get("AFKD_ROOT_UNSET") ?? fail("AFKD_ROOT_UNSET is unset"), "x" ])) -> str { // error: a default is a load-time value: // hint: a default holds literals
+  dir
+}
