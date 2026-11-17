@@ -1995,6 +1995,142 @@ fn no_doc_or_afk_file_writes_a_top_level_agent_as_a_call() {
     );
 }
 
+/// Every sentence of `text` that puts a vendor's vocabulary in a `.agent(…)` call's
+/// arguments rather than in an agent's settings, as the 1-based line its passage opens on. A
+/// passage ends at a blank line; a sentence counts when, from its first word on vocabulary,
+/// it writes a `.agent(` call and names arguments without naming settings first.
+fn vocabulary_in_call_arguments(text: &str) -> Vec<usize> {
+    let mut passages: Vec<(usize, Vec<&str>)> = Vec::new();
+    let mut open = false;
+    for (idx, line) in text.lines().enumerate() {
+        let body = line.trim();
+        if body.is_empty() {
+            open = false;
+            continue;
+        }
+        match passages.last_mut() {
+            Some((_, lines)) if open => lines.push(body),
+            _ => passages.push((idx + 1, vec![body])),
+        }
+        open = true;
+    }
+    let mut hits = Vec::new();
+    for (first, lines) in passages {
+        let passage = lines.join(" ").to_lowercase();
+        let in_arguments = passage.split(". ").any(|sentence| {
+            let Some(at) = sentence.find("vocabular") else {
+                return false;
+            };
+            let claim = &sentence[at..];
+            let Some(arguments) = claim.find("argument") else {
+                return false;
+            };
+            sentence.contains("vendor")
+                && claim.contains(".agent(")
+                && claim
+                    .find("setting")
+                    .is_none_or(|settings| settings > arguments)
+        });
+        if in_arguments {
+            hits.push(first);
+        }
+    }
+    hits
+}
+
+#[test]
+fn no_page_says_a_vendors_vocabulary_lives_in_an_agent_calls_arguments() {
+    // A top-level agent is its block (lang-v2 §9.1), whose settings are its lines, and only a
+    // local is made by a `<kind>.agent(…)` call: a vendor's vocabulary lives in an agent's
+    // settings, which a call's named arguments are one way to write. No page of `docs/` and
+    // not `llms.txt` puts it in a call's arguments alone; the design records, the archive and
+    // the lang-v2 spec keep the history they describe.
+    fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
+        let entries =
+            std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+        for entry in entries {
+            let path = entry.expect("a readable dir entry").path();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if path.is_dir() {
+                if !(name == "adr" || name == "archive") {
+                    walk(&path, into);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "md") && name != "lang-v2.md" {
+                into.push(path);
+            }
+        }
+    }
+    let master = "interprets them, so the vocabulary of a vendor lives entirely in the arguments \
+                  of a\n`<kind>.agent(…)` call. Swapping the vendor does not change the language.";
+    let reworded = "so the vocabulary of a vendor lives entirely in an agent's settings: the \
+                    lines of its\n`agent(<kind>) { … }` block, or the named arguments of a \
+                    `<kind>.agent(…)` call where a local makes one.";
+    assert!(
+        vocabulary_in_call_arguments(&format!("intro\n\n{master}")) == [3]
+            && vocabulary_in_call_arguments(
+                "A vendor's vocabulary lives only in the named arguments of a `codex.agent(…)` \
+                 call."
+            ) == [1]
+            && vocabulary_in_call_arguments(reworded).is_empty()
+            && vocabulary_in_call_arguments(
+                "A `claude.agent(…)` call takes its settings as named arguments."
+            )
+            .is_empty()
+            && vocabulary_in_call_arguments(
+                "Each kind's own arguments are the vocabulary a vendor brings to an agent."
+            )
+            .is_empty(),
+        "the scan tells a vendor's vocabulary in a call's arguments from one in its settings"
+    );
+    let root = PathBuf::from(REPO_ROOT);
+    let mut files = Vec::new();
+    walk(&root.join("docs"), &mut files);
+    files.push(root.join("llms.txt"));
+    let mut pages = Vec::new();
+    let mut claims = Vec::new();
+    for file in &files {
+        let path = file
+            .strip_prefix(&root)
+            .unwrap_or(file)
+            .display()
+            .to_string();
+        let source = std::fs::read_to_string(file)
+            .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+        claims.extend(
+            vocabulary_in_call_arguments(&source)
+                .into_iter()
+                .map(|line| format!("  {path}:{line}")),
+        );
+        pages.push(path);
+    }
+    assert!(
+        ["docs/concepts.md", "llms.txt"]
+            .iter()
+            .all(|page| pages.iter().any(|p| p == page)),
+        "the sweep reads docs/concepts.md and llms.txt: {pages:?}"
+    );
+    assert!(
+        claims.is_empty(),
+        "{} passage(s) put a vendor's vocabulary in a .agent(…) call's arguments: it lives in an \
+         agent's settings, the lines of its agent(<kind>) {{ … }} block or the named arguments \
+         of a local's call:\n{}",
+        claims.len(),
+        claims.join("\n")
+    );
+    let agents = paragraph_with(
+        doc_section(CONCEPTS_MD, "## Agent and worker"),
+        "vendor-blind",
+    );
+    assert!(
+        agents.contains("an agent's settings"),
+        "the concepts page's Agent and worker section says a vendor's vocabulary lives in an \
+         agent's settings:\n{agents}"
+    );
+}
+
 #[test]
 fn no_repo_afk_file_or_fence_has_code_that_never_runs() {
     // No fence, example, gallery lesson or fixture holds a statement after a `return`,

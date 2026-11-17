@@ -133,8 +133,10 @@ step.
 A **worker** is the mechanism that turns that persona plus a prompt into a real
 subprocess — today `claude` or `codex`. The split matters because the config layer
 is **vendor-blind**: it stores a worker's settings as plain values and never
-interprets them, so the vocabulary of a vendor lives entirely in the arguments of a
-`<kind>.agent(…)` call. Swapping the vendor does not change the language.
+interprets them, so the vocabulary of a vendor lives entirely in an agent's settings:
+the lines of its `agent(<kind>) { … }` block, or the named arguments of a
+`<kind>.agent(…)` call where a local makes one. Swapping the vendor does not change
+the language.
 
 ```conf
 import "ai:claude"
