@@ -8,14 +8,10 @@ import "afkd"; import "svc:manual"; import "std:json"
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
     deep := "1"
-    path := "名前"
     for _ in 0..<200 {
       deep = "{\"名前\":" + deep + "}"
     }
-    for _ in 0..<199 {
-      path = path + ".名前"
-    }
-    match json.int("\n" + deep, path) {
+    match json.decode[int]("\n" + deep) {
       .ok(_) => $ echo never
       .err(err) => fail(err.message)
     }

@@ -1035,7 +1035,7 @@ A call that can fail returns its failure as a value, in a `result[T, E]` (§2.13
 | `int.Error` | `message` | the `.err` of `int.from_str` |
 | `float.Error` | `message` | the `.err` of `float.from_str` |
 | `bool.Error` | `message` | the `.err` of `bool.from_str` |
-| `json.Error` | `message`, `path` | the `.err` of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints` and `json.decode` |
+| `json.Error` | `message`, `path` | the `.err` of `json.decode` |
 | `re.Error` | `message` | the `.err` of `re.match`, `re.find_all` and `re.replace` |
 | `csv.Error` | `message`, `line`, `column` | the `.err` of `csv.decode` and `csv.decode_rows` |
 | `net.Http_Error` | `message` | the `.err` of `net.http_get`, `net.http_post` and `net.http_request` |
@@ -1044,7 +1044,7 @@ A call that can fail returns its failure as a value, in a `result[T, E]` (§2.13
 | `afkd.Error` | `message` | the `error` of an `afkd.Outcome` |
 | `claude.Error`, `codex.Error` | `message` | the `.err` of a call to a claude or a codex agent or session |
 
-- `message` is why the call failed, in words. `path` is the path as the call was given it: a file's for `fs`, the JSON path for `json`. `service` names the service an `afkd` call named, and is `""` for a call that names none. `code` is the program's exit status, an int, and `stdout`, `stderr` and `duration` are what it gave before it failed, as an `afkd.Process_Result`'s are (§2.8). `line` and `column` are ints from 1, where the text a `csv` decoder read stops being CSV (§14.16). Every other field is a `str`.
+- `message` is why the call failed, in words. `path` is a file's path as the call was given it for `fs`, and for `json` the place where the text falls short of `json.decode`'s type (§14.10). `service` names the service an `afkd` call named, and is `""` for a call that names none. `code` is the program's exit status, an int, and `stdout`, `stderr` and `duration` are what it gave before it failed, as an `afkd.Process_Result`'s are (§2.8). `line` and `column` are ints from 1, where the text a `csv` decoder read stops being CSV (§14.16). Every other field is a `str`.
 - An outcome's `error` is an `afkd.Error?`, tested against `nil`, which narrows it read off a local (§2.6), as an `E?` a config holds of its own is.
 - An `.err`'s error is read with `match` (§4.14). An error has no `ok`, only an `afkd.Process_Error` has a `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
 - An error type is an ordinary type, as §2.8's are: a parameter, a return value, a field, a `T?`.
@@ -1461,7 +1461,7 @@ if name != "" && len(notes) > 0 || fs.exists("RELEASE.md") {
 
 - The left side is a `T?` or a result: a `T?` local, parameter, field or call, a map read, or `env.get(name)`. A side that is never `nil`, such as `false` or a constant read `SITES["blog"]`, is an error: `??` is not a falsy check, and an empty string is kept.
 - The right side is a `T`, and so is the result. A right side that is a `T?` makes the result a `T?`, which is how `a ?? b ?? c` chains.
-- `x ?? nil` is an error, since it says nothing. On a result whose `T` is a `T?` itself, such as `json.string(text, path)`'s `result[str?, json.Error]`, `?? nil` gives that `str?`, `nil` on `.err` as where the path reaches nothing.
+- `x ?? nil` is an error, since it says nothing. On a result whose `T` is a `T?` itself, such as `git.current_branch()`'s `result[str?, git.Error]`, `?? nil` gives that `str?`, `nil` on `.err` as on a detached head.
 - The right side may be `fail(…)` (§4.9): `branch := state["branch"] ?? fail("no branch")` is a plain `str`, and the `fail` runs only when the left side is `nil`.
 - On a result, the right side is a `T`, or a `fail(…)`: `lane := lane_of(name) ?? 0` is an `int`.
 - A `result[T, E]?` is a `T?` like any other: `??` gives the right side on `nil` alone, and keeps an `.ok` or an `.err` whole. So `lane_of(name) ?? .err("no lane")`, with `lane_of` returning a `result[int, str]?`, is a `result[int, str]`, for a `match` or a second `??` to read, and a map read of a `map[str, result[int, str]]` is the same.
@@ -2193,7 +2193,7 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 | `afkd.get_capacity` | `result[int, afkd.Daemon_Error]` |
 | `time.parse` | `result[time.Time, time.Error]` |
 | `int.from_str`, `float.from_str`, `bool.from_str` | `result[int, int.Error]`, `result[float, float.Error]`, `result[bool, bool.Error]` |
-| the `json` getters, `json.decode` | `result[str?, json.Error]` and the like (`nil` where the path reaches nothing), `result[list[str], json.Error]` for the list getters, `result[T, json.Error]` for `json.decode[T](text)` |
+| `json.decode` | `result[T, json.Error]` for `json.decode[T](text)` |
 | `re.match`, `re.find_all`, `re.replace` | `result[bool, re.Error]`, `result[list[str], re.Error]`, `result[str, re.Error]` |
 | `csv.decode`, `csv.decode_rows` | `result[list[map[str, str]], csv.Error]`, `result[list[list[str]], csv.Error]` |
 | `net.http_get`, `net.http_post`, `net.http_request` | `result[net.Http_Response, net.Http_Error]` |
@@ -4923,7 +4923,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "std:int"` | `int` | `int.from_str`, `int.to_str`, `int.Error` | §14.9 |
 | `import "std:float"` | `float` | `float.from_str`, `float.to_str`, `float.Error` | §14.9 |
 | `import "std:bool"` | `bool` | `bool.from_str`, `bool.to_str`, `bool.parse_str`, `bool.Error` | §14.9 |
-| `import "std:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.decode`, `json.encode`, `json.Error` | §14.10 |
+| `import "std:json"` | `json` | `json.decode`, `json.encode`, `json.Error` | §14.10 |
 | `import "std:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
 | `import "std:os"` | `os` | `os.platform`, `os.hostname`, `os.which` | §14.12 |
 | `import "std:re"` | `re` | `re.match`, `re.find_all`, `re.replace`, `re.Error` | §14.14 |
@@ -6234,37 +6234,23 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 
 | Signature | Does | At load |
 | --- | --- | --- |
-| `json.string(text: str, path: str) -> result[str?, json.Error]` | the string at `path` in `text`, or `nil` where the path reaches nothing; or the error of why it cannot be read | no |
-| `json.int(text: str, path: str) -> result[int?, json.Error]` | the same for an `int` | no |
-| `json.float(text: str, path: str) -> result[float?, json.Error]` | the same for a `float` | no |
-| `json.bool(text: str, path: str) -> result[bool?, json.Error]` | the same for a `bool` | no |
-| `json.strings(text: str, path: str) -> result[list[str], json.Error]` | the strings `path` reaches, in document order; or the error of why they cannot be read | no |
-| `json.ints(text: str, path: str) -> result[list[int], json.Error]` | the same for `int`s | no |
 | `json.decode[T](text: str) -> result[T, json.Error]` | the whole of `text` as a value of type `T`; or the error of where it falls short of `T` | no |
 | `json.encode(value, ~indent := false) -> str` | the JSON text of `value`, with no whitespace, or with `indent` two spaces per level and one member or item per line | no |
 
 - **Parsed on every call.** `text` is one JSON value (RFC 8259) with only whitespace around it. Each call parses it again, and nothing is kept between calls. Where an object repeats a key, the last one wins.
-- **Paths.** `.` separates keys, `[n]` is an array's item from 0, and `[]` is every item of an array. A key holding `.`, `[` or `]` is written `["a.b"]`, whose only escapes are `\"` and `\\`. `""` is the whole document. A bare key holds any other character, spaces and unicode included.
-- **`[]` is for the list getters**, and each `[]` flattens one level: `rows[][]` reads the items of an array of arrays. A list getter's path with no `[]` reads the items of the array it reaches, so `"tags"` reads as `"tags[]"`.
-- **Nothing there is `nil`.** For a single getter, a missing key, an index out of range or a `null`, at the end of the path or on the way, gives `.ok(nil)`. For a list getter, nothing before its first `[]` gives `.ok([])`.
-- **Every item counts.** After a list getter's first `[]`, an item that is `null`, missing or of another type is an error that names its index, so no row drops out unseen.
-- **Another type is an error** that names where it stands and both types, as in `total is a number, not a string`.
-- **`json.int`** takes a number written as an integer, with no fraction or exponent, that fits in 64 bits: `0.25`, `1.0` and `1e2` are errors. **`json.float`** takes any number.
 - **Limits.** Text over 16 MiB (16 777 216 bytes), or nested deeper than 128 arrays and objects, is an error, never a crash.
-- **The error's `message`** says what went wrong, and its `path` is the path as the call was given it. The call gives it as its `.err`.
-- Each returns a result, read with `match` or `??` (§4.13).
 
-**Decoding.** `json.decode[T](text)` reads the whole of `text` as a value of `T`, so a loop over an array of objects reads each row whole rather than each field by its own path.
+**Decoding.** `json.decode[T](text)` reads the whole of `text` as a value of `T`, a type the config declares for it, so a loop over an array of objects reads each row whole as its struct.
 
 - **`T` is a type**, written as §2.1 writes one, in brackets before the call's one argument, the text (§3.7): `Row`, `list[Row]`, `map[str, int]`, `list[Row?]`, `shared.Repo`. A word there is a type whatever local of that name is in scope, and brackets that spell no type are an error.
 - **Without brackets, `T` is the local's type.** A call that is the left side of a `??` in a typed local's value reads that local's type (§4.3), so `rows: list[Row] = json.decode(raw) ?? [ ]` decodes a `list[Row]` and `row: Row? = json.decode(raw) ?? nil` a `Row?`; in a chain `a ?? b ?? c` every operand but the last does, however it is parenthesized. A call with neither is an error: one assigned to a local already declared, returned, passed, or bound by `:=` or with no `??`.
 - **`T` is JSON data**, the set a typed reply takes (§7.4): `str`, `int`, `float`, `bool`, an enum, a struct, or a `list`, `map` or `T?` of them, nested to any depth, a struct holding a list of itself included. Anything else is a load error. A schema (§5.4) is a settings type, so it is not one.
 - **The value is a `T`**, the `.ok` of a `result[T, json.Error]`, and where it falls short of `T` the call is an `.err`. For a `T` that is optional, as `Row?`, `null` gives `.ok(nil)`.
-- **All or nothing.** The first place the text falls short of `T` is the error, and no part of the value is kept. An object read as a struct holds each of its fields and no other key. A field of a `T?` type that is missing or `null` is `nil`. An `int` is a number written as an integer that fits in 64 bits, as `json.int` reads it, and an enum is a string that names one of its members. A member that carries values is read as a typed reply's is (§7.4): an object of its one key, holding its one value, or an object keyed `"0"`, `"1"` and on for several.
+- **All or nothing.** The first place the text falls short of `T` is the error, and no part of the value is kept. An object read as a struct holds each of its fields and no other key. A field of a `T?` type that is missing or `null` is `nil`. An `int` is a number written as an integer that fits in 64 bits, with no fraction or exponent: `0.25`, `1.0` and `1e2` are errors. A `float` takes any number. An enum is a string that names one of its members. A member that carries values is read as a typed reply's is (§7.4): an object of its one key, holding its one value, or an object keyed `"0"`, `"1"` and on for several.
 - **A root `null`** gives `.ok(nil)` when `T` is optional, and an `.err` otherwise.
 - **A map keyed by an enum** takes its members' names as keys and no other: a key that is no member is the error, at the key, as that enum's value would be.
-- **The getters' limits hold**: 16 MiB of text and 128 levels of nesting.
-- **The error's `path`** is where the value fell short, in the getters' path syntax: `[1].reason`, `items[0].id`, `[0]["日本"]` for a map's key, and `""` for the root and for text that is not JSON or is over a limit. Its **`message`** says why, as a typed reply's misfit does without its lead: `[1].reason is missing, not a string`, `[0].size is not a field of Row`, `invalid JSON: EOF while parsing a value at line 1 column 5`.
+- **The limits above hold**: 16 MiB of text and 128 levels of nesting.
+- **The error's `path`** is where the value fell short. It joins the keys from the root with `.` and writes an array's item as `[n]`. A map's key, and any key that is empty or holds `.`, `[`, `]`, `"` or `\`, is written in brackets and quotes, `["key"]`, whose only escapes are `\"` and `\\`. So it reads `[1].reason`, `items[0].id` or `[0]["日本"]` for a map's key, and `""` for the root and for text that is not JSON or is over a limit. Its **`message`** says why, as a typed reply's misfit does without its lead: `[1].reason is missing, not a string`, `[0].size is not a field of Row`, `invalid JSON: EOF while parsing a value at line 1 column 5`.
 - A call opens no node in the run tree.
 
 **Encoding.** `json.encode(value)` writes a value as JSON text, so a job that posts to an API passes `json.encode(row)` rather than quoting and escaping each field itself.
@@ -6277,24 +6263,6 @@ match bool.from_str(env.get("DRY_RUN") ?? "false") {
 - **`indent`** is a `bool`. Left out or `false`, the text holds no whitespace at all. `indent=true` writes two spaces per level, one member or item per line, and `": "` after a key; an empty list or object stays `[]` or `{}`. Neither ends the text with a newline.
 - **It round-trips.** For every JSON data type `T` and value `v` of it, `json.decode[T](json.encode(v))` gives `v` back, floats included, bit for bit.
 - A call opens no node in the run tree.
-
-Over the text `t` of `{"items":[{"id":"6ac7…","seats":5},{"id":"b2","seats":null}],"total":690,"a.b":true}`:
-
-| Call | Gives |
-| --- | --- |
-| `json.string(t, "items[0].id")` | `.ok("6ac7…")` |
-| `json.int(t, "total")` | `.ok(690)` |
-| `json.float(t, "total")` | `.ok(690.0)` |
-| `json.int(t, "items[1].seats")` | `.ok(nil)` |
-| `json.string(t, "items[5].id")` | `.ok(nil)` |
-| `json.bool(t, "[\"a.b\"]")` | `.ok(true)` |
-| `json.strings(t, "items[].id")` | `.ok(["6ac7…", "b2"])` |
-| `json.strings(t, "nope[].id")` | `.ok([])` |
-| `json.ints(t, "items[].seats")` | `.err`: `items[1].seats is null, not an int` |
-| `json.string(t, "total")` | `.err`: `total is a number, not a string` |
-| `json.string(t, "items[].id")` | `.err`: `invalid path "items[].id" at character 6: [] takes every item, which only json.strings and json.ints read` |
-| `json.string(t, "a..b")` | `.err`: `invalid path "a..b" at character 3: a key is empty` |
-| `json.string("{\"a\":", "a")` | `.err`: `invalid JSON: EOF while parsing a value at line 1 column 5` |
 
 With `Level :: enum { low, high }` and `Row :: struct { name: str, level: Level, seats: int? }`, over the text `r` of `[{"name":"Kia — 日本","level":"high","seats":5},{"name":"VW","level":"low","seats":null}]`, each `.err` written as its error's `path`, then its `message`:
 
@@ -6340,26 +6308,6 @@ and `json.encode([ row ], indent=true)` is the text
     "seats": null
   }
 ]
-```
-
-<!-- validate: steps -->
-```afk
-page_ran := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
-page := match page_ran {
-  .ok(p) => p
-  .err(e) => fail("catalog: #{e.message}")
-}
-total := json.int(page.stdout, "total") ?? nil ?? 0
-match json.strings(page.stdout, "items[].id") {
-  .ok(ids) => {
-    for id in ids {
-      $ echo #{id} of #{total}
-    }
-  }
-  .err(err) => fail("catalog: #{err.path}: #{err.message}")
-}
-note := json.string(page.stdout, "meta.note") ?? nil
-$ echo #{note ?? "no note — 日本"}
 ```
 
 A row read whole, its optional seats `nil` where the answer leaves them out:
@@ -6430,10 +6378,10 @@ catalog :: service(manual) {
 
 **Errors**
 
-- `expected str?, found result[str?, json.Error]`, for a getter where its value is expected, and `json.strings(t, p) gives one result[list[str], json.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match json.strings(t, p) { .ok(items) => …; .err(err) => … }`, with the call and the names as written. `json.decode` reads the same.
-- `result[bool?, json.Error] values cannot be compared`, for `json.bool(t, p) == nil` (§2.13).
+- `expected Row, found result[Row, json.Error]`, for `json.decode[Row](t)` where a `Row` is expected, and `json.decode[list[str]](t) gives one result[list[str], json.Error], not 2 values` for a destructuring (§4.3). Hint: `match it: match json.decode[list[str]](t) { .ok(items) => …; .err(err) => … }`, with the call and the names as written.
+- `result[bool, json.Error] values cannot be compared`, for `json.decode[bool](t) == nil` (§2.13).
 - `json.Error has no field "<field>"`. Hint: `its fields are message and path`.
-- `std namespace json has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `json.decod`, or else `its members are string, int, float, bool, strings, ints, decode and encode`.
+- `std namespace json has no member "<name>"`. Hint: the member it is close to, `did you mean "decode"?` for `json.decod`, or else `its members are decode and encode`.
 - `json is not imported in this file` (§12.5).
 - `json.decode reads JSON data, not a duration`, and for a struct's field `json.decode reads JSON data, and Row.when is a duration`, at the type. Hint: `declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - `the brackets after json.decode hold the type it reads`, for brackets that spell no type, as in `json.decode[1](text)` (§3.7). Hint: `write a type, as in json.decode[list[Row]](text)`.
@@ -6709,7 +6657,7 @@ main :: proc(args: list[str]) {
 
 - **The text is RFC 4180's.** A field is quoted or not. A quoted field may hold the separator, a line break and `""` for each `"`, and its text is kept as written, a `\r\n` inside it included. A row ends at `\n` or `\r\n`, and a lone `\r` is data. A final line break adds no row. Spaces are data, so ` "a"` is an unquoted field with a stray `"` in it. A leading UTF-8 byte order mark is dropped.
 - **Every field is a `str`.** `int.from_str` reads a number out of one (§14.9).
-- **`csv.decode` reads the first row as the header**, and maps each later row's fields to the header's names. `csv.decode_rows` gives every row, the header too. A call's result type never depends on an argument's value, so the two are functions of their own, as `json.string` and `json.strings` are.
+- **`csv.decode` reads the first row as the header**, and maps each later row's fields to the header's names. `csv.decode_rows` gives every row, the header too. A call's result type never depends on an argument's value, so the two are functions of their own.
 - **Empty text has no rows.** `""` decodes to `.ok([])`, and so does a header alone in `csv.decode`.
 - **A line with nothing on it is a row of one empty field.** In a file of several columns it is the field-count error, so no row drops out unseen.
 - **The error is a `csv.Error`** (§2.9). Its `line` and `column` are ints from 1, where the fault starts. `line` counts the text's lines, a line break inside quotes included, and `column` counts characters on that line. Its `message` says where and what, so `fail(err.message)` alone names the place. The first fault in the text is the one reported, as the decoder's `.err`.
@@ -6805,18 +6753,23 @@ import "std:net"
 
 API :: "https://api.acme.example"
 
+Ticket :: struct { id: int, title: str }
+
+Ticket_Page :: struct { items: list[Ticket] }
+
 main :: proc(args: list[str]) {
   auth := { authorization: "Bearer #{env.get("ACME_TOKEN") ?? ""}", accept: "application/json" }
-  titles: list[str] = [ ]
+  tickets: list[Ticket] = [ ]
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
     .ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
-      titles = json.strings(found.body, "items[].title") ?? fail("acme sent no titles")
+      page := json.decode[Ticket_Page](found.body) ?? fail("acme sent no tickets")
+      tickets = page.items
     }
     .err(err) => fail("acme: #{err.message}")
   }
-  for title in titles { io.print("· #{title}") }
-  note := "{\"body\": \"#{len(titles)} öppna ärenden — 日本 ✓\"}"
+  for ticket in tickets { io.print("· #{ticket.title}") }
+  note := "{\"body\": \"#{len(tickets)} öppna ärenden — 日本 ✓\"}"
   match net.http_post("#{API}/v1/tickets/1/comments", note, headers=auth) {
     .ok(posted) => {
       if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }
@@ -7387,7 +7340,7 @@ Each run records a tree of what it did, one node per:
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines, and a request's the size of the body it got back.
-- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat`, the `fs` predicates, `env.get`, the `int` and `float` calls, the `json` getters, `json.decode` and `json.encode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
+- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, `fs.list_dir`, `fs.glob`, `fs.stat`, the `fs` predicates, `env.get`, the `int` and `float` calls, `json.decode` and `json.encode`, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and every `time` call but `time.sleep` open none either.
 - The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
 
 ```text

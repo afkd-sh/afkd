@@ -4,8 +4,8 @@
 // a constant, a proc, a function or a namespace named there is no type, reported as a
 // parameter typed so is. Brackets that spell no type are named, and so is a call with no
 // type to read, without brackets and not on the left of a `??` that gives a declared local
-// its value; json.decode takes the text alone; and the call returns a result, as every
-// getter does. A type anywhere else is no value.
+// its value; json.decode takes the text alone; and the call returns a result. A type
+// anywhere else is no value.
 import "std:env"
 import "std:io"
 import "std:json"
@@ -26,7 +26,7 @@ main :: proc(args: list[str]) {
   _ = json.decode[helper](t) // error: unknown type "helper"
   _ = json.decode[len](t) // error: unknown type "len"
   _ = json.decode[list[n]](t) // error: unknown type "n"
-  _ = json.decode[json.string](t) // error: unknown type "json.string"
+  _ = json.decode[json.encode](t) // error: unknown type "json.encode"
   _ = json.decode[json](t) // error: unknown type "json"
   _ = json.decode[run.id](t) // error: unknown type "run.id"
   _ = json.decode[env.HOME](t) // error: unknown type "env.HOME"

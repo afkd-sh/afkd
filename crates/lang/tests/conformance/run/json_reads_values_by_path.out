@@ -1,9 +1,0 @@
-{"items":[{"id":"6ac7…","key":"KIA|Ceed — 日本 ✓","seats":5},{"id":"b2","key":null,"seats":7}],"total":690,"ratio":0.25,"open":true,"a.b":"dotted"}
-6ac7…
-b2
-5
-7
-KIA|Ceed — 日本 ✓ null is nil -1 dotted
-690 0.25 true
-items[0].seats items[0].seats is a number, not a string
-items[1].key is null, not a string

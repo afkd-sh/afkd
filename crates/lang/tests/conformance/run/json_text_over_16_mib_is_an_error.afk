@@ -11,7 +11,7 @@ site :: service(manual) {
       text = text + pad
       pad = pad + pad
     }
-    match json.int(text, "") {
+    match json.decode[int](text) {
       .ok(_) => $ echo never
       .err(err) => fail(err.message)
     }

@@ -641,21 +641,24 @@ fn std_lets(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)> 
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Let {
-                value:
-                    Expr::Call {
-                        callee: Callee::Std { ns, name },
-                        ..
-                    },
-                ..
-            }
-            | StmtKind::Expr(Expr::Call {
-                callee: Callee::Std { ns, name },
-                ..
-            }) => Some((*ns, *name)),
+            StmtKind::Let { value, .. } | StmtKind::Expr(value) => std_call(value),
             _ => None,
         })
         .collect()
+}
+
+/// The std function `expr` calls, as the IR lowers it: a `Std` callee, or `json.decode` and
+/// `json.encode`, which lower to expressions of their own.
+fn std_call(expr: &Expr) -> Option<(Option<&'static str>, &'static str)> {
+    match expr {
+        Expr::Call {
+            callee: Callee::Std { ns, name },
+            ..
+        } => Some((*ns, *name)),
+        Expr::JsonDecode { .. } => Some((Some("json"), "decode")),
+        Expr::JsonEncode { .. } => Some((Some("json"), "encode")),
+        _ => None,
+    }
 }
 
 #[test]
@@ -728,20 +731,23 @@ flags :: service(manual) {{
     )
 }
 
-/// A service that reads a catalog's answer with `std:json`, the file's std imports
-/// `imports` and the package read off `ns`.
+/// A service that reads a catalog's answer with `std:json` and writes it back, the file's std
+/// imports `imports` and the package read off `ns`.
 fn catalog(imports: &str, ns: &str) -> String {
     format!(
         r##"import "afkd"; import "svc:manual"{imports}
+
+Row :: struct {{ id: str }}
+
+Page :: struct {{ items: list[Row], total: int }}
 
 catalog :: service(manual) {{
   on_run proc(run: afkd.Run) {{
     ran := sh("printf '%s' '{{\"items\":[{{\"id\":\"6ac7…\"}}],\"total\":690}}'")
     page := ran ?? fail("no page")
-    ids := {ns}.strings(page.stdout, "items[].id")
-    total := {ns}.int(page.stdout, "total")
-    key := {ns}.string(page.stdout, "items[0].key")
-    $ echo "#{{len(ids ?? [ ])}} #{{total ?? nil ?? 0}} #{{key ?? nil ?? "日本 — ✓"}}"
+    found := {ns}.decode[Page](page.stdout)
+    text := {ns}.encode(found ?? Page{{ items: [ ], total: 0 }})
+    $ echo "#{{text}} — 日本 ✓"
   }}
 }}
 "##
@@ -750,25 +756,24 @@ catalog :: service(manual) {{
 
 #[test]
 fn json_is_std_json() {
-    // `json.strings`, `json.int` and the other getters are `std:json`'s (§14.10), read
-    // off the name the file binds. Without the import they are an error, and a misspelt
-    // member another: `packages/json_not_imported` and `packages/json_has_no_member`.
-    let getters = [
+    // `json.decode` and `json.encode` are `std:json`'s (§14.10), read off the name the file
+    // binds. Without the import they are an error, and a name `std:json` does not hold
+    // another: `packages/json_not_imported` and `packages/json_has_no_member`.
+    let calls = [
         (None, "sh"),
-        (Some("json"), "strings"),
-        (Some("json"), "int"),
-        (Some("json"), "string"),
+        (Some("json"), "decode"),
+        (Some("json"), "encode"),
     ];
     let imported = config_dir(&[("daemon.afk", &catalog("; import \"std:json\"", "json"))]);
     assert_typecheck(imported.path(), &[], &[], "");
-    assert_eq!(std_lets(imported.path()), getters);
+    assert_eq!(std_lets(imported.path()), calls);
 
     let aliased = config_dir(&[(
         "daemon.afk",
         &catalog("; import \"std:json\" as api", "api"),
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
-    assert_eq!(std_lets(aliased.path()), getters);
+    assert_eq!(std_lets(aliased.path()), calls);
 }
 
 /// A service that asks for a line with `std:io` and answers it, the file's std imports

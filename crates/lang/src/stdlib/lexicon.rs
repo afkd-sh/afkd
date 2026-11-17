@@ -397,10 +397,6 @@ mod tests {
         assert_eq!(written_as(None, "fail"), "fail(reason := \"failed\") -> !");
         assert_eq!(written_as(None, "delete_key"), "delete_key(m, key)");
         assert_eq!(
-            written_as(Some("json"), "strings"),
-            "json.strings(text: str, path: str) -> result[list[str], json.Error]"
-        );
-        assert_eq!(
             written_as(Some("json"), "decode"),
             "json.decode[T](text: str) -> result[T, json.Error]"
         );

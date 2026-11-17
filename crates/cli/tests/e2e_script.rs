@@ -2071,12 +2071,14 @@ fn http_calls_an_api_through_a_script() {
 import "std:json"
 import "std:net"
 
+Repo :: struct { name: str, open: int }
+
 main :: proc(args: list[str]) {
   base := args[0]
   match net.http_get("#{base}/repos/日本", headers={ accept: "application/json" }) {
     .ok(repo) => {
-      name := json.string(repo.body, "name") ?? nil
-      io.println("#{repo.status} #{name ?? "?"} #{repo.headers["content-type"] ?? "?"}")
+      found := json.decode[Repo](repo.body) ?? Repo{ name: "?", open: 0 }
+      io.println("#{repo.status} #{found.name} #{repo.headers["content-type"] ?? "?"}")
     }
     .err(err) => fail("GET: #{err.message}")
   }

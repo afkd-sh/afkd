@@ -9,7 +9,7 @@ site :: service(manual) {
     for _ in 0..<129 {
       deep = "[" + deep + "]"
     }
-    match json.ints(deep, "") {
+    match json.decode[list[int]](deep) {
       .ok(_) => $ echo never
       .err(err) => fail(err.message)
     }

@@ -43,12 +43,8 @@ enum StdTy {
     OptBool,
     /// `int?`
     OptInt,
-    /// `float?`
-    OptFloat,
     /// `list[str]`
     StrList,
-    /// `list[int]`
-    IntList,
     /// `list[list[str]]`
     StrListList,
     /// `list[map[str, str]]`
@@ -168,9 +164,7 @@ impl StdTy {
             Self::OptStr => Type::optional(Type::String),
             Self::OptBool => Type::optional(Type::Bool),
             Self::OptInt => Type::optional(Type::Int),
-            Self::OptFloat => Type::optional(Type::Float),
             Self::StrList => Type::List(Box::new(Type::String)),
-            Self::IntList => Type::List(Box::new(Type::Int)),
             Self::StrListList => Type::List(Box::new(Type::List(Box::new(Type::String)))),
             Self::StrMapList => Type::List(Box::new(Type::Map(
                 Box::new(Type::String),
@@ -527,9 +521,6 @@ const fn fun(
 const fn loads(f: StdFn) -> StdFn {
     StdFn { at_load: true, ..f }
 }
-
-/// A json getter's parameters: the JSON text, then the path to read (§14.10).
-const JSON_GET: &[StdParam] = &[pos("text", StdTy::Str), pos("path", StdTy::Str)];
 
 /// A pattern call's first parameters: the pattern, then the text it reads (§14.14).
 const RE_READ: &[StdParam] = &[pos("pattern", StdTy::Str), pos("s", StdTy::Str)];
@@ -1267,68 +1258,6 @@ static FUNCTIONS: &[StdFn] = &[
         "`s` read as a flag, such as `yes` or `OFF`; `nil` when it is not one",
     )),
     // §14.10
-    StdFn {
-        error: Some(StdError::Of("json")),
-        ..fun(
-            Some("json"),
-            "string",
-            JSON_GET,
-            Some(StdTy::OptStr),
-            "the string at `path` in `text`, or `nil` where the path reaches nothing; or the \
-             error of why it cannot be read",
-        )
-    },
-    StdFn {
-        error: Some(StdError::Of("json")),
-        ..fun(
-            Some("json"),
-            "int",
-            JSON_GET,
-            Some(StdTy::OptInt),
-            "the same for an `int`",
-        )
-    },
-    StdFn {
-        error: Some(StdError::Of("json")),
-        ..fun(
-            Some("json"),
-            "float",
-            JSON_GET,
-            Some(StdTy::OptFloat),
-            "the same for a `float`",
-        )
-    },
-    StdFn {
-        error: Some(StdError::Of("json")),
-        ..fun(
-            Some("json"),
-            "bool",
-            JSON_GET,
-            Some(StdTy::OptBool),
-            "the same for a `bool`",
-        )
-    },
-    StdFn {
-        error: Some(StdError::Of("json")),
-        ..fun(
-            Some("json"),
-            "strings",
-            JSON_GET,
-            Some(StdTy::StrList),
-            "the strings `path` reaches, in document order; or the error of why they cannot be \
-             read",
-        )
-    },
-    StdFn {
-        error: Some(StdError::Of("json")),
-        ..fun(
-            Some("json"),
-            "ints",
-            JSON_GET,
-            Some(StdTy::IntList),
-            "the same for `int`s",
-        )
-    },
     StdFn {
         error: Some(StdError::Of("json")),
         ..fun(
@@ -2162,11 +2091,8 @@ mod tests {
             ["from_str", "to_str", "parse_str"]
         );
         assert!(lookup(None, "from_str").is_none());
-        assert_eq!(
-            members("json", agent::fixture()),
-            ["string", "int", "float", "bool", "strings", "ints", "decode", "encode"]
-        );
-        assert!(lookup(None, "strings").is_none());
+        assert_eq!(members("json", agent::fixture()), ["decode", "encode"]);
+        assert!(lookup(None, "decode").is_none());
         assert_eq!(namespaces_of("decode", agent::fixture()), ["json", "csv"]);
         assert_eq!(
             members("io", agent::fixture()),
@@ -2447,12 +2373,6 @@ mod tests {
                 (Some("int"), "from_str", StdError::Of("int")),
                 (Some("float"), "from_str", StdError::Of("float")),
                 (Some("bool"), "from_str", StdError::Of("bool")),
-                (Some("json"), "string", StdError::Of("json")),
-                (Some("json"), "int", StdError::Of("json")),
-                (Some("json"), "float", StdError::Of("json")),
-                (Some("json"), "bool", StdError::Of("json")),
-                (Some("json"), "strings", StdError::Of("json")),
-                (Some("json"), "ints", StdError::Of("json")),
                 (Some("json"), "decode", StdError::Of("json")),
                 (Some("re"), "match", StdError::Of("re")),
                 (Some("re"), "find_all", StdError::Of("re")),
@@ -2663,30 +2583,6 @@ mod tests {
             assert!(
                 !matches!(**ok, Type::Optional(_)),
                 "{ns}.from_str's value is never optional"
-            );
-        }
-    }
-
-    #[test]
-    fn json_getters_take_text_and_a_path() {
-        for (name, ty) in [
-            ("string", Type::optional(Type::String)),
-            ("int", Type::optional(Type::Int)),
-            ("float", Type::optional(Type::Float)),
-            ("bool", Type::optional(Type::Bool)),
-            ("strings", Type::List(Box::new(Type::String))),
-            ("ints", Type::List(Box::new(Type::Int))),
-        ] {
-            let sig = lookup(Some("json"), name).unwrap().signature();
-            assert_eq!(sig.rets, [result(ty, "json")], "json.{name}");
-            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
-            assert_eq!(
-                shapes,
-                [
-                    ("text", Some(&Type::String), false, Presence::Required),
-                    ("path", Some(&Type::String), false, Presence::Required),
-                ],
-                "json.{name}"
             );
         }
     }
@@ -3231,10 +3127,6 @@ mod tests {
             (Some("git"), "current_branch"),
             (Some("env"), "get"),
             (Some("bool"), "parse_str"),
-            (Some("json"), "string"),
-            (Some("json"), "int"),
-            (Some("json"), "float"),
-            (Some("json"), "bool"),
             (Some("io"), "read_line"),
             (Some("os"), "which"),
             (Some("path"), "home"),

@@ -8,6 +8,10 @@ import "ai:claude"
 BASE :: "https://catalog.example.com/api/rows"
 KEY :: env.get("CATALOG_KEY") ?? ""
 
+Row :: struct { id: str, key: str? }
+
+Page :: struct { items: list[Row], total: int? }
+
 researcher :: claude.agent()
 
 catalog :: service(manual) {
@@ -19,10 +23,10 @@ catalog :: service(manual) {
       .ok(p) => p
       .err(e) => fail("catalog: #{e.message}")
     }
-    match json.strings(page.stdout, "items[].id") {
-      .ok(ids) => {
-        for id in ids {
-          match researcher("Fill catalog row #{id}.") {
+    match json.decode[Page](page.stdout) {
+      .ok(found) => {
+        for row in found.items {
+          match researcher("Fill catalog row #{row.id}.") {
             .ok(_) => { }
             .err(e) => fail("researcher: #{e.message}")
           }

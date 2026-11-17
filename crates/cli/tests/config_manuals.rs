@@ -3749,8 +3749,8 @@ const STRING_TYPE_SHAPES: &[(&str, &str, &str)] = &[
 ];
 
 /// Every [`STRING_TYPE_SHAPES`] hit in `doc`, as `(1-based line, shape)`, fences included,
-/// since no test validates an output fence. The word counts only whole: `strings` and the
-/// member `json.string` are not the type.
+/// since no test validates an output fence. The word counts only whole: `strings` and a name
+/// after a `.`, `row.string`, are not the type.
 fn string_type_sites(doc: &str) -> Vec<(usize, &'static str)> {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut hits = Vec::new();
@@ -3838,12 +3838,12 @@ fn no_doc_writes_string_as_a_type() {
     );
 
     // Non-vacuity: each shape is found, wide text before it included, and the English word,
-    // its plural, the json members and JSON Schema's type are left alone.
+    // its plural, a name after a dot and JSON Schema's type are left alone.
     let sample = "name: string\n\
                   日本 `string` and list[string]\n\
                   proc(dir: string) -> string?\n\
                   result[string, fs.Error]\n\
-                  json.string(t, p) and json.strings(t)\n\
+                  row.string and rows.strings(t)\n\
                   see [strings and interpolation](#x)\n\
                   a string, two strings, `strings`\n\
                   {\"type\": \"string\"}\n\

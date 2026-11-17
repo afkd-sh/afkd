@@ -1,14 +1,18 @@
 // case: fail
 // spec: 5.4, 14.10
-// A `json.Error` has an `fs.Error`'s two fields: the `message` and the `path` the call
-// was given.
+// A `json.Error` has an `fs.Error`'s two fields: the `message`, and the `path` where the
+// text falls short of the type.
 import "afkd"; import "svc:manual"; import "std:json"
+
+Row :: struct { id: str }
+
+Page :: struct { items: list[Row] }
 
 catalog :: service(manual) {
   on_run proc(run: afkd.Run) {
     page := sh("printf '%s' '{\"items\":[{\"id\":7}]}'") ?? fail("no page")
-    match json.strings(page.stdout, "items[].id") {
-      .ok(ids) => $ echo #{len(ids)}
+    match json.decode[Page](page.stdout) {
+      .ok(found) => $ echo #{len(found.items)}
       .err(err) => {
         $ echo "#{err.message} — #{err.path} ✓"
         // error-next: json.Error has no field "code" // hint: its fields are message and path

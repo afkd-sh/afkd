@@ -4,9 +4,9 @@
 // result's `T`, a `fail(…)`, or a `T?` that chains on to another `??`, a proc's result and a
 // std call's alike.
 import "std:fs"
+import "std:git"
 import "std:int"
 import "std:io"
-import "std:json"
 
 lane_of :: proc(name: str) -> result[int, str] {
   if name == "ops" {
@@ -28,6 +28,6 @@ main :: proc(args: list[str]) {
   io.println(hint)
   notes: str = fs.read_file("ノート — 日本.md") ?? ""
   n: int = int.from_str(args[0]) ?? fail("not a number")
-  key: str? = json.string(notes, "key") ?? nil
-  io.println("#{len(notes)} #{n} #{key ?? "no key"}")
+  branch: str? = git.current_branch() ?? nil
+  io.println("#{len(notes)} #{n} #{branch ?? "detached"}")
 }

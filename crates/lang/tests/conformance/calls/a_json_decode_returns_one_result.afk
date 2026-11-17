@@ -1,0 +1,12 @@
+// case: fail
+// spec: 14.10, 5.4
+// json.decode returns one result: it does not destructure into a value and an error, and
+// `== nil` cannot compare it; `??` reads its value.
+import "std:json"
+
+first :: proc(text: str) -> str {
+  ids, err := json.decode[list[str]](text) // error: json.decode[list[str]](text) gives one result[list[str], json.Error], not 2 values // hint: match it: match json.decode[list[str]](text) { .ok(ids) => …; .err(err) => … }
+  n := json.decode[int](text) ?? 0
+  if json.decode[bool](text) == nil { return "" } // error: result[bool, json.Error] values cannot be compared // hint: read a result with match or ??
+  "#{n}"
+}

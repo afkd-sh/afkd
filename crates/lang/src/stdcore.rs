@@ -10,8 +10,8 @@ pub mod num;
 pub mod path;
 pub mod str;
 
-/// The longest text a std call reads: a json getter or decoder (§14.10), a csv decoder
-/// (§14.16) and an http response body (§14.17): 16 MiB.
+/// The longest text a std call reads: `json.decode` (§14.10), a csv decoder (§14.16) and an
+/// http response body (§14.17): 16 MiB.
 pub const MAX_TEXT: usize = 16 * 1024 * 1024;
 
 /// The items `slice` takes of a list or string of `len` items (§14.1): from `from` up to

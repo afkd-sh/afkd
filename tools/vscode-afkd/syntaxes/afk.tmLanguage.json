@@ -275,7 +275,7 @@
     },
 
     "primitive-type": {
-      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (json.string) keeps the ink; list, map and result only right before [. So an indexed local named list, or a map key spelled str, paints as a type, and str and bool before a . are the std:str and std:bool packages. int and float before ( are the prelude's conversions, and before a . the std:int and std:float packages.",
+      "comment": "Painted by the word wherever it stands, except right after a ., where a package's own proc (rnd.int) keeps the ink; list, map and result only right before [. So an indexed local named list, or a map key spelled str, paints as a type, and str and bool before a . are the std:str and std:bool packages. int and float before ( are the prelude's conversions, and before a . the std:int and std:float packages.",
       "patterns": [
         { "match": "(?<!\\.)\\b(int|float)\\b(?!\\s*[(.])", "name": "support.type.primitive.afk" },
         { "match": "(?<!\\.)\\b(bool|str|duration)\\b(?!\\s*\\.)", "name": "support.type.primitive.afk" },

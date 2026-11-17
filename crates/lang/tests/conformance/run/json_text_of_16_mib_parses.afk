@@ -12,8 +12,8 @@ site :: service(manual) {
       text = text + pad
       pad = pad + pad
     }
-    match json.int(text, "") {
-      .ok(n) => $ echo #{len(text)} #{n ?? 0}
+    match json.decode[int](text) {
+      .ok(n) => $ echo #{len(text)} #{n}
       .err(err) => fail(err.message)
     }
   }

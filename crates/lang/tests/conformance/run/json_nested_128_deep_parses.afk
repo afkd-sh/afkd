@@ -1,19 +1,25 @@
 // case: run
 // spec: 14.10
-// Arrays nested 128 deep, the most a getter reads, parse, and a path of 128 indices
-// reaches the value inside them.
+// Objects nested 128 deep, the most json.decode reads, decode into a recursive struct,
+// whose innermost holds the value.
 import "afkd"; import "svc:manual"; import "std:json"
+
+Nest :: struct { inner: Nest?, value: str? }
+
+innermost :: proc(nest: Nest) -> str {
+  inner := nest.inner
+  if inner == nil { return nest.value ?? "?" }
+  innermost(inner)
+}
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
-    deep := "\"日本 ✓\""
-    path := ""
-    for _ in 0..<128 {
-      deep = "[" + deep + "]"
-      path = path + "[0]"
+    deep := "{\"value\":\"日本 ✓\"}"
+    for _ in 1..<128 {
+      deep = "{\"inner\":" + deep + "}"
     }
-    match json.string(deep, path) {
-      .ok(value) => $ echo #{value ?? "?"}
+    match json.decode[Nest](deep) {
+      .ok(nest) => $ echo #{innermost(nest)}
       .err(err) => fail(err.message)
     }
   }

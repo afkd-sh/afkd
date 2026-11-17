@@ -7,18 +7,23 @@ import "std:net"
 
 API :: "https://api.acme.example"
 
+Ticket :: struct { id: int, title: str }
+
+Ticket_Page :: struct { items: list[Ticket] }
+
 main :: proc(args: list[str]) {
   auth := { authorization: "Bearer #{env.get("ACME_TOKEN") ?? ""}", accept: "application/json" }
-  titles: list[str] = [ ]
+  tickets: list[Ticket] = [ ]
   match net.http_get("#{API}/v1/tickets?state=open", headers=auth) {
     .ok(found) => {
       if found.status != 200 { fail("acme answered #{found.status}: #{found.body}") }
-      titles = json.strings(found.body, "items[].title") ?? fail("acme sent no titles")
+      page := json.decode[Ticket_Page](found.body) ?? fail("acme sent no tickets")
+      tickets = page.items
     }
     .err(err) => fail("acme: #{err.message}")
   }
-  for title in titles { io.print("· #{title}") }
-  note := "{\"body\": \"#{len(titles)} öppna ärenden — 日本 ✓\"}"
+  for ticket in tickets { io.print("· #{ticket.title}") }
+  note := "{\"body\": \"#{len(tickets)} öppna ärenden — 日本 ✓\"}"
   match net.http_post("#{API}/v1/tickets/1/comments", note, headers=auth) {
     .ok(posted) => {
       if posted.status >= 400 { fail("acme refused the comment: #{posted.status}") }

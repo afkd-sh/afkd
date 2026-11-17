@@ -451,10 +451,10 @@ fn int_and_float_are_packages_before_a_dot() {
 #[test]
 fn json_is_a_namespace_only_before_a_dot() {
     // Like `time`, `json` paints as the std package only when a `.` follows it.
-    let src = "ids :: proc(json: str) -> list[str] {\n  ids := json.strings(json, \"items[].id\") ?? [ ]\n  return ids // 日本 ✓\n}\n";
+    let src = "ids :: proc(json: str) -> list[str] {\n  ids := json.decode[list[str]](json) ?? [ ]\n  return ids // 日本 ✓\n}\n";
     assert_eq!(role_of(src, "json", 0), Role::Plain);
     assert_eq!(role_of(src, "json", 1), Role::Identity);
-    assert_eq!(role_of(src, "strings", 0), Role::Plain);
+    assert_eq!(role_of(src, "decode", 0), Role::Plain);
     assert_eq!(role_of(src, "json", 2), Role::Plain);
     assert_tiles(src);
 }
@@ -740,9 +740,10 @@ fn enum_values_are_literals_and_field_access_is_not() {
 #[test]
 fn primitive_types_are_names_and_int_float_calls_stay_the_prelude() {
     // A primitive type is a name wherever it is written; `int` and `float` before a `(` are
-    // the prelude's conversions, and a package's own proc after a `.` keeps the ink.
+    // the prelude's conversions, and a name after a `.`, a package's proc or a field, keeps
+    // the ink.
     use Role::*;
-    let src = "prompt :: proc(name: str) -> str {\n  return name\n}\n\nratio :: proc(n: int, total: float, ok: bool, wait: duration) -> list[str]? {\n  seen: map[str, bool] = {}\n  a := int(x) + float (y) + json.int(x) + json.int\n  b := json.string(x) + json.bool(x) // ünï\n  list := 1\n  return nil\n}\n";
+    let src = "prompt :: proc(name: str) -> str {\n  return name\n}\n\nratio :: proc(n: int, total: float, ok: bool, wait: duration) -> list[str]? {\n  seen: map[str, bool] = {}\n  a := int(x) + float (y) + rnd.int(x) + rnd.int\n  b := row.string + row.bool(x) // ünï\n  list := 1\n  return nil\n}\n";
     assert_roles(
         src,
         &[

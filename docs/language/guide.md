@@ -2201,7 +2201,7 @@ Full rules: [failure rules](reference.md#413-failure-rules), [shell lines](refer
 
 ### 10.3 Calls that return a result
 
-Every call that can fail returns a `result`, as section 5 showed for a proc. One that gives nothing back, such as the `fs` writes `fs.make_dir` and `fs.write_file`, the `git` writes such as `git.push`, and the `afkd` calls, returns a `result[nil, E]`: `.ok(nil)` when the call worked, and `.err` of an error with a `message` when it did not. So does a call that gives a value: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str`, `float.from_str` and `bool.from_str`, the `json` getters, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders, the `net` calls and a call to an agent. Its `.ok` holds the value, and its `.err` the error.
+Every call that can fail returns a `result`, as section 5 showed for a proc. One that gives nothing back, such as the `fs` writes `fs.make_dir` and `fs.write_file`, the `git` writes such as `git.push`, and the `afkd` calls, returns a `result[nil, E]`: `.ok(nil)` when the call worked, and `.err` of an error with a `message` when it did not. So does a call that gives a value: `fs.read_file`, `fs.list_dir`, the `git` reads such as `git.is_merged`, `afkd.get_capacity`, `time.parse`, `int.from_str`, `float.from_str` and `bool.from_str`, `json.decode`, `fs.sha256`, the `re` calls, the `csv` decoders, the `net` calls and a call to an agent. Its `.ok` holds the value, and its `.err` the error.
 
 
 <!-- validate: steps -->
@@ -2234,31 +2234,34 @@ match git.is_merged("HEAD", into="origin/master") {
 - `fs.read_file` returns a `result[str, fs.Error]`, and `git.is_merged` a `result[bool, git.Error]`. A `match` runs the arm of the case it holds: `.ok(text)` names the text, `.err(err)` the error. `int.from_str` and `bool.from_str` work the same way.
 - To go on after an error, assign a fallback in the `.err` arm, as `notes` does when the file is missing, or write it with `??`: `fs.read_file("NOTES — メモ.md") ?? "(no notes)"`.
 
-**Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and the `std:json` getters read values out of it by a path, so a loop over the rows of an answer is written in afk:
+**Looping over an API answer.** An API answers in JSON text. A `$` command used as a value fetches it, and `json.decode` reads it whole as a type the config declares for it, so a loop over the rows of an answer is written in afk:
 
 <!-- validate: steps -->
 ```afk
+Row :: struct { id: str, title: str }
+Page :: struct { items: list[Row], total: int }
+
 page_ran := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true&limit=50'
 page := match page_ran {
   .ok(p) => p
   .err(e) => fail("catalog: #{e.message}")
 }
-ids: list[str] = [ ]
-match json.strings(page.stdout, "items[].id") {
-  .ok(found) => ids = found
+rows: list[Row] = [ ]
+match json.decode[Page](page.stdout) {
+  .ok(found) => rows = found.items
   .err(err) => fail("catalog: #{err.message}")
 }
-for id in ids {
-  match researcher("Fill catalog row #{id} — 日本語の行も.") {
+for row in rows {
+  match researcher("Fill catalog row #{row.id} — 日本語の行も.") {
     .ok(_) => { }
     .err(e) => fail("researcher: #{e.message}")
   }
 }
 ```
 
-- `"items[].id"` reads the `id` of every item of `items`, in order. A path that reaches nothing gives `.ok([ ])`, so an answer with no rows sends nothing.
-- The `.err` arm runs when the answer cannot be read as asked: text that is not JSON, or an item whose `id` is missing or not a string, as in `items[1].id is missing, not a string`. The single getters, such as `json.string`, give `.ok(nil)` for a value that is not there.
-- To read each row whole rather than field by field, declare its struct and decode the answer into a list of it, the type in brackets after `json.decode`: `match json.decode[list[Row]](page.stdout) { … }`. A typed local gives the type too, when the decode is the left side of its `??`: `rows: list[Row] = json.decode(page.stdout) ?? [ ]`. The error's `path` says where the answer falls short of the type, as in `[1].id`.
+- `json.decode[Page]` reads the whole answer as a `Page`. Each object is read as its struct, every key it holds a field, and `items` as a list of `Row`s in order. An answer with no rows gives an empty `items`, so nothing is sent.
+- The `.err` arm runs when the answer cannot be read as a `Page`: text that is not JSON, a row whose `id` is missing or not a string, as in `items[1].id is missing, not a string`, or a key the struct does not declare, as in `items[0].note is not a field of Row`. A field typed `str?` is `nil` where the answer leaves it out or writes `null`.
+- The type goes in brackets after `json.decode`, or comes from a typed local when the decode is the left side of its `??`: an answer that is a bare array of rows reads as `rows: list[Row] = json.decode(page.stdout) ?? [ ]`. The error's `path` says where the answer falls short of the type, as in `items[1].id`.
 
 Full rules: [error types](reference.md#29-error-types), [failure rules](reference.md#413-failure-rules), [`fs`](reference.md#143-fs), [`json`](reference.md#1410-json).
 
@@ -3536,7 +3539,7 @@ A script reaches past `afkd` and `io` through more std packages, each imported b
 
 - It reads and writes comma-separated values through the `csv` package, `import "std:csv"`: `csv.decode(text, sep=";")` reads a price list into a result of one map per row, keyed by the header's names, `csv.decode_rows` gives every row as its fields, and `csv.encode(report)` writes rows back, quoting a field that needs it. A file that is not CSV, such as one with a quote left open, is an `.err` whose error's `line` and `column` say where, and its `message` says so too, so `.err(err) => fail(err.message)` is enough.
 
-- It calls an API without `curl` through the `net` package, `import "std:net"`: `net.http_get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.string(resp.body, "name")` reads a field out of it. `net.http_post(url, body)` sends a body, as JSON when it is JSON, and `net.http_request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `.err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with sandbox(…)` whose network list does not name the host and port, nothing is sent and the error says which sandbox stopped it.
+- It calls an API without `curl` through the `net` package, `import "std:net"`: `net.http_get(url, headers={ authorization: "Bearer #{token}" })` gives a result of the response, whose `status`, `headers` and `body` it reads, and `json.decode[Repo](resp.body)` reads it as a struct `Repo` that names each of its keys. `net.http_post(url, body)` sends a body, as JSON when it is JSON, and `net.http_request("DELETE", url)` any other method. A 404 is a response, so check `resp.status`; an `.err` is for a request that got no answer, such as a refused connection or a timeout, `30s` unless `timeout=` says otherwise. Inside `with sandbox(…)` whose network list does not name the host and port, nothing is sent and the error says which sandbox stopped it.
 
 - It builds paths through the `path` package, `import "std:path"`: `path.join([ dir, "logs", name ])` puts one `/` between the parts however each one ends or starts, where `"#{dir}/#{name}"` doubles one or drops one. `path.base(p)`, `path.dir(p)` and `path.ext(p)` take a path apart, `path.abs("notes.md")` is the file in the current directory as a full path, and `path.home() ?? "/tmp"` is the home directory, with a fallback when `HOME` is not set. They read the text alone, so a path need not exist. A file that imports `std:path` cannot have a local called `path`; write `import "std:path" as paths` to keep the name.
 

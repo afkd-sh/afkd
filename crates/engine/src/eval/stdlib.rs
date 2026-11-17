@@ -3,8 +3,8 @@
 //! the seam or the interpreter's leaf that does it, its outcome a value, or a result of a
 //! value or `nil` and a package's error; and the agent packages' `session` (§9.5), which
 //! only makes a value. `time.now` reads both clocks, and it, the other
-//! `time` calls but `time.sleep`, the json getters, `json.decode` and `json.encode`,
-//! `afkd.get_capacity` in a daemon's run, `io.read_line`, which asks the run's reporter,
+//! `time` calls but `time.sleep`, `json.decode` and `json.encode`, `afkd.get_capacity` in a
+//! daemon's run, `io.read_line`, which asks the run's reporter,
 //! `io.print`, `io.println` and `io.eprintln`, which write through the command seam,
 //! `os.platform`, `os.hostname` and `os.which`, which read the host seam, `str.sha256` and
 //! `fs.sha256`, which reads through the file seam, the `re`, `math`, `csv` and other `str`
@@ -29,7 +29,7 @@ use afkd_lang::{
 
 use super::frame::Frame;
 use super::hash;
-use super::json::{self, Want};
+use super::json;
 use super::leaves::{control_of, targets_self};
 use super::math;
 use super::rnd;
@@ -339,30 +339,6 @@ impl Evaluator<'_, '_> {
         })))
     }
 
-    /// A json getter's result (§14.10): `.ok` of a single getter's value, `nil` where the path
-    /// reaches nothing, or with `list` of a list getter's values; or `.err` of the `json.Error`
-    /// of why they cannot be read, whose `path` is the path as given.
-    fn json_get(
-        &self,
-        frame: &mut Frame,
-        args: &[Arg],
-        want: Want,
-        list: bool,
-        ctx: &RunContext,
-    ) -> Result<Val, Fault> {
-        let [text, path] = self.bind(frame, args, ["text", "path"], ctx)?;
-        let text = string(frame, text, "the JSON text")?;
-        let path = string(frame, path, "the path")?;
-        let got = if list {
-            json::list(&text, &path, want).map(Val::List)
-        } else {
-            json::one(&text, &path, want).map(|value| value.unwrap_or(Val::Nil))
-        };
-        Ok(outcome(got.map_err(|message| {
-            CallError::new(message).with("path", path)
-        })))
-    }
-
     /// `json.decode[T](text)`'s result (§14.10): `.ok` of the text as a value of `shape`, the
     /// shape of `T`; or `.err` of the `json.Error` of where it falls short, whose `path` is that
     /// place, `""` for the root and the text itself.
@@ -661,12 +637,6 @@ impl Evaluator<'_, '_> {
                 let text = string(frame, text, "bool.parse_str's argument")?;
                 Ok(parse_flag(&text).map_or(Val::Nil, Val::Bool))
             }
-            (Some("json"), "string") => self.json_get(frame, args, Want::String, false, ctx),
-            (Some("json"), "int") => self.json_get(frame, args, Want::Int, false, ctx),
-            (Some("json"), "float") => self.json_get(frame, args, Want::Float, false, ctx),
-            (Some("json"), "bool") => self.json_get(frame, args, Want::Bool, false, ctx),
-            (Some("json"), "strings") => self.json_get(frame, args, Want::String, true, ctx),
-            (Some("json"), "ints") => self.json_get(frame, args, Want::Int, true, ctx),
             (Some("io"), "read_line") => {
                 let prompt = match self.bind(frame, args, ["prompt"], ctx)? {
                     [None] => String::new(),
