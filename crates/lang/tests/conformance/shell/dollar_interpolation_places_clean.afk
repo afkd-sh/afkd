@@ -1,0 +1,38 @@
+// case: check
+// spec: 7.11
+// A `#{…}` on a `$` line may stand outside quotes, inside `"…"` or inside `'…'`, beside shell
+// text of any kind the reading follows: an escaped character, a closed `$(…)`, `$((…))`,
+// `$[…]`, `${…}` or backticks, a `#` inside a word, a `$name` ended by braces or by a
+// character no name holds, a continued line, and a `$` or `$'` that is text inside quotes.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    x := "日本 'q' \"r\" $(touch pwned)"
+    $ notify "tests failed: #{x} ✓"
+    $ echo '日本 #{x}'
+    $ echo "it's #{x}"
+    $ echo 'say "#{x}"'
+    $ echo \"#{x}
+    $ echo \\#{x}
+    $ echo \$#{x}
+    $ echo '$#{x}'
+    $ echo '$(#{x})'
+    $ echo "$(date) #{x}"
+    $ echo $((1 + 2)) #{x}
+    $ echo $[1 + 2] #{x}
+    $ echo $(echo ")") #{x}
+    $ echo ${u:-"}"} #{x}
+    $ echo `echo \`date\`` #{x}
+    $ echo a#b #{x}
+    $ echo #{x}#{x}
+    $ git commit --message="#{x}"
+    $ make \
+      #{x}
+    $ echo "a$'b" '#{x}'
+    $ echo "cost $" #{x}
+    $ echo "a$" "#{x}"
+    $ echo ${u:-a #b} #{x}
+    $ echo "${u}#{x}" "$1#{x}" "$u-#{x}" $u#{x}
+  }
+}

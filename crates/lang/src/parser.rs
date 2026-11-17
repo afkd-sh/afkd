@@ -17,6 +17,7 @@ use crate::ast::{
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Severity, Span};
+use crate::dollar::{self, Quote};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
@@ -3030,11 +3031,55 @@ impl<'s> Parser<'s> {
             }
             _ => (Vec::new(), None),
         };
+        let quotes = self.dollar_places();
         let mut command = self.str_lit();
         if let Some(start) = start {
             command.span = Span::new(start, command.span.end);
         }
-        ShellLine { opts, command }
+        ShellLine {
+            opts,
+            command,
+            quotes,
+        }
+    }
+
+    /// The quote each `#{…}` of the `$` command here stands in (§7.11), `None` for one whose
+    /// place the shell's reading leaves open, which is reported. An unterminated one is the
+    /// lexer's error alone.
+    fn dollar_places(&mut self) -> Vec<Option<Quote>> {
+        let TokenKind::Shell(segments) = self.peek_kind() else {
+            return Vec::new();
+        };
+        let spans: Vec<Span> = segments
+            .iter()
+            .filter_map(|segment| match segment {
+                Segment::Interp(interp) => Some(interp.span),
+                Segment::Text(_) => None,
+            })
+            .collect();
+        let places = dollar::places(segments.iter().map(dollar::Piece::from));
+        let mut quotes = Vec::with_capacity(spans.len());
+        for (place, span) in places.into_iter().zip(spans) {
+            quotes.push(place.ok());
+            let Err(refusal) = place else {
+                continue;
+            };
+            if self.broken.iter().any(|b| b.start == span.start) {
+                continue;
+            }
+            let written = snippet(&self.src[span.start..span.end]);
+            self.diags.push(
+                Diagnostic::error(
+                    span,
+                    format!(
+                        "a `$` line cannot tell how to quote {written} {}",
+                        refusal.place()
+                    ),
+                )
+                .hint(refusal.hint(&written)),
+            );
+        }
+        quotes
     }
 
     /// The options of the `$(…)` here, read as a call's arguments are (§7.11), each bound to

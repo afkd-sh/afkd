@@ -127,3 +127,8 @@ before_its_locals :: proc(x: str) {
   cmd = m
   _ = sh(cmd) // warning: sh pastes #{x} // note: cmd is given #{x} here (daemon.afk:125) // hint: build cmd as a list
 }
+
+// A `#{…}` after a shell comment's `#` has no `$` line that quotes it.
+commented :: proc(dir: str) {
+  _ = sh("make # for #{dir}") // warning: sh pastes #{dir} // hint: pass each value in env
+}

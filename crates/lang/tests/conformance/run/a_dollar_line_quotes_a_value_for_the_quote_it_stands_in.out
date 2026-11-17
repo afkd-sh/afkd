@@ -1,0 +1,8 @@
+[tests failed: it's $(touch pwned) `touch pwned` "q" \ $HOME; touch pwned]
+[日本 a b; touch pwned 'c' 日本]
+[--name=a b; touch pwned 'c' 日本!]
+[it's $(touch pwned) `touch pwned` "q" \ $HOME; touch pwnedit's $(touch pwned) `touch pwned` "q" \ $HOME; touch pwned]
+[a$'b]
+[a b; touch pwned 'c' 日本]
+[a b; touch pwned 'c' 日本]
+safe

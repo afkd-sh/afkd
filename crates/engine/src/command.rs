@@ -5,6 +5,8 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use afkd_lang::ir::Quote;
+
 use crate::context::RunContext;
 use crate::log::LogStream;
 use crate::trace::OutSize;
@@ -196,6 +198,28 @@ pub fn shell_quote(text: &str) -> String {
     }
     quoted.push('\'');
     quoted
+}
+
+/// `text` written for the quote a `$` line's `#{…}` stands in (§7.11), so the shell reads it
+/// back as exactly that text. Outside quotes it is one word, as [`shell_quote`] writes it.
+/// Inside the author's `"…"` it takes a `\` before each `$`, backtick, `"` and `\`, and inside
+/// their `'…'` each `'` is written `'\''`; the author's own quotes surround either.
+#[must_use]
+pub fn shell_quote_in(text: &str, quote: Quote) -> String {
+    match quote {
+        Quote::Bare => shell_quote(text),
+        Quote::Double => {
+            let mut quoted = String::with_capacity(text.len());
+            for c in text.chars() {
+                if matches!(c, '$' | '`' | '"' | '\\') {
+                    quoted.push('\\');
+                }
+                quoted.push(c);
+            }
+            quoted
+        }
+        Quote::Single => text.replace('\'', "'\\''"),
+    }
 }
 
 /// What a v2 `sh(...)` call asks the runner to do. Its `env` is overlaid on the

@@ -1,0 +1,75 @@
+// case: fail
+// spec: 7.11
+// A `#{…}` on a `$` line is quoted for the quote it stands in, so it is refused where no
+// quoting keeps its value from running: inside `$(…)`, `${…}`, `$[…]` or backticks, inside
+// `$'…'` or `$"…"`, right after a `\` or a `$`, right after a `$name` inside `"…"`, after a
+// shell comment's `#`, and in or after a here-document. Past shell text the reading cannot
+// follow, or that sh, bash and dash read differently, each later `#{…}` takes the refusal of
+// the place the reading stopped in. A continued line's marker sits at the end of the line
+// holding the `#{…}`, in its shell text. Its indentation is shell text too, so a `$` the
+// continuation joins to what follows has the next line start at the margin.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    x := "日本 'q' $(touch pwned)"
+    // error-next: a `$` line cannot tell how to quote #{x} inside `$(…)` // hint: set a shell variable to it first and read that inside, as in `$ v=#{x}; echo "$(basename "$v")"`
+    $ echo $(echo #{x})
+    // error-next: cannot tell how to quote #{x} inside `$(…)`
+    $ echo "$(echo #{x})"
+    // error-next: cannot tell how to quote #{x} inside `$(…)`
+    $ echo $(echo `#{x}`)
+    // error-next: a `$` line cannot tell how to quote #{x} inside `${…}` // hint: set a shell variable to it first and read that inside, as in `$ v=#{x}; echo "${v%.txt}"`
+    $ echo ${u:-#{x}}
+    // error-next: a `$` line cannot tell how to quote #{x} inside backticks // hint: as in `$ v=#{x}; echo "$(basename "$v")"`
+    $ echo `echo #{x}`
+    // error-next: a `$` line cannot tell how to quote #{x} inside `$[…]` // hint: set a shell variable to it first and read that inside, as in `$ v=#{x}; echo "$((v + 1))"`
+    $ echo $[#{x} + 1]
+    // error-next: a `$` line cannot tell how to quote #{x} inside `$'…'` // hint: write the text in plain '…' or "…" quotes, where a `$` line quotes the value for the quote it stands in
+    $ echo $'#{x}'
+    // error-next: cannot tell how to quote #{x} inside `$"…"` // hint: write the text in plain '…' or "…" quotes
+    $ echo $"#{x}"
+    // error-next: a `$` line cannot tell how to quote #{x} right after a `\` // hint: drop the `\`: a `$` line quotes the value for where it stands, so nothing in it needs escaping
+    $ echo \#{x}
+    // error-next: cannot tell how to quote #{x} right after a `\`
+    $ echo "\#{x}"
+    // error-next: a `$` line cannot tell how to quote #{x} right after a `$` // hint: write the `$` as `\$` for a literal one, as in `\$#{x}`: a `$` before the value would read it as a variable
+    $ echo cost: $#{x}
+    // error-next: cannot tell how to quote #{x} right after a `$`
+    $ echo "cost: $#{x}"
+    $ echo cost: $\
+#{x} // error: right after a `$`
+    // error-next: a `$` line cannot tell how to quote #{x} right after a `$name` inside `"…"` // hint: write the name in braces, as in `"${name}#{x}"`: a value that starts with a letter, a digit or `_` would run on into the name
+    $ echo "$u#{x}"
+    // error-next: cannot tell how to quote #{x} right after a `$name` inside `"…"`
+    $ cp notes.txt "$HOME_1#{x}"
+    $ echo "$u\
+#{x}" // error: right after a `$name` inside `"…"`
+    // error-next: a `$` line cannot tell how to quote #{x} after a `#` that starts a shell comment // hint: move it before the comment's `#`: the comment ends at the first line break, in the value or on the line, and what follows runs as a command
+    $ make # for #{x}
+    $ make \
+      # for #{x} // error: after a `#` that starts a shell comment
+    $ make # for \
+      #{x} // error: after a `#` that starts a shell comment
+    $ cat <<E \\
+      #{x} // error: in or after a here-document // hint: set a shell variable to it before the `<<` and read that in the body
+    $ echo $(echo hi # ) "\
+      ) #{x}" // error: inside `$(…)`
+    $ echo "$\
+(echo "#{x}")" // error: inside `$(…)`
+    // error-next: cannot tell how to quote #{x} inside `$(…)`
+    $ echo $(case a in a) echo;; esac) #{x}
+    // error-next: cannot tell how to quote #{x} inside `$(…)`
+    $ echo $((1 + "2")) #{x}
+    // error-next: cannot tell how to quote #{x} inside `$(…)`
+    $ echo $(echo $[1)]) #{x}
+    // error-next: cannot tell how to quote #{x} inside `${…}`
+    $ echo ${u:-{a}} #{x}
+    // error-next: cannot tell how to quote #{x} inside `${…}`
+    $ echo "${u:-'}" #{x}
+    // error-next: cannot tell how to quote #{x} inside backticks
+    $ echo `echo "`" #{x}`
+    // error-next: cannot tell how to quote #{x} inside `$'…'`
+    $ echo $'it\'s' #{x}
+  }
+}

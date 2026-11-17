@@ -9,7 +9,7 @@ use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
 use afkd_lang::ir::{
     Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, Pattern, PluginConfig, Program,
-    Setting, SettingValue, Settings, ShellLine, Stmt, StmtKind,
+    Quote, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt, StmtKind,
 };
 use afkd_lang::{Entries, Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 
@@ -181,7 +181,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     );
     assert_eq!(
         stmts[2].kind,
-        StmtKind::Shell(ShellLine::new(vec![Part::Text(
+        StmtKind::Shell(ShellLine::new(vec![ShellPart::Text(
             "git commit -am 'automated change'".into()
         )]))
     );
@@ -464,10 +464,16 @@ groom :: service(kanban) {
     assert_eq!(
         body[4].kind,
         StmtKind::Shell(ShellLine::new(vec![
-            Part::Text("echo ".into()),
-            Part::Interp(Expr::Local("label".into())),
-            Part::Text(" ".into()),
-            Part::Interp(Expr::Local("other".into())),
+            ShellPart::Text("echo ".into()),
+            ShellPart::Interp {
+                value: Expr::Local("label".into()),
+                quote: Quote::Bare,
+            },
+            ShellPart::Text(" ".into()),
+            ShellPart::Interp {
+                value: Expr::Local("other".into()),
+                quote: Quote::Bare,
+            },
         ]))
     );
 }
@@ -1307,11 +1313,17 @@ w :: service(fswatch) {
     assert_eq!(
         each.body.stmts[0].kind,
         StmtKind::Shell(ShellLine::new(vec![
-            Part::Text("echo ".into()),
-            Part::Interp(field("run", "id")),
-            Part::Text(" ".into()),
-            Part::Interp(Expr::Local("c".into())),
-            Part::Text(" → 本番".into()),
+            ShellPart::Text("echo ".into()),
+            ShellPart::Interp {
+                value: field("run", "id"),
+                quote: Quote::Bare,
+            },
+            ShellPart::Text(" ".into()),
+            ShellPart::Interp {
+                value: Expr::Local("c".into()),
+                quote: Quote::Bare,
+            },
+            ShellPart::Text(" → 本番".into()),
         ]))
     );
     assert!(matches!(
@@ -1606,7 +1618,10 @@ site :: service(manual) {
     };
     assert_eq!(
         line.parts[1],
-        Part::Interp(Expr::Value(text("https://tracker.example.com")))
+        ShellPart::Interp {
+            value: Expr::Value(text("https://tracker.example.com")),
+            quote: Quote::Bare,
+        }
     );
     // Its secret, read at load, is one every run masks.
     let secrets: Vec<&str> = program.secrets.iter().collect();
@@ -1996,6 +2011,7 @@ site :: service(manual) {
     r := $ echo #{x} → 本番 // the shell's
     _ = $ false
     r = tests()
+    $ echo "a #{x}" '日本 #{x}'
   }
 }
 "#,
@@ -2003,7 +2019,7 @@ site :: service(manual) {
     );
     assert_eq!(
         program.procs[0].code.body.stmts[0].kind,
-        StmtKind::Return(vec![Expr::Shell(ShellLine::new(vec![Part::Text(
+        StmtKind::Return(vec![Expr::Shell(ShellLine::new(vec![ShellPart::Text(
             "cargo test \\\n    --workspace".into()
         )]))])
     );
@@ -2013,17 +2029,35 @@ site :: service(manual) {
         StmtKind::Let {
             name: "r".into(),
             value: Expr::Shell(ShellLine::new(vec![
-                Part::Text("echo ".into()),
-                Part::Interp(Expr::Local("x".into())),
-                Part::Text(" → 本番 // the shell's".into()),
+                ShellPart::Text("echo ".into()),
+                ShellPart::Interp {
+                    value: Expr::Local("x".into()),
+                    quote: Quote::Bare,
+                },
+                ShellPart::Text(" → 本番 // the shell's".into()),
             ])),
         }
     );
     assert_eq!(
         body[2].kind,
-        StmtKind::Discard(Expr::Shell(ShellLine::new(vec![Part::Text(
+        StmtKind::Discard(Expr::Shell(ShellLine::new(vec![ShellPart::Text(
             "false".into()
         )])))
+    );
+    // A `#{…}` inside quotes of the author's own carries that quote.
+    let x = |quote| ShellPart::Interp {
+        value: Expr::Local("x".into()),
+        quote,
+    };
+    assert_eq!(
+        body[4].kind,
+        StmtKind::Shell(ShellLine::new(vec![
+            ShellPart::Text("echo \"a ".into()),
+            x(Quote::Double),
+            ShellPart::Text("\" '日本 ".into()),
+            x(Quote::Single),
+            ShellPart::Text("'".into()),
+        ]))
     );
 }
 
@@ -2059,8 +2093,11 @@ site :: service(manual) {
                 named("cwd", Expr::Value(Value::Str("web".into()))),
             ],
             parts: vec![
-                Part::Text("make ".into()),
-                Part::Interp(Expr::Local("x".into())),
+                ShellPart::Text("make ".into()),
+                ShellPart::Interp {
+                    value: Expr::Local("x".into()),
+                    quote: Quote::Bare,
+                },
             ],
         })
     );
@@ -2070,7 +2107,7 @@ site :: service(manual) {
             name: "r".into(),
             value: Expr::Shell(ShellLine {
                 opts: vec![named("capture", Expr::Value(Value::Bool(false)))],
-                parts: vec![Part::Text("ls".into())],
+                parts: vec![ShellPart::Text("ls".into())],
             }),
         }
     );

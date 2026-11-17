@@ -177,6 +177,56 @@ daemon.afk:2:3: error: `$()` sets no option
   $() make
   ^^^
   hint: write `$ …`, or name an option, as in `$(timeout=1h) make`
+== parser/dollar_interpolation_in_a_substitution ==
+daemon.afk:3:22: error: a `$` line cannot tell how to quote #{x} inside `$(…)`
+  $ echo "$(basename #{x})"
+                     ^^^^
+  hint: set a shell variable to it first and read that inside, as in `$ v=#{x}; echo "$(basename "$v")"`
+== parser/dollar_interpolation_in_a_parameter_expansion ==
+daemon.afk:3:19: error: a `$` line cannot tell how to quote #{x} inside `${…}`
+  $ echo "${HOME:-#{x}}"
+                  ^^^^
+  hint: set a shell variable to it first and read that inside, as in `$ v=#{x}; echo "${v%.txt}"`
+== parser/dollar_interpolation_in_an_arithmetic_bracket ==
+daemon.afk:3:12: error: a `$` line cannot tell how to quote #{n} inside `$[…]`
+  $ echo $[#{n} + 1]
+           ^^^^
+  hint: set a shell variable to it first and read that inside, as in `$ v=#{n}; echo "$((v + 1))"`
+== parser/dollar_interpolation_in_backticks ==
+daemon.afk:3:20: error: a `$` line cannot tell how to quote #{x} inside backticks
+  $ echo `basename #{x}`
+                   ^^^^
+  hint: set a shell variable to it first and read that inside, as in `$ v=#{x}; echo "$(basename "$v")"`
+== parser/dollar_interpolation_in_a_dollar_quote ==
+daemon.afk:3:18: error: a `$` line cannot tell how to quote #{x} inside `$'…'`
+  $ printf $'%s\n#{x}'
+                 ^^^^
+  hint: write the text in plain '…' or "…" quotes, where a `$` line quotes the value for the quote it stands in
+== parser/dollar_interpolation_after_a_backslash ==
+daemon.afk:3:11: error: a `$` line cannot tell how to quote #{x} right after a `\`
+  $ echo \#{x}
+          ^^^^
+  hint: drop the `\`: a `$` line quotes the value for where it stands, so nothing in it needs escaping
+== parser/dollar_interpolation_after_a_dollar ==
+daemon.afk:3:18: error: a `$` line cannot tell how to quote #{x} right after a `$`
+  $ echo "cost: $#{x}"
+                 ^^^^
+  hint: write the `$` as `\$` for a literal one, as in `\$#{x}`: a `$` before the value would read it as a variable
+== parser/dollar_interpolation_after_a_variable_name ==
+daemon.afk:3:24: error: a `$` line cannot tell how to quote #{suffix} right after a `$name` inside `"…"`
+  $ cp notes.txt "$HOME#{suffix}"
+                       ^^^^^^^^^
+  hint: write the name in braces, as in `"${name}#{suffix}"`: a value that starts with a letter, a digit or `_` would run on into the name
+== parser/dollar_interpolation_after_a_shell_comment ==
+daemon.afk:3:16: error: a `$` line cannot tell how to quote #{x} after a `#` that starts a shell comment
+  $ make # for #{x}
+               ^^^^
+  hint: move it before the comment's `#`: the comment ends at the first line break, in the value or on the line, and what follows runs as a command
+== parser/dollar_interpolation_in_a_here_document ==
+daemon.afk:4:5: error: a `$` line cannot tell how to quote #{x} in or after a here-document
+    #{x}
+    ^^^^
+  hint: set a shell variable to it before the `<<` and read that in the body, as in `$ v=#{x}; cat <<E` with `$v` in it: the body expands what it holds
 == parser/named_argument_takes_no_tilde ==
 daemon.afk:6:10: error: a named argument takes no ~
   deploy(~pause=1m)

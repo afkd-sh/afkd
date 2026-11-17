@@ -161,11 +161,11 @@ $ echo hello from run #{run.id}
 $ date > #{run.scratch_dir}/when.txt
 ```
 
-`#{…}` puts a value into the line. On a `$` line the value is already shell-quoted as one argument, so write it bare. Wrapped in quotes of your own, as in `"hello from run #{run.id}"`, the quotes afkd added reach the command:
+`#{…}` puts a value into the line. On a `$` line the value is shell-quoted as one argument, so write it bare. Inside quotes of your own, as in `"hello from run #{run.id}"`, it is part of that word, still only data:
 
 ```text
-261017 08:16:33.906 [hello] [RUN] run_cmd: echo "hello from run '261017-081633-m'"
-261017 08:16:33.907 [hello] [echo] hello from run '261017-081633-m'
+261017 08:16:33.906 [hello] [RUN] run_cmd: echo "hello from run 261017-081633-m"
+261017 08:16:33.907 [hello] [echo] hello from run 261017-081633-m
 ```
 
 Full rules: [service settings](reference.md#102-service-settings), [lifecycle](reference.md#104-lifecycle), [run data](reference.md#172-run-data).
@@ -467,7 +467,7 @@ $ git tag --force --annotate nightly --message #{note}
 $ rm -f $AFKD_SCRATCH_DIR/*.tmp
 ```
 
-`echo` writes `nightly; built by afkd — 夜間`, and the shell never runs `built by afkd` as a command. Shell syntax you do want, such as the glob and the variable on the last line, goes in the line's own text. As in section 1.4, do not wrap `#{…}` in quotes of your own.
+`echo` writes `nightly; built by afkd — 夜間`, and the shell never runs `built by afkd` as a command. Shell syntax you do want, such as the glob and the variable on the last line, goes in the line's own text. Inside quotes of your own, as in section 1.4, it is part of that word.
 
 Full rules: [shell lines](reference.md#410-shell-lines), [strings](reference.md#18-strings).
 

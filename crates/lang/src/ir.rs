@@ -14,6 +14,7 @@ use crate::reply::ReplyShape;
 use crate::schema::Secrets;
 use crate::tool::{Tool, ToolDef};
 
+pub use crate::dollar::Quote;
 pub use build::build;
 
 mod build;
@@ -490,7 +491,7 @@ pub enum StmtKind {
     Block(Block),
     /// A call, run for its effect.
     Expr(Expr),
-    /// A `$` line (§7.11): its interpolations are quoted as one shell word each.
+    /// A `$` line (§7.11): each interpolation is quoted for the quote it stands in.
     Shell(ShellLine),
 }
 
@@ -717,7 +718,7 @@ pub enum Expr {
         /// each time it runs; `None` when it gives none.
         tools: Option<ToolList>,
     },
-    /// A `$` command as a value (§7.11): each `#{…}` quoted as one shell word, its
+    /// A `$` command as a value (§7.11): each `#{…}` quoted for the quote it stands in, its
     /// outcome an `afkd.Process_Result`.
     Shell(ShellLine),
     /// `fail(…)` reached inside an expression (§7.10): it never gives a value, and ends
@@ -842,7 +843,7 @@ impl Expr {
     }
 }
 
-/// A piece of a string or a `$` command.
+/// A piece of a string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
     /// Literal text.
@@ -851,20 +852,34 @@ pub enum Part {
     Interp(Expr),
 }
 
+/// A piece of a `$` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellPart {
+    /// Shell text, as written.
+    Text(String),
+    /// A `#{…}`, its value quoted for the quote it stands in.
+    Interp {
+        /// The value.
+        value: Expr,
+        /// The quote it stands in on the line.
+        quote: Quote,
+    },
+}
+
 /// A `$` line (§7.11), run as a statement or as a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellLine {
     /// The options of its `$(…)`, each named for the `sh` parameter it sets, evaluated left to
     /// right before the command; empty for a line without them.
     pub opts: Vec<Arg>,
-    /// The command: its text, and each `#{…}` to quote as one shell word.
-    pub parts: Vec<Part>,
+    /// The command: its text, and each `#{…}` to quote for the quote it stands in.
+    pub parts: Vec<ShellPart>,
 }
 
 impl ShellLine {
     /// A line without options.
     #[must_use]
-    pub fn new(parts: Vec<Part>) -> Self {
+    pub fn new(parts: Vec<ShellPart>) -> Self {
         Self {
             opts: Vec::new(),
             parts,
@@ -875,7 +890,11 @@ impl ShellLine {
         for opt in &mut self.opts {
             opt.value.strip_lines();
         }
-        strip_parts(&mut self.parts);
+        for part in &mut self.parts {
+            if let ShellPart::Interp { value, .. } = part {
+                value.strip_lines();
+            }
+        }
     }
 }
 

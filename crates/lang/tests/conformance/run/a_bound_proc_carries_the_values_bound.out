@@ -1,6 +1,6 @@
-'c-2 (日本 ✓): direct'
-'c-2 (日本 ✓): through a value'
-'c-1 (naïve — 素朴): from a constant'
-'mail: from a proc at load'
-'pager': 'pager! from a field'
-'3 files' 'changed'
+c-2 (日本 ✓): direct
+c-2 (日本 ✓): through a value
+c-1 (naïve — 素朴): from a constant
+mail: from a proc at load
+pager: pager! from a field
+3 files changed

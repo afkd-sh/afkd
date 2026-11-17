@@ -190,7 +190,7 @@ hello :: service(manual) {
 }
 ```
 
-On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value can hold spaces, quotes and `;` safely. Everywhere else it is inserted as is: a command built from data passes its values as the items of an `exec` list instead (see [`sh`](#sh)).
+On a `$` line, `#{x}` is shell-quoted into exactly one argument, or quoted as text of the `"…"` or `'…'` it is written in, so the value can hold spaces, quotes and `;` safely. Everywhere else it is inserted as is: a command built from data passes its values as the items of an `exec` list instead (see [`sh`](#sh)).
 
 Full rules: [strings](reference.md#18-strings).
 
@@ -1315,7 +1315,7 @@ Full rules: [shell lines](reference.md#410-shell-lines).
 
 ### Quoted interpolation
 
-On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value may hold spaces, quotes, `;` or any other text. Shell syntax you want, such as globs, pipes and `$VAR`, goes in the literal text of the line. Everywhere else, `#{x}` works as in [strings and interpolation](#strings-and-interpolation).
+On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value may hold spaces, quotes, `;` or any other text. Written inside the line's own `"…"` or `'…'`, it is part of that quoted word and is still only data: afkd escapes the value for that quote, so a `$(…)`, a backtick or a `'` in it stays text. A `#{…}` where the shell could still run its value is a load error with a hint that moves it out: inside `$(…)`, `${…}`, `$[…]`, backticks, `$'…'` or `$"…"`, right after an escaping `\`, a `$` or a `$name` inside `"…"`, after a shell comment's `#`, or in or after a here-document. Shell syntax you want, such as globs, pipes and `$VAR`, goes in the literal text of the line. Everywhere else, `#{x}` works as in [strings and interpolation](#strings-and-interpolation).
 
 ```afk
 import "svc:manual"
@@ -1329,11 +1329,12 @@ publish :: service(manual) {
     $ cp #{NOTES} $AFKD_SCRATCH_DIR/
     $ wc -l $AFKD_SCRATCH_DIR/*.md
     $ echo #{MESSAGE} | tee $AFKD_SCRATCH_DIR/message.txt
+    $ echo "shipped: #{MESSAGE}"
   }
 }
 ```
 
-`cp` gets the path with its space as one argument, and `echo` prints `ship it; then rest` instead of running `then rest`. The shell still expands `$AFKD_SCRATCH_DIR` and `*.md`.
+`cp` gets the path with its space as one argument, `echo` prints `ship it; then rest` instead of running `then rest`, and the last `echo` gets `shipped: ship it; then rest` as one argument. The shell still expands `$AFKD_SCRATCH_DIR` and `*.md`.
 
 Full rules: [shell lines](reference.md#410-shell-lines).
 

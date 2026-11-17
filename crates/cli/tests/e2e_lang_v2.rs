@@ -361,6 +361,49 @@ fn a_service_walks_a_chain_by_calling_itself_up_to_the_depth_limit() {
     );
 }
 
+#[test]
+fn a_dollar_line_passes_a_hostile_value_inside_quotes_as_data() {
+    // A `#{…}` inside the author's `"…"` or `'…'` is text of that quoted word: the run log
+    // shows the command as `/bin/sh` got it, the value escaped for its quote, and the program
+    // printing the value as it is, with nothing in it run.
+    let dir = dir_with_tree(
+        r#"hostile :: service(interval) {
+  every     100ms
+  keep_runs always
+
+  on_run proc(run: afkd.Run) {
+    msg := "it's $(touch pwned) `echo INJECTED` \"q\" \\ 日本"
+    x := "a b; touch pwned; echo INJECTED 'c'"
+    $ printf '[%s]\n' "tests failed: #{msg}"
+    $ printf '[%s]\n' '日本 #{x}'
+    $ touch done.marker
+  }
+}
+"#,
+        &[],
+    );
+    let out = run_observing(dir.path(), DONE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    let logs: String = run_logs(dir.path(), "hostile")
+        .iter()
+        .map(|log| std::fs::read_to_string(log).expect("read a run.log"))
+        .collect();
+    for line in [
+        r#"[RUN] run_cmd: printf '[%s]\n' "tests failed: it's \$(touch pwned) \`echo INJECTED\` \"q\" \\ 日本""#,
+        r"[RUN] run_cmd: printf '[%s]\n' '日本 a b; touch pwned; echo INJECTED '\''c'\'''",
+        r#"[printf] [tests failed: it's $(touch pwned) `echo INJECTED` "q" \ 日本]"#,
+        "[printf] [日本 a b; touch pwned; echo INJECTED 'c']",
+    ] {
+        assert!(logs.contains(line), "no `{line}` in the run logs:\n{logs}");
+    }
+    assert!(!logs.contains("] INJECTED"), "a value ran:\n{logs}");
+    assert!(
+        !dir.path().join("pwned").exists(),
+        "a value ran `touch pwned`:\n{logs}"
+    );
+}
+
 /// The address space the capped daemon below gets: 640 MiB. Measured with one malloc
 /// arena, it takes 62 MB before the reload and peaks at 333 MB through it; holding maps as
 /// `BTreeMap`s and every literal's spare room, the same reload peaked at 854 MB and

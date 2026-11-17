@@ -12,12 +12,12 @@ pub use afkd_lang::stdcore::MAX_TEXT;
 
 use afkd_lang::ast::{AssignOp, DefKind};
 use afkd_lang::consts;
-use afkd_lang::ir::{self, Arg, Iter, Part, Pattern, ShellLine, StmtKind};
+use afkd_lang::ir::{self, Arg, Iter, Pattern, ShellLine, ShellPart, StmtKind};
 use afkd_lang::{Agent, Queue, QueuePriority, Secrets, Value, Workflow};
 
 use crate::action::{NoPluginCalls, PluginCalls};
 use crate::clock::Clock;
-use crate::command::{shell_quote, CommandRunner, ShellCommand, ShellEnd, ShellRequest};
+use crate::command::{shell_quote_in, CommandRunner, ShellCommand, ShellEnd, ShellRequest};
 use crate::context::RunContext;
 use crate::control::ServiceControl;
 use crate::filesystem::FileSystem;
@@ -859,21 +859,22 @@ impl Evaluator<'_, '_> {
         Ok(self.shell(&req, &vars, ctx))
     }
 
-    /// A `$` command's text: the raw text, each `#{…}` shell-quoted as one word.
+    /// A `$` command's text: the raw text, each `#{…}` quoted for the quote it stands in, so
+    /// the shell reads its value back as exactly that text.
     fn command_line(
         &self,
         frame: &mut Frame,
-        parts: &[Part],
+        parts: &[ShellPart],
         ctx: &RunContext,
     ) -> Result<String, Fault> {
         let mut line = String::new();
         for part in parts {
             match part {
-                Part::Text(text) => line.push_str(text),
-                Part::Interp(expr) => {
-                    let value = self.eval(frame, expr, ctx)?;
+                ShellPart::Text(text) => line.push_str(text),
+                ShellPart::Interp { value, quote } => {
+                    let value = self.eval(frame, value, ctx)?;
                     let text = self.interp(frame, &value)?;
-                    line.push_str(&shell_quote(&text));
+                    line.push_str(&shell_quote_in(&text, *quote));
                 }
             }
         }

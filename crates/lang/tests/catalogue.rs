@@ -384,6 +384,56 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  $() make\n}\n",
         ),
         main_case(
+            "parser/dollar_interpolation_in_a_substitution",
+            "cannot tell how to quote",
+            "go :: proc() {\n  x := \"日本 'q'\"\n  $ echo \"$(basename #{x})\"\n}\n",
+        ),
+        main_case(
+            "parser/dollar_interpolation_in_a_parameter_expansion",
+            "cannot tell how to quote",
+            "go :: proc() {\n  x := \"日本 'q'\"\n  $ echo \"${HOME:-#{x}}\"\n}\n",
+        ),
+        main_case(
+            "parser/dollar_interpolation_in_an_arithmetic_bracket",
+            "cannot tell how to quote",
+            "go :: proc() {\n  n := 1\n  $ echo $[#{n} + 1]\n}\n",
+        ),
+        main_case(
+            "parser/dollar_interpolation_in_backticks",
+            "cannot tell how to quote",
+            "go :: proc() {\n  x := \"日本 'q'\"\n  $ echo `basename #{x}`\n}\n",
+        ),
+        main_case(
+            "parser/dollar_interpolation_in_a_dollar_quote",
+            "cannot tell how to quote",
+            "go :: proc() {\n  x := \"日本 'q'\"\n  $ printf $'%s\\n#{x}'\n}\n",
+        ),
+        main_case(
+            "parser/dollar_interpolation_after_a_backslash",
+            "cannot tell how to quote",
+            "go :: proc() {\n  x := \"日本 'q'\"\n  $ echo \\#{x}\n}\n",
+        ),
+        main_case(
+            "parser/dollar_interpolation_after_a_dollar",
+            "cannot tell how to quote",
+            "go :: proc() {\n  x := \"日本 'q'\"\n  $ echo \"cost: $#{x}\"\n}\n",
+        ),
+        main_case(
+            "parser/dollar_interpolation_after_a_variable_name",
+            "cannot tell how to quote",
+            "go :: proc() {\n  suffix := \"_backup 日本\"\n  $ cp notes.txt \"$HOME#{suffix}\"\n}\n",
+        ),
+        main_case(
+            "parser/dollar_interpolation_after_a_shell_comment",
+            "cannot tell how to quote",
+            "go :: proc() {\n  x := \"日本 'q'\"\n  $ make # for #{x}\n}\n",
+        ),
+        main_case(
+            "parser/dollar_interpolation_in_a_here_document",
+            "cannot tell how to quote",
+            "go :: proc() {\n  x := \"日本 'q'\"\n  $ cat <<E \\\\\n    #{x}\n}\n",
+        ),
+        main_case(
             "parser/named_argument_takes_no_tilde",
             "a named argument takes no ~",
             "deploy :: proc(~pause := 5s) {\n  $ echo #{pause}\n}\n\ngo :: proc() {\n  deploy(~pause=1m)\n}\n",
@@ -3654,7 +3704,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 465;
+const SITES: usize = 466;
 
 #[test]
 fn the_catalogue_covers_every_site() {

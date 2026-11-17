@@ -1,0 +1,18 @@
+// case: run
+// spec: 7.11
+// A `#{…}` inside the author's `"…"` or `'…'` on a `$` line is text of that quoted word, and
+// one outside them is a word of its own: either way the program gets the value exactly as it
+// is, its quotes, `$(…)`, backticks, `\` and `;` included, and nothing in it runs.
+import "afkd"; import "svc:manual"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    msg := "it's $(touch pwned) `touch pwned` \"q\" \\ $HOME; touch pwned"
+    x := "a b; touch pwned 'c' 日本"
+    $ printf '[%s]\n' "tests failed: #{msg}"
+    $ printf '[%s]\n' '日本 #{x}'
+    $ printf '[%s]\n' --name="#{x}"! '#{msg}'"#{msg}"
+    $ printf '[%s]\n' "a$'b" '#{x}' #{x}
+    $ test -e pwned && echo ran || echo safe
+  }
+}

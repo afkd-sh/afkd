@@ -530,11 +530,13 @@ impl CommandRunner for ShellCommandRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_engine::command::ShellCommand;
+    use afkd_engine::command::{shell_quote_in, ShellCommand};
     use afkd_engine::context::RunToken;
     use afkd_engine::process::ProcessGroups;
     use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
     use afkd_engine::testutil::RecordingSink;
+    use afkd_lang::dollar::{self, Piece};
+    use afkd_lang::ir::Quote;
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::{ConfinementError, Confiner, ResolvedPolicy};
     use nix::sys::signal::{killpg, Signal};
@@ -1557,5 +1559,127 @@ mod tests {
         let outcome = runner.run("exit 3", Some(Duration::from_secs(30)), &ctx_in(&dir));
         assert!(!outcome.status.was_timed_out());
         assert!(!outcome.status.succeeded());
+    }
+
+    /// What `/bin/sh` prints for `line`, spawned with the arguments a `$` line's run gets, in
+    /// `dir` and with no `u` in its environment.
+    fn sh_prints(line: &str, dir: &Path) -> String {
+        let out = std::process::Command::new("/bin/sh")
+            .args(shell_args(line, &[], None))
+            .current_dir(dir)
+            .env_remove("u")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{line}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Texts a value of a `$` line may hold: each of the shell's quotes, escapes and
+    /// expansions, a line break, wide text and nothing at all.
+    const HOSTILE: [&str; 8] = [
+        "it's $(touch pwned) `touch pwned` \"q\" \\ $HOME; touch pwned * ?",
+        "a b; touch pwned 'c' 日本 ✓",
+        "\\'",
+        "end\\",
+        "x\ntouch pwned",
+        "'\"'\"",
+        "-n",
+        "",
+    ];
+
+    #[test]
+    fn each_quote_form_reads_back_through_the_shell_as_its_text() {
+        let dir = TempDir::new().unwrap();
+        for text in HOSTILE {
+            for (quote, open) in [
+                (Quote::Bare, ""),
+                (Quote::Double, "\""),
+                (Quote::Single, "'"),
+            ] {
+                let form = shell_quote_in(text, quote);
+                let line = format!("printf %s {open}{form}{open}");
+                assert_eq!(sh_prints(&line, dir.path()), text, "{quote:?}: {line}");
+                assert!(!dir.path().join("pwned").exists(), "{line} ran its value");
+            }
+        }
+    }
+
+    /// Each `$` line reads its `#{x}` places with the scanner the parser runs, writes each
+    /// value for its place, and runs through the real `/bin/sh`: whatever the value holds, it
+    /// reaches the program as text where `{v}` stands in the output, and none of it runs.
+    #[test]
+    fn a_value_reaches_the_shell_as_data_wherever_a_dollar_line_places_it() {
+        // (the command after `$ `, with `#{x}` where the value goes; what it prints)
+        let lines = [
+            (
+                r#"printf '[%s]\n' "tests failed: #{x}""#,
+                "[tests failed: {v}]\n",
+            ),
+            (r"printf '[%s]\n' '日本 #{x}'", "[日本 {v}]\n"),
+            (r#"printf '[%s]\n' "it's #{x}""#, "[it's {v}]\n"),
+            (r##"printf '[%s]\n' 'say "#{x}"'"##, "[say \"{v}\"]\n"),
+            (r##"printf '[%s]\n' '#{x}'"#{x}"#{x}"##, "[{v}{v}{v}]\n"),
+            (r##"printf '[%s]\n' --name="#{x}"!"##, "[--name={v}!]\n"),
+            (r##"printf '[%s]\n' \"#{x}"##, "[\"{v}]\n"),
+            (r"printf '[%s]\n' \\#{x}", "[\\{v}]\n"),
+            (r"printf '[%s]\n' \$#{x}", "[${v}]\n"),
+            (r"printf '[%s]\n' '$#{x}' '$(#{x})'", "[${v}]\n[$({v})]\n"),
+            (r#"printf '[%s]\n' "$(echo in) #{x}""#, "[in {v}]\n"),
+            (r##"printf '[%s]\n' "$(echo in)" "#{x}""##, "[in]\n[{v}]\n"),
+            (r"printf '[%s]\n' $((1 + 2)) #{x}", "[3]\n[{v}]\n"),
+            (r#"printf '[%s]\n' $(echo ")") #{x}"#, "[)]\n[{v}]\n"),
+            (r#"printf '[%s]\n' ${u:-"}"} #{x}"#, "[}]\n[{v}]\n"),
+            (
+                "printf '[%s]\\n' `echo \\`echo in\\`` #{x}",
+                "[in]\n[{v}]\n",
+            ),
+            (r"printf '[%s]\n' a#b #{x}", "[a#b]\n[{v}]\n"),
+            (r"printf '[%s]\n' #{x}#{x}", "[{v}{v}]\n"),
+            (r#"printf '[%s]\n' "a$'b" '#{x}'"#, "[a$'b]\n[{v}]\n"),
+            (r#"printf '[%s]\n' "cost $" #{x}"#, "[cost $]\n[{v}]\n"),
+            (r##"printf '[%s]\n' "a$" "#{x}""##, "[a$]\n[{v}]\n"),
+            (r"printf '[%s]\n' ${u:-a #b} #{x}", "[a]\n[#b]\n[{v}]\n"),
+            (
+                r#"printf '[%s]\n' "${u}#{x}" "$1#{x}" "$?#{x}""#,
+                "[{v}]\n[{v}]\n[0{v}]\n",
+            ),
+            // A continued line, as the lexer hands it on: the `\`, a line break, then the
+            // next line with its indentation.
+            ("printf '[%s]\\n' a \\\n    #{x}", "[a]\n[{v}]\n"),
+            ("printf '[%s]\\n' \"a \\\n    #{x}\"", "[a     {v}]\n"),
+            ("printf '[%s]\\n' 'a \\\n    #{x}'", "[a \\\n    {v}]\n"),
+        ];
+        let dir = TempDir::new().unwrap();
+        for (template, expected) in lines {
+            let mut pieces = Vec::new();
+            for (i, text) in template.split("#{x}").enumerate() {
+                if i > 0 {
+                    pieces.push(Piece::Interp);
+                }
+                pieces.push(Piece::Text(text));
+            }
+            let places = dollar::places(pieces.iter().copied())
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap_or_else(|refusal| panic!("{template}: {refusal:?}"));
+            for value in HOSTILE {
+                let mut quotes = places.iter();
+                let mut line = String::new();
+                for piece in &pieces {
+                    match piece {
+                        Piece::Text(text) => line.push_str(text),
+                        Piece::Interp => {
+                            line.push_str(&shell_quote_in(value, *quotes.next().unwrap()));
+                        }
+                    }
+                }
+                assert_eq!(
+                    sh_prints(&line, dir.path()),
+                    expected.replace("{v}", value),
+                    "{template} with {value:?}: {line}"
+                );
+                assert!(!dir.path().join("pwned").exists(), "{line} ran its value");
+            }
+        }
     }
 }

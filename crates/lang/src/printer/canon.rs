@@ -648,9 +648,11 @@ fn dollar(stmt: &mut Stmt) {
     let Some(command) = command(value) else {
         return;
     };
+    // The command holds no `#{…}`, so there is no quote to keep.
     let line = ShellLine {
         opts: Vec::new(),
         command,
+        quotes: Vec::new(),
     };
     *value = Expr::new(ExprKind::Shell(line), value.span);
     stmt.trivia.lead_trailing();

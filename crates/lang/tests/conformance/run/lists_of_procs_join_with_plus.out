@@ -1,16 +1,16 @@
-code: 'retry make 🦀'
-code: 'make 🦀!'
-code: 'pager: make 🦀'
-struct 'x': 'retry test'
-struct 'y': 'test!'
-constant + code 'a': 'retry lint'
-constant + code 'b': 'lint!'
-constant + code: 'retry fmt'
-constant + code: 'fmt!'
-constant + constant: 'retry doc'
-constant + constant: 'retry doc'
-nested: 'retry one' 'two!'
-at load: 'retry build'
-at load: 'build!'
-at load 'a': 'retry ship'
-at load 'c — 日本': 'ship!'
+code: retry make 🦀
+code: make 🦀!
+code: pager: make 🦀
+struct x: retry test
+struct y: test!
+constant + code a: retry lint
+constant + code b: lint!
+constant + code: retry fmt
+constant + code: fmt!
+constant + constant: retry doc
+constant + constant: retry doc
+nested: retry one two!
+at load: retry build
+at load: build!
+at load a: retry ship
+at load c — 日本: ship!

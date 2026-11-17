@@ -2151,8 +2151,11 @@ fn a_match_binds_its_arms_name_in_that_arm_alone() {
     let stmt = |kind| ir::Stmt { kind, line: 3 };
     let echo = |name: &str| {
         stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
-            ir::Part::Text("echo ".into()),
-            ir::Part::Interp(ir::Expr::Local(name.into())),
+            ir::ShellPart::Text("echo ".into()),
+            ir::ShellPart::Interp {
+                value: ir::Expr::Local(name.into()),
+                quote: ir::Quote::Bare,
+            },
         ])))
     };
     let arm = |pattern, stmts| ir::MatchArm {
@@ -3877,6 +3880,29 @@ fn a_dollar_line_with_options_quotes_each_interpolation() {
     assert_eq!(
         h.shell_lines(),
         ["echo 'a b;c 日本'", "echo 'a b;c 日本' 'y'"]
+    );
+}
+
+#[test]
+fn a_dollar_line_quotes_each_interpolation_for_the_quote_it_stands_in() {
+    // Inside the author's `"…"` or `'…'` a value is text of that quoted word, written so the
+    // shell reads back what it holds; outside them it is one word of its own.
+    let h = Harness::new(
+        r##"m := "it's $(touch pwned) `id` \"q\" \\ 日本"
+x := "a b; 'c'"
+$ notify "tests failed: #{m}"
+$ echo '日本 #{x}'
+$ echo --name="#{x}"x #{x}"##,
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            r#"notify "tests failed: it's \$(touch pwned) \`id\` \"q\" \\ 日本""#,
+            r"echo '日本 a b; '\''c'\'''",
+            r#"echo --name="a b; 'c'"x 'a b; '\''c'\'''"#,
+        ]
     );
 }
 

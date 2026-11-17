@@ -122,6 +122,7 @@ pub mod consts;
 pub mod csv;
 pub mod diag;
 mod doc;
+pub mod dollar;
 pub mod fence;
 pub mod float;
 pub mod fmt;

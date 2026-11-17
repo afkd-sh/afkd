@@ -410,7 +410,14 @@ fn shell_refs(
     for opt in &line.opts {
         expr_refs(&opt.value, config, refs, seen_workflows);
     }
-    part_refs(&line.parts, config, refs, seen_workflows);
+    for part in &line.parts {
+        match part {
+            ir::ShellPart::Text(_) => {}
+            ir::ShellPart::Interp { value, .. } => {
+                expr_refs(value, config, refs, seen_workflows);
+            }
+        }
+    }
 }
 
 fn part_refs(

@@ -15,8 +15,8 @@ use std::ptr;
 use super::{
     Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, MadeAgent, MadeArg,
     MatchArm, Origin, ParallelBody, Param, Part, Pattern, PluginConfig, Proc, Program, Queue,
-    Sandbox, Service, Setting, SettingValue, Settings, ShellLine, Stmt, StmtKind, ToolItem,
-    ToolList,
+    Sandbox, Service, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt, StmtKind,
+    ToolItem, ToolList,
 };
 use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
@@ -1862,7 +1862,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A `$` line: its options as named arguments, and its command's parts.
+    /// A `$` line: its options as named arguments, and its command's parts, each `#{…}` with
+    /// the quote the parser read it in.
     fn shell_line(&mut self, cx: &mut Cx<'_>, line: &ast::ShellLine) -> ShellLine {
         let opts = line
             .opts
@@ -1872,10 +1873,28 @@ impl<'a> Builder<'a> {
                 value: self.expr(cx, &arg.value),
             })
             .collect();
-        ShellLine {
-            opts,
-            parts: self.parts(cx, &line.command),
-        }
+        let mut quotes = line.quotes.iter();
+        let parts = line
+            .command
+            .parts
+            .iter()
+            .map(|part| match part {
+                StrPart::Text(text) => ShellPart::Text(text.clone()),
+                StrPart::Interp(inner) => {
+                    let Some(Some(quote)) = quotes.next().copied() else {
+                        unreachable!(
+                            "the parser reports a `#{{…}}` it cannot place as an error, and \
+                             nothing is lowered past one"
+                        )
+                    };
+                    ShellPart::Interp {
+                        value: self.expr(cx, inner),
+                        quote,
+                    }
+                }
+            })
+            .collect();
+        ShellLine { opts, parts }
     }
 
     fn parts(&mut self, cx: &mut Cx<'_>, lit: &StrLit) -> Vec<Part> {

@@ -6,6 +6,7 @@
 use std::mem;
 
 use crate::diag::Span;
+use crate::dollar::Quote;
 use crate::float::Float;
 use crate::lexer::DurationUnit;
 
@@ -1602,6 +1603,9 @@ pub struct ShellLine {
     pub opts: Vec<Arg>,
     /// The command. Its span is the whole line from the `$`, the options included.
     pub command: StrLit,
+    /// The quote each `#{…}` of the command stands in, in order: `None` for one whose place
+    /// the parser refused, which is a load error.
+    pub quotes: Vec<Option<Quote>>,
 }
 
 impl ShellLine {

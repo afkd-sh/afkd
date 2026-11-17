@@ -938,6 +938,15 @@ fn size() -> Vec<Adversary> {
             entry(format!("X :: \"{}\"\n", "#{\"a\"}".repeat(100_000))),
             Expect::Clean,
         ),
+        // A `$` line's reading keeps its open frames on a stack, not in recursion.
+        Adversary::new(
+            "size/a_dollar_line_nesting_100000_substitutions",
+            entry(on_run(&format!(
+                "    $ echo {}#{{run.id}}\n",
+                "\"$(echo ".repeat(100_000)
+            ))),
+            errors(&[(ENTRY, 5, "cannot tell how to quote #{run.id} inside `$(…)`")]),
+        ),
         Adversary::new(
             "size/100000_declarations",
             entry((0..100_000).fold(String::new(), |mut out, i| {

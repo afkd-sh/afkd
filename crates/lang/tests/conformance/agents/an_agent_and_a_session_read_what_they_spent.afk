@@ -25,7 +25,7 @@ site :: service(manual) {
     c: float = critic.cost
     t: int = critic.turns
     d: duration = critic.duration
-    $ echo "critic: $#{c} in #{t} turns over #{d}"
+    $ echo "critic: \$#{c} in #{t} turns over #{d}"
 
     _ = rev("review it again")
     rt: int = rev.turns
@@ -35,7 +35,7 @@ site :: service(manual) {
     chat := claude.session(critic, key="notes — メモ")
     _ = chat("remember the plan")
     copy := chat
-    $ echo "chat: $#{chat.cost} in #{chat.turns} turns over #{chat.duration}, copy #{copy.turns}"
+    $ echo "chat: \$#{chat.cost} in #{chat.turns} turns over #{chat.duration}, copy #{copy.turns}"
 
     pair := codex.session(rev)
     _ = pair("pair on it")
@@ -44,7 +44,7 @@ site :: service(manual) {
     local := claude.agent(timeout=5m)
     finder := claude.agent[list[Bad_File]](timeout=5m)
     _ = local("one line")
-    $ echo "local: #{local.turns} turns, finder: $#{spent(finder)}"
+    $ echo "local: #{local.turns} turns, finder: \$#{spent(finder)}"
 
     _ = writer("draft the notes")
     wd: duration = writer.duration

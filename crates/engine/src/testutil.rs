@@ -2728,7 +2728,7 @@ pub fn code_body(stmts: Vec<ir::Stmt>) -> Body {
 #[must_use]
 pub fn shell_stmt(cmd: &str) -> ir::Stmt {
     stmt(ir::StmtKind::Shell(ir::ShellLine::new(vec![
-        ir::Part::Text(cmd.to_owned()),
+        ir::ShellPart::Text(cmd.to_owned()),
     ])))
 }
 
@@ -2754,7 +2754,7 @@ pub fn shell_lines(body: &Body) -> Vec<&str> {
         .iter()
         .filter_map(|stmt| match &stmt.kind {
             ir::StmtKind::Shell(line) if line.opts.is_empty() => match line.parts.as_slice() {
-                [ir::Part::Text(cmd)] => Some(cmd.as_str()),
+                [ir::ShellPart::Text(cmd)] => Some(cmd.as_str()),
                 _ => None,
             },
             _ => None,

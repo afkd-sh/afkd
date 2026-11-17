@@ -27,7 +27,8 @@ use crate::ast::{
     Arg, AssignOp, BinaryOp, Block, Expr, ExprKind, Member, Stmt, StmtKind, StrLit, StrPart,
 };
 use crate::diag::{Diagnostic, Lint, Span};
-use crate::lexer::{is_identifier, reads_back_as_a_dollar_line};
+use crate::dollar;
+use crate::lexer::{is_identifier, lex, reads_back_as_a_dollar_line, TokenKind};
 use crate::package::FileId;
 use crate::suggest::{cut_to, snippet};
 use crate::types::{Signature, Type};
@@ -768,8 +769,8 @@ fn nests(c: char, next: Option<&Atom<'_>>) -> bool {
 /// argument: each `#{…}` written inside shell quotes is lifted out of them, the quote closed
 /// before it and opened again before the text after it, and a pair left empty dropped. `None`
 /// when no `$` line spells it so: a control character, a backtick, `$(` or `${` outside
-/// single quotes, a `#{…}` right after a `\`, `$` or `#`, a quote left open, or text a `$`
-/// line does not read back as itself.
+/// single quotes, a `#{…}` right after a `\`, `$` or `#`, a quote left open, text a `$`
+/// line does not read back as itself, or a `#{…}` the line could not quote.
 fn dollar_command(bits: &[Bit<'_>]) -> Option<String> {
     let atoms = atoms(bits);
     let mut out = String::new();
@@ -849,7 +850,22 @@ fn dollar_command(bits: &[Bit<'_>]) -> Option<String> {
         return None;
     }
     let command = out.trim();
-    reads_back_as_a_dollar_line(command).then(|| command.to_owned())
+    (reads_back_as_a_dollar_line(command) && loads_as_a_dollar_line(command))
+        .then(|| command.to_owned())
+}
+
+/// Whether the `$` line `$ {command}` can quote each of its `#{…}` (§7.11), as the reading
+/// that loads it tells, so a hint never writes one that does not load.
+fn loads_as_a_dollar_line(command: &str) -> bool {
+    lex(&format!("$ {command}"))
+        .tokens
+        .iter()
+        .any(|token| match &token.kind {
+            TokenKind::Shell(segments) => dollar::places(segments.iter().map(dollar::Piece::from))
+                .iter()
+                .all(Result::is_ok),
+            _ => false,
+        })
 }
 
 /// The items of the `exec` list that runs what `bits`, an `sh` call's string, runs: its
@@ -1119,13 +1135,19 @@ mod tests {
 
     #[test]
     fn a_dollar_command_writes_a_text_interpolation_doubled() {
-        let bits = [Bit::Text("echo #{literal} "), Bit::Interp("#{x}")];
+        let bits = [Bit::Text("echo a#{literal} "), Bit::Interp("#{x}")];
         assert_eq!(
             dollar_command(&bits).as_deref(),
-            Some("echo ##{literal} #{x}"),
+            Some("echo a##{literal} #{x}"),
             "a text #{{ is written ##{{"
         );
-        assert_eq!(read_back("echo ##{literal} #{x}"), "echo #{literal} «#{x}»");
+        assert_eq!(
+            read_back("echo a##{literal} #{x}"),
+            "echo a#{literal} «#{x}»"
+        );
+        // A text `#{` that starts a word starts a shell comment, which holds the `#{…}`.
+        let bits = [Bit::Text("echo #{literal} "), Bit::Interp("#{x}")];
+        assert_eq!(dollar_command(&bits), None, "a #{{…}} in a comment");
         let long = format!("make {} #{{t}}", "日本".repeat(300));
         let command = dollar_command(&of(&long)).expect("a long command lifts");
         assert_eq!(command, long, "a long command is written whole");
@@ -1149,6 +1171,9 @@ mod tests {
             "echo\t#{x}",
             "echo #{x}\nmake",
             "echo #{x}\r",
+            "echo $[ #{x} ]",
+            "make # for #{dir}",
+            "echo $'it\\'s' ' #{x}",
         ] {
             assert_eq!(dollar_command(&of(text)), None, "{text:?} has no $ command");
         }

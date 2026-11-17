@@ -20,7 +20,7 @@ site :: service(manual) {
   on_run proc(run: afkd.Run) {
     work(coder, ["plan the 日本語 docs", "build it"])
     _ = coder("go")
-    $ echo "#{coder.cost} $#{price(coder)}"
+    $ echo "#{coder.cost} \$#{price(coder)}"
     // error-next: cannot compare float with str // hint: compare values of one type
     if coder.cost == "$0.00" { fail("free") }
     label: str = coder.cost // error: expected str, found float // note: local label is declared here (daemon.afk:26) // hint: interpolate it: "#{coder.cost}"

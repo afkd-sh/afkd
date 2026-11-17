@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use afkd_lang::ir::Quote;
 use afkd_lang::Secrets;
 
 /// What a secret is shown as wherever a run writes it.
@@ -16,8 +17,9 @@ pub const MASKED: &str = "***";
 
 /// The secrets a run shows as [`MASKED`]: each value a plugin struct's `secret` field held,
 /// registered the moment afkd meets it, as a CI runner masks its secrets, with each form afkd
-/// itself writes it in when that differs from the text: shell-quoted in a `$` line, as the
-/// body of a JSON string a plugin is sent, and in its source form in a value afkd shows.
+/// itself writes it in when that differs from the text: quoted for its place on a `$` line,
+/// as the body of a JSON string a plugin is sent, and in its source form in a value afkd
+/// shows.
 /// Clones share one set, so a value a proc or a `parallel` branch registers is masked in
 /// every line the run writes from then on; a run starts from a [`detached`](Self::detached)
 /// copy of its trigger's, so what it registers ends with it. Its `Debug` prints how many
@@ -143,19 +145,21 @@ impl std::fmt::Debug for Mask {
 }
 
 /// `text` and each form afkd writes it in: shell-quoted by `shell_quote` (each `'` as
-/// `'\''`), the body of the JSON string `serde_json` writes (`"`, `\` and control characters
-/// escaped), and the body of its source form, `Value::Str`'s `Display` (`"`, `\`, a newline, a
-/// tab and `#{` escaped). Each is the form's body without its quotes, so it matches wherever
-/// that form is written.
+/// `'\''`), which is also how a `$` line writes it inside `'…'`; as a `$` line writes it inside
+/// `"…"` (`$`, backtick, `"` and `\` escaped); the body of the JSON string `serde_json` writes
+/// (`"`, `\` and control characters escaped); and the body of its source form, `Value::Str`'s
+/// `Display` (`"`, `\`, a newline, a tab and `#{` escaped). Each is the form's body without
+/// its quotes, so it matches wherever that form is written.
 fn forms(text: &str) -> Vec<String> {
     let shell = crate::command::shell_quote(text);
     let json = serde_json::Value::String(text.to_owned()).to_string();
     let source = afkd_lang::Value::Str(text.to_owned()).to_string();
     let mut forms = vec![text.to_owned()];
-    for quoted in [shell, json, source] {
-        let body = &quoted[1..quoted.len() - 1];
-        if !forms.iter().any(|form| form == body) {
-            forms.push(body.to_owned());
+    let bodies = [shell, json, source].map(|quoted| quoted[1..quoted.len() - 1].to_owned());
+    let double = crate::command::shell_quote_in(text, Quote::Double);
+    for body in bodies.into_iter().chain([double]) {
+        if !forms.contains(&body) {
+            forms.push(body);
         }
     }
     forms
@@ -235,15 +239,20 @@ mod tests {
 
     #[test]
     fn a_secret_is_masked_in_every_form_afkd_writes_it_in() {
-        // A credential holding `'`, `"` and `\` reaches a line as it is, shell-quoted in a `$`
-        // line (each `'` as `'\''`), as the body of a JSON string a plugin is sent and echoes,
-        // and in its source form in a value afkd shows: each form is masked whole.
+        // A credential holding `'`, `"` and `\` reaches a line as it is, quoted for its place on
+        // a `$` line (each `'` as `'\''`, or inside `"…"` its `"` and `\` escaped), as the body
+        // of a JSON string a plugin is sent and echoes, and in its source form in a value afkd
+        // shows: each form is masked whole.
         let secret = r#"pa'ss"wo\rd-秘密"#;
         let mask = mask_of(&[secret]);
         assert_eq!(mask.mask(r#"raw pa'ss"wo\rd-秘密 ok"#), "raw *** ok");
         assert_eq!(
             mask.mask(r#"run_cmd: echo 'pa'\''ss"wo\rd-秘密' done"#),
             "run_cmd: echo '***' done"
+        );
+        assert_eq!(
+            mask.mask(r#"run_cmd: echo "pa'ss\"wo\\rd-秘密 done""#),
+            r#"run_cmd: echo "*** done""#
         );
         let json = serde_json::json!({ "token": secret }).to_string();
         assert_eq!(mask.mask(&json), r#"{"token":"***"}"#);
