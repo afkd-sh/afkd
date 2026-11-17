@@ -373,9 +373,9 @@ ship :: proc(pick: proc(repo: str) -> (int, str)?) {
                                                 ^
   hint: write `(proc(repo: str) -> (int, str))?` for a proc that may be nil, or `-> (int?, str?)` for values that may be nil
 == parser/agent_reply_brackets_hold_no_type ==
-daemon.afk:3:24: error: the brackets after claude.agent hold its reply type
-finder :: claude.agent[1 + 2](model="sonnet")
-                       ^^^^^
+daemon.afk:4:26: error: the brackets after claude.agent hold its reply type
+  finder :: claude.agent[1 + 2](model="sonnet")
+                         ^^^^^
   hint: write a type, as in claude.agent[list[Bad_File]](…)
 == parser/reply_type_after_an_arrow ==
 daemon.afk:5:31: error: a reply type is written in brackets
@@ -2108,35 +2108,35 @@ daemon.afk:6:38: error: fn.partial sets card twice
   note: the first is here (daemon.afk:6)
   hint: drop one of them
 == check/tools_strings_go_in_allow ==
-daemon.afk:5:23: error: an agent's own tools go in allow
-fixer :: claude.agent(tools=READS)
-                      ^^^^^
-  hint: write allow=READS
+daemon.afk:5:26: error: an agent's own tools go in allow
+fixer :: agent(claude) { tools READS }
+                         ^^^^^
+  hint: write allow READS
 == check/tools_written_in_place ==
-daemon.afk:3:29: error: tools is a list of procs written in place
-fixer :: claude.agent(tools=5)
-                            ^
+daemon.afk:4:31: error: tools is a list of procs written in place
+  fixer :: claude.agent(tools=5)
+                              ^
   hint: write tools=[ run_check, … ]
 == check/tools_listed_strings_go_in_allow ==
-daemon.afk:3:23: error: an agent's own tools go in allow
-fixer :: claude.agent(tools=[ "Read", "Grep — 日本" ])
-                      ^^^^^
-  hint: write allow=[ "Read", "Grep — 日本" ]
+daemon.afk:3:26: error: an agent's own tools go in allow
+fixer :: agent(claude) { tools "Read", "Grep — 日本" }
+                         ^^^^^
+  hint: write allow "Read", "Grep — 日本"
 == check/tools_string_among_procs ==
-daemon.afk:8:42: error: an agent's own tools go in allow
-fixer :: claude.agent(tools=[ run_check, "Read" ])
-                                         ^^^^^^
-  hint: write allow=[ "Read" ]
+daemon.afk:8:43: error: an agent's own tools go in allow
+fixer :: agent(claude) { tools run_check, "Read" }
+                                          ^^^^^^
+  hint: write allow "Read"
 == check/tools_take_procs ==
-daemon.afk:3:31: error: tools takes procs, and 7 is an int
-fixer :: claude.agent(tools=[ 7 ])
-                              ^
-  hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
+daemon.afk:3:32: error: tools takes procs, and 7 is an int
+fixer :: agent(claude) { tools 7 }
+                               ^
+  hint: name a proc, as in tools run_check, or fn.partial(…) one
 == check/tools_take_no_std_function ==
-daemon.afk:4:31: error: tools takes procs, and int.to_str is a std function
-fixer :: claude.agent(tools=[ int.to_str ])
-                              ^^^^^^^^^^
-  hint: name a proc, as in tools=[ run_check ], or fn.partial(…) one
+daemon.afk:4:32: error: tools takes procs, and int.to_str is a std function
+fixer :: agent(claude) { tools int.to_str }
+                               ^^^^^^^^^^
+  hint: name a proc, as in tools run_check, or fn.partial(…) one
 == check/tools_take_procs_by_name ==
 daemon.afk:12:33: error: tools takes procs by name, and check is a proc(name: str) -> bool value
   fixer := claude.agent(tools=[ check ])
@@ -2149,39 +2149,39 @@ daemon.afk:4:33: error: tools takes procs known at load, and which proc check ho
   note: parameter check is declared here (daemon.afk:3)
   hint: name the proc in the list, or fn.partial(…) it there: a tool's name and description come from its declaration
 == check/tools_share_no_name ==
-daemon.afk:8:42: error: tools holds two tools named run_check
-fixer :: claude.agent(tools=[ run_check, run_check ])
-                                         ^^^^^^^^^
+daemon.afk:8:43: error: tools holds two tools named run_check
+fixer :: agent(claude) { tools run_check, run_check }
+                                          ^^^^^^^^^
   hint: a tool is known by its proc's name: keep one
 == check/tool_has_a_description ==
-daemon.afk:7:31: error: tool run_check has no /// description
-fixer :: claude.agent(tools=[ run_check ])
-                              ^^^^^^^^^
+daemon.afk:7:32: error: tool run_check has no /// description
+fixer :: agent(claude) { tools run_check }
+                               ^^^^^^^^^
   hint: describe it in /// lines directly above run_check :: proc(…)
 == check/tool_has_each_param ==
-daemon.afk:7:31: error: tool run_check has no @param for name
-fixer :: claude.agent(tools=[ run_check ])
-                              ^^^^^^^^^
+daemon.afk:7:32: error: tool run_check has no @param for name
+fixer :: agent(claude) { tools run_check }
+                               ^^^^^^^^^
   hint: add /// @param name <what it is> above run_check
 == check/tool_has_its_return ==
-daemon.afk:7:31: error: tool run_check returns bool and has no @return
-fixer :: claude.agent(tools=[ run_check ])
-                              ^^^^^^^^^
+daemon.afk:7:32: error: tool run_check returns bool and has no @return
+fixer :: agent(claude) { tools run_check }
+                               ^^^^^^^^^
   hint: add /// @return <what it gives> above run_check
 == check/tool_takes_json_data ==
-daemon.afk:9:31: error: tool file_row takes row, and Row.when is a duration, which has no JSON form
-fixer :: claude.agent(tools=[ file_row ])
-                              ^^^^^^^^
+daemon.afk:9:32: error: tool file_row takes row, and Row.when is a duration, which has no JSON form
+fixer :: agent(claude) { tools file_row }
+                               ^^^^^^^^
   hint: a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(file_row, row=row) sets it for the agent
 == check/tool_returns_json_data ==
-daemon.afk:10:31: error: tool split returns (str, str), which has no JSON form
-fixer :: claude.agent(tools=[ split ])
-                              ^^^^^
+daemon.afk:10:32: error: tool split returns (str, str), which has no JSON form
+fixer :: agent(claude) { tools split }
+                               ^^^^^
   hint: a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/plugin_kind_takes_no_tools ==
-daemon.afk:8:42: error: scribe.agent takes no tools
-writer :: scribe.agent(model="scribe-2", tools=[ run_check ])
-                                         ^^^^^
+daemon.afk:9:44: error: scribe.agent takes no tools
+  writer :: scribe.agent(model="scribe-2", tools=[ run_check ])
+                                           ^^^^^
   note: only a claude or codex agent calls procs as tools
   hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
 == check/sh_takes_a_string ==
@@ -2310,9 +2310,9 @@ daemon.afk:6:42: error: json.encode writes JSON data, not a duration
                                          ^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_not_json_data ==
-daemon.afk:5:24: error: a reply is JSON data, and Bad_File.when is a duration
-finder :: claude.agent[list[Bad_File]](model="sonnet")
-                       ^^^^^^^^^^^^^^
+daemon.afk:5:28: error: a reply is JSON data, and Bad_File.when is a duration
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+                           ^^^^^^^^^^^^^^
   hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 == check/reply_type_on_a_type_without_replies ==
 daemon.afk:3:20: error: only a claude or codex agent or session type has a reply type
@@ -2436,9 +2436,9 @@ daemon.afk:11:19: error: fn.partial takes a proc without type parameters, and fi
                   ^^^^^
   hint: call first from a proc of your own and pass that
 == check/generic_proc_as_a_tool ==
-daemon.afk:10:29: error: a tool's proc takes no type parameters, and first has T
-bot :: claude.agent(tools=[ first ])
-                            ^^^^^
+daemon.afk:10:30: error: a tool's proc takes no type parameters, and first has T
+bot :: agent(claude) { tools first }
+                             ^^^^^
   hint: declare a proc with its types written out that calls first
 == check/a_scripts_main_takes_no_type_parameters ==
 daemon.afk:3:6: error: main takes no type parameters
@@ -2461,11 +2461,21 @@ daemon.afk:6:12: error: std package claude has no value "session_open"
   notes := claude.session_open(coder, "#{card}/notes — メモ")
            ^^^^^^^^^^^^^^^^^^^
   hint: write claude.session(coder, key="#{card}/notes — メモ")
-== check/retired_agent_form ==
-daemon.afk:5:11: error: an agent is made by a call: claude.agent(…)
-finder :: agent(claude) -> list[Bad_File] {
-          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write finder :: claude.agent[list[Bad_File]](model="sonnet", effort=.high, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
+== check/plugin_block_tools_go_in_allow ==
+daemon.afk:5:3: error: an agent's own tools go in allow
+  tools "Read", "Grep — 日本"
+  ^^^^^
+  hint: write allow "Read", "Grep — 日本"
+== check/top_level_agent_call ==
+daemon.afk:5:11: error: a top-level agent is declared as a block: agent(claude) { … }
+critic :: claude.agent[Verdict](model="opus", effort=.high, allow=[ "Read", "Grep — 日本" ])
+          ^^^^^^^^^^^^^^^^^^^^^
+  hint: write critic :: agent(claude) -> Verdict { model "opus"; effort high; allow "Read", "Grep — 日本" }
+== check/local_agent_block ==
+daemon.afk:6:13: error: a local agent is made by a call: claude.agent(…)
+  finder := agent(claude) -> list[Bad_File] {
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write finder := claude.agent[list[Bad_File]](model="sonnet", effort=.high, allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
 == check/agent_call_outside_a_declaration ==
 daemon.afk:8:16: error: claude.agent(…) makes an agent only as the value of a declaration or a local
   return count(claude.agent(model=model))
@@ -2482,11 +2492,11 @@ daemon.afk:4:13: error: cannot tell which enum .high belongs to
             ^^^^^
   hint: write effort: claude.Effort = .high
 == check/plugin_agent_declares_a_reply_type ==
-daemon.afk:3:24: error: only a claude or codex agent declares its reply type
-writer :: scribe.agent[list[str]](model="scribe-2")
-                       ^^^^^^^^^
+daemon.afk:3:28: error: only a claude or codex agent declares its reply type
+writer :: agent(scribe) -> list[str] { model "scribe-2" }
+                           ^^^^^^^^^
   note: an agent of a plugin's worker kind replies with text
-  hint: drop the brackets: scribe.agent(…)
+  hint: drop the -> and its type
 == check/plugin_member_of_another_role ==
 daemon.afk:4:11: error: kanban.comment is an action of plugin kanban, not a value
   post := kanban.comment
@@ -2654,35 +2664,35 @@ daemon.afk:2:3: error: unknown setting "lanes" for queue
   ^^^^^
   hint: its settings are capacity
 == settings/setting_of_the_other_kind ==
-daemon.afk:3:48: error: codex.agent has no parameter "allow"
-reviewer :: codex.agent(model="gpt-5.1-codex", allow=[ "Bash" ])
-                                               ^^^^^
+daemon.afk:4:50: error: codex.agent has no parameter "allow"
+  reviewer :: codex.agent(model="gpt-5.1-codex", allow=[ "Bash" ])
+                                                 ^^^^^
   note: allow is a parameter of claude.agent
   hint: remove it, or call claude.agent(…)
 == settings/tools_go_in_allow ==
-daemon.afk:3:40: error: an agent's own tools go in allow
-reviewer :: claude.agent(model="opus", tools=[ "Read", "Bash(cargo test *)" ])
-                                       ^^^^^
-  hint: write allow=[ "Read", "Bash(cargo test *)" ]
+daemon.afk:3:43: error: an agent's own tools go in allow
+reviewer :: agent(claude) { model "opus"; tools "Read", "Bash(cargo test *)" }
+                                          ^^^^^
+  hint: write allow "Read", "Bash(cargo test *)"
 == settings/disallowed_tools_go_in_deny ==
-daemon.afk:4:3: error: claude.agent has no parameter "disallowed_tools"
-  disallowed_tools=[ "Bash(git push *)", "WebFetch" ],
-  ^^^^^^^^^^^^^^^^
+daemon.afk:5:5: error: claude.agent has no parameter "disallowed_tools"
+    disallowed_tools=[ "Bash(git push *)", "WebFetch" ],
+    ^^^^^^^^^^^^^^^^
   hint: write deny=[ "Bash(git push *)", "WebFetch" ]
 == settings/allow_rule_under_bypass ==
-daemon.afk:5:19: error: under .bypass_permissions the rule "Bash(make — 日本 *)" refuses nothing
-  allow=[ "Read", "Bash(make — 日本 *)" ],
-                  ^^^^^^^^^^^^^^^^^^^^^
-  hint: drop permission_mode=.bypass_permissions, write "Bash" alone, or put what is refused in deny
+daemon.afk:5:27: error: under .bypass_permissions the rule "Bash(make — 日本 *)" refuses nothing
+  allow           "Read", "Bash(make — 日本 *)"
+                          ^^^^^^^^^^^^^^^^^^^^^
+  hint: drop permission_mode bypass_permissions, write "Bash" alone, or put what is refused in deny
 == settings/deny_takes_away_an_allowed_tool ==
-daemon.afk:5:10: error: deny takes away Bash, which allow gives
-  deny=[ "Bash" ],
-         ^^^^^^
+daemon.afk:5:9: error: deny takes away Bash, which allow gives
+  deny  "Bash"
+        ^^^^^^
   hint: drop "Bash(make *)" and "Bash(git diff *)" from allow
 == settings/rule_on_a_kind_without_rules ==
-daemon.afk:3:45: error: scribe.deep_agent takes no rules in allow
-writer :: scribe.deep_agent(allow=[ "Read", "Bash(make *)" ])
-                                            ^^^^^^^^^^^^^^
+daemon.afk:3:46: error: agent(scribe.deep) takes no rules in allow
+writer :: agent(scribe.deep) { allow "Read", "Bash(make *)" }
+                                             ^^^^^^^^^^^^^^
   hint: write the tool's name alone: "Bash"
 == settings/slot_needs_proc ==
 daemon.afk:3:3: error: slot "on_run" needs proc and its parameters
@@ -2839,7 +2849,7 @@ jail :: sandbox
   hint: set at least one of them
 == settings/agent_timeout ==
 daemon.afk:3:11: error: timeout must be longer than 0s
-  timeout=0s,
+  timeout 0s
           ^^
   hint: write a duration above 0s, such as 30m
 == settings/interval_every ==
@@ -2932,7 +2942,7 @@ site :: service(kanban.card) {
 daemon.afk:3:17: error: kanban.fast is an agent kind, not a service kind
 site :: service(kanban.fast) {
                 ^^^^^^^^^^^
-  hint: make an agent of it: kanban.fast_agent(…)
+  hint: declare an agent of it: agent(kanban.fast)
 == settings/unknown_plugin_kind ==
 daemon.afk:3:17: error: unknown service kind "kanban.prs"
 site :: service(kanban.prs) {
@@ -2966,14 +2976,14 @@ daemon.afk:8:17: error: on_claim under service(kanban) takes no run: it runs bef
   hint: write on_claim proc(card)
 == settings/session_per_item ==
 daemon.afk:3:11: error: session=.per_item needs a trigger that claims work
-  session=.per_item,
-          ^^^^^^^^^
+  session per_item
+          ^^^^^^^^
   note: agent "groomer" is used by service "nightly" (daemon.afk:6), and service(daily) claims nothing
   hint: drop session=.per_item, or use the agent only under a claiming trigger
 == settings/session_per_item_in_a_script ==
 daemon.afk:3:11: error: session=.per_item needs a trigger that claims work
-  session=.per_item,
-          ^^^^^^^^^
+  session per_item
+          ^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afk:6), and a script claims nothing
   hint: write session=.shared, or make a session with claude.session(…)
 == settings/plugin_setting_without_a_file ==
@@ -3030,9 +3040,9 @@ daemon.afk:2:12: warning: queue "heavy" is paused at capacity 0
   note: every run on it waits until the lane gets capacity
   hint: give it capacity, or open it at run time with afkd.set_capacity
 == warn/unresolved_skill ==
-daemon.afk:3:12: warning: skill "review-日本" is not provided by an installed plugin
-  skills=[ "review-日本" ],
-           ^^^^^^^^^^^^^
+daemon.afk:3:10: warning: skill "review-日本" is not provided by an installed plugin
+  skills "review-日本"
+         ^^^^^^^^^^^^^
   note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
 == warn/weak_webhook_secret ==
 daemon.afk:3:10: warning: webhook secret is shorter than 32 characters

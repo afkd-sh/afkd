@@ -7,9 +7,9 @@
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 import "@test/scribe"; import "review"
 
-coder :: claude.agent(model="opus")
-reviewer :: codex.agent[int](model="gpt-5.1-codex")
-writer :: scribe.agent(model="scribe-2")
+coder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) -> int { model "gpt-5.1-codex" }
+writer :: agent(scribe) { model "scribe-2" }
 
 Crew :: struct {
   critic: claude.Agent,

@@ -35,8 +35,8 @@ fn an_agent_kind_without_its_import_is_what_the_repo_gate_reads() {
     // Each missing agent import is an error the repo gate's predicate picks out. The
     // errors are `packages/an_agent_kind_or_its_error_type_without_its_import_is_one_error`.
     let body = r#"
-builder :: claude.agent(model="opus")
-reviewer :: codex.agent(model="gpt-5.1-codex")
+builder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 draft :: proc(task: str) -> result[str, claude.Error] {
   return builder(task)

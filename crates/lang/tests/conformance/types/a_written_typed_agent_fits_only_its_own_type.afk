@@ -8,12 +8,12 @@ import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
-plain :: claude.agent(model="sonnet")
-number :: claude.agent[int](model="sonnet")
-count :: codex.agent[int](model="gpt-5.1-codex")
-yes :: codex.agent[bool](model="gpt-5.1-codex")
-chatty :: codex.agent(model="gpt-5.1-codex")
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+plain :: agent(claude) { model "sonnet" }
+number :: agent(claude) -> int { model "sonnet" }
+count :: agent(codex) -> int { model "gpt-5.1-codex" }
+yes :: agent(codex) -> bool { model "gpt-5.1-codex" }
+chatty :: agent(codex) { model "gpt-5.1-codex" }
 
 review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
   n: int = a("go — 日本") // error: expected int, found result[list[Bad_File], claude.Error]

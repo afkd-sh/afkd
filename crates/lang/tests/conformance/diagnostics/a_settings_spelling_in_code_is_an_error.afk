@@ -15,16 +15,15 @@ Repo :: struct {
 
 promote :: proc(stage: Stage) { }
 
-builder :: claude.agent(
-  effort=high, // error: unknown name "high" // note: an enum value is written with a leading dot // hint: write .high
-)
-
 tidy :: proc(card: kanban.Card) {
   _ = kanban.move_to(card, "Review — 日本", at=bottom) // error: unknown name "bottom" // note: an enum value is written with a leading dot // hint: write .bottom
 }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
+    builder :: claude.agent(
+      effort=high, // error: unknown name "high" // note: an enum value is written with a leading dot // hint: write .high
+    )
     promote(canary) // error: unknown name "canary"
     s: Stage = canary // error: unknown name "canary"
     r := Repo{ name: "web — ウェブ", stage: canary } // error: unknown name "canary"

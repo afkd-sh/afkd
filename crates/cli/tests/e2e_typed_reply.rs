@@ -70,7 +70,7 @@ fn config(root: &Path, kind: &str, prompts: &[&str]) -> String {
 
 {BAD_FILE}
 
-finder :: {kind}.agent[list[Bad_File]](timeout=5m)
+finder :: agent({kind}) -> list[Bad_File] {{ timeout 5m }}
 
 worker :: service(interval) {{
   every     100ms
@@ -276,7 +276,7 @@ fn a_typed_agent_passed_into_a_proc_replies_with_its_decoded_value() {
 
 {BAD_FILE}
 
-finder :: claude.agent[list[Bad_File]](timeout=5m)
+finder :: agent(claude) -> list[Bad_File] {{ timeout 5m }}
 
 relay :: proc(a: claude.Agent[list[Bad_File]], ask: str) -> result[list[Bad_File], claude.Error] {{
   return a(ask)

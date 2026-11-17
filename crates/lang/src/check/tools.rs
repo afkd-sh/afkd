@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{assignment, key, strip_parens, Checker, Declared, Scope, Site, VALUE};
-use crate::ast::{self, Arg, DeclValue, Expr, ExprKind, Member};
+use crate::ast::{self, DeclValue, Expr, ExprKind, KindForm, Member};
 use crate::diag::{Diagnostic, Label, LabelKind, Span};
 use crate::doc::ProcDoc;
 use crate::package::FileId;
@@ -18,8 +18,13 @@ use crate::schema::TOOLS_GO_IN_ALLOW;
 use crate::tool::ToolDef;
 use crate::types::{show_types, with_article as a, Presence, SigParam, Type};
 
-/// The hint of an item of `tools` that is no proc.
-const NAME_A_PROC: &str = "name a proc, as in tools=[ run_check ], or fn.partial(…) one";
+/// The hint of an item of `tools` that is no proc, written as a call or a block writes it.
+fn name_a_proc(form: KindForm) -> &'static str {
+    match form {
+        KindForm::Call => "name a proc, as in tools=[ run_check ], or fn.partial(…) one",
+        KindForm::Definition => "name a proc, as in tools run_check, or fn.partial(…) one",
+    }
+}
 
 /// The hint of an item of `tools` that is a proc value whose declaration the load does not
 /// know.
@@ -62,27 +67,54 @@ enum Holds<'a> {
 }
 
 impl<'a> Checker<'a> {
-    /// Checks `arg`, the `~tools` of an agent or of a call to one (§9.8), whose call takes
-    /// `~allow` when `allow`: a list written in place, empty or of procs, each a tool of its
-    /// own name. A list of strings is the agent's own tools, which go in `~allow` (§9.1).
-    pub(super) fn tool_items(&mut self, sc: &mut Scope<'a>, arg: &'a Arg, allow: bool) {
-        let value = &arg.value;
-        let at = arg.name.as_ref().map_or(arg.span, |name| name.span);
+    /// Checks `value`, the `~tools` of an agent or of a call to one, its name at `at` (§9.8),
+    /// written in form `form`, where the agent takes `~allow` when `allow`: a list written in
+    /// place, empty or of procs, each a tool of its own name; in a block a lone item is a list
+    /// of one. A list of strings is the agent's own tools, which go in `~allow` (§9.1).
+    pub(super) fn tool_items(
+        &mut self,
+        sc: &mut Scope<'a>,
+        at: Span,
+        value: &'a Expr,
+        allow: bool,
+        form: KindForm,
+    ) {
         self.tool_lists.insert((sc.file, at));
-        let ExprKind::List(items) = &value.unparen().kind else {
-            let ty = self.expr(sc, value, None, VALUE);
-            let strings = Type::List(Box::new(Type::String));
-            let diag = if allow && ty == strings {
+        // How a hint writes `allow` given `list`.
+        let allow_written = |list: &str| match form {
+            KindForm::Call => format!("write allow={list}"),
+            KindForm::Definition => format!("write allow {list}"),
+        };
+        let items = match (&value.unparen().kind, form) {
+            (ExprKind::List(items), _) => items.as_slice(),
+            // A name that holds a list of strings is the kind's own tools, as a call's is.
+            (ExprKind::Name(_), KindForm::Definition)
+                if allow
+                    && self.generic_proc(sc, value).is_none()
+                    && self.named_proc(sc, value).is_none()
+                    && self.expr(sc, value, None, VALUE) == Type::List(Box::new(Type::String)) =>
+            {
                 let text = self.text(sc.file, value.span);
-                Diagnostic::error(at, TOOLS_GO_IN_ALLOW).hint(format!("write allow={text}"))
-            } else if matches!(ty, Type::Unknown | Type::Never) {
+                let diag = Diagnostic::error(at, TOOLS_GO_IN_ALLOW).hint(allow_written(text));
+                self.push(sc.file, diag);
                 return;
-            } else {
-                Diagnostic::error(value.span, "tools is a list of procs written in place")
-                    .hint("write tools=[ run_check, … ]")
-            };
-            self.push(sc.file, diag);
-            return;
+            }
+            (_, KindForm::Definition) => std::slice::from_ref(value),
+            (_, KindForm::Call) => {
+                let ty = self.expr(sc, value, None, VALUE);
+                let strings = Type::List(Box::new(Type::String));
+                let diag = if allow && ty == strings {
+                    let text = self.text(sc.file, value.span);
+                    Diagnostic::error(at, TOOLS_GO_IN_ALLOW).hint(allow_written(text))
+                } else if matches!(ty, Type::Unknown | Type::Never) {
+                    return;
+                } else {
+                    Diagnostic::error(value.span, "tools is a list of procs written in place")
+                        .hint("write tools=[ run_check, … ]")
+                };
+                self.push(sc.file, diag);
+                return;
+            }
         };
         // An empty list gives no tools, and a call's takes the agent's away for that call.
         if items.is_empty() {
@@ -92,7 +124,7 @@ impl<'a> Checker<'a> {
         // The items that are no proc, with their types.
         let mut others: Vec<(&'a Expr, Type)> = Vec::new();
         for item in items {
-            match self.tool_proc(sc, item) {
+            match self.tool_proc(sc, item, form) {
                 Item::Proc(proc) => named.push((item, proc)),
                 Item::Reported => {}
                 Item::Other(ty) => others.push((item, ty)),
@@ -106,16 +138,24 @@ impl<'a> Checker<'a> {
         if allow && named.is_empty() && strings.len() == items.len() {
             // A list of the agent's own tools, reported once.
             let text = self.text(sc.file, value.span);
-            let written = if text.contains('\n') { "[ … ]" } else { text };
+            let written = match form {
+                _ if !text.contains('\n') => text,
+                KindForm::Call => "[ … ]",
+                KindForm::Definition => "…",
+            };
             self.push(
                 sc.file,
-                Diagnostic::error(at, TOOLS_GO_IN_ALLOW).hint(format!("write allow={written}")),
+                Diagnostic::error(at, TOOLS_GO_IN_ALLOW).hint(allow_written(written)),
             );
             return;
         }
-        let strings = format!("[ {} ]", strings.join(", "));
+        let strings = match form {
+            KindForm::Call => format!("[ {} ]", strings.join(", ")),
+            KindForm::Definition => strings.join(", "),
+        };
+        let strings = allow_written(&strings);
         for (item, ty) in others {
-            self.not_a_tool(sc, item, &ty, allow.then_some(strings.as_str()));
+            self.not_a_tool(sc, item, &ty, allow.then_some(strings.as_str()), form);
         }
         let mut seen: HashMap<&str, Span> = HashMap::new();
         for (item, proc) in named {
@@ -136,8 +176,8 @@ impl<'a> Checker<'a> {
 
     /// The proc item `item` of `~tools` names directly, sets by an `fn.partial` or holds as a
     /// name known at load, with the parameters it leaves the agent; any other item with its
-    /// type.
-    fn tool_proc(&mut self, sc: &mut Scope<'a>, item: &'a Expr) -> Item<'a> {
+    /// type. A hint writes the list in form `form`.
+    fn tool_proc(&mut self, sc: &mut Scope<'a>, item: &'a Expr, form: KindForm) -> Item<'a> {
         if let Some(decl) = self.generic_proc(sc, item) {
             let shown = self.text(sc.file, item.span);
             self.generic_tool(sc, decl, item.span, shown);
@@ -184,7 +224,7 @@ impl<'a> Checker<'a> {
             }
             Holds::Std(std) => {
                 let shown = self.text(sc.file, item.span);
-                self.push(sc.file, std_function(item, shown, std.as_deref()));
+                self.push(sc.file, std_function(item, shown, std.as_deref(), form));
                 Item::Reported
             }
             // Report it as the proc it holds, the nil of a map read aside.
@@ -388,15 +428,26 @@ impl<'a> Checker<'a> {
     }
 
     /// Reports `item` of `~tools`, of type `ty`, which is no proc named directly: a proc
-    /// value, whose declaration it does not name, or anything else. A string is the agent's
-    /// own tool where its call takes `~allow`, `strings` the list of them to write there.
-    fn not_a_tool(&mut self, sc: &Scope<'a>, item: &Expr, ty: &Type, strings: Option<&str>) {
+    /// value, whose declaration it does not name, or anything else, its hint written in form
+    /// `form`. A string is the agent's own tool where it takes `~allow`, `allow` the hint that
+    /// writes the strings there.
+    fn not_a_tool(
+        &mut self,
+        sc: &Scope<'a>,
+        item: &Expr,
+        ty: &Type,
+        allow: Option<&str>,
+        form: KindForm,
+    ) {
         let shown = self.text(sc.file, item.span);
-        let diag = match (ty, strings) {
+        let diag = match (ty, allow) {
             (Type::Unknown | Type::Never, _) => return,
-            (Type::String, Some(strings)) => Diagnostic::error(item.span, TOOLS_GO_IN_ALLOW)
-                .hint(format!("write allow={strings}")),
-            (Type::Proc(_), _) if self.is_std_function(sc, item) => std_function(item, shown, None),
+            (Type::String, Some(allow)) => {
+                Diagnostic::error(item.span, TOOLS_GO_IN_ALLOW).hint(allow)
+            }
+            (Type::Proc(_), _) if self.is_std_function(sc, item) => {
+                std_function(item, shown, None, form)
+            }
             (Type::Proc(_), _) => Diagnostic::error(
                 item.span,
                 format!("tools takes procs by name, and {shown} is a {ty} value"),
@@ -406,7 +457,7 @@ impl<'a> Checker<'a> {
                 item.span,
                 format!("tools takes procs, and {shown} is {}", a(ty)),
             )
-            .hint(NAME_A_PROC),
+            .hint(name_a_proc(form)),
         };
         self.push(sc.file, diag);
     }
@@ -503,12 +554,12 @@ impl<'a> Checker<'a> {
 
 /// The error of `item` of `tools`, written `shown`: a std function, or a name that holds
 /// `held`, one written as the chain ends at it.
-fn std_function(item: &Expr, shown: &str, held: Option<&str>) -> Diagnostic {
+fn std_function(item: &Expr, shown: &str, held: Option<&str>, form: KindForm) -> Diagnostic {
     let what = match held {
         Some(std) => format!("{shown} holds {std}, a std function"),
         None => format!("{shown} is a std function"),
     };
-    Diagnostic::error(item.span, format!("tools takes procs, and {what}")).hint(NAME_A_PROC)
+    Diagnostic::error(item.span, format!("tools takes procs, and {what}")).hint(name_a_proc(form))
 }
 
 /// `fault` with `note` as its first label, so the note reads above the fault's hint, as a

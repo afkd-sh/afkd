@@ -834,10 +834,10 @@ fn a_plugin_kind_lowers_to_its_install_and_manifest_name() {
 
 import "@test/kanban"
 
-groomer :: kanban.fast_agent(
-  timeout=5m,
-  tier=.large,
-)
+groomer :: agent(kanban.fast) {
+  timeout 5m
+  tier    large
+}
 
 groom :: service(kanban) {
   board     "https://kanban.example/b/42/看板"
@@ -975,16 +975,16 @@ fn an_agent_a_call_makes_lowers_to_the_model_its_arguments_write() {
 
 GIT_WRITES :: [ "Bash(git push:*)", "Bash(git commit:*)" ]
 
-counter :: claude.agent[int](
-  model="opus — 日本",
-  timeout=20m,
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  session=.shared,
-  allow=[ "Read", "Grep" ],
-  deny=GIT_WRITES,
-  skills=[ "review" ],
-)
+counter :: agent(claude) -> int {
+  model           "opus — 日本"
+  timeout         20m
+  effort          high
+  permission_mode bypass_permissions
+  session         shared
+  allow           "Read", "Grep"
+  deny            GIT_WRITES
+  skills          "review"
+}
 "#,
         &[],
     );

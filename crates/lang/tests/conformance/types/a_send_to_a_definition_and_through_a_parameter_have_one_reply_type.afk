@@ -4,7 +4,7 @@
 // parameter read the same type, as the checker reports each.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
-builder :: claude.agent(model="opus")
+builder :: agent(claude) { model "opus" }
 
 count :: proc(n: int) -> int {
   n

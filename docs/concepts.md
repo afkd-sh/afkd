@@ -139,7 +139,11 @@ interprets them, so the vocabulary of a vendor lives entirely in the arguments o
 ```conf
 import "ai:claude"
 
-reviewer :: claude.agent(timeout=15m, model="opus", effort=.high)
+reviewer :: agent(claude) {
+  timeout 15m
+  model   "opus"
+  effort  high
+}
 ```
 
 An agent can be given **skills** — small, named bundles of instructions and helper
@@ -213,7 +217,7 @@ import "ai:claude"
 import "std:git"
 import "svc:daily"
 
-upgrader :: claude.agent(permission_mode=.auto)
+upgrader :: agent(claude) { permission_mode auto }
 
 bump :: proc() {
   with git.worktree("origin/main") {

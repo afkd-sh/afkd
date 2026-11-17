@@ -40,10 +40,10 @@ const PASSWORD: &str = "s3cret";
 /// rows of unequal label width, one with a `→` target and two without — rather than one
 /// trivial line.
 const LUNCHBOX: &str = r#"import "afkd"; import "svc:interval"
-poster :: claude.agent(
-  model="opus",
-  skills=[ "@afkd/telegram/telegram" ],
-)
+poster :: agent(claude) {
+  model  "opus"
+  skills "@afkd/telegram/telegram"
+}
 
 develop :: service(interval) {
   every 1h

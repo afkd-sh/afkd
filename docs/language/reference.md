@@ -284,10 +284,10 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | Group | Words |
 | --- | --- |
 | Keywords | `package` `import` `proc` `if` `else` `match` `for` `in` `return` `break` `continue` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
-| Definition kinds | `sandbox` `queue` `service` |
+| Definition kinds | `agent` `sandbox` `queue` `service` |
 | Prelude | `sh` `exec` `len` `delete_key` `has_key` `contains` `sort` `reverse` `slice` `unique` `keys` `values` `int` `float` `fail` |
 
-`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
+`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12). `agent` heads a constant agent's block, `agent(claude) { … }`, and still names a package's member after a dot, as `claude.agent(…)` does. `match` starts a statement only where a statement starts (§4.14), so it still keys a setting, as fswatch's `match` does (§11.6), and names a member after a dot, as `re.match` does (§14.14). A result's members, `.ok(…)` and `.err(…)`, are no reserved words: they are written after a dot, as every member is (§2.13).
 
 - No reserved word may be declared: not as a constant, definition, proc or plugin leaf name, not as an `import … as` name, and not as a package directory's name. A keyword or a definition kind may not name a parameter, a local or a loop variable either, while a prelude word may, which shadows the prelude function in its scope (§12.6).
 - A field, and a map key written as a word, may carry a definition kind's or a prelude word's name, as `r.len`, `Row{ len: 2 }` and `{ len: 2 }` do, since it is read after a `.` or written in a literal or a settings line, where no name is looked up; a keyword is refused there, as below.
@@ -950,7 +950,7 @@ A written `claude.Agent` or `claude.Session` replies with text, as `claude.Agent
 ```afk
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 review :: proc(a: claude.Agent[list[Bad_File]]) -> int {
   len(a("Find every invalid file in the dir — 無効なファイル") ?? [ ])
@@ -2351,7 +2351,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 | `Name :: schema { … }` | a schema: a settings type of the config's own | §5.4 |
 | `name :: Schema { … }` | an instance of a schema | §5.5 |
 | `Name :: type` | a type alias: a second name for the type | §2.14 |
-| `name :: claude.agent(…)` | an agent of a worker kind, made by a call | §7.1 |
+| `name :: agent(claude) { … }` | an agent of a worker kind, declared as a block; in a proc's block also made by a call, `claude.agent(…)` | §7.1 |
 | `name :: sandbox { … }` | a sandbox policy | §8.1 |
 | `name :: queue` or `name :: queue { … }` | a queue lane | §9.1 |
 | `name :: service(kind) { … }` | a service and its trigger kind | §10.1 |
@@ -2374,7 +2374,7 @@ REPO :: "/srv/afkd"
 
 Verdict :: enum { approved, rejected }
 
-reviewer :: claude.agent(model="opus")
+reviewer :: agent(claude) { model "opus" }
 
 nightly :: service(daily) {
   at       "02:30"
@@ -2411,7 +2411,7 @@ constant = identifier '::' expr
 
 A constant names a value that is known at load.
 
-- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Five kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); an `fn.partial` of load-time values (§6.6); and the call that makes an agent, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
+- **Load-time values only.** The value is an expression of literals, other constants of any package, `env.get(…)`, operators, interpolation, and list, map and struct literals. A named proc and a schema instance are values too (§6.4, §5.5). Five kinds of call make a constant: `env.get(…)`, which reads the variable as the constant is evaluated; a call of a top-level proc, which runs at load (**Calls at load**, below); a std function that runs at load, such as `len` or `str.lower(…)` (§14 marks each one); an `fn.partial` of load-time values (§6.6); and the call that makes an agent in a proc's block, `reviewer :: claude.agent(…)`, whose arguments are load-time values in turn, as an agent's block's settings are (§7.1). A proc and a std function that runs at load are called only in a constant's own value, top-level or local, in a setting (§5.3) and in a parameter's default (§6.2).
 - **Typed by its value.** A constant is never annotated (§2.11). `GH_TOKEN :: env.get("GH_TOKEN")` is a `str?`, and `HOOK :: env.get("HOOK_API") ?? "dev-hook"` a `str`.
 - **A fallback that fails the load.** A `fail(…)` may stand as the right side of a `??` anywhere in the value: `GH_TOKEN :: env.get("GH_TOKEN") ?? fail("GH_TOKEN is unset")` is a `str`. It runs only when the left side is `nil` or a result's `.err`, and then fails the load at the `fail` with its message, as a `fail` a proc reaches at load fails it at the call. Its reason is evaluated with the rest of the value, so a name in it is checked whether or not it runs. Both sides of every other `??` in the value are evaluated too, so a fallback inside another `??`'s right side runs whenever its own left side is `nil`: chain the reads instead, `env.get("A") ?? env.get("B") ?? fail("A and B are unset")`. This is how a config requires a variable it has nothing to fall back on, such as a secret. Any other `fail(…)` in a constant is refused, since the value is evaluated whole and it would always fail the load.
 - **No run data.** No run exists at load, so a constant never reads `run`. Code gets the run from its slot's parameter (§10.3).
@@ -2427,7 +2427,7 @@ A constant names a value that is known at load.
 - **Code's rules hold inside it.** `??` runs its right side only on `nil` or `.err(…)`, `&&` and `||` stop early, and a missing map key reads `nil`.
 - **It can fail the load.** A `fail(…)` it reaches is a load error at the call, carrying its message, and so is a fault it runs into, such as a division by zero or an index out of range.
 - **It is bounded.** What a proc builds is held to the limits on a constant's value, and the procs a load calls run at most 1,000,000 steps in all. Their calls, statements and expressions nest at most 256 deep, and a proc that calls itself at load, as `fact` does for `FACTORIAL :: fact(5)`, runs under that bound (§6.3).
-- **Where a call runs.** A top-level or local constant, a setting of a queue, a sandbox, a service or the `daemon` block, and a parameter's default call at load; a field default, a schema instance's field and an agent's argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load. A `fail(…)` fallback fails the load in a constant, in a setting and in the arguments of a call either makes; a field default, an instance's field, an agent's argument and a parameter's default take none, since a default stands in only for an argument a call leaves out.
+- **Where a call runs.** A top-level or local constant, a setting of a queue, a sandbox, a service or the `daemon` block, and a parameter's default call at load; a field default, a schema instance's field and an agent's setting or argument call no proc. The proc called is a top-level one: a local proc is not bound yet at load. A `fail(…)` fallback fails the load in a constant, in a setting and in the arguments of a call either makes; a field default, an instance's field, an agent's setting or argument and a parameter's default take none, since a default stands in only for an argument a call leaves out.
 
 The limits on a constant's value:
 
@@ -2490,7 +2490,7 @@ repo_jail :: sandbox {
 
 **Errors**
 
-- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, for an agent call, a member build such as `.ok(3)`, a local proc, a call through a proc value and a `fail(…)` anywhere but the right side of `??`, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load`. For that `fail(…)` the hint is `in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an .err: env.get("TOKEN") ?? fail("TOKEN is unset")`. In a field default, an instance's field or an agent's argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`, a `fail(…)` fallback's included.
+- `a constant must be known at load: <what> is not`, at the part of the value that is not: `a call is not`, for an agent call, a member build such as `.ok(3)`, a local proc, a call through a proc value and a `fail(…)` anywhere but the right side of `??`, `prelude function "sh" is not`, `fs.read_file is not`, `agent "builder" is not`, and ``an `if` is not``, ``a `match` is not`` and ``a `with` is not`` for those values (§4.5). Hint: `a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load`. For that `fail(…)` the hint is `in a constant's value, fail(…) runs only as the right side of ??, when the left side is nil or an .err: env.get("TOKEN") ?? fail("TOKEN is unset")`. In a field default, an instance's field or an agent's setting or argument, which call nothing but `env.get(…)`, the hint stops at `struct literals`, a `fail(…)` fallback's included.
 - `failed at load: GH_TOKEN is unset`, at the `fail(…)` on the right of `??` that ran, in a constant, a setting or a plugin config file (§13.9), with its message, `failed` for a bare `fail()`. Hint: `the fail(…) after ?? runs when the left side is nil or an .err at load; set what the left side reads, or give ?? a value to fall back on`.
 - `constant cycle: ROOT -> HOME -> ROOT`, at the first constant of the chain. Hint: `a constant cannot depend on itself`. A proc a read goes through is named between the constants: `constant cycle: ROOTS -> repo_dirs -> ROOTS`.
 - `repo_dirs() cannot run at load: it reaches sh at daemon.afk:12, through repo_dirs -> probe`, at the call, for what a proc reaches that does not only compute. The chain is left out when the called proc holds it itself. Hint: `a proc called at load computes from its arguments, constants and the std functions that run at load; run sh in a slot`, naming what it reaches, or, for a local definition, `a proc called at load declares no local definitions: move WIDTH to the top level`.
@@ -2517,7 +2517,7 @@ slot       = 'proc' '(' [ slot_param { ',' slot_param } [ ',' ] ] ')' block
 slot_param = name ':' type
 ```
 
-The bodies of a queue, a sandbox, a service and a schema instance are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3). An agent has none: its settings are the arguments of the call that makes it (§7.2).
+The bodies of a queue, a sandbox, a service, an agent and a schema instance are settings bodies: each line is a key and its value. A body is declarative, never code; its slots hold code (§10.3). An agent made by a call takes its settings as the call's arguments instead (§7.2).
 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
@@ -2796,7 +2796,7 @@ deploy :: service(manual) {
 
 ### 5.6 Local definitions
 
-A constant, struct, enum, type alias, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level, an agent with the call that makes it, `critic :: claude.agent(…)`. It belongs to that block. An agent made with `:=` instead is a local, whose arguments are read when its code runs (§7.1).
+A constant, struct, enum, type alias, agent, sandbox or proc may be declared inside any block of a proc or a slot, with the same `name :: value` it takes at the top level. An agent there is its block, `critic :: agent(claude) { … }`, as at the top level, or the call that makes it, `critic :: claude.agent(…)`. It belongs to that block. An agent made with `:=` instead is a local, made by the call alone, whose arguments are read when its code runs (§7.1).
 
 - **What stays top level.** A service, a queue, a schema, a schema instance and the `daemon` block are declared at the top level only: the daemon finds services, queues and its block there, and an instance is a top-level settings body.
 - **Checked as top-level ones are.** A local definition is checked at load. Its value, settings, an agent's arguments, field types and parameter defaults read load-time values only: literals, constants, `env.get(…)` and the definitions in scope, though a parameter default names no agent or sandbox (§6.2). A constant's value, a setting and a parameter default may call a top-level proc or a std function that runs at load, which runs at load (§5.2). A local, parameter or loop variable of the code around it is never one, since no run exists at load. Its name is in its case (§1.5).
@@ -3303,7 +3303,7 @@ agent_call = identifier '.' agent_member [ '[' type ']' ] '(' [ named_args ] ')'
 agent_member = 'agent' | identifier '_agent'
 ```
 
-An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a prompt and reads the result: its reply, or why it failed (§7.3). A call makes it.
+An agent is a named, pre-tuned AI worker with a deadline. Code calls it with a prompt and reads the result: its reply, or why it failed (§7.3). At the top level it is declared as a block, `name :: agent(claude) -> T { … }`, its kind in parentheses and its settings its lines; in a proc's block a constant agent is either the block or the call, and a local is made by the call alone. A block and a call with the same settings make the same agent.
 
 - `name :: claude.agent(model="opus")`. The call names the worker kind, and its named arguments are the agent's settings (§7.2). A call with none makes an agent of every default: `reviewer :: claude.agent()`.
 - `name :: claude.agent[T](…)` declares the type of the agent's reply, which a call returns in its `.ok` (§7.4). Without the brackets the agent replies with text, as `claude.agent[str](…)` does.
@@ -3321,19 +3321,23 @@ import "ai:claude"
 import "ai:codex"
 import "@local/echoer"
 
-builder :: claude.agent(
-  timeout=4h,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  allow=[ "Bash", "Edit", "Read", "Write" ],
-)
+builder :: agent(claude) {
+  timeout         4h
+  model           "opus"
+  effort          high
+  permission_mode bypass_permissions
+  allow           "Bash", "Edit", "Read", "Write"
+}
 
-reviewer :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high)
+reviewer :: agent(codex) {
+  timeout 20m
+  model   "gpt-5.1-codex"
+  effort  high
+}
 
-counter :: echoer.agent(model="small")
+counter :: agent(echoer) { model "small" }
 
-quick :: claude.agent()
+quick :: agent(claude)
 
 pick :: proc(model: str) -> str {
   writer := claude.agent(model=model, timeout=20m)
@@ -3348,7 +3352,8 @@ pick :: proc(model: str) -> str {
 - `unknown agent kind "<callee>"`, as in `unknown agent kind "clade.agent"`. Hint: `did you mean "claude.agent"?`. For a kind imported under another name it is `this file imports "ai:claude" as claude_agent: write claude_agent.agent(…)`, and for a plugin that is not imported `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `plugin kanban marks no main agent kind`, for `kanban.agent(…)`. Hint: `name one of its kinds: kanban.fast_agent(…)`.
 - `kanban.pr_agent is a service kind, not an agent kind`. Hint: `declare a service of it: service(kanban.pr)`.
-- `an agent is made by a call: claude.agent(…)`, for an agent declared as a definition, `finder :: agent(claude) -> list[Bad_File] { … }`. Hint: `write finder :: claude.agent[list[Bad_File]](model="sonnet", effort=.high)`, the call with each setting an argument: a word as its member, a list in brackets, and a value over several lines as `…`.
+- `a top-level agent is declared as a block: agent(claude) { … }`, for a top-level agent made by its call, `critic :: claude.agent[Verdict](model="opus", effort=.high)`, on the callee and its brackets. Hint: `write critic :: agent(claude) -> Verdict { model "opus"; effort high }`, the block on one line with each argument a setting: a member as its word, a list as its items, and a value over several lines as `…`. A kind the file does not import, or one not found, is that error alone.
+- `a local agent is made by a call: claude.agent(…)`, for an agent's block written as a local's value, `finder := agent(claude) -> list[Bad_File] { … }`. Hint: `write finder := claude.agent[list[Bad_File]](model="sonnet", effort=.high)`, the call with each setting an argument: a word as its member, a list in brackets, a `tools` of strings in `allow`, and a value over several lines as `…`.
 - `the brackets after claude.agent hold its reply type`, for brackets that hold no type. Hint: `write a type, as in claude.agent[list[Bad_File]](…)`.
 - `a constant must be known at load: a call is not`, for an argument such as `fs.read_file("model.txt") ?? "opus"` (§5.2), and `parameter "model" cannot be read in a local definition` for one a block's agent reads from its proc (§5.6). A local made with `:=` takes either.
 - `claude.agent(…) makes an agent only as the value of a declaration or a local`, for the call passed, returned, assigned or listed. Hint: `make it on a line of its own: a := claude.agent(…)`.
@@ -3391,20 +3396,21 @@ import "ai:claude"
 
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
 
-critic :: claude.agent(
-  timeout=30m,
-  model="sonnet",
-  effort=.medium,
-  permission_mode=.plan,
-  skills=[ "@local/inbox/triage" ],
-  allow=[ "Read", "Grep", "Bash(cargo test *)", "Bash(git diff *)" ],
-  deny=GIT_WRITES,
-)
+critic :: agent(claude) {
+  timeout         30m
+  model           "sonnet"
+  effort          medium
+  permission_mode plan
+  skills          "@local/inbox/triage"
+  allow           "Read", "Grep", "Bash(cargo test *)", "Bash(git diff *)"
+  deny            GIT_WRITES
+}
 ```
 
 **Errors**
 
 - `claude.agent has no parameter "<name>"`. Hint: `did you mean "model"?`, or `its parameters are …` when nothing is near. A parameter of the other compiled-in kind gets the note `allow is a parameter of claude.agent`, hint `remove it, or call claude.agent(…)`. For a plugin kind the hint lists its parameters, as in `its parameters are timeout, skills, session and tier`.
+- `unknown setting "<name>" for agent(claude)`, for a block agent's line its kind does not take. Hint: `did you mean "model"?`, or `its settings are …` when nothing is near. A setting of the other compiled-in kind gets the note `allow is a setting of agent(claude)`. `allowed_tools "Read"` and `disallowed_tools "Read"` hint `write allow "Read"` and `write deny "Read"`, and a block's `tools "Read", "Grep"` is `an agent's own tools go in allow` with the hint `write allow "Read", "Grep"`.
 - `an agent's own tools go in allow`, for `tools` given a list of strings on a claude agent, or on a plugin kind whose manifest declares `allow`. Hint: `write allow=[ "Read", "Grep" ]`, the list as written, or `[ … ]` for one over several lines. Any other value is §7.6's.
 - `claude.agent has no parameter "allowed_tools"`, given a list of strings. Hint: `write allow=[ "Bash(git *)" ]`. `disallowed_tools` the same, hint `write deny=[ "Bash(rm *)" ]`.
 - `under .bypass_permissions the rule "Bash(make *)" refuses nothing`, at each rule in `allow`. Hint: `drop permission_mode=.bypass_permissions, write "Bash" alone, or put what is refused in deny`.
@@ -3540,7 +3546,7 @@ Bad_File :: struct {
   lines: map[str, int],
 }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 audit :: proc() -> int {
   match finder("Find every invalid file in the dir — 無効なファイル") {
@@ -3574,7 +3580,7 @@ Verdict :: enum {
   reject(str),
 }
 
-reviewer :: claude.agent[Verdict](model="sonnet")
+reviewer :: agent(claude) -> Verdict { model "sonnet" }
 
 review :: proc(diff: str) {
   verdict := reviewer("Review this diff — 差分:\n#{diff}") ?? fail("no verdict")
@@ -3593,7 +3599,7 @@ review :: proc(diff: str) {
 **Errors**
 
 - `a reply is JSON data, not a duration`, or `a reply is JSON data, and Bad_File.when is a duration` for a struct's field, and `… and Build.waited is a duration` or `… and Build.failed.1 is a duration` for a member's value, by its place's key when the member carries several. Hint: `declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
-- `only a claude or codex agent declares its reply type`, with the note `an agent of a plugin's worker kind replies with text`. Hint: `drop the brackets: echoer.agent(…)`.
+- `only a claude or codex agent declares its reply type`, with the note `an agent of a plugin's worker kind replies with text`. Hint: `drop the brackets: echoer.agent(…)`, or for a block, `drop the -> and its type`.
 - `expected claude.Agent, found claude.Agent[list[Bad_File]]`, for a typed agent passed where a written `claude.Agent` is wanted, and the same for its session. A proc that takes a typed agent writes its type, `claude.Agent[list[Bad_File]]` (§2.8).
 - `expected result[str, claude.Error], found result[list[Bad_File], claude.Error]`, for a typed agent's result where a text one is wanted.
 
@@ -3644,7 +3650,10 @@ The `session` setting says which conversation a call to the agent continues:
 import "ai:claude"
 import "@acme/kanban"
 
-coder :: claude.agent(model="opus", session=.per_item)
+coder :: agent(claude) {
+  model   "opus"
+  session per_item
+}
 
 develop :: service(kanban) {
   board     "Engineering — エンジニアリング"
@@ -3720,7 +3729,11 @@ run_check :: proc(name: str) -> Check {
   }
 }
 
-fixer :: claude.agent(model="opus", allow=[ "Read", "Edit" ], tools=[ run_check ])
+fixer :: agent(claude) {
+  model "opus"
+  allow "Read", "Edit"
+  tools run_check
+}
 
 fix_ci :: service(manual) {
   on_run proc(run) {
@@ -3755,7 +3768,10 @@ comment :: proc(card: kanban.Card, text: str) {
   }
 }
 
-creator :: claude.agent(model="sonnet", session=.per_item)
+creator :: agent(claude) {
+  model   "sonnet"
+  session per_item
+}
 
 groom :: service(kanban) {
   board     "Engineering — エンジニアリング"
@@ -3794,10 +3810,10 @@ At run time:
 - `tool run_check has no /// description`. Hint: `describe it in /// lines directly above run_check :: proc(…)`.
 - `tool run_check has no @param for name`. Hint: `add /// @param name <what it is> above run_check`.
 - `tool run_check returns Check and has no @return`. Hint: `add /// @return <what it gives> above run_check`.
-- `tool ask takes agent, a claude.Agent, which has no JSON form`, and `tool file_row takes row, and Row.when is a duration, which has no JSON form`. Hint: `a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(ask, agent=agent) sets it for the agent`.
+- `tool ask takes critic, a claude.Agent, which has no JSON form`, and `tool file_row takes row, and Row.when is a duration, which has no JSON form`. Hint: `a tool's parameters are JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them; fn.partial(ask, critic=critic) sets it for the agent`.
 - `tool helper returns a claude.Agent, which has no JSON form`, and `tool split returns (str, str), which has no JSON form`. Hint: `a tool returns JSON data: str, int, float, bool, an enum, a struct, or a list, map or optional of them`.
 - Each `tool …` error of a name that holds the proc is at the name, with the note `add_one holds add, declared here (daemon.afk:7)`.
-- `scribe.deep_agent takes no tools`, for an agent of a plugin kind whose manifest declares no setting `tools`, and `writer takes no tools` for a call to one, with the note `only a claude or codex agent calls procs as tools`. Hint: `drop tools, or make the agent with claude.agent(…) or codex.agent(…)`.
+- `scribe.deep_agent takes no tools`, for an agent of a plugin kind whose manifest declares no setting `tools`, and `writer takes no tools` for a call to one, with the note `only a claude or codex agent calls procs as tools`. Hint: `drop tools, or make the agent with claude.agent(…) or codex.agent(…)`, or for a block, `agent(scribe.deep) takes no tools` with the hint `drop tools, or declare the agent as agent(claude) or agent(codex)`.
 
 ## 8. Sandboxes
 
@@ -4797,7 +4813,7 @@ develop :: service(kanban) {
 
 - `kanban.card is the main kind of plugin kanban`, for the main kind spelled out. Hint: `write service(kanban)`.
 - `plugin plain marks no main service kind`, for `service(plain)` of a plugin that marks none. Hint: `name one of its kinds: service(plain.check)`.
-- `kanban.fast is an agent kind, not a service kind`. Hint: `make an agent of it: kanban.fast_agent(…)`.
+- `kanban.fast is an agent kind, not a service kind`. Hint: `declare an agent of it: agent(kanban.fast)`.
 - `unknown service kind "kanban.prs"`. Hint: `did you mean "kanban.pr"?`. For a plugin the file does not import it is `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `max_attempts must be at least 1, not 0`.
 - `unknown setting "poll_interval" for service(kanban)`. Hint: `did you mean "every"?`: a claiming kind waits between checks with `every`, as `interval` does.
@@ -5016,7 +5032,7 @@ import "std:fs" as std_fs
 import "std:int"
 import "svc:webhook" as hook
 
-reviewer :: claude_agent.agent(model="opus")
+reviewer :: agent(claude_agent) { model "opus" }
 
 // `fs` is a free name here: this file binds std:fs as std_fs.
 fs :: proc(path: str) -> bool {
@@ -5232,7 +5248,10 @@ watch :: service(interval) {
 ```afk
 import "@local/echoer"
 
-counter :: echoer.agent(timeout=5m, model="small — 小")
+counter :: agent(echoer) {
+  timeout 5m
+  model   "small — 小"
+}
 
 count_words :: proc(text: str) -> int {
   match counter(text) {
@@ -5246,7 +5265,7 @@ count_words :: proc(text: str) -> int {
 
 - `kanban.card is the main kind of plugin kanban`. Hint: `write service(kanban)`. For an agent, `echoer.echoer_agent is the main kind of plugin echoer`, hint `write echoer.agent(…)`.
 - `plugin kanban marks no main agent kind`, and `marks no main service kind`. Hint: `name one of its kinds: kanban.fast_agent(…)`, or `service(kanban.pr)`.
-- `kanban.fast is an agent kind, not a service kind`. Hint: `make an agent of it: kanban.fast_agent(…)`. And `kanban.pr_agent is a service kind, not an agent kind`, hint `declare a service of it: service(kanban.pr)`.
+- `kanban.fast is an agent kind, not a service kind`. Hint: `declare an agent of it: agent(kanban.fast)`. And `kanban.pr_agent is a service kind, not an agent kind`, hint `declare a service of it: service(kanban.pr)`.
 - `unknown service kind "kanban.prs"`, and `unknown agent kind "kanban.fsat_agent"`. Hint: `did you mean "kanban.pr"?`, and `did you mean "kanban.fast_agent"?`.
 - `plugin echoer has no sessions` (§7.5).
 
@@ -6386,7 +6405,7 @@ Level :: enum { low, high }
 
 Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str, str] }
 
-researcher :: claude.agent()
+researcher :: agent(claude)
 
 catalog :: service(manual) {
   on_run proc(run) {
@@ -7202,7 +7221,7 @@ One warning is not the language's own but `afkd lint`'s, read off what the load 
 
 ```text
 daemon.afk:6:31: warning: unknown-model: unrecognized model `sonet` in agent `writer` — forwarded to the worker as written
-writer :: claude.agent(model="sonet")
+writer :: agent(claude) { model "sonet" }
                               ^^^^^^^
   hint: did you mean `sonnet`?
 ```
@@ -7439,7 +7458,7 @@ import "ai:claude"
 import "std:git"
 import "@afkd/trello"
 
-reviewer :: claude.agent(model="opus")
+reviewer :: agent(claude) { model "opus" }
 
 main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }

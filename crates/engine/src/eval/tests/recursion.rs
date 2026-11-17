@@ -164,7 +164,7 @@ leaf :: proc(word: str) {
   $ echo #{word}
 }
 
-fixer :: claude.agent(model="sonnet", tools=[ reach ])
+fixer :: agent(claude) { model "sonnet"; tools reach }
 "#;
 
 /// A recursive struct and the procs that build it a level a call and walk it the same way,

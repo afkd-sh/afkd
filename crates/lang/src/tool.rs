@@ -115,7 +115,7 @@ file_finding :: proc(
   path
 }
 
-finder :: claude.agent(tools=[ file_finding ])
+finder :: agent(claude) { tools file_finding }
 "#;
         let tools = tools(src, "finder");
         let [tool] = tools.as_slice() else {
@@ -208,7 +208,7 @@ GREETING :: "hello — こんにちは"
 /// @param loud Whether to shout it.
 say :: proc(text: str, loud: bool) { }
 
-greeter :: codex.agent(tools=[ fn.partial(say, text=GREETING) ])
+greeter :: agent(codex) { tools fn.partial(say, text=GREETING) }
 "#;
         let tools = tools(src, "greeter");
         let [tool] = tools.as_slice() else {
@@ -269,9 +269,9 @@ say :: proc(text: str, loud: bool) { }
 SAY_HELLO :: fn.partial(say, text=GREETING)
 KEPT :: SAY_HELLO
 
-in_place :: codex.agent(tools=[ fn.partial(say, text=GREETING), fn.partial(kit.label, kind="build — ビルド") ])
-held :: codex.agent(tools=[ SAY_HELLO, kit.LABEL_BUILD ])
-chained :: codex.agent(tools=[ KEPT ])
+in_place :: agent(codex) { tools fn.partial(say, text=GREETING), fn.partial(kit.label, kind="build — ビルド") }
+held :: agent(codex) { tools SAY_HELLO, kit.LABEL_BUILD }
+chained :: agent(codex) { tools KEPT }
 "#;
         let files = [("daemon.afk", src), ("kit/kit.afk", kit)];
         let config = crate::testload::v2(&files);

@@ -298,10 +298,10 @@ fn cases() -> Vec<Case> {
         Case {
             rule: "unknown-skill",
             tree: entry(main(&format!(
-                "editor :: claude.agent(skills=[ \"house-style\" ], allow=[ \"Bash\" ])\n\n{}",
+                "editor :: agent(claude) {{ skills \"house-style\"; allow \"Bash\" }}\n\n{}",
                 manual("    $ true\n")
             ))),
-            headline: "daemon.afk:3:33: warning: unknown-skill: skill \"house-style\" is not \
+            headline: "daemon.afk:3:34: warning: unknown-skill: skill \"house-style\" is not \
                        provided by an installed plugin",
         },
         Case {
@@ -328,10 +328,10 @@ fn cases() -> Vec<Case> {
         Case {
             rule: "unknown-model",
             tree: entry(main(&format!(
-                "critic :: claude.agent(model=\"claude-sonnet-6\", allow=[ \"Read\" ])\n\n{}",
+                "critic :: agent(claude) {{ model \"claude-sonnet-6\"; allow \"Read\" }}\n\n{}",
                 manual("    _ = critic(\"レビュー — review ✓\")\n")
             ))),
-            headline: "daemon.afk:3:30: warning: unknown-model: unrecognized model \
+            headline: "daemon.afk:3:33: warning: unknown-model: unrecognized model \
                        `claude-sonnet-6` in agent `critic` — forwarded to the worker as written",
         },
     ]
@@ -715,21 +715,21 @@ fn an_unknown_sonnet_is_hinted_no_older_generation() {
     // Every sonnet afkd knows is older than 6, so the finding has the caret on the value and
     // no hint at all, where the edit distance alone would offer `claude-sonnet-5`.
     let block = lone_finding(&main(&format!(
-        "critic :: claude.agent(model=\"claude-sonnet-6\")\n\n{}",
+        "critic :: agent(claude) {{ model \"claude-sonnet-6\" }}\n\n{}",
         manual("    _ = critic(\"レビュー — review ✓\")\n")
     )));
     assert_eq!(
         block,
-        "daemon.afk:3:30: warning: unknown-model: unrecognized model `claude-sonnet-6` in agent \
+        "daemon.afk:3:33: warning: unknown-model: unrecognized model `claude-sonnet-6` in agent \
          `critic` — forwarded to the worker as written\ncritic :: \
-         claude.agent(model=\"claude-sonnet-6\")\n                             \
+         agent(claude) { model \"claude-sonnet-6\" }\n                                \
          ^^^^^^^^^^^^^^^^^\n"
     );
 
     // A typo of the newest sonnet is hinted with it, not with the `claude-sonnet-4-5` the
     // edit distance once found.
     let block = lone_finding(&main(&format!(
-        "critic :: claude.agent(model=\"claude-sonet-5-5\")\n\n{}",
+        "critic :: agent(claude) {{ model \"claude-sonet-5-5\" }}\n\n{}",
         manual("    _ = critic(\"レビュー — review ✓\")\n")
     )));
     assert!(
@@ -741,8 +741,8 @@ fn an_unknown_sonnet_is_hinted_no_older_generation() {
 #[test]
 fn the_newest_claude_models_lint_clean() {
     let config = main(&format!(
-        "critic :: claude.agent(model=\"claude-sonnet-5-5\")\n\
-         scout :: claude.agent(model=\"claude-haiku-5-5\")\n\n{}",
+        "critic :: agent(claude) {{ model \"claude-sonnet-5-5\" }}\n\
+         scout :: agent(claude) {{ model \"claude-haiku-5-5\" }}\n\n{}",
         manual("    _ = critic(\"レビュー — review ✓\")\n    _ = scout(\"偵察\")\n")
     ));
     let dir = dir_with_config(&config);
@@ -767,12 +767,12 @@ fn a_package_agents_unknown_model_is_found_at_its_own_file() {
     let agents = read("agents/agents.afk");
     let coder = agents
         .lines()
-        .position(|l| l.starts_with("coder :: claude.agent("))
+        .position(|l| l.starts_with("coder :: agent(claude)"))
         .expect("the tour declares `coder`");
     let offset = agents
         .lines()
         .skip(coder)
-        .position(|l| l.trim_start().starts_with("model="))
+        .position(|l| l.trim_start().starts_with("model "))
         .expect("`coder` sets a model");
     let line = coder + offset + 1;
     let mut lines: Vec<String> = agents.lines().map(str::to_owned).collect();

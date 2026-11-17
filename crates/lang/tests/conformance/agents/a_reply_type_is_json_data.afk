@@ -12,15 +12,15 @@ Tree :: struct { name: str, kids: list[Tree], run: afkd.Run? }
 Lane :: enum { queued, after(duration) }
 Gate :: enum { queued, passed(int), failed(str, duration) }
 
-waits :: claude.agent[duration]() // error: a reply is JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
-boxed :: codex.agent[afkd.Sandbox]() // error: a reply is JSON data, not an afkd.Sandbox
-nested :: claude.agent[list[claude.Agent]]() // error: a reply is JSON data, not a list[claude.Agent]
-files :: claude.agent[list[Bad_File]]() // error: a reply is JSON data, and Bad_File.when is a duration
-forest :: codex.agent[map[str, Tree?]]() // error: a reply is JSON data, and Tree.run is an afkd.Run?
-lanes :: claude.agent[Lane]() // error: a reply is JSON data, and Lane.after is a duration
-gates :: codex.agent[list[Gate?]]() // error: a reply is JSON data, and Gate.failed.1 is a duration
-writer :: scribe.agent[list[str]](model="scribe-2") // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the brackets: scribe.agent(…)
-thinker :: scribe.deep_agent[str](tier=.large)
+waits :: agent(claude) -> duration // error: a reply is JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+boxed :: agent(codex) -> afkd.Sandbox // error: a reply is JSON data, not an afkd.Sandbox
+nested :: agent(claude) -> list[claude.Agent] // error: a reply is JSON data, not a list[claude.Agent]
+files :: agent(claude) -> list[Bad_File] // error: a reply is JSON data, and Bad_File.when is a duration
+forest :: agent(codex) -> map[str, Tree?] // error: a reply is JSON data, and Tree.run is an afkd.Run?
+lanes :: agent(claude) -> Lane // error: a reply is JSON data, and Lane.after is a duration
+gates :: agent(codex) -> list[Gate?] // error: a reply is JSON data, and Gate.failed.1 is a duration
+writer :: agent(scribe) -> list[str] { model "scribe-2" } // error: only a claude or codex agent declares its reply type // note: an agent of a plugin's worker kind replies with text // hint: drop the -> and its type
+thinker :: agent(scribe.deep) -> str { tier large }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

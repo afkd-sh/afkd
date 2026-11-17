@@ -6,9 +6,9 @@ import "afkd"
 import "ai:claude"
 import "@test/kanban"
 
-coder :: claude.agent(
-  model="opus",
-)
+coder :: agent(claude) {
+  model "opus"
+}
 
 develop :: service(kanban) {
   board     "b"

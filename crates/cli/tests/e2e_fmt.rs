@@ -24,10 +24,10 @@ const MESSY: &str = r#"// 夜間ビルド — the nightly build for 媒体 ✓
 BRANCH :: "main" // the branch 🚀 to build
 RETRIES :: 3    // tries before giving up
 
-nightly :: claude.agent(
-  timeout=30m,
-  model="sonnet", permission_mode=.accept_edits,
-)
+nightly :: agent(claude) {
+  timeout 30m
+  model "sonnet"; permission_mode accept_edits
+}
 
 build :: service(interval) {
   every 1h
@@ -265,6 +265,25 @@ fn stdin_formats_to_stdout() {
     let (code, out, err) = afkd_stdin(root, &["-"], BROKEN);
     assert_eq!((code, out.as_str()), (Some(1), ""));
     assert!(err.starts_with("<stdin>:3:3: error: "), "{err}");
+}
+
+#[test]
+fn fmt_prints_a_block_agent_as_a_block() {
+    // The real binary keeps a block agent a block: its reply type after `->`, one setting a
+    // line lined up as any body's, and a bare list kept bare; `--check` takes its own output.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let messy = "import \"ai:claude\"\n\nVerdict :: struct { ok: bool, notes: str }\n\ncritic :: agent(claude)->Verdict {\n  model \"opus — 日本\"\n  effort high\n  timeout 30m\n  allow \"Read\", \"Grep\"\n}\nquick :: agent(claude)\n";
+    let canonical = "import \"ai:claude\"\n\nVerdict :: struct { ok: bool, notes: str }\n\ncritic :: agent(claude) -> Verdict {\n  model   \"opus — 日本\"\n  effort  high\n  timeout 30m\n  allow   \"Read\", \"Grep\"\n}\nquick :: agent(claude)\n";
+    write(root, "d/agents.afk", messy);
+    let (code, out, err) = afkd(root, &["fmt", "d/agents.afk"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), "d/agents.afk\n", "")
+    );
+    assert_eq!(read(root, "d/agents.afk"), canonical);
+    let (code, out, err) = afkd(root, &["fmt", "--check", "d/agents.afk"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "", ""));
 }
 
 #[test]

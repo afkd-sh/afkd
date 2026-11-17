@@ -632,6 +632,65 @@ fn a_name_that_holds_a_known_proc_serves_its_tool() {
     );
 }
 
+/// A constant agent declared as a block, whose bare `tools` list holds a constant's
+/// `fn.partial` and a proc by name.
+const SERVED_BLOCK: &str = "
+served :: agent(claude) -> str {
+  timeout 1m
+  tools   TENFOLD, double
+}
+";
+
+#[test]
+fn a_block_agents_tools_are_served() {
+    let place = Place::new();
+    place.calls(
+        "served",
+        &[],
+        &[
+            call(1, "scale", &json!({"n": 4})),
+            call(2, "double", &json!({"n": 5})),
+        ],
+    );
+    let body = r#"match served("calls served") {
+  .ok(v) => io.println("agent said #{v} — 済")
+  .err(e) => fail(e.message)
+}"#;
+    let decls = format!("{HELD_PROCS}{SERVED_BLOCK}");
+    let source = place.script("served.afk", &script(&decls, body));
+    let out = place.run(&source);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout=\n{stdout}\nstderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("agent said done — 済"), "{stdout}");
+    let answers = place.answers("served");
+    let names: Vec<String> = answer(&answers, "list")["result"]["tools"]
+        .as_array()
+        .expect("a list of tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a name").to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        ["scale", "double"],
+        "the block's tools, a constant's fn.partial and a proc, in order"
+    );
+    assert_eq!(
+        called(&answers, 1),
+        ("40".to_owned(), false),
+        "by was bound to 10"
+    );
+    assert_eq!(
+        called(&answers, 2),
+        ("10".to_owned(), false),
+        "double runs whole"
+    );
+}
+
 /// A tool `whoami` answering `word`.
 fn whoami(word: &str) -> String {
     format!("/// Says whose tools these are.\n/// @return Whose.\nwhoami :: proc() -> str {{\n  \"{word}\"\n}}\n")

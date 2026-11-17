@@ -4,12 +4,12 @@ import "afkd"; import "svc:monthly"; import "ai:claude"
 
 REPOS :: [ "blog", "api" ]
 
-reviewer :: claude.agent(
-  effort=.high,
-  skills=[ ],
-  allow=[ "Bash", "Read" ],
-  deny=REPOS,
-)
+reviewer :: agent(claude) {
+  effort high
+  skills [ ]
+  allow  "Bash", "Read"
+  deny   REPOS
+}
 
 nightly :: service(monthly) {
   day      [ 1, 15, last ]; at [ "02:30" ]

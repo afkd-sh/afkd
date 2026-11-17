@@ -2,7 +2,7 @@
 // spec: 5.10
 import "afkd"; import "std:fs"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
-builder :: claude.agent(model="opus")
+builder :: agent(claude) { model "opus" }
 
 Ran :: struct { result: result[afkd.Process_Result, afkd.Process_Error] }
 

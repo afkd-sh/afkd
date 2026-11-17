@@ -192,7 +192,7 @@ fn lowered(src: &str, name: &str) -> afkd_lang::Agent {
 #[test]
 fn a_declared_kind_loads_from_the_seam() {
     let src = config(
-        "a :: mock.agent(model=\"m\", effort=.high)\nb :: stub.agent(model=\"m\")\n",
+        "a :: agent(mock) { model \"m\"; effort high }\nb :: agent(stub) { model \"m\" }\n",
         "    s := mock.session(a)\n    n := a.turns\n    $ echo #{n} #{s == s}\n",
     );
     let outcome = load(&src);
@@ -224,7 +224,7 @@ fn a_kind_the_seam_does_not_declare_is_unknown() {
 #[test]
 fn a_kind_without_a_session_has_no_session_proc() {
     let src = config(
-        "b :: stub.agent(model=\"m\")\n",
+        "b :: agent(stub) { model \"m\" }\n",
         "    s := stub.session(b)\n",
     );
     assert_eq!(
@@ -239,7 +239,7 @@ fn a_kind_without_a_session_has_no_session_proc() {
 #[test]
 fn spend_fields_come_from_the_declaration() {
     let src = config(
-        "b :: stub.agent(model=\"m\")\n",
+        "b :: agent(stub) { model \"m\" }\n",
         "    n := b.turns\n    $ echo #{n}\n",
     );
     assert_eq!(
@@ -253,35 +253,39 @@ fn spend_fields_come_from_the_declaration() {
 
 #[test]
 fn the_effort_enum_is_the_declarations() {
-    let src = config("E :: mock.Effort.high\na :: mock.agent(effort=E)\n", "");
+    let src = config("E :: mock.Effort.high\na :: agent(mock) { effort E }\n", "");
     assert_eq!(
         lowered(&src, "a").settings.opt_scalar("effort"),
         Some("high")
     );
-    let src = config("a :: mock.agent(effort=.medium)\n", "");
+    let src = config("a :: agent(mock) { effort medium }\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afk:6:25: error: mock.Effort has no member \"medium\"\n\
-         a :: mock.agent(effort=.medium)\n                        \
+        "daemon.afk:6:27: error: effort has no value \"medium\"\n\
+         a :: agent(mock) { effort medium }\n                          \
          ^^^^^^\n  \
-         hint: its members are .low and .high\n"
+         hint: write one of its words, such as effort low\n  \
+         note: effort takes low or high\n"
     );
 }
 
 #[test]
 fn lowering_respells_by_the_declarations_words() {
-    let fast = config("a :: mock.agent(mode=.fast)\n", "");
+    let fast = config("a :: agent(mock) { mode fast }\n", "");
     assert_eq!(
         lowered(&fast, "a").settings.opt_scalar("mode"),
         Some("Fast")
     );
-    let slow = config("a :: mock.agent(mode=.slow)\n", "");
+    let slow = config("a :: agent(mock) { mode slow }\n", "");
     assert_eq!(
         lowered(&slow, "a").settings.opt_scalar("mode"),
         Some("slow")
     );
     // A declared kind's settings go to its worker as a tree, not typed as a plugin's.
-    let stub = lowered(&config("b :: stub.agent(region=\"eu — 欧州\")\n", ""), "b");
+    let stub = lowered(
+        &config("b :: agent(stub) { region \"eu — 欧州\" }\n", ""),
+        "b",
+    );
     assert_eq!(stub.settings.opt_scalar("region"), Some("eu — 欧州"));
     assert!(
         stub.plugin_settings.is_empty(),
@@ -292,44 +296,44 @@ fn lowering_respells_by_the_declarations_words() {
 
 #[test]
 fn a_kind_without_rules_refuses_a_rule() {
-    let src = config("b :: stub.agent(allow=[\"Bash(make *)\"])\n", "");
+    let src = config("b :: agent(stub) { allow \"Bash(make *)\" }\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afk:6:24: error: stub.agent takes no rules in allow\n\
-         b :: stub.agent(allow=[\"Bash(make *)\"])\n                       \
+        "daemon.afk:6:26: error: agent(stub) takes no rules in allow\n\
+         b :: agent(stub) { allow \"Bash(make *)\" }\n                         \
          ^^^^^^^^^^^^^^\n  \
          hint: write the tool's name alone: \"Bash\"\n"
     );
     // A kind declared with rules takes one.
-    let src = config("a :: mock.agent(allow=[\"Bash(make *)\"])\n", "");
+    let src = config("a :: agent(mock) { allow \"Bash(make *)\" }\n", "");
     assert_eq!(errors(&src), Vec::<String>::new());
 }
 
 #[test]
 fn the_bypass_word_is_the_declarations() {
-    let src = config("a :: mock.agent(mode=.slow, allow=[\"Bash(x)\"])\n", "");
+    let src = config("a :: agent(mock) { mode slow; allow \"Bash(x)\" }\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afk:6:36: error: under .slow the rule \"Bash(x)\" refuses nothing\n\
-         a :: mock.agent(mode=.slow, allow=[\"Bash(x)\"])\n                                   \
+        "daemon.afk:6:37: error: under .slow the rule \"Bash(x)\" refuses nothing\n\
+         a :: agent(mock) { mode slow; allow \"Bash(x)\" }\n                                    \
          ^^^^^^^^^\n  \
-         hint: drop mode=.slow, write \"Bash\" alone, or put what is refused in deny\n"
+         hint: drop mode slow, write \"Bash\" alone, or put what is refused in deny\n"
     );
     // Under any other word the rule refuses what it names.
-    let src = config("a :: mock.agent(mode=.fast, allow=[\"Bash(x)\"])\n", "");
+    let src = config("a :: agent(mock) { mode fast; allow \"Bash(x)\" }\n", "");
     assert_eq!(errors(&src), Vec::<String>::new());
 }
 
 #[test]
 fn the_other_kinds_parameter_is_noted() {
-    let src = config("a :: mock.agent(region=\"x\")\n", "");
+    let src = config("a :: agent(mock) { region \"x\" }\n", "");
     assert_eq!(
         error(&src),
-        "daemon.afk:6:17: error: mock.agent has no parameter \"region\"\n\
-         a :: mock.agent(region=\"x\")\n                \
+        "daemon.afk:6:20: error: unknown setting \"region\" for agent(mock)\n\
+         a :: agent(mock) { region \"x\" }\n                   \
          ^^^^^^\n  \
-         note: region is a parameter of stub.agent\n  \
-         hint: remove it, or call stub.agent(…)\n"
+         note: region is a setting of agent(stub)\n  \
+         hint: its settings are timeout, skills, session, model, effort, mode, allow or deny\n"
     );
 }
 
@@ -337,7 +341,7 @@ fn the_other_kinds_parameter_is_noted() {
 fn a_kind_without_a_reply_refuses_brackets() {
     let decls = |kind: &str| {
         format!(
-            "Report :: struct {{ ok: bool }}\nb :: {kind}.agent[Report](model=\"m\")\n\
+            "Report :: struct {{ ok: bool }}\nb :: agent({kind}) -> Report {{ model \"m\" }}\n\
              f :: proc(a: {kind}.Agent[Report]) -> bool {{ a == a }}\n"
         )
     };
@@ -353,10 +357,10 @@ fn a_kind_without_a_reply_refuses_brackets() {
     assert_eq!(
         tails,
         [
-            "b :: stub.agent[Report](model=\"m\")\n                \
+            "b :: agent(stub) -> Report { model \"m\" }\n                    \
              ^^^^^^\n  \
              note: a stub agent replies with text\n  \
-             hint: drop the brackets: stub.agent(…)\n",
+             hint: drop the -> and its type\n",
             "f :: proc(a: stub.Agent[Report]) -> bool { a == a }\n             \
              ^^^^^^^^^^^^^^^^^^\n  \
              note: a stub agent replies with text\n  \
@@ -365,7 +369,7 @@ fn a_kind_without_a_reply_refuses_brackets() {
         "{errors:#?}"
     );
     assert!(
-        errors[0].starts_with("daemon.afk:7:17: error: "),
+        errors[0].starts_with("daemon.afk:7:21: error: "),
         "{errors:#?}"
     );
     assert!(
@@ -381,23 +385,23 @@ fn a_kind_without_a_reply_refuses_brackets() {
 fn the_tools_note_names_the_declared_kinds() {
     let src = config(
         "/// Says hello.\np :: proc(name: str) -> str { \"hi #{name}\" }\n\
-         b :: stub.agent(tools=[p])\n",
+         b :: agent(stub) { tools p }\n",
         "",
     );
     assert_eq!(
         error(&src),
-        "daemon.afk:8:17: error: stub.agent takes no tools\n\
-         b :: stub.agent(tools=[p])\n                \
+        "daemon.afk:8:20: error: agent(stub) takes no tools\n\
+         b :: agent(stub) { tools p }\n                   \
          ^^^^^\n  \
          note: only a mock agent calls procs as tools\n  \
-         hint: drop tools, or make the agent with mock.agent(…)\n"
+         hint: drop tools, or declare the agent as agent(mock)\n"
     );
 }
 
 #[test]
 fn the_reply_message_names_the_declared_kinds() {
     let src = config(
-        "Report :: struct { ok: bool }\nb :: stub.agent[Report](model=\"m\")\n\
+        "Report :: struct { ok: bool }\nb :: agent(stub) -> Report { model \"m\" }\n\
          f :: proc(a: stub.Agent[Report]) -> bool { a == a }\n",
         "",
     );
@@ -408,7 +412,7 @@ fn the_reply_message_names_the_declared_kinds() {
     assert_eq!(
         heads,
         [
-            "daemon.afk:7:17: error: only a mock agent declares its reply type",
+            "daemon.afk:7:21: error: only a mock agent declares its reply type",
             "daemon.afk:8:14: error: only a mock agent or session type has a reply type",
         ]
     );

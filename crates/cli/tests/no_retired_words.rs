@@ -270,6 +270,14 @@ const GONE_TOOL_LINES: &[(&str, &str)] = &[
          an agent, and `tools` takes procs (9.8).",
     ),
     (
+        "docs/language/reference.md",
+        "`allowed_tools \"Read\"` and `disallowed_tools \"Read\"` hint `write allow \"Read\"`",
+    ),
+    (
+        "docs/lang-v2.md",
+        "`allowed_tools \"Read\"` hints `write allow \"Read\"`",
+    ),
+    (
         "crates/lang/tests/conformance/agents/a_plugin_kinds_own_tools_key_is_a_setting/\
          daemon.afk",
         "shadow.agent(tools=[ \"web\"",

@@ -253,9 +253,12 @@
 
     "kind-argument": {
       "comment": "The compiled-in kinds are listed so the app crate's vocabulary test holds them to the schema; any other dotted word in the parentheses is a plugin kind.",
-      "begin": "\\b(service)\\s*(\\()",
+      "begin": "\\b(service)\\s*(\\()|(?<!\\.)\\b(agent)\\s*(\\()",
       "end": "\\)",
-      "beginCaptures": { "1": { "name": "storage.type.afk" } },
+      "beginCaptures": {
+        "1": { "name": "storage.type.afk" },
+        "3": { "name": "storage.type.afk" }
+      },
       "patterns": [
         {
           "match": "\\b(interval|daily|hourly|monthly|fswatch|webhook|manual)\\b",
@@ -293,8 +296,8 @@
     },
 
     "definition-kind": {
-      "comment": "Painted by the word only, so a settings key or struct field spelled like a definition kind paints as one.",
-      "match": "\\b(sandbox|queue|service|daemon)\\b",
+      "comment": "Painted by the word only, so a settings key or struct field spelled like a definition kind paints as one. agent is one only off a member after a ., where claude.agent(…) is a call.",
+      "match": "\\b(sandbox|queue|service|daemon)\\b|(?<!\\.)\\b(agent)\\b",
       "name": "storage.type.afk"
     },
 

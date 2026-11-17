@@ -6,9 +6,9 @@ import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/scribe"
 
-critic :: claude.agent(model="opus")
-rev :: codex.agent(model="gpt-5.1-codex")
-writer :: scribe.agent(model="scribe-2")
+critic :: agent(claude) { model "opus" }
+rev :: agent(codex) { model "gpt-5.1-codex" }
+writer :: agent(scribe) { model "scribe-2" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

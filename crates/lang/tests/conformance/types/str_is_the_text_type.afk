@@ -23,8 +23,8 @@ staging :: Target {
   }
 }
 
-summarise :: claude.agent[str](model="sonnet")
-reviewer :: claude.agent[Report](model="sonnet")
+summarise :: agent(claude) -> str { model "sonnet" }
+reviewer :: agent(claude) -> Report { model "sonnet" }
 
 greet :: proc(name: str, owner: str?) -> str {
   "こんにちは, #{name} (#{owner ?? "nobody"}) ✓"

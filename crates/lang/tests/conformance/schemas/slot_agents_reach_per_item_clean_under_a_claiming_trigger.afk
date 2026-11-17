@@ -4,9 +4,9 @@
 import "afkd"; import "svc:daily"; import "ai:claude"
 import "@test/kanban"
 
-groomer :: claude.agent(
-  session=.per_item,
-)
+groomer :: agent(claude) {
+  session per_item
+}
 
 Target :: schema {
   host:    str,

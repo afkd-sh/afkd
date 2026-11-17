@@ -601,7 +601,7 @@ mod tests {
     const HELPER: &str = r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
 strict :: sandbox { network [] }
-reviewer :: claude.agent(model="opus")
+reviewer :: agent(claude) { model "opus" }
 
 helper :: proc() {
   with sandbox(strict) {

@@ -61,11 +61,11 @@ poller :: service(interval) {
   on_run "make" // error: on_run is a code slot // hint: write on_run proc(run) { statements }
 }
 
-tuned :: claude.agent(
-  model=opus, // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: did you mean "open" (daemon.afk:17)?
-  allow=[ Bash, "Read" ], // error: unknown name "Bash" // hint: did you mean "math"? add import "std:math"
-  effort="high", // error: expected claude.Effort, found str // note: parameter effort of claude.agent takes a claude.Effort // hint: write .high
-)
+tuned :: agent(claude) {
+  model  opus // error: unknown name "opus" // hint: a string is quoted: "opus"
+  allow  Bash, "Read" // error: unknown name "Bash" // hint: a string is quoted: "Bash"
+  effort "high" // error: high is a bare word here // hint: write high, without quotes
+}
 
 envs :: service(manual) {
   env {

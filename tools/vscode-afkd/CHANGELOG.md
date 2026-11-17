@@ -3,6 +3,12 @@
 Entries before 0.15.0 show the language's file extension and scope suffix as 0.15.0 spells
 them, `.afk`.
 
+## 0.17.0
+
+- `agent` is a definition kind again: `agent(claude)` paints as `service(manual)` does, the
+  word `storage.type.afk` and its kind `support.class.kind.afk`, and a bare `agent` paints
+  as a definition kind. After a `.`, `claude.agent(…)` keeps the ink of a package's member.
+
 ## 0.16.0
 
 - The global types are written `list[…]`, `map[…]` and `result[…]`, as the primitives are,

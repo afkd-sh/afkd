@@ -133,7 +133,7 @@ jail   :: sandbox {
   network []
 }
 open   :: sandbox
-coder  :: claude.agent(model="opus", effort=.high)
+coder  :: agent(claude) { model "opus"; effort high }
 board  :: service(kanban.pr) {
   on_run proc(run: afkd.Run, pr: kanban.Pull_Request) { task(run, pr) }
 }
@@ -167,7 +167,9 @@ light :: queue
 jail :: sandbox
   network []
 open :: sandbox
-coder :: claude.agent(model="opus", effort=.high)
+coder :: agent(claude)
+  model "opus"
+  effort high
 board :: service(kanban.pr)
   on_run(run: afkd.Run, pr: kanban.Pull_Request)
     task(run, pr)

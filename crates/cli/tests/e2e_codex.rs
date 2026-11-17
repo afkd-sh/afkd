@@ -71,12 +71,12 @@ fn dir_for_pipeline() -> tempfile::TempDir {
     let config = format!(
         r#"import "afkd"; import "svc:interval"; import "ai:codex"
 
-codexer :: codex.agent(
-  timeout=5m,
-  model="gpt-5.1-codex",
-  effort=.high,
-  skills=[ "@afkd/telegram/telegram" ],
-)
+codexer :: agent(codex) {{
+  timeout 5m
+  model   "gpt-5.1-codex"
+  effort  high
+  skills  "@afkd/telegram/telegram"
+}}
 
 worker :: service(interval) {{
   every     100ms

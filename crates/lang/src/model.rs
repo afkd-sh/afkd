@@ -554,7 +554,7 @@ mod tests {
 // 監視 — the lane both builders share
 heavy :: queue { capacity 2 }
 strict :: sandbox { network [] }
-reviewer :: claude.agent(model="opus")
+reviewer :: agent(claude) { model "opus" }
 
 helper :: proc() {
   _ = reviewer("レビュー — look again")

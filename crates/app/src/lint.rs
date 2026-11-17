@@ -462,12 +462,12 @@ s :: service(interval) {
                 r#"import "ai:claude"; import "ai:codex"
 
 // The critic: a model afkd's list does not carry yet.
-critic :: claude.agent(
-  timeout=20m,
-  model="claude-sonnet-6",
-)
+critic :: agent(claude) {
+  timeout 20m
+  model   "claude-sonnet-6"
+}
 
-reviewer :: codex.agent(model="gpt-5.1-codex")
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
 "#,
             ),
         ]);
@@ -480,18 +480,18 @@ reviewer :: codex.agent(model="gpt-5.1-codex")
         );
         assert_eq!(
             found[0].rendered,
-            "agents/agents.afk:6:9: warning: unknown-model: unrecognized model \
+            "agents/agents.afk:6:11: warning: unknown-model: unrecognized model \
              `claude-sonnet-6` in agent `agents.critic` — forwarded to the worker as written\n  \
-             model=\"claude-sonnet-6\",\n        ^^^^^^^^^^^^^^^^^\n",
+             model   \"claude-sonnet-6\"\n          ^^^^^^^^^^^^^^^^^\n",
         );
 
         // A near miss is hinted with the model it misses.
         let (_home, root) = write_tree(&[(
             "daemon.afk",
-            "import \"ai:claude\"\n\nbot :: claude.agent(model=\"opus-4-8\")\n",
+            "import \"ai:claude\"\n\nbot :: agent(claude) { model \"opus-4-8\" }\n",
         )]);
         let found = lint(&root);
-        assert_eq!(headlines(&found), vec![("unknown-model", "daemon.afk:3:27: warning: unknown-model: unrecognized model `opus-4-8` in agent `bot` — forwarded to the worker as written")]);
+        assert_eq!(headlines(&found), vec![("unknown-model", "daemon.afk:3:30: warning: unknown-model: unrecognized model `opus-4-8` in agent `bot` — forwarded to the worker as written")]);
         assert!(
             found[0]
                 .rendered

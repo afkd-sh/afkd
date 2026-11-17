@@ -603,13 +603,13 @@ mod tests {
 /// Where a build ships — 出荷先.
 Target :: enum { staging, production }
 
-counter :: claude.agent[map[Target, int]](
-  timeout=5m,
-)
+counter :: agent(claude) -> map[Target, int] {
+  timeout 5m
+}
 
-tally :: claude.agent[map[str, int]](
-  timeout=5m,
-)
+tally :: agent(claude) -> map[str, int] {
+  timeout 5m
+}
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
         let reply = |name: &str| {
@@ -690,9 +690,9 @@ Level :: enum { low, high }
 // A person.
 Owner :: struct { name: str }
 
-finder :: claude.agent[list[Bad_File]](
-  timeout=5m,
-)
+finder :: agent(claude) -> list[Bad_File] {
+  timeout 5m
+}
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
         let finder = config.agents.iter().find(|a| a.name == "finder");
@@ -809,9 +809,9 @@ Bad_File :: struct {
   lines: Counts,
 }
 
-finder :: claude.agent[Findings](
-  timeout=5m,
-)
+finder :: agent(claude) -> Findings {
+  timeout 5m
+}
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
         let finder = config.agents.iter().find(|a| a.name == "finder");
@@ -908,9 +908,9 @@ Labels[T] :: list[T]
 
 Finding :: struct { tags: Labels[str] }
 
-finder :: claude.agent[Labels[Finding]](
-  timeout=5m,
-)
+finder :: agent(claude) -> Labels[Finding] {
+  timeout 5m
+}
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
         let finder = config.agents.iter().find(|a| a.name == "finder");
@@ -963,8 +963,8 @@ Build :: enum {
   done(Ran),
 }
 
-reviewer :: claude.agent[Verdict](model=\"sonnet\")
-builder :: claude.agent[Build](model=\"sonnet\")
+reviewer :: agent(claude) -> Verdict { model \"sonnet\" }
+builder :: agent(claude) -> Build { model \"sonnet\" }
 
 review :: proc(diff: str) -> int {
   verdict := reviewer(\"Review this diff:\\n#{diff}\") ?? fail(\"no verdict\")
@@ -1073,8 +1073,8 @@ Mood :: enum {
   meh,
 }
 
-leveler :: claude.agent[Level]()
-mooder :: claude.agent[Mood]()
+leveler :: agent(claude) -> Level
+mooder :: agent(claude) -> Mood
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
         let value = |name: &str| {
@@ -1108,7 +1108,7 @@ mooder :: claude.agent[Mood]()
 
 Expr :: enum { lit(int), add(list[Expr]), neg(Expr?, str) }
 
-parser :: codex.agent[map[str, Expr]]()
+parser :: agent(codex) -> map[str, Expr]
 ";
         let config = crate::testload::v2(&[("daemon.afk", src)]);
         let parser = config.agents.iter().find(|a| a.name == "parser");

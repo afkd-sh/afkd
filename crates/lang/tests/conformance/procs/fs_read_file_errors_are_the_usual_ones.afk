@@ -8,7 +8,7 @@
 import "std:fs"; import "ai:claude"
 NOTES :: "/srv/notes ünï"
 
-builder :: claude.agent()
+builder :: agent(claude)
 
 both :: proc(p: str) -> (str, fs.Error?) {
   return fs.read_file(p) // error: return gives 1 value, but proc "both" returns 2 // hint: give one value per return type, comma-separated: (str, fs.Error?)

@@ -34,8 +34,8 @@ Owner :: struct { name: str }
 /// The prompt the auditor is sent.
 ASK :: "audit the dir"
 
-auditor :: claude.agent[list[Finding]](model="sonnet")
-counter :: codex.agent[map[str, Finding]]()
+auditor :: agent(claude) -> list[Finding] { model "sonnet" }
+counter :: agent(codex) -> map[str, Finding]
 
 /// Reads the findings a file holds.
 read :: proc(text: str) -> int {

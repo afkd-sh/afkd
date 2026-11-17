@@ -420,7 +420,7 @@ fn a_conf_pack_loads_through_its_import() {
         ("daemon.afk", "// 監視\n\nimport \"@local/notes\"\n"),
         (
             "plugins/@local/notes/agents.afk",
-            "// the pack's agents\n\ntriage :: claude.agent(model=\"opus\")\n",
+            "// the pack's agents\n\ntriage :: agent(claude) { model \"opus\" }\n",
         ),
         ("plugins/@local/notes/services.afk", ""),
         (

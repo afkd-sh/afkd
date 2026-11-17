@@ -9,4 +9,4 @@
 import "ai:claude"
 import "ops"
 
-coder :: claude.agent(model="sonnet")
+coder :: agent(claude) { model "sonnet" }

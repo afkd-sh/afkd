@@ -12,9 +12,9 @@ run_check :: proc(name: str) -> bool {
   name == "lint"
 }
 
-writer :: scribe.agent(tools=[ run_check ]) // error: scribe.agent takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
-deep :: scribe.deep_agent(tier=.large, tools=[ run_check ]) // error: scribe.deep_agent takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or make the agent with claude.agent(…) or codex.agent(…)
-plain :: scribe.agent(model="m-2")
+writer :: agent(scribe) { tools run_check } // error: agent(scribe) takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or declare the agent as agent(claude) or agent(codex)
+deep :: agent(scribe.deep) { tier large; tools run_check } // error: agent(scribe.deep) takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or declare the agent as agent(claude) or agent(codex)
+plain :: agent(scribe) { model "m-2" }
 
 review :: service(manual) {
   on_run proc(run: afkd.Run) {

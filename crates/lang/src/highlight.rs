@@ -115,7 +115,10 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
         paint.declaration(tokens, index);
         paint.instance_header(tokens, index);
         if let TokenKind::Ident(name) = &token.kind {
-            if name == "service" && paint.next_on_line(tokens, index, &TokenKind::LParen) {
+            // `agent(…)` heads an agent's block; after a `.`, `claude.agent(…)` is a call.
+            let after_dot = paint.src[..token.span.start].ends_with('.');
+            let kind = name == "service" || (name == "agent" && !after_dot);
+            if kind && paint.next_on_line(tokens, index, &TokenKind::LParen) {
                 paint.kind_argument(tokens, index);
             }
         }
@@ -240,6 +243,8 @@ fn word_role(
         | "fail" => Role::Identity,
         "sandbox" | "queue" if next(TokenKind::LParen) => Role::Identity,
         "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
+        // A member after a `.` is a package's own: `claude.agent(…)`.
+        "agent" if !after_dot => Role::Structure,
         // A package before a `.`, painted by its position alone, alike for every package; a
         // local there paints the same, as nothing in its position tells it apart.
         name if !after_dot
@@ -799,8 +804,9 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// The grammar's `kind-argument`: `service(…)` paints the word as structure and every
-    /// dotted name up to the first `)` as a name; nothing else in the parentheses is scoped.
+    /// The grammar's `kind-argument`: `service(…)` and `agent(…)` paint the word as structure
+    /// and every dotted name up to the first `)` as a name; nothing else in the parentheses is
+    /// scoped.
     fn kind_argument(&mut self, tokens: &[Token], index: usize) {
         self.span(tokens[index].span, Role::Structure);
         let open = tokens[index + 1].span.end;

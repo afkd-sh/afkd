@@ -2,7 +2,7 @@ import "afkd"
 import "ai:claude"
 import "svc:interval"
 
-reviewer :: claude.agent(model="sonnet")
+reviewer :: agent(claude) { model "sonnet" }
 
 acme :: service(interval) {
   every 30m

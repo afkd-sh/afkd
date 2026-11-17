@@ -29,9 +29,9 @@ repo_only :: sandbox {
   env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 
-reviewer :: claude.agent(
-  model=MODEL, // MODEL stays a string
-)
+reviewer :: agent(claude) {
+  model MODEL // MODEL stays a string
+}
 
 docs_audit :: service(interval) {
   every POLL // POLL stays a duration

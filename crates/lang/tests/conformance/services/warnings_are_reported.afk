@@ -90,9 +90,9 @@ inside :: service(manual) {
   }
 }
 
-reviewer :: claude.agent(
-  skills=[ "@test/kanban/kanban", "house-style" ], // warning: skill "house-style" is not provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
-)
+reviewer :: agent(claude) {
+  skills "@test/kanban/kanban", "house-style" // warning: skill "house-style" is not provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+}
 
 tidy :: proc(run: afkd.Run) {
   sh("git fetch origin master") // warning: the result[afkd.Process_Result, afkd.Process_Error] that sh returns is never used // hint: match it, as in match sh(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = sh(…) // warning: this sh command duplicates git.fetch // hint: call git.fetch(…), which needs no shell

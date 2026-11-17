@@ -4,7 +4,7 @@
 // warns.
 import "afkd"; import "svc:daily"; import "ai:claude"; import "std:fs" as std_fs
 
-builder :: claude.agent()
+builder :: agent(claude)
 
 nightly :: service(daily) {
   at [ "02:00" ]

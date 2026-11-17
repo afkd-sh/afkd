@@ -14,7 +14,7 @@ Card :: struct {
   note: strng, // error: unknown type "strng" // hint: did you mean "str"?
 }
 
-writer :: claude.agent[string](model="sonnet") // error: unknown type "string" // hint: write str
+writer :: agent(claude) -> string { model "sonnet" } // error: unknown type "string" // hint: write str
 
 greet :: proc(name: string) -> str { // error: unknown type "string" // hint: write str
   "こんにちは, #{name} ✓"

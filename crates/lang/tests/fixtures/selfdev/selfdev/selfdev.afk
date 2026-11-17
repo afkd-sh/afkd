@@ -32,25 +32,25 @@ GIT_WRITES :: [
 ]
 
 // Plans, implements, commits. Unattended, so bypass_permissions.
-builder :: claude.agent(
-  timeout=4h,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  skills=[ "@test/kanban/kanban" ],
-  allow=[ "Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write" ],
-)
+builder :: agent(claude) {
+  timeout         4h
+  model           "opus"
+  effort          high
+  permission_mode bypass_permissions
+  skills          "@test/kanban/kanban"
+  allow           "Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"
+}
 
 // Gates each phase, review-only. Commits stay denied even under bypass_permissions.
-critic :: claude.agent(
-  timeout=1h,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  skills=[ "@test/kanban/kanban" ],
-  allow=[ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write" ],
-  deny=GIT_WRITES,
-)
+critic :: agent(claude) {
+  timeout         1h
+  model           "opus"
+  effort          high
+  permission_mode bypass_permissions
+  skills          "@test/kanban/kanban"
+  allow           "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"
+  deny            GIT_WRITES
+}
 
 // Confines the pipeline to the repo plus its Rust/claude toolchain.
 // The run's scratch dir is bound automatically.
@@ -236,16 +236,16 @@ You are refining a card on the Kanban board with the person who asked for it.
 ``
 
 // Discusses a card until it is a buildable spec. One conversation per card.
-discusser :: claude.agent(
-  timeout=1h,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  skills=[ "@test/kanban/kanban" ],
-  allow=[ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch" ],
-  deny=GIT_WRITES,
-  session=.per_item,
-)
+discusser :: agent(claude) {
+  timeout         1h
+  model           "opus"
+  effort          high
+  permission_mode bypass_permissions
+  skills          "@test/kanban/kanban"
+  allow           "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch"
+  deny            GIT_WRITES
+  session         per_item
+}
 
 // Fetches refs in the shared checkout, read inside a throwaway worktree.
 discuss_task :: proc() {

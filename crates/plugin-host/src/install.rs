@@ -1763,15 +1763,15 @@ role = "worker"
 
 import "@acme/kanban"
 
-fast :: kanban.fast_agent(
-  timeout=30m,
-  tier=.large,
-)
+fast :: agent(kanban.fast) {
+  timeout 30m
+  tier    large
+}
 
-scribe :: claude.agent(
-  timeout=5m,
-  model="haiku",
-)
+scribe :: agent(claude) {
+  timeout 5m
+  model   "haiku"
+}
 
 deep :: proc(run: afkd.Run) {
   fast("groom the board — 看板を整理して")
@@ -1795,10 +1795,10 @@ quiet :: service(manual) {
     /// [`KANBAN_HOLDING_CONFIG`]'s control alone: nothing on the plugin's kinds.
     const QUIET_CONFIG: &str = r#"import "afkd"; import "svc:manual"; import "ai:claude"
 
-scribe :: claude.agent(
-  timeout=5m,
-  model="haiku",
-)
+scribe :: agent(claude) {
+  timeout 5m
+  model   "haiku"
+}
 
 quiet :: service(manual) {
   on_run proc(run: afkd.Run) {
@@ -1858,7 +1858,7 @@ quiet :: service(manual) {
         ),
         (
             "plugins/@local/notes/agents.afk",
-            "import \"ai:claude\"\n\nscribe :: claude.agent(timeout=5m, model=\"haiku\")\n",
+            "import \"ai:claude\"\n\nscribe :: agent(claude) { timeout 5m; model \"haiku\" }\n",
         ),
     ];
 
@@ -2332,7 +2332,7 @@ standup :: service(manual) {
             (
                 "kind gone",
                 &|m| without_table(&m, "[[kind]]\nname = \"fast\"\n"),
-                ["daemon.afk:5:9: error: ", "\"kanban.fast_agent\""],
+                ["daemon.afk:5:15: error: ", "\"kanban.fast\""],
             ),
             (
                 "setting gone",

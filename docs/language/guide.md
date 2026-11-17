@@ -568,21 +568,21 @@ nightly :: service(daily) {
 
 ## 4. A first agent
 
-An agent is a coding agent you call with a prompt, such as Claude Code, made once by a call with its settings and a deadline. This chapter gives the nightly build a `fixer` that repairs failing tests.
+An agent is a coding agent you call with a prompt, such as Claude Code, declared once with its settings and a deadline. This chapter gives the nightly build a `fixer` that repairs failing tests.
 
 ### 4.1 Making an agent
 
 <!-- validate: decl -->
 ```afk
-fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  allow=[ "Bash", "Edit", "Read" ],
-)
+fixer :: agent(claude) {
+  timeout         1h
+  model           "sonnet"
+  permission_mode accept_edits
+  allow           "Bash", "Edit", "Read"
+}
 ```
 
-`name :: claude.agent(…)` makes one, and the kind comes from an import, `import "ai:claude"`. `codex` works the same way, `codex.agent(…)` from `ai:codex`. Every setting is a named argument: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the built-in tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A word is written as an enum's member, `.accept_edits`, and a list as a list. An argument the kind does not take is a load error.
+`name :: agent(claude) { … }` declares one, as a service is declared, and the kind comes from an import, `import "ai:claude"`. `codex` works the same way, `agent(codex)` from `ai:codex`. At the top level an agent is always this block; in a proc's block it may also be made by a call, `fixer :: claude.agent(…)`, and a local always is. Every setting is a line of the block, or a named argument of the call: `timeout` is the deadline of one call, an hour unless written, `model` and `permission_mode` are passed to claude, and `allow` names the built-in tools the agent has: a tool's name for all of it, or a rule such as `"Bash(cargo *)"` for the part it matches. A block writes a word bare, `accept_edits`, and a list as its items, as any setting does; a call writes `.accept_edits` and `[ … ]`. A setting the kind does not take is a load error.
 
 Made with `:=` inside code instead, an agent is a local, made each time that code runs, so its settings can be values the run picked:
 
@@ -670,7 +670,7 @@ An agent can say what type its answer has, in brackets after the call's name, as
 ```afk
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 audit :: proc(run: afkd.Run) {
   match finder("Find every invalid file in the dir — 無効なファイル.") {
@@ -692,7 +692,7 @@ A proc that takes such an agent writes its type the way messages print it, the r
 ```afk
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 count_bad :: proc(a: claude.Agent[list[Bad_File]], dir: str) -> int {
   files := a("Find every invalid file in #{dir} — 無効なファイル.") ?? [ ]
@@ -716,12 +716,12 @@ import "svc:daily"
 
 REPO :: "/home/you/src/app"
 
-fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  allow=[ "Bash", "Edit", "Read" ],
-)
+fixer :: agent(claude) {
+  timeout         1h
+  model           "sonnet"
+  permission_mode accept_edits
+  allow           "Bash", "Edit", "Read"
+}
 
 nightly :: service(daily) {
   at "02:00"
@@ -1069,7 +1069,12 @@ run_check :: proc(name: str) -> Check {
   }
 }
 
-fixer :: claude.agent(timeout=1h, model="sonnet", allow=[ "Edit", "Read" ], tools=[ run_check ])
+fixer :: agent(claude) {
+  timeout 1h
+  model   "sonnet"
+  allow   "Edit", "Read"
+  tools   run_check
+}
 
 repair :: service(manual) {
   work_dir REPO
@@ -1143,12 +1148,12 @@ import "svc:manual"
 
 REPO :: "/home/you/src/app"
 
-fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  allow=[ "Bash", "Edit", "Read" ],
-)
+fixer :: agent(claude) {
+  timeout         1h
+  model           "sonnet"
+  permission_mode accept_edits
+  allow           "Bash", "Edit", "Read"
+}
 
 run_tests :: proc(run: afkd.Run) -> bool {
   tests := $(timeout=30m) cargo test --workspace
@@ -1381,12 +1386,12 @@ CHECKS :: [
   Check{ name: "web", cmd: "pnpm --dir web test", timeout: 15m, hint: nil },
 ]
 
-fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  allow=[ "Bash", "Edit", "Read" ],
-)
+fixer :: agent(claude) {
+  timeout         1h
+  model           "sonnet"
+  permission_mode accept_edits
+  allow           "Bash", "Edit", "Read"
+}
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
@@ -1618,12 +1623,12 @@ build_jail :: sandbox {
   env        "HOME", "PATH"
 }
 
-fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  allow=[ "Bash", "Edit", "Read" ],
-)
+fixer :: agent(claude) {
+  timeout         1h
+  model           "sonnet"
+  permission_mode accept_edits
+  allow           "Bash", "Edit", "Read"
+}
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
@@ -1812,12 +1817,12 @@ build_jail :: sandbox {
   env        "HOME", "PATH"
 }
 
-fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  allow=[ "Bash", "Edit", "Read" ],
-)
+fixer :: agent(claude) {
+  timeout         1h
+  model           "sonnet"
+  permission_mode accept_edits
+  allow           "Bash", "Edit", "Read"
+}
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
@@ -2051,12 +2056,12 @@ build_jail :: sandbox {
   env        "HOME", "PATH"
 }
 
-fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  allow=[ "Bash", "Edit", "Read" ],
-)
+fixer :: agent(claude) {
+  timeout         1h
+  model           "sonnet"
+  permission_mode accept_edits
+  allow           "Bash", "Edit", "Read"
+}
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
@@ -2353,12 +2358,12 @@ build_jail :: sandbox {
   env        "HOME", "PATH"
 }
 
-fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  allow=[ "Bash", "Edit", "Read" ],
-)
+fixer :: agent(claude) {
+  timeout         1h
+  model           "sonnet"
+  permission_mode accept_edits
+  allow           "Bash", "Edit", "Read"
+}
 
 run_check :: proc(check: Check, run: afkd.Run) -> bool {
   match sh(check.cmd, timeout=check.timeout) {
@@ -2625,12 +2630,12 @@ import "svc:daily"
 import "svc:manual"
 import "shared"
 
-fixer :: claude.agent(
-  timeout=1h,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  allow=[ "Bash", "Edit", "Read" ],
-)
+fixer :: agent(claude) {
+  timeout         1h
+  model           "sonnet"
+  permission_mode accept_edits
+  allow           "Bash", "Edit", "Read"
+}
 
 fix :: proc(check: Check, run: afkd.Run) {
   log_path := "#{run.scratch_dir}/#{check.name}.log"
@@ -2828,19 +2833,19 @@ Each card gets a builder and a critic. The builder implements the card, the crit
 
 <!-- validate: decl -->
 ```afk
-builder :: claude.agent(
-  timeout=45m,
-  model="opus",
-  permission_mode=.bypass_permissions,
-  session=.per_item,
-)
+builder :: agent(claude) {
+  timeout         45m
+  model           "opus"
+  permission_mode bypass_permissions
+  session         per_item
+}
 
-critic :: claude.agent(
-  timeout=20m,
-  model="opus",
-  permission_mode=.bypass_permissions,
-  deny=[ "Edit", "Write", "Bash(git commit *)", "Bash(git push *)" ],
-)
+critic :: agent(claude) {
+  timeout         20m
+  model           "opus"
+  permission_mode bypass_permissions
+  deny            "Edit", "Write", "Bash(git commit *)", "Bash(git push *)"
+}
 
 build_and_review :: proc(run: afkd.Run) {
   verdict := "#{run.scratch_dir}/review.ok"
@@ -2918,19 +2923,19 @@ agent_jail :: sandbox {
   env "HOME", "PATH"
 }
 
-builder :: claude.agent(
-  timeout=45m,
-  model="opus",
-  permission_mode=.bypass_permissions,
-  session=.per_item,
-)
+builder :: agent(claude) {
+  timeout         45m
+  model           "opus"
+  permission_mode bypass_permissions
+  session         per_item
+}
 
-critic :: claude.agent(
-  timeout=20m,
-  model="opus",
-  permission_mode=.bypass_permissions,
-  deny=[ "Edit", "Write" ] + GIT_WRITES,
-)
+critic :: agent(claude) {
+  timeout         20m
+  model           "opus"
+  permission_mode bypass_permissions
+  deny            [ "Edit", "Write" ] + GIT_WRITES
+}
 ```
 
 <!-- validate: file pipeline/develop.afk -->
@@ -3160,7 +3165,7 @@ develop :: service(trello) {
 
 - The run is `run`, a tracker's item is named for what it is, `card` or `issue`, a webhook's request is `request` and an `fswatch` service's list is `changes`. A post-run hook's last parameter is `outcome`.
 - A parameter that a slot does not read keeps its name, or takes `_`: `on_fail proc(_, card, outcome)`.
-- `self` is the service whose slot is running, an `afkd.Service`. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. The definition kinds, `sandbox`, `queue` and `service`, are reserved words, so that parameter is `s`, not `service`.
+- `self` is the service whose slot is running, an `afkd.Service`. A proc never sees it, so a proc that needs the service takes it as a parameter, and the slot passes `self`. The definition kinds, `agent`, `sandbox`, `queue` and `service`, are reserved words, so that parameter is `s`, not `service`.
 - A schema's slot (section 13.5) is the same: the instance names the schema's parameters, their types left to the schema, and the names are its own.
 
 Full rules: [slots](reference.md#103-slots), [`self` and service values](reference.md#107-self-and-service-values).
@@ -3230,11 +3235,11 @@ Full rules: [structs](reference.md#25-structs), [lists and maps](reference.md#23
 ```text
 import "svc:manual"
 import "ai:claude"
-reviewer :: claude.agent(
-  timeout=20m, model="opus",
-  allow=[ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ],
-  deny=[ "Edit", "Write" ],
-)
+reviewer :: agent(claude) {
+  timeout 20m; model "opus"
+  allow "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)"
+  deny "Edit", "Write"
+}
 CHANNELS :: { "ops": "#ops", "web-ui": "#web — ウェブ" }
 publish :: service(manual) {
   work_dir "/home/you/src/app"
@@ -3255,12 +3260,12 @@ it writes:
 import "ai:claude"
 import "svc:manual"
 
-reviewer :: claude.agent(
-  timeout=20m,
-  model="opus",
-  allow=[ "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)" ],
-  deny=[ "Edit", "Write" ],
-)
+reviewer :: agent(claude) {
+  timeout 20m
+  model   "opus"
+  allow   "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(cargo test *)"
+  deny    "Edit", "Write"
+}
 
 CHANNELS :: { ops: "#ops", "web-ui": "#web — ウェブ" }
 
@@ -3454,7 +3459,7 @@ import "ai:claude"
 import "std:git"
 import "@afkd/trello"
 
-reviewer :: claude.agent(model="opus")
+reviewer :: agent(claude) { model "opus" }
 
 main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }

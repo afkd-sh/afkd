@@ -80,14 +80,14 @@ fn session_lowers_to_the_agent_packages_proc_under_any_import_name() {
         let src = format!(
             r#"import "ai:claude"{import}
 
-coder :: claude_agent.agent(model="opus")
+coder :: agent(claude_agent) {{ model "opus" }}
 
 notes :: proc() -> {name}.Session {{
   return {name}.session(coder, key="notes — メモ ✓")
 }}
 "#
         )
-        .replace("claude_agent.agent", &format!("{name}.agent"));
+        .replace("agent(claude_agent)", &format!("agent({name})"));
         let (dir, installed) = tree(&src);
         assert_typecheck(dir.path(), &installed, &[], "");
         let program = build_ir(dir.path(), &installed, &[]).expect("it lowers");
@@ -123,13 +123,13 @@ fn a_script_run_by_hand_takes_a_per_item_agent_only_its_services_use() {
         r#"import "afkd"; import "ai:claude"
 import "@test/kanban"
 
-coder :: claude.agent(
-  session=.per_item,
-)
+coder :: agent(claude) {
+  session per_item
+}
 
-notes :: claude.agent(
-  session=.shared,
-)
+notes :: agent(claude) {
+  session shared
+}
 
 main :: proc(args: list[str]) {
   _ = notes("summarise «#{args[0]}» 日本")
@@ -157,9 +157,9 @@ fn a_per_item_agent_main_and_a_claimless_service_reach_is_reported_once_for_main
     let (dir, installed) = tree(
         r#"import "afkd"; import "svc:daily"; import "ai:claude"
 
-coder :: claude.agent(
-  session=.per_item,
-)
+coder :: agent(claude) {
+  session per_item
+}
 
 ask :: proc(what: str) {
   _ = coder("remember «#{what}» ✓")
@@ -180,8 +180,8 @@ nightly :: service(daily) {
     assert_text(
         &by_hand(dir.path(), &installed),
         r#"daemon.afk:4:11: error: session=.per_item needs a trigger that claims work
-  session=.per_item,
-          ^^^^^^^^^
+  session per_item
+          ^^^^^^^^
   note: agent "coder" is used by the script's main (daemon.afk:11), and a script claims nothing
   hint: write session=.shared, or make a session with claude.session(…)
 daemon.afk:15:1: warning: nightly is a service and is skipped when the file runs as a script
@@ -196,9 +196,9 @@ fn a_plugin_kinds_per_item_agent_in_a_script_is_told_to_share_its_session() {
     let (dir, installed) = tree(
         r#"import "@test/scribe"
 
-writer :: scribe.agent(
-  session=.per_item,
-)
+writer :: agent(scribe) {
+  session per_item
+}
 
 main :: proc(args: list[str]) {
   _ = writer("write «#{args[0]}» in 日本語")
@@ -208,8 +208,8 @@ main :: proc(args: list[str]) {
     assert_text(
         &by_hand(dir.path(), &installed),
         r#"daemon.afk:4:11: error: session=.per_item needs a trigger that claims work
-  session=.per_item,
-          ^^^^^^^^^
+  session per_item
+          ^^^^^^^^
   note: agent "writer" is used by the script's main (daemon.afk:7), and a script claims nothing
   hint: write session=.shared
 "#,

@@ -4,9 +4,9 @@ import "ai:claude"
 
 MODEL :: "opus"
 
-builder :: claude.agent(
-  model="#{MODEL}",
-)
+builder :: agent(claude) {
+  model "#{MODEL}"
+}
 
 notify :: proc(repos: list[str], ports: map[str, int], attempt: int, ~reason: str) {
   // error-next: cannot interpolate a list[str] // hint: #{…} takes a str, int, float, duration, bool, time.Time or enum value

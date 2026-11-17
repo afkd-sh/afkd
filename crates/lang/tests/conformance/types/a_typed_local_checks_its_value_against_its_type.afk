@@ -2,7 +2,7 @@
 // spec: 9.2
 import "afkd"; import "svc:manual"; import "ai:claude"
 
-builder :: claude.agent(model="opus")
+builder :: agent(claude) { model "opus" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

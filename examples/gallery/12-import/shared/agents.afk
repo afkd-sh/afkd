@@ -6,4 +6,8 @@
 
 import "ai:claude"
 
-reviewer :: claude.agent(timeout=20m, model="opus", effort=.high)
+reviewer :: agent(claude) {
+  timeout 20m
+  model   "opus"
+  effort  high
+}

@@ -1,0 +1,19 @@
+// case: fail
+// spec: 9.2, 16.3, 3.4
+// A block agent names its kind in parentheses, as a service does: one its file does not
+// import, a kind the plugin has not, a kind that is a service's and a main kind spelt out
+// are each an error whose hint writes the block's head, at the top level and in a block.
+import "@test/kanban"
+import "@test/plain"
+import "@test/scribe"
+
+unimported :: agent(claude) { model "opus" } // error: agent kind claude is not imported in this file // hint: add import "ai:claude" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+nomain :: agent(plain) // error: plugin plain marks no main agent kind // note: @test/plain provides no agent kinds // hint: import a plugin that provides an agent kind
+misspelt :: agent(kanban.fsat) // error: unknown agent kind "kanban.fsat" // hint: did you mean "kanban.fast"?
+trigger :: agent(kanban.pr) { tier large } // error: kanban.pr is a service kind, not an agent kind // hint: declare a service of it: service(kanban.pr)
+spelt :: agent(scribe.scribe) // error: scribe.scribe is the main kind of plugin scribe // hint: write agent(scribe)
+
+pick :: proc() -> str {
+  writer :: agent(codex) { model "gpt-5.1-codex" } // error: agent kind codex is not imported in this file // hint: add import "ai:codex" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+  writer("write one line — 一行") ?? ""
+}

@@ -4,7 +4,7 @@
 // its type or with `:=`, since none of them is known at load.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
-builder :: claude.agent(model="opus")
+builder :: agent(claude) { model "opus" }
 
 jail :: sandbox { network [ ] }
 

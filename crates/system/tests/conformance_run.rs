@@ -648,7 +648,7 @@ fn a_run_case_that_cannot_run_is_reported() {
           none"
         ]
     );
-    let agent = site("$ true", "\nbuilder :: claude.agent(timeout=20m)\n").replace(
+    let agent = site("$ true", "\nbuilder :: agent(claude) { timeout 20m }\n").replace(
         "import \"svc:manual\"",
         "import \"svc:manual\"; import \"ai:claude\"",
     );

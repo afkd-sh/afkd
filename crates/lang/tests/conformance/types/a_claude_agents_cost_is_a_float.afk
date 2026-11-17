@@ -3,7 +3,7 @@
 // A claude agent's cost, what its sends have spent this run, is a float.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
-coder :: claude.agent(model="opus")
+coder :: agent(claude) { model "opus" }
 
 work :: proc(a: claude.Agent, tasks: list[str]) {
   for task in tasks {

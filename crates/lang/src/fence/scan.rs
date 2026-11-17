@@ -300,7 +300,7 @@ pub fn frame_definitions(block: &str, agents: &[AgentDecl]) -> String {
                 let Some(decl) = agents.first() else {
                     continue;
                 };
-                (name, format!("{name} :: {}.agent()\n", decl.kind))
+                (name, format!("{name} :: agent({})\n", decl.kind))
             }
             _ => continue,
         };

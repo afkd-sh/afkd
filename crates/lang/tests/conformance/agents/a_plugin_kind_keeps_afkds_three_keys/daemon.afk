@@ -5,8 +5,8 @@
 // list of skill names and a session word, whatever types the manifest gives them.
 import "@acme/shadow"
 
-scout :: shadow.agent(
-  timeout=5m,
-  skills=[ "@test/kanban/kanban" ],
-  session=.shared,
-)
+scout :: agent(shadow) {
+  timeout 5m
+  skills  "@test/kanban/kanban"
+  session shared
+}

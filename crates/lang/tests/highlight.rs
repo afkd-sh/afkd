@@ -212,6 +212,21 @@ fn an_instance_header_names_its_schema_as_a_kind() {
 }
 
 #[test]
+fn an_agent_block_names_its_kind_as_a_service_does() {
+    // `agent(kind)` paints the word as structure and its kind as a name, as `service(kind)`
+    // does; after a `.`, `claude.agent(…)` is a package's member and keeps the ink.
+    let src = "critic :: agent(claude) -> Verdict {\n  model \"opus — 日本\"\n}\nfast :: agent(kanban.fast)\n\
+               go :: proc() {\n  writer := claude.agent(model=\"haiku\")\n}\n";
+    assert_eq!(role_of(src, "agent", 0), Role::Structure);
+    assert_eq!(role_of(src, "claude", 0), Role::Identity);
+    assert_eq!(role_of(src, "agent", 1), Role::Structure);
+    assert_eq!(role_of(src, "kanban.fast", 0), Role::Identity);
+    assert_eq!(role_of(src, "claude", 1), Role::Identity);
+    assert_eq!(role_of(src, "agent", 2), Role::Plain);
+    assert_tiles(src);
+}
+
+#[test]
 fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
     let src =
         "check :: proc(path: str?) -> (int, Problem?) {\n  return 1, path ?? nil // 日本 ✓\n}\n";

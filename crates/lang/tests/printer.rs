@@ -719,6 +719,51 @@ plain  :: claude.agent(model="opus — 日本")
 }
 
 #[test]
+fn a_block_agent_prints_as_a_block() {
+    // A block agent stays a block: its reply type after `->`, one setting a line with the keys
+    // lined up as any body's, a bare list kept bare, and no braces for no body. A block written
+    // as a local's value keeps its `:=`, which the checker refuses.
+    assert_format_keeps_values(
+        r#"import "ai:claude"
+
+Bad_File :: struct { path: str, reason: str }
+
+critic :: agent(claude)->list[Bad_File] {
+  model "opus"
+  effort high
+  timeout 30m
+  allow "Read", "Grep — 日本"
+}
+notes :: agent(claude) { model "sonnet" }
+quick :: agent(claude)
+
+go :: proc() -> str {
+  writer := agent(claude) { model "haiku" }
+  writer("draft") ?? ""
+}
+"#,
+        r#"import "ai:claude"
+
+Bad_File :: struct { path: str, reason: str }
+
+critic :: agent(claude) -> list[Bad_File] {
+  model   "opus"
+  effort  high
+  timeout 30m
+  allow   "Read", "Grep — 日本"
+}
+notes :: agent(claude) { model "sonnet" }
+quick :: agent(claude)
+
+go :: proc() -> str {
+  writer := agent(claude) { model "haiku" }
+  writer("draft") ?? ""
+}
+"#,
+    );
+}
+
+#[test]
 fn an_agents_call_prints_as_any_call_does() {
     // A call that makes an agent prints as a call: on one line while it fits, else one
     // argument a line with a trailing comma, a comment above an argument kept above it.

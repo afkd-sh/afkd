@@ -349,8 +349,13 @@ pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
 /// A fixture writer puts them on the file's first line, which every fixture leaves blank, so
 /// line numbers stay put.
 pub(crate) fn std_imports(src: &str) -> String {
+    // Count an agent package used by a block's kind, `agent(claude)`, or by a member.
     let agent = |kind: &str| {
-        ["agent(", "Agent", "Session", "Error", "session("].map(|u| format!("{kind}.{u}"))
+        let mut uses = vec![format!("agent({kind})")];
+        uses.extend(
+            ["agent(", "Agent", "Session", "Error", "session("].map(|u| format!("{kind}.{u}")),
+        );
+        uses
     };
     let packages: [(&str, Vec<String>); 14] = [
         ("afkd", vec!["afkd.".into()]),
@@ -368,8 +373,8 @@ pub(crate) fn std_imports(src: &str) -> String {
             "svc:webhook",
             vec!["service(webhook)".into(), "webhook.Request".into()],
         ),
-        ("ai:claude", agent("claude").to_vec()),
-        ("ai:codex", agent("codex").to_vec()),
+        ("ai:claude", agent("claude")),
+        ("ai:codex", agent("codex")),
     ];
     let imports: Vec<String> = packages
         .iter()
@@ -1638,7 +1643,7 @@ source = "https://github.com/example/afkd-notes"
 pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     (
         "agents.afk",
-        "import \"ai:claude\"\n\nscribe :: claude.agent(\n  timeout=5m,\n  model=\"haiku\",\n)\n",
+        "import \"ai:claude\"\n\nscribe :: agent(claude) {\n  timeout 5m\n  model   \"haiku\"\n}\n",
     ),
     (
         "services.afk",

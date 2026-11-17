@@ -10,13 +10,12 @@ import "svc:manual"
 import "ai:claude"
 import "@test/kanban"
 
-writer :: claude.agent(
-  ~model="opus — 作家", // error: a named argument takes no ~ // hint: write model="opus — 作家"
-  timeout=30s,
-)
-
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
+    writer :: claude.agent(
+      ~model="opus — 作家", // error: a named argument takes no ~ // hint: write model="opus — 作家"
+      timeout=30s,
+    )
     _ = sh("make test", ~timeout=5m) // error: a named argument takes no ~ // hint: write timeout=5m
     _ = sh("make lint", ~timeout=( // error: a named argument takes no ~ // hint: write timeout=…
       5m

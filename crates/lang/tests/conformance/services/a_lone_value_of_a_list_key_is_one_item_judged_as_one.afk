@@ -14,10 +14,10 @@ loose :: sandbox {
   read_only "./相対" // error: read_only takes an absolute path, not "./相対" // hint: start it with /; a relative path, "." included, is an error here
 }
 
-coder :: claude.agent(
-  skills=[ "missing-日本" ], // warning: skill "missing-日本" is not provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
-  allow=[ "Bash" ],
-)
+coder :: agent(claude) {
+  skills "missing-日本" // warning: skill "missing-日本" is not provided by an installed plugin // note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+  allow  "Bash"
+}
 
 docs :: service(fswatch) {
   paths  DOC_PATHS

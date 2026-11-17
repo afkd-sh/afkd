@@ -337,7 +337,7 @@ import "ai:claude"
 import "std:git"
 import "@afkd/trello"
 
-reviewer :: claude.agent(model="opus")
+reviewer :: agent(claude) { model "opus" }
 
 main :: proc(args: list[str]) {
   if len(args) == 0 { fail("usage: do_something.afk <branch>") }
@@ -361,11 +361,12 @@ queues, services, triggers, plugins, the daemon and validation, each with comple
 
 ## 4. Agents
 
-An **agent** is a named, pre-tuned worker with a deadline, made by a call that names its
-kind — `claude` and `codex` are compiled in, each imported from its agent package,
-`import "ai:claude"`, and a plugin can add more (§9) — whose named arguments are its
-settings: `reviewer :: claude.agent(model="opus", effort=.high)`. A word is written as an
-enum's member, `.high`, and a list as a list, `allow=[ "Bash", "Read" ]`.
+An **agent** is a named, pre-tuned worker with a deadline, declared as a block that names
+its kind — `claude` and `codex` are compiled in, each imported from its agent package,
+`import "ai:claude"`, and a plugin can add more (§9) — whose lines are its settings:
+`reviewer :: agent(claude) { model "opus"; effort high }`. In a proc's block it may also be
+made by a call, `claude.agent(model="opus", effort=.high)`, where a word is written as an
+enum's member, `.high`, and a list as a list, `allow=[ "Bash", "Read" ]`; a local always is.
 
 | Argument          | Kinds         | Value                                     | Default      |
 |-------------------|---------------|-------------------------------------------|--------------|
@@ -493,17 +494,22 @@ import "ai:claude"
 import "ai:codex"
 import "svc:daily"
 
-reviewer :: claude.agent(
-  timeout=15m,
-  model="opus",
-  effort=.high,
-  permission_mode=.dont_ask,
-  skills=[ "code/review" ],
-  allow=[ "Read", "Bash(git diff *)" ],
-  deny=[ "Bash(git push *)", "Bash(git commit *)" ],
-)
+reviewer :: agent(claude) {
+  timeout         15m
+  model           "opus"
+  effort          high
+  permission_mode dont_ask
+  skills          "code/review"
+  allow           "Read", "Bash(git diff *)"
+  deny            "Bash(git push *)", "Bash(git commit *)"
+}
 
-nightly_codex :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high, session=.shared)
+nightly_codex :: agent(codex) {
+  timeout 20m
+  model   "gpt-5.1-codex"
+  effort  high
+  session shared
+}
 
 nightly_review :: service(daily) {
   at "02:00"
@@ -634,7 +640,10 @@ offline :: sandbox {
   read_only REPO
 }
 
-fixer :: claude.agent(model="opus", effort=.high)
+fixer :: agent(claude) {
+  model  "opus"
+  effort high
+}
 
 fix_flaky :: service(interval) {
   every 2h
@@ -922,7 +931,7 @@ repo_jail :: sandbox {
 
 heavy :: queue { capacity 2 }
 
-architect :: claude.agent(model="opus")
+architect :: agent(claude) { model "opus" }
 
 Target :: enum { staging, production }
 
@@ -1197,7 +1206,11 @@ import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 
-coder :: claude.agent(timeout=2h, model="opus", session=.per_item)
+coder :: agent(claude) {
+  timeout 2h
+  model   "opus"
+  session per_item
+}
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
@@ -1556,21 +1569,21 @@ repo_only :: sandbox {
   env        "HOME", "PATH"
 }
 
-builder :: claude.agent(
-  timeout=45m,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  skills=[ "@afkd/telegram/telegram" ],
-)
+builder :: agent(claude) {
+  timeout         45m
+  model           "opus"
+  effort          high
+  permission_mode bypass_permissions
+  skills          "@afkd/telegram/telegram"
+}
 
-critic :: claude.agent(
-  timeout=20m,
-  model="opus",
-  effort=.max,
-  permission_mode=.bypass_permissions,
-  deny=[ "Edit", "Write" ] + GIT_WRITES,
-)
+critic :: agent(claude) {
+  timeout         20m
+  model           "opus"
+  effort          max
+  permission_mode bypass_permissions
+  deny            [ "Edit", "Write" ] + GIT_WRITES
+}
 ```
 
 <!-- validate: file selfdev/pipeline.afk -->

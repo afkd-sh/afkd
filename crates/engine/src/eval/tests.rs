@@ -388,9 +388,9 @@ fn service(body: &str, rest: &str) -> String {
         ("std:str", &["str."]),
         ("std:rnd", &["rnd."]),
         ("std:fn", &["fn."]),
-        ("ai:claude", &["claude."]),
-        ("ai:codex", &["codex."]),
-        ("ai:quill", &["quill."]),
+        ("ai:claude", &["claude.", "agent(claude)"]),
+        ("ai:codex", &["codex.", "agent(codex)"]),
+        ("ai:quill", &["quill.", "agent(quill)"]),
     ] {
         if uses.iter().any(|u| body.contains(u) || rest.contains(u)) {
             imports.push(path);
@@ -1203,7 +1203,7 @@ bounded :: proc() -> str {
   }
 }
 
-fixer :: claude.agent(tools=[ file_row, refuse, fn.partial(say, card="c-1 — 日本"), slow, bounded ])
+fixer :: agent(claude) { tools file_row, refuse, fn.partial(say, card="c-1 — 日本"), slow, bounded }
 "#;
 
 impl Harness {
@@ -1239,7 +1239,7 @@ say :: proc(card: str, word: str) {
   $ echo #{card} #{word}
 }
 
-fixer :: claude.agent(model="sonnet")
+fixer :: agent(claude) { model "sonnet" }
 "#;
 
 #[test]
@@ -1577,10 +1577,10 @@ jail :: sandbox {
   read_only [ "/usr" ]
 }
 
-locator :: claude.agent(tools=[ locate ])
-waiter :: claude.agent(timeout=1s, tools=[ hold ])
-refuser :: claude.agent(tools=[ refuse ])
-checker :: claude.agent(tools=[ lint ])
+locator :: agent(claude) { tools locate }
+waiter :: agent(claude) { timeout 1s; tools hold }
+refuser :: agent(claude) { tools refuse }
+checker :: agent(claude) { tools lint }
 "#;
 
 #[test]
@@ -1734,7 +1734,7 @@ queued :: proc() -> str {
   "built"
 }
 
-builder :: claude.agent(tools=[ queued ])
+builder :: agent(claude) { tools queued }
 "#;
 
 #[test]
@@ -1912,7 +1912,7 @@ fn a_call_cancelled_while_it_runs_is_terminated_and_unanswered() {
   .ok(v) => $ echo #{v}
   .err(e) => fail(e.message)
 }"#,
-        &format!("{SERVED}\nholder :: claude.agent(tools=[ hold, locate ])\n"),
+        &format!("{SERVED}\nholder :: agent(claude) {{ tools hold, locate }}\n"),
     );
     let mut script = calling("hold", &serde_json::json!({}));
     script.extend([
@@ -4735,7 +4735,7 @@ fn self_outside_a_service_run_faults() {
 
 /// A claude agent and a codex one, beside `site`.
 const AGENTS: &str =
-    "\nbuilder :: claude.agent(\n  timeout=20m,\n)\n\nreviewer :: codex.agent(\n  timeout=5m,\n)\n";
+    "\nbuilder :: agent(claude) {\n  timeout 20m\n}\n\nreviewer :: agent(codex) {\n  timeout 5m\n}\n";
 
 /// A finished run reporting `turns`, `cost`, its final `text` and `session`.
 fn finished(
@@ -4853,7 +4853,7 @@ fn a_sends_value_is_its_final_message_and_its_span_the_agents_duration() {
 
 /// A typed agent (§9.3): a struct of each JSON type there is, a map keyed by wide text,
 /// an optional field, and a list of the struct as the reply.
-const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: str, level: Level, lines: map[str, int], note: str? }\n\nfinder :: claude.agent[list[Bad_File]](\n  timeout=20m,\n)\n";
+const FINDER: &str = "\nLevel :: enum { low, high }\n\nBad_File :: struct { path: str, level: Level, lines: map[str, int], note: str? }\n\nfinder :: agent(claude) -> list[Bad_File] {\n  timeout 20m\n}\n";
 
 #[test]
 fn a_typed_reply_reads_as_the_agents_type() {
@@ -4888,7 +4888,7 @@ fn a_typed_reply_reads_as_the_agents_type() {
 fn a_local_typed_agent_replies_with_its_type() {
     // A typed agent declared inside the slot is hoisted with its reply's shape.
     let h = Harness::new(
-        "counter :: codex.agent[map[str, int]](\n  timeout=5m,\n)\nr := counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
+        "counter :: agent(codex) -> map[str, int] {\n  timeout 5m\n}\nr := counter(\"count the files — 日本\")\nm := r ?? {}\n$ echo #{m[\"日本\"] ?? 0} #{len(m)}",
         "",
     );
     h.worker.push(finished(
@@ -5087,7 +5087,7 @@ fn a_failed_send_reaches_err_with_its_message() {
 
 /// Typed agents (§9.3) whose replies are enums with members that carry values (§5.2): a
 /// list, a string, several values, and a struct.
-const VERDICTS: &str = "\nVerdict :: enum { approve, change(list[str]), reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { queued, running(int), failed(str, int), done(Ran) }\n\nreviewer :: claude.agent[Verdict](\n  timeout=20m,\n)\n\nbuilder :: codex.agent[Build](\n  timeout=20m,\n)\n";
+const VERDICTS: &str = "\nVerdict :: enum { approve, change(list[str]), reject(str) }\n\nRan :: struct { sha: str, took: int }\n\nBuild :: enum { queued, running(int), failed(str, int), done(Ran) }\n\nreviewer :: agent(claude) -> Verdict {\n  timeout 20m\n}\n\nbuilder :: agent(codex) -> Build {\n  timeout 20m\n}\n";
 
 #[test]
 fn a_typed_reply_decodes_into_the_member_it_names() {
@@ -5226,7 +5226,7 @@ fn session_fresh_per_item_and_shared_key_by_service_and_agent() {
         "on_run proc(run: afkd.Run, card: kanban.Card)",
         1,
     )
-        + "\ncold :: claude.agent(\n  session=.fresh,\n)\n\ngroomer :: claude.agent(\n  session=.per_item,\n)\n\nkeeper :: codex.agent(\n  session=.shared,\n)\n";
+        + "\ncold :: agent(claude) {\n  session fresh\n}\n\ngroomer :: agent(claude) {\n  session per_item\n}\n\nkeeper :: agent(codex) {\n  session shared\n}\n";
     let h = Harness::files(&[("daemon.afk", &src)]);
     let session = |name: &str| {
         let agent = h.config.agents.iter().find(|a| a.name == name).unwrap();
@@ -5269,7 +5269,7 @@ fn session_fresh_per_item_and_shared_key_by_service_and_agent() {
 
 /// The claude agent `coder` and the codex agent `reviewer`, beside `site`.
 const CODERS: &str =
-    "\ncoder :: claude.agent(timeout=20m)\n\nreviewer :: codex.agent(timeout=5m)\n";
+    "\ncoder :: agent(claude) { timeout 20m }\n\nreviewer :: agent(codex) { timeout 5m }\n";
 
 /// The session key each task the worker was handed carried, in order.
 fn session_keys(h: &Harness) -> Vec<Option<String>> {
@@ -5294,9 +5294,9 @@ fn a_session_continues_its_conversation_and_a_plain_send_is_unaffected() {
 import "ai:claude"
 import "@test/kanban"
 
-coder :: claude.agent(
-  model="opus",
-)
+coder :: agent(claude) {
+  model "opus"
+}
 
 site :: service(kanban) {
   on_claim proc(card: kanban.Card) {
@@ -5446,7 +5446,7 @@ fn an_empty_session_key_fails_the_run() {
 fn a_session_opens_for_any_declared_kind_that_has_one() {
     let h = Harness::new(
         "chat := quill.session(scribe, key=\"notes — メモ ✓\")\nchat(\"one\")\nchat(\"two\")\nfresh := quill.session(scribe)\nfresh(\"three\")\nlocal := quill.agent(timeout=1m)\nquill.session(local)(\"four\")\nscribe(\"five\")",
-        "\nscribe :: quill.agent(timeout=5m)\n",
+        "\nscribe :: agent(quill) { timeout 5m }\n",
     );
     for _ in 0..5 {
         h.worker.push(RunOutcome::finished());
@@ -5476,7 +5476,7 @@ fn a_session_opens_for_any_declared_kind_that_has_one() {
 
     let h = Harness::new(
         "key := \"\"\nnotes := quill.session(scribe, key=key)\nnotes(\"never sent\")",
-        "\nscribe :: quill.agent(timeout=5m)\n",
+        "\nscribe :: agent(quill) { timeout 5m }\n",
     );
     assert_eq!(
         h.run(),
@@ -5496,7 +5496,7 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
     // conversation.
     let h = Harness::new(
         "a := claude.session(coder)\ncopy := a\nb := claude.session(coder)\nk1 := claude.session(coder, key=\"notes\")\nk2 := claude.session(coder, key=\"notes\")\nother := claude.session(critic, key=\"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}\nby_name := { first: a }\npair := Pair{ chat: a, label: \"naïve — 素朴\" }\na(\"one\")\n(by_name[\"first\"] ?? a)(\"two\")\npair.chat(\"three\")\n$ echo #{pair.chat == a} #{pair.label}",
-        &format!("{CODERS}\ncritic :: claude.agent(timeout=5m)\n\nPair :: struct {{\n  chat: claude.Session,\n  label: str,\n}}\n"),
+        &format!("{CODERS}\ncritic :: agent(claude) {{ timeout 5m }}\n\nPair :: struct {{\n  chat: claude.Session,\n  label: str,\n}}\n"),
     );
     for _ in 0..3 {
         h.worker.push(RunOutcome::finished());
@@ -5614,7 +5614,7 @@ fn a_local_agent_whose_allow_rule_refuses_nothing_fails_the_run_when_it_is_made(
 
 /// The claude agent `coder` and the codex agent `reviewer` with a model and an effort each,
 /// and `ask`, which calls an agent it is passed with settings of its own, then without.
-const TUNED: &str = "\ncoder :: claude.agent(model=\"sonnet\", effort=.medium, timeout=20m)\n\nreviewer :: codex.agent(model=\"gpt-5.1-codex\", effort=.low)\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\", model=\"claude-opus-5 — 日本 ✓\", effort=.max)\n  a(\"again\")\n}\n";
+const TUNED: &str = "\ncoder :: agent(claude) { model \"sonnet\"; effort medium; timeout 20m }\n\nreviewer :: agent(codex) { model \"gpt-5.1-codex\"; effort low }\n\nask :: proc(a: claude.Agent) {\n  a(\"through a parameter\", model=\"claude-opus-5 — 日本 ✓\", effort=.max)\n  a(\"again\")\n}\n";
 
 #[test]
 fn a_call_sets_its_own_model_and_effort_for_that_call_alone() {
@@ -5723,7 +5723,7 @@ fn sends_on_one_conversation_run_one_at_a_time() {
     // Two sends on one conversation take turns, even from `parallel` branches: on one session
     // value, and on two handles opened on one key. (A third handle, the same key for
     // another agent, is another conversation.)
-    let critic = format!("{CODERS}\ncritic :: claude.agent(timeout=5m)\n");
+    let critic = format!("{CODERS}\ncritic :: agent(claude) {{ timeout 5m }}\n");
     let rows = [
         "chat := claude.session(coder)\nparallel {\n  chat(\"a ✓\")\n  chat(\"b ✓\")\n}",
         "x := claude.session(coder, key=\"notes\")\ny := claude.session(coder, key=\"notes\")\nz := claude.session(critic, key=\"notes\")\nparallel {\n  x(\"a\")\n  y(\"b\")\n}",
@@ -5917,11 +5917,11 @@ fn a_local_agent_sums_its_own_sends() {
 
 /// `site` running `body` beside a `@test/kanban` scorer agent.
 fn scorer_program(body: &str) -> String {
-    service(body, "\nscorer :: kanban.scorer_agent(\n  timeout=5m,\n)\n").replacen(
-        '\n',
-        "\n\nimport \"@test/kanban\"\n",
-        1,
+    service(
+        body,
+        "\nscorer :: agent(kanban.scorer) {\n  timeout 5m\n}\n",
     )
+    .replacen('\n', "\n\nimport \"@test/kanban\"\n", 1)
 }
 
 /// `@test/kanban`'s scorer fields, each at its zero.
@@ -7946,7 +7946,7 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 /// sandbox.
 const NAMED_WITHIN: [&str; 2] = [
     "afkd.start(\"builder\")\nother := \"ops/builder\"\nafkd.stop(other)\nafkd.set_capacity(\"heavy\", 3)\nn := afkd.get_capacity(\"heavy\") ?? -1\nr := afkd.reset_capacity(\"heavy\")\nwith queue(heavy) {\n  helper()\n}\nafkd.restart(self)\n$ echo #{n} #{worked(r)}",
-    "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nheavy :: queue {\n  capacity 2\n}\n\nstrict :: sandbox {\n  network []\n}\n\nreviewer :: claude.agent(\n  timeout=5m,\n)\n\nhelper :: proc() {\n  with sandbox(strict) {\n    _ = reviewer(\"レビュー — 見直し\")\n  }\n}\n",
+    "\nbuilder :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n\nheavy :: queue {\n  capacity 2\n}\n\nstrict :: sandbox {\n  network []\n}\n\nreviewer :: agent(claude) {\n  timeout 5m\n}\n\nhelper :: proc() {\n  with sandbox(strict) {\n    _ = reviewer(\"レビュー — 見直し\")\n  }\n}\n",
 ];
 
 /// Runs `h`'s service `service` with a control handle: its signal, and every control request

@@ -5,8 +5,8 @@
 // list item's, each `T?` where it may be nil.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
-writer :: claude.agent()
-reviewer :: codex.agent()
+writer :: agent(claude)
+reviewer :: agent(codex)
 
 Failures :: struct {
   build: afkd.Process_Error?,

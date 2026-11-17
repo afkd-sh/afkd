@@ -283,13 +283,13 @@ fn main(rest: &str) -> String {
 fn none_is_no_settings_word_and_password_nil_stays() {
     // lang-v2 §9.4, §10.1, §17.1: `nil` is the one spelling of an absent value, so a sandbox
     // with no network is an empty list, an agent that starts a new conversation every send
-    // is `session=.fresh`, and a written `none` for either is an error whose hint names the
-    // word or member to write. `password nil` stays valid.
+    // is `session fresh`, and a written `none` for either is an error whose hint names the
+    // word to write. `password nil` stays valid.
     let config = |network: &str, session: &str| {
         let jail = format!(
             "jail :: sandbox {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n"
         );
-        let cold = format!("cold :: claude.agent(model=\"opus\", session=.{session})\n");
+        let cold = format!("cold :: agent(claude) {{ model \"opus\"; session {session} }}\n");
         let notes = service(
             "notes",
             "manual",
@@ -308,8 +308,9 @@ fn none_is_no_settings_word_and_password_nil_stays() {
         "error: network has no value \"none\"",
         "hint: nothing to reach is written network []",
         "note: network takes a list of name:port entries",
-        "error: enum { fresh, per_item, shared } has no member \"none\"",
-        "hint: its members are .fresh, .per_item and .shared",
+        "error: session has no value \"none\"",
+        "hint: write session fresh",
+        "note: session takes fresh, per_item or shared",
     ] {
         assert!(stderr.contains(line), "{line}:\n{stderr}");
     }
@@ -848,14 +849,14 @@ fn a_bad_effort_or_permission_mode_still_fails() {
     // What keeps a config from running stays an error while warnings leave `validate`: an
     // `effort` or a `permission_mode` the claude CLI refuses fails at its value.
     for (setting, refusal) in [
+        ("effort ludicrous", "effort has no value \"ludicrous\""),
         (
-            "effort=.ludicrous",
-            "claude.Effort has no member \"ludicrous\"",
+            "permission_mode yolo",
+            "permission_mode has no value \"yolo\"",
         ),
-        ("permission_mode=.yolo", "has no member \"yolo\""),
     ] {
         let dir = dir_with_config(&main(&format!(
-            "critic :: claude.agent(model=\"sonnet\", {setting})\n\n{}",
+            "critic :: agent(claude) {{ model \"sonnet\"; {setting} }}\n\n{}",
             service(
                 "review",
                 "manual",
@@ -886,13 +887,13 @@ fn a_positional_setting_is_hinted_by_the_setting_of_its_type() {
     // positional one to `claude.agent`, is the error of the first setting that takes its
     // type, so a string names `model` and a duration `timeout`. A list no setting takes
     // counts the positional parameters, and its hint lists the settings and writes no fix.
-    let reviewer = "reviewer :: claude.agent(model=\"sonnet\")\n\
-                    fast :: claude.agent(\"opus\")\n";
+    let reviewer = "reviewer :: agent(claude) { model \"sonnet\" }\n";
     let review = service(
         "review",
         "manual",
         "",
-        "    _ = reviewer(\"review the diff — 差分 ✓\", \"opus\")\n    \
+        "    fast :: claude.agent(\"opus\")\n    \
+         _ = reviewer(\"review the diff — 差分 ✓\", \"opus\")\n    \
          _ = reviewer(\"review the diff — 差分 ✓\", 5m)\n    \
          _ = reviewer(\"review the diff — 差分 ✓\", [ 1 ])\n",
     );
@@ -927,14 +928,14 @@ fn a_positional_empty_collection_is_hinted_by_the_setting_of_its_kind() {
     // `claude.agent([ ])` names `skills` and adds no error for the literal's type. When no
     // setting takes one, the error counts the positional parameters, and its hint lists the
     // settings and writes no fix.
-    let decls = "reviewer :: claude.agent(model=\"sonnet\")\n\
-                 listed :: claude.agent([ ])\n\
+    let decls = "reviewer :: agent(claude) { model \"sonnet\" }\n\
                  ping :: proc(~at := 0) { }\n";
     let review = service(
         "review",
         "manual",
         "",
-        "    ping([ ])\n    \
+        "    listed :: claude.agent([ ])\n    \
+         ping([ ])\n    \
          ping({ })\n    \
          _ = reviewer(\"review the diff — 差分 ✓\", [ ])\n",
     );
@@ -1130,8 +1131,8 @@ fn a_chain_of_8000_type_aliases_is_one_error_not_a_crash() {
 fn a_setting_takes_codes_spelling_and_code_keeps_its_own() {
     // A setting takes a word as code writes it beside its own spelling, `.high` for `high`,
     // and an enum field of a schema takes a member in full or a constant of it (lang-v2 §5.2);
-    // code keeps its own, so a bare word for an agent's `effort` is still an unknown name
-    // hinted with its dot.
+    // code keeps its own, so a bare word for `effort` in the call that makes an agent is still
+    // an unknown name hinted with its dot.
     let lane = "heavy :: queue { capacity 2 }\n";
     let ship = service(
         "ship",
@@ -1156,14 +1157,12 @@ fn a_setting_takes_codes_spelling_and_code_keeps_its_own() {
         "{stderr}"
     );
 
-    let dir = dir_with_config(&main(&format!(
-        "critic :: claude.agent(model=\"sonnet\", effort=high)\n\n{}",
-        service(
-            "review",
-            "manual",
-            "",
-            "    _ = critic(\"レビュー — review ✓\")\n"
-        )
+    let dir = dir_with_config(&main(&service(
+        "review",
+        "manual",
+        "",
+        "    critic :: claude.agent(model=\"sonnet\", effort=high)\n    \
+         _ = critic(\"レビュー — review ✓\")\n",
     )));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "{stdout}{stderr}");

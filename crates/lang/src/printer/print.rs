@@ -520,12 +520,14 @@ impl<'s> Printer<'s> {
         let name = Doc::text(decl_name);
         match &decl.value {
             DeclValue::Const(value) => self.constant(name, value),
-            // An agent prints as the call that makes it (§9.1).
+            // An agent made by a call prints as that call (§9.1).
             DeclValue::Def(def) if def.call.is_some() => {
                 self.constant(name, def.call.as_deref().expect("matched above"))
             }
             DeclValue::Def(def) => {
-                let mut docs = vec![name, Doc::text(" :: "), Doc::text(def.kind.as_str())];
+                // A block written as a local's value keeps its `:=`, which the checker refuses.
+                let colon = if def.colon_eq { " := " } else { " :: " };
+                let mut docs = vec![name, Doc::text(colon), Doc::text(def.kind.as_str())];
                 if let Some(arg) = &def.arg {
                     docs.push(Doc::text(format!("({})", qname(arg))));
                 }

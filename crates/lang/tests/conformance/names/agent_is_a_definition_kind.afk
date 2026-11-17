@@ -1,0 +1,25 @@
+// case: fail
+// spec: 2.5, 4.2
+// `agent` is a definition kind, `agent(claude) { … }`, so it is a reserved word: no
+// parameter, local, loop variable, proc or constant may take the name. A field may, and a
+// member after a `.` is no declared name, so `job.agent` and `claude.agent(…)` read as ever.
+import "ai:claude"
+
+Job :: struct { agent: str, prompt: str }
+
+ask :: proc(agent: claude.Agent, job: Job) -> str { // error: "agent" is a reserved word and cannot be a name // hint: pick another name
+  "#{job.agent}: #{job.prompt}"
+}
+
+tally :: proc() -> int {
+  agent := 3 // error: "agent" is a reserved word and cannot be a name // hint: pick another name
+  for agent in [ 1 ] { } // error: "agent" is a reserved word and cannot be a name // hint: pick another name
+  1
+}
+
+agent :: proc() { } // error: "agent" is a reserved word and cannot be a name // hint: pick another name
+
+go :: proc(job: Job) -> str {
+  writer := claude.agent(model="haiku")
+  writer("#{job.agent}: #{job.prompt} — 日本") ?? ""
+}

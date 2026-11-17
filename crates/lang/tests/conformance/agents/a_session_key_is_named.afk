@@ -4,7 +4,7 @@
 // every named-only parameter gives.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
-coder :: claude.agent(model="opus")
+coder :: agent(claude) { model "opus" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

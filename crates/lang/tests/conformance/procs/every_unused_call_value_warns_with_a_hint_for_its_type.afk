@@ -8,7 +8,7 @@
 import "afkd"; import "std:fs"; import "std:git"; import "std:time"; import "ai:claude"
 import "@test/kanban"
 
-critic :: claude.agent(model="opus")
+critic :: agent(claude) { model "opus" }
 
 is_ready :: proc() -> bool { true }
 notify :: proc(msg: str) {

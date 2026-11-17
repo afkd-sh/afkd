@@ -738,7 +738,7 @@ fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
     let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: afkd.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n";
     assert!(Frame::new(Shape::Decl, block, support::agents())
         .text
-        .contains("coder :: claude.agent()"));
+        .contains("coder :: agent(claude)"));
     assert_eq!(
         format_block(Shape::Decl, block, support::agents()).unwrap(),
         "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run proc(run: afkd.Run) {\n    coder(\"Tidy the inbox — ünïcode and all\")\n  }\n}\n"
@@ -752,7 +752,7 @@ fn a_settings_block_goes_through_the_settings_printer() {
         format_block(Shape::Companion, companion, support::agents()).unwrap(),
         "port 8080        // the dashboard\nbind \"127.0.0.1\" // loopback ✓\n"
     );
-    let package_only = "coder :: claude.agent(timeout=1h)\n";
+    let package_only = "coder :: agent(claude) { timeout 1h }\n";
     assert!(matches!(
         format_block(Shape::Companion, package_only, support::agents()),
         Err(FormatError::Syntax(_))
@@ -850,7 +850,7 @@ fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
             "out := $ echo #{reviewer(\"p\")} → 本番\n",
             support::agents()
         ),
-        "reviewer :: claude.agent()\n"
+        "reviewer :: agent(claude)\n"
     );
     // A `$` anywhere takes the rest of its line raw, as the lexer reads it, so nothing
     // after it is framed.
@@ -874,7 +874,7 @@ fn a_called_name_nothing_declares_is_framed_as_an_agent() {
                  tidy :: proc() {\n  $ echo done\n}\n";
     assert_eq!(
         frame_definitions(steps, support::agents()),
-        "planner :: claude.agent()\nbox :: sandbox { network [] }\ngpu :: queue\n"
+        "planner :: agent(claude)\nbox :: sandbox { network [] }\ngpu :: queue\n"
     );
     let bound = "ask :: proc(a: claude.Agent) {\n  r := a(\"p\")\n  for b in [a] {\n    \
                  _ = b(r.value ?? \"\")\n  }\n  c := a\n  _ = c(\"again\")\n}\n";
@@ -892,6 +892,6 @@ fn a_proc_declared_with_type_parameters_is_framed_as_nothing() {
     assert_eq!(frame_definitions(steps, support::agents()), "");
     assert_eq!(
         frame_definitions("broken[T :: 3\n_ = broken(1)\n", support::agents()),
-        "broken :: claude.agent()\n"
+        "broken :: agent(claude)\n"
     );
 }

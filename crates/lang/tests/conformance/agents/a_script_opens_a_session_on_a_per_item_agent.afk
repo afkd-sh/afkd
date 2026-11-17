@@ -6,9 +6,9 @@
 import "ai:claude"
 import "std:io"
 
-coder :: claude.agent(
-  session=.per_item,
-)
+coder :: agent(claude) {
+  session per_item
+}
 
 main :: proc(args: list[str]) {
   s := claude.session(coder)

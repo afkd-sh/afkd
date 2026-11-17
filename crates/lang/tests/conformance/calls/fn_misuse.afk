@@ -26,7 +26,7 @@ labels :: proc(c: Card) -> list[str] { c.labels }
 size :: proc(s: str) -> int { len(s) }
 add :: proc(a: int, b: int) -> int { a + b }
 
-coder :: claude.agent()
+coder :: agent(claude)
 
 misuse :: service(manual) {
   on_run proc(run: afkd.Run) {

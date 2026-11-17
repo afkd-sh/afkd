@@ -31,7 +31,7 @@ helper :: proc(x: int) -> int {
   x
 }
 
-bot :: claude.agent(tools=[ first ]) // error: a tool's proc takes no type parameters, and first has T // hint: declare a proc with its types written out that calls first
+bot :: agent(claude) { tools first } // error: a tool's proc takes no type parameters, and first has T // hint: declare a proc with its types written out that calls first
 
 keep[T] :: proc(x: T) -> list[T] {
   Box :: struct { item: T } // error: type parameter "T" of keep cannot be read in a local definition // hint: a local definition captures nothing: write the type out in its place

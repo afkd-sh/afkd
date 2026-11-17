@@ -12,20 +12,20 @@ Bad_File :: struct { path: str, reason: str, level: Level, lines: map[str, int] 
 Report :: struct { files: list[Bad_File], note: str? }
 Tree :: struct { name: str, kids: list[Tree] }
 
-plain :: claude.agent(model="sonnet")
-writer :: claude.agent[str](model="sonnet")
-count :: codex.agent[int](model="gpt-5.1-codex")
-ratio :: claude.agent[float]()
-yes :: codex.agent[bool]()
-grader :: claude.agent[Level]()
-one :: claude.agent[(Bad_File)]()
-finder :: claude.agent[list[Bad_File]](
-  model="sonnet",
-)
-counts :: codex.agent[map[str, int]]()
-reporter :: claude.agent[Report?]()
-mapper :: codex.agent[Tree]()
-deep :: claude.agent[map[str, list[Bad_File?]]]()
+plain :: agent(claude) { model "sonnet" }
+writer :: agent(claude) -> str { model "sonnet" }
+count :: agent(codex) -> int { model "gpt-5.1-codex" }
+ratio :: agent(claude) -> float
+yes :: agent(codex) -> bool
+grader :: agent(claude) -> Level
+one :: agent(claude) -> (Bad_File)
+finder :: agent(claude) -> list[Bad_File] {
+  model "sonnet"
+}
+counts :: agent(codex) -> map[str, int]
+reporter :: agent(claude) -> Report?
+mapper :: agent(codex) -> Tree
+deep :: agent(claude) -> map[str, list[Bad_File?]]
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

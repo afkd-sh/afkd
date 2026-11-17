@@ -339,10 +339,10 @@ mod tests {
     fn an_agent_only_opened_a_session_with_is_reached_but_not_used() {
         let config = load_src(&format!(
             "{}; import \"ai:claude\"\n\n\
-             opened :: claude.agent(model=\"haiku\")\n\
-             sent :: claude.agent(model=\"haiku\")\n\
-             passed :: claude.agent(model=\"haiku\")\n\
-             picked :: claude.agent(model=\"haiku\")\n\n\
+             opened :: agent(claude) {{ model \"haiku\" }}\n\
+             sent :: agent(claude) {{ model \"haiku\" }}\n\
+             passed :: agent(claude) {{ model \"haiku\" }}\n\
+             picked :: agent(claude) {{ model \"haiku\" }}\n\n\
              relay :: proc(a: claude.Agent) {{\n  _ = a(\"relay «this» — 日本\")\n}}\n\n\
              pick :: proc(a: claude.Agent) -> claude.Agent {{\n  return a\n}}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
@@ -423,7 +423,7 @@ mod tests {
              /// Says a word.\n/// @param word The word.\n\
              say :: proc(card: str, word: str) {{\n  io.println(card + word)\n}}\n\n\
              unused :: proc() {{\n  io.println(\"never\")\n}}\n\n\
-             coder :: claude.agent(tools=[ lint ])\n\n\
+             coder :: agent(claude) {{ tools lint }}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \
              on_run proc(run: afkd.Run) {{\n    \
              _ = coder(\"one line\")\n    \
@@ -443,7 +443,7 @@ mod tests {
     fn a_proc_a_call_sets_a_setting_with_is_reached() {
         let config = load_src(&format!(
             "{}; import \"ai:claude\"\n\n\
-             coder :: claude.agent(model=\"haiku\")\n\n\
+             coder :: agent(claude) {{ model \"haiku\" }}\n\n\
              pick :: proc() -> str {{\n  return \"claude-sonnet-5 — 日本\"\n}}\n\n\
              slow :: proc() -> duration {{\n  return 2h\n}}\n\n\
              nightly :: service(interval) {{\n  every 1h\n  \

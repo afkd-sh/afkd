@@ -13,8 +13,9 @@ use std::sync::Arc;
 use crate::agent::AgentDecl;
 use crate::ast::{
     self, kind_spelled, kind_written, AgentCallee, AssignOp, Block, Body, DeclValue, DefKind,
-    Definition, Else, Expr, ExprKind, ForIter, ForStmt, Ident, IfStmt, Item, MatchStmt, Member,
-    ParallelBody, QName, SettingValue, ShellLine, Stmt, StmtKind, StrLit, StrPart, TypeKind,
+    Definition, Else, Expr, ExprKind, ForIter, ForStmt, Ident, IfStmt, Item, KindForm, MatchStmt,
+    Member, ParallelBody, QName, SettingValue, ShellLine, Stmt, StmtKind, StrLit, StrPart,
+    TypeKind,
 };
 use crate::collection::{self, PackageRef, StdBindings, StdFix, StdFixKey, StdType};
 use crate::consts::{LoadSite, Memo, ReadBudget, Size, Value};
@@ -64,7 +65,7 @@ pub(crate) const LITERALS: [&str; 2] = ["true", "false"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 38] = [
+const RESERVED: [&str; 39] = [
     "package",
     "import",
     "proc",
@@ -85,6 +86,7 @@ const RESERVED: [&str; 38] = [
     "false",
     "nil",
     "self",
+    "agent",
     "sandbox",
     "queue",
     "service",
@@ -555,6 +557,12 @@ enum BodyOf<'p> {
     /// A queue's, a sandbox's or a service's: a call runs at load, and one whose proc reads
     /// the definition back is a cycle.
     Def(&'p ast::Decl),
+    /// An agent's block: each value is known at load, as a call's argument is (§9.1), in a
+    /// block when `local`.
+    Agent { local: bool },
+    /// An agent's block written as a local's value, which the checker refuses: its values
+    /// are read as the code around it reads them.
+    LocalAgent,
     /// The `daemon` block's: a call runs at load.
     Daemon,
     /// A schema instance's, whose values the constant evaluator reads (§5.5).
@@ -1695,7 +1703,7 @@ impl<'p> Resolver<'p, '_> {
             DeclValue::Const(_) => {}
             DeclValue::Def(def) => {
                 if let Some(kind) = &def.arg {
-                    self.check_kind(w.file, def.kind, kind);
+                    self.check_kind(w.file, def.kind, KindForm::of(def), kind);
                 }
                 if let Some(ty) = &def.ret {
                     self.walk_type(w.file, ty, TypeUse::Signature);
@@ -1710,8 +1718,13 @@ impl<'p> Resolver<'p, '_> {
                     self.agent_arg(w.file, local, &arg.value);
                 }
                 w.at = at;
+                let of = match (def.kind, def.colon_eq) {
+                    (DefKind::Agent, false) => BodyOf::Agent { local },
+                    (DefKind::Agent, true) => BodyOf::LocalAgent,
+                    _ => BodyOf::Def(decl),
+                };
                 if let Some(body) = &def.body {
-                    self.walk_body(w, body, Some(def.kind), In::Slot, BodyOf::Def(decl));
+                    self.walk_body(w, body, Some(def.kind), In::Slot, of);
                 }
             }
             DeclValue::Proc(proc) => {
@@ -2213,9 +2226,9 @@ impl<'p> Resolver<'p, '_> {
     ) {
         let site = LoadSite::Setting(match of {
             BodyOf::Def(decl) => Some(decl),
-            BodyOf::Daemon | BodyOf::Instance => None,
+            BodyOf::Agent { .. } | BodyOf::LocalAgent | BodyOf::Daemon | BodyOf::Instance => None,
         });
-        let at_load = !matches!(of, BodyOf::Instance);
+        let at_load = matches!(of, BodyOf::Def(_) | BodyOf::Daemon);
         for setting in &body.settings {
             // A sandbox path list, whose items, a lone one included, may name the run's
             // scratch dir.
@@ -2256,28 +2269,39 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_expr(w, hi, VALUE);
                 }
                 SettingValue::Block(block) => {
-                    w.at = In::Bare;
+                    let at = std::mem::replace(&mut w.at, In::Bare);
                     self.walk_block(w, block);
-                    w.at = In::Load;
+                    w.at = at;
                 }
                 SettingValue::Slot(slot) => {
                     let unit = self.enter_unit("slot");
                     for ty in slot.params.iter().filter_map(|p| p.ty.as_ref()) {
                         self.walk_type(w.file, ty, TypeUse::Signature);
                     }
-                    w.at = slot_at;
+                    let at = std::mem::replace(&mut w.at, slot_at);
                     w.frames.push(Vec::new());
                     for param in slot.params.iter().filter(|p| p.name.name != "_") {
                         self.declare(w, &param.name, Role::Param);
                     }
                     self.walk_block(w, &slot.body);
                     w.frames.pop();
-                    w.at = In::Load;
+                    w.at = at;
                     if unit {
                         self.leave_unit(w.file);
                     }
                 }
                 SettingValue::Body(body) => self.walk_body(w, body, None, slot_at, of),
+            }
+            // An agent's value is a constant's, which makes no call (§4.1).
+            if let BodyOf::Agent { local } = of {
+                match &setting.value {
+                    SettingValue::Expr(value) => self.agent_arg(w.file, local, value),
+                    SettingValue::Jitter { lo, hi, .. } => {
+                        self.agent_arg(w.file, local, lo);
+                        self.agent_arg(w.file, local, hi);
+                    }
+                    SettingValue::Block(_) | SettingValue::Slot(_) | SettingValue::Body(_) => {}
+                }
             }
             // Every name in the value is resolved, so its calls run now.
             if at_load {
@@ -2443,6 +2467,11 @@ impl<'p> Resolver<'p, '_> {
             // Not registered, which is reported.
             return;
         };
+        // An agent's block written as a local's value is refused for its form alone, so it
+        // reads the code's locals as the call to write in its place would.
+        if matches!(&decl.value, DeclValue::Def(def) if def.colon_eq) {
+            return self.walk_decl(w, decl);
+        }
         let frames = std::mem::take(&mut w.frames);
         // A local definition captures nothing (§4.4), so no type parameter of the proc it is
         // in either.
@@ -3462,11 +3491,12 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// Checks the kind of an agent's call, `K.agent(…)`, or a `service(K)` (§4.2, §9.1, §13,
-    /// §16.3): an agent kind of an `ai` package or a service kind of a `svc` one (an
-    /// error when the file does not import it), or a provider plugin this file imports,
-    /// whose kinds the checker looks up in the plugin's schema.
-    fn check_kind(&mut self, file: FileId, def: DefKind, kind: &QName) {
+    /// Checks the kind of an `agent(K)`, an agent's call, `K.agent(…)`, or a `service(K)`
+    /// (§4.2, §9.1, §13, §16.3), named in form `form`: an agent kind of an `ai` package or a
+    /// service kind of a `svc` one (an error when the file does not import it), or a
+    /// provider plugin this file imports, whose kinds the checker looks up in the plugin's
+    /// schema.
+    fn check_kind(&mut self, file: FileId, def: DefKind, form: KindForm, kind: &QName) {
         let first = kind.segments[0].name.as_str();
         let names = &self.names[&file];
         let plugin = names.plugins.contains_key(first);
@@ -3548,12 +3578,12 @@ impl<'p> Resolver<'p, '_> {
         } else if let Some((path, bound)) = renamed {
             diag = diag.hint(format!(
                 "this file imports \"{path}\" as {bound}: write {}",
-                kind_written(def, bound, None)
+                kind_written(def, form, bound, None)
             ));
         } else if let Some(near) = nearest(first, &candidates).filter(|_| !is_compiled) {
             diag = diag.hint(format!(
                 "did you mean \"{}\"?",
-                kind_spelled(def, near, None)
+                kind_spelled(def, form, near, None)
             ));
         } else {
             diag = diag.hint(format!(

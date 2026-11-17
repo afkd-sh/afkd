@@ -171,7 +171,7 @@ fn poll_interval_is_unknown_on_a_claiming_kind_and_every_validates() {
 fn hook_config(hook: &str) -> String {
     format!(
         "import \"afkd\"; import \"ai:claude\"\n\nimport \"@local/linear\"\n\n\
-         coder :: claude.agent()\n\n\
+         coder :: agent(claude)\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
          on_run proc(run: afkd.Run, issue: linear.Issue) {{\n    coder(\"triage #{{issue.key}}\")\n  }}\n\n  \
          on_done proc(run: afkd.Run, issue: linear.Issue, outcome: afkd.Outcome) {{\n    {hook}\n  }}\n}}\n"
@@ -357,8 +357,8 @@ fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
     // and an undeclared member ignored; and a read of a field the manifest does not declare is
     // refused at load.
     let dir = dir_with_config(NEUTRAL);
-    let agent = "reviewer :: echoer.agent(\n  timeout=5m,\n  model=\"fast\",\n  \
-                 max_words=40,\n  strict=true,\n)";
+    let agent = "reviewer :: agent(echoer) {\n  timeout   5m\n  model     \"fast\"\n  \
+                 max_words 40\n  strict    true\n}";
     let config = format!(
         r#"import "afkd"; import "svc:interval"
 

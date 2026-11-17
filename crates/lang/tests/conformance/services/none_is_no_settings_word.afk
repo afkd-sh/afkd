@@ -1,7 +1,7 @@
 // case: fail
 // spec: 9.1, 9.4, 10.1
 // No setting takes none: a sandbox's no network is an empty list, an agent's cold start is
-// .fresh, and the hint names that list or member.
+// fresh, .fresh at a call, and the hint names that list or member.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 jail :: sandbox {
@@ -9,17 +9,16 @@ jail :: sandbox {
   read_write "/srv/リポジトリ"
 }
 
-cold :: claude.agent(
-  model="opus",
-  session=.none, // error: enum { fresh, per_item, shared } has no member "none" // hint: its members are .fresh, .per_item and .shared
-)
-
-dotted :: codex.agent(
-  session=none, // error: unknown name "none" // note: an enum value is written with a leading dot // hint: write one of .fresh, .per_item or .shared
-)
+cold :: agent(claude) {
+  model   "opus"
+  session none // error: session has no value "none" // hint: write session fresh // note: session takes fresh, per_item or shared
+}
 
 develop :: service(manual) {
   on_run proc(run: afkd.Run) {
+    dotted :: codex.agent(
+      session=none, // error: unknown name "none" // note: an enum value is written with a leading dot // hint: write one of .fresh, .per_item or .shared
+    )
     with sandbox(jail) {
       $ make
     }

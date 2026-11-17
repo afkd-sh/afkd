@@ -2828,7 +2828,7 @@ mod tests {
         let agent = |kind: &str, settings: &str| {
             format!(
                 "import \"afkd\"; import \"svc:interval\"; import \"ai:{kind}\"\n\n\
-                 coder :: {kind}.agent({settings})\n\n\
+                 coder :: agent({kind}){settings}\n\n\
                  tick :: service(interval) {{\n  every 1s\n  on_run proc(run: afkd.Run) {{\n    \
                  coder(\"hi\")\n  }}\n}}\n"
             )
@@ -2842,7 +2842,7 @@ mod tests {
             ("a claude agent", agent("claude", ""), &["claude"], &[], &[]),
             (
                 "a codex agent",
-                agent("codex", "model=\"gpt-5.1-codex\", effort=.high"),
+                agent("codex", " { model \"gpt-5.1-codex\"; effort high }"),
                 &["codex"],
                 &["claude"],
                 &[],
@@ -2950,7 +2950,7 @@ mod tests {
         let src = format!(
             r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
-            a :: claude.agent(skills=[ "forge", "other" ])
+            a :: agent(claude) {{ skills "forge", "other" }}
 
             s :: service(interval) {{
               every    1s
@@ -2984,7 +2984,7 @@ mod tests {
     fn unresolved_skill_src(work_dir: &Path) -> String {
         format!(
             "import \"afkd\"; import \"svc:interval\"; import \"ai:claude\"\n\n\
-             bot :: claude.agent(skills=[ \"kanban/commenting\" ])\n\n\
+             bot :: agent(claude) {{ skills \"kanban/commenting\" }}\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
@@ -3035,7 +3035,7 @@ mod tests {
         let claude = gather_for(&unresolved_skill_src(elsewhere.path()));
         let codex = gather_for(
             &unresolved_skill_src(elsewhere.path())
-                .replace("claude.agent(", "codex.agent(")
+                .replace("agent(claude)", "agent(codex)")
                 .replace("ai:claude", "ai:codex"),
         );
         let coincident = gather_for(&unresolved_skill_src(work.path()));
@@ -3082,7 +3082,7 @@ mod tests {
         let src = format!(
             r#"import "afkd"; import "svc:interval"; import "ai:claude"
 
-            a :: claude.agent(skills=[ "broken" ])
+            a :: agent(claude) {{ skills "broken" }}
 
             s :: service(interval) {{
               every    1s
@@ -4064,7 +4064,7 @@ role = "worker"
     fn a_claimless_service_that_only_opens_a_per_item_agents_session_validates() {
         let src = format!(
             "{}; import \"ai:claude\"\n\n\
-             groomer :: claude.agent(session=.per_item)\n\n\
+             groomer :: agent(claude) {{ session per_item }}\n\n\
              nightly :: service(daily) {{\n  at [ \"09:00\" ]\n  \
              on_run proc(run: afkd.Run) {{\n    \
              chat := claude.session(groomer)\n    \

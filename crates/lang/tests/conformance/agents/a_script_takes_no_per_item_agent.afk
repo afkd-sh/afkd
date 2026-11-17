@@ -3,10 +3,10 @@
 import "ai:claude"
 import "std:io"
 
-coder :: claude.agent(
-  model="haiku",
-  session=.per_item, // error: session=.per_item needs a trigger that claims work // note: agent "coder" is used by the script's main (daemon.afk:11), and a script claims nothing // hint: write session=.shared, or make a session with claude.session(…)
-)
+coder :: agent(claude) {
+  model   "haiku"
+  session per_item // error: session=.per_item needs a trigger that claims work // note: agent "coder" is used by the script's main (daemon.afk:11), and a script claims nothing // hint: write session=.shared, or make a session with claude.session(…)
+}
 
 main :: proc(args: list[str]) {
   a := coder("remember the word kiwi and answer only ok")

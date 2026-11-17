@@ -77,8 +77,8 @@ impl<'a> Checker<'a> {
             .map_or(Type::Unknown, |site| self.written_type(site.file, ret))
     }
 
-    /// Checks the `[T]` of agent definition `def` of `decl`, in `file` (§9.3), and keeps
-    /// the shape of a reply that is not text for the IR, by the agent's name.
+    /// Checks the `-> T` or `[T]` of agent definition `def` of `decl`, in `file` (§9.3), and
+    /// keeps the shape of a reply that is not text for the IR, by the agent's name.
     pub(super) fn agent_reply(&mut self, file: FileId, decl: &'a ast::Decl, def: &Definition) {
         let Some(ret) = &def.ret else {
             return;
@@ -95,8 +95,13 @@ impl<'a> Checker<'a> {
         let Some(kind) = self.agent_kind(decl, def) else {
             return;
         };
-        let callee = def.arg.as_ref().map_or(ret.span, |kind| kind.span);
-        self.reply_shape(file, ret, &ty, &kind, callee, decl.name.span);
+        let drop = match def.arg.as_ref() {
+            Some(kind) if def.call.is_some() => {
+                format!("drop the brackets: {}(…)", self.text(file, kind.span))
+            }
+            _ => "drop the -> and its type".to_owned(),
+        };
+        self.reply_shape(file, ret, &ty, &kind, &drop, decl.name.span);
     }
 
     /// The type local agent `name` replies with, made by `made` of kind `kind` in `file`
@@ -129,22 +134,23 @@ impl<'a> Checker<'a> {
         }
         let ty = self.written_type(file, ret);
         if let Some(kind) = kind {
-            self.reply_shape(file, ret, &ty, kind, made.callee, name);
+            let drop = format!("drop the brackets: {}(…)", self.text(file, made.callee));
+            self.reply_shape(file, ret, &ty, kind, &drop, name);
         }
         ty
     }
 
     /// Judges `ty`, the reply type an agent of kind `kind` writes as `written` in `file`
-    /// with the callee at `callee` (§9.3): only an agent of a kind declared with a reply
-    /// declares one, and it is JSON data, whose shape is kept for the IR under `name`, the
-    /// agent's name.
+    /// (§9.3): only an agent of a kind declared with a reply declares one, `drop` the hint
+    /// that takes it away, and it is JSON data, whose shape is kept for the IR under `name`,
+    /// the agent's name.
     fn reply_shape(
         &mut self,
         file: FileId,
         written: &ast::Type,
         ty: &Type,
         kind: &AgentKind,
-        callee: Span,
+        drop: &str,
         name: Span,
     ) {
         if *ty == Type::String || *ty == Type::Unknown {
@@ -162,7 +168,7 @@ impl<'a> Checker<'a> {
                 file,
                 Diagnostic::error(at, message)
                     .note(kind_replies_with_text(kind))
-                    .hint(format!("drop the brackets: {}(…)", self.text(file, callee))),
+                    .hint(drop),
             );
             return;
         }

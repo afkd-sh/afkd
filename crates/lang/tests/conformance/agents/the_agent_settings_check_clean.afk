@@ -4,23 +4,23 @@
 // table and a skill an installed plugin provides, resolved through its install name.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
-builder :: claude.agent(
-  timeout=4h,
-  model="opus",
-  effort=.high,
-  permission_mode=.dont_ask,
-  skills=[ "@test/kanban/kanban" ],
-  allow=[ "Edit", "Read", "Write", "Bash(cargo test *)", "Bash(git diff *)" ],
-  deny=[ "Bash(git push *)" ],
-  session=.shared,
-)
+builder :: agent(claude) {
+  timeout         4h
+  model           "opus"
+  effort          high
+  permission_mode dont_ask
+  skills          "@test/kanban/kanban"
+  allow           "Edit", "Read", "Write", "Bash(cargo test *)", "Bash(git diff *)"
+  deny            "Bash(git push *)"
+  session         shared
+}
 
-reviewer :: codex.agent(
-  timeout=20m,
-  model="gpt-5.1-codex",
-  effort=.minimal,
-  session=.fresh,
-)
+reviewer :: agent(codex) {
+  timeout 20m
+  model   "gpt-5.1-codex"
+  effort  minimal
+  session fresh
+}
 
 develop :: service(manual) {
   on_run proc(run: afkd.Run) {

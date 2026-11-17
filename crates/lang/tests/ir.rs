@@ -8,8 +8,8 @@ use std::path::Path;
 use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::fence::{build_tree, Plugins, StandIn, ENTRY_FILE};
 use afkd_lang::ir::{
-    Arg, Callee, Code, DefRef, Expr, Iter, Kind, Param, Part, Pattern, PluginConfig, Program,
-    Quote, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt, StmtKind,
+    Arg, Callee, Code, DefRef, Expr, Iter, Kind, Origin, Param, Part, Pattern, PluginConfig,
+    Program, Quote, Setting, SettingValue, Settings, ShellLine, ShellPart, Stmt, StmtKind,
 };
 use afkd_lang::{Entries, Float, PluginShape, ReplyShape, ReplyStruct, Shape, ShapeField, Value};
 
@@ -104,7 +104,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         panic!("one proc: {:?}", program.procs);
     };
     assert_eq!(task.origin.identity, "task");
-    assert_eq!(task.origin.line, 23);
+    assert_eq!(task.origin.line, 27);
     assert_eq!(
         task.code.params,
         [Param {
@@ -185,7 +185,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
             "git commit -am 'automated change'".into()
         )]))
     );
-    assert_eq!(stmts[2].line, 38);
+    assert_eq!(stmts[2].line, 42);
 
     // The service's slot passes its run to the proc, called by identity; its settings
     // are as written.
@@ -236,9 +236,9 @@ fn a_lone_interpolation_in_a_setting_is_its_constants_text() {
 
 MODEL :: "opus — 日本 ✓"
 
-b :: claude.agent(
-  model="#{MODEL}",
-)
+b :: agent(claude) {
+  model "#{MODEL}"
+}
 "##,
         &[],
     );
@@ -258,11 +258,11 @@ fn enum_words_stay_words_and_strings_stay_strings() {
 high :: queue
 WORD :: "not the word"
 
-b :: claude.agent(
-  effort=.high,
-  permission_mode=.accept_edits,
-  model=WORD,
-)
+b :: agent(claude) {
+  effort          high
+  permission_mode accept_edits
+  model           WORD
+}
 "#,
         &[],
     );
@@ -1451,9 +1451,9 @@ fn a_setting_that_cannot_be_evaluated_is_an_error() {
 
 big :: queue { capacity 9223372036854775807 + 1 }
 
-b :: claude.agent(
-  timeout=2562047788015h + 2562047788015h,
-)
+b :: agent(claude) {
+  timeout 2562047788015h + 2562047788015h
+}
 
 site :: service(manual) {
   work_dir env.get("SITE_DIR") ?? fail("SITE_DIR is unset — 日本")
@@ -1756,9 +1756,9 @@ brownout :: service(interval) {
   }
 }
 
-b :: claude.agent(
-  timeout=1h30m,
-)
+b :: agent(claude) {
+  timeout 1h30m
+}
 "#,
         &[],
     );
@@ -2796,4 +2796,96 @@ fn a_plugin_kinds_own_tools_key_lowers_as_a_setting() {
         .expect("the ask proc");
     let names = Expr::Local("names".into());
     assert_eq!(made_args(&ask.code.body.stmts[0]), [("tools", &names)]);
+}
+
+#[test]
+fn a_block_agent_and_a_call_agent_with_the_same_settings_are_the_same_agent() {
+    // The two forms of one agent in a proc's block, where both are legal, laid out line for
+    // line alike: each lowers to the agent the other does, its identity, kind, settings and
+    // their lines, reply shape and tools all equal.
+    let config = |inner: &str| {
+        format!(
+            r##"import "afkd"; import "svc:manual"; import "ai:claude"
+
+/// The critic's verdict.
+Verdict :: struct {{ ok: bool, notes: str }}
+
+/// Runs one make target.
+/// @param name The make target — lint or test.
+/// @return Whether it passed.
+run_check :: proc(name: str) -> bool {{
+  name == "lint"
+}}
+
+EFFORT :: claude.Effort.high
+
+site :: service(manual) {{
+  on_run proc(run: afkd.Run) {{
+{inner}
+    match critic("review the diff — 差分") {{
+      .ok(verdict) => $ echo "#{{verdict.notes}}"
+      .err(e) => fail("critic: #{{e.message}}")
+    }}
+    $ echo "#{{helper("help") ?? ""}}"
+  }}
+}}
+"##
+        )
+    };
+    let block = config(
+        r#"    critic :: agent(claude) -> Verdict {
+      model           "opus — 日本"
+      effort          EFFORT
+      permission_mode dont_ask
+      allow           "Read", "Grep", "Bash(make *)"
+      session         shared
+      tools           run_check
+    }
+    helper :: agent(claude) {
+      timeout 30m
+      effort  high
+      skills  "review"
+    }"#,
+    );
+    let call = config(
+        r#"    critic :: claude.agent[Verdict](
+      model="opus — 日本",
+      effort=EFFORT,
+      permission_mode=.dont_ask,
+      allow=[ "Read", "Grep", "Bash(make *)" ],
+      session=.shared,
+      tools=[ run_check ],
+    )
+    helper :: claude.agent(
+      timeout=30m,
+      effort=.high,
+      skills=[ "review" ],
+    )"#,
+    );
+    // Each agent without the file it is in, which is a tree of its own per form.
+    let agents = |src: &str| {
+        let program = ir_of(src, &[]);
+        program
+            .agents
+            .into_iter()
+            .map(|agent| {
+                let Origin { identity, line, .. } = agent.origin;
+                (
+                    identity,
+                    line,
+                    agent.kind,
+                    agent.settings,
+                    agent.reply,
+                    agent.tools,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let (block, call) = (agents(&block), agents(&call));
+    assert_eq!(block.len(), 2, "both agents lower: {block:?}");
+    let identities: Vec<&str> = block.iter().map(|a| a.0.as_str()).collect();
+    assert_eq!(identities, ["site::critic", "site::helper"]);
+    assert!(block[0].4.is_some(), "the critic replies with a Verdict");
+    assert_eq!(block[0].5.len(), 1, "the critic calls run_check as a tool");
+    assert_eq!(block, call, "a block agent is the agent its call makes");
 }

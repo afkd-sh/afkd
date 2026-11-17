@@ -6,7 +6,7 @@
 import "afkd"; import "svc:manual"
 import "@acme/shadow"
 
-scout :: shadow.agent(tools=[ "web", "maps — 日本" ])
+scout :: agent(shadow) { tools "web", "maps — 日本" }
 
 /// Asks a scout that holds `names`.
 ask :: proc(names: list[str]) -> str {

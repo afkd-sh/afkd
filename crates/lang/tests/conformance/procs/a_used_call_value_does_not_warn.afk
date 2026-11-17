@@ -5,7 +5,7 @@
 import "afkd"; import "std:fs"; import "std:git"; import "ai:claude"
 import "@test/kanban"
 
-critic :: claude.agent(model="opus")
+critic :: agent(claude) { model "opus" }
 
 report :: proc(r: result[afkd.Process_Result, afkd.Process_Error]) {
   match r {

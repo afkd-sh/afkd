@@ -8,9 +8,9 @@ MODEL :: "opus — 日本"
 
 Target :: enum { staging, production }
 
-builder :: claude.agent(
-  model="#{MODEL}",
-)
+builder :: agent(claude) {
+  model "#{MODEL}"
+}
 
 go :: proc(name: str, t: Target, n: int, ~f: float, ~d: duration, ~flag: bool) {
   label := "#{name}"

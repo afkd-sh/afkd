@@ -6,9 +6,9 @@ import "afkd"
 import "svc:manual"
 import "ai:claude"
 
-careful :: claude.agent(
-  permission_mode=.manual,
-)
+careful :: agent(claude) {
+  permission_mode manual
+}
 
 deploy :: service(manual) {
   on_run proc(run: afkd.Run) {

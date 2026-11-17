@@ -5,7 +5,7 @@
 // than a did-you-mean, and the program does not lower.
 import "afkd"; import "svc:daily"; import "ai:claude"; import "std:fs"
 
-builder :: claude.agent()
+builder :: agent(claude)
 
 nightly :: service(daily) {
   at [ "02:00" ]

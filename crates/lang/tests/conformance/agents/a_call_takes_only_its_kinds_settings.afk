@@ -10,9 +10,9 @@ import "@test/scribe"
 
 NONE :: 0ms
 
-critic :: claude.agent(model="sonnet")
-reviewer :: codex.agent(model="gpt-5.1-codex")
-writer :: scribe.agent(model="scribe-2")
+critic :: agent(claude) { model "sonnet" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+writer :: agent(scribe) { model "scribe-2" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

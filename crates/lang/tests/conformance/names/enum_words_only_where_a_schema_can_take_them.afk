@@ -8,16 +8,15 @@ import "afkd"; import "svc:daily"; import "@test/kanban"; import "ai:claude"
 
 gate :: proc(level: str) { }
 
-builder :: claude.agent(
-  effort=.hihg, // error: claude.Effort has no member "hihg" // hint: did you mean .high?
-)
-
 nightly :: service(daily) {
   at  [ "02:00" ]
   day [ mon, tue, wed ]
   env { MODE: hihg } // error: unknown name "hihg" // hint: a string is quoted: "hihg"
   on_run proc(run: afkd.Run) { }
   on_stop proc() {
+    builder :: claude.agent(
+      effort=.hihg, // error: claude.Effort has no member "hihg" // hint: did you mean .high?
+    )
     gate(hihg) // error: unknown name "hihg"
     level := hihg // error: unknown name "hihg"
     items := [ hihg ] // error: unknown name "hihg"

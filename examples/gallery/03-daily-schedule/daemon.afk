@@ -17,7 +17,10 @@ import "std:time"
 import "svc:daily"
 
 // The agent the service below calls. Minimal, so this file validates on its own.
-reviewer :: claude.agent(model="opus", effort=.high)
+reviewer :: agent(claude) {
+  model  "opus"
+  effort high
+}
 
 standup_digest :: service(daily) {
   at       "09:00"                 // one or more wall-clock times (24h)

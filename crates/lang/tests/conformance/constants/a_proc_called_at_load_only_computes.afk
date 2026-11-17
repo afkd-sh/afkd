@@ -8,7 +8,7 @@
 import "afkd"; import "std:env"; import "std:fs"; import "std:path"; import "std:time"
 import "ai:claude"
 
-builder :: claude.agent()
+builder :: agent(claude)
 
 Hooks :: schema { on_done: proc() }
 quiet :: Hooks { }

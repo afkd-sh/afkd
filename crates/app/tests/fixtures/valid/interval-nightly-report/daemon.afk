@@ -9,7 +9,11 @@ import "afkd"
 import "ai:claude"
 import "svc:interval"
 
-reporter :: claude.agent(timeout=20m, model="sonnet", effort=.medium)
+reporter :: agent(claude) {
+  timeout 20m
+  model   "sonnet"
+  effort  medium
+}
 
 nightly_report :: service(interval) {
   every 6h

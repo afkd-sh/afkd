@@ -20,23 +20,23 @@ import "ai:claude"
 import "std:fs"
 import "svc:interval"
 
-coder :: claude.agent(
-  timeout=30m,
-  model="sonnet",
-  effort=.medium,
-  permission_mode=.accept_edits,
-  allow=[ "Read", "Edit", "Grep", "Glob", "Bash(git *)", "Bash(cargo *)" ],
-  deny=[ "Bash(git push *)" ], // a part of what Bash(git *) gives
-)
+coder :: agent(claude) {
+  timeout         30m
+  model           "sonnet"
+  effort          medium
+  permission_mode accept_edits
+  allow           "Read", "Edit", "Grep", "Glob", "Bash(git *)", "Bash(cargo *)"
+  deny            "Bash(git push *)" // a part of what Bash(git *) gives
+}
 
 // The same worker, pinned to a read-only review: it has no Edit or Write at all, and
 // runs every command but rm, git commit and git push.
-reviewer :: claude.agent(
-  timeout=30m,
-  model="sonnet",
-  allow=[ "Read", "Bash", "Grep", "Glob" ],
-  deny=[ "Bash(rm *)", "Bash(git commit *)", "Bash(git push *)" ],
-)
+reviewer :: agent(claude) {
+  timeout 30m
+  model   "sonnet"
+  allow   "Read", "Bash", "Grep", "Glob"
+  deny    "Bash(rm *)", "Bash(git commit *)", "Bash(git push *)"
+}
 
 implement_and_review :: service(interval) {
   every 4h

@@ -629,7 +629,7 @@ impl<'a> Builder<'a> {
                 };
                 let (settings, tools) = match &def.call {
                     Some(_) => self.agent_args(cx, def.args(), &schema.settings),
-                    None => (self.settings(cx, body, &schema.settings), Vec::new()),
+                    None => self.agent_body(cx, body, &schema.settings),
                 };
                 let reply = self.agent_replies.get(&(file, decl.name.span)).cloned();
                 self.out.agents.push(Agent {
@@ -725,18 +725,7 @@ impl<'a> Builder<'a> {
                 continue;
             };
             if self.tool_lists.contains(&(cx.file, name.span)) {
-                tools = self
-                    .tool_items(cx, &arg.value)
-                    .into_iter()
-                    .filter_map(|(def, item)| {
-                        let value = self.fold(cx, item);
-                        let Some(proc) = name_local_procs(&self.hoisted, cx.file, value) else {
-                            self.not_known(cx.file, item.span);
-                            return None;
-                        };
-                        Some(Tool { def, proc })
-                    })
-                    .collect();
+                tools = self.agent_tools(cx, &arg.value, false);
                 continue;
             }
             let line = self.line(cx.file, name.span);
@@ -755,20 +744,65 @@ impl<'a> Builder<'a> {
         (Settings { entries }, tools)
     }
 
-    /// The items of `value`, an agent's `~tools` (§9.8), a list written in place, each with
-    /// the tool the checker found it is.
+    /// The settings an agent's block `body` gives it (§9.1), each shaped by its key in
+    /// `schema`, and the tools its `tools` gives, as [`agent_args`](Self::agent_args) reads a
+    /// call's.
+    fn agent_body(
+        &mut self,
+        cx: &mut Cx<'_>,
+        body: Option<&ast::Body>,
+        schema: &Schema,
+    ) -> (Settings, Vec<Tool>) {
+        let mut entries = Vec::new();
+        let mut tools = Vec::new();
+        for setting in body.iter().flat_map(|body| &body.settings) {
+            match &setting.value {
+                ast::SettingValue::Expr(value)
+                    if self.tool_lists.contains(&(cx.file, setting.key.span)) =>
+                {
+                    tools = self.agent_tools(cx, value, true);
+                }
+                _ => entries.extend(self.setting(cx, setting, schema)),
+            }
+        }
+        (Settings { entries }, tools)
+    }
+
+    /// The tools of `value`, the `~tools` of an agent declared with `::` (§9.8), each proc
+    /// folded at load to the one it names; a block's lone item, when `lone`, is a list of one.
+    fn agent_tools(&mut self, cx: &mut Cx<'_>, value: &ast::Expr, lone: bool) -> Vec<Tool> {
+        self.tool_items(cx, value, lone)
+            .into_iter()
+            .filter_map(|(def, item)| {
+                let value = self.fold(cx, item);
+                let Some(proc) = name_local_procs(&self.hoisted, cx.file, value) else {
+                    self.not_known(cx.file, item.span);
+                    return None;
+                };
+                Some(Tool { def, proc })
+            })
+            .collect()
+    }
+
+    /// The items of `value`, an agent's `~tools` (§9.8), a list written in place, or a lone
+    /// item when `lone`, each with the tool the checker found it is.
     fn tool_items<'e>(
         &mut self,
         cx: &Cx<'_>,
         value: &'e ast::Expr,
+        lone: bool,
     ) -> Vec<(ToolDef, &'e ast::Expr)> {
-        let ExprKind::List(items) = &value.unparen().kind else {
-            self.fault(
-                cx.file,
-                value.span,
-                "tools is a list of procs written in place",
-            );
-            return Vec::new();
+        let items = match &value.unparen().kind {
+            ExprKind::List(items) => items.as_slice(),
+            _ if lone => std::slice::from_ref(value),
+            _ => {
+                self.fault(
+                    cx.file,
+                    value.span,
+                    "tools is a list of procs written in place",
+                );
+                return Vec::new();
+            }
         };
         items
             .iter()
@@ -787,7 +821,7 @@ impl<'a> Builder<'a> {
     /// before it that are evaluated then too.
     fn made_tools(&mut self, cx: &mut Cx<'_>, value: &ast::Expr, at: usize) -> ToolList {
         let items = self
-            .tool_items(cx, value)
+            .tool_items(cx, value, false)
             .into_iter()
             .map(|(def, item)| ToolItem {
                 def,
@@ -2778,7 +2812,7 @@ report :: proc() -> int {
 
 Box[T] :: struct { value: T, seen: list[T] }
 
-judge :: claude.agent[Box[int?]](model="haiku")
+judge :: agent(claude) -> Box[int?] { model "haiku" }
 "#;
         let (_, built) = checked_and_built(&[("daemon.afk", daemon)]);
         let reply = built.agents[0].reply.as_ref().expect("a reply shape");
@@ -2881,8 +2915,8 @@ report :: proc() -> str {
         // stays a call.
         let src = r##"import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
-coder :: claude.agent(model="opus")
-reviewer :: codex.agent(model="gpt-5.1-codex")
+coder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 Crew :: struct { critic: claude.Agent }
 

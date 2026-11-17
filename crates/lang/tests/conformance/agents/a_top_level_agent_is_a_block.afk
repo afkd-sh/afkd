@@ -1,0 +1,46 @@
+// case: fail
+// spec: 4.2, 9, 9.1
+// At the top level a constant agent is its block: one made by the call is an error whose
+// hint writes the block, its kind in parentheses, its reply type after `->` and each named
+// argument as a setting, an enum's member as its word, a list as its items and a value over
+// more than one line as `…`. The error sits on the call's first line, its callee and
+// brackets, and the call is still bound and checked, so the agent is what it was.
+import "afkd"; import "svc:manual"; import "ai:claude"
+import "ai:codex" as ai_codex
+import "@test/kanban"
+
+Verdict :: struct { pass: bool, notes: str }
+
+/// Checks one file.
+/// @param path The file — 一つ.
+/// @return What the check found.
+run_check :: proc(path: str) -> str {
+  "checked #{path}"
+}
+
+critic :: claude.agent[Verdict](model="opus", effort=.high, timeout=30m) // error: a top-level agent is declared as a block: agent(claude) { … } // hint: write critic :: agent(claude) -> Verdict { model "opus"; effort high; timeout 30m }
+reader :: claude.agent(allow=[ "Read", "Grep" ], deny=[ ]) // error: a top-level agent is declared as a block: agent(claude) { … } // hint: write reader :: agent(claude) { allow "Read", "Grep"; deny [ ] }
+checker :: claude.agent(tools=[ run_check ], session=.shared) // error: a top-level agent is declared as a block: agent(claude) { … } // hint: write checker :: agent(claude) { tools run_check; session shared }
+quick :: claude.agent() // error: a top-level agent is declared as a block: agent(claude) { … } // hint: write quick :: agent(claude)
+fast :: kanban.fast_agent(tier=.large) // error: a top-level agent is declared as a block: agent(kanban.fast) { … } // hint: write fast :: agent(kanban.fast) { tier large }
+lister :: ai_codex.agent[list[str]](model="gpt-5.1-codex", effort=.minimal) // error: a top-level agent is declared as a block: agent(ai_codex) { … } // hint: write lister :: agent(ai_codex) -> list[str] { model "gpt-5.1-codex"; effort minimal }
+writer :: claude.agent( // error: a top-level agent is declared as a block: agent(claude) { … } // hint: write writer :: agent(claude) { model …; allow "Read", "Bash(grep -r 日本 *)"; effort low }
+  model=(
+    "opus"
+  ),
+  allow=[
+    "Read",
+    "Bash(grep -r 日本 *)",
+  ],
+  effort=.low,
+)
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    verdict: Verdict = critic("review this") ?? Verdict{ pass: false, notes: "" }
+    $ echo "#{verdict.pass} #{reader("r") ?? ""} #{checker("c") ?? ""} #{quick("q") ?? ""}"
+    $ echo "#{fast("f") ?? ""} #{writer("w") ?? ""}"
+    words: list[str] = lister("name three") ?? []
+    $ echo "#{len(words)}"
+  }
+}

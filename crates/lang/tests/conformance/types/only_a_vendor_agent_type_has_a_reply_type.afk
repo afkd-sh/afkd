@@ -17,9 +17,9 @@ drafts :: proc(a: scribe.Agent[list[str]]) -> bool { a == a } // error: only a c
 waits :: proc(a: claude.Agent[duration]) -> bool { a == a } // error: a reply is JSON data, not a duration // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 late :: proc(s: codex.Session[Bad]) -> bool { s == s } // error: a reply is JSON data, and Bad.when is a duration
 
-tracked :: claude.agent[afkd.Run[int]]() // error: only a claude or codex agent or session type has a reply type
-nested :: claude.agent[claude.Agent[duration]]() // error: a reply is JSON data, not a duration
-agents :: claude.agent[claude.Agent[int]]() // error: a reply is JSON data, not a claude.Agent[int]
+tracked :: agent(claude) -> afkd.Run[int] // error: only a claude or codex agent or session type has a reply type
+nested :: agent(claude) -> claude.Agent[duration] // error: a reply is JSON data, not a duration
+agents :: agent(claude) -> claude.Agent[int] // error: a reply is JSON data, not a claude.Agent[int]
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

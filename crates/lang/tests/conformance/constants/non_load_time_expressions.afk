@@ -3,7 +3,7 @@
 import "std:env"; import "std:fs"; import "std:time"; import "ai:claude"
 import "@test/kanban"
 
-builder :: claude.agent()
+builder :: agent(claude)
 gate :: proc() { }
 CALL  :: time.now() // error: time.now() cannot run at load // hint: a call at load runs the std functions that compute from their arguments, and env.get, os.platform and os.hostname; call time.now in a slot
 SEND  :: builder("x") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals, and calls of top-level procs and of the std functions that run at load

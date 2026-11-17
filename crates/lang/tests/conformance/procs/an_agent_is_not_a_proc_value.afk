@@ -4,7 +4,7 @@
 // does not take one, since an agent is called with a prompt and returns a result.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
-reviewer :: claude.agent(model="opus")
+reviewer :: agent(claude) { model "opus" }
 
 g :: proc(h: proc(x: str) -> result[str, claude.Error]) { }
 

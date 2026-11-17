@@ -9,7 +9,7 @@ Level :: enum { low, high }
 
 Row :: struct { id: str, title: str, level: Level, seats: int?, labels: map[str, str] }
 
-researcher :: claude.agent()
+researcher :: agent(claude)
 
 catalog :: service(manual) {
   on_run proc(run: afkd.Run) {

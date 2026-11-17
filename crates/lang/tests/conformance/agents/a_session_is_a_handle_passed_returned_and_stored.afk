@@ -4,8 +4,8 @@
 // `T?`, called through each, and compared with `==`.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
-coder :: claude.agent(model="opus")
-reviewer :: codex.agent(model="gpt-5.1-codex")
+coder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 Pair :: struct {
   chat: claude.Session,

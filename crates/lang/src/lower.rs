@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent::AgentDecl;
+use crate::ast::KindForm;
 use crate::ir::{self, Kind};
 use crate::model::{
     instance_name, Agent, BindSetting, Config, EnvBinding, PluginConfig, PoolSpec, Queue,
@@ -738,7 +739,14 @@ impl Lowering {
                 _ => false,
             })
         });
-        let faults = schema::tool_faults(kind, rules, &items("allow"), &items("deny"), bypass);
+        let faults = schema::tool_faults(
+            kind,
+            rules,
+            &items("allow"),
+            &items("deny"),
+            bypass,
+            KindForm::Call,
+        );
         for fault in faults {
             self.error(
                 At {
@@ -1484,12 +1492,12 @@ mod tests {
         };
         let root = format!(
             "import \"afkd\"; import \"svc:interval\"; import \"ai:claude\"; import \"workers\"\n\n\
-             lead :: claude.agent(model=\"opus\")\n\n{}",
+             lead :: agent(claude) {{ model \"opus\" }}\n\n{}",
             service_src("watch")
         );
         let package = format!(
             "import \"afkd\"; import \"svc:interval\"; import \"ai:claude\"\n\n\
-             helper :: claude.agent(model=\"sonnet\")\n\n{}",
+             helper :: agent(claude) {{ model \"sonnet\" }}\n\n{}",
             service_src("batch")
         );
         let config = crate::testload::v2(&[

@@ -7,15 +7,15 @@ import "afkd"
 import "svc:manual"
 import "ai:claude"
 
-careful :: claude.agent(
-  permission_mode=.manual,
-)
+careful :: agent(claude) {
+  permission_mode manual
+}
 
-confused :: claude.agent(
-  model=manual, // error: std package manual is not a value // hint: manual declares only service kind manual
-  effort=manual, // error: std package manual is not a value // hint: manual declares only service kind manual
-  allow=[ "Bash", manual ], // error: std package manual is not a value // hint: manual declares only service kind manual
-)
+confused :: agent(claude) {
+  model  manual // error: std package manual is not a value // hint: manual declares only service kind manual
+  effort manual // error: std package manual is not a value // hint: manual declares only service kind manual
+  allow  "Bash", manual // error: std package manual is not a value // hint: manual declares only service kind manual
+}
 
 deploy :: service(manual) {
   on_run proc(run: afkd.Run) {

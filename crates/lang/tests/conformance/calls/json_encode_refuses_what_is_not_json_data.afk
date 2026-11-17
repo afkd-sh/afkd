@@ -16,7 +16,7 @@ upstream :: Repo {
   url "https://git.example.com/日本.git"
 }
 
-researcher :: claude.agent()
+researcher :: agent(claude)
 
 helper :: proc(x: int) -> int {
   x

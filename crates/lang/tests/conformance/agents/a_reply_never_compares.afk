@@ -6,8 +6,8 @@ import "ai:claude"
 
 import "@test/scribe"
 
-critic :: claude.agent()
-writer :: scribe.agent(model="scribe-2")
+critic :: agent(claude)
+writer :: agent(scribe) { model "scribe-2" }
 
 same :: proc(diff: str) -> bool {
   a := critic("Review #{diff}")

@@ -37,7 +37,7 @@ prod :: Config {
   sample Box{ value: 1, seen: [ 2 ] }
 }
 
-judge :: claude.agent[Box[Verdict]](model="haiku")
+judge :: agent(claude) -> Box[Verdict] { model "haiku" }
 
 unbox[T] :: proc(b: Box[T]) -> T {
   b.value

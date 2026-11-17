@@ -12,11 +12,11 @@ Bad_File :: struct { path: str, reason: str }
 
 THOROUGH :: claude.Effort.high
 
-critic :: claude.agent(model="sonnet", effort=.medium, timeout=20m)
-reviewer :: codex.agent(model="gpt-5.1-codex", effort=.low)
-finder :: claude.agent[list[Bad_File]](model="sonnet")
-writer :: scribe.agent(model="scribe-2")
-thinker :: scribe.deep_agent(tier=.large)
+critic :: agent(claude) { model "sonnet"; effort medium; timeout 20m }
+reviewer :: agent(codex) { model "gpt-5.1-codex"; effort low }
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+writer :: agent(scribe) { model "scribe-2" }
+thinker :: agent(scribe.deep) { tier large }
 
 review :: proc(a: claude.Agent, diff: str, model: str, ~effort: claude.Effort, ~t: duration) -> str {
   quick := a("Review this diff:\n#{diff}")

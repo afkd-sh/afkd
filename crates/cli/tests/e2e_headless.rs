@@ -261,7 +261,7 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     let dir = dir_with_config(&main_package(
         &[],
         r#"import "afkd"; import "svc:interval"
-fixer :: claude.agent()
+fixer :: agent(claude)
 
 demo :: service(interval) {
   every     150ms

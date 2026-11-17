@@ -1879,18 +1879,119 @@ fn no_repo_afk_file_or_fence_writes_core() {
 
 #[test]
 fn no_repo_afk_file_or_fence_writes_a_retired_agent_spelling() {
-    // The agent kinds are the `ai` collection, a reply type is written in brackets and a
-    // conversation is made by `claude.session` (lang-v2 §3.4, §9.3, §9.5): no fence of a
-    // snippet page and no package file the repo ships or tests with writes the old way.
+    // The agent kinds are the `ai` collection, a reply type is written in brackets, a
+    // conversation is made by `claude.session`, a local agent by its call and a top-level one
+    // as its block (lang-v2 §3.4, §9.1, §9.3, §9.5): no fence of a snippet page and no
+    // package file the repo ships or tests with writes the old way.
     let retired = found_in_repo(|diagnostic| {
         afkd_lang::writes_a_retired_agent_spelling(diagnostic, afkd_app::agents())
     });
     assert!(
         retired.is_empty(),
-        "{} retired agent spelling(s): write import \"ai:<kind>\", claude.Agent[T] and \
-         claude.session(…), as each hint says:\n\n{}",
+        "{} retired agent spelling(s): write import \"ai:<kind>\", claude.Agent[T], \
+         claude.session(…), a local agent as claude.agent(…) and a top-level agent as a \
+         block, as each hint says:\n\n{}",
         retired.len(),
         retired.join("\n")
+    );
+}
+
+/// Whether `line` declares a top-level agent by its call, `name :: claude.agent(` or
+/// `name :: kanban.fast_agent[T](`, from its first column.
+fn declares_a_top_level_agent_call(line: &str) -> bool {
+    let ident = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let Some((name, value)) = line.split_once("::") else {
+        return false;
+    };
+    let name = name.trim_end_matches(' ');
+    let value = value.trim_start_matches(' ');
+    let Some((leaf, rest)) = value.split_once('.') else {
+        return false;
+    };
+    let member_end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let (member, after) = rest.split_at(member_end);
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && ident(name)
+        && leaf.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && ident(leaf)
+        && (member == "agent" || member.ends_with("_agent"))
+        && (after.starts_with('(') || after.starts_with('['))
+}
+
+#[test]
+fn no_doc_or_afk_file_writes_a_top_level_agent_as_a_call() {
+    // A top-level agent is its block, `name :: agent(claude) { … }` (lang-v2 §9.1, decision
+    // 265): no page, manual or config file in the tree, untracked ones included, declares
+    // one by its call. A text scan, so lang-v2's bare fences and a file no fence test parses
+    // are read too. A conformance line that pins an error is the error's case. The one
+    // directory exempt by path declares constants by calls on a package's and a plugin's
+    // leaves, which make no agent (§9, "What makes an agent").
+    const EXEMPT: &str =
+        "crates/lang/tests/conformance/agents/a_call_whose_leaf_is_no_agent_kind_declares_a_constant/";
+    fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
+        let entries =
+            std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+        for entry in entries {
+            let path = entry.expect("a readable dir entry").path();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if path.is_dir() {
+                if !(name.starts_with('.') || name == "target" || name == "node_modules") {
+                    walk(&path, into);
+                }
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext == "md" || ext == "afk")
+                || name == "llms.txt"
+            {
+                into.push(path);
+            }
+        }
+    }
+    assert!(
+        declares_a_top_level_agent_call("critic :: claude.agent[Verdict](model=\"opus\")")
+            && declares_a_top_level_agent_call("fast::kanban.fast_agent()")
+            && !declares_a_top_level_agent_call("critic :: agent(claude) { model \"opus\" }")
+            && !declares_a_top_level_agent_call("  inner :: claude.agent()")
+            && !declares_a_top_level_agent_call("K :: team.new_agent_list()"),
+        "the scan tells a top-level agent call apart"
+    );
+    let root = PathBuf::from(REPO_ROOT);
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    let mut calls = Vec::new();
+    for file in &files {
+        let path = file
+            .strip_prefix(&root)
+            .unwrap_or(file)
+            .display()
+            .to_string();
+        if path.starts_with(EXEMPT) {
+            continue;
+        }
+        let pins = path.starts_with("crates/lang/tests/conformance/");
+        let source = std::fs::read_to_string(file)
+            .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+        for (at, line) in source.lines().enumerate() {
+            if declares_a_top_level_agent_call(line) && !(pins && line.contains("// error:")) {
+                calls.push(format!("  {path}:{}: {line}", at + 1));
+            }
+        }
+    }
+    assert!(
+        files.len() > 100,
+        "the scan reads the repo's pages and config files: {}",
+        files.len()
+    );
+    assert!(
+        calls.is_empty(),
+        "{} top-level agent(s) made by a call: write name :: agent(<kind>) -> T {{ … }}:\n{}",
+        calls.len(),
+        calls.join("\n")
     );
 }
 
@@ -2464,9 +2565,9 @@ Target :: struct {
   path:  str,
 }
 
-scribe :: claude.agent(
-  model="opus",
-)
+scribe :: agent(claude) {
+  model "opus"
+}
 
 repo_only :: sandbox {
   network    []
@@ -2513,9 +2614,9 @@ api_server :: service(interval) {
   }
 }
 
-nightwatch :: claude.agent(
-  model="sonnet",
-)
+nightwatch :: agent(claude) {
+  model "sonnet"
+}
 
 scratch_only :: sandbox {
   network    []
@@ -2631,7 +2732,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     assert_eq!(
         defined,
         [
-            "reviewer :: claude.agent()",
+            "reviewer :: agent(claude)",
             "repo_only :: sandbox { network [] }",
             "heavy :: queue",
             "cleanup_pass :: service(manual) {",
@@ -2971,9 +3072,9 @@ fn an_afk_fence_is_extracted_like_a_conf_fence() {
 const FRAGMENT_PAGE: &str = r#"# Agents
 
 ```afk
-coder :: claude.agent(
-  timeout=1h,
-)
+coder :: agent(claude) {
+  timeout 1h
+}
 ```
 
 A call is a statement in a slot:
@@ -3002,7 +3103,7 @@ fn an_afk_fragment_fence_is_not_validated() {
             .map(|(line, body, ..)| (*line, body.lines().next().unwrap_or_default()))
             .collect::<Vec<_>>(),
         [
-            (3, "coder :: claude.agent("),
+            (3, "coder :: agent(claude) {"),
             (18, "TASK :: \"Implement task.md\"")
         ]
     );
@@ -5839,7 +5940,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
         "import \"afkd\"\nimport \"svc:interval\"\nimport \"ai:claude\"\n\n\
-         reviewer :: claude.agent(model=\"opus\")\n\n\
+         reviewer :: agent(claude) { model \"opus\" }\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run proc(run: afkd.Run) {\n    reviewer(\"review\")\n  }\n}\n",
     );

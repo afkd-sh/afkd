@@ -10,8 +10,8 @@ import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 import "@test/kanban"
 
-writer :: claude.agent()
-reviewer :: codex.agent()
+writer :: agent(claude)
+reviewer :: agent(codex)
 
 Ran :: struct { result: result[afkd.Process_Result, afkd.Process_Error] }
 

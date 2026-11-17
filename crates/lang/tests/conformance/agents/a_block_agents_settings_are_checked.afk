@@ -1,0 +1,62 @@
+// case: fail
+// spec: 9.1, 9.3, 9.8
+// A block agent's settings are its kind's, written as any body's: a key the kind does not
+// take is the unknown setting, noted when it is the other kind's, and one set twice is
+// refused; a plugin kind takes no procs as tools, and one that takes `allow` is given its own
+// tools there. Each value is held to the rules a call's argument is, by the same checks, and a
+// hint writes a setting as a block does.
+import "ai:claude"; import "ai:codex"; import "std:fs"
+import "std:int"
+
+import "@test/kanban"
+import "@test/scribe"
+
+CODEX_EFFORT :: codex.Effort.minimal
+READS :: [ "Read", "Grep — 日本" ]
+
+/// Runs one make target.
+/// @param name The make target — lint or test.
+/// @return Whether it passed.
+run_check :: proc(name: str) -> bool {
+  name == "lint"
+}
+
+misspelt :: agent(claude) {
+  modle "opus" // error: unknown setting "modle" for agent(claude) // hint: did you mean "model"?
+}
+other :: agent(codex) {
+  allow "Read" // error: unknown setting "allow" for agent(codex) // note: allow is a setting of agent(claude)
+}
+twice :: agent(claude) {
+  model "opus"
+  model "sonnet" // error: setting "model" is set twice // note: the first is here // hint: remove one of them
+}
+endless :: agent(claude) {
+  timeout 0s // error: timeout must be longer than 0s
+}
+own :: agent(claude) {
+  tools "Read", "Grep" // error: an agent's own tools go in allow // hint: write allow "Read", "Grep"
+}
+held :: agent(claude) {
+  tools READS // error: an agent's own tools go in allow // hint: write allow READS
+}
+stdlib :: agent(claude) {
+  tools int.to_str // error: tools takes procs, and int.to_str is a std function // hint: name a proc, as in tools run_check, or fn.partial(…) one
+}
+bypass :: agent(claude) {
+  permission_mode bypass_permissions
+  allow           "Bash(make *)" // error: under .bypass_permissions the rule "Bash(make *)" refuses nothing // hint: drop permission_mode bypass_permissions, write "Bash" alone, or put what is refused in deny
+}
+crossed :: agent(claude) {
+  effort CODEX_EFFORT // error: expected claude.Effort, found codex.Effort // note: setting "effort" takes a claude.Effort
+}
+computed :: agent(claude) {
+  model fs.read_file("model.txt") ?? "opus" // error: a constant must be known at load: a call is not
+}
+replied :: agent(kanban.fast) -> list[str] { tier large } // error: only a claude or codex agent declares its reply type // hint: drop the -> and its type
+deep :: agent(scribe.deep) {
+  tools "Read" // error: an agent's own tools go in allow // hint: write allow "Read"
+}
+plain :: agent(scribe) {
+  tools run_check // error: agent(scribe) takes no tools // note: only a claude or codex agent calls procs as tools // hint: drop tools, or declare the agent as agent(claude) or agent(codex)
+}

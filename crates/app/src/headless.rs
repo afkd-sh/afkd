@@ -4350,7 +4350,9 @@ mod tests {
         let (commands, log) = reload_run(
             &src,
             &edit_main(&src, |main| {
-                format!("import \"ai:claude\"\n{main}\nspare :: claude.agent(model=\"opus\")\n")
+                format!(
+                    "import \"ai:claude\"\n{main}\nspare :: agent(claude) {{ model \"opus\" }}\n"
+                )
             }),
             &running,
             |_| {},

@@ -1,0 +1,31 @@
+// case: fail
+// spec: 9, 9.1, 9.3, 4.4
+// A block is no local's form: `x := agent(kind) { … }` is an error whose hint writes the
+// call, its settings as named arguments, an enum's word as its member, a list as a list, a
+// `tools` of strings in `allow` and the reply type in brackets. The local is still the
+// agent, read as the code around it reads, so what uses it reports nothing more.
+import "afkd"; import "svc:manual"; import "ai:claude"
+
+import "@test/kanban"
+
+Bad_File :: struct { path: str, reason: str }
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    writer := agent(claude) { model "opus"; effort high } // error: a local agent is made by a call: claude.agent(…) // hint: write writer := claude.agent(model="opus", effort=.high)
+    finder := agent(claude) -> list[Bad_File] { // error: a local agent is made by a call: claude.agent(…) // hint: write finder := claude.agent[list[Bad_File]](model="sonnet", allow=[ "Read", "Grep" ], skills=[ "review — 日本" ])
+      model   "sonnet"
+      tools   "Read", "Grep"
+      skills  "review — 日本"
+    }
+    fast := agent(kanban.fast) { tier large } // error: a local agent is made by a call: kanban.fast_agent(…) // hint: write fast := kanban.fast_agent(tier=.large)
+    quick := agent(claude) // error: a local agent is made by a call: claude.agent(…) // hint: write quick := claude.agent()
+    files: list[Bad_File] = finder("find every invalid file") ?? []
+    $ echo "#{len(files)} #{writer("w") ?? ""} #{fast("f") ?? ""} #{quick("q") ?? ""}"
+  }
+}
+
+pick :: proc(model: str) -> str {
+  named := agent(claude) { model model } // error: a local agent is made by a call: claude.agent(…) // hint: write named := claude.agent(model=model)
+  named("write one line — 一行") ?? ""
+}

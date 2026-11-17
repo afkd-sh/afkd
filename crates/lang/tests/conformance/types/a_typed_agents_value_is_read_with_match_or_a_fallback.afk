@@ -7,9 +7,9 @@ import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
 Bad_File :: struct { path: str, reason: str, lines: map[str, int] }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
-worst :: codex.agent[Bad_File](model="gpt-5.1-codex")
-maybe :: claude.agent[Bad_File?](model="sonnet")
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
+worst :: agent(codex) -> Bad_File { model "gpt-5.1-codex" }
+maybe :: agent(claude) -> Bad_File? { model "sonnet" }
 
 count :: proc(files: list[Bad_File]) -> int {
   len(files)

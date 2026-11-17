@@ -46,7 +46,7 @@ pick_two :: proc() -> (proc(n: int) -> int, proc(n: int) -> int) {
   return fn.partial(scale, by=2), fn.partial(scale, by=3)
 }
 
-helper :: claude.agent(model="haiku")
+helper :: agent(claude) { model "haiku" }
 
 run_step :: proc(step: proc(n: int) -> int, job: Job) {
   _ = helper("Step — 歩.", tools=[ step ]) // error: tools takes procs known at load, and which proc step holds is known only as the run goes // note: parameter step is declared here // hint: name the proc in the list, or fn.partial(…) it there

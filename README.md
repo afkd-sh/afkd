@@ -59,17 +59,17 @@ whose `daemon.afk` is a whole config you can run as it stands.
 
 ## What a config looks like
 
-An agent made by a call, a proc that calls it, and a service that calls the proc. Every
-Monday at 06:00 the service hands a fresh worktree to an agent that bumps each
-dependency — reading its migration guide and migrating the code — then re-runs the
-tests and opens a pull request once they pass; a week with nothing to bump ends quietly:
+An agent declared as a block, a proc that calls it, and a service that calls the proc.
+Every Monday at 06:00 the service hands a fresh worktree to an agent that bumps each
+dependency — reading its migration guide and migrating the code — then re-runs the tests
+and opens a pull request once they pass; a week with nothing to bump ends quietly:
 
 ```conf
 import "ai:claude"
 import "std:git"
 import "svc:daily"
 
-upgrader :: claude.agent(permission_mode=.auto)
+upgrader :: agent(claude) { permission_mode auto }
 
 bump :: proc() {
   with git.worktree("origin/main") {

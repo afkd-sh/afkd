@@ -13,8 +13,6 @@ import "@test/kanban"
 
 Config :: struct { pause: duration, tries: int }
 
-writer :: claude.agent(~effort) // error: a named argument takes no ~ // hint: write effort=effort // error: unknown name "effort" // note: an enum value is written with a leading dot // hint: write one of .low, .medium, .high, .xhigh or .max
-
 deploy :: proc(name: str, ~pause := 5s) -> str {
   "#{name} #{pause}"
 }
@@ -25,6 +23,7 @@ pick :: proc() -> duration {
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {
+    writer :: claude.agent(~effort) // error: a named argument takes no ~ // hint: write effort=effort // error: unknown name "effort" // note: an enum value is written with a leading dot // hint: write one of .low, .medium, .high, .xhigh or .max
     cfg := Config{ pause: 2m, tries: 3 }
     pause := 90s
     a := deploy("café — カフェ", ~pause) // error: a named argument takes no ~ // hint: write pause=pause

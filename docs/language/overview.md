@@ -70,7 +70,7 @@ Most services mix shell lines, agents and code. This one runs the tests at 02:30
 import "ai:claude"
 import "svc:daily"
 
-fixer :: claude.agent(timeout=1h)
+fixer :: agent(claude) { timeout 1h }
 
 nightly :: service(daily) {
   at       "02:30"
@@ -214,7 +214,7 @@ REVIEW :: ``
   Start the reply with `## Verdict`, then one line on why.
   ``
 
-coder :: claude.agent(timeout=1h)
+coder :: agent(claude) { timeout 1h }
 
 develop :: service(manual) {
   on_run proc(run) {
@@ -687,7 +687,10 @@ import "afkd"
 import "ai:claude"
 import "svc:manual"
 
-reviewer :: claude.agent(timeout=20m, model="opus")
+reviewer :: agent(claude) {
+  timeout 20m
+  model   "opus"
+}
 
 ask :: proc(who: claude.Agent, question: str) -> str {
   who(question) ?? ""
@@ -1402,23 +1405,27 @@ An agent is a named, pre-tuned worker with a deadline: a coding agent you call w
 
 ### Making an agent
 
-`name :: claude.agent(...)` makes one. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "ai:claude"` gives `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a named argument: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `allow` and `deny` for claude. A word is an enum's member, `effort=.high`, and a list is a list, `allow=[ "Bash", "Read" ]`. An agent's own tools are what `allow` gives and `deny` takes away, each item a tool's name, `"Edit"`, or a rule, `"Bash(git push *)"`, that gives or takes the part of a tool it matches. With no `allow` the agent has every tool. `allow` bounds the built-in tools alone: an MCP tool stays loaded whatever it names, and `deny=[ "mcp__*" ]` takes them away. An argument the kind does not take is a load error.
+`name :: agent(claude) { ... }` declares one at the top level, its settings the block's lines; in a proc's block it may also be made by a call, `name :: claude.agent(...)`, and a local, `name := claude.agent(...)`, always is. `claude` and `codex` are built in, each imported from its agent package like any other name: `import "ai:claude"` gives `agent(claude)` and `claude.agent(...)`, its types `claude.Agent`, `claude.Session`, `claude.Error` and `claude.Effort`, and `claude.session`. Every setting is a named argument: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `allow` and `deny` for claude. A word is an enum's member, `effort=.high`, and a list is a list, `allow=[ "Bash", "Read" ]`. An agent's own tools are what `allow` gives and `deny` takes away, each item a tool's name, `"Edit"`, or a rule, `"Bash(git push *)"`, that gives or takes the part of a tool it matches. With no `allow` the agent has every tool. `allow` bounds the built-in tools alone: an MCP tool stays loaded whatever it names, and `deny=[ "mcp__*" ]` takes them away. An argument the kind does not take is a load error.
 
 ```afk
 import "ai:claude"
 import "ai:codex"
 import "svc:manual"
 
-builder :: claude.agent(
-  timeout=4h,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  allow=[ "Bash", "Edit", "Read", "Write" ],
-  deny=[ "Bash(git push *)" ],
-)
+builder :: agent(claude) {
+  timeout         4h
+  model           "opus"
+  effort          high
+  permission_mode bypass_permissions
+  allow           "Bash", "Edit", "Read", "Write"
+  deny            "Bash(git push *)"
+}
 
-reviewer :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high)
+reviewer :: agent(codex) {
+  timeout 20m
+  model   "gpt-5.1-codex"
+  effort  high
+}
 
 develop :: service(manual) {
   work_dir "/srv/app"
@@ -1461,7 +1468,7 @@ import "svc:manual"
 
 PROMPTS :: "/srv/prompts"
 
-coder :: claude.agent(timeout=2h)
+coder :: agent(claude) { timeout 2h }
 
 develop :: service(manual) {
   work_dir "/srv/app"
@@ -1505,7 +1512,10 @@ A call's `.ok` holds the agent's final message, and its `.err` why it did not fi
 import "ai:claude"
 import "svc:manual"
 
-critic :: claude.agent(timeout=15m, model="sonnet")
+critic :: agent(claude) {
+  timeout 15m
+  model   "sonnet"
+}
 
 review :: service(manual) {
   work_dir "/srv/app"
@@ -1549,7 +1559,10 @@ Finding :: struct {
   why: str,
 }
 
-auditor :: claude.agent[list[Finding]](timeout=15m, model="sonnet")
+auditor :: agent(claude) -> list[Finding] {
+  timeout 15m
+  model   "sonnet"
+}
 
 audit :: service(manual) {
   work_dir "/srv/app"
@@ -1580,9 +1593,15 @@ import "ai:claude"
 import "svc:manual"
 import "@acme/kanban"
 
-worker :: claude.agent(timeout=2h, session=.per_item)
+worker :: agent(claude) {
+  timeout 2h
+  session per_item
+}
 
-pairing :: claude.agent(timeout=30m, session=.shared)
+pairing :: agent(claude) {
+  timeout 30m
+  session shared
+}
 
 develop :: service(kanban) {
   board     "Engineering"
@@ -1612,7 +1631,7 @@ The setting governs every call to the agent. Code that picks which calls share a
 import "ai:claude"
 import "svc:manual"
 
-pairing :: claude.agent(timeout=30m)
+pairing :: agent(claude) { timeout 30m }
 
 review :: proc(chat: claude.Session) {
   match chat("List the risks in what you just wrote.") {
@@ -1708,7 +1727,7 @@ repo_jail :: sandbox {
   env        "HOME", "PATH"
 }
 
-fixer :: claude.agent(timeout=1h)
+fixer :: agent(claude) { timeout 1h }
 
 nightly :: service(daily) {
   at "02:30"
@@ -1773,7 +1792,7 @@ import "svc:manual"
 
 REPO :: "/srv/app"
 
-reviewer :: claude.agent(timeout=30m)
+reviewer :: agent(claude) { timeout 30m }
 
 review_master :: service(manual) {
   work_dir REPO
@@ -2309,7 +2328,10 @@ import "ai:claude"
 import "std:fs"
 import "@acme/kanban"
 
-coder :: claude.agent(timeout=2h, session=.per_item)
+coder :: agent(claude) {
+  timeout 2h
+  session per_item
+}
 
 work :: proc(run: afkd.Run, card: kanban.Card) {
   task := ""

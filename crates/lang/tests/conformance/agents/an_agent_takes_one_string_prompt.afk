@@ -5,7 +5,7 @@
 // written, and a second positional argument is one for a setting the call takes by name.
 import "afkd"; import "svc:manual"; import "ai:claude"
 
-critic :: claude.agent(model="opus")
+critic :: agent(claude) { model "opus" }
 
 check :: proc(a: claude.Agent) {
   _ = a() // error: missing argument prompt of a

@@ -16,7 +16,7 @@ blog :: Repo {
   count len(SITES) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 }
 
-builder :: claude.agent(model="opus-#{len(SITES)}") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+builder :: agent(claude) { model "opus-#{len(SITES)}" } // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

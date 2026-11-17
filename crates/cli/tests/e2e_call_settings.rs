@@ -29,8 +29,8 @@ fn config(work: &Path) -> String {
     format!(
         r#"import "afkd"; import "svc:interval"; import "ai:claude"; import "ai:codex"
 
-coder :: claude.agent(model="sonnet", effort=.medium, timeout=5m)
-reviewer :: codex.agent(model="gpt-5.1-codex", effort=.low, timeout=5m)
+coder :: agent(claude) {{ model "sonnet"; effort medium; timeout 5m }}
+reviewer :: agent(codex) {{ model "gpt-5.1-codex"; effort low; timeout 5m }}
 
 worker :: service(interval) {{
   every     100ms

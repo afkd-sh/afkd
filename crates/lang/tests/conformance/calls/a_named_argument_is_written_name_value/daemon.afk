@@ -20,7 +20,7 @@ prod :: apps.Target {
   host "prod.example.com"
 }
 
-coder :: claude.agent(model="opus")
+coder :: agent(claude) { model "opus" }
 
 paced :: proc(pause: duration) -> str {
   apps.deploy("x", staging=staging, pause=pause)

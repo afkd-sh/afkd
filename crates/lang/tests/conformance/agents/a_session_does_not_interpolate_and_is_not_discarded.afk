@@ -4,8 +4,8 @@
 // unused warns.
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
-coder :: claude.agent(model="opus")
-reviewer :: codex.agent(model="gpt-5.1-codex")
+coder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

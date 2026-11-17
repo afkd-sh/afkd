@@ -4,9 +4,9 @@
 // on the session continues it, and the agent's session setting governs only calls to the agent.
 import "afkd"; import "svc:daily"; import "ai:claude"
 
-groomer :: claude.agent(
-  session=.per_item,
-)
+groomer :: agent(claude) {
+  session per_item
+}
 
 nightly :: service(daily) {
   at [ "09:00" ]

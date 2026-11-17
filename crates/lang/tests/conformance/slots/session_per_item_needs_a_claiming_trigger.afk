@@ -3,21 +3,21 @@
 import "afkd"; import "svc:daily"; import "svc:hourly"; import "ai:claude"
 import "@test/kanban"
 
-groomer :: claude.agent(
-  session=.per_item, // error: session=.per_item needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afk:26), and service(daily) claims nothing // hint: drop session=.per_item, or use the agent only under a claiming trigger
-)
+groomer :: agent(claude) {
+  session per_item // error: session=.per_item needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afk:26), and service(daily) claims nothing // hint: drop session=.per_item, or use the agent only under a claiming trigger
+}
 
-shared_bot :: claude.agent(
-  session=.shared,
-)
+shared_bot :: agent(claude) {
+  session shared
+}
 
-quiet :: claude.agent(
-  session=.fresh,
-)
+quiet :: agent(claude) {
+  session fresh
+}
 
-odd :: claude.agent(
-  session="per_item", // error: expected enum { fresh, per_item, shared }, found str // note: parameter session of claude.agent takes an enum { fresh, per_item, shared } // hint: write .per_item
-)
+odd :: agent(claude) {
+  session "per_item" // error: per_item is a bare word here // hint: write per_item, without quotes
+}
 
 ask :: proc() {
   groomer("groom the card") // warning: the result[str, claude.Error] that groomer(…) returns is never used // hint: match it, as in match groomer(…) { .ok(v) => …; .err(e) => fail(e.message) }, or drop it with _ = groomer(…)

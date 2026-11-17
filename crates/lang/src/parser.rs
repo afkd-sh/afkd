@@ -1433,13 +1433,13 @@ impl<'s> Parser<'s> {
             body: None,
             span: expr.span,
             call: Some(Box::new(expr)),
+            colon_eq: false,
         }))
     }
 
     /// The definition kind `word`, the next token, starts. `queue` and `sandbox` are
     /// also a namespace and a prelude call, so only a bare one or one with a body is
-    /// a definition; `service` always is, and `agent` before `(`, an agent declared as a
-    /// definition, which the checker refuses.
+    /// a definition; `service` always is, and `agent` before its `(`.
     fn def_kind(&self, word: &str) -> Option<DefKind> {
         let bare = matches!(
             self.nth(1),
@@ -1458,8 +1458,8 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `queue`, `sandbox`, `service(kind)` or the refused `agent(kind)`, at the kind word,
-    /// then that agent's optional `-> T` and an optional body, declared as `name`.
+    /// `queue`, `sandbox`, `service(kind)` or `agent(kind)`, at the kind word, then that
+    /// agent's optional `-> T` and an optional body, declared as `name`.
     fn definition(&mut self, name: &str, kind: DefKind) -> PResult<Definition> {
         let kind_span = self.bump();
         let arg = if matches!(kind, DefKind::Agent | DefKind::Service) {
@@ -1503,6 +1503,7 @@ impl<'s> Parser<'s> {
             ret,
             body,
             call: None,
+            colon_eq: false,
             span: self.since(kind_span.start),
         })
     }
@@ -2900,6 +2901,9 @@ impl<'s> Parser<'s> {
             _ => return Ok(StmtKind::Expr(target)),
         };
         self.bump();
+        if op.is_none() && self.at_agent_block() {
+            return self.agent_block_local(target);
+        }
         let value = match op {
             None | Some(AssignOp::Set) => self.assigned()?,
             Some(_) => self.expr()?,
@@ -2916,6 +2920,29 @@ impl<'s> Parser<'s> {
                 value,
             }),
         }
+    }
+
+    /// Whether the value here is an agent's block, `agent(claude) { … }`: the word `agent`
+    /// before its `(`, which no call of a value spells, as `agent` names nothing (§2.5).
+    fn at_agent_block(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(word) if word == "agent")
+            && self.nth(1) == &TokenKind::LParen
+    }
+
+    /// `name := agent(kind) -> T { … }`, an agent's block written as a local's value, at the
+    /// `agent` after the `:=` (§4.4, §9.1). It is declared as a local definition, flagged
+    /// with its `:=`, so the checker refuses it once with the call to write and what uses the
+    /// local reads its agent.
+    fn agent_block_local(&mut self, target: Expr) -> PResult<StmtKind> {
+        let name = self.plain_name(target)?;
+        let mut def = self.definition(&name.name, DefKind::Agent)?;
+        def.colon_eq = true;
+        Ok(StmtKind::Decl(Box::new(Decl {
+            span: self.since(name.span.start),
+            name,
+            value: DeclValue::Def(def),
+            trivia: Trivia::NONE,
+        })))
     }
 
     /// `name: T = value` (§7.2), at the `:` after `target`, a plain name.

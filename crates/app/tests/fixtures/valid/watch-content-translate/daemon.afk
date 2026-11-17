@@ -9,7 +9,11 @@ import "afkd"
 import "ai:claude"
 import "svc:fswatch"
 
-translator :: claude.agent(timeout=20m, model="sonnet", effort=.medium)
+translator :: agent(claude) {
+  timeout 20m
+  model   "sonnet"
+  effort  medium
+}
 
 translate_content :: service(fswatch) {
   paths    "content/en"

@@ -3,7 +3,7 @@
 // A constant is evaluated whole at load, so a `fail(…)` in its value stands only as the right
 // side of `??`, where it runs when the left side gives no value: anywhere else it would
 // always fail the load, and is refused with a hint naming the form. A schema field's
-// default, an instance's field and an agent's argument call nothing, so a `fail(…)` fallback
+// default, an instance's field and an agent's setting call nothing, so a `fail(…)` fallback
 // there is refused as any call is. The code reading them adds nothing.
 import "afkd"; import "ai:claude"; import "std:env"; import "svc:manual"
 
@@ -21,7 +21,9 @@ site :: Repo {
   token env.get("SITE_TOKEN") ?? fail("SITE_TOKEN is unset") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 }
 
-writer :: claude.agent(model=env.get("AFKD_MODEL") ?? fail("AFKD_MODEL is unset")) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+writer :: agent(claude) {
+  model env.get("AFKD_MODEL") ?? fail("AFKD_MODEL is unset") // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+}
 
 go :: service(manual) {
   on_run proc(run: afkd.Run) {

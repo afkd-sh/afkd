@@ -15,10 +15,10 @@ jail :: sandbox {
   read_only "/usr/", "/etc/ssl/"
 }
 
-writer :: claude.agent(
-  timeout=20m,
-  model="opus",
-)
+writer :: agent(claude) {
+  timeout 20m
+  model   "opus"
+}
 
 Note :: struct {
   title: str,

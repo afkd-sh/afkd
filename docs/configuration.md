@@ -62,22 +62,27 @@ This page documents afkd's features. The language they are written in has pages 
 
 ## Agents
 
-An **agent** is a named, pre-tuned worker with a deadline, made by a call that names its
-kind, `claude.agent(…)`, whose named arguments are its settings. Code calls it with a
+An **agent** is a named, pre-tuned worker with a deadline, declared as a block that names
+its kind, `agent(claude) { … }`, whose lines are its settings; in a proc's block it may
+also be made by a call, `claude.agent(…)`, and a local always is. Code calls it with a
 prompt, `critic(prompt)`.
 
 <!-- validate: decl -->
 ```conf
-builder :: claude.agent(
-  timeout=4h,
-  model="opus",
-  effort=.high,
-  permission_mode=.bypass_permissions,
-  skills=[ "code/review" ],
-  allow=[ "Bash", "Edit", "Read", "Write" ],
-)
+builder :: agent(claude) {
+  timeout         4h
+  model           "opus"
+  effort          high
+  permission_mode bypass_permissions
+  skills          "code/review"
+  allow           "Bash", "Edit", "Read", "Write"
+}
 
-reviewer :: codex.agent(timeout=20m, model="gpt-5.1-codex", effort=.high)
+reviewer :: agent(codex) {
+  timeout 20m
+  model   "gpt-5.1-codex"
+  effort  high
+}
 ```
 
 Three settings are afkd's and every kind has them; the rest belong to the kind:
@@ -153,13 +158,13 @@ Whatever the setting, a call that still ends with background work pending fails.
 ```conf
 GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
 
-critic :: claude.agent(
-  model="opus",
-  effort=.high,
-  permission_mode=.dont_ask,
-  allow=[ "Read", "Grep", "Bash" ],
-  deny=GIT_WRITES,
-)
+critic :: agent(claude) {
+  model           "opus"
+  effort          high
+  permission_mode dont_ask
+  allow           "Read", "Grep", "Bash"
+  deny            GIT_WRITES
+}
 ```
 
 ### `codex.agent(…)`
@@ -247,7 +252,7 @@ does not fit list[Bad_File]: value[1].path is a number, not a string`:
 ```conf
 Bad_File :: struct { path: str, reason: str }
 
-finder :: claude.agent[list[Bad_File]](model="sonnet")
+finder :: agent(claude) -> list[Bad_File] { model "sonnet" }
 
 audit :: proc() -> int {
   match finder("Find every invalid file in the dir.") {
@@ -398,7 +403,7 @@ repo_only :: sandbox {
   env        "HOME", "PATH", "ANTHROPIC_API_KEY"
 }
 
-fixer :: claude.agent(model="sonnet")
+fixer :: agent(claude) { model "sonnet" }
 
 fix_flaky :: service(interval) {
   every 2h
@@ -1334,7 +1339,11 @@ import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
 
-coder :: claude.agent(timeout=2h, model="opus", session=.per_item)
+coder :: agent(claude) {
+  timeout 2h
+  model   "opus"
+  session per_item
+}
 
 task :: proc(run: afkd.Run, card: trello.Card) {
   match coder("Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}.") {
@@ -1552,10 +1561,10 @@ that run rather than poisoning its source.
 
 <!-- validate: decl -->
 ```conf
-helper :: claude.agent(
-  model="sonnet",
-  skills=[ "@afkd/telegram/telegram", "code/review", "@afkd/trello/trello" ],
-)
+helper :: agent(claude) {
+  model  "sonnet"
+  skills "@afkd/telegram/telegram", "code/review", "@afkd/trello/trello"
+}
 ```
 
 **Where a name is looked up.** A name is a **relative path**, resolved against three tiers in

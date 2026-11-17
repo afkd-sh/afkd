@@ -11,7 +11,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::agent::{AgentDecl, Bypass};
-use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
+use crate::ast::{
+    self, Block, Body, Expr, ExprKind, KindForm, Member, Setting, SettingValue, StrPart,
+};
 use crate::check::{
     env_field, found_nil, is_nil, mismatch_hint, no_member_of, only_optional_holds_nil,
     strip_parens, NEVER_NIL_HINT,
@@ -886,13 +888,15 @@ pub(crate) struct ToolFault<T> {
 /// as far as they are known. A kind that takes no rules, `rules` false, refuses a rule in
 /// either list, named `kind` as written; an allow rule under `bypass`, the kind's bypass word
 /// when the agent sets it, refuses nothing; and a bare name in `deny` takes away a tool
-/// `allow` gives. A rule in `deny` takes away a part of a tool, whatever `allow` says.
+/// `allow` gives. A rule in `deny` takes away a part of a tool, whatever `allow` says. A
+/// hint writes a setting as form `form` does.
 pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
     kind: &str,
     rules: bool,
     allow: &[(T, S)],
     deny: &[(T, S)],
     bypass: Option<&Bypass>,
+    form: KindForm,
 ) -> Vec<ToolFault<T>> {
     let mut faults = Vec::new();
     for (list, items) in [("allow", allow), ("deny", deny)] {
@@ -908,12 +912,15 @@ pub(crate) fn tool_faults<T: Copy, S: AsRef<str>>(
                     hint: format!("write the tool's name alone: \"{tool}\""),
                 });
             } else if let Some(Bypass { setting, word }) = bypass.filter(|_| list == "allow") {
+                let set = match form {
+                    KindForm::Call => format!("{setting}=.{word}"),
+                    KindForm::Definition => format!("{setting} {word}"),
+                };
                 faults.push(ToolFault {
                     at,
                     message: format!("under .{word} the rule \"{item}\" refuses nothing"),
                     hint: format!(
-                        "drop {setting}=.{word}, write \"{tool}\" alone, or put what is \
-                         refused in deny"
+                        "drop {set}, write \"{tool}\" alone, or put what is refused in deny"
                     ),
                 });
             }
@@ -1162,11 +1169,33 @@ pub(crate) trait SettingsCx<'a> {
     fn named(&mut self, key: &Key, sig: &SlotSig, expr: &'a Expr) -> bool;
     /// Types a value whose key is unknown or misshapen, for its own consistency only.
     fn untyped(&mut self, value: &'a SettingValue);
+    /// What becomes of `setting`, whose key the body's schema has not: by default the
+    /// unknown-setting error.
+    fn unknown_setting(&mut self, setting: &'a Setting) -> UnknownSetting {
+        let _ = setting;
+        UnknownSetting::Error {
+            note: None,
+            hint: None,
+        }
+    }
     /// `(path:line)` for `span`.
     fn at(&self, span: Span) -> String;
     /// The source text `span` covers.
     fn text(&self, span: Span) -> String;
     fn push(&mut self, diagnostic: Diagnostic);
+}
+
+/// What [`SettingsCx::unknown_setting`] makes of a setting whose key a body's schema has
+/// not.
+pub(crate) enum UnknownSetting {
+    /// Reported, its value typed, where the schema could not: an agent's `tools` of procs
+    /// (§9.8).
+    Reported,
+    /// The unknown-setting error, with `note` and with `hint` in place of the keys it names.
+    Error {
+        note: Option<String>,
+        hint: Option<String>,
+    },
 }
 
 /// Where a body is, for the messages [`check_body`] writes.
@@ -1192,8 +1221,11 @@ pub(crate) fn check_body<'a, C: SettingsCx<'a>>(
     for setting in &body.settings {
         let name = setting.key.name.as_str();
         let Some(key) = schema.key(name) else {
+            let UnknownSetting::Error { note, hint } = cx.unknown_setting(setting) else {
+                continue;
+            };
             misspelt.extend(stands_for(name, &names));
-            unknown_key(cx, setting, schema, site);
+            unknown_key(cx, setting, schema, site, note, hint);
             cx.untyped(&setting.value);
             continue;
         };
@@ -1244,19 +1276,28 @@ fn stands_for<'n>(name: &str, names: &[&'n str]) -> Option<&'n str> {
         .or_else(|| nearest(name, names))
 }
 
+/// The unknown-setting error at `setting`, with `note`, and with `hint` or else the key of
+/// `schema` it stands for or every key.
 fn unknown_key<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     setting: &'a Setting,
     schema: &Schema,
     site: &BodySite,
+    note: Option<String>,
+    hint: Option<String>,
 ) {
     let name = setting.key.name.as_str();
     let mut diag = Diagnostic::error(
         setting.key.span,
         format!("unknown setting \"{name}\" for {}", site.what),
     );
+    if let Some(note) = note {
+        diag = diag.note(note);
+    }
     let names = schema.names();
-    diag = if let Some(near) = stands_for(name, &names) {
+    diag = if let Some(hint) = hint {
+        diag.hint(hint)
+    } else if let Some(near) = stands_for(name, &names) {
         diag.hint(format!("did you mean \"{near}\"?"))
     } else {
         let names: Vec<String> = names.iter().map(ToString::to_string).collect();

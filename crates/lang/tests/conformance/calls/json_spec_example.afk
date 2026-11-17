@@ -12,7 +12,7 @@ Row :: struct { id: str, key: str? }
 
 Page :: struct { items: list[Row], total: int? }
 
-researcher :: claude.agent()
+researcher :: agent(claude)
 
 catalog :: service(manual) {
   on_run proc(run) {

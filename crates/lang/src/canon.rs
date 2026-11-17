@@ -92,7 +92,7 @@ mod tests {
     ) -> Config {
         let mut cfg = testload::v2(&[(
             "daemon.afk",
-            "import \"afkd\"\nimport \"svc:manual\"\nimport \"ai:claude\"\n\ncoder :: claude.agent()\n\na :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo x\n  }\n}\n",
+            "import \"afkd\"\nimport \"svc:manual\"\nimport \"ai:claude\"\n\ncoder :: agent(claude)\n\na :: service(manual) {\n  on_run proc(run: afkd.Run) {\n    $ echo x\n  }\n}\n",
         )]);
         cfg.services[0].trigger.kind = kind.to_owned();
         cfg.services[0].trigger.settings = tree(settings);

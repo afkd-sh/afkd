@@ -11,19 +11,19 @@ import "afkd"
 import "ai:claude"
 import "svc:interval"
 
-builder :: claude.agent(
-  timeout=30m,
-  model="sonnet",
-  permission_mode=.accept_edits,
-  allow=[ "Read", "Edit", "Grep", "Glob", "Bash(git:*)", "Bash(cargo:*)" ],
-)
+builder :: agent(claude) {
+  timeout         30m
+  model           "sonnet"
+  permission_mode accept_edits
+  allow           "Read", "Edit", "Grep", "Glob", "Bash(git:*)", "Bash(cargo:*)"
+}
 
-critic :: claude.agent(
-  timeout=20m,
-  model="opus",
-  effort=.high,
-  deny=[ "Write", "Edit", "Bash(git commit *)" ],
-)
+critic :: agent(claude) {
+  timeout 20m
+  model   "opus"
+  effort  high
+  deny    "Write", "Edit", "Bash(git commit *)"
+}
 
 build_and_critique :: service(interval) {
   every 4h

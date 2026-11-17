@@ -85,9 +85,9 @@ say :: proc(text: str) {
   io.println(text)
 }
 
-fixer :: claude.agent(model="opus", tools=[ run_check, file_finding ])
-greeter :: codex.agent(tools=[ fn.partial(say, text=GREETING) ])
-bare :: claude.agent(tools=[ ])
+fixer :: agent(claude) { model "opus"; tools run_check, file_finding }
+greeter :: agent(codex) { tools fn.partial(say, text=GREETING) }
+bare :: agent(claude) { tools [ ] }
 
 ci :: service(manual) {
   on_run proc(run: afkd.Run) {

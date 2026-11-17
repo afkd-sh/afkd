@@ -10,9 +10,9 @@ import "@test/scribe"
 
 Bad_File :: struct { path: str, reason: str }
 
-critic :: claude.agent(model="opus")
-rev :: codex.agent(model="gpt-5.1-codex")
-writer :: scribe.agent(model="scribe-2")
+critic :: agent(claude) { model "opus" }
+rev :: agent(codex) { model "gpt-5.1-codex" }
+writer :: agent(scribe) { model "scribe-2" }
 
 spent :: proc(finder: claude.Agent[list[Bad_File]]) -> float {
   _ = finder("find every invalid file in the dir — 日本 ✓")

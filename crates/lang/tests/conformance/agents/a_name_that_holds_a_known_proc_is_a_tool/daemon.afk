@@ -36,8 +36,8 @@ double :: proc(n: int) -> int {
 ADD_ONE :: fn.partial(add, x=1)
 KEPT :: ADD_ONE
 
-adder :: claude.agent(tools=[ ADD_ONE, kit.LABEL_BUILD ])
-keeper :: codex.agent(tools=[ KEPT ])
+adder :: agent(claude) { tools ADD_ONE, kit.LABEL_BUILD }
+keeper :: agent(codex) { tools KEPT }
 
 daily :: service(manual) {
   on_run proc(run: afkd.Run) {

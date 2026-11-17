@@ -2,7 +2,7 @@
 // spec: 5.1, 5.5
 import "ai:claude"
 
-critic :: claude.agent(model="opus")
+critic :: agent(claude) { model "opus" }
 
 check :: proc(name: str, xs: list[str]) {
   if sh("cargo test") { return } // error: a condition is a bool, found result[afkd.Process_Result, afkd.Process_Error] // hint: read it with match, or give a fallback: sh("cargo test") ?? …

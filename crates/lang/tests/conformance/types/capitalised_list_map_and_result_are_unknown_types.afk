@@ -13,7 +13,7 @@ Card :: struct {
 
 Paths :: List[str] // error: unknown type "List" // hint: write list
 
-sorter :: claude.agent[Result[int, str]](model="sonnet") // error: unknown type "Result" // hint: write result // error: a reply is JSON data, not a result[int, str] // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
+sorter :: agent(claude) -> Result[int, str] { model "sonnet" } // error: unknown type "Result" // hint: write result // error: a reply is JSON data, not a result[int, str] // hint: declare it as str, int, float, bool, an enum, a struct, or a list, map or optional of them
 
 count :: proc(names: List[str]) -> int { // error: unknown type "List" // hint: write list
   len(names)

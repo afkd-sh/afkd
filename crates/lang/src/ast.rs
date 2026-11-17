@@ -119,8 +119,8 @@ pub struct Decl {
 pub enum DeclValue {
     /// A constant: any expression.
     Const(Expr),
-    /// A `queue`, `sandbox`, `service(kind)`, or an agent made by a call,
-    /// `claude.agent(…)`.
+    /// A `queue`, `sandbox`, `agent(kind)`, `service(kind)`, or in a block an agent made by
+    /// a call, `claude.agent(…)`.
     Def(Definition),
     /// A `proc`.
     Proc(Proc),
@@ -183,25 +183,31 @@ pub struct AliasDecl {
 }
 
 /// A definition: its kind, the kind argument in parentheses, and its settings. An agent is
-/// made by a call, `claude.agent[T](…)` (lang-v2 §9.1), and its kind, reply type and span
-/// are read off the call, which it keeps. An agent written in the retired form, `agent(kind)
-/// -> T { … }`, is read the same way but for its call, so it is refused once.
+/// declared as a block, `agent(claude) -> T { … }`, or in a block also made by a call,
+/// `claude.agent[T](…)` (lang-v2 §9.1), whose kind, reply type and span are read off the
+/// call, which it keeps. A block written as a local's value, `x := agent(claude) { … }`, is
+/// read as a block, so it is refused once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Definition {
     /// `queue`, `sandbox`, `agent` or `service`.
     pub kind: DefKind,
     /// The kind word's span; an agent's call's member, `agent` in `claude.agent`.
     pub kind_span: Span,
-    /// `interval` in `service(interval)`; an agent's kind, `claude` in `claude.agent(…)` and
-    /// `kanban.fast` in `kanban.fast_agent(…)`, spanning the callee.
+    /// `interval` in `service(interval)`; an agent's kind, `claude` in `agent(claude)` and
+    /// `claude.agent(…)`, `kanban.fast` in `agent(kanban.fast)` and `kanban.fast_agent(…)`,
+    /// spanning a call's callee.
     pub arg: Option<QName>,
-    /// The `[T]` of an agent's call, the type of its reply; none is `[str]`.
+    /// The `-> T` of an agent's block or the `[T]` of its call, the type of its reply; none
+    /// is `str`.
     pub ret: Option<Type>,
-    /// The settings; a bare `queue` and an agent have none.
+    /// The settings; a bare `queue`, a bare `agent(kind)` and an agent's call have none.
     pub body: Option<Body>,
     /// The call that makes an agent, as written: `claude.agent[T](model="opus")`. Boxed, so
     /// no definition grows.
     pub call: Option<Box<Expr>>,
+    /// Whether it is an agent's block written as a local's value, `x := agent(claude) { … }`,
+    /// which the checker refuses: a local agent is made by a call.
+    pub colon_eq: bool,
     /// From the kind word to the body's `}`, or to the `)` or kind word without one; an
     /// agent's call.
     pub span: Span,
@@ -226,7 +232,7 @@ pub enum DefKind {
     Queue,
     /// `sandbox`
     Sandbox,
-    /// An agent, made by `claude.agent(…)` (lang-v2 §9.1).
+    /// `agent(kind)`, or in a block also an agent made by `claude.agent(…)` (lang-v2 §9.1).
     Agent,
     /// `service(kind)`
     Service,
@@ -239,24 +245,57 @@ pub const AGENT_CALL: &str = "agent";
 /// What a member makes an agent of another worker kind ends with: `kanban.fast_agent(…)`.
 pub const AGENT_CALL_SUFFIX: &str = "_agent";
 
-/// How kind `kind` of plugin or package `first` is named in role `role`, its main kind
-/// with no `kind`: an agent's by the call that makes it, `kanban.fast_agent` and
-/// `kanban.agent` (§9.1), a service's as its kind, `kanban.pr` and `kanban`.
-pub(crate) fn kind_spelled(role: DefKind, first: &str, kind: Option<&str>) -> String {
-    match (role, kind) {
-        (DefKind::Agent, None) => format!("{first}.{AGENT_CALL}"),
-        (DefKind::Agent, Some(kind)) => format!("{first}.{kind}{AGENT_CALL_SUFFIX}"),
-        (_, None) => first.to_owned(),
-        (_, Some(kind)) => format!("{first}.{kind}"),
+/// Where a kind is named: in the call that makes an agent, `kanban.fast_agent(…)`, or in the
+/// parentheses of a definition, `agent(kanban.fast)` and `service(kanban.pr)` (§4.2, §9.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KindForm {
+    /// The call that makes an agent.
+    Call,
+    /// A definition's parentheses, as a service's kind always is.
+    Definition,
+}
+
+impl KindForm {
+    /// The form definition `def`'s kind is named in.
+    pub(crate) fn of(def: &Definition) -> Self {
+        match def.call {
+            Some(_) => Self::Call,
+            None => Self::Definition,
+        }
     }
 }
 
-/// What makes kind `kind` of `first` in role `role`, as a hint writes it: the call that
-/// makes an agent, `kanban.fast_agent(…)`, or the head of a service, `service(kanban.pr)`.
-pub(crate) fn kind_written(role: DefKind, first: &str, kind: Option<&str>) -> String {
-    let spelled = kind_spelled(role, first, kind);
-    match role {
-        DefKind::Agent => format!("{spelled}(…)"),
+/// How kind `kind` of plugin or package `first` is named in role `role` and form `form`,
+/// its main kind with no `kind`: an agent's call by its callee, `kanban.fast_agent` and
+/// `kanban.agent` (§9.1), and a definition by its kind, `kanban.fast` and `kanban`.
+pub(crate) fn kind_spelled(
+    role: DefKind,
+    form: KindForm,
+    first: &str,
+    kind: Option<&str>,
+) -> String {
+    match (role, form, kind) {
+        (DefKind::Agent, KindForm::Call, None) => format!("{first}.{AGENT_CALL}"),
+        (DefKind::Agent, KindForm::Call, Some(kind)) => {
+            format!("{first}.{kind}{AGENT_CALL_SUFFIX}")
+        }
+        (_, _, None) => first.to_owned(),
+        (_, _, Some(kind)) => format!("{first}.{kind}"),
+    }
+}
+
+/// What makes kind `kind` of `first` in role `role` and form `form`, as a hint writes it:
+/// the call that makes an agent, `kanban.fast_agent(…)`, or a definition's head,
+/// `agent(kanban.fast)` and `service(kanban.pr)`.
+pub(crate) fn kind_written(
+    role: DefKind,
+    form: KindForm,
+    first: &str,
+    kind: Option<&str>,
+) -> String {
+    let spelled = kind_spelled(role, form, first, kind);
+    match (role, form) {
+        (DefKind::Agent, KindForm::Call) => format!("{spelled}(…)"),
         _ => format!("{}({spelled})", role.as_str()),
     }
 }

@@ -8,8 +8,8 @@ import "afkd"; import "std:git"; import "svc:manual"; import "ai:claude"; import
 
 import "@test/kanban"
 
-writer :: claude.agent()
-reviewer :: codex.agent()
+writer :: agent(claude)
+reviewer :: agent(codex)
 
 built :: proc() -> bool {
   r := sh("cargo build — 日本")

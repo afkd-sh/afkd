@@ -2,8 +2,8 @@
 // spec: 5.10
 import "afkd"; import "svc:manual"; import "ai:claude"; import "ai:codex"
 
-builder :: claude.agent(model="opus")
-reviewer :: codex.agent(model="gpt-5.1-codex")
+builder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

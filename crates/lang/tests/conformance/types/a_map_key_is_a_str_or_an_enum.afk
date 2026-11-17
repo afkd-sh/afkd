@@ -32,11 +32,11 @@ pick[T] :: proc(m: map[T, int]) -> int { // error: T cannot key a map // hint: a
   len(m)
 }
 
-counter :: claude.agent[map[int, str]](timeout=5m) // error: int cannot key a map // hint: as in map[str, str]
+counter :: agent(claude) -> map[int, str] { timeout 5m } // error: int cannot key a map // hint: as in map[str, str]
 
-tally :: claude.agent[list[map[Build, int]]](timeout=5m) // error: Build cannot key a map // hint: as in map[str, int]
+tally :: agent(claude) -> list[map[Build, int]] { timeout 5m } // error: Build cannot key a map // hint: as in map[str, int]
 
-ranked :: claude.agent[map[Target, list[int]]](timeout=5m)
+ranked :: agent(claude) -> map[Target, list[int]] { timeout 5m }
 
 clean :: proc(names: map[str, int], places: map[Target, list[str]], ranks: map[tracker.Priority, int]) -> int {
   len(names) + len(places) + len(ranks)

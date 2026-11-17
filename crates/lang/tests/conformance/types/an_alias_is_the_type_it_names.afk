@@ -55,7 +55,7 @@ staging :: Target {
 CHECKS :: [ Check{ name: "lint", step: retry, dirs: [ "src" ], owners: nil, mood: Mood.yes } ]
 MOODS :: { lint: Mood.no }
 
-judge :: claude.agent[Mood](model="opus")
+judge :: agent(claude) -> Mood { model "opus" }
 
 retry :: proc(cmd: str, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {

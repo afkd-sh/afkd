@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use crate::agent::{self, AgentDecl};
 use crate::ast::{
-    self, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind,
-    FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MapEntry, MatchStmt, Member,
-    ParallelBody, PatternKind, Proc, QName, SettingValue, ShellLine, SlotParam, Stmt, StmtKind,
-    StrLit, StrPart, UnaryOp,
+    self, kind_written, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr,
+    ExprKind, FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, KindForm, MapEntry,
+    MatchStmt, Member, ParallelBody, PatternKind, Proc, QName, SettingValue, ShellLine, SlotParam,
+    Stmt, StmtKind, StrLit, StrPart, UnaryOp,
 };
 use crate::collection::{self, StdType};
 use crate::consts::{self, Value};
@@ -59,7 +59,7 @@ use instance::GenericSites;
 pub(crate) use instance::{names_proc, ProcInstances};
 use members::bare_member;
 use settings::call_sig;
-pub(crate) use settings::{find_kind, FoundKind, RETIRED_AGENT_FORM};
+pub(crate) use settings::{find_kind, FoundKind, LOCAL_AGENT_BLOCK, TOP_LEVEL_AGENT_CALL};
 use shown::ShownTypes;
 use value::{Gives, Joined, Want};
 
@@ -1369,8 +1369,9 @@ impl<'a> Checker<'a> {
             }
             DeclValue::Def(def) => {
                 self.def_settings(sc, decl, def);
-                // The retired form is refused with its reply type in the call to write.
-                if def.kind == DefKind::Agent && def.call.is_some() {
+                // A block written as a local's value is refused with its reply type in the
+                // call to write.
+                if def.kind == DefKind::Agent && !def.colon_eq {
                     self.agent_reply(sc.file, decl, def);
                 }
                 if let (DefKind::Service, Some(body)) = (def.kind, &def.body) {
@@ -7010,7 +7011,7 @@ impl<'a> Checker<'a> {
         let kind = |role: DefKind| {
             format!(
                 "write {}",
-                ast::kind_written(role, name, (!main).then_some(m))
+                kind_written(role, KindForm::Call, name, (!main).then_some(m))
             )
         };
         let role = if schema.actions.contains_key(m) {
@@ -7459,7 +7460,12 @@ impl<'a> Checker<'a> {
                                 Diagnostic::error(name.span, message)
                                     .hint(format!("write {to}={value}"))
                             } else if from == TOOLS {
-                                takes_no_tools(shown, name.span, self.program.agents)
+                                takes_no_tools(
+                                    shown,
+                                    name.span,
+                                    self.program.agents,
+                                    KindForm::Call,
+                                )
                             } else {
                                 no_parameter(sig, shown, name, None, &spellings)
                             };
@@ -7471,7 +7477,12 @@ impl<'a> Checker<'a> {
                             self.unbound_arg(sc, arg, words);
                             self.push(
                                 sc.file,
-                                takes_no_tools(shown, name.span, self.program.agents),
+                                takes_no_tools(
+                                    shown,
+                                    name.span,
+                                    self.program.agents,
+                                    KindForm::Call,
+                                ),
                             );
                             continue;
                         }
@@ -7585,7 +7596,8 @@ impl<'a> Checker<'a> {
                 ParamTy::JsonData => follows = Some(self.expr(sc, &arg.value, None, pos)),
                 ParamTy::Tools => {
                     let allow = spellings.contains(&"allow");
-                    self.tool_items(sc, arg, allow);
+                    let at = arg.name.as_ref().map_or(arg.span, |name| name.span);
+                    self.tool_items(sc, at, &arg.value, allow, KindForm::Call);
                 }
                 // Checked against its shape once the list gives `T` (§14.21); a proc that
                 // takes type parameters reads them off that shape (§8.7).
@@ -8852,13 +8864,13 @@ const AGENT_TOOLS_MOVED: [(&str, &str); 3] = [
 
 /// The error for `tools`, at `span`, given to an agent of a kind that calls no procs as
 /// tools, or to a call to one, written `shown` (§9.8); its note and hint name the kinds of
-/// `agents` that do.
-fn takes_no_tools(shown: &str, span: Span, agents: &[AgentDecl]) -> Diagnostic {
+/// `agents` that do, each as form `form` writes it.
+fn takes_no_tools(shown: &str, span: Span, agents: &[AgentDecl], form: KindForm) -> Diagnostic {
     let error = Diagnostic::error(span, format!("{shown} takes no tools"));
     let makes: Vec<String> = agents
         .iter()
         .filter(|d| d.tools)
-        .map(|d| format!("{}.agent(…)", d.kind))
+        .map(|d| kind_written(DefKind::Agent, form, &d.kind, None))
         .collect();
     if makes.is_empty() {
         return error
@@ -8871,10 +8883,12 @@ fn takes_no_tools(shown: &str, span: Span, agents: &[AgentDecl]) -> Diagnostic {
             "only {} agent calls procs as tools",
             article(&kinds)
         ))
-        .hint(format!(
-            "drop tools, or make the agent with {}",
-            or_list(&makes)
-        ))
+        .hint(match form {
+            KindForm::Call => format!("drop tools, or make the agent with {}", or_list(&makes)),
+            KindForm::Definition => {
+                format!("drop tools, or declare the agent as {}", or_list(&makes))
+            }
+        })
 }
 
 /// `{shown} has no parameter "…"` at named argument `name` of a call to `sig`, which spells

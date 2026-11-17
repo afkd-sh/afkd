@@ -644,7 +644,7 @@ struct Cx {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Calls {
     /// Nothing but `env.get(…)`: a field default's value, an instance's field and a constant
-    /// agent's argument.
+    /// agent's setting or argument.
     Nothing,
     /// A top-level proc and a std function that runs at load too: a parameter default's
     /// call. The default stands in only for an argument a call leaves out, so a `fail(…)`
@@ -661,7 +661,7 @@ const CONST_HINT: &str = "a constant holds literals, other constants, env.get(�
      functions that run at load";
 
 /// What every other load-time value holds, which calls nothing but `env.get(…)`: a field
-/// default's, an instance's field and a constant agent's argument.
+/// default's, an instance's field and a constant agent's setting or argument.
 const LOCAL_CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), \
      operators, interpolation, lists, maps and struct literals";
 

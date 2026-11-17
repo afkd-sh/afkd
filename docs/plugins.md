@@ -401,7 +401,7 @@ import "@acme/kanban"
 
 develop :: service(kanban) { … }         the main kind, card
 reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
-fast    :: kanban.fast_agent(…)          a worker kind, made by a call
+fast    :: agent(kanban.fast) { … }      a worker kind, declared as a block
 kanban.move_to(card, "Review", at=.top)   an action, returning a result
 with kanban.lock(card) { … }             a withable
 kanban.Card                              a handle type
@@ -622,7 +622,10 @@ An operator names it with **your plugin's install name, then the skill's**:
 ```conf
 import "ai:claude"
 
-sorter :: claude.agent(model="sonnet", skills=[ "@local/inbox/triage" ])
+sorter :: agent(claude) {
+  model  "sonnet"
+  skills "@local/inbox/triage"
+}
 ```
 
 A scoped plugin's install name is its own, so `@examples/web_ui` supplying `board-tour` is
@@ -1054,7 +1057,7 @@ import "std:env"
 import "svc:interval"
 import "@local/echoer"
 
-reviewer :: echoer.agent(model="fast")
+reviewer :: agent(echoer) { model "fast" }
 
 HOME :: env.get("HOME") ?? "/root"
 

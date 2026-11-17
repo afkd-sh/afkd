@@ -5,9 +5,9 @@
 import "afkd"; import "ai:claude"
 import "@test/kanban"
 
-coder :: claude.agent(
-  session=.per_item,
-)
+coder :: agent(claude) {
+  session per_item
+}
 
 main :: proc(args: list[str]) {
   _ = coder("remember the word kiwi and answer only ok")

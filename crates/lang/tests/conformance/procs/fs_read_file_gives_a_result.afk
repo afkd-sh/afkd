@@ -3,7 +3,7 @@
 import "std:fs"; import "ai:claude"
 NOTES :: "/srv/notes ünï"
 
-builder :: claude.agent()
+builder :: agent(claude)
 
 go :: proc(p: str) {
   notes := "no notes"

@@ -15,7 +15,10 @@ import "ai:claude"
 import "svc:monthly"
 
 // The agent the services below call. Minimal, so this file validates on its own.
-reporter :: claude.agent(model="opus", effort=.high)
+reporter :: agent(claude) {
+  model  "opus"
+  effort high
+}
 
 // A monthly report on the first of the month.
 monthly_report :: service(monthly) {

@@ -6,8 +6,8 @@
 // `duration` too, and a kind that declares none replies with text.
 import "afkd"; import "svc:manual"; import "@test/scribe"
 
-writer :: scribe.agent(model="scribe-2")
-thinker :: scribe.deep_agent(tier=.large)
+writer :: agent(scribe) { model "scribe-2" }
+thinker :: agent(scribe.deep) { tier large }
 
 site :: service(manual) {
   on_run proc(run: afkd.Run) {

@@ -3,10 +3,10 @@
 import "ai:claude" as claude_agent
 import "claude"
 
-reviewer :: claude_agent.agent(
-  model="opus",
-  allow=[ "Read" ],
-)
+reviewer :: agent(claude_agent) {
+  model "opus"
+  allow "Read"
+}
 
 ask :: proc(a: claude_agent.Agent) -> result[str, claude_agent.Error] {
   reply: result[str, claude_agent.Error] = a(claude.PROMPT)
