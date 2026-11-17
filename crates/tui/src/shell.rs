@@ -992,17 +992,34 @@ fn skew_style(palette: Palette) -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
-/// Renders one footer row of [`Hint`]s into a styled `Line`, joined by the wrapper's own
-/// [`legend::gap`] rule. A live key's span whitens ([`Hue::Bright`], or bold under
-/// `NO_COLOR`); a key the selection cannot take recedes, its key and label muted together.
-/// Those are the footer's only two style axes; a note's glyph wears [`note_glyph_style`].
-fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
-    let bright_style = palette.hue(Hue::Bright).map_or_else(
-        || base.add_modifier(Modifier::BOLD),
+/// The style of a key the selection can take in a [`hint_line`] row, its key and its label
+/// alike, so the pair reads as one lit cell: the [`Hue::Bright`] fg, or bold under `NO_COLOR`.
+/// Never `DIM`, which would pull a lit cell back toward the footer's base.
+fn lit_key_style(palette: Palette) -> Style {
+    palette.hue(Hue::Bright).map_or_else(
+        || Style::default().add_modifier(Modifier::BOLD),
         |c| Style::default().fg(c),
-    );
-    // Both spans of an unavailable cell, so a half-receded cell is unrepresentable.
-    let dim_style = palette.hue(Hue::Faint).map_or(base, |c| base.fg(c));
+    )
+}
+
+/// The style of a key the selection cannot take, its key and its label alike, in a
+/// [`hint_line`] row and on a key badge: the free tone at 24-bit, the faint hue and `DIM` at
+/// 16 colours, and `DIM` alone under `NO_COLOR`. At 24-bit the tone alone is the recede,
+/// without the `DIM` a terminal would darken it by an amount of its own choosing.
+fn receded_key_style(palette: Palette) -> Style {
+    match palette.tone_hue(Tone::Free) {
+        Some(c) => Style::default().fg(c),
+        None => fg_style(palette, Hue::Faint).add_modifier(Modifier::DIM),
+    }
+}
+
+/// Renders one footer row of [`Hint`]s into a styled `Line`, joined by the wrapper's own
+/// [`legend::gap`] rule. A live key lights whole, its key and label in [`lit_key_style`]; a
+/// key the selection cannot take recedes whole, in [`receded_key_style`]. Those are the
+/// footer's only two style axes: `base` styles the gaps, a note's label and prose, and a
+/// note's glyph wears [`note_glyph_style`].
+fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
+    let (lit, receded) = (lit_key_style(palette), receded_key_style(palette));
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (i, h) in row.iter().enumerate() {
         if i > 0 && legend::gap(&row[i - 1], h) == 2 {
@@ -1010,13 +1027,11 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
         }
         match h {
             Hint::Key { keys, label, live } => {
-                let (keys_style, label_style) = if *live {
-                    (bright_style, base)
-                } else {
-                    (dim_style, dim_style)
-                };
-                spans.push(Span::styled(keys.clone(), keys_style));
-                spans.push(Span::styled(format!(" {label}"), label_style));
+                // One style for both spans, so a half-lit or half-receded cell is
+                // unrepresentable.
+                let style = if *live { lit } else { receded };
+                spans.push(Span::styled(keys.clone(), style));
+                spans.push(Span::styled(format!(" {label}"), style));
             }
             Hint::Note { glyph, label, mark } => {
                 spans.push(Span::styled(
@@ -1207,14 +1222,18 @@ fn list_footer_lines(
 }
 
 /// Paints one row of key badges, [`legend::BADGE_GAP`] apart: each key between its `ends`,
-/// a space, then its label. At 24-bit the key is bold text on the rule tone, its round caps
-/// in that tone or its blank ends on it, and the label muted. At 16 colours the key and its
-/// blank ends are one reversed block, and under `NO_COLOR` the key is bold; the label takes
-/// the footer's dim base at both. A key the selection cannot take changes only its key, faint
-/// and not bold, so its badge keeps its shape. A hint that is not a key paints as prose.
+/// a space, then its label. A live badge at 24-bit is its key bold in the text tone on the
+/// rule tone, its round caps in that tone or its blank ends on it, and its label muted; at 16
+/// colours its key and blank ends are one bold reversed block beside a label in the footer's
+/// dim base; under `NO_COLOR` its key is bold and its label plain. A badge the selection
+/// cannot take recedes whole: its ends blank, its key and label in [`receded_key_style`], with
+/// no chip and no block, so it keeps every width. A hint that is not a key paints as prose.
 fn badge_line(row: &[Hint], ends: BadgeEnds, palette: Palette) -> Line<'static> {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let [left, right] = ends.caps().unwrap_or(["", ""]);
+    // A receded badge's ends: blank cells as wide as the caps they stand in for.
+    let [blank_left, blank_right] =
+        [left, right].map(|cap| " ".repeat(UnicodeWidthStr::width(cap)));
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (i, hint) in row.iter().enumerate() {
         if i > 0 {
@@ -1224,12 +1243,17 @@ fn badge_line(row: &[Hint], ends: BadgeEnds, palette: Palette) -> Line<'static> 
             spans.extend(hint_line(std::slice::from_ref(hint), dim, palette).spans);
             continue;
         };
+        if !*live {
+            let receded = receded_key_style(palette);
+            spans.extend([
+                Span::styled(format!("{blank_left}{keys}{blank_right}"), receded),
+                Span::raw(" "),
+                Span::styled(label.clone(), receded),
+            ]);
+            continue;
+        }
         if let Some(badge) = palette.tone_hue(Tone::Rule) {
-            let key = if *live {
-                tone_style(palette, Tone::Text).add_modifier(Modifier::BOLD)
-            } else {
-                fg_style(palette, Hue::Faint)
-            };
+            let key = tone_style(palette, Tone::Text).add_modifier(Modifier::BOLD);
             let cap = match ends {
                 BadgeEnds::Round => Style::default().fg(badge),
                 BadgeEnds::Blank | BadgeEnds::Bare => Style::default().bg(badge),
@@ -1242,16 +1266,21 @@ fn badge_line(row: &[Hint], ends: BadgeEnds, palette: Palette) -> Line<'static> 
                 Span::styled(label.clone(), tone_style(palette, Tone::Muted)),
             ]);
         } else {
-            let key = match (palette.on(), *live) {
-                (true, true) => Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
-                (true, false) => fg_style(palette, Hue::Faint).add_modifier(Modifier::REVERSED),
-                (false, true) => dim.add_modifier(Modifier::BOLD),
-                (false, false) => dim,
+            let (key, caption) = if palette.on() {
+                (
+                    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+                    dim,
+                )
+            } else {
+                (
+                    Style::default().add_modifier(Modifier::BOLD),
+                    Style::default(),
+                )
             };
             spans.extend([
                 Span::styled(format!("{left}{keys}{right}"), key),
                 Span::raw(" "),
-                Span::styled(label.clone(), dim),
+                Span::styled(label.clone(), caption),
             ]);
         }
     }
@@ -2067,10 +2096,7 @@ fn fanout_confirm_modal<'a>(
 /// whiten; a mark note's glyph takes its mark's hue at 24-bit; every other note stays plain.
 fn help_overlay_lines(hints: &[Hint], palette: Palette) -> Vec<Line<'static>> {
     let base = Style::default();
-    let key_style = palette.hue(Hue::Bright).map_or_else(
-        || base.add_modifier(Modifier::BOLD),
-        |c| Style::default().fg(c),
-    );
+    let key_style = lit_key_style(palette);
     // The widest cell across the rows, a `Bare` measured whole.
     let cell_w = hints
         .iter()
@@ -3793,144 +3819,200 @@ mod tests {
         }
     }
 
+    /// The styles a key cell paints at `palette`, lit and receded, written out as literals so a
+    /// change of tone fails a test rather than moving with the code.
+    fn key_cell_literals(palette: Palette) -> (Style, Style) {
+        let fg = |c: Color| Style::default().fg(c);
+        match palette {
+            Palette::Plain => (
+                Style::default().add_modifier(Modifier::BOLD),
+                Style::default().add_modifier(Modifier::DIM),
+            ),
+            Palette::Ansi => (
+                fg(Color::White),
+                fg(Color::DarkGray).add_modifier(Modifier::DIM),
+            ),
+            Palette::Night => (
+                fg(Color::Rgb(0xf0, 0xf6, 0xfc)),
+                fg(Color::Rgb(0x3b, 0x42, 0x61)),
+            ),
+            Palette::Day => (
+                fg(Color::Rgb(0x1a, 0x1b, 0x26)),
+                fg(Color::Rgb(0xa8, 0xae, 0xcb)),
+            ),
+        }
+    }
+
+    /// A footer row holding every cell kind `hint_line` meets: live and dead keys with
+    /// multi-word and hyphenated labels, a mark note, and a glued `Bare` carrying a non-ASCII
+    /// needle and its clearing key.
+    fn every_cell_kind_row() -> Vec<Hint> {
+        vec![
+            Hint::dim_key("t", "run now"),
+            Hint::key("Enter", "peek"),
+            Hint::key("x", "force-stop"),
+            Hint::dim_key("s", "node output"),
+            Hint::mark_note(Mark::Executing, "Executing now"),
+            Hint::bare(" · /stäubchen (esc)"),
+        ]
+    }
+
     #[test]
     fn hint_line_paints_two_axes() {
-        // `hint_line` paints the run and info footers, a flash and the filter prompt. The row
-        // holds every kind of cell it meets: a key the selection cannot take, live ones, and
-        // a glued `Bare` carrying dynamic text, a non-ASCII needle and its clearing key. Only
-        // the live keys (`x`, `?`) whiten; the needle never does, and no bracket renders.
-        let row = vec![
-            Hint::dim_key("t", "run now"),
-            Hint::key("x", "stop"),
-            Hint::key("?", "help"),
-            Hint::bare(" · /stäubchen (esc)"),
-        ];
+        // `hint_line` paints the run and info footers, a flash, the filter prompt and a
+        // confirm's legend. On every depth a live key cell lights whole, its key and label in
+        // one style, and a key the selection cannot take recedes whole; a note's label, the
+        // gaps and the glued prose keep the footer's base. Read off the rendered line, walking
+        // the row's hints beside the spans they produced.
+        let row = every_cell_kind_row();
         let dim = Style::default().add_modifier(Modifier::DIM);
-        let line = hint_line(&row, dim, Palette::Ansi);
-        let white: Vec<String> = line
-            .spans
-            .iter()
-            .filter(|s| s.style.fg == Some(Color::White))
-            .map(|s| s.content.to_string())
-            .collect();
-        // The keys whiten…
-        assert!(
-            white.contains(&"x".to_owned()),
-            "the stop key whitens: {white:?}"
-        );
-        assert!(
-            white.contains(&"?".to_owned()),
-            "the help key whitens: {white:?}"
-        );
-        // …but no dynamic text does: the needle riding the affordance never whitens.
-        for w in &white {
-            assert!(
-                !w.contains("stäubchen"),
-                "dynamic text is never whitened: {w:?}"
-            );
-        }
-        // The footer has exactly **two** style axes and no hue: whitening a live key cell,
-        // and receding an unavailable one. So every fg is `White`, `DarkGray` or nothing at
-        // all (the dim base) — and each of the two is pinned to the cell kind that owns it,
-        // walking the row's hints alongside the spans it produced. Read off the rendered line
-        // rather than asserted about the source. The row carries `t run now` dim, so both
-        // axes are live in this one fixture.
-        for span in &line.spans {
-            assert!(
-                matches!(span.style.fg, None | Some(Color::White | Color::DarkGray)),
-                "no footer span is hued, got {:?} on {:?}",
-                span.style.fg,
-                span.content
-            );
-        }
-        // The hints in painted order, each with the fgs of the two spans it emitted (a key
-        // cell is always `keys` + ` label`; a `Bare` is one span, glued, no separator).
-        let mut spans = line.spans.iter();
-        let mut recessed = 0usize;
-        for (i, h) in row.iter().enumerate() {
-            if i > 0 && legend::gap(&row[i - 1], h) == 2 {
-                spans.next().expect("the separator span");
-            }
-            match h {
-                Hint::Key { keys, live, .. } => {
-                    let key = spans.next().expect("the key span");
-                    let label = spans.next().expect("the label span");
-                    if *live {
+        // Which spans each depth lights, in painted order: `Plain` first, then `Ansi`.
+        let mut lit_masks: Vec<Vec<bool>> = Vec::new();
+        for palette in [Palette::Plain, Palette::Ansi, Palette::Night, Palette::Day] {
+            let (lit, receded) = key_cell_literals(palette);
+            let line = hint_line(&row, dim, palette);
+            let mut spans = line.spans.iter();
+            let (mut live_cells, mut dead_cells) = (0usize, 0usize);
+            for (i, h) in row.iter().enumerate() {
+                if i > 0 && legend::gap(&row[i - 1], h) == 2 {
+                    let gap = spans.next().expect("the separator span");
+                    assert_eq!(gap.style, dim, "{palette:?}: a gap keeps the base");
+                }
+                match h {
+                    Hint::Key { keys, live, .. } => {
+                        let key = spans.next().expect("the key span");
+                        let label = spans.next().expect("the label span");
+                        let want = if *live {
+                            live_cells += 1;
+                            lit
+                        } else {
+                            dead_cells += 1;
+                            receded
+                        };
+                        // **Both** spans, so a half-lit or half-receded cell fails here.
                         assert_eq!(
-                            (key.style.fg, label.style.fg),
-                            (Some(Color::White), None),
-                            "a live cell whitens its key over a base label: {keys:?}"
-                        );
-                    } else {
-                        recessed += 1;
-                        // **Both** spans, so a half-receded cell fails here.
-                        assert_eq!(
-                            (key.style.fg, label.style.fg),
-                            (Some(Color::DarkGray), Some(Color::DarkGray)),
-                            "an unavailable cell recedes in both spans: {keys:?}"
-                        );
-                        assert!(
-                            key.style.add_modifier.contains(Modifier::DIM)
-                                && label.style.add_modifier.contains(Modifier::DIM),
-                            "…over the DIM base: {keys:?}"
+                            (key.style, label.style),
+                            (want, want),
+                            "{palette:?}: `{keys}` (live={live}) paints its key and label alike"
                         );
                     }
-                }
-                Hint::Note { .. } => {
-                    for _ in 0..2 {
-                        let span = spans.next().expect("the note's spans");
-                        assert_eq!(span.style.fg, None, "a note carries neither axis");
+                    Hint::Note { mark, .. } => {
+                        let glyph = spans.next().expect("the note's glyph");
+                        let label = spans.next().expect("the note's label");
+                        assert_eq!(
+                            glyph.style,
+                            note_glyph_style(*mark, dim, palette),
+                            "{palette:?}: the note's glyph wears its mark"
+                        );
+                        assert_eq!(
+                            label.style, dim,
+                            "{palette:?}: a note's label keeps the base"
+                        );
                     }
+                    Hint::Bare(text) => {
+                        let span = spans.next().expect("the bare span");
+                        assert_eq!(
+                            span.style, dim,
+                            "{palette:?}: prose keeps the base: {text:?}"
+                        );
+                    }
+                    Hint::Break => {}
                 }
-                Hint::Bare(text) => {
-                    let span = spans.next().expect("the bare span");
-                    assert_eq!(span.style.fg, None, "prose carries neither axis: {text:?}");
-                }
-                Hint::Break => {}
             }
+            assert_eq!(
+                spans.next(),
+                None,
+                "{palette:?}: every span is accounted for"
+            );
+            assert_eq!(
+                (live_cells, dead_cells),
+                (2, 2),
+                "{palette:?}: the row exercises both axes"
+            );
+            // No dynamic text lights, no bracket renders, and the styling drops no character.
+            for span in line.spans.iter().filter(|s| s.style == lit) {
+                assert!(
+                    !span.content.contains("stäubchen"),
+                    "{palette:?}: dynamic text is never lit: {:?}",
+                    span.content
+                );
+            }
+            let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
+            assert!(
+                !joined.contains('['),
+                "{palette:?}: no bracket renders: {joined:?}"
+            );
+            assert_eq!(
+                joined,
+                legend::render_text(&row),
+                "{palette:?}: the styling drops no character"
+            );
+            lit_masks.push(line.spans.iter().map(|s| s.style == lit).collect());
         }
-        assert_eq!(spans.next(), None, "every span is accounted for");
+        // Under `NO_COLOR` the line carries no hue, and a span bolds exactly where the
+        // 16-colour line lights it.
         assert_eq!(
-            recessed, 1,
-            "the row recedes `t run now`, so the dim axis is exercised"
+            lit_masks[0], lit_masks[1],
+            "NO_COLOR bolds exactly where the 16-colour line lights a key cell"
         );
-        // No bracket glyph renders anywhere, and the spans reproduce the bracket-free footer.
-        let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
-        assert!(!joined.contains('['), "no bracket renders: {joined:?}");
-        assert_eq!(joined, legend::render_text(&row));
-
-        // Under `NO_COLOR` the whole line reads unhued, and nothing asks for a colour on
-        // either path: a live key degrades to the BOLD baseline, and the recede to "the key is
-        // not bold" rather than leaking `DarkGray` onto the unhued path. So a span bolds
-        // exactly where the coloured line whitens a key — never a label, never a dim key.
-        let plain = hint_line(&row, dim, Palette::Plain);
-        assert_eq!(
-            plain.spans.len(),
-            line.spans.len(),
-            "one span per coloured span"
-        );
-        for (span, coloured) in plain.spans.iter().zip(&line.spans) {
+        for span in &hint_line(&row, dim, Palette::Plain).spans {
             assert_eq!(
                 span.style.fg, None,
                 "no hue under NO_COLOR on {:?}",
                 span.content
             );
-            assert_eq!(
-                span.style.add_modifier.contains(Modifier::BOLD),
-                coloured.style.fg == Some(Color::White),
-                "under NO_COLOR {:?} bolds exactly where the colour whitens a key",
-                span.content
-            );
         }
-        assert_eq!(
-            plain
-                .spans
-                .iter()
-                .map(|s| s.content.to_string())
-                .collect::<String>(),
-            joined,
-            "NO_COLOR drops the styling, never a character"
-        );
+    }
+
+    #[test]
+    fn a_footer_row_lights_and_recedes_whole_cells_on_every_palette() {
+        // Drawn as a frame is drawn, the footer and then the ground, so the ground is seen to
+        // repaint neither key style. Every cell of a key cell, its key, the space and its
+        // label, carries that cell's one style, and at 24-bit none of them carries `DIM`.
+        use ratatui::backend::TestBackend;
+        let row = every_cell_kind_row();
+        let text = legend::render_text(&row);
+        let width = 100u16;
+        for palette in [Palette::Plain, Palette::Ansi, Palette::Night, Palette::Day] {
+            let (lit, receded) = key_cell_literals(palette);
+            let mut terminal = Terminal::new(TestBackend::new(width, 2)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    render_footer(frame, std::slice::from_ref(&row), area, palette);
+                    palette::paint_ground(frame.buffer_mut(), palette);
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            assert_eq!(
+                row_text(buf, 0, width).trim_end(),
+                text,
+                "{palette:?}: the row"
+            );
+            for (cell_text, want) in [
+                ("t run now", receded),
+                ("Enter peek", lit),
+                ("x force-stop", lit),
+                ("s node output", receded),
+            ] {
+                let at = text.find(cell_text).expect("the cell is in the row");
+                let x0 = UnicodeWidthStr::width(&text[..at]) as u16;
+                for dx in 0..cell_text.len() as u16 {
+                    let cell = buf.cell((x0 + dx, 0)).unwrap();
+                    assert_eq!(
+                        (cell.fg, cell.modifier),
+                        (want.fg.unwrap_or(Color::Reset), want.add_modifier),
+                        "{palette:?}: `{cell_text}` cell {dx} wears its cell's one style"
+                    );
+                    if palette.truecolor() {
+                        assert!(
+                            !cell.modifier.contains(Modifier::DIM),
+                            "{palette:?}: `{cell_text}` carries no DIM at 24-bit"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The one-service model with its service armed to `Idle`, the board the info footer
@@ -4095,9 +4177,10 @@ mod tests {
     fn a_badge_change_moves_no_footer_string() {
         // Observed differentially on a real backend: at 80×24 walk one service through `Stopped →
         // Starting → Idle → Busy` and the footer row is **byte-identical** every frame — only
-        // the styles move. A badge that dropped a key it cannot take would slide the keys right
-        // of it left. The fixture is the wide-glyph, namespace-qualified, non-ASCII name, so the
-        // row above the footer is a realistic width too.
+        // the styles move, and the `t` badge's key, ends and label move together. A badge that
+        // dropped a key it cannot take would slide the keys right of it left. The fixture is
+        // the wide-glyph, namespace-qualified, non-ASCII name, so the row above the footer is a
+        // realistic width too.
         type CellLook = (Color, Modifier);
         let (w, h) = (80u16, 24u16);
         let mut m = idle_unicode_model();
@@ -4106,8 +4189,8 @@ mod tests {
             m.cards[0].badge = badge;
             let terminal = render_list_buf(&m, w, h, Palette::Ansi);
             let buf = terminal.backend().buffer();
-            // The `t run now` badge's eleven cells, its reversed ` t ` block, the space and the
-            // label: the axis that *should* move.
+            // The `t run now` badge's eleven cells, its ` t ` key with its two blank ends, the
+            // space and the label: the axis that *should* move.
             let (tx, ty) =
                 find_painted(buf, w, h, " t  run now").expect("the `t run now` badge is painted");
             let styles: Vec<CellLook> = (0..11)
@@ -4126,19 +4209,25 @@ mod tests {
                 "{badge:?} repaints the same footer strings"
             );
         }
-        // …and the key's weight is what tracks the state: `t` is a bold reversed block on the
-        // `Idle` frame and a dark gray one, not bold, on the other three. The label does not
-        // move.
+        // …and the whole badge is what tracks the state: on the `Idle` frame `t` is a bold
+        // reversed block beside a dim label, and on the other three its ends, key and label
+        // recede together, dark gray and dim, with no block.
         for (badge, _, styles) in &frames {
-            let key = if matches!(badge, Badge::Idle) {
-                (Color::Reset, Modifier::REVERSED | Modifier::BOLD)
+            let (key, label) = if matches!(badge, Badge::Idle) {
+                (
+                    (Color::Reset, Modifier::REVERSED | Modifier::BOLD),
+                    (Color::Reset, Modifier::DIM),
+                )
             } else {
-                (Color::DarkGray, Modifier::REVERSED)
+                (
+                    (Color::DarkGray, Modifier::DIM),
+                    (Color::DarkGray, Modifier::DIM),
+                )
             };
             let mut want = vec![key; 3];
             want.push((Color::Reset, Modifier::empty()));
-            want.extend([(Color::Reset, Modifier::DIM); 7]);
-            assert_eq!(*styles, want, "{badge:?} weights the `t` key alone");
+            want.extend([label; 7]);
+            assert_eq!(*styles, want, "{badge:?} weights the whole `t` badge");
         }
         assert_ne!(
             frames[1].2, frames[2].2,
@@ -4198,16 +4287,18 @@ mod tests {
     fn the_list_footer_draws_five_badges_on_each_palette() {
         // Read off the bottom row of a real render at 100×24, cell by cell, over the
         // wide-glyph, non-ASCII service, idle and then busy, so `t run now` is live and then
-        // dim. A dim key changes its key cells alone: the row's text is the same either way.
-        // At day a live key is bold in the text tone, so the ground darkens it to bright.
+        // dead. A dead badge recedes whole, its ends, key and label in the receded key style
+        // with no chip or block, and every key and label keeps its column; with round caps its
+        // two caps draw as blank cells. At day a live key is bold in the text tone, so the
+        // ground darkens it to bright.
         const RULE: Color = Color::from_u32(0x0029_2e42);
         const TEXT: Color = Color::from_u32(0x00c0_caf5);
         const MUTED: Color = Color::from_u32(0x0073_7aa2);
-        const FAINT: Color = Color::from_u32(0x0056_5f89);
+        const FREE: Color = Color::from_u32(0x003b_4261);
         const DAY_RULE: Color = Color::from_u32(0x00d0_d5e3);
         const DAY_BRIGHT: Color = Color::from_u32(0x001a_1b26);
         const DAY_MUTED: Color = Color::from_u32(0x0068_709a);
-        const DAY_FAINT: Color = Color::from_u32(0x007c_83a8);
+        const DAY_FREE: Color = Color::from_u32(0x00a8_aecb);
         let (w, h) = (100u16, 24u16);
         // The gap is three cells to the next badge, which opens on its own blank end.
         let square = " t  run now    o  output    Enter  peek    x  stop    ?  help";
@@ -4235,6 +4326,11 @@ mod tests {
                 model.set_round_caps(round);
                 let terminal = render_list_buf(&model, w, h, palette);
                 let buf = terminal.backend().buffer();
+                let text = if round && badge == Badge::Busy {
+                    text.replacen("\u{E0B6}t\u{E0B4}", " t ", 1)
+                } else {
+                    text.to_owned()
+                };
                 assert_eq!(row_text(buf, h - 1, w).trim_end(), text, "{leg}, {badge:?}");
                 let cell = |x: u16| buf.cell((x, h - 1)).expect("an in-grid cell");
                 for (i, columns) in badge_columns(&FOOTER_BADGES, end).into_iter().enumerate() {
@@ -4246,8 +4342,23 @@ mod tests {
                     } = columns;
                     let live = i != 0 || badge == Badge::Idle;
                     let ctx = format!("{leg}, {badge:?}, {:?}", FOOTER_BADGES[i]);
+                    // The receded look of a dead badge's every cell, ends included.
+                    let receded = match palette {
+                        Palette::Night => (FREE, Color::Reset, Modifier::empty()),
+                        Palette::Day => (DAY_FREE, Color::Reset, Modifier::empty()),
+                        Palette::Ansi => (Color::DarkGray, Color::Reset, Modifier::DIM),
+                        Palette::Plain => (Color::Reset, Color::Reset, Modifier::DIM),
+                    };
                     for x in left.chain(right) {
                         let got = cell(x);
+                        if !live {
+                            assert_eq!(
+                                (got.symbol(), (got.fg, got.bg, got.modifier)),
+                                (" ", receded),
+                                "{ctx}: a dead badge's end is blank, with no chip or block"
+                            );
+                            continue;
+                        }
                         match (palette, round) {
                             (Palette::Night, true) => assert_eq!(got.fg, RULE, "{ctx}: cap fg"),
                             (Palette::Night, false) => assert_eq!(got.bg, RULE, "{ctx}: end bg"),
@@ -4263,32 +4374,27 @@ mod tests {
                     for x in key {
                         let got = cell(x);
                         let want = match (palette, live) {
+                            (_, false) => receded,
                             (Palette::Night, true) => (TEXT, RULE, Modifier::BOLD),
-                            (Palette::Night, false) => (FAINT, RULE, Modifier::empty()),
                             (Palette::Day, true) => (DAY_BRIGHT, DAY_RULE, Modifier::BOLD),
-                            (Palette::Day, false) => (DAY_FAINT, DAY_RULE, Modifier::empty()),
                             (Palette::Ansi, true) => (
                                 Color::Reset,
                                 Color::Reset,
                                 Modifier::REVERSED | Modifier::BOLD,
                             ),
-                            (Palette::Ansi, false) => {
-                                (Color::DarkGray, Color::Reset, Modifier::REVERSED)
-                            }
-                            (Palette::Plain, true) => {
-                                (Color::Reset, Color::Reset, Modifier::DIM | Modifier::BOLD)
-                            }
-                            (Palette::Plain, false) => (Color::Reset, Color::Reset, Modifier::DIM),
+                            (Palette::Plain, true) => (Color::Reset, Color::Reset, Modifier::BOLD),
                         };
                         assert_eq!((got.fg, got.bg, got.modifier), want, "{ctx}: key cell {x}");
                     }
                     for x in label {
                         let got = cell(x);
-                        let want = match palette {
-                            Palette::Night => (MUTED, Color::Reset, Modifier::empty()),
-                            Palette::Day => (DAY_MUTED, Color::Reset, Modifier::empty()),
-                            Palette::Ansi | Palette::Plain => {
-                                (Color::Reset, Color::Reset, Modifier::DIM)
+                        let want = match (palette, live) {
+                            (_, false) => receded,
+                            (Palette::Night, true) => (MUTED, Color::Reset, Modifier::empty()),
+                            (Palette::Day, true) => (DAY_MUTED, Color::Reset, Modifier::empty()),
+                            (Palette::Ansi, true) => (Color::Reset, Color::Reset, Modifier::DIM),
+                            (Palette::Plain, true) => {
+                                (Color::Reset, Color::Reset, Modifier::empty())
                             }
                         };
                         assert_eq!(

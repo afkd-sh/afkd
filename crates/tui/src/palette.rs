@@ -52,11 +52,12 @@ pub(crate) enum Hue {
     /// Secondary text: a live but unoccupied service's `● Idle`, whose dot takes [`Hue::Ok`]
     /// at 24-bit, and there a trigger that is not a plugin's.
     Secondary,
-    /// De-emphasis: `□ Stopped` and its `▫` row mark, a receded row or cell, an unavailable key
-    /// hint, the quiet trace-node statuses, and at 24-bit the header's `·` separators and a
-    /// plugin trigger's `@scope/`.
+    /// De-emphasis: `□ Stopped` and its `▫` row mark, a receded row or cell, the quiet
+    /// trace-node statuses, below 24-bit a key the selection cannot take, and at 24-bit the
+    /// header's `·` separators and a plugin trigger's `@scope/`.
     Faint,
-    /// A structurally whitened cell: a live key hint, the selected tree label.
+    /// A structurally whitened cell: a live key hint, its key and label, and the selected tree
+    /// label.
     Bright,
     /// The selected row's background bar. Used on the `bg` axis, never the `fg` one.
     Selection,
@@ -74,14 +75,15 @@ pub(crate) enum Tone {
     Text,
     /// The column headers, and a fresh `Last Activity` or a soon `Next`.
     Muted,
-    /// The `─` rules under the host-load strip and above the footer, and the footer's key
-    /// badges.
+    /// The `─` rules under the host-load strip and above the footer, and the chip under a live
+    /// key badge.
     Rule,
     /// A plugin trigger's name, after its faint `@scope/`, and the host-load strip's cpu lane.
     Plugin,
     /// A parked, clean service's `◇` row mark at 24-bit; below it the mark takes the accent.
     Mark,
-    /// A lane's free capacity, the `▯` run of its `Usage`.
+    /// A lane's free capacity, the `▯` run of its `Usage`, and a key the selection cannot take,
+    /// its key and label in either footer: the darkest step that still reads as text.
     Free,
     /// The chip each host-load lane sits on: its bars' background and its caps' fg.
     Chip,

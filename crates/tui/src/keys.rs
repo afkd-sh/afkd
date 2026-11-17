@@ -2,7 +2,7 @@
 //! footer and the `?` overlay advertise the keys dispatch actually listens for. Every
 //! character that names a pressable key is keymap-sourced; only composition (the `/`
 //! joiner, the ` or `) and the labels are literal. An unbound action renders no hint at
-//! all; a bound one whose gate is closed renders dim ([`Keys::hint_gated`]).
+//! all; a bound one whose gate is closed renders receded ([`Keys::hint_gated`]).
 
 use afkd_lang::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 
@@ -313,8 +313,8 @@ impl Keys<'_> {
     }
 
     /// [`hint`](Self::hint) for a state-gated cell: `live` only picks the weight. An unbound
-    /// action is still `None`, while a bound key the selection cannot take now is a dim cell
-    /// that holds its slot, so the footer's shape stops tracking the badge.
+    /// action is still `None`, while a bound key the selection cannot take now is a receded
+    /// cell that holds its slot, so the footer's shape stops tracking the badge.
     pub(crate) fn hint_gated(
         &self,
         action: Action,

@@ -808,6 +808,207 @@ fn top_draws_the_footer_as_five_key_badges() {
     );
 }
 
+/// A footer key the selection cannot take, between the real client and daemon: once `x` has
+/// stopped the one service, its `t` and `x` badges recede whole at 16 colours, no reversed
+/// block and every cell of key and label dark gray and dim, while the other three stay
+/// reversed blocks and the row's text does not change. The run view's footer then lights a
+/// live key's label with its key. Under `NO_COLOR` a dead badge's key and label are dim, and a
+/// live badge's key is bold at full intensity beside a label that is neither.
+#[test]
+fn top_recedes_a_dead_badge_whole_and_lights_a_run_view_label() {
+    /// The stopped service's footer, as `(key, label, live)` badges.
+    const BADGES: [(&str, &str, bool); 5] = [
+        ("t", "run now", false),
+        ("o", "output", true),
+        ("Enter", "peek", true),
+        ("x", "stop", false),
+        ("?", "help", true),
+    ];
+    /// The 16-colour receded fg, ratatui's `DarkGray`.
+    const DARK_GRAY: vt100::Color = vt100::Color::Idx(8);
+    /// The 16-colour lit fg, ratatui's `White`.
+    const WHITE: vt100::Color = vt100::Color::Idx(15);
+
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let client = |no_color: &str| {
+        spawn_captured_sized(
+            dir.path(),
+            &["top"],
+            &[
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", ""),
+                ("WT_SESSION", ""),
+                ("COLORTERM", ""),
+                ("NO_COLOR", no_color),
+            ],
+            100,
+            40,
+        )
+    };
+    // A row's text, one char per column, so a column is a char index.
+    let row_text = |tui: &CapturedTui, row: u16| -> String {
+        tui.row_cells(row)
+            .into_iter()
+            .map(|(cell, _)| {
+                if cell.is_empty() {
+                    " ".to_owned()
+                } else {
+                    cell
+                }
+            })
+            .collect()
+    };
+    // The columns of each badge's key run (its blank ends included) and of its label, laid
+    // from column 0 with `end` cells either side of a key.
+    let badge_runs = |end: usize| -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>, bool)> {
+        let mut x = 0;
+        let mut runs = Vec::new();
+        for (key, label, live) in BADGES {
+            let key_run = x..x + key.len() + 2 * end;
+            x = key_run.end + 1;
+            let label_run = x..x + label.len();
+            x = label_run.end + 3;
+            runs.push((key_run, label_run, live));
+        }
+        runs
+    };
+
+    // The row's text reads the same before and after the stop, so every wait below is on the
+    // styles too: a frame the PTY splits cannot pass for a footer redrawn in the new state.
+    // At 16 colours the stopped footer reverses the live key blocks only, and paints each dead
+    // badge's key and label cells dark gray and dim.
+    let stopped_look = |tui: &CapturedTui| {
+        let (inverse, cells, weights) =
+            (tui.row_inverse(39), tui.row_cells(39), tui.row_weights(39));
+        badge_runs(1).into_iter().all(|(key_run, label_run, live)| {
+            key_run.clone().all(|x| inverse[x] == live)
+                && (live
+                    || key_run
+                        .chain(label_run)
+                        .all(|x| (cells[x].1, weights[x]) == (DARK_GRAY, (false, true))))
+        })
+    };
+
+    // 16 colours: stop the service, then read the footer.
+    let tui = client("");
+    let ansi_text = " t  run now    o  output    Enter  peek    x  stop    ?  help";
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Idle")
+            && row_text(&tui, 39).trim_end() == ansi_text),
+        "the idle footer never read {ansi_text:?}; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Stopped")
+            && row_text(&tui, 39).trim_end() == ansi_text
+            && stopped_look(&tui)),
+        "the footer never redrew `t` and `x` receded whole after the stop; last screen:\n{}",
+        tui.screen()
+    );
+    // The same reads again, one assertion per cell, so a regression names its cell.
+    let inverse = tui.row_inverse(39);
+    let cells = tui.row_cells(39);
+    let weights = tui.row_weights(39);
+    for (key_run, label_run, live) in badge_runs(1) {
+        let what = row_text(&tui, 39)[key_run.start..label_run.end].to_owned();
+        for x in key_run.clone() {
+            assert_eq!(
+                inverse[x], live,
+                "`{what}`: a live key is a reversed block, a dead one none; cell {x}"
+            );
+        }
+        if !live {
+            for x in key_run.chain(label_run) {
+                assert_eq!(
+                    (cells[x].1, weights[x]),
+                    (DARK_GRAY, (false, true)),
+                    "`{what}` recedes whole, dark gray and dim; cell {x}"
+                );
+            }
+        }
+    }
+
+    // The run view's footer lights a live key's label with its key: the `?` and the four
+    // cells of `help`, white and not dim.
+    tui.send(b"o");
+    let help_cells = |tui: &CapturedTui| -> Option<Vec<(vt100::Color, bool)>> {
+        let row = (0..40u16).find(|&r| row_text(tui, r).contains("? help"))?;
+        let text = row_text(tui, row);
+        let at = text[..text.find("? help")?].chars().count();
+        let (cells, weights) = (tui.row_cells(row), tui.row_weights(row));
+        Some(
+            std::iter::once(at)
+                .chain(at + 2..at + 6)
+                .map(|x| (cells[x].1, weights[x].1))
+                .collect(),
+        )
+    };
+    assert!(
+        tui.wait_until(BUDGET, |_| help_cells(&tui)
+            .is_some_and(|cells| cells == [(WHITE, false); 5])),
+        "the run view's `? help` was never lit whole, key and label: {:?}; last screen:\n{}",
+        help_cells(&tui),
+        tui.screen()
+    );
+    tui.send(b"q");
+    assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+
+    // NO_COLOR, on the stopped service: weight alone carries the two looks. A live badge's key
+    // is bold and its label neither bold nor dim; a dead badge's key and label are dim.
+    let plain_weights = |live: bool| {
+        if live {
+            ((true, false), (false, false))
+        } else {
+            ((false, true), (false, true))
+        }
+    };
+    let plain_look = |tui: &CapturedTui| {
+        let weights = tui.row_weights(39);
+        badge_runs(0).into_iter().all(|(key_run, label_run, live)| {
+            let (key, label) = plain_weights(live);
+            weights[key_run].iter().all(|w| *w == key)
+                && weights[label_run].iter().all(|w| *w == label)
+        })
+    };
+    let tui = client("1");
+    let plain_text = "t run now   o output   Enter peek   x stop   ? help";
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Stopped")
+            && row_text(&tui, 39).trim_end() == plain_text
+            && plain_look(&tui)),
+        "the NO_COLOR footer never drew the stopped service's weights; last screen:\n{}",
+        tui.screen()
+    );
+    let weights = tui.row_weights(39);
+    for (key_run, label_run, live) in badge_runs(0) {
+        let (key, label) = plain_weights(live);
+        for x in key_run {
+            assert_eq!(weights[x], key, "NO_COLOR key cell {x} (live={live})");
+        }
+        for x in label_run {
+            assert_eq!(weights[x], label, "NO_COLOR label cell {x} (live={live})");
+        }
+    }
+    tui.send(b"q");
+    assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The palette depth end-to-end (ADR-0060 §7): a terminal whose `COLORTERM` advertises 24-bit
 /// colour, as `truecolor` or `24bit`, makes a live `afkd top` paint the `▶ Busy` state cell in
 /// the night look's accent blue `#7aa2f7` instead of the terminal-defined ANSI cyan, and mark

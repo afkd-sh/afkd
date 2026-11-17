@@ -114,8 +114,8 @@ is not a key and does not track the keymap: the 🕸️ legend note deliberately
 which key does it — don't "fix" it back into a keystroke. An **unbound** action
 renders **no hint at all**: there is no glyph to print, and a footer never
 advertises an unpressable key. A key that *is* bound but whose gate is closed for
-the current selection is a different case — it is rendered **dim, never dropped**
-(§5, §7, ADR-0026 as amended), because the glyph exists and only this instant's
+the current selection is a different case — it is rendered **receded, never
+dropped** (§5, §7, ADR-0026 as amended), because the glyph exists and only this instant's
 state withholds it. A confirm dialog's accept hint is labeled with the **bare verb**
 — see §8.
 
@@ -273,23 +273,29 @@ undifferentiated between `Busy` and `Checking` — the bar is a count, not a cen
 the filled and outline diamonds and the door between them carry the distinction
 on their own, with `BOLD` on held and `DIM` on the waiting run.
 
-A `hint_line` footer's key cells, the run view's and the info view's, carry a
-**third weight** below its two, on the
-grayscale/weight ladder and with no new hue: a key the selection cannot take
-right now paints the faint tone (`DarkGray` at 16 colours) + `DIM` on its key
-cell **and** its label (`shell::hint_line`), against the live cell's bright key
-over a `DIM` label. The list footer's key badges take the same faint tone on the
-key alone, so a badge keeps its shape (§7). That is the same faint tone `shell::recede_style` already
-gives a receded `Last Activity`/`Next` cell, and that the whole `Stopped` **row**
-takes (`shell::row_line_style`, at its own `□ Stopped` badge's weight — so the
-row reads as one switched-off thing rather than a quiet badge on a loud line), so
-it stays inside the existing faint vocabulary. At 24-bit the receded cell and the
-stopped row drop their `DIM`: the faint hue alone is the recede there, and a
-dimmed faint would be a darker tone than the one the night look names. Under `NO_COLOR` it degrades to "the
-key is not bold" — the live key keeps its `BOLD`, the unavailable one drops it,
-and no `DarkGray` is emitted — so the cue rides weight wherever hue is
-unavailable; the stopped row keeps its `DIM` there for the same reason, since a
-row with no palette has nothing else to recede with.
+A footer's key cells carry two weights of their own, on the grayscale/weight
+ladder and with no new hue. In a `hint_line` row, the run view's and the info
+view's footer and a confirm's legend, a key the selection can take is **lit
+whole**: its key and its label take the bright hue (`White` at 16 colours), and
+under `NO_COLOR` both are bold at full intensity, without the footer's `DIM`, so
+the pair reads as one lit cell (`shell::lit_key_style`). A key the selection
+cannot take right now **recedes whole**, key and label alike, in both footers
+(`shell::receded_key_style`): at 24-bit to the free tone, the darkest step that
+still reads as text, with no `DIM`, so its contrast is the table's figure on any
+terminal and it sits below the footer's dimmed prose; at 16 colours to the faint
+tone (`DarkGray`) + `DIM`; under `NO_COLOR` to `DIM` alone, not bold. At 16
+colours and under `NO_COLOR` that is the darkest step the depth reads at, so what
+sets the two apart there is the lit cell. The list footer's key badges keep a
+live look of their own and recede the same way (§7).
+
+The whole `Stopped` **row** recedes to the faint tone (`shell::row_line_style`),
+at its own `□ Stopped` badge's weight, so the row reads as one switched-off thing
+rather than a quiet badge on a loud line, and a stale `Last Activity` or far
+`Next Run` takes the same faint tone (`shell::recede_style`). At 24-bit the
+receded cell and the stopped row carry no `DIM`: the faint hue alone is the
+recede there, and a dimmed faint would be a darker tone than the one the night
+look names. Under `NO_COLOR` the stopped row keeps its `DIM`, since a row with no
+palette has nothing else to recede with.
 
 That row recede has exactly three standing exemptions. The tree guide
 (`shell::connector_style`) and the row mark keep their own look — the guide so
@@ -357,21 +363,22 @@ on white.
 | alarm | `Red` | `#f7768e` | 7.15 | `✕ Crashed`, a failed/killed node, a troubled mark and the legend's failed note; at 24-bit the header's down count |
 | ok | `Green` | `#9ece6a` | 10.35 | the header's running dot, an `Ok` node; at 24-bit the up count, `● Idle`'s dot and the load strip's two net lanes' bars |
 | secondary | `Gray` | `#a9b1d6` | 8.96 | `● Idle`; at 24-bit only its word, and every trigger that is not a plugin's |
-| faint | `DarkGray` | `#565f89` | 3.06 | `□ Stopped`, the stopped `▫` mark, a receded row/cell, an unavailable key hint, the quiet node statuses; below 24-bit a free queue cell; at 24-bit the header's `·`, a plugin trigger's `@scope/`, a lane's `≡` lead and its fence |
-| bright | `White` | `#f0f6fc` | 17.39 | a live key cell, the selected tree label |
+| faint | `DarkGray` | `#565f89` | 3.06 | `□ Stopped`, the stopped `▫` mark, a receded row/cell, the quiet node statuses; below 24-bit a free queue cell and a key cell or badge the selection cannot take; at 24-bit the header's `·`, a plugin trigger's `@scope/`, a lane's `≡` lead and its fence |
+| bright | `White` | `#f0f6fc` | 17.39 | a live key cell, its key and label, the selected tree label |
 | selection | `Indexed(24)` | `#232a45` | 1.34 (as a bg) | the selected row's bar |
 | inherit | `Reset` | `Reset` | — | the tree connector |
 | text | — | `#c0caf5` | 11.72 | the ground: every cell no other role hues |
 | muted | — | `#737aa2` | 4.54 | the column headers, a fresh `Last Activity`, a soon `Next Run`, the load strip's labels |
-| rule | — | `#292e42` | 1.41 | the `─` rules under the load strip and above the footer, and the footer's key badges |
+| rule | — | `#292e42` | 1.41 | the `─` rules under the load strip and above the footer, and the chip under a live key badge |
 | plugin | — | `#7dcfff` | 11.03 | a plugin trigger's name after its `@scope/`, the load strip's cpu bars |
 | mark | — | `#3d59a1` | 2.83 | a parked, clean service's `◇` mark (the accent below 24-bit) |
-| free | — | `#3b4261` | 1.93 | a lane's free `▯` cells |
+| free | — | `#3b4261` | 1.93 | a lane's free `▯` cells, a key cell or badge the selection cannot take |
 | chip | — | `#1f2335` | 1.22 (as a bg) | the chip under each load lane: its bars' background, its caps |
 
 The faint, rule, selection, mark, free and chip figures are low on purpose: they
-are structure and recede, not text to read, and every one of them sits below the
-muted step. On the chip the bars keep their contrast: cpu 9.07, net 8.51, mem 6.72.
+are structure and recede, and every one of them sits below the muted step. Of them
+only faint and free colour words, a recede meant to be read last. On the chip the
+bars keep their contrast: cpu 9.07, net 8.51, mem 6.72.
 
 **The day look** is the night look on a light ground: the same roles on the same
 cells, the same glyphs and the same `BOLD`/`DIM`, in triples tuned on white
@@ -705,7 +712,7 @@ than the footer (slice C).
 **The list footer is five keys.** `layout::footer` composes the same five on every
 selection, in one order: `t run now`, `o output`, `Enter peek`, `x stop`, `? help` — the keys
 reached for most. Every other key the dashboard listens for is in the `?` overlay, which lists
-them all; the footer is not the keyboard. A key the selection cannot take is **dim, never
+them all; the footer is not the keyboard. A key the selection cannot take is **receded, never
 dropped** (§5), so the footer has one shape whatever is selected and nothing slides as the
 cursor or the daemon moves the card:
 
@@ -732,14 +739,19 @@ and three spaces part one badge from the next on every palette (`legend::BADGE_G
   terminal may lack them, each end is one blank cell on the rule tone, the same width.
 - At 16 colours the key and a blank cell either side are one reversed block, bold, with no
   caps, and the label keeps the footer's `DIM`.
-- Under `NO_COLOR` a badge is the key and its label, the key bold.
+- Under `NO_COLOR` a badge is the key and its label, the key bold and the label in the
+  plain ground, neither dim.
 
-A key the selection cannot take keeps its badge and changes its key alone: faint (`#565f89`,
-`DarkGray` at 16 colours, so the block reads dark gray) and not bold. Its ends, its label and
-every width stay, so the footer keeps its shape. `layout::badge_ends` picks the ends from the
-depth and the cap check, as `layout::load_chips` does, and `shell::badge_line` paints them. A
-text fence cannot show reverse video, so the manual draws the 16-colour footer as its text,
-each badge's blank ends included: ` t  run now    o  output    Enter  peek    x  stop    ?  help`.
+A key the selection cannot take recedes whole, its ends, its key and its label in the receded
+key style (§5): at 24-bit with no chip, its ends blank cells and its key and label in the free
+tone (`#3b4261`); at 16 colours with no reversed block, all of it `DarkGray` + `DIM`; under
+`NO_COLOR` key and label `DIM`. Every width stays, so nothing in the footer slides: at 16
+colours and under `NO_COLOR` the row's text is the same in every state, and at 24-bit with
+round caps a receded badge draws its two caps as blank cells. `layout::badge_ends` picks the
+ends from the depth and the cap check, as `layout::load_chips` does, and `shell::badge_line`
+paints them. A text fence cannot show reverse video, so the manual draws the 16-colour footer
+as its text, each badge's blank ends included:
+` t  run now    o  output    Enter  peek    x  stop    ?  help`.
 
 **A narrow terminal drops keys from the right.** While the badges are wider than the terminal,
 the rightmost key that is not `? help` goes (`legend::fit_badges`): `x`, then `Enter`, then
@@ -787,9 +799,9 @@ either — the `(orphan)`/`(stale)` words live in the help legend and the info v
 row, a force-abandoned crash's recovery lives in the info view's `Recovery` row, and a group
 op's blast radius is stated in the confirm modal's title. Every footer hint is a glued `Bare`
 or a `Hint::Key`. On a footer `shell::hint_line` paints, none is **hued**: its style axes are
-exactly two — whitening a live key cell, and receding an unavailable one (key **and** label)
-to the faint tone (`DarkGray` at 16 colours) + `DIM` (§5). Nothing else on the line carries a
-colour, and dynamic text carries neither. The list's badges are the one footer that wears a
+exactly two — lighting a live key cell, key **and** label, and receding an unavailable one,
+key **and** label (§5). Nothing else on the line carries a colour, and dynamic text carries
+neither. The list's badges are the one footer that wears a
 look of its own, above. The help overlay's two mark notes are the one styled note, at every
 depth: a note that explains a row mark paints its glyph in that mark's style (§5), its hue and,
 below 24-bit, its weight. The 🪦/🕸️ notes stay in the base tone. One painter rule,
@@ -835,7 +847,8 @@ parity by `layout::tests::the_footer_keys_are_the_legends_keys` and
 affordance by `layout::tests::the_lens_affordance_names_each_lens_on` and
 `shell::tests::the_lens_affordance_rides_a_row_above_the_badges`; the badges by
 `shell::tests::the_list_footer_draws_five_badges_on_each_palette` and
-`e2e_top::top_draws_the_footer_as_five_key_badges`; the drop order by
+`e2e_top::top_draws_the_footer_as_five_key_badges`, and the receded badge by
+`e2e_top::top_recedes_a_dead_badge_whole_and_lights_a_run_view_label`; the drop order by
 `legend::tests::fit_badges_drops_from_the_right_and_keeps_help_last` and
 `shell::tests::a_narrow_terminal_drops_badges_and_keeps_help`; the one shape per card state
 by `shell::tests::a_badge_change_moves_no_footer_string`; the grid rule by
@@ -843,7 +856,9 @@ by `shell::tests::a_badge_change_moves_no_footer_string`; the grid rule by
 `the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges`; the ceiling by
 `shell::tests::footer_rows_walks_the_ladder_then_hides` and
 `legend::tests::hidden_rows_keeps_only_the_help_key`; the two style axes by
-`shell::tests::hint_line_paints_two_axes`; the hotkeys-only rule by
+`shell::tests::hint_line_paints_two_axes` and
+`shell::tests::a_footer_row_lights_and_recedes_whole_cells_on_every_palette`; the hotkeys-only
+rule by
 `layout::tests::contextual_footer_opens_at_a_key_and_names_nothing` (a service row, over
 every badge and config state) and
 `layout::tests::group_selected_footer_opens_at_a_key_and_names_nothing` (a group header,

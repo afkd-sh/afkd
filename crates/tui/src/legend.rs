@@ -18,7 +18,8 @@ pub enum Hint {
     Key {
         /// The key glyphs, whitened by the styler (`q`, `Ctrl+R`, `k/j or ↑↓`).
         keys: String,
-        /// The action label, rendered in the calm base tone.
+        /// The action label, rendered with its key: lit with it in a `hint_line` row, a
+        /// caption beside it on a badge, and receded with it when the key is not live.
         label: String,
         /// Whether the key is pressable right now. A gated key is still composed, so its
         /// cell holds its slot and the footer's shape does not track the badge; only the
@@ -55,7 +56,7 @@ impl Hint {
     }
 
     /// The same cell for a key the selection cannot take right now: measured like a live
-    /// one, painted muted.
+    /// one, painted receded, key and label.
     pub(crate) fn dim_key(keys: impl Into<String>, label: impl Into<String>) -> Self {
         Self::Key {
             keys: keys.into(),
