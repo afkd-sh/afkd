@@ -35,6 +35,11 @@
 //! milliseconds, which the config reads as `nil` and as a `time.Time` it prints and compares
 //! with `time.now()`, and its `touch` takes a named-only `int?`, left out in one call and
 //! passed `nil` in the other.
+//!
+//! A sixth, `@test/meter`, has actions that return values of types its manifest writes: a
+//! `list[str]` of urls, an `int?` it answers `null`, a `time` in unix milliseconds, and an
+//! `int` it answers with a string, which the config reads as the list, `nil`, a time and the
+//! call's `.err`.
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
@@ -1200,6 +1205,179 @@ fn a_returned_handle_reads_a_null_optional_field_and_a_time() {
             serde_json::json!({"ticket": ticket}),
             serde_json::json!({"ticket": ticket, "estimate": null}),
         ],
+        "run.log=\n{log}\nstderr=\n{said}"
+    );
+}
+
+/// `@test/meter`'s proto 2 manifest: actions that return a value of a type the manifest
+/// writes, `links(id)` a `list[str]`, `estimate(id)` an `int?`, `opened(id)` a `time` and
+/// `size(id)` an `int`.
+const METER_MANIFEST: &str = r#"name = "@test/meter"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-meter"
+exec = "afkd-meter"
+
+[[action]]
+name = "links"
+returns = "list[str]"
+param = [ { name = "id", type = "str", required = true } ]
+
+[[action]]
+name = "estimate"
+returns = "int?"
+param = [ { name = "id", type = "str", required = true } ]
+
+[[action]]
+name = "opened"
+returns = "time"
+param = [ { name = "id", type = "str", required = true } ]
+
+[[action]]
+name = "size"
+returns = "int"
+param = [ { name = "id", type = "str", required = true } ]
+"#;
+
+/// The urls `@test/meter`'s `links` answers with: one holding a space, one wide glyphs and a
+/// dash.
+const LINKS: [&str; 2] = [
+    "https://uploads.example.com/a b.png",
+    "https://uploads.example.com/ログ — 決済.txt",
+];
+
+/// `@test/meter`'s executable. Every request is logged to `calls.jsonl` as `{"request":…}`
+/// before it is answered: `links` with [`LINKS`], `estimate` with a `null` value, `opened`
+/// with [`DUE_MS`], and `size` with a string, which its manifest's `int` makes malformed.
+fn meter_exec(home: &Path) -> String {
+    let links = serde_json::json!({"ok": true, "value": LINKS});
+    format!(
+        r#"#!/bin/sh
+dir='{dir}'
+reply() {{ printf '%s\n' "$1"; }}
+while IFS= read -r request; do
+  printf '{{"request":%s}}\n' "$request" >> "$dir/calls.jsonl"
+  case "$request" in
+    *'"action":"links"'*) reply '{links}' ;;
+    *'"action":"estimate"'*) reply '{{"ok":true,"value":null}}' ;;
+    *'"action":"opened"'*) reply '{{"ok":true,"value":{DUE_MS}}}' ;;
+    *'"action":"size"'*) reply '{{"ok":true,"value":"big"}}' ;;
+    *) reply '{{"ok":true}}' ;;
+  esac
+done
+"#,
+        dir = home.display(),
+    )
+}
+
+/// The config over `@test/meter`: `audit`, an interval service that keeps its runs and,
+/// once, behind a sentinel, prints each link, the estimate after a `nil` check, the time it
+/// was opened, and the size or the `.err` its call gave, then touches `audit.done`.
+fn meter_config(home: &Path) -> String {
+    format!(
+        r##"import "afkd"; import "std:fs"; import "svc:interval"
+
+import "@test/meter"
+
+audit :: service(interval) {{
+  every     200ms
+  keep_runs always
+
+  on_run proc(run: afkd.Run) {{
+    if fs.is_file("{sentinel}") {{ return }}
+    $ touch '{sentinel}'
+    links := meter.links("T-1") ?? fail("no links")
+    for link in links {{
+      $ echo link: #{{link}}
+    }}
+    estimate := meter.estimate("T-1") ?? fail("no estimate")
+    if estimate == nil {{
+      $ echo estimate: none
+    }} else {{
+      points: int = estimate
+      $ echo estimate: #{{points}}
+    }}
+    opened := meter.opened("T-1") ?? fail("not opened")
+    $ echo opened #{{opened}}
+    size := match meter.size("T-1") {{
+      .ok(n) => "#{{n}}"
+      .err(e) => "refused: #{{e.message}}"
+    }}
+    $ echo size #{{size}}
+    $ touch '{done}'
+  }}
+}}
+"##,
+        sentinel = home.join("audit.sentinel").display(),
+        done = home.join("audit.done").display(),
+    )
+}
+
+#[test]
+fn an_action_returns_a_list_a_nil_a_time_and_a_malformed_value() {
+    // An action may return any type a manifest writes: a `list[str]` reads as the list the
+    // plugin sent, in its order, an `int?` answered `null` reads `nil`, a `time` crosses as
+    // unix milliseconds read to the whole second, and an `int` answered with a string is a
+    // malformed reply, the call's `.err`.
+    let home = tempfile::TempDir::new().expect("tempdir");
+    let dir = home.path();
+    std::fs::create_dir_all(config_dir(dir)).expect("mk the config dir");
+    std::fs::write(daemon_afk(dir), meter_config(dir)).expect("write config");
+    let plugin = plugins_root(dir).join("@test").join("meter");
+    std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), METER_MANIFEST).expect("write the manifest");
+    write_executable(&plugin.join("afkd-meter"), meter_exec(dir));
+    let env = [("TZ", "UTC")];
+    let out = run_subcommand_args_with_env(dir, &["validate"], &env);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the config loads:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let daemon = spawn_headless_with_env(dir, &[], &env);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !dir.join("audit.done").is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, Duration::from_secs(10));
+    let said = String::from_utf8_lossy(&out.stderr);
+    let log: String = run_logs(dir, "audit")
+        .iter()
+        .map(|path| std::fs::read_to_string(path).unwrap_or_default())
+        .collect();
+
+    // Each link is printed as the plugin sent it, in its order.
+    let printed: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once("[echo] link: ").map(|(_, link)| link))
+        .collect();
+    assert_eq!(printed, LINKS, "run.log=\n{log}\nstderr=\n{said}");
+    assert!(
+        log.contains("[echo] estimate: none"),
+        "run.log=\n{log}\nstderr=\n{said}"
+    );
+    assert!(
+        log.contains("[echo] opened 2026-01-01T12:00:00+00:00"),
+        "run.log=\n{log}\nstderr=\n{said}"
+    );
+    assert!(
+        log.contains(
+            "[echo] size refused: it answered `size` with a `value` of \"big\", and its \
+             manifest says it returns an int"
+        ),
+        "run.log=\n{log}\nstderr=\n{said}"
+    );
+    let asked: Vec<serde_json::Value> = recorded(dir)
+        .into_iter()
+        .map(|l| l["request"]["action"].clone())
+        .collect();
+    assert_eq!(
+        asked,
+        ["links", "estimate", "opened", "size"],
         "run.log=\n{log}\nstderr=\n{said}"
     );
 }

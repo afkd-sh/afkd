@@ -1,4 +1,4 @@
-# `@test/chat` with its `send` returning `Mesage`, a type it does not declare.
+# `@test/chat` with its `send` returning `Mesage`, which is no type.
 name = "@test/chat"
 version = "0.1.0"
 proto = 2

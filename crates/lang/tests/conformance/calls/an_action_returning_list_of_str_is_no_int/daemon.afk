@@ -1,0 +1,17 @@
+// case: fail
+// spec: 16.3, 7.9
+// An action whose `returns` names a value type gives a result of that type, so its `.ok` is
+// a `list[str]` where `links` returns one, and the call is not an `int`, a `str` or the list
+// itself until it is read with `match` or `??`.
+import "afkd"; import "svc:interval"
+import "@test/meter"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    n: int = meter.links("T-1") ?? [ ] // error: expected int, found list[str] // note: local n is declared here (daemon.afk:12)
+    s: str = meter.label("T-1") // error: expected str, found result[str, meter.Error] // note: local s is declared here (daemon.afk:13)
+    links: list[str] = meter.links("T-1") // error: expected list[str], found result[list[str], meter.Error] // note: local links is declared here (daemon.afk:14)
+    $ echo #{n} #{s} #{len(links)}
+  }
+}

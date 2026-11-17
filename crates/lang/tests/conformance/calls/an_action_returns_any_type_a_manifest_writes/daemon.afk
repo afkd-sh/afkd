@@ -1,0 +1,37 @@
+// case: check
+// spec: 16.3, 7.9
+// `@test/meter`'s actions name a scalar, a time, a list and a map as `returns`, so each call
+// gives a `result[T, meter.Error]` of that type, read with `match` or `??` into a local of it:
+// `links` a `list[str]`, `estimate` an `int?` that narrows once checked, `opened` a
+// `time.Time`, `size` an `int`, `tally` a `map[str, int]` and `label` a `str`.
+import "afkd"; import "svc:interval"; import "std:time"
+import "@test/meter"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    links: list[str] = meter.links("T-1") ?? [ ]
+    for link in links {
+      $ echo #{link}
+    }
+    estimate: int? = meter.estimate("T-1") ?? nil
+    if estimate != nil {
+      $ echo estimate #{estimate + 1}
+    }
+    opened: time.Time = match meter.opened("T-1") {
+      .ok(t) => t
+      .err(e) => fail("opened: #{e.message}")
+    }
+    $ echo opened #{time.format(opened, "%F")}
+    n: int = meter.size("T-1") ?? 0
+    tally: map[str, int] = meter.tally() ?? { }
+    for name, count in tally {
+      $ echo #{name} #{count + n}
+    }
+    label := match meter.label("T-1") {
+      .ok(label) => label
+      .err(e) => fail(e.message)
+    }
+    $ echo label #{label} — ラベル
+  }
+}

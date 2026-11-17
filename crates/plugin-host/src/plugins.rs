@@ -1303,11 +1303,10 @@ exec = "webui"
                         .into(),
                 ),
             ),
-            // An action returns a handle type its manifest declares, or a list of one: one it
-            // does not refuses the whole plugin at load, naming the plugin and the types it
-            // does declare.
+            // An action returns a type a manifest writes: one that is not refuses the whole
+            // plugin at load, naming what a type may be and the handle types it declares.
             (
-                "an action returning an undeclared type",
+                "an action returning a type that is not one",
                 "@local/kanban",
                 crate::testutil::manifest_v2::kanban_fixture("@local/kanban").replacen(
                     "[[action]]\nname = \"move_to\"\n",
@@ -1315,13 +1314,14 @@ exec = "webui"
                     1,
                 ),
                 Says::Exactly(
-                    "declares action `move_to` returning `Crad`, a type plugin @local/kanban \
-                     does not declare; its handle types are Card, Pull_Request"
+                    "declares action `move_to` returning type `Crad`; a type is int, float, \
+                     bool, str, duration, time, list[T], map[str, T], T? or a handle type it \
+                     declares (Card, Pull_Request)"
                         .into(),
                 ),
             ),
             (
-                "an action returning a list of an undeclared type",
+                "an action returning a list of a type that is not one",
                 "@local/kanban",
                 crate::testutil::manifest_v2::kanban_fixture("@local/kanban").replacen(
                     "[[action]]\nname = \"move_to\"\n",
@@ -1329,8 +1329,9 @@ exec = "webui"
                     1,
                 ),
                 Says::Exactly(
-                    "declares action `move_to` returning `list[Crad]`, a list of a type plugin \
-                     @local/kanban does not declare; its handle types are Card, Pull_Request"
+                    "declares action `move_to` returning type `list[Crad]`; a type is int, \
+                     float, bool, str, duration, time, list[T], map[str, T], T? or a handle type \
+                     it declares (Card, Pull_Request)"
                         .into(),
                 ),
             ),

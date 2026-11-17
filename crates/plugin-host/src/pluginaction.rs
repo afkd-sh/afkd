@@ -12,11 +12,11 @@
 //! `{"ok":true,"handle":{"id":…,"key":…,"fields":{…}}}`, typed against the handle type as a
 //! unit a trigger hands over is. One that returns a list of a handle type answers with
 //! `handles`, an array of handles each written as `handle` is and each typed the same way;
-//! one that returns one of the plugin's enums or structs, or a list or map of them, answers
-//! with its `value`. A reply that breaks the manifest, an ok one with no `handle`, `handles`
-//! or `value`, or one that is not of its type, is malformed: one bad element makes the whole
-//! reply so. A `handle`, `handles` or `value` on a refusal or from an action that returns
-//! none is ignored.
+//! one that returns any other type, a `str`, a `list[str]` or one of the plugin's enums or
+//! structs, answers with its `value`. A reply that breaks the manifest, an ok one with no
+//! `handle`, `handles` or `value`, or one that is not of its type, is malformed: one bad
+//! element makes the whole reply so. A `handle`, `handles` or `value` on a refusal or from an
+//! action that returns none is ignored.
 //!
 //! A plugin's enum member crosses as its name, and its struct as an object holding every
 //! field, defaults filled (lang-v2 §16.3). A fault about a value whose type holds a struct
@@ -163,8 +163,8 @@ pub(crate) enum Returns<'a> {
         /// Whether it is `Message?`, so an ok reply with no `handle` is `nil`.
         optional: bool,
     },
-    /// One of the plugin's enums or structs, a list of either or a map of an enum: the
-    /// reply's `value`.
+    /// Any type but a handle type or a list of one, a scalar, a list, a map or one of the
+    /// plugin's enums or structs: the reply's `value`.
     Value {
         /// What the value is.
         ty: &'a ValueType,
@@ -1549,6 +1549,98 @@ mod tests {
         assert_eq!(secrets.iter().collect::<Vec<_>>(), [KEY]);
         assert_eq!(
             unmade(Returns::of("@test/tracker", &schema, "ranks")),
+            Made::Value(None)
+        );
+    }
+
+    #[test]
+    fn a_scalar_or_list_result_is_typed_as_its_manifest_says() {
+        // An action may return any type a manifest writes (lang-v2 §16.3): the reply's `value`
+        // is typed against it, `null` or none reads `nil` for a `T?`, and a time crosses as
+        // unix milliseconds read to the whole second.
+        let schema = afkd_lang::manifest::read(
+            include_str!(
+                "../../lang/tests/conformance/calls/an_action_returns_any_type_a_manifest_writes/\
+                 plugins/@test/meter/afkd-plugin.toml"
+            ),
+            "@test/meter",
+            PluginShape::Provider,
+        )
+        .expect("the @test/meter stand-in reads")
+        .schema;
+        let made = |value: Value| Ok((true, String::new(), Made::Value(Some(value))));
+        let cases: Vec<(&str, serde_json::Value, Result<Ended, String>)> =
+            vec![
+            (
+                "links",
+                json!({"ok": true, "value": ["https://uploads.example.com/a b.png",
+                    "ログ — 決済.txt"]}),
+                made(Value::List(vec![
+                    text("https://uploads.example.com/a b.png"),
+                    text("ログ — 決済.txt"),
+                ])),
+            ),
+            ("links", json!({"ok": true, "value": []}), made(Value::List(vec![]))),
+            (
+                "links",
+                json!({"ok": true, "value": ["x", 3]}),
+                Err("it answered `links` with a `value` of [\"x\",3], and its manifest says it \
+                     returns a list[str]"
+                    .to_owned()),
+            ),
+            ("estimate", json!({"ok": true, "value": null}), made(Value::Nil)),
+            ("estimate", json!({"ok": true}), made(Value::Nil)),
+            ("estimate", json!({"ok": true, "value": 3}), made(Value::Int(3))),
+            (
+                "estimate",
+                json!({"ok": true, "value": "3"}),
+                Err("it answered `estimate` with a `value` of \"3\", and its manifest says it \
+                     returns an int?"
+                    .to_owned()),
+            ),
+            (
+                "opened",
+                json!({"ok": true, "value": 1_767_268_800_123_i64}),
+                made(Value::Time(1_767_268_800)),
+            ),
+            (
+                "size",
+                json!({"ok": true, "value": null}),
+                Err("it answered `size` with no `value`, and its manifest says it returns an int"
+                    .to_owned()),
+            ),
+            (
+                "tally",
+                json!({"ok": true, "value": {"open": 3, "done — 済": 12}}),
+                made(Value::Map(Entries::from([
+                    ("open".to_owned(), Value::Int(3)),
+                    ("done — 済".to_owned(), Value::Int(12)),
+                ]))),
+            ),
+            (
+                "label",
+                json!({"ok": true}),
+                Err("it answered `label` with no `value`, and its manifest says it returns a str"
+                    .to_owned()),
+            ),
+            // A refusal makes nothing, whatever it carries.
+            (
+                "label",
+                json!({"ok": false, "error": "no such issue — 見つからない", "value": "x"}),
+                Ok((
+                    false,
+                    "no such issue — 見つからない".to_owned(),
+                    Made::Value(None),
+                )),
+            ),
+        ];
+        for (action, reply, want) in cases {
+            let returns = Returns::of("@test/meter", &schema, action);
+            let decoded: CallReply = serde_json::from_value(reply.clone()).expect("a reply");
+            assert_eq!(decoded.ended(action, returns), want, "{reply}");
+        }
+        assert_eq!(
+            unmade(Returns::of("@test/meter", &schema, "links")),
             Made::Value(None)
         );
     }

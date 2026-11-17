@@ -1,8 +1,8 @@
 // case: fail
 // spec: 16.3
-// refused: declares action `issues` returning `list[Isue]`, a list of a type plugin @test/linear does not declare; its handle types are Comment, Issue
-// A plugin's action names a list of a handle type its manifest declares as `returns`, or its
-// manifest is refused at install and at load, naming the plugin and the handle types it
+// refused: declares action `issues` returning type `list[Isue]`; a type is int, float, bool, str, duration, time, list[T], map[str, T], T? or a handle type it declares (Comment, Issue)
+// A plugin's action names a list of a type its manifest writes as `returns`, or its manifest
+// is refused at install and at load, naming what a type may be and the handle types it
 // declares.
 import "afkd"; import "svc:interval"
 import "@test/linear"

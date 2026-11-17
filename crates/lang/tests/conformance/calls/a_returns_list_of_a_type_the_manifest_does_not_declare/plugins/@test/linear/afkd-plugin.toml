@@ -1,4 +1,4 @@
-# `@test/linear` with its `issues` returning `list[Isue]`, a list of a type it does not declare.
+# `@test/linear` with its `issues` returning `list[Isue]`, a list of what is no type.
 name = "@test/linear"
 version = "0.1.0"
 proto = 2

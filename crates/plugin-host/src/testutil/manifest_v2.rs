@@ -1258,63 +1258,62 @@ mod tests {
                 no("declares required parameter `card` on action `move_to` after defaulted \
                     parameter `list`; required positionals come first"),
             ),
+            // A `returns` that names no type gets the fault every type a manifest writes gets,
+            // listing the handle types it may name.
             (
                 handles.clone() + &action("send", "returns = \"Mesage\"\n"),
                 kanban,
                 Provider,
-                no("declares action `send` returning `Mesage`, a type plugin @acme/kanban does \
-                    not declare; its handle types are Card, Pull_Request"),
-            ),
-            (
-                handles.clone() + &action("send", "returns = \"str\"\n"),
-                kanban,
-                Provider,
-                no("declares action `send` returning `str`, a type plugin @acme/kanban does not \
-                    declare; its handle types are Card, Pull_Request"),
+                no("declares action `send` returning type `Mesage`; a type is int, float, bool, \
+                    str, duration, time, list[T], map[str, T], T? or a handle type it declares \
+                    (Card, Pull_Request)"),
             ),
             (
                 action("send", "returns = \"Message\"\n"),
                 "@acme/chat",
                 Provider,
-                no("declares action `send` returning `Message`, a type plugin @acme/chat does \
-                    not declare; it declares no handle types"),
+                no("declares action `send` returning type `Message`; a type is int, float, \
+                    bool, str, duration, time, list[T], map[str, T] or T?"),
             ),
-            // A `returns` may name a list of a declared handle type, and nothing else.
             (
                 handles.clone() + &action("cards", "returns = \"list[Crad]\"\n"),
                 kanban,
                 Provider,
-                no("declares action `cards` returning `list[Crad]`, a list of a type plugin \
-                    @acme/kanban does not declare; its handle types are Card, Pull_Request"),
-            ),
-            (
-                handles.clone() + &action("cards", "returns = \"list[str]\"\n"),
-                kanban,
-                Provider,
-                no("declares action `cards` returning `list[str]`, a list of a type plugin \
-                    @acme/kanban does not declare; its handle types are Card, Pull_Request"),
+                no("declares action `cards` returning type `list[Crad]`; a type is int, float, \
+                    bool, str, duration, time, list[T], map[str, T], T? or a handle type it \
+                    declares (Card, Pull_Request)"),
             ),
             (
                 handles.clone() + &action("cards", "returns = \"list[list[Card]]\"\n"),
                 kanban,
                 Provider,
-                no("declares action `cards` returning `list[list[Card]]`, a list of a type \
-                    plugin @acme/kanban does not declare; its handle types are Card, \
-                    Pull_Request"),
+                no("declares action `cards` returning type `list[list[Card]]`; a type is int, \
+                    float, bool, str, duration, time, list[T], map[str, T], T? or a handle type \
+                    it declares (Card, Pull_Request)"),
             ),
             (
                 handles.clone() + &action("cards", "returns = \"List[Card]\"\n"),
                 kanban,
                 Provider,
-                no("declares action `cards` returning `List[Card]`, a type plugin @acme/kanban \
-                    does not declare; its handle types are Card, Pull_Request"),
+                no("declares action `cards` returning type `List[Card]`; a type is int, float, \
+                    bool, str, duration, time, list[T], map[str, T], T? or a handle type it \
+                    declares (Card, Pull_Request); write `list[Card]`"),
             ),
             (
                 action("messages", "returns = \"list[Message]\"\n"),
                 "@acme/chat",
                 Provider,
-                no("declares action `messages` returning `list[Message]`, a list of a type \
-                    plugin @acme/chat does not declare; it declares no handle types"),
+                no("declares action `messages` returning type `list[Message]`; a type is int, \
+                    float, bool, str, duration, time, list[T], map[str, T] or T?"),
+            ),
+            // An action has no `values` for a one-off enum.
+            (
+                handles.clone() + &action("pick", "returns = \"enum\"\n"),
+                kanban,
+                Provider,
+                no("declares action `pick` returning type `enum`; a type is int, float, bool, \
+                    str, duration, time, list[T], map[str, T], T? or a handle type it declares \
+                    (Card, Pull_Request)"),
             ),
             (
                 card.clone() + &withable("lock") + "returns = \"list[Card]\"\n",
@@ -1431,6 +1430,55 @@ mod tests {
             ],
             "a returning action is listed as any other"
         );
+    }
+
+    #[test]
+    fn an_action_returns_any_type_a_manifest_writes() {
+        // A `returns` names any type a parameter takes but `enum`, which an action has no
+        // `values` for, beside the handle types: a scalar, a time, a list or a map, optional or
+        // not.
+        let returning = [
+            ("label", "str"),
+            ("estimate", "int?"),
+            ("opened", "time"),
+            ("links", "list[str]"),
+            ("tally", "map[str, int]"),
+            ("spent", "duration"),
+            ("ratio", "float?"),
+            ("closed", "bool"),
+        ];
+        let tables = handle("Card", &[("title", "str")])
+            + &returning
+                .iter()
+                .map(|(name, ty)| action(name, &format!("returns = \"{ty}\"\n")))
+                .collect::<String>();
+        let read = read(
+            &format!("{HEADER}{tables}"),
+            "@acme/kanban",
+            PluginShape::Provider,
+        )
+        .unwrap_or_else(|problem| panic!("{tables} was refused: {problem}"));
+        let int = || ValueType::Int {
+            min: i64::MIN,
+            max: i64::MAX,
+        };
+        let expected = [
+            ("label", ValueType::string()),
+            ("estimate", optional(int())),
+            ("opened", ValueType::Time),
+            ("links", ValueType::list(ValueType::string())),
+            ("tally", ValueType::Map(Box::new(int()), MapKeys::Any)),
+            ("spent", ValueType::Duration),
+            ("ratio", optional(ValueType::Float)),
+            ("closed", ValueType::Bool),
+        ];
+        for (action, ty) in expected {
+            assert_eq!(
+                read.schema.actions[action].returns,
+                Some(ParamType::Value(ty)),
+                "{action}"
+            );
+        }
     }
 
     #[test]
@@ -2182,7 +2230,7 @@ mod tests {
              [[kind]]\nname = \"scribe\"\nrole = \"worker\"\n\
              reply = [ {{ name = \"when\", type = \"time?\" }}, \
                        {{ name = \"ranks\", type = \"list[Priority]?\" }} ]\n\
-             {}{}{}\
+             {}{}{}{}\
              [config]\n[[config.setting]]\nname = \"limit\"\ntype = \"int?\"\n",
             slot(
                 "on_run",
@@ -2214,6 +2262,13 @@ mod tests {
                 &format!(
                     "returns = \"list[Priority]?\"\n{}",
                     param("parent", "type = \"Issue?\"\nrequired = true")
+                )
+            ),
+            action(
+                "opened",
+                &format!(
+                    "returns = \"time\"\n{}",
+                    param("issue", "type = \"Issue\"\nrequired = true")
                 )
             ),
         );
@@ -2360,6 +2415,10 @@ mod tests {
                 .and_then(|config| config.key("limit")),
             Some(&Key::new("limit", optional(int())))
         );
+        assert_eq!(
+            schema.actions["opened"].returns,
+            Some(ParamType::Value(ValueType::Time))
+        );
     }
 
     #[test]
@@ -2442,13 +2501,13 @@ mod tests {
                  parameter `parent`; named-only parameters come last",
             ),
             (
-                action("plan", "returns = \"time\"\n"),
-                "declares action `plan` returning `time`, a type plugin @acme/kanban does not \
-                 declare; the types it declares are Issue, Priority and Window",
+                action("plan", "returns = \"time??\"\n"),
+                "declares action `plan` returning type `time??`; a type is optional once: write \
+                 `time?`",
             ),
             (
                 action("plan", "returns = \"Issue??\"\n"),
-                "declares action `plan` with type `Issue??`; a type is optional once: write \
+                "declares action `plan` returning type `Issue??`; a type is optional once: write \
                  `Issue?`",
             ),
             (
@@ -2583,9 +2642,10 @@ mod tests {
                  `values`",
             ),
             (
-                action("count", "returns = \"int\"\n"),
-                "declares action `count` returning `int`, a type plugin @acme/kanban does not \
-                 declare; the types it declares are Priority and Workspace",
+                action("count", "returns = \"Workspce\"\n"),
+                "declares action `count` returning type `Workspce`; a type is int, float, bool, \
+                 str, duration, time, list[T], map[str, T], T? or a type it declares (Priority, \
+                 Workspace)",
             ),
             (
                 format!(
@@ -2593,9 +2653,9 @@ mod tests {
                     handle("Issue", &[("title", "str")]),
                     action("open", "returns = \"list[Isue]\"\n")
                 ),
-                "declares action `open` returning `list[Isue]`, a list of a type plugin \
-                 @acme/kanban does not declare; the types it declares are Issue, Priority and \
-                 Workspace",
+                "declares action `open` returning type `list[Isue]`; a type is int, float, bool, \
+                 str, duration, time, list[T], map[str, T], T? or a type it declares (Issue, \
+                 Priority, Workspace)",
             ),
             (
                 "[[struct]]\nname = \"Account\"\n\

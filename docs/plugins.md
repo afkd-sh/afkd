@@ -423,7 +423,7 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo~hi` range), `required = true` or a `default` |
 | `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
 | `[[kind.reply]]` | a worker's reply field beyond `value`, `duration` and `error`, and never `ok` or `text`: `name` and `type` |
-| `[[action]]` | `name`, which install refuses when it is a call afkd makes under the leaf: `session`, which makes a session, or `agent` or `<kind>_agent` for a worker kind, which make agents; optionally `returns`, the name of a handle type it declares, for an action that [gives back the item it made](#an-action-that-returns-a-handle), or `list[<Type>]` of one, for an action that [gives back many](#an-action-that-returns-a-list-of-handles), or one of its enums or structs, a `list` of either or a `map` of an enum, for one that [answers with a value](#a-value-an-action-returns); and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
+| `[[action]]` | `name`, which install refuses when it is a call afkd makes under the leaf: `session`, which makes a session, or `agent` or `<kind>_agent` for a worker kind, which make agents; optionally `returns`, the name of a handle type it declares, for an action that [gives back the item it made](#an-action-that-returns-a-handle), or `list[<Type>]` of one, for an action that [gives back many](#an-action-that-returns-a-list-of-handles), or any type a parameter takes but `enum`, a scalar such as `str`, a `list[str]` or one of its enums or structs, for one that [answers with a value](#a-value-an-action-returns); and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
 | `[[withable]]` | `name`, refused as an action's is, and its `[[withable.param]]`s, as an action's; never a `returns` |
 | `[config]` | a companion's or a provider's config file: its `[[config.setting]]`s, a kind setting's keys |
 
@@ -545,13 +545,14 @@ anything is placed, and names the rule.
   ``declares field `owner` on struct `Workspace` with type `Account`, a struct; a struct's field is never a struct``.
 - **`secret = true` on a field that is not a `str`**, and `values` on a parameter or setting
   typed as one of your enums, whose members its `[[enum]]` lists.
-- **A `returns` that names no type the manifest declares**, a scalar such as `str`
-  included:
-  ``declares action `send` returning `Mesage`, a type plugin @local/telegram does not declare; its handle types are Message``.
-  A plugin that declares enums or structs gets every type it declares in the tail. A
-  `list[…]` of anything but a declared handle type, enum or struct is refused the same way:
-  ``declares action `issues` returning `list[Isue]`, a list of a type plugin @local/tracker does not declare; its handle types are Issue``.
-  A `returns` on a `[[withable]]` is refused too, since a withable gives an `afkd.Scope`.
+- **A `returns` that names no type**, a misspelt handle type included, gets the fault every
+  other type does, naming what a type may be and every type the plugin declares, its handle
+  types among them:
+  ``declares action `send` returning type `Mesage`; a type is int, float, bool, str, duration, time, list[T], map[str, T], T? or a handle type it declares (Message)``.
+  A `list[…]` of one is refused the same way:
+  ``declares action `issues` returning type `list[Isue]`; a type is int, float, bool, str, duration, time, list[T], map[str, T], T? or a handle type it declares (Issue)``.
+  `enum` is no `returns`, since an action has no `values` to give it. A `returns` on a
+  `[[withable]]` is refused too, since a withable gives an `afkd.Scope`.
 - **A handle parameter with a `default` or `values`**: its argument is a handle the config
   passes. A positional one is `required`, as every positional parameter without a `default`
   is.
@@ -1079,8 +1080,11 @@ An action that names a handle type as its `returns` gives back what it made inst
 `result[<leaf>.<Handle>, <leaf>.Error]`
 ([An action that returns a handle](#an-action-that-returns-a-handle)), and one that names a
 list of one gives a `result[list[<leaf>.<Handle>], <leaf>.Error]`
-([An action that returns a list of handles](#an-action-that-returns-a-list-of-handles)). Your plugin does the work, with its own API and its
-own credentials, and afkd never retries it: your implementation owns its retries.
+([An action that returns a list of handles](#an-action-that-returns-a-list-of-handles)). One
+that names any other type gives a `result[T, <leaf>.Error]` of the value it answers with, such
+as a `result[list[str], inbox.Error]` for `returns = "list[str]"`
+([A value an action returns](#a-value-an-action-returns)). Your plugin does the work, with its
+own API and its own credentials, and afkd never retries it: your implementation owns its retries.
 
 Owning them means retrying **after** you answer, not inside the call: afkd waits 60 seconds
 for each reply and restarts your child when one is missed. Plan for the service you call
@@ -1928,17 +1932,25 @@ malformed.
 
 #### A value an action returns
 
-An action may return one of your enums or structs, a `list` of either or a `map` of an enum:
-`returns = "Account"`. Its call gives a `result[helpdesk.Account, helpdesk.Error]`, and its ok
-reply carries the `value`, typed as an argument of that type is:
+An action may return any type a parameter takes but `enum`, and but a handle type, which it
+[answers with as a `handle`](#an-action-that-returns-a-handle): a scalar, a `time`, a
+`list[…]`, a `map[str, …]`, or one of your enums or structs, `returns = "Account"`. Its call
+gives a `result[helpdesk.Account, helpdesk.Error]`, and its ok reply carries the `value`,
+typed as an argument of that type is. One that returns `list[str]`, `files` here, answers
+with a JSON array of strings, and its call gives a `result[list[str], helpdesk.Error]`:
 
 ```text
 → {"call":"call","proto":2,"action":"whoami","args":{},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/helpdesk"}
 ← {"ok":true,"value":{"token":"dsk_live_0123456789","base_url":"https://desk.example.com"}}
+→ {"call":"call","proto":2,"action":"files","args":{"id":"T-8"},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/helpdesk"}
+← {"ok":true,"value":["https://desk.example.com/files/trace 1.log","https://desk.example.com/files/ログ — 決済.png"]}
 ```
 
-An ok reply with no `value`, or one that is not of the type, is malformed. A `returns` of
-`T?`, `"Account?"`, reads an ok reply whose `value` is `null` or left out as `nil`.
+An ok reply with no `value`, or one that is not of the type, is malformed, and the call is
+its `.err`: ``it answered `files` with a `value` of [3], and its manifest says it returns a list[str]``.
+A `returns` of `T?`, `"Account?"` or `"int?"`, reads an ok reply whose `value` is `null` or
+left out as `nil`. A `time` crosses as an integer of unix milliseconds, read to the whole
+second.
 
 ## Plugin withables
 

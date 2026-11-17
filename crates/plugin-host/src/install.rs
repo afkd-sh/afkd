@@ -1562,14 +1562,15 @@ role = "worker"
                     .into(),
             ),
             (
-                "a returns naming a list of an undeclared type",
+                "a returns naming a list of a type that is not one",
                 crate::testutil::manifest_v2::kanban_fixture("@acme/kanban").replacen(
                     "[[action]]\nname = \"move_to\"\n",
                     "[[action]]\nname = \"move_to\"\nreturns = \"list[Crad]\"\n",
                     1,
                 ),
-                "declares action `move_to` returning `list[Crad]`, a list of a type plugin \
-                 @acme/kanban does not declare; its handle types are Card, Pull_Request"
+                "declares action `move_to` returning type `list[Crad]`; a type is int, float, \
+                 bool, str, duration, time, list[T], map[str, T], T? or a handle type it declares \
+                 (Card, Pull_Request)"
                     .into(),
             ),
             (

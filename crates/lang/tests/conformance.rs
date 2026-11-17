@@ -447,8 +447,9 @@ fn a_refused_line_holds_a_cases_own_plugin_to_its_refusal() {
     let shown = "tests/conformance/t/x";
     let chat = include_str!("conformance_plugins/@test/chat/afkd-plugin.toml");
     let misspelt = chat.replace("returns = \"Message\"", "returns = \"Mesage\"");
-    let refusal = "declares action `send` returning `Mesage`, a type plugin @test/chat does not \
-                   declare; its handle types are Message";
+    let refusal = "declares action `send` returning type `Mesage`; a type is int, float, bool, \
+                   str, duration, time, list[T], map[str, T], T? or a handle type it declares \
+                   (Message)";
     let failures_of = |manifest: &str, refused: &str| {
         let entry = format!("// case: fail\n// refused: {refused}\nX :: 1\n");
         let header = header(&format!("{shown}/{ENTRY_FILE}"), &entry).expect("the header reads");
@@ -477,10 +478,10 @@ fn a_refused_line_holds_a_cases_own_plugin_to_its_refusal() {
         [format!("{shown}: its own plugin is not refused: {refusal}")]
     );
     assert_eq!(
-        failures_of(&misspelt, "its handle types are Card"),
+        failures_of(&misspelt, "a handle type it declares (Card)"),
         [format!(
             "{shown}: its own plugin is refused otherwise: the stand-in @test/chat {refusal}; \
-             the case expects: its handle types are Card"
+             the case expects: a handle type it declares (Card)"
         )]
     );
 

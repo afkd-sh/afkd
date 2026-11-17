@@ -1278,7 +1278,9 @@ or `import "@acme/git" as acme_git`.
 
 An action returns a `result[nil, <leaf>.Error]`, `.ok(nil)` when it was done, or, when its
 manifest says what it gives back, a `result[<leaf>.<Handle>, <leaf>.Error]` of the handle
-it made or a `result[list[<leaf>.<Handle>], <leaf>.Error]` of the handles it read. It takes the
+it made or a `result[list[<leaf>.<Handle>], <leaf>.Error]` of the handles it read, or a
+`result[T, <leaf>.Error]` of any other type its manifest says it returns, a `str` or a
+`list[str]` as much as one of its enums or structs. It takes the
 handles it acts on as arguments, in any parameter: `trello.move_to(card, "Review",
 at=.top)`. afkd provides `<leaf>.Error` for every provider; no manifest declares a handle
 type `Error`.

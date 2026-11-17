@@ -451,9 +451,9 @@ pub struct PluginSchema {
     pub workers: BTreeMap<String, KindSchema>,
     /// A companion's or provider's config file schema, if it declares one.
     pub config: Option<Schema>,
-    /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, or a
-    /// `result[<leaf>.<Handle>, <leaf>.Error]` or `result[list[<leaf>.<Handle>], <leaf>.Error]`
-    /// when it names what it returns, and takes each handle it acts on as an argument, in any
+    /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, or, when it names what
+    /// it returns, a `result[T, <leaf>.Error]` of it, `result[<leaf>.<Handle>, <leaf>.Error]` or
+    /// `result[list[str], <leaf>.Error]`, and takes each handle it acts on as an argument, in any
     /// parameter (§16.3).
     pub actions: BTreeMap<String, CallSchema>,
     /// What it offers to `with`, by name: each returns an `afkd.Scope` (§15.2).
@@ -733,8 +733,8 @@ pub struct CallSchema {
     /// In declaration order: the positional ones, then the named-only ones.
     pub params: Vec<ParamSchema>,
     /// What an action that names `returns` gives back beside its error: a handle of the
-    /// plugin's or a list of one, or a value of one of its enums or structs, a list of either
-    /// or a map of an enum. `None` for an action that names none, and for every withable.
+    /// plugin's, optional or a list of one, or a value of any type a parameter takes but `enum`.
+    /// `None` for an action that names none, and for every withable.
     pub returns: Option<ParamType>,
 }
 

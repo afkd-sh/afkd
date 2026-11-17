@@ -1,0 +1,55 @@
+# `@test/meter`, whose actions return a scalar, a time, a list and a map.
+name = "@test/meter"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-meter"
+
+[[action]]
+name = "links"
+returns = "list[str]"
+
+  [[action.param]]
+  name = "id"
+  type = "str"
+  required = true
+
+[[action]]
+name = "estimate"
+returns = "int?"
+
+  [[action.param]]
+  name = "id"
+  type = "str"
+  required = true
+
+[[action]]
+name = "opened"
+returns = "time"
+
+  [[action.param]]
+  name = "id"
+  type = "str"
+  required = true
+
+[[action]]
+name = "size"
+returns = "int"
+
+  [[action.param]]
+  name = "id"
+  type = "str"
+  required = true
+
+[[action]]
+name = "tally"
+returns = "map[str, int]"
+
+[[action]]
+name = "label"
+returns = "str"
+
+  [[action.param]]
+  name = "id"
+  type = "str"
+  required = true

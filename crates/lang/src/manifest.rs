@@ -3,11 +3,11 @@
 //! app's discovery's. [`read`] also holds the rules that make a manifest usable by a
 //! config, so each is an install refusal too: every declared name must be spellable in a
 //! config, a trigger kind owns the signatures of its run slots, an action's `returns` names
-//! a type the manifest declares or a list of a handle type, a type names only what the
-//! manifest declares and its site takes, optional once and a time only where no setting reads
-//! it, and a plugin's kinds, actions, withables, handle types, enums and structs share one
-//! namespace. It names no tracker. [`read_agent`] reads the manifest of an agent kind, a
-//! plugin's header with an `[agent]` table, into its declaration.
+//! any type a parameter takes but `enum`, or a handle type, optional or a list of one, a type
+//! names only what the manifest declares and its site takes, optional once and a time only
+//! where no setting reads it, and a plugin's kinds, actions, withables, handle types, enums
+//! and structs share one namespace. It names no tracker. [`read_agent`] reads the manifest of
+//! an agent kind, a plugin's header with an `[agent]` table, into its declaration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -162,9 +162,8 @@ struct CallDecl {
     name: String,
     #[serde(default)]
     param: Vec<SettingDecl>,
-    /// What the action gives back: a handle type by its bare name, or one of the plugin's
-    /// enums or structs, a list of either or a map of an enum, each optional by a trailing
-    /// `?`.
+    /// What the action gives back: any type a parameter takes but `enum`, or a handle type by
+    /// its bare name, optional by a trailing `?` or a `list[…]` of one.
     #[serde(default)]
     returns: Option<String>,
 }
@@ -649,11 +648,12 @@ impl Types<'_> {
 
     /// ` or a type it declares (Issue, Priority, Workspace)`: the tail of a fault listing
     /// what a `type` at `site` may be, naming each declared type the site takes. A plugin that
-    /// declares no enum or struct lists only its handle types, where a parameter is, ` or a
-    /// handle type it declares (Card, Pull_Request)`; nothing when it lists none.
+    /// declares no enum or struct lists only its handle types, where a parameter or what an
+    /// action returns is, ` or a handle type it declares (Card, Pull_Request)`; nothing when it
+    /// lists none.
     fn listed(&self, site: Site) -> String {
         if self.enums.is_empty() && self.struct_names.is_empty() {
-            if site != Site::Param || self.handle_names.is_empty() {
+            if !matches!(site, Site::Param | Site::Returns) || self.handle_names.is_empty() {
                 return String::new();
             }
             let names: Vec<&str> = self.handle_names.iter().copied().collect();
@@ -663,7 +663,7 @@ impl Types<'_> {
         if site.refuses_structs().is_none() {
             names.extend(self.struct_names.iter().copied());
         }
-        if matches!(site, Site::Param | Site::SlotParam) {
+        if matches!(site, Site::Param | Site::SlotParam | Site::Returns) {
             names.extend(self.handle_names.iter().copied());
         }
         if names.is_empty() {
@@ -671,29 +671,6 @@ impl Types<'_> {
         }
         let names: Vec<&str> = names.into_iter().collect();
         format!(" or a type it declares ({})", names.join(", "))
-    }
-
-    /// `; its handle types are Card, Pull_Request` or `; it declares no handle types`, and
-    /// for a plugin that declares enums or structs `; the types it declares are Issue,
-    /// Priority and Workspace`: the tail of a fault naming a type an action returns that the
-    /// manifest does not declare.
-    fn returns_tail(&self) -> String {
-        if self.enums.is_empty() && self.struct_names.is_empty() {
-            return if self.handle_names.is_empty() {
-                "; it declares no handle types".to_owned()
-            } else {
-                let names: Vec<&str> = self.handle_names.iter().copied().collect();
-                format!("; its handle types are {}", names.join(", "))
-            };
-        }
-        let mut names: BTreeSet<&str> = self.handle_names.clone();
-        names.extend(self.enums.keys().map(String::as_str));
-        names.extend(self.struct_names.iter().copied());
-        let names: Vec<&str> = names.into_iter().collect();
-        format!(
-            "; the types it declares are {}",
-            crate::resolve::and_list(&names)
-        )
     }
 }
 
@@ -1161,9 +1138,9 @@ fn param_name(name: &str, owner: &str) -> Result<(), String> {
 /// One `[[action]]`'s or `[[withable]]`'s parameters, held to §8.1's order: required
 /// positionals, then defaulted ones, then the named-only ones. A handle param may sit at any
 /// place in that order, as any parameter: a handle the config passes, or `nil` too when it is
-/// optional, `Issue?`. An action's `returns` names a handle type the manifest declares or a
-/// list of one, or one of its enums or structs, a list of either or a map of an enum; a
-/// withable returns an `afkd.Scope`, so it names none.
+/// optional, `Issue?`. An action's `returns` names any type a parameter takes but `enum`, or a
+/// handle type the manifest declares, optional or a list of one; a withable returns an
+/// `afkd.Scope`, so it names none.
 fn read_call(decl: &CallDecl, what: &str, types: &Types<'_>) -> Result<CallSchema, String> {
     let returns = match &decl.returns {
         None => None,
@@ -1214,9 +1191,9 @@ fn read_call(decl: &CallDecl, what: &str, types: &Types<'_>) -> Result<CallSchem
     Ok(CallSchema { params, returns })
 }
 
-/// What `what` `decl` returns, written `name`: a handle type the manifest declares or
-/// `list[…]` of one, or one of its enums or structs, a list of either or a map of an enum, a
-/// handle type and a value optional or not.
+/// What `what` `decl` returns, written `name`: a handle type the manifest declares, optional
+/// or a `list[…]` of one, or any type a parameter takes but `enum`, which an action has no
+/// `values` for.
 fn read_returns(
     decl: &CallDecl,
     name: &str,
@@ -1229,29 +1206,13 @@ fn read_returns(
     if let Some(handle) = name.strip_suffix('?').and_then(|ty| types.handle(ty)) {
         return Ok(ParamType::Handle(Type::optional(handle)));
     }
-    if name.ends_with("??") || types.names_value(name) {
-        return value_type(name, None, Site::Returns, types)
-            .map(ParamType::Value)
-            .map_err(|problem| format!("declares {what} `{}` with {problem}", decl.name));
-    }
-    if let Some(("list", item)) = name.strip_suffix(']').and_then(|t| t.split_once('[')) {
-        let handle = types.handle(item).ok_or_else(|| {
-            format!(
-                "declares {what} `{}` returning `{name}`, a list of a type plugin {} does not \
-                 declare{}",
-                decl.name,
-                types.install,
-                types.returns_tail()
-            )
-        })?;
+    let item = name.strip_suffix(']').and_then(|t| t.strip_prefix("list["));
+    if let Some(handle) = item.and_then(|item| types.handle(item)) {
         return Ok(ParamType::Handle(Type::List(Box::new(handle))));
     }
-    Err(format!(
-        "declares {what} `{}` returning `{name}`, a type plugin {} does not declare{}",
-        decl.name,
-        types.install,
-        types.returns_tail()
-    ))
+    value_type(name, None, Site::Returns, types)
+        .map(ParamType::Value)
+        .map_err(|problem| format!("declares {what} `{}` returning {problem}", decl.name))
 }
 
 /// `param`, typed as `handle`: a parameter as any other, but with no `default` or `values`,
