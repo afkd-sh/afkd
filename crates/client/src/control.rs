@@ -22,6 +22,7 @@ use afkd_wire::verb::ControlVerb;
 use afkd_wire::Outcome;
 
 use crate::dial;
+use crate::stdout;
 use crate::top::{Attached, Target};
 
 /// How long the first frame about the service may take, for the pairs [`admission`] proves
@@ -490,7 +491,7 @@ pub fn run_control(
     let mut outcome = Outcome::Success;
     for report in family_reports(verb, service, &mut target) {
         if report.ok {
-            println!("{}", report.line);
+            stdout::line(&report.line);
         } else {
             eprintln!("{}", report.line);
             outcome = Outcome::Failure;

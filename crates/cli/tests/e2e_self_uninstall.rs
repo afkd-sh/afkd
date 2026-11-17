@@ -6,7 +6,8 @@
 //!
 //! `--yes` must leave nothing of afkd's but the configuration, `--yes --config` nothing at
 //! all — each checked against a recursive listing of the home taken before afkd was ever
-//! there — and off a terminal without `--yes` nothing may change, the daemon included.
+//! there — and off a terminal without `--yes` nothing may change, the daemon included. A
+//! closed stdout ends the listing and not the removal: `--yes` still removes all it would.
 //!
 //! Every afkd spawned here runs a **copy** of the binary from inside the home (the verb
 //! unlinks its own binary), with `$TMPDIR` pinned inside the home too, so neither the build
@@ -130,6 +131,23 @@ impl Sandbox {
 
     fn listing(&self) -> Vec<String> {
         listing(self.home())
+    }
+
+    /// The listing `--yes` leaves: the home before afkd, and the configuration.
+    fn config_only(&self) -> Vec<String> {
+        let mut expected = self.before.clone();
+        expected.extend(
+            [
+                ".config/afkd",
+                ".config/afkd/daemon.afk",
+                ".config/afkd/plugins",
+                ".config/afkd/plugins/@local",
+                ".config/afkd/plugins/@local/notes.afk",
+            ]
+            .map(String::from),
+        );
+        expected.sort();
+        expected
     }
 
     /// Every `afkd/run/` branch in the scratch repo.
@@ -389,21 +407,9 @@ fn yes_keeps_only_the_config_and_yes_config_leaves_nothing() {
         "the daemon drained gracefully"
     );
 
-    let mut expected = sandbox.before.clone();
-    expected.extend(
-        [
-            ".config/afkd",
-            ".config/afkd/daemon.afk",
-            ".config/afkd/plugins",
-            ".config/afkd/plugins/@local",
-            ".config/afkd/plugins/@local/notes.afk",
-        ]
-        .map(String::from),
-    );
-    expected.sort();
     assert_eq!(
         sandbox.listing(),
-        expected,
+        sandbox.config_only(),
         "stdout:\n{out}\nstderr:\n{err}"
     );
 
@@ -431,6 +437,42 @@ fn yes_keeps_only_the_config_and_yes_config_leaves_nothing() {
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     assert_eq!(sandbox.listing(), sandbox.before, "zero trace: {out}{err}");
     assert!(home.join("tmp/afkd/runs/gamma/keep").is_file());
+}
+
+#[test]
+fn a_closed_stdout_ends_the_listing_and_not_the_removal() {
+    let Some((sandbox, daemon)) = seeded() else {
+        return;
+    };
+    let before = sandbox.listing();
+    let closed = |args: &[&str]| {
+        let out = sandbox
+            .command(args)
+            .stdout(closed_stdout())
+            .output()
+            .expect("run afkd");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    let (code, err) = closed(&["self-uninstall", "--dry-run"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(err, "", "a dry run says nothing about a closed stdout");
+    assert_eq!(sandbox.listing(), before, "a dry run changed the home");
+
+    let (code, err) = closed(&["self-uninstall", "--yes"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(!err.contains("stdout"), "{err}");
+    let drained: Output = wait_or_kill(daemon, Duration::from_secs(70));
+    assert_eq!(
+        drained.status.code(),
+        Some(0),
+        "the daemon drained gracefully"
+    );
+    assert_eq!(sandbox.listing(), sandbox.config_only(), "{err}");
+    assert_eq!(sandbox.run_branches(), "", "no afkd/run/ branch is left");
 }
 
 #[test]

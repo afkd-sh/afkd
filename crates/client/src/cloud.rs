@@ -39,6 +39,7 @@ use crate::control::{family_reports, reads_stopped, Report};
 use crate::dial;
 use crate::fileinstall::arm_services;
 use crate::reloadclient::request_reload;
+use crate::stdout;
 use crate::top::Target;
 
 /// afkd's server, where organizations keep their machines.
@@ -652,10 +653,10 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
     let membership = match cloud::read_at(path) {
         Ok(Some(membership)) => membership,
         Ok(None) => {
-            println!(
+            stdout::line(format_args!(
                 "This machine is in no organization: afkd runs its own files, {}",
                 default_config_path()?.display()
-            );
+            ));
             return Ok(Outcome::Success);
         }
         Err(err) => return Ok(refuse(VERB, &err.to_string())),
@@ -671,7 +672,10 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
     let problems = problems_block(block.as_ref());
     Ok(match Api::new(server).machine(credential) {
         Ok(identity) => {
-            print!("{}{problems}", show_block(&identity, server, &daemon));
+            stdout::text(format_args!(
+                "{}{problems}",
+                show_block(&identity, server, &daemon)
+            ));
             Outcome::Success
         }
         Err(Fault::Refused) => refuse(
@@ -683,14 +687,14 @@ fn show(path: &Path) -> Result<Outcome, DefaultConfigPathError> {
             ),
         ),
         Err(fault) => {
-            print!(
+            stdout::text(format_args!(
                 "{}{problems}",
                 rows(&[
                     ("Organization", organization.as_str()),
                     ("Machine", machine.as_str()),
                     ("Daemon", daemon.as_str()),
                 ])
-            );
+            ));
             refuse(VERB, &fault.message(server))
         }
     })
@@ -748,10 +752,10 @@ fn join(path: &Path, key: Option<&str>) -> Result<Outcome, DefaultConfigPathErro
             ),
         ));
     }
-    println!(
+    stdout::line(format_args!(
         "{} joined {}. It runs nothing until it is put in a configuration.",
         membership.machine, membership.organization
-    );
+    ));
     stop_running_daemon()
 }
 
@@ -763,7 +767,7 @@ fn join(path: &Path, key: Option<&str>) -> Result<Outcome, DefaultConfigPathErro
 fn stop_running_daemon() -> Result<Outcome, DefaultConfigPathError> {
     const VERB: &str = "afkd cloud join";
     if running_instance_pid().is_none() {
-        println!("no afkd daemon is running: it runs nothing when it starts");
+        stdout::line("no afkd daemon is running: it runs nothing when it starts");
         return Ok(Outcome::Success);
     }
     let mut target = Target::Uds(socket_path()?);
@@ -786,7 +790,7 @@ fn stop_running_daemon() -> Result<Outcome, DefaultConfigPathError> {
         }
     }
     match request_reload(&mut target) {
-        Ok(report) if report.ok => println!("{}", report.line),
+        Ok(report) if report.ok => stdout::line(&report.line),
         Ok(report) => {
             outcome = refuse(
                 VERB,
@@ -814,13 +818,13 @@ fn arm_running_daemon(
 ) -> Result<Outcome, DefaultConfigPathError> {
     const VERB: &str = "afkd cloud leave";
     if running_instance_pid().is_none() {
-        println!("no afkd daemon is running: its services start with it");
+        stdout::line("no afkd daemon is running: its services start with it");
         return Ok(Outcome::Success);
     }
     let mut target = Target::Uds(socket_path()?);
     let refused = match request_reload(&mut target) {
         Ok(report) if report.ok => {
-            println!("{}", report.line);
+            stdout::line(&report.line);
             None
         }
         Ok(report) => Some(report.line),
@@ -878,7 +882,7 @@ fn print_reports(reports: &[Report]) -> Outcome {
     let mut outcome = Outcome::Success;
     for report in reports {
         if report.ok {
-            println!("{}", report.line);
+            stdout::line(&report.line);
         } else {
             eprintln!("{}", report.line);
             outcome = Outcome::Failure;
@@ -893,12 +897,14 @@ fn join_by_link(api: &Api, name: &str, server: &str) -> Result<Joined, String> {
     let code = api
         .device_code(name)
         .map_err(|fault| fault.message(server))?;
-    println!("Open this link to join {name} to an organization:");
-    println!("  {}", code.verification_uri_complete);
-    println!(
+    stdout::line(format_args!(
+        "Open this link to join {name} to an organization:"
+    ));
+    stdout::line(format_args!("  {}", code.verification_uri_complete));
+    stdout::line(format_args!(
         "Check that the page shows the code {}. Waiting…",
         code.user_code
-    );
+    ));
     let mut ask = || {
         api.device_token(&code.device_code)
             .map_err(|fault| fault.message(server))
@@ -926,11 +932,11 @@ fn leave(
         Err(err) => {
             return match cloud::remove_at(path) {
                 Ok(_) => {
-                    println!(
+                    stdout::line(format_args!(
                         "removed {}, which could not be read; the organization's page may \
                          still list this machine",
                         path.display()
-                    );
+                    ));
                     arm_running_daemon(file_services)
                 }
                 Err(removal) => Ok(refuse(
@@ -968,7 +974,9 @@ fn leave(
             ),
         ));
     }
-    println!("{machine} left {organization}: afkd runs this machine's own files again.");
+    stdout::line(format_args!(
+        "{machine} left {organization}: afkd runs this machine's own files again."
+    ));
     arm_running_daemon(file_services)
 }
 

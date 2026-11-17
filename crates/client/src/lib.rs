@@ -9,9 +9,14 @@
 //! through [`Dialer`], which the binary hands the daemon and a script, and an installed file is
 //! handed to a running daemon by [`install_file_live`]. `afkd cloud` ([`run_cloud`]) talks to
 //! afkd's server: it joins this machine to an organization and leaves it, and switches a running
-//! daemon to match.
+//! daemon to match. What these clients and the binary print on stdout goes through [`stdout`],
+//! which never panics on a stdout that cannot be written.
 
 #![deny(clippy::expect_used)]
+#![deny(
+    clippy::print_stdout,
+    reason = "a print! panics on a stdout that cannot be written: print through afkd_client::stdout"
+)]
 #![cfg_attr(
     test,
     allow(
@@ -53,6 +58,8 @@ mod reloadclient;
 mod runsclient;
 
 mod statusclient;
+
+pub mod stdout;
 
 mod top;
 

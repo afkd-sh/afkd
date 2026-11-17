@@ -3,6 +3,10 @@
 //! headlessly; the dashboard is the separate `afkd top` client.
 
 #![deny(clippy::expect_used)]
+#![deny(
+    clippy::print_stdout,
+    reason = "a print! panics on a stdout that cannot be written: print through afkd_client::stdout"
+)]
 #![cfg_attr(
     test,
     allow(
@@ -18,7 +22,7 @@ use std::sync::Arc;
 
 use afkd_app::afkd_lang::{Config, MAX_QUEUE_CAPACITY};
 use afkd_app::{plan_run, Item, ItemKind, RunPlan};
-use afkd_client::Dialer;
+use afkd_client::{stdout, Dialer};
 use afkd_wire::paths::default_config_path;
 use afkd_wire::Outcome;
 use anyhow::Result;
@@ -96,6 +100,13 @@ fn main() -> ExitCode {
             Outcome::Failure
         }
     };
+    // Fail a command whose stdout could not be written. A reader that went away is no fault:
+    // the command's own outcome stands.
+    let outcome = if outcome == Outcome::Success && stdout::failed() {
+        Outcome::Failure
+    } else {
+        outcome
+    };
     ExitCode::from(outcome.exit_code())
 }
 
@@ -135,7 +146,7 @@ fn run() -> Result<Outcome> {
             Ok(Outcome::Success)
         }
         Route::Version => {
-            println!("{}", version());
+            stdout::line(version());
             Ok(Outcome::Success)
         }
         Route::Unrecognized { words, hint } => {
@@ -367,7 +378,7 @@ fn fmt_mode(paths: &[String], check: bool) -> Outcome {
                 verdict(out == src)
             }
             Ok(out) => {
-                print!("{out}");
+                stdout::text(&out);
                 Outcome::Success
             }
             Err(fault) => {
@@ -452,7 +463,7 @@ fn trace_mode(arg: Option<String>) -> Outcome {
     match afkd_wire::tracefile::render_run_tree(&arg, afkd_wire::tracefile::TRACE_RENDER_WIDTH) {
         Ok(lines) => {
             for line in lines {
-                println!("{line}");
+                stdout::line(&line);
             }
             Outcome::Success
         }
@@ -914,10 +925,10 @@ fn joined_mode(
     }
     // JSON suppresses the line, as it does the service plan: the stream must be pure JSON.
     if matches!(format, afkd_app::LogFormat::Console) {
-        println!(
+        stdout::line(format_args!(
             "afkd: {machine} is joined to {organization}: it runs none of this machine's files \
              (afkd cloud shows its configurations)"
-        );
+        ));
     }
     Ok(afkd_app::run_headless(
         Config::default(),

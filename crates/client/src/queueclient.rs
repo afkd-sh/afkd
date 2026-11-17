@@ -19,6 +19,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::control::Report;
 use crate::dial;
+use crate::stdout;
 use crate::top::{Attached, Target};
 
 /// How long the daemon has to broadcast the lane's capacity: one mutex write, not a rebuild.
@@ -67,7 +68,7 @@ pub fn run_queue(
         }
     };
     if report.ok {
-        println!("{}", report.line);
+        stdout::line(&report.line);
         Ok(Outcome::Success)
     } else {
         eprintln!("{}", report.line);

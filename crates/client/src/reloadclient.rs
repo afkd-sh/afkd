@@ -14,6 +14,7 @@ use afkd_wire::Outcome;
 
 use crate::control::Report;
 use crate::dial;
+use crate::stdout;
 use crate::top::{Attached, Target};
 
 /// How long the daemon has to broadcast its outcome. A reload rebuilds and reconciles before
@@ -37,7 +38,7 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
         Err(message) => return Ok(refuse(&message)),
     };
     if report.ok {
-        println!("{}", report.line);
+        stdout::line(&report.line);
         Ok(Outcome::Success)
     } else {
         eprintln!("{}", report.line);

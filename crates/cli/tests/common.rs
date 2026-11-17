@@ -1133,6 +1133,32 @@ pub(crate) fn run_with_stdin_with_env(
     extra_env: &[(&str, &str)],
     stdin: &[u8],
 ) -> Output {
+    run_feeding(dir, args, extra_env, stdin, Stdio::piped())
+}
+
+/// [`run_with_stdin`], with `stdout` as the child's stdout in place of a pipe the test reads,
+/// so its [`Output::stdout`] is empty.
+pub(crate) fn run_with_stdout(dir: &Path, args: &[&str], stdin: &[u8], stdout: Stdio) -> Output {
+    run_feeding(dir, args, &[], stdin, stdout)
+}
+
+/// A pipe's write end whose read end is already closed: the stdout `afkd runs | head` leaves a
+/// command once `head` has read its lines and gone. Every write to it fails with `EPIPE`.
+pub(crate) fn closed_stdout() -> Stdio {
+    let (reader, writer) = std::io::pipe().expect("make a pipe");
+    drop(reader);
+    Stdio::from(writer)
+}
+
+/// The spawn [`run_with_stdin_with_env`] and [`run_with_stdout`] share: `stdin` written to the
+/// child and closed after it, its stdout `stdout`, and a bounded wait.
+fn run_feeding(
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    stdin: &[u8],
+    stdout: Stdio,
+) -> Output {
     let mut cmd = Command::new(bin_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
@@ -1140,7 +1166,7 @@ pub(crate) fn run_with_stdin_with_env(
         .envs(extra_env.iter().copied())
         .args(args)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().expect("spawn afkd");
     {

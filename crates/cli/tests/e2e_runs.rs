@@ -281,6 +281,29 @@ fn a_listed_pair_is_a_trace_argument() {
 }
 
 #[test]
+fn a_closed_stdout_ends_the_listing_and_the_tree_quietly() {
+    let port = free_loopback_port();
+    let (dir, daemon) = one_run_daemon(port);
+    run_service_once(dir.path());
+    let (_, out, _) = afkd(dir.path(), &["runs", SVC]);
+    let (service, run) = scrape_pair(&out);
+    let pair = format!("{service}/{run}");
+
+    for args in [&["runs", SVC][..], &["trace", pair.as_str()]] {
+        let closed = run_with_stdout(dir.path(), args, b"", closed_stdout());
+        let err = String::from_utf8_lossy(&closed.stderr);
+        assert_eq!(
+            closed.status.code(),
+            Some(0),
+            "afkd {args:?} on a closed stdout:\n{err}"
+        );
+        assert_eq!(err, "", "afkd {args:?} says nothing about a closed stdout");
+    }
+
+    drain(daemon);
+}
+
+#[test]
 fn a_remotely_listed_pair_is_a_trace_argument() {
     let port = free_loopback_port();
     let (dir, daemon) = one_run_daemon(port);

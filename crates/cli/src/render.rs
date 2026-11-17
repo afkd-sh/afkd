@@ -8,6 +8,7 @@ use afkd_app::{
     BootstrapError, Done, FmtFault, InstalledFile, LintFinding, ProbeFinding, ProbeOutcome,
     ReadinessReport, Removal, RunningCopy, ServiceDescription, Survey,
 };
+use afkd_client::stdout;
 use afkd_plugin_host::install::{
     InstallReport, PluginUpdate, UninstallReport, UpdateOutcome, UpdateReport,
 };
@@ -53,6 +54,16 @@ fn stdout_stream() -> StandardStream {
     StandardStream::stdout(color_choice(io::stdout().is_terminal()))
 }
 
+/// Writes to [`stdout_stream`] through `write` as [`stdout::line()`] writes a line: not at all
+/// once a write to stdout has failed, and a fault handled the same way.
+fn to_stdout(write: impl FnOnce(&mut StandardStream) -> io::Result<()>) {
+    stdout::write_with(|| {
+        let mut out = stdout_stream();
+        write(&mut out)?;
+        out.flush()
+    });
+}
+
 /// Opens stderr as a color-aware sink, coloured only when stderr itself is a terminal.
 fn stderr_stream() -> StandardStream {
     StandardStream::stderr(color_choice(io::stderr().is_terminal()))
@@ -67,8 +78,7 @@ fn stderr_buffered() -> BufferedStandardStream {
 
 /// Prints the help screen to stdout.
 pub(crate) fn help(version: &str) {
-    let mut out = stdout_stream();
-    let _ = write_usage(&mut out, version);
+    to_stdout(|out| write_usage(out, version));
 }
 
 /// Renders the title, tagline and the `USAGE`/`COMMANDS`/`OPTIONS`/`EXAMPLES` sections.
@@ -336,7 +346,7 @@ fn bold(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
 /// Writes each line of a report `afkd-app` composed to stdout.
 fn print_lines(lines: impl IntoIterator<Item = impl Display>) {
     for line in lines {
-        println!("{line}");
+        stdout::line(&line);
     }
 }
 
@@ -419,7 +429,10 @@ pub(crate) const INSTALL_FILE_USAGE: &str = "afkd: --install needs a file: afkd 
 
 /// Prints where `afkd --install` put the file, on stdout.
 pub(crate) fn file_installed(file: &str, installed: &InstalledFile) {
-    println!("installed {file} as {}", installed.dest.display());
+    stdout::line(format_args!(
+        "installed {file} as {}",
+        installed.dest.display()
+    ));
 }
 
 /// The `afkd uninstall` usage line, [`INSTALL_USAGE`]'s twin.
@@ -455,7 +468,7 @@ const COMPANION_SHAPE: &str = "companion";
 
 /// Prints the `afkd uninstall` confirmation to stdout, and any advisory to stderr.
 pub(crate) fn uninstall_report(report: &UninstallReport) {
-    println!("Uninstalled {}", report.name);
+    stdout::line(format_args!("Uninstalled {}", report.name));
     plugin_verb_warnings(&report.warnings);
 }
 
@@ -468,12 +481,12 @@ pub(crate) fn update_report(report: &UpdateReport) {
         let line = update_line(entry);
         match entry.outcome {
             UpdateOutcome::Advanced { .. } | UpdateOutcome::AlreadyCurrent { .. } => {
-                println!("{line}");
+                stdout::line(&line);
             }
             UpdateOutcome::Refused { .. } | UpdateOutcome::Failed { .. } => eprintln!("{line}"),
         }
     }
-    println!("{}", update_summary_line(report));
+    stdout::line(update_summary_line(report));
 }
 
 /// One plugin's line in an `afkd update` sweep. A refusal names every service holding one
@@ -574,7 +587,7 @@ pub(crate) fn self_uninstall_prompt(label: &str, default_yes: bool) -> String {
 
 /// The `--dry-run` verdict, on stdout after the list.
 pub(crate) fn self_uninstall_dry_run(chosen: &[bool]) {
-    println!("{}", self_uninstall_dry_run_line(chosen));
+    stdout::line(self_uninstall_dry_run_line(chosen));
 }
 
 /// The exact `--dry-run` verdict line.
@@ -607,7 +620,7 @@ pub(crate) fn self_uninstall_dry_run_line(chosen: &[bool]) -> String {
 /// each note to stderr.
 pub(crate) fn self_uninstall_removal(removal: &Removal) {
     for removed in &removal.removed {
-        println!("removed {removed}");
+        stdout::line(format_args!("removed {removed}"));
     }
     for skipped in &removal.skipped {
         eprintln!("skipped {skipped}");
@@ -629,7 +642,7 @@ pub(crate) fn self_update_downloading(url: &str) {
 
 /// Prints how `afkd self-update` ended, on stdout.
 pub(crate) fn self_update_done(done: &Done) {
-    println!("{}", self_update_done_line(done));
+    stdout::line(self_update_done_line(done));
 }
 
 /// The exact line for how `afkd self-update` ended: already the newest, or replaced.
@@ -650,7 +663,7 @@ pub(crate) fn self_update_done_line(done: &Done) -> String {
 
 /// Prints the restart of a daemon a process manager runs, on stdout.
 pub(crate) fn self_update_restarting(pid: u32) {
-    println!("{}", self_update_restarting_line(pid));
+    stdout::line(self_update_restarting_line(pid));
 }
 
 /// The exact line for a daemon asked to drain so its process manager starts the new binary.
@@ -675,7 +688,7 @@ pub(crate) fn self_update_restart_failed(pid: u32, err: &io::Error) {
 
 /// Prints a process left running the replaced binary, on stdout.
 pub(crate) fn self_update_left_running(copy: &RunningCopy) {
-    println!("{}", self_update_left_running_line(copy));
+    stdout::line(self_update_left_running_line(copy));
 }
 
 /// The exact line for a process nothing would start again, which runs the old binary until
@@ -732,7 +745,7 @@ pub(crate) fn queue_usage_line() -> String {
 
 /// Prints one path `afkd fmt` changed, or would change, alone on its line.
 pub(crate) fn fmt_changed(path: &str) {
-    println!("{path}");
+    stdout::line(path);
 }
 
 /// Renders why `afkd fmt` left one file as it was, to stderr. The caller exits 1.
@@ -782,7 +795,7 @@ pub(crate) fn runs_report(report: &RunsReport) {
 /// One line per configured service, printed before headless supervision starts.
 pub(crate) fn service_plan(services: &[ServiceDescription]) {
     for svc in services {
-        println!("{}", service_plan_line(svc));
+        stdout::line(service_plan_line(svc));
     }
 }
 
@@ -819,7 +832,7 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool, to: VerdictTo) {
     match to {
         VerdictTo::Stdout => {
             let _ = err.flush();
-            let _ = write_verdict(&mut stdout_stream(), card);
+            to_stdout(|out| write_verdict(out, card));
         }
         VerdictTo::Stderr => {
             let _ = write_verdict(&mut err, card);
@@ -1040,7 +1053,7 @@ pub(crate) fn lint_report(root: &str, findings: &[LintFinding], files: usize, js
     let _ = write_warning_lines(&mut err, &lines, json);
     let _ = err.flush();
     let verdict = afkd_app::lint_verdict(root, findings.len(), files);
-    let _ = write_severity_line(&mut stdout_stream(), &verdict);
+    to_stdout(|out| write_severity_line(out, &verdict));
 }
 
 /// Writes each line and a newline, through [`write_diagnostic`] unless `json`: a JSON object,
@@ -1065,7 +1078,7 @@ fn write_warning_lines(
 /// readiness line. An indeterminate probe adds a caveat there, so the operator knows part of
 /// the gap is "investigate the probe", not "provision a tool".
 pub(crate) fn report(report: &ReadinessReport) {
-    let _ = write_report(&mut stdout_stream(), report);
+    to_stdout(|out| write_report(out, report));
 }
 
 /// Renders a readiness report to any color-aware sink: the rows, a blank line when there

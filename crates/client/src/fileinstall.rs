@@ -10,6 +10,7 @@ use afkd_wire::Outcome;
 
 use crate::control::family_reports;
 use crate::reloadclient::request_reload;
+use crate::stdout;
 use crate::top::Target;
 
 /// Hands the file installed at `dest` to the daemon, when one runs: reloads it, then arms each
@@ -27,7 +28,7 @@ pub fn install_file_live(
     parked: &[String],
 ) -> Result<Outcome, DefaultConfigPathError> {
     if running_instance_pid().is_none() {
-        println!("no afkd daemon is running: the services start with it");
+        stdout::line("no afkd daemon is running: the services start with it");
         return Ok(Outcome::Success);
     }
     let dest = dest.display();
@@ -44,7 +45,7 @@ pub fn install_file_live(
         eprintln!("afkd --install: {dest} is installed, but the daemon did not take it");
         return Ok(Outcome::Failure);
     }
-    println!("{}", report.line);
+    stdout::line(&report.line);
     Ok(arm_services(&mut target, arm, parked))
 }
 
@@ -56,7 +57,7 @@ pub(crate) fn arm_services(target: &mut Target, arm: &[String], parked: &[String
     for name in arm {
         for report in family_reports(ControlVerb::Start, name, target) {
             if report.ok {
-                println!("{}", report.line);
+                stdout::line(&report.line);
             } else {
                 eprintln!("{}", report.line);
                 outcome = Outcome::Failure;
@@ -64,7 +65,9 @@ pub(crate) fn arm_services(target: &mut Target, arm: &[String], parked: &[String
         }
     }
     for name in parked {
-        println!("{name} stays stopped (autostart false): afkd start {name} arms it");
+        stdout::line(format_args!(
+            "{name} stays stopped (autostart false): afkd start {name} arms it"
+        ));
     }
     outcome
 }
