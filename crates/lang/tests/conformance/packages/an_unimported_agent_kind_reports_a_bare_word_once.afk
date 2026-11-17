@@ -1,0 +1,14 @@
+// case: fail
+// spec: 3.4, 9.1, 9.3
+// A call that makes an agent of a kind the file does not import reports the missing import, once
+// per file and kind, and a word it passes whole, with nothing of that name in scope, once, by the
+// setting it goes to, as the call with its import words it: with or without the reply type in
+// brackets.
+import "std:io"
+
+main :: proc(args: list[str]) {
+  critic := claude.agent(model=opus) // error: agent kind claude is not imported in this file // hint: add import "ai:claude" at the top of the file // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"
+  other := claude.agent[int](model=opus) // error: unknown name "opus" // note: only an agent's enum setting takes a word, as .word // hint: a string is quoted: "opus"
+  quick := codex.agent(effort=high) // error: agent kind codex is not imported in this file // hint: add import "ai:codex" at the top of the file // error: unknown name "high" // note: an enum value is written with a leading dot // hint: write .high
+  checker := codex.agent[list[str]](effort=high) // error: unknown name "high" // note: an enum value is written with a leading dot // hint: write .high
+}

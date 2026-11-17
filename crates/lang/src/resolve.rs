@@ -2688,13 +2688,16 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_expr(w, index, VALUE);
             }
             ExprKind::Call { callee, args } => {
-                let enums = self.takes_enums(w, expr);
+                let mut enums = self.takes_enums(w, expr);
                 if let Some((base, index)) = self.type_bracket(w, callee) {
                     self.walk_expr(w, base, VALUE);
                     self.type_argument(w, base, index);
                 } else if let Some(made) = self.makes_agent(w, expr) {
                     self.walk_made_agent(w, callee, made);
                 } else if let Some((made, fix)) = self.unimported_agent(w, expr) {
+                    // The arguments go to the agent's settings, as with its import, so a
+                    // bare word among them is the checker's to report.
+                    enums = true;
                     self.std_fix(w.file, made.callee, fix);
                     self.walk_made_reply(w, made);
                 } else if self.calls_retired_sleep(w, callee) {
