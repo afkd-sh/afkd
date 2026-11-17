@@ -7228,8 +7228,8 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// §12.6: a proc taking an `afkd.Run`, called at `callee` in runless slot `slot`, or
-    /// named there as its code.
+    /// Reports a proc taking an `afkd.Run`, called at `callee` in runless slot `slot` or named
+    /// there as its code (reference §10.3).
     fn run_outside_a_run(&mut self, sc: &Scope<'a>, callee: &'a Expr, slot: usize) {
         let shown = self.text(sc.file, callee.span);
         let key = &self.slots[slot].key;
@@ -7239,7 +7239,7 @@ impl<'a> Checker<'a> {
         )
         .note(
             "on_start, on_stop and a hook run before the run, such as on_claim, are not \
-             part of any run (lang-v2 §12.6)",
+             part of any run (reference §10.3)",
         )
         .hint("call it from a run slot, such as on_run");
         self.push(sc.file, diag);

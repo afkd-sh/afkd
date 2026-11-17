@@ -4245,7 +4245,7 @@ daemon.afk:7:29: error: parameter "changes" of on_run is list[str] under service
 - `<slot> under service(<kind>) is missing parameter "card"`, or `parameters "card" and "outcome"`. Hint: the head, as in `write on_done proc(run, card, outcome)`.
 - `too many parameters: on_run under service(manual) gives (run: afkd.Run)`. Hint: `write on_run proc(run)`. For a base slot it is `too many parameters: on_start gives none`, with the note `on_start and on_stop are not part of a run`, hint `write on_start proc()`.
 - `on_claim under service(kanban) takes no run: it runs before any run exists`. Hint: `write on_claim proc(card)`.
-- `proc "<name>" takes an afkd.Run, and on_start has no run`, for a proc called or named in `on_start`, with the note `on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)`. Hint: `call it from a run slot, such as on_run`.
+- `proc "<name>" takes an afkd.Run, and on_start has no run`, for a proc called or named in `on_start`, with the note `on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (reference §10.3)`. Hint: `call it from a run slot, such as on_run`.
 - `unknown name "run"`, in a slot that has no `run` parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run`.
 - `a slot returns no value` (§4.8).
 - `unknown setting "on_tick" for service(interval)`, for a slot the kind does not have (§10.1).

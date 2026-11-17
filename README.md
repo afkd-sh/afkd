@@ -194,7 +194,7 @@ flowchart TD
 
 | Crate | Owns |
 |---|---|
-| [`lang`](crates/lang) | the afk language ([spec](docs/lang-v2.md)): lexer to checked program, the runtime config model it lowers onto, and the load |
+| [`lang`](crates/lang) | the afk language ([reference](docs/language/reference.md)): lexer to checked program, the runtime config model it lowers onto, and the load |
 | [`lang-derive`](crates/lang-derive) | proc-macro: derives `StripSpans` over the runtime config model |
 | [`engine`](crates/engine) | the step interpreter, the trigger seam, the supervisor |
 | [`sandbox`](crates/sandbox) | the `ResolvedPolicy` algebra and the `Confiner` port (ADR-0011) |

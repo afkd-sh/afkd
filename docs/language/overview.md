@@ -2,7 +2,7 @@
 
 afk is one language for work you run now, services the daemon runs on a schedule, agents you call with a prompt, and the shell lines in between.
 
-This page tours the language by example, a feature per section. Every example is a complete config file that `afkd validate` accepts as it stands, so any of them can be copied into `~/.config/afkd/daemon.afk` and run. Each section ends by naming the sections of the [language spec](../lang-v2.md) that hold its full rules.
+This page tours the language by example, a feature per section. Every example is a complete config file that `afkd validate` accepts as it stands, so any of them can be copied into `~/.config/afkd/daemon.afk` and run. Each section ends by naming the sections of the [language reference](reference.md) that hold its full rules.
 
 ## Contents
 
@@ -91,7 +91,7 @@ nightly :: service(daily) {
 }
 ```
 
-Full rules: [services](../lang-v2.md#12-services), [the `manual` trigger](../lang-v2.md#137-manual), [the `interval` trigger](../lang-v2.md#131-interval), [the `daily` trigger](../lang-v2.md#132-daily), [agents](../lang-v2.md#9-agents).
+Full rules: [services](reference.md#10-services), [the `manual` trigger](reference.md#118-manual), [the `interval` trigger](reference.md#112-interval), [the `daily` trigger](reference.md#113-daily), [agents and replies](reference.md#7-agents-and-replies).
 
 ## Files, packages and imports
 
@@ -133,7 +133,7 @@ REPO :: "/srv/app"
 heavy :: queue { capacity 1 }
 ```
 
-Full rules: [packages](../lang-v2.md#31-packages), [`import`](../lang-v2.md#34-import).
+Full rules: [packages](reference.md#121-packages), [`import`](reference.md#124-import).
 
 ## Comments
 
@@ -160,7 +160,7 @@ nightly :: service(daily) {
 }
 ```
 
-Full rules: [comments](../lang-v2.md#22-comments).
+Full rules: [comments](reference.md#12-comments).
 
 ## Literals
 
@@ -192,7 +192,7 @@ hello :: service(manual) {
 
 On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value can hold spaces, quotes and `;` safely. Everywhere else it is inserted as is: a command built from data passes its values as the items of an `exec` list instead (see [`sh`](#sh)).
 
-Full rules: [literals](../lang-v2.md#26-literals).
+Full rules: [strings](reference.md#18-strings).
 
 ### Backtick strings
 
@@ -230,7 +230,7 @@ develop :: service(manual) {
 }
 ```
 
-Full rules: [literals](../lang-v2.md#26-literals).
+Full rules: [strings](reference.md#18-strings).
 
 ### Integers and durations
 
@@ -253,7 +253,7 @@ poller :: service(interval) {
 }
 ```
 
-Full rules: [literals](../lang-v2.md#26-literals).
+Full rules: [literals](reference.md#17-literals).
 
 ### Booleans
 
@@ -276,7 +276,7 @@ ship :: service(manual) {
 }
 ```
 
-Full rules: [literals](../lang-v2.md#26-literals).
+Full rules: [literals](reference.md#17-literals).
 
 ### Lists and maps
 
@@ -302,7 +302,7 @@ ci :: service(manual) {
 }
 ```
 
-Full rules: [literals](../lang-v2.md#26-literals).
+Full rules: [literals](reference.md#17-literals), [lists and maps](reference.md#23-lists-and-maps).
 
 ## Locals and constants
 
@@ -334,7 +334,7 @@ deploy :: service(manual) {
 }
 ```
 
-Full rules: [constants](../lang-v2.md#41-constants), [locals](../lang-v2.md#72-declaring-locals-).
+Full rules: [constants](reference.md#52-constants), [locals](reference.md#43-locals).
 
 ### Inference and annotation
 
@@ -367,7 +367,7 @@ tests :: service(manual) {
 }
 ```
 
-Full rules: [inference and annotation](../lang-v2.md#53-inference-and-annotation).
+Full rules: [inference and annotation](reference.md#211-inference-and-annotation).
 
 ### Value semantics
 
@@ -402,7 +402,7 @@ tidy :: service(manual) {
 
 This prints `4 steps in the copy`, then `2 3 2 /srv/blog-v2`: `a` kept its two items, and `note` grew only its own copy of `b`.
 
-Full rules: [value semantics](../lang-v2.md#56-value-semantics).
+Full rules: [value semantics](reference.md#212-value-semantics).
 
 ## Types
 
@@ -444,7 +444,7 @@ release :: service(manual) {
 
 The eight built-in types, `int`, `float`, `bool`, `str`, `duration`, `list`, `map` and `result`, are written in small letters. A config's own types are `Ada_Case`; one named in `PascalCase` loads too, with an `afkd lint` warning.
 
-Full rules: [types](../lang-v2.md#51-types).
+Full rules: [the types](reference.md#21-the-types), [primitive types](reference.md#22-primitive-types), [lists and maps](reference.md#23-lists-and-maps).
 
 ### Enums
 
@@ -485,7 +485,7 @@ afkd's and plugins' own sets are written the same way in code, `at=.top`, and in
 
 A member may carry values, each member its own: `failed(str, int)` declares their types in order, `.failed("clippy is red", 101)` builds one, and a `match` reads them by position, `.failed(why, code)`. Members that carry nothing and members that carry values mix in one enum, so a build's state and why it failed are one value, not an enum beside a struct of optional fields. Two such values compare by member and values; an enum whose members carry values does not interpolate, so match it first.
 
-Full rules: [enums](../lang-v2.md#52-enums).
+Full rules: [enums](reference.md#24-enums).
 
 ### Structs
 
@@ -530,7 +530,7 @@ nightly :: service(daily) {
 
 `APP` still reads `main` afterwards: `release` is a copy. A field filled from a local or parameter of its own name is written alone, as `nightly_repo` writes `Repo{ path, branch, checks: … }`.
 
-Full rules: [structs](../lang-v2.md#58-structs).
+Full rules: [structs](reference.md#25-structs).
 
 ### Schemas
 
@@ -575,7 +575,7 @@ ship :: service(manual) {
 
 `staging` takes the default of 3 retries, and its notify script runs after its deploy. `production` leaves its slot out, so calling it does nothing. An instance is fixed at load: no code can change its fields.
 
-Full rules: [schemas](../lang-v2.md#511-schemas).
+Full rules: [schemas](reference.md#54-schemas), [schema instances](reference.md#55-schema-instances).
 
 ### Nil and optional types
 
@@ -613,7 +613,7 @@ probe :: service(manual) {
 }
 ```
 
-Full rules: [nil](../lang-v2.md#57-nil).
+Full rules: [optional types and nil](reference.md#26-optional-types-and-nil).
 
 ### Handle types
 
@@ -641,7 +641,7 @@ note :: proc(card: kanban.Card) {
 }
 ```
 
-Full rules: [handle types](../lang-v2.md#59-handle-types).
+Full rules: [plugin handle types](reference.md#210-plugin-handle-types).
 
 ### The runtime types
 
@@ -705,7 +705,7 @@ review :: service(manual) {
 }
 ```
 
-Full rules: [built-in types](../lang-v2.md#510-built-in-types), [std imports](../lang-v2.md#34-import).
+Full rules: [runtime and agent types](reference.md#28-runtime-and-agent-types), [error types](reference.md#29-error-types), [std imports](reference.md#125-std-imports).
 
 ## Control flow
 
@@ -736,7 +736,7 @@ deploy :: service(manual) {
 }
 ```
 
-Full rules: [`if`](../lang-v2.md#74-if), [conditions](../lang-v2.md#55-conditions).
+Full rules: [`if`](reference.md#45-if), [conditions and logical operators](reference.md#34-conditions-and-logical-operators).
 
 ### `for`
 
@@ -778,9 +778,9 @@ nightly :: service(daily) {
 }
 ```
 
-Each `#{...}` on a `$` line becomes exactly one shell argument, so a list item such as `"fmt --check"` would reach cargo as a single word. A command built from data goes through `sh` instead, which inserts values as they are ([`$` commands](../lang-v2.md#711--commands)).
+Each `#{...}` on a `$` line becomes exactly one shell argument, so a list item such as `"fmt --check"` would reach cargo as a single word. A command built from data goes through `sh` instead, which inserts values as they are ([shell lines](reference.md#410-shell-lines)).
 
-Full rules: [`for`](../lang-v2.md#75-for).
+Full rules: [`for`](reference.md#46-for).
 
 ### `break`
 
@@ -811,7 +811,7 @@ fetch :: service(manual) {
 }
 ```
 
-Full rules: [`for`](../lang-v2.md#75-for).
+Full rules: [`break` and `continue`](reference.md#47-break-and-continue).
 
 ### `continue`
 
@@ -835,7 +835,7 @@ pull :: service(manual) {
 }
 ```
 
-Like `break`, it never leaves a `parallel` branch. Full rules: [`for`](../lang-v2.md#75-for).
+Like `break`, it never leaves a `parallel` branch. Full rules: [`break` and `continue`](reference.md#47-break-and-continue).
 
 ### `return`
 
@@ -868,7 +868,7 @@ rotate_logs :: service(daily) {
 }
 ```
 
-Full rules: [`return`](../lang-v2.md#76-return).
+Full rules: [`return`](reference.md#48-return).
 
 ### `match`
 
@@ -905,7 +905,7 @@ alert :: service(manual) {
 }
 ```
 
-Full rules: [`match`](../lang-v2.md#712-match).
+Full rules: [`match`](reference.md#414-match).
 
 ## Procs
 
@@ -936,7 +936,7 @@ backup :: service(manual) {
 }
 ```
 
-Full rules: [signature](../lang-v2.md#81-signature).
+Full rules: [parameters](reference.md#62-parameters).
 
 ### Named arguments
 
@@ -963,7 +963,7 @@ release :: service(manual) {
 }
 ```
 
-Full rules: [signature](../lang-v2.md#81-signature), [calls](../lang-v2.md#66-calls).
+Full rules: [parameters](reference.md#62-parameters), [calls](reference.md#37-calls).
 
 ### Return values
 
@@ -1005,7 +1005,7 @@ release :: service(manual) {
 }
 ```
 
-Full rules: [`return`](../lang-v2.md#76-return), [calling](../lang-v2.md#82-calling).
+Full rules: [`return`](reference.md#48-return), [calling a proc](reference.md#63-calling-a-proc).
 
 ### Missing values
 
@@ -1032,7 +1032,7 @@ page :: service(manual) {
 }
 ```
 
-Full rules: [`??`](../lang-v2.md#64-), [nil](../lang-v2.md#57-nil).
+Full rules: [fallback](reference.md#35-fallback), [optional types and nil](reference.md#26-optional-types-and-nil).
 
 ### Results
 
@@ -1063,7 +1063,7 @@ serve :: service(manual) {
 }
 ```
 
-Full rules: [results](../lang-v2.md#54-results-and-errors), [`match`](../lang-v2.md#712-match).
+Full rules: [results](reference.md#213-results), [`match`](reference.md#414-match).
 
 ### Procs as values
 
@@ -1125,7 +1125,7 @@ release :: service(manual) {
 
 `fn.partial`, from `import "std:fn"`, sets some of a proc's parameters and gives a proc value of the rest, so a proc that needs more than a type passes still goes where a value of that type does: with `report :: proc(run: afkd.Run, name: str)`, `run_all("/srv/app", fn.partial(report, run=run))` passes a `proc(name: str)`. The values are copied when `fn.partial` runs, never the variables.
 
-Full rules: [signature](../lang-v2.md#81-signature), [calling](../lang-v2.md#82-calling), [`fn.partial`](../lang-v2.md#86-fnpartial).
+Full rules: [proc types](reference.md#27-proc-types), [procs as values](reference.md#64-procs-as-values), [`fn.partial`](reference.md#66-fnpartial).
 
 ### Type aliases
 
@@ -1163,7 +1163,7 @@ build :: service(manual) {
 }
 ```
 
-Full rules: [type aliases](../lang-v2.md#512-type-aliases).
+Full rules: [aliases](reference.md#214-aliases).
 
 ## Failures
 
@@ -1197,7 +1197,7 @@ update :: service(manual) {
 }
 ```
 
-Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#79-failure-semantics).
+Full rules: [`fail`](reference.md#49-fail), [failure rules](reference.md#413-failure-rules).
 
 ### Checking a failure
 
@@ -1253,7 +1253,7 @@ publish :: service(manual) {
 
 `e.message` reads `exit status 101` for a failing test run, or `timed out after 20m`.
 
-Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results and errors](../lang-v2.md#54-results-and-errors).
+Full rules: [failure rules](reference.md#413-failure-rules), [results](reference.md#213-results), [error types](reference.md#29-error-types).
 
 ### Reading a file
 
@@ -1280,7 +1280,7 @@ publish :: service(manual) {
 }
 ```
 
-Full rules: [`fs`](../lang-v2.md#142-fs).
+Full rules: [`fs`](reference.md#143-fs).
 
 ## Shell
 
@@ -1311,7 +1311,7 @@ build_site :: service(manual) {
 
 The last line runs in `/srv/app` again, so it names `web/dist`.
 
-Full rules: [`$` commands](../lang-v2.md#711--commands).
+Full rules: [shell lines](reference.md#410-shell-lines).
 
 ### Quoted interpolation
 
@@ -1335,7 +1335,7 @@ publish :: service(manual) {
 
 `cp` gets the path with its space as one argument, and `echo` prints `ship it; then rest` instead of running `then rest`. The shell still expands `$AFKD_SCRATCH_DIR` and `*.md`.
 
-Full rules: [`$` commands](../lang-v2.md#711--commands).
+Full rules: [shell lines](reference.md#410-shell-lines).
 
 ### `sh`
 
@@ -1365,7 +1365,7 @@ ci :: service(manual) {
 }
 ```
 
-Full rules: [prelude](../lang-v2.md#141-prelude).
+Full rules: [prelude](reference.md#142-prelude).
 
 ### Command results
 
@@ -1393,7 +1393,7 @@ tidy_check :: service(manual) {
 }
 ```
 
-Full rules: [results and errors](../lang-v2.md#54-results-and-errors), [prelude](../lang-v2.md#141-prelude).
+Full rules: [results](reference.md#213-results), [error types](reference.md#29-error-types), [prelude](reference.md#142-prelude).
 
 ## Agents
 
@@ -1447,7 +1447,7 @@ pick :: proc(model: str) -> str {
 }
 ```
 
-Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settings).
+Full rules: [making an agent](reference.md#71-making-an-agent), [agent settings](reference.md#72-agent-settings).
 
 ### Calling an agent
 
@@ -1494,7 +1494,7 @@ develop :: service(manual) {
 }
 ```
 
-Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
+Full rules: [calling an agent](reference.md#73-calling-an-agent).
 
 ### Results and spend
 
@@ -1568,7 +1568,7 @@ audit :: service(manual) {
 }
 ```
 
-Full rules: [calling an agent](../lang-v2.md#93-calling-an-agent).
+Full rules: [results and spend](reference.md#74-results-and-spend).
 
 ### Sessions
 
@@ -1640,7 +1640,7 @@ change :: service(manual) {
 }
 ```
 
-Full rules: [sessions](../lang-v2.md#94-sessions) and [session values](../lang-v2.md#95-session-values).
+Full rules: [sessions](reference.md#75-sessions).
 
 ### Procs as tools
 
@@ -1728,7 +1728,7 @@ nightly :: service(daily) {
 }
 ```
 
-Full rules: [sandboxes](../lang-v2.md#10-sandboxes), [settings](../lang-v2.md#101-settings), [applying a sandbox](../lang-v2.md#102-applying-a-sandbox).
+Full rules: [declaring a sandbox](reference.md#81-declaring-a-sandbox), [applying a sandbox](reference.md#82-applying-a-sandbox).
 
 ### `with`
 
@@ -1759,7 +1759,7 @@ build :: service(manual) {
 
 The `git pull` runs with the network; the build and the tests run without it.
 
-Full rules: [`with`](../lang-v2.md#78-with), [`with` and withables](../lang-v2.md#15-with-and-withables), [rules](../lang-v2.md#151-rules).
+Full rules: [`with`](reference.md#412-with).
 
 ### Worktrees
 
@@ -1796,7 +1796,7 @@ review_master :: service(manual) {
 
 The `git status` runs back in `/srv/app`, which the block never touched.
 
-Full rules: [`git`](../lang-v2.md#145-git), [withables](../lang-v2.md#152-withables).
+Full rules: [`git`](reference.md#144-git), [`with`](reference.md#412-with).
 
 ### Env overlays
 
@@ -1824,7 +1824,7 @@ deploy :: service(manual) {
 
 Inside the block `LOG_LEVEL` is `debug`; after it, `info` again.
 
-Full rules: [`env`](../lang-v2.md#146-env), [child environment](../lang-v2.md#194-child-environment).
+Full rules: [`env`](reference.md#145-env), [the child environment](reference.md#174-the-child-environment).
 
 ### Teardown
 
@@ -1873,7 +1873,7 @@ release_check :: service(manual) {
 
 Whichever way the block ends, the early `return`, the `fail`, a failing `cargo bench` or a stop, the worktree is removed before the run finishes.
 
-Full rules: [rules](../lang-v2.md#151-rules), [stops, timeouts and teardown](../lang-v2.md#197-stops-timeouts-and-teardown).
+Full rules: [`with`](reference.md#412-with), [stops, timeouts and teardown](reference.md#176-stops-timeouts-and-teardown).
 
 ## Parallel
 
@@ -1910,7 +1910,7 @@ ci :: service(manual) {
 }
 ```
 
-Full rules: [`parallel`](../lang-v2.md#77-parallel).
+Full rules: [`parallel`](reference.md#411-parallel).
 
 ### `max`
 
@@ -1939,7 +1939,7 @@ backup :: service(daily) {
 }
 ```
 
-Full rules: [`parallel`](../lang-v2.md#77-parallel).
+Full rules: [`parallel`](reference.md#411-parallel).
 
 ### Fail-fast
 
@@ -1970,7 +1970,7 @@ rollout :: service(manual) {
 
 If `./smoke web` fails, `./smoke api` is stopped and the rollout never starts. A host whose deploy fails pages ops, and the other hosts carry on.
 
-Full rules: [`parallel`](../lang-v2.md#77-parallel), [failure semantics](../lang-v2.md#79-failure-semantics).
+Full rules: [`parallel`](reference.md#411-parallel), [failure rules](reference.md#413-failure-rules).
 
 ## Services
 
@@ -2014,7 +2014,7 @@ preview :: service(interval) {
 }
 ```
 
-Full rules: [lifecycle](../lang-v2.md#123-lifecycle), [slots and payloads](../lang-v2.md#126-slots-and-payloads).
+Full rules: [lifecycle](reference.md#104-lifecycle), [slots](reference.md#103-slots).
 
 ### The run parameter
 
@@ -2041,7 +2041,7 @@ metrics :: service(daily) {
 }
 ```
 
-Full rules: [slots and payloads](../lang-v2.md#126-slots-and-payloads), [run data](../lang-v2.md#147-run-data).
+Full rules: [slots](reference.md#103-slots), [run data](reference.md#172-run-data).
 
 ### Payloads
 
@@ -2077,7 +2077,7 @@ docs_watch :: service(fswatch) {
 }
 ```
 
-Full rules: [slots and payloads](../lang-v2.md#126-slots-and-payloads).
+Full rules: [slots](reference.md#103-slots).
 
 ## Triggers
 
@@ -2107,7 +2107,7 @@ mirror :: service(interval) {
 }
 ```
 
-Full rules: [`interval`](../lang-v2.md#131-interval).
+Full rules: [`interval`](reference.md#112-interval).
 
 ### `daily`
 
@@ -2130,7 +2130,7 @@ standup :: service(daily) {
 }
 ```
 
-Full rules: [`daily`](../lang-v2.md#132-daily).
+Full rules: [`daily`](reference.md#113-daily).
 
 ### `hourly`
 
@@ -2154,7 +2154,7 @@ sweep :: service(hourly) {
 
 The last run of the day is at 17:45.
 
-Full rules: [`hourly`](../lang-v2.md#133-hourly).
+Full rules: [`hourly`](reference.md#114-hourly).
 
 ### `monthly`
 
@@ -2177,7 +2177,7 @@ invoices :: service(monthly) {
 }
 ```
 
-Full rules: [`monthly`](../lang-v2.md#134-monthly).
+Full rules: [`monthly`](reference.md#115-monthly).
 
 ### `fswatch`
 
@@ -2207,7 +2207,7 @@ render :: service(fswatch) {
 }
 ```
 
-Full rules: [`fswatch`](../lang-v2.md#135-fswatch).
+Full rules: [`fswatch`](reference.md#116-fswatch).
 
 ### `webhook`
 
@@ -2246,7 +2246,7 @@ rebuild :: service(webhook) {
 }
 ```
 
-Full rules: [`webhook`](../lang-v2.md#136-webhook).
+Full rules: [`webhook`](reference.md#117-webhook).
 
 ### `manual`
 
@@ -2268,7 +2268,7 @@ release :: service(manual) {
 afkd run release
 ```
 
-Full rules: [`manual`](../lang-v2.md#137-manual).
+Full rules: [`manual`](reference.md#118-manual).
 
 ## Tracker plugins
 
@@ -2296,7 +2296,7 @@ triage :: service(kanban) {
 }
 ```
 
-Full rules: [importing](../lang-v2.md#161-importing), [what a plugin provides](../lang-v2.md#163-what-a-plugin-provides).
+Full rules: [importing a plugin](reference.md#131-importing-a-plugin), [what a plugin provides](reference.md#133-what-a-plugin-provides).
 
 ### Claims
 
@@ -2342,7 +2342,7 @@ develop :: service(kanban) {
 
 The text in `task.md` is written by whoever filed the card: treat it as untrusted input, and scope the run with a sandbox and the agent's tools.
 
-Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins).
+Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds).
 
 ### Hooks
 
@@ -2395,7 +2395,7 @@ develop :: service(kanban) {
 }
 ```
 
-Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins), [slots and payloads](../lang-v2.md#126-slots-and-payloads).
+Full rules: [plugin trigger kinds](reference.md#119-plugin-trigger-kinds), [slots](reference.md#103-slots).
 
 ### Actions
 
@@ -2439,7 +2439,7 @@ develop :: service(kanban) {
 }
 ```
 
-Full rules: [what a plugin provides](../lang-v2.md#163-what-a-plugin-provides).
+Full rules: [actions](reference.md#135-actions).
 
 ## Queues
 
@@ -2490,7 +2490,7 @@ lint :: service(interval) {
 }
 ```
 
-Full rules: [queues](../lang-v2.md#11-queues), [declaration](../lang-v2.md#111-declaration).
+Full rules: [declaring a queue](reference.md#91-declaring-a-queue), [joining a queue](reference.md#92-joining-a-queue).
 
 ### Priority
 
@@ -2525,7 +2525,7 @@ nightly :: service(daily) {
 }
 ```
 
-Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority).
+Full rules: [joining a queue](reference.md#92-joining-a-queue).
 
 ## The daemon
 
@@ -2600,7 +2600,7 @@ watchdog :: service(interval) {
 }
 ```
 
-Full rules: [`afkd`: services](../lang-v2.md#143-afkd-services), [deferred actions on `self`](../lang-v2.md#196-deferred-actions-on-self).
+Full rules: [`afkd`: services](reference.md#146-afkd-services), [`self` and service values](reference.md#107-self-and-service-values).
 
 ### Queue capacity at run time
 
@@ -2643,7 +2643,7 @@ after_hours :: service(daily) {
 }
 ```
 
-Full rules: [runtime capacity](../lang-v2.md#113-runtime-capacity), [`afkd`: reload, quit and queue capacity](../lang-v2.md#144-afkd-reload-quit-and-queue-capacity).
+Full rules: [capacity at run time](reference.md#93-capacity-at-run-time), [`afkd`: reload, quit and capacity](reference.md#147-afkd-reload-quit-and-capacity).
 
 ### Reload and quit
 
@@ -2688,7 +2688,7 @@ upgrade :: service(manual) {
 }
 ```
 
-Full rules: [`afkd`: reload, quit and queue capacity](../lang-v2.md#144-afkd-reload-quit-and-queue-capacity).
+Full rules: [`afkd`: reload, quit and capacity](reference.md#147-afkd-reload-quit-and-capacity).
 
 ### Another daemon
 
@@ -2718,8 +2718,8 @@ release :: service(manual) {
 }
 ```
 
-Full rules: [`afkd`: services](../lang-v2.md#143-afkd-services).
+Full rules: [`afkd`: services](reference.md#146-afkd-services), [`afkd`: reload, quit and capacity](reference.md#147-afkd-reload-quit-and-capacity).
 
 ## Where to go next
 
-The [language guide](guide.md) teaches the language task by task, each chapter ending in a complete config. The [language spec](../lang-v2.md) holds every rule this page skips. The [configuration manual](../configuration.md) lists every setting, the `daemon` block included, and the [plugin guide](../plugins.md) shows how to write a plugin of your own. The [CLI reference](../cli.md) covers `afkd run`, `afkd validate` and the other commands.
+The [language guide](guide.md) teaches the language task by task, each chapter ending in a complete config. The [language reference](reference.md) holds every rule this page skips. The [configuration manual](../configuration.md) lists every setting, the `daemon` block included, and the [plugin guide](../plugins.md) shows how to write a plugin of your own. The [CLI reference](../cli.md) covers `afkd run`, `afkd validate` and the other commands.

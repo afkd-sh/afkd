@@ -1,11 +1,11 @@
 # afk language — VS Code syntax highlighting
 
 TextMate grammar for the afk language, afkd's hybrid scripting language
-(`docs/lang-v2.md`). No language server or compiler — pure regex→scope highlighting, by
-syntax and case only: a grammar cannot know whether `foo.bar` is a package proc or a
-local's field.
+(`docs/language/reference.md`). No language server or compiler — pure regex→scope
+highlighting, by syntax and case only: a grammar cannot know whether `foo.bar` is a package
+proc or a local's field.
 
-It paints `//` and nesting `/* */` comments, the §2.5 reserved words (keywords, definition
+It paints `//` and nesting `/* */` comments, the §1.6 reserved words (keywords, definition
 kinds, the prelude, and `match` where it opens a match, before the value it matches), the std package names (`fs`, `git`, `env`, `afkd.`,
 `claude.`), the primitive types (`str`, `int`, `list[…]`, `result[…]`, …), enum values (`.blocked`),
 the kind in `service(kind)`
@@ -24,7 +24,7 @@ key is a bare lower-case word like any call or local, and so is a proc a slot na
 | --- | --- |
 | `package.json` | Declares the `afk` language + grammar contribution and file associations. |
 | `language-configuration.json` | Comments (`//`, `/* */`) and bracket/quote editor behavior. |
-| `afk.tmLanguage.json` | The grammar. A rule the spec's lexer outruns says so in its `comment`. |
+| `afk.tmLanguage.json` | The grammar. A rule afkd's lexer outruns says so in its `comment`. |
 
 ## File association
 
@@ -66,7 +66,7 @@ it, so the editor installs the vsix as an update.
 
 ## Extending the grammar
 
-The vocabulary mirrors the language's own tables: §2.5's reserved words
+The vocabulary mirrors the language's own tables: §1.6's reserved words
 (`afkd_lang::reserved_words()`), the compiled-in trigger kinds (`TRIGGER_KINDS`), the words a
 type is spelled with (`afkd_lang::type_words()`) and an import's `as`
 (`afkd_lang::IMPORT_AS`). `grammar_covers_the_full_language_vocabulary` in `crates/app` requires

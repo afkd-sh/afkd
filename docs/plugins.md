@@ -10,8 +10,8 @@ below is what crosses a pipe or a socket between two processes, so a plugin writ
 Python, Go, Ruby or a shell script is a first-class one.
 
 This page is for the person writing that program. The operator's side — installing a
-plugin, importing it in a [v2 config](lang-v2.md) and writing the service that names its
-kind, importing a conf pack — is in
+plugin, importing it in a [config](language/reference.md#131-importing-a-plugin) and
+writing the service that names its kind, importing a conf pack — is in
 [the configuration manual](configuration.md#a-kind-can-come-from-a-plugin) and
 [the CLI reference](cli.md#afkd-plugins--what-is-installed); this page links across to
 them rather than repeating them.
@@ -226,10 +226,10 @@ reply type: a call to it returns `result[str, echoer.Error]`. Each worker kind h
 types: a second, non-main kind `deep` would be made by `echoer.deep_agent(…)`, with
 `echoer.Deep_Agent`, and `echoer.Deep_Reply` if it declared reply fields. A proc that takes
 an `echoer.Agent` takes no claude or other kind's agent, and reads its `duration`, the time
-its calls took this run (lang-v2 §9.3).
+its calls took this run ([reference §7.4](language/reference.md#74-results-and-spend)).
 
 A conf pack — no `exec`, no kinds; its `.afk` files are the
-[package an import loads](lang-v2.md):
+[package an import loads](language/reference.md#1310-conf-packs):
 
 ```toml
 name = "notes"
@@ -274,8 +274,8 @@ declares no `[config]` takes no settings of its own, so it gets `{}`.
 
 ## Manifest v2
 
-A config written in [the afk language](lang-v2.md) — an entry file whose first line is
-`package main` — reads a plugin from its **`proto = 2`** manifest. It keeps the header above
+A config written in [the afk language](language/reference.md) — an entry file whose name
+ends in `.afk` — reads a plugin from its **`proto = 2`** manifest. It keeps the header above
 (`name`, `version`, `shape`, `source`, `exec`) and declares what the plugin
 provides as **typed** tables: which kind is the main one, every setting's type, its handle
 types and their fields, the enums and structs of its own, each run slot's signature and
@@ -454,43 +454,47 @@ be a value of its type, and a key with one is never `required`.
 
 A `?` makes the whole type optional, once, wherever a type is written: `int?`, `list[str]?`,
 `Priority?`, `time?`, and `Card?` on a parameter or a `returns`. `int??` is refused, and so is
-an optional item, `list[int?]`, which is no type. Code reads a `T?` as lang-v2 §5.7's: it
-compares it with `nil`, narrows it with a check, and reads past `nil` with `??`. A struct's
-`T?` field with no `default` may be left out of a literal, and is then `nil`. A slot's run,
-outcome and item are never optional, since afkd always passes them; a slot value may be.
+an optional item, `list[int?]`, which is no type. Code reads a `T?` as any optional
+([reference §2.6](language/reference.md#26-optional-types-and-nil)): it compares it with
+`nil`, narrows it with a check, and reads past `nil` with `??`. A struct's `T?` field with
+no `default` may be left out of a literal, and is then `nil`. A slot's run, outcome and item
+are never optional, since afkd always passes them; a slot value may be.
 
 `time` is a type wherever a value crosses at run time, and no setting's, since a setting is
 read at load, when no `time.Time` exists. A `time` is whole seconds in a config, so a time you
 send loses its milliseconds, and one afkd sends you is a whole second's.
 
-The text type is `str` ([lang-v2 §22.68](lang-v2.md)). A field typed `string`,
+The text type is `str`
+([reference §2.2](language/reference.md#22-primitive-types)). A field typed `string`,
 `list[string]` or `map[str, string]` is refused by `afkd install` and `afkd update`, and an
 installed one is a load fault at its manifest, the refusal any type that is none gets,
 with the type it means written after:
 ``declares setting `team` on kind `issue` with type `string`; a type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?; write `str` ``.
-A list and a map are `list` and `map` ([lang-v2 §22.98](lang-v2.md)), and a field typed
-with `List` or `Map` is refused and faults the same way, with a fix that writes the type:
+A list and a map are `list` and `map`
+([reference §2.3](language/reference.md#23-lists-and-maps)), and a field typed with `List`
+or `Map` is refused and faults the same way, with a fix that writes the type:
 ``declares setting `labels` on kind `issue` with type `List[str]`; a type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?; write `list[str]` ``.
 A setting's list names no `time`; any other site's names it,
 ``a type is int, float, bool, str, duration, time, enum, list[T], map[str, T] or T?``.
 A map's type names its key and its value, and a manifest's map is keyed by `str` alone
-([lang-v2 §22.118](lang-v2.md)): one written with one type is refused with
+([reference §2.3](language/reference.md#23-lists-and-maps)): one written with one type is
+refused with
 ``declares setting `labels` on kind `issue` with type `map[str]`; a map's type names its key and its value: write `map[str, str]` ``,
 and one with another key with
 ``… with type `map[int, str]`; a plugin's map is keyed by str: write `map[str, str]` ``.
 
-**Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
-`~`: the caller writes `at=.top`. A positional parameter is `required` or has a `default`,
-the required ones come first, and every named-only one comes after them; a named-only one
-may be required, defaulted, or neither.
+**Parameters** follow a proc's ([reference §6.2](language/reference.md#62-parameters)).
+`named_only = true` is the declaration's `~`: the caller writes `at=.top`. A positional
+parameter is `required` or has a `default`, the required ones come first, and every
+named-only one comes after them; a named-only one may be required, defaulted, or neither.
 
-**Slots** are the settings of a service of the kind that hold code, and the kind owns
-each one's signature ([lang-v2 §12.6](lang-v2.md)), `on_run` included: a trigger kind
-declares `on_run` with no `when`, and every other slot runs `when = "pre"` the run, like
-`on_claim`, or `"post"` it, like `on_done`. afkd passes a slot its arguments by position,
-so its `param` list is fixed: an `afkd.Run`, except in a slot run `"pre"` the run, which is
-passed no run since none exists yet; then any [slot values](#slot-values) of your enums or
-structs; then, on a kind that `claims`, the item's handle; then, after the run, the
+**Slots** are the settings of a service of the kind that hold code, and the kind owns each
+one's signature ([reference §10.3](language/reference.md#103-slots)), `on_run` included: a
+trigger kind declares `on_run` with no `when`, and every other slot runs `when = "pre"` the
+run, like `on_claim`, or `"post"` it, like `on_done`. afkd passes a slot its arguments by
+position, so its `param` list is fixed: an `afkd.Run`, except in a slot run `"pre"` the run,
+which is passed no run since none exists yet; then any [slot values](#slot-values) of your
+enums or structs; then, on a kind that `claims`, the item's handle; then, after the run, the
 `afkd.Outcome`. So a `"pre"` slot declares just the item, or nothing on a kind that claims
 nothing and passes no values. The names are yours: a config's slot names every one of them,
 in order, and may leave out their types, which are then the ones this list declares, while a
@@ -518,7 +522,8 @@ A manifest v2 that installs is one a config can use: `afkd install` and `afkd up
 validate the staged tree through discovery, so each rule below refuses the manifest before
 anything is placed, and names the rule.
 
-- **A leaf a config cannot write** (lang-v2 §16.2): not an identifier
+- **A leaf a config cannot write**
+  ([reference §13.2](language/reference.md#132-leaves-and-as)): not an identifier
   (`[A-Za-z_][A-Za-z0-9_]*`, so `@acme/kan-ban` is refused), `_`, or a reserved word such
   as `queue` or `for`.
 - **A name a config cannot write**: a handle type, enum, struct, member, field, kind,
@@ -530,8 +535,9 @@ anything is placed, and names the rule.
 - **An enum with no `values` or a struct with no `[[struct.field]]`**, and a member or
   field listed twice.
 - **More than one main kind.**
-- **A reserved service key** (lang-v2 §12.1) as a trigger kind's setting or slot:
-  `work_dir`, `env`, `on_start` and the rest of the keys every service has.
+- **A reserved service key**
+  ([reference §10.2](language/reference.md#102-service-settings)) as a trigger kind's
+  setting or slot: `work_dir`, `env`, `on_start` and the rest of the keys every service has.
 - **A slot afkd would pass something else**: a trigger kind with no `on_run` slot, a slot
   whose `param` types are not the run, then its values, then the item's handle on a
   claiming kind, then the outcome after the run, and two slots of one kind passed different
@@ -996,7 +1002,7 @@ A `finished` envelope also carries the reply the config reads:
 - `text` is the reply's `value`, your agent's final message, and the whole `.ok` when the
   kind declares no reply fields; left out, it is `""`. An
   agent of a plugin's kind replies with text, so it declares no type of its own with
-  `-> T` (lang-v2 §9.3).
+  `-> T` ([reference §7.4](language/reference.md#74-results-and-spend)).
 - `fields` is an object holding your [`[[kind.reply]]`](#the-tables) fields, each read as
   its declared type, spelled as `settings` are. A field you leave out reads as its type's
   zero — `""`, `0`, `false`, `0s`, `[]`, `{}`, `nil` for a `T?` and the epoch for a
@@ -1114,7 +1120,8 @@ the example: its `on_done` archives the item it was passed and leaves a note. An
 else, an action gets [a child for one call](#a-child-for-one-call).
 
 What a failure does is the language's rule for any call that can fail
-([lang-v2 §7.9](lang-v2.md), §13.8), not one actions invent:
+([reference §4.13](language/reference.md#413-failure-rules),
+[§13.5](language/reference.md#135-actions)), not one actions invent:
 
 - **A refused action is `.err` of an `inbox.Error`**, not a fault, its `message` your
   `error`. No call fails its slot by itself: the slot carries on unless it matches the result
@@ -1303,9 +1310,10 @@ name = "delete"
 ```
 
 `telegram.send(chat, body)` then returns a `result[telegram.Message, telegram.Error]`, as
-every call that gives a value or an error does ([lang-v2 §7.9](lang-v2.md)): `.ok` of the
-message your plugin sent, `.err` of your refusal. `edit` and `delete` name no `returns`, so
-each returns a `result[nil, telegram.Error]`.
+every call that gives a value or an error does
+([reference §2.9](language/reference.md#29-error-types)): `.ok` of the message your plugin
+sent, `.err` of your refusal. `edit` and `delete` name no `returns`, so each returns a
+`result[nil, telegram.Error]`.
 
 Your reply to a returning action carries the handle beside `ok`. Here a config sends a
 message, then edits it:
@@ -2127,12 +2135,14 @@ A companion extends nothing. It is a client: the daemon starts it beside itself,
 which control socket to attach to, and from there it speaks the same protocol `afkd top`
 and the scripted verbs speak.
 
-**Installing is the opt-in** ([lang-v2 §16.1](lang-v2.md)): every installed companion
+**Installing is the opt-in**
+([reference §13.1](language/reference.md#131-importing-a-plugin)): every installed companion
 runs, and there is no block to write. The boundary is the config directory the operator
 installed you into, and your settings sit beside your install directory in
-`plugins/@scope/name.afk`, checked against your typed `[config]` at load (§16.4). With no
-file you run on your defaults; a missing required setting refuses the config, naming it.
-An unscoped install is `@local/<name>`, so its file is `plugins/@local/<name>.afk`:
+`plugins/@scope/name.afk`, checked against your typed `[config]` at load
+([reference §13.9](language/reference.md#139-plugin-config-files)). With no file you run on
+your defaults; a missing required setting refuses the config, naming it. An unscoped install
+is `@local/<name>`, so its file is `plugins/@local/<name>.afk`:
 
 <!-- validate: companion -->
 ```conf
@@ -2447,7 +2457,7 @@ uninstall and install by name again.
 
 - [Configuration](configuration.md#a-kind-can-come-from-a-plugin) — the operator's side:
   importing your plugin and writing the service that names your kind.
-- [The afk language](lang-v2.md) — the spec: imports and leaf names (§16), slots (§12.6),
-  hooks (§13.8) and failure (§7.9).
+- [The afk language](language/reference.md) — the reference: plugins and leaf names (§13),
+  slots (§10.3), plugin trigger kinds and their hooks (§11.9) and failure (§4.13).
 - [CLI](cli.md#afkd-plugins--what-is-installed) — the four verbs as an operator runs them.
 - [Concepts](concepts.md) — service, trigger, run, step, agent, sandbox, daemon.

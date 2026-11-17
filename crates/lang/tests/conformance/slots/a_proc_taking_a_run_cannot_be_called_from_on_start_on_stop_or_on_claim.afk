@@ -18,11 +18,11 @@ claimed :: proc(card: kanban.Card, run: afkd.Run) {
 nightly :: service(daily) {
   at [ "09:00" ]
   on_start proc() {
-    plan(run, "start") // error: proc "plan" takes an afkd.Run, and on_start has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run
+    plan(run, "start") // error: proc "plan" takes an afkd.Run, and on_start has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (reference §10.3) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run
   }
   on_stop proc() {
     with git.worktree("origin/master") {
-      outer(run) // error: proc "outer" takes an afkd.Run, and on_stop has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run
+      outer(run) // error: proc "outer" takes an afkd.Run, and on_stop has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (reference §10.3) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run) { … }, and a proc takes it as run: afkd.Run
     }
   }
   on_run proc(run: afkd.Run) {
@@ -35,7 +35,7 @@ cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "進行中 🚧", at=.top) // warning: the result[nil, kanban.Error] that kanban.move_to returns is never used // hint: match it, as in match kanban.move_to(…) { .ok(_) => { }; .err(e) => fail(e.message) }, or drop it with _ = kanban.move_to(…)
-    claimed(card, card) // error: proc "claimed" takes an afkd.Run, and on_claim has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run
+    claimed(card, card) // error: proc "claimed" takes an afkd.Run, and on_claim has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (reference §10.3) // hint: call it from a run slot, such as on_run
   }
   on_run proc(run: afkd.Run, card: kanban.Card) {
     claimed(card, run)

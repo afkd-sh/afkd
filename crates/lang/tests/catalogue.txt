@@ -1947,7 +1947,7 @@ daemon.afk:3:3: error: an afkd.Scope is valid only directly after with
 daemon.afk:9:5: error: proc "keep" takes an afkd.Run, and on_start has no run
     keep(LABEL, LABEL)
     ^^^^
-  note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)
+  note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (reference §10.3)
   hint: call it from a run slot, such as on_run
 == check/not_callable ==
 daemon.afk:4:8: error: constant "LIMIT" is not callable
