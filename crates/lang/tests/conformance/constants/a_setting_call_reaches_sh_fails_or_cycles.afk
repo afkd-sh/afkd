@@ -47,7 +47,7 @@ repo_jail :: sandbox {
 }
 
 site :: service(manual) {
-  work_dir work_root() // error: work_root() failed at load: WORK_ROOT_日本 is unset on this host ✓ // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+  work_dir work_root() // error: work_root() failed at load: WORK_ROOT_日本 is unset on this host ✓ // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
   on_run proc(run: afkd.Run) {
     $ echo "日本 ✓"
   }

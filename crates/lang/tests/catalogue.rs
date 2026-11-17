@@ -8,6 +8,8 @@
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
 //! diagnostic sites in the twenty-four sources, so a new one cannot land without its case.
+//! The reference's error lists quote the hints of a call at load that fails and of a computed
+//! password that is nil as these cases render them.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -3369,6 +3371,48 @@ fn every_error_says_what_to_do() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn the_reference_quotes_the_hints_a_missing_variable_gets() {
+    // The reference's error lists (§5.2, §15.1) quote the hint of a call at load that fails
+    // and of a computed password that is nil word for word, so each is read off what its case
+    // renders, and a reworded hint fails here until its entry follows.
+    const REFERENCE: &str = include_str!("../../../docs/language/reference.md");
+    let cases = cases();
+    let mut unquoted = Vec::new();
+    for name in [
+        "consts/proc_fails_at_load",
+        "settings/password_nil_fallback",
+    ] {
+        let case = cases
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap_or_else(|| panic!("no case {name}"));
+        let run = case.run();
+        let first = run
+            .diagnostics
+            .first()
+            .unwrap_or_else(|| panic!("{name} raises nothing"));
+        let hints: Vec<&str> = first
+            .labels
+            .iter()
+            .filter(|label| label.kind == LabelKind::Hint)
+            .map(|label| label.message.as_str())
+            .collect();
+        let [hint] = hints[..] else {
+            panic!("{name}: one hint, not {hints:?}");
+        };
+        let quoted = format!("Hint: `{hint}`");
+        if !REFERENCE.contains(&quoted) {
+            unquoted.push(format!("{name}: {quoted}"));
+        }
+    }
+    assert!(
+        unquoted.is_empty(),
+        "docs/language/reference.md does not quote these hints:\n{}",
+        unquoted.join("\n")
+    );
 }
 
 /// Whether `line` prints a retired container word as a type: `List[`, `Map[` or `Result[`

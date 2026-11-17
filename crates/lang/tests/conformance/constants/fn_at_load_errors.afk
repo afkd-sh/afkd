@@ -36,7 +36,7 @@ as_texts :: proc() -> list[str] {
 PICK :: title
 
 LOUD :: fn.map([ "a — 日本" ], shout) // error: fn.map() cannot run at load: it reaches a `$` command at daemon.afk:13, through fn.map -> shout // hint: a proc called at load computes from its arguments, constants and the std functions that run at load; run a `$` command in a slot
-FEW :: fn.map([ 1, 2, 3 ], refuse) // error: fn.map() failed at load: too many — 3 // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+FEW :: fn.map([ 1, 2, 3 ], refuse) // error: fn.map() failed at load: too many — 3 // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
 HELD :: fn.map([ 1 ], PICK) // error: a constant must be known at load: the proc value PICK is not
 TEXTS :: fn.map([ 1 ], int.to_str) // error: a constant must be known at load: int.to_str is not
 PASSED :: apply(title) // error: apply() cannot run at load: it reaches the proc value f at daemon.afk:29

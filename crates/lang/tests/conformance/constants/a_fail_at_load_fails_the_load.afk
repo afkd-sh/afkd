@@ -35,12 +35,12 @@ lowest :: proc(xs: list[int]) -> int {
   math.min(xs)
 }
 
-ROOT  :: repo_dir() // error: repo_dir() failed at load: REPO_DIR is unset // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+ROOT  :: repo_dir() // error: repo_dir() failed at load: REPO_DIR is unset // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
 HOME  :: home_dir()
-BARE  :: gives_up() // error: gives_up() failed at load: failed // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
-THIRD :: pick(5) // error: pick() failed at load: index 5 is out of range for a list of 3 items // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
-PART  :: share(10, 0) // error: share() failed at load: division by zero // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
-MAX   :: grow() // error: grow() failed at load: integer overflow // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
-UI    :: key() // error: key() failed at load: no key "web-ui" // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
-LEAST :: lowest([ ]) // error: lowest() failed at load: math.min: the list is empty // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
-BIG   :: int(math.pow(10.0, 19.0)) // error: int() failed at load: int: 10000000000000000000.0 is outside the 64-bit integer range // hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+BARE  :: gives_up() // error: gives_up() failed at load: failed // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
+THIRD :: pick(5) // error: pick() failed at load: index 5 is out of range for a list of 3 items // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
+PART  :: share(10, 0) // error: share() failed at load: division by zero // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
+MAX   :: grow() // error: grow() failed at load: integer overflow // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
+UI    :: key() // error: key() failed at load: no key "web-ui" // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
+LEAST :: lowest([ ]) // error: lowest() failed at load: math.min: the list is empty // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
+BIG   :: int(math.pow(10.0, 19.0)) // error: int() failed at load: int: 10000000000000000000.0 is outside the 64-bit integer range // hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot

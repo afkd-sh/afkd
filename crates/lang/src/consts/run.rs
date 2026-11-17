@@ -2256,8 +2256,8 @@ fn definition_cycle(span: Span, kind: &str, chain: &[&str]) -> Diagnostic {
 /// with `reason`.
 fn failed_at_load(span: Span, call: &str, reason: &str) -> Diagnostic {
     Diagnostic::error(span, format!("{call}() failed at load: {reason}")).hint(
-        "a call at load fails the load where it would fail a run; give what it reads a \
-         fallback, or call it in a slot",
+        "a call at load fails the load where it would fail a run; set what it reads where the \
+         config loads, give what it reads a fallback, or call it in a slot",
     )
 }
 

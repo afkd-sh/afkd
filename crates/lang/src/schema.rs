@@ -1631,7 +1631,10 @@ fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr) {
         cx.push(
             Diagnostic::error(nil.span, "a computed password cannot be nil")
                 .note(NIL_NOTE)
-                .hint("fall back to a non-empty password, or write password nil to bind unauthenticated"),
+                .hint(
+                    "set the variable the password reads and drop the ?? nil, or write \
+                     password nil to bind unauthenticated",
+                ),
         );
         operands(cx, expr);
         return;

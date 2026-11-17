@@ -1300,7 +1300,7 @@ HOST :: probe()
 daemon.afk:7:8: error: repo_dir() failed at load: REPO_DIR is unset: 日本 ✓
 DIR :: repo_dir()
        ^^^^^^^^^^
-  hint: a call at load fails the load where it would fail a run; give what it reads a fallback, or call it in a slot
+  hint: a call at load fails the load where it would fail a run; set what it reads where the config loads, give what it reads a fallback, or call it in a slot
 == consts/empty_sum_item_type_at_load ==
 daemon.afk:10:6: error: opening() cannot run at load: math.sum of an empty list is 0 or 0.0 by the list's item type, which is not known at load
 N :: opening([ [ ] ])
@@ -2856,7 +2856,7 @@ daemon.afk:5:40: error: a computed password cannot be nil
   password env.get("AFKD_PASSWORD") ?? nil
                                        ^^^
   note: only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint
-  hint: fall back to a non-empty password, or write password nil to bind unauthenticated
+  hint: set the variable the password reads and drop the ?? nil, or write password nil to bind unauthenticated
 == settings/password_nil_at_load ==
 daemon.afk:5:12: error: password is nil: AFKD_PASSWORD is unset
   password env.get("AFKD_PASSWORD")

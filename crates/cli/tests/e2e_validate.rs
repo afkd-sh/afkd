@@ -21,7 +21,9 @@
 //! `fail(…)` on the right of `??` in a constant, a setting or a plugin's settings file fails the
 //! load at the `fail` only when its variable is unset. A setting's `int.from_str(…) ?? fallback`
 //! is range-checked as the `.ok` value it loads to, and as its fallback on `.err`. The webhook
-//! lesson fails its load naming `DEPLOY_HOOK_SECRET` while that variable is unset.
+//! lesson fails its load naming `DEPLOY_HOOK_SECRET` while that variable is unset. A load
+//! that a missing variable fails, through a proc a setting calls or a computed password that
+//! is `nil`, hints at setting the variable first, in the text and both JSON forms.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -60,6 +62,17 @@ fn validate_json(dir: &Path) -> (String, String, Option<i32>) {
         String::from_utf8_lossy(&out.stderr).into_owned(),
         out.status.code(),
     )
+}
+
+/// The records of a `--log-format=json` stderr, one JSON object a line.
+fn json_records(stderr: &str) -> Vec<serde_json::Value> {
+    stderr
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("not one JSON object ({e}): {line}"))
+        })
+        .collect()
 }
 
 /// Every file under `dir`, recursively, appended to `into` — except the `plugins/`
@@ -629,13 +642,7 @@ fn an_empty_webhook_secret_is_one_error_in_text_and_json() {
 
     let (stdout, stderr, code) = validate_json(dir.path());
     assert_eq!(code, Some(1), "{stdout}{stderr}");
-    let records: Vec<serde_json::Value> = stderr
-        .lines()
-        .map(|line| {
-            serde_json::from_str(line)
-                .unwrap_or_else(|e| panic!("not one JSON object ({e}): {line}"))
-        })
-        .collect();
+    let records = json_records(&stderr);
     let [record] = &records[..] else {
         panic!("one record: {stderr}");
     };
@@ -1410,4 +1417,115 @@ fn a_settings_range_check_reads_a_results_ok_value() {
         assert!(!stderr.contains("error: "), "{set}:\n{stderr}");
         assert!(stdout.contains(": valid"), "{set}:\n{stdout}");
     }
+}
+
+#[test]
+fn a_load_a_missing_variable_fails_hints_at_setting_it() {
+    // A load that fails because a variable is unset hints at setting it before anything else
+    // (lang-v2 §4.1, §4.3, §17.1): a webhook `secret` that calls a top-level proc reaching
+    // `fail(…)` on the unset variable, and a `daemon` block whose computed password is `nil`.
+    // Each is one error, with the same hint in the text form and in both spellings of the JSON
+    // form.
+    const CALL_HINT: &str = "a call at load fails the load where it would fail a run; set what \
+                             it reads where the config loads, give what it reads a fallback, \
+                             or call it in a slot";
+    const PASSWORD_HINT: &str = "set the variable the password reads and drop the ?? nil, or \
+                                 write password nil to bind unauthenticated";
+    const PASSWORD_NOTE: &str = "only password nil, written as the value, binds \
+                                 unauthenticated, so no environment variable can open the \
+                                 endpoint";
+    const REQUIRED_ENV: &str = "/// Reads the environment variable `name`, failing the load \
+                                when it is unset.\n\
+                                required_env :: proc(name: str) -> str {\n  \
+                                env.get(name) ?? fail(\"#{name} is unset — 日本 ✓\")\n}\n";
+
+    /// The one JSON record each spelling of the JSON form prints for `dir`'s config, once
+    /// both exit 1 with the same records.
+    fn one_json_record(dir: &Path) -> serde_json::Value {
+        let mut forms = Vec::new();
+        for args in [
+            &["validate", "--log-format=json"][..],
+            &["--log-format", "json", "validate"][..],
+        ] {
+            let out = run_subcommand_args(dir, args);
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert_eq!(out.status.code(), Some(1), "{args:?}:\n{stderr}");
+            forms.push(json_records(&stderr));
+        }
+        assert_eq!(forms[0], forms[1], "both spellings print the same records");
+        let [record] = &forms[0][..] else {
+            panic!("one record: {:?}", forms[0]);
+        };
+        assert_eq!(record["severity"], "error", "{record}");
+        record.clone()
+    }
+
+    let dir = dir_with_config(&main(&format!(
+        "{REQUIRED_ENV}\n{}",
+        service(
+            "deploy",
+            "webhook",
+            "  secret required_env(\"AFKD_E2E_PROC_HOOK_SECRET\")",
+            "    $ echo \"デプロイ ✓\"\n"
+        )
+    )));
+    let secret = [(
+        "AFKD_E2E_PROC_HOOK_SECRET",
+        "0123456789abcdef-秘密 ✓-0123456789abcdef",
+    )];
+    let out = run_subcommand_with_env(dir.path(), "validate", &secret);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("error: "), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+
+    let message = "required_env() failed at load: AFKD_E2E_PROC_HOOK_SECRET is unset — 日本 ✓";
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+    let failed = format!("daemon.afk:9:10: error: {message}");
+    assert_eq!(stderr.matches(&failed).count(), 1, "{failed}:\n{stderr}");
+    let hint = format!("hint: {CALL_HINT}");
+    assert_eq!(stderr.matches(&hint).count(), 1, "{hint}:\n{stderr}");
+    let record = one_json_record(dir.path());
+    assert_eq!(record["message"], message, "{record}");
+    assert_eq!(
+        (&record["line"], &record["col"]),
+        (&9.into(), &10.into()),
+        "{record}"
+    );
+    assert_eq!(record["hints"], serde_json::json!([CALL_HINT]), "{record}");
+
+    let dir = dir_with_config(&main(
+        "daemon {\n  listen   \"127.0.0.1:8788\"\n  \
+         password env.get(\"AFKD_E2E_PASSWORD\") ?? nil\n}\n",
+    ));
+    let message = "a computed password cannot be nil";
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+    let failed = format!("daemon.afk:5:44: error: {message}");
+    assert_eq!(stderr.matches(&failed).count(), 1, "{failed}:\n{stderr}");
+    let hint = format!("hint: {PASSWORD_HINT}");
+    assert_eq!(stderr.matches(&hint).count(), 1, "{hint}:\n{stderr}");
+    let record = one_json_record(dir.path());
+    assert_eq!(record["message"], message, "{record}");
+    assert_eq!(
+        (&record["line"], &record["col"]),
+        (&5.into(), &44.into()),
+        "{record}"
+    );
+    assert_eq!(
+        record["hints"],
+        serde_json::json!([PASSWORD_HINT]),
+        "{record}"
+    );
+    assert_eq!(
+        record["notes"],
+        serde_json::json!([PASSWORD_NOTE]),
+        "{record}"
+    );
 }
