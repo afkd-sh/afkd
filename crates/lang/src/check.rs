@@ -853,6 +853,23 @@ impl Head {
 pub(crate) const NEVER_NIL_HINT: &str =
     "?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)";
 
+/// The error on `nil` at `span` where `wanted`, a type that is not optional, is expected
+/// (§5.7): `expected int, found nil`. The settings check of a settings file shares it.
+pub(crate) fn found_nil(span: Span, wanted: &str) -> Diagnostic {
+    Diagnostic::error(span, format!("expected {wanted}, found nil"))
+}
+
+/// The hint on `nil` where `wanted`, a type that is not optional, is expected, `optional`
+/// spelling its `T?`: `only an int? holds nil; an int never does` (§5.7). The settings check
+/// of a settings file shares it.
+pub(crate) fn only_optional_holds_nil(wanted: &str, optional: &str) -> String {
+    format!(
+        "only {} holds nil; {} never does",
+        article(optional),
+        article(wanted)
+    )
+}
+
 const EMPTY_HINT: &str =
     "write it where its type is known, such as an argument or an assignment to a typed local";
 
@@ -5467,7 +5484,7 @@ impl<'a> Checker<'a> {
         let wanted = shown
             .as_ref()
             .map_or(expected.to_string(), |s| s.text.clone());
-        let mut diag = Diagnostic::error(expr.span, format!("expected {wanted}, found nil"));
+        let mut diag = found_nil(expr.span, &wanted);
         if let Some(note) = self.why_note(sc, expected, &why) {
             diag = diag.note(note);
         }
@@ -5500,11 +5517,7 @@ impl<'a> Checker<'a> {
                     article(&optional)
                 )
             }
-            _ => format!(
-                "only {} holds nil; {} never does",
-                article(&optional),
-                article(&wanted)
-            ),
+            _ => only_optional_holds_nil(&wanted, &optional),
         };
         self.push(sc.file, diag.hint(hint));
     }

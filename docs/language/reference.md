@@ -5419,8 +5419,8 @@ log_lines 500
 ```
 
 - **Where.** The file is named by the plugin's install name and sits beside its install directory: `plugins/@examples/web_ui.afk` next to `plugins/@examples/web_ui/`, never inside it, since `afkd update` replaces that directory. Two plugins that share a leaf never share a file. A configuration a joined machine runs reads the file among its own files, `plugins/@examples/web_ui.afk` from its root, and never the machine's.
-- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5).
-- **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result: a companion at start and on every reload, a provider in each request that starts it for one action or withable (§13.5, §13.8). A reload's changed file reaches a provider's next call.
+- **Settings only.** It holds `key value` settings and nothing else: no imports, no declarations, no code. A value is a literal, `nil` where the key's type is a `T?`, or `env.get("NAME")` with a `??` fallback where the key takes a `str`, read without an import (§12.5).
+- **Checked.** afkd checks it against the `[config]` schema of the plugin's manifest, with the errors of §5.3, and hands the plugin the result: a companion at start and on every reload, a provider in each request that starts it for one action or withable (§13.5, §13.8). A reload's changed file reaches a provider's next call. A key written `nil` reaches the plugin as `null`, its default not filled in; a key left out takes its default, or is not sent when it has none.
 - **No file** means the manifest's defaults, and the companion still runs. A required key missing, in the file or with no file at all, is an error.
 - **Ignored files.** A file for a plugin that is not installed, for a conf pack, or for a companion or provider with no config schema, is a warning, and nothing reads it.
 - A reload picks up an install, an uninstall or a changed file.
@@ -5433,6 +5433,8 @@ log_lines 500
 - `a settings file value is a literal or env.get(…)`. Hint: `write the value itself, or env.get("NAME") ?? … to read it from the environment`.
 - `unknown setting "<key>" for plugin @examples/web_ui`. Hint: `did you mean "port"?`.
 - `expected int, found str`, with the note `setting "port" takes an int`. Hint: `write 8080 without quotes`.
+- `expected int, found nil`, for `nil` where the key's type is not a `T?`. Hint: `only an int? holds nil; an int never does`.
+- `nil has no type here`, for a `nil` that is not a key's value, as one interpolated into a string. Hint: `nil is a value only of a key whose type is a T?`.
 - `missing required setting "<key>" for plugin @examples/web_ui`, in the file, and `missing required setting "<key>" for plugin @examples/web_ui, which has no config file`, at the entry file, when there is none. Hint: `create plugins/@examples/web_ui.afk and set token there`.
 - Warning: `no plugin @acme/notes is installed, so this file is ignored`. Hint: `install the plugin, or delete the file`.
 - Warning: `@local/notes is a conf pack, which reads no config file, so this file is ignored`. Hint: `its settings are its own config files`.

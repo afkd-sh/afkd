@@ -1,0 +1,13 @@
+// case: check
+// spec: 16.4, 5.7
+// A provider's settings file writes nil for a key whose type is optional, an optional key of
+// the plugin's enum, an `enum?` of words with a default and an optional list of the enum, and
+// the plugin is sent null for each.
+import "afkd"; import "svc:manual"
+import "@local/opt"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    _ = opt.rank(.high)
+  }
+}

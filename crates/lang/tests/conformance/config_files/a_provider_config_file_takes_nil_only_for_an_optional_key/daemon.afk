@@ -1,0 +1,13 @@
+// case: fail
+// spec: 16.4, 5.7
+// `nil` is a value of a provider's setting only where its type is optional: for a plugin's
+// enum, an `int` or a map it is the checker's error, with the hint that names the optional
+// type, and the optional key beside them takes it clean.
+import "afkd"; import "svc:manual"
+import "@local/opt"
+
+site :: service(manual) {
+  on_run proc(run: afkd.Run) {
+    _ = opt.rank(.high)
+  }
+}

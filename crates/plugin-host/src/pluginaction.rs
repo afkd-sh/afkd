@@ -627,6 +627,36 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
+    /// The settings the provider `@local/opt`, installed from `manifest`, is sent when its
+    /// settings file holds `file` beside the entry file `daemon`: the file as the IR builder
+    /// reads it, typed as a provider's calls type it.
+    fn sent_settings(daemon: &str, manifest: &str, file: &str) -> serde_json::Value {
+        let config = afkd_lang::manifest::read(manifest, "@local/opt", PluginShape::Provider)
+            .expect("the manifest reads")
+            .schema
+            .config;
+        let opt = StandIn {
+            install: "@local/opt".into(),
+            shape: PluginShape::Provider,
+            manifest: manifest.to_owned(),
+            skills: Vec::new(),
+        };
+        let plugins = Plugins::new(&[opt], &[]).expect("the stand-in installs");
+        let files = [
+            (ENTRY_FILE.to_owned(), daemon.to_owned()),
+            ("plugins/@local/opt.afk".to_owned(), file.to_owned()),
+        ];
+        let (found, program) = build_tree(&files, &plugins, &|_| None);
+        let program = program.unwrap_or_else(|| panic!("{file}: {found:#?}"));
+        let written: Vec<_> = program.provider_configs[0]
+            .settings
+            .entries
+            .iter()
+            .map(|setting| (setting.key.clone(), setting.value.clone()))
+            .collect();
+        typed_settings(config.as_ref(), &written)
+    }
+
     #[test]
     fn a_settings_files_word_reaches_the_plugin_as_its_name_however_it_is_written() {
         // A provider's settings file (lang-v2 §5.2, §16.4): a word written bare or as code
@@ -638,32 +668,7 @@ mod tests {
         const MANIFEST: &str = include_str!(
             "../../lang/tests/conformance/config_files/a_provider_config_file_takes_its_words_as_code_writes_them/plugins/@local/opt/afkd-plugin.toml"
         );
-        let config = afkd_lang::manifest::read(MANIFEST, "@local/opt", PluginShape::Provider)
-            .expect("the manifest reads")
-            .schema
-            .config;
-        let opt = StandIn {
-            install: "@local/opt".into(),
-            shape: PluginShape::Provider,
-            manifest: MANIFEST.to_owned(),
-            skills: Vec::new(),
-        };
-        let plugins = Plugins::new(&[opt], &[]).expect("the stand-in installs");
-        let sent = |file: &str| {
-            let files = [
-                (ENTRY_FILE.to_owned(), DAEMON.to_owned()),
-                ("plugins/@local/opt.afk".to_owned(), file.to_owned()),
-            ];
-            let (found, program) = build_tree(&files, &plugins, &|_| None);
-            let program = program.unwrap_or_else(|| panic!("{file}: {found:#?}"));
-            let written: Vec<_> = program.provider_configs[0]
-                .settings
-                .entries
-                .iter()
-                .map(|setting| (setting.key.clone(), setting.value.clone()))
-                .collect();
-            typed_settings(config.as_ref(), &written)
-        };
+        let sent = |file: &str| sent_settings(DAEMON, MANIFEST, file);
         let both = json!({
             "floor": "high",
             "mode": "fast",
@@ -679,6 +684,39 @@ mod tests {
         for file in ["level high\n", "level .high\n", "level [ high ]\n"] {
             assert_eq!(sent(file)["level"], json!(["high"]), "{file}");
         }
+    }
+
+    #[test]
+    fn a_settings_files_nil_reaches_the_plugin_as_null_over_any_default() {
+        // A provider's settings file (lang-v2 §5.7, §16.4): a key whose type is optional,
+        // written `nil`, is sent as `null`, `mode`'s default not filled in, where a key left
+        // out takes its default, or is not sent when it has none.
+        const DAEMON: &str = include_str!(
+            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_nil_for_an_optional_key/daemon.afk"
+        );
+        const MANIFEST: &str = include_str!(
+            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_nil_for_an_optional_key/plugins/@local/opt/afkd-plugin.toml"
+        );
+        const FILE: &str = include_str!(
+            "../../lang/tests/conformance/config_files/a_provider_config_file_takes_nil_for_an_optional_key/plugins/@local/opt.afk"
+        );
+        assert_eq!(
+            sent_settings(DAEMON, MANIFEST, FILE),
+            json!({
+                "floor": null,
+                "mode": null,
+                "level": null,
+                "ceiling": "low",
+                "retries": 3,
+                "weights": {},
+            }),
+            "a key written nil is sent as null, its default not filled in"
+        );
+        assert_eq!(
+            sent_settings(DAEMON, MANIFEST, "// nothing set\n"),
+            json!({ "mode": "safe", "ceiling": "low", "retries": 3, "weights": {} }),
+            "a key left out takes its default, or is not sent"
+        );
     }
 
     /// The fixture manifest's `move_to`: the `kanban.Card` it acts on and a `list`, both

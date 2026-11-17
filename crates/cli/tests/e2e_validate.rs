@@ -16,7 +16,8 @@
 //! `work_dir` it gives is judged against the sandbox's binds by `afkd lint` alone. A chain of
 //! 8 000 type aliases is one error where its type first passes 256 types, reported in seconds.
 //! A setting takes a word as code writes it, `priority .high`, and a schema's enum field a
-//! member in full or a constant of it, while code keeps its own spelling.
+//! member in full or a constant of it, while code keeps its own spelling. A provider's settings
+//! file takes `nil` for an optional key, and refuses it, with the nil hint, for any other.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -1136,6 +1137,59 @@ fn a_provider_settings_file_takes_each_word_as_code_writes_it() {
         assert_eq!(code, Some(0), "{line}:\n{stdout}{stderr}");
         assert!(!stderr.contains("error: "), "{line}:\n{stderr}");
         assert!(stdout.contains(": valid"), "{line}:\n{stdout}");
+    }
+}
+
+#[test]
+fn a_provider_settings_file_takes_nil_for_an_optional_key() {
+    // A provider's settings file takes `nil` for a key whose type is optional, and loads it
+    // (lang-v2 §5.7, §16.4): an optional key of the plugin's enum, an `enum?` of words with a
+    // default and an optional list of the enum, each alone and all three together. For a key
+    // that is not optional, `nil` is one error with the hint that names the optional type.
+    const OPT: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../lang/tests/conformance/config_files/",
+        "a_provider_config_file_takes_nil_for_an_optional_key/plugins/@local/opt/afkd-plugin.toml"
+    ));
+    let config = main(&format!(
+        "import \"@local/opt\"\n\n{}",
+        service("site", "manual", "", "    _ = opt.rank(.high)\n")
+    ));
+    let validate_file = |file: &str| {
+        let dir = dir_with_config(&config);
+        write_sibling(dir.path(), "plugins/@local/opt/afkd-plugin.toml", OPT);
+        write_sibling(dir.path(), "plugins/@local/opt.afk", file);
+        validate(dir.path())
+    };
+    for file in [
+        "floor nil\n",
+        "mode nil\n",
+        "level nil\n",
+        "floor nil\nmode  nil\nlevel nil\n",
+    ] {
+        let (stdout, stderr, code) = validate_file(file);
+        assert_eq!(code, Some(0), "{file}:\n{stdout}{stderr}");
+        assert!(!stderr.contains("error: "), "{file}:\n{stderr}");
+        assert!(stdout.contains(": valid"), "{file}:\n{stdout}");
+    }
+    for (file, error, hint) in [
+        (
+            "retries nil\n",
+            "error: expected int, found nil",
+            "hint: only an int? holds nil; an int never does",
+        ),
+        (
+            "ceiling nil\n",
+            "error: expected opt.Priority, found nil",
+            "hint: only an opt.Priority? holds nil; an opt.Priority never does",
+        ),
+    ] {
+        let (stdout, stderr, code) = validate_file(file);
+        assert_eq!(code, Some(1), "{file}:\n{stdout}{stderr}");
+        for line in [error, hint] {
+            assert!(stderr.contains(line), "{file}: {line}:\n{stderr}");
+        }
+        assert_eq!(stderr.matches("error: ").count(), 1, "{file}:\n{stderr}");
     }
 }
 

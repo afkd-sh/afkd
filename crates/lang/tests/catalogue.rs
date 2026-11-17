@@ -3170,6 +3170,16 @@ fn cases() -> Vec<Case> {
             "a settings file value is a literal or env.get(…)",
             "token sh(\"pass show web-ui\")\n",
         ),
+        config_case(
+            "settings/nil_for_a_key_not_optional",
+            "expected str, found nil",
+            "token nil\n",
+        ),
+        config_case(
+            "settings/nil_with_no_type",
+            "nil has no type here",
+            "token \"#{nil}-ウェブ\"\n",
+        ),
         // --- Warnings -----------------------------------------------------------------
         main_case(
             "warn/queue_paused",
@@ -3590,7 +3600,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 462;
+const SITES: usize = 463;
 
 #[test]
 fn the_catalogue_covers_every_site() {

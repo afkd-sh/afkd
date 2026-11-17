@@ -440,7 +440,7 @@ A `type` is one of:
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
 | an enum's name, `Priority` | one of its members: a bare word or `.urgent` in a setting, `priority urgent`, and `.urgent` in code; a `default` is the member's name, `"normal"` |
 | a struct's name, `Account` | a value of it: a constant or a literal, `helpdesk.Account{ token: KEY }`; a `default` is a table of its fields |
-| `T?`, `int?`, `Card?` | a value of `T` or `nil`, which crosses the wire as `null`; a `default` is a value of `T` |
+| `T?`, `int?`, `Card?` | a value of `T` or `nil`, which crosses the wire as `null`; a `default` is a value of `T`, and a settings file that writes `nil` for a `[config]` setting sends `null` in its place |
 
 Your enums and structs are types wherever a `type` is written, with four limits: a handle's
 field and a struct's field are never a struct, a struct's field is never a handle either, a
@@ -2154,9 +2154,10 @@ of its own, each told the same `name` and that configuration's settings, so a co
 takes a port takes it from its settings. `settings` is your file **typed** by your manifest's `[config]`, the same table a
 proto 2 action's arguments cross by: a string or an enum value is a string, an int a
 number, a bool a bool, a duration its whole milliseconds, a list an array, a map an
-object and a `T?` setting written `nil` `null`. afkd fills in the default of every setting the file leaves out, and a setting with
-no default that the file leaves out is absent. A companion that declares no `[config]`
-gets `{}`.
+object and a `T?` setting written `nil` `null`, its default not filled in. afkd fills in the
+default of every setting the file leaves out, and a setting with no default that the file
+leaves out is absent. `nil` for a setting that is not a `T?` is an error at load. A
+companion that declares no `[config]` gets `{}`.
 
 `socket` is the path the daemon **actually bound** — take it, do not re-derive it, or a
 daemon under `AFKD_HOME=/var/lib/afkd` will hand you the wrong answer. Take `state_dir`, your

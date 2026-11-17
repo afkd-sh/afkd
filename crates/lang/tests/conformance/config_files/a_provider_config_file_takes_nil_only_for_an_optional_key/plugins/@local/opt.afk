@@ -1,0 +1,5 @@
+// ~/.config/afkd/plugins/@local/opt.afk
+floor   nil
+ceiling nil // error: expected opt.Priority, found nil // hint: only an opt.Priority? holds nil; an opt.Priority never does
+retries nil // error: expected int, found nil // hint: only an int? holds nil; an int never does
+weights nil // error: expected map[str, opt.Priority], found nil // hint: only a map[str, opt.Priority]? holds nil; a map[str, opt.Priority] never does

@@ -1,0 +1,53 @@
+# A provider `@local/opt` whose settings file may write `nil` for its optional settings:
+# `floor`, a `Priority?`; `mode`, an `enum?` of its words with a default; and `level`, a
+# `list[Priority]?`. `ceiling`, a `Priority`, `retries`, an `int`, and `weights`, a
+# `map[str, Priority]`, are not optional, so `nil` is no value of theirs.
+name = "@local/opt"
+version = "0.1.0"
+source = "https://example.com/afkd-opt"
+proto = 2
+shape = "provider"
+exec = "afkd-opt"
+
+[[enum]]
+name = "Priority"
+values = ["urgent", "high", "normal", "low"]
+
+[[action]]
+name = "rank"
+
+  [[action.param]]
+  name = "priority"
+  type = "Priority"
+  required = true
+
+[config]
+
+[[config.setting]]
+name = "floor"
+type = "Priority?"
+
+[[config.setting]]
+name = "mode"
+type = "enum?"
+values = ["fast", "safe"]
+default = "safe"
+
+[[config.setting]]
+name = "level"
+type = "list[Priority]?"
+
+[[config.setting]]
+name = "ceiling"
+type = "Priority"
+default = "low"
+
+[[config.setting]]
+name = "retries"
+type = "int"
+default = 3
+
+[[config.setting]]
+name = "weights"
+type = "map[str, Priority]"
+default = {}

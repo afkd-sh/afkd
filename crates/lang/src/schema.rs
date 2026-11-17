@@ -12,7 +12,10 @@ use std::sync::Arc;
 
 use crate::agent::{AgentDecl, Bypass};
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
-use crate::check::{env_field, is_nil, mismatch_hint, no_member_of, strip_parens, NEVER_NIL_HINT};
+use crate::check::{
+    env_field, found_nil, is_nil, mismatch_hint, no_member_of, only_optional_holds_nil,
+    strip_parens, NEVER_NIL_HINT,
+};
 use crate::consts::{load_time_value, Entries, Value};
 use crate::diag::{Diagnostic, Span};
 use crate::env::{env_name, is_env_name};
@@ -1131,8 +1134,9 @@ pub fn daemon() -> Schema {
 /// What [`check_body`] needs from where the body lives: how to type, evaluate and
 /// resolve its values, and where its diagnostics go.
 pub(crate) trait SettingsCx<'a> {
-    /// `expr`'s type, `expected` giving an empty literal its type. What is wrong inside
-    /// `expr` is reported here; a mismatch with `expected` is the caller's.
+    /// `expr`'s type, `expected` giving an empty literal and `nil` their type. What is wrong
+    /// inside `expr` is reported here, a `nil` where no `T?` is expected included; any other
+    /// mismatch with `expected` is the caller's.
     fn ty(&mut self, expr: &'a Expr, expected: Option<&Type>) -> Type;
     /// `expr`'s value, when known at load.
     fn value(&mut self, expr: &'a Expr) -> Option<Value>;
@@ -2091,8 +2095,8 @@ pub(crate) fn or_list(words: &[String]) -> String {
 }
 
 /// Reads settings-only `file`, which checked clean against `schema`, as what it sets: a
-/// word, bare or `.word`, as a word, every other value evaluated, `env.get(…)` read from
-/// `env` (§16.4).
+/// word, bare or `.word`, as a word, every other value evaluated, `nil` as `nil` and
+/// `env.get(…)` read from `env` (§16.4).
 pub(crate) fn file_settings(
     file: &SettingsFile,
     schema: &Schema,
@@ -2106,8 +2110,8 @@ pub(crate) fn file_settings(
     cx.settings(file.body.settings.iter(), Keys::Schema(schema))
 }
 
-/// Checks settings-only `file` against `schema`: its values are literals and `env.get(…)`
-/// only (§16.4).
+/// Checks settings-only `file` against `schema`: its values are literals, `nil` for a `T?`
+/// key, and `env.get(…)` only (§16.4).
 pub(crate) fn check_file(
     file: &SettingsFile,
     schema: &Schema,
@@ -2182,12 +2186,35 @@ impl FileCx<'_> {
         self.diags.push(diag);
     }
 
+    /// `expr`'s type as a settings file types its values: a literal's own, `nil`'s the `T?` it
+    /// is `expected` as, and `env.get(…)`'s a `str?`, which `??` gives a fallback. What is
+    /// wrong inside `expr` is reported here, a `nil` where no `T?` is expected and a value of
+    /// any other form included, and typed `Unknown`, so the caller reports no second mismatch.
     fn typed(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
         match &expr.kind {
             ExprKind::Int(_) => Type::Int,
             ExprKind::Float(_) => Type::Float,
             ExprKind::Duration { .. } => Type::Duration,
             ExprKind::Bool(_) => Type::Bool,
+            // Type `nil` as the `T?` it is expected as, and refuse it, as code does, where a
+            // type that is not optional is expected, or none (§5.7).
+            ExprKind::Nil => match expected {
+                Some(ty @ (Type::Optional(_) | Type::Unknown)) => ty.clone(),
+                Some(ty) => {
+                    let wanted = ty.to_string();
+                    let optional = Type::optional(ty.clone()).to_string();
+                    let hint = only_optional_holds_nil(&wanted, &optional);
+                    self.diags.push(found_nil(expr.span, &wanted).hint(hint));
+                    Type::Unknown
+                }
+                None => {
+                    self.diags.push(
+                        Diagnostic::error(expr.span, "nil has no type here")
+                            .hint("nil is a value only of a key whose type is a T?"),
+                    );
+                    Type::Unknown
+                }
+            },
             ExprKind::Str(lit) => {
                 for part in &lit.parts {
                     if let StrPart::Interp(inner) = part {
@@ -2303,8 +2330,13 @@ impl FileCx<'_> {
         }
     }
 
+    /// `expr`'s value at load: a literal, `nil` among them, or `env.get(…)` read from the
+    /// file's environment, `nil` when the variable is unset; `None` for anything else.
     fn evaluate(&self, expr: &Expr) -> Option<Value> {
         load_time_value(expr, &|expr| {
+            if matches!(expr.kind, ExprKind::Nil) {
+                return Some(Value::Nil);
+            }
             let Value::Str(name) = self.evaluate(Self::env_get(expr)?)? else {
                 return None;
             };
@@ -2373,9 +2405,9 @@ impl FileCx<'_> {
     }
 
     /// `expr`, the value of a key taking `ty`, as `build.rs` shapes a setting: a word, bare
-    /// or `.word`, as a word, an optional key's value as the type it holds, a list of words
-    /// item by item, a list key's lone value as the list it means, anything else read by
-    /// [`Self::typed_value`]; `None` when it cannot be read.
+    /// or `.word`, as a word, an optional key's value as the type it holds, `nil` as `nil`,
+    /// a list of words item by item, a list key's lone value as the list it means, anything
+    /// else read by [`Self::typed_value`]; `None` when it cannot be read.
     fn setting(&self, ty: &ValueType, expr: &Expr) -> Option<ir::SettingValue> {
         let word = |word: &str| ir::SettingValue::Word(word.to_owned());
         if let Some(found) = setting_word(ty, expr) {

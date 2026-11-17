@@ -2953,6 +2953,16 @@ plugins/@examples/web_ui.afk:1:7: error: a settings file value is a literal or e
 token sh("pass show web-ui")
       ^^^^^^^^^^^^^^^^^^^^^^
   hint: write the value itself, or env.get("NAME") ?? … to read it from the environment
+== settings/nil_for_a_key_not_optional ==
+plugins/@examples/web_ui.afk:1:7: error: expected str, found nil
+token nil
+      ^^^
+  hint: only a str? holds nil; a str never does
+== settings/nil_with_no_type ==
+plugins/@examples/web_ui.afk:1:10: error: nil has no type here
+token "#{nil}-ウェブ"
+         ^^^
+  hint: nil is a value only of a key whose type is a T?
 == warn/queue_paused ==
 daemon.afk:2:12: warning: queue "heavy" is paused at capacity 0
   capacity 0
