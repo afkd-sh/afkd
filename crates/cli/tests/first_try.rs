@@ -28,7 +28,7 @@ const VALID_JOB: &str = concat!(
     "/../../examples/gallery/02-interval-job/daemon.afk"
 );
 
-/// The variable the stub's `job-e` job reads its webhook secret from at load.
+/// The variable the stub's `job-e` and `job-f` jobs read their webhook secret from at load.
 const HOOK_SECRET: &str = "FIRST_TRY_HOOK_SECRET";
 
 /// A variable a task names that no job reads.
@@ -70,21 +70,41 @@ fn write_tasks(root: &Path, tasks: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
-/// A webhook job that reads its secret from the variable `name` at load, through a proc that
-/// fails when the variable is unset.
-fn secret_job(name: &str) -> String {
+/// How a [`secret_job`] reads its secret from the environment at load, failing the load when
+/// the variable is unset.
+#[derive(Debug, Clone, Copy)]
+enum SecretRead {
+    /// Through a `required_env` proc of the job's own.
+    Proc,
+    /// Where the secret is written, as `env.get("NAME") ?? fail("NAME is unset")`, the form
+    /// the docs teach.
+    OneLine,
+}
+
+/// A webhook job that reads its secret from the variable `name` at load, in the form `read`.
+fn secret_job(name: &str, read: SecretRead) -> String {
+    let (helper, secret) = match read {
+        SecretRead::Proc => (
+            r##"/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {
+  env.get(name) ?? fail("#{name} is unset")
+}
+
+"##,
+            format!(r#"required_env("{name}")"#),
+        ),
+        SecretRead::OneLine => (
+            "",
+            format!(r#"env.get("{name}") ?? fail("{name} is unset")"#),
+        ),
+    };
     format!(
-        r##"import "afkd"
+        r#"import "afkd"
 import "std:env"
 import "svc:webhook"
 
-/// Reads the environment variable `name`, failing when it is unset.
-required_env :: proc(name: str) -> str {{
-  env.get(name) ?? fail("#{{name}} is unset")
-}}
-
-deploy :: service(webhook) {{
-  secret required_env("{name}")
+{helper}deploy :: service(webhook) {{
+  secret {secret}
 
   work_dir "/srv/site"
 
@@ -92,22 +112,31 @@ deploy :: service(webhook) {{
     $ ./deploy.sh
   }}
 }}
-"##
+"#
     )
 }
 
 /// A stub agent that checks its inputs, records its argv in `argv.txt`, then acts on the
 /// marker its task holds: `job-a` writes a valid job, `job-b` the same job with `every`
 /// misspelt, `job-c` gives up without writing one, `job-d` fails as a logged-out claude
-/// does, and `job-e` writes a [`secret_job`] reading [`HOOK_SECRET`]. A task whose words name
-/// `DEPLOY_HOOK_SECRET`, as task 07's do, gets one reading that, and a task with none of
-/// these fails a check.
+/// does, and `job-e` and `job-f` write a [`secret_job`] reading [`HOOK_SECRET`], `job-e`
+/// through a proc and `job-f` in the one-line form. A task whose words name
+/// `DEPLOY_HOOK_SECRET`, as task 07's do, gets one reading that through a proc, and a task
+/// with none of these fails a check.
 fn stub_agent(root: &Path) -> String {
     let path = root.join("agent.sh");
     let hook_job = root.join("hook-secret.afk");
-    fs::write(&hook_job, secret_job(HOOK_SECRET)).expect("write the hook secret job");
+    fs::write(&hook_job, secret_job(HOOK_SECRET, SecretRead::Proc))
+        .expect("write the hook secret job");
+    let one_line_job = root.join("hook-secret-one-line.afk");
+    fs::write(&one_line_job, secret_job(HOOK_SECRET, SecretRead::OneLine))
+        .expect("write the one-line hook secret job");
     let deploy_job = root.join("deploy-secret.afk");
-    fs::write(&deploy_job, secret_job("DEPLOY_HOOK_SECRET")).expect("write the deploy job");
+    fs::write(
+        &deploy_job,
+        secret_job("DEPLOY_HOOK_SECRET", SecretRead::Proc),
+    )
+    .expect("write the deploy job");
     let body = format!(
         r#"#!/bin/sh
 printf '%s\n' "$@" > argv.txt
@@ -136,11 +165,13 @@ case "$prompt" in
   *job-c*) echo "gave up" ;;
   *job-d*) echo "Not logged in"; exit 1 ;;
   *job-e*) cp '{hook_job}' job/daemon.afk ;;
+  *job-f*) cp '{one_line_job}' job/daemon.afk ;;
   *DEPLOY_HOOK_SECRET*) cp '{deploy_job}' job/daemon.afk ;;
   *) check "no task the stub knows on stdin" ;;
 esac
 "#,
         hook_job = hook_job.display(),
+        one_line_job = one_line_job.display(),
         deploy_job = deploy_job.display(),
     );
     write_executable(&path, &body);
@@ -327,9 +358,15 @@ fn validate_reads_the_variables_a_task_names() {
     let root = tempfile::tempdir().expect("temp dir");
     // The doubled spaces, the trailing one and a name no job reads test how the line splits.
     let named = format!("# E\n\nA deploy hook, job-e.\n\nenv:  {HOOK_SECRET}   {SPARE_TOKEN} \n");
+    let named_one_line = format!("# G\n\nA deploy hook, job-f.\n\nenv: {HOOK_SECRET}\n");
     let tasks = write_tasks(
         root.path(),
-        &[("e", &named), ("f", "# F\n\nA deploy hook, job-e.\n")],
+        &[
+            ("e", &named),
+            ("f", "# F\n\nA deploy hook, job-e.\n"),
+            ("g", &named_one_line),
+            ("h", "# H\n\nA deploy hook, job-f.\n"),
+        ],
     );
     let out_dir = root.path().join("out");
     let agent = stub_agent(root.path());
@@ -348,7 +385,7 @@ fn validate_reads_the_variables_a_task_names() {
     assert_eq!(out.status.code(), Some(0), "{report}{}", stderr(&out));
 
     assert!(
-        report.starts_with("first-try: 1/2 passed — afkd "),
+        report.starts_with("first-try: 2/4 passed — afkd "),
         "{report}"
     );
     assert!(
@@ -360,6 +397,20 @@ fn validate_reads_the_variables_a_task_names() {
     // The job without its secret fails the load, so the pass of the same job is not vacuous.
     let log = fs::read_to_string(out_dir.join("tasks/f/validate.log")).expect("read f's log");
     assert!(log.contains(&format!("{HOOK_SECRET} is unset")), "{log}");
+
+    // The same holds for the job that reads its secret in the one-line form, which fails the
+    // load at its own `fail`, not inside a proc it calls.
+    assert!(
+        !report.contains("## g "),
+        "the one-line job given its secret is reported: {report}"
+    );
+    assert!(report.contains("## h — afkd validate exited 1"), "{report}");
+    let log = fs::read_to_string(out_dir.join("tasks/h/validate.log")).expect("read h's log");
+    let failed = format!(": error: failed at load: {HOOK_SECRET} is unset");
+    assert!(
+        log.lines().any(|line| line.ends_with(&failed)),
+        "no line ending {failed:?} in {log}"
+    );
 
     // Validate saw each name the task named set to the docs' placeholder, and no other.
     let env = fs::read_to_string(env).expect("read env.txt");
