@@ -4,14 +4,18 @@
 //!
 //! A real run needs a logged-in agent and money, so these tests stand a `sh` stub in for
 //! the agent through `--agent`, and the real `afkd` behind a wrapper that counts its calls.
-//! The stub checks what an agent is handed — the docs alone, from outside any git work
-//! tree, with auto-memory off — before it writes anything, so a check that fails turns a
-//! pass into a failure the report assertions catch. The default agent's argv is read
-//! through `--print-agent-argv`, which builds and runs nothing.
+//! The stub checks what an agent is handed — the docs alone, without a task's `env:` line,
+//! from outside any git work tree, with auto-memory off — before it writes anything, so a
+//! check that fails turns a pass into a failure the report assertions catch. The default
+//! agent's argv is read through `--print-agent-argv`, which builds and runs nothing.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use afkd_lang::fence::DOC_SECRET;
+use afkd_lang::schema::MIN_SECRET_LEN;
 
 use crate::common::write_executable;
 
@@ -24,14 +28,28 @@ const VALID_JOB: &str = concat!(
     "/../../examples/gallery/02-interval-job/daemon.afk"
 );
 
+/// The variable the stub's `job-e` job reads its webhook secret from at load.
+const HOOK_SECRET: &str = "FIRST_TRY_HOOK_SECRET";
+
+/// A variable a task names that no job reads.
+const SPARE_TOKEN: &str = "FIRST_TRY_SPARE_TOKEN";
+
+/// The variables the counting `afkd` records on each call: task 07's secret and the two
+/// above. [`first_try`] keeps the caller's own values of them out of the harness.
+const RECORDED: &[&str] = &["DEPLOY_HOOK_SECRET", HOOK_SECRET, SPARE_TOKEN];
+
 /// Runs `tools/first-try` with `args` from the repository root.
 fn first_try(args: &[&str]) -> Output {
-    Command::new("python3")
+    let mut command = Command::new("python3");
+    command
         .arg(Path::new(REPO_ROOT).join("tools/first-try"))
         .args(args)
-        .current_dir(REPO_ROOT)
-        .output()
-        .expect("run tools/first-try")
+        .current_dir(REPO_ROOT);
+    // Leave out a value the caller exported, so a variable the harness does not set is unset.
+    for name in RECORDED {
+        command.env_remove(name);
+    }
+    command.output().expect("run tools/first-try")
 }
 
 fn stdout(out: &Output) -> String {
@@ -52,19 +70,51 @@ fn write_tasks(root: &Path, tasks: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+/// A webhook job that reads its secret from the variable `name` at load, through a proc that
+/// fails when the variable is unset.
+fn secret_job(name: &str) -> String {
+    format!(
+        r##"import "afkd"
+import "std:env"
+import "svc:webhook"
+
+/// Reads the environment variable `name`, failing when it is unset.
+required_env :: proc(name: str) -> str {{
+  env.get(name) ?? fail("#{{name}} is unset")
+}}
+
+deploy :: service(webhook) {{
+  secret required_env("{name}")
+
+  work_dir "/srv/site"
+
+  on_run proc(run: afkd.Run, request: webhook.Request) {{
+    $ ./deploy.sh
+  }}
+}}
+"##
+    )
+}
+
 /// A stub agent that checks its inputs, records its argv in `argv.txt`, then acts on the
 /// marker its task holds: `job-a` writes a valid job, `job-b` the same job with `every`
-/// misspelt, `job-c` gives up without writing one, and `job-d` fails as a logged-out claude
-/// does.
+/// misspelt, `job-c` gives up without writing one, `job-d` fails as a logged-out claude
+/// does, and `job-e` writes a [`secret_job`] reading [`HOOK_SECRET`]. A task whose words name
+/// `DEPLOY_HOOK_SECRET`, as task 07's do, gets one reading that, and a task with none of
+/// these fails a check.
 fn stub_agent(root: &Path) -> String {
     let path = root.join("agent.sh");
+    let hook_job = root.join("hook-secret.afk");
+    fs::write(&hook_job, secret_job(HOOK_SECRET)).expect("write the hook secret job");
+    let deploy_job = root.join("deploy-secret.afk");
+    fs::write(&deploy_job, secret_job("DEPLOY_HOOK_SECRET")).expect("write the deploy job");
     let body = format!(
         r#"#!/bin/sh
 printf '%s\n' "$@" > argv.txt
 prompt=$(cat)
 check() {{ echo "check failed: $1"; exit 0; }}
 case "$prompt" in *"Write an afkd configuration"*) ;; *) check "prompt.md not on stdin" ;; esac
-case "$prompt" in *"job-"*) ;; *) check "task not on stdin" ;; esac
+printf '%s\n' "$prompt" | grep -q '^env:' && check "the env line reached the agent"
 for f in afkd/llms.txt afkd/docs/language/guide.md \
     afkd/examples/gallery/02-interval-job/daemon.afk; do
   [ -f "$f" ] || check "no $f"
@@ -85,25 +135,59 @@ case "$prompt" in
   *job-b*) sed 's/every 1h/everyy 1h/' '{VALID_JOB}' > job/daemon.afk ;;
   *job-c*) echo "gave up" ;;
   *job-d*) echo "Not logged in"; exit 1 ;;
+  *job-e*) cp '{hook_job}' job/daemon.afk ;;
+  *DEPLOY_HOOK_SECRET*) cp '{deploy_job}' job/daemon.afk ;;
+  *) check "no task the stub knows on stdin" ;;
 esac
-"#
+"#,
+        hook_job = hook_job.display(),
+        deploy_job = deploy_job.display(),
     );
     write_executable(&path, &body);
     format!("sh {}", path.display())
 }
 
-/// An `afkd` that appends its cwd and argv to `calls.txt` under `root`, then runs the real
+/// An `afkd` that appends its cwd and argv to `calls.txt` under `root`, and its cwd and each
+/// [`RECORDED`] variable's value, `(unset)` for one unset, to `env.txt`, then runs the real
 /// binary.
-fn counting_afkd(root: &Path) -> (PathBuf, PathBuf) {
+fn counting_afkd(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let path = root.join("afkd");
     let calls = root.join("calls.txt");
+    let env = root.join("env.txt");
+    let mut values = String::new();
+    for name in RECORDED {
+        let _ = write!(values, " {name}=${{{name}-(unset)}}");
+    }
     let body = format!(
-        "#!/bin/sh\necho \"$(pwd) $*\" >> '{calls}'\nexec '{afkd}' \"$@\"\n",
+        "#!/bin/sh\necho \"$(pwd) $*\" >> '{calls}'\necho \"$(pwd){values}\" >> '{env}'\n\
+         exec '{afkd}' \"$@\"\n",
         calls = calls.display(),
+        env = env.display(),
         afkd = env!("CARGO_BIN_EXE_afkd"),
     );
     write_executable(&path, &body);
-    (path, calls)
+    (path, calls, env)
+}
+
+/// The one line of `env`, as [`counting_afkd`] writes it, from a call made in `dir`.
+fn env_line_of(env: &str, dir: &Path) -> String {
+    let dir = dir.display().to_string();
+    let lines: Vec<&str> = env
+        .lines()
+        .filter(|line| line.split_once(' ').is_some_and(|(cwd, _)| cwd == dir))
+        .collect();
+    assert_eq!(lines.len(), 1, "not one call from {dir} in {env}");
+    lines[0].to_owned()
+}
+
+/// Whether `name` is one a task's `env:` line may name: an ASCII letter or `_`, then ASCII
+/// letters, digits and `_`.
+fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[test]
@@ -132,6 +216,31 @@ fn task_set_holds_twenty_everyday_jobs() {
             !text.contains("```"),
             "{name} holds a fence, which would hand the agent a config"
         );
+        // An `env:` line closes the task, and its words name every variable it lists to the
+        // agent, which is not handed the line.
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        for (at, line) in lines.iter().enumerate() {
+            let Some(names) = line.trim().strip_prefix("env:") else {
+                continue;
+            };
+            assert_eq!(
+                at + 1,
+                lines.len(),
+                "{name}: an `env:` line before its last"
+            );
+            let names: Vec<&str> = names.split_whitespace().collect();
+            assert!(!names.is_empty(), "{name}: an `env:` line naming nothing");
+            for var in names {
+                assert!(is_env_name(var), "{name}: {var:?} is not a variable name");
+                assert!(
+                    text.contains(&format!("`{var}`")),
+                    "{name}: its words never name `{var}`, which its `env:` line sets"
+                );
+            }
+        }
         titles.push(title.unwrap_or_default().to_owned());
     }
     assert!(titles.len() >= 20, "only {} tasks", titles.len());
@@ -155,7 +264,7 @@ fn reports_passes_and_the_errors_of_the_rest() {
     );
     let out_dir = root.path().join("out");
     let agent = stub_agent(root.path());
-    let (afkd, calls) = counting_afkd(root.path());
+    let (afkd, calls, _) = counting_afkd(root.path());
     let out = first_try(&[
         "--tasks",
         tasks.to_str().expect("utf-8 path"),
@@ -211,6 +320,106 @@ fn reports_passes_and_the_errors_of_the_rest() {
         let line = format!("{} validate job/daemon.afk", dir.display());
         assert!(validated.contains(&line.as_str()), "no {line:?} in {calls}");
     }
+}
+
+#[test]
+fn validate_reads_the_variables_a_task_names() {
+    let root = tempfile::tempdir().expect("temp dir");
+    // The doubled spaces, the trailing one and a name no job reads test how the line splits.
+    let named = format!("# E\n\nA deploy hook, job-e.\n\nenv:  {HOOK_SECRET}   {SPARE_TOKEN} \n");
+    let tasks = write_tasks(
+        root.path(),
+        &[("e", &named), ("f", "# F\n\nA deploy hook, job-e.\n")],
+    );
+    let out_dir = root.path().join("out");
+    let agent = stub_agent(root.path());
+    let (afkd, _, env) = counting_afkd(root.path());
+    let out = first_try(&[
+        "--tasks",
+        tasks.to_str().expect("utf-8 path"),
+        "--out",
+        out_dir.to_str().expect("utf-8 path"),
+        "--agent",
+        &agent,
+        "--afkd",
+        afkd.to_str().expect("utf-8 path"),
+    ]);
+    let report = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "{report}{}", stderr(&out));
+
+    assert!(
+        report.starts_with("first-try: 1/2 passed — afkd "),
+        "{report}"
+    );
+    assert!(
+        !report.contains("## e "),
+        "the job given its secret is reported: {report}"
+    );
+    assert!(report.contains("## f — afkd validate exited 1"), "{report}");
+    assert!(!report.contains("check failed"), "{report}");
+    // The job without its secret fails the load, so the pass of the same job is not vacuous.
+    let log = fs::read_to_string(out_dir.join("tasks/f/validate.log")).expect("read f's log");
+    assert!(log.contains(&format!("{HOOK_SECRET} is unset")), "{log}");
+
+    // Validate saw each name the task named set to the docs' placeholder, and no other.
+    let env = fs::read_to_string(env).expect("read env.txt");
+    let dir = out_dir.join("tasks/e");
+    assert_eq!(
+        env_line_of(&env, &dir),
+        format!(
+            "{} DEPLOY_HOOK_SECRET=(unset) {HOOK_SECRET}={DOC_SECRET} {SPARE_TOKEN}={DOC_SECRET}",
+            dir.display()
+        ),
+        "the names e's `env:` line names"
+    );
+    let dir = out_dir.join("tasks/f");
+    assert_eq!(
+        env_line_of(&env, &dir),
+        format!(
+            "{} DEPLOY_HOOK_SECRET=(unset) {HOOK_SECRET}=(unset) {SPARE_TOKEN}=(unset)",
+            dir.display()
+        ),
+        "f names no variable"
+    );
+}
+
+#[test]
+fn the_webhook_task_is_validated_with_its_secret_set() {
+    let task = Path::new(REPO_ROOT).join("evals/first-try/tasks/07-webhook-deploy.md");
+    let text = fs::read_to_string(task).expect("read task 07");
+    assert_eq!(
+        text.trim_end().lines().last(),
+        Some("env: DEPLOY_HOOK_SECRET"),
+        "task 07 does not name its secret: {text}"
+    );
+    assert!(
+        DOC_SECRET.chars().count() >= MIN_SECRET_LEN,
+        "the placeholder {DOC_SECRET:?} is shorter than a webhook secret needs"
+    );
+
+    let root = tempfile::tempdir().expect("temp dir");
+    let out_dir = root.path().join("out");
+    let agent = stub_agent(root.path());
+    let (afkd, _, env) = counting_afkd(root.path());
+    let out = first_try(&[
+        "07-webhook-deploy",
+        "--out",
+        out_dir.to_str().expect("utf-8 path"),
+        "--agent",
+        &agent,
+        "--afkd",
+        afkd.to_str().expect("utf-8 path"),
+    ]);
+    let report = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "{report}{}", stderr(&out));
+    assert!(report.starts_with("first-try: 1/1 passed — "), "{report}");
+    assert!(!report.contains("check failed"), "{report}");
+    let env = fs::read_to_string(env).expect("read env.txt");
+    let line = env_line_of(&env, &out_dir.join("tasks/07-webhook-deploy"));
+    assert!(
+        line.contains(&format!(" DEPLOY_HOOK_SECRET={DOC_SECRET} ")),
+        "{line}"
+    );
 }
 
 #[test]
@@ -287,6 +496,37 @@ fn harness_faults_exit_two() {
         stderr(&out).starts_with("first-try: no task directory"),
         "{}",
         stderr(&out)
+    );
+    assert!(stdout(&out).is_empty(), "{}", stdout(&out));
+    assert!(!out_dir.exists(), "a work dir was made");
+
+    // A malformed `env:` line is the task set's fault, found before a work dir is made.
+    let bad = root.path().join("bad-env");
+    fs::create_dir(&bad).expect("make the bad task set's root");
+    let bad_tasks = write_tasks(
+        &bad,
+        &[(
+            "z",
+            "# Z\n\nA deploy hook, job-e.\n\nenv: FIRST_TRY_HOOK_SECRET HÄST\n",
+        )],
+    );
+    let out_dir = root.path().join("out-bad-env");
+    let out = first_try(&[
+        "--tasks",
+        bad_tasks.to_str().expect("utf-8 path"),
+        "--out",
+        out_dir.to_str().expect("utf-8 path"),
+        "--agent",
+        &agent,
+        "--afkd",
+        env!("CARGO_BIN_EXE_afkd"),
+    ]);
+    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    let err = stderr(&out);
+    assert!(err.starts_with("first-try: "), "{err}");
+    assert!(
+        err.contains("z.md") && err.contains("bad env line"),
+        "{err}"
     );
     assert!(stdout(&out).is_empty(), "{}", stdout(&out));
     assert!(!out_dir.exists(), "a work dir was made");

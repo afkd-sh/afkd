@@ -6,6 +6,9 @@
 # The report is `P/N passed`, with the errors of every job that failed.
 # evals/first-try/README.md says what the score means and how to compare two of them.
 #
+# A task whose job reads an environment variable ends on a line `env: NAME …`. The agent is
+# not handed that line, and validate runs with each name it lists set to ENV_PLACEHOLDER.
+#
 #   tools/first-try                   every task, with claude's default model
 #   tools/first-try --model sonnet    every task, with that model
 #   tools/first-try 01-nightly-build  the named tasks only
@@ -26,8 +29,8 @@
 # and listed with the agent's own words.
 #
 # Exit 0 when at least one job was measured, whatever the score. Exit 2 on the harness's own
-# faults: a usage error, no tasks, an unusable --out, a failed build, an agent
-# command that is not there, or a run in which no job was measured.
+# faults: a usage error, no tasks, a task's malformed `env:` line, an unusable --out, a
+# failed build, an agent command that is not there, or a run in which no job was measured.
 #
 # Needs a logged-in claude on PATH, spends money, and is in NO gate. Stdlib only.
 
@@ -36,6 +39,7 @@ import concurrent.futures
 import datetime
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -92,6 +96,13 @@ PASSED = "passed"
 FAILED = "failed"
 NOT_MEASURED = "not measured"
 
+# A task's closing line naming the variables its job reads, as `env: NAME …`.
+ENV_LINE = re.compile(rb"env:((?:\s+[A-Za-z_][A-Za-z0-9_]*)+)")
+
+# What validate reads for each variable a task's `env:` line names: the value afkd's doc checks
+# give every secret they read, 32 characters, so a webhook secret loads without a warning.
+ENV_PLACEHOLDER = "0123456789abcdef0123456789abcdef"
+
 
 def die(message):
     print(f"first-try: {message}", file=sys.stderr)
@@ -106,6 +117,23 @@ def agent_argv(args):
     return list(AGENT_ARGV)
 
 
+def read_task(path):
+    # Split a closing `env:` line off what the agent is handed, and return its names.
+    data = path.read_bytes()
+    head, _, last = data.rstrip().rpartition(b"\n")
+    last = last.strip()
+    if not last.startswith(b"env:"):
+        return data, ()
+    match = ENV_LINE.fullmatch(last)
+    if match is None:
+        die(
+            f"{path}: bad env line {last.decode(errors='replace')!r}: name each variable in "
+            "ASCII letters, digits and _, not starting with a digit, and separate the names "
+            "with spaces"
+        )
+    return head.rstrip() + b"\n", tuple(name.decode() for name in match[1].split())
+
+
 def load_tasks(tasks_dir, wanted):
     if not tasks_dir.is_dir():
         die(f"no task directory at {tasks_dir}")
@@ -115,9 +143,8 @@ def load_tasks(tasks_dir, wanted):
     unknown = [slug for slug in wanted if slug not in tasks]
     if unknown:
         die(f"no task named {', '.join(unknown)} in {tasks_dir}")
-    if wanted:
-        return {slug: tasks[slug] for slug in sorted(set(wanted))}
-    return tasks
+    slugs = sorted(set(wanted)) if wanted else tasks
+    return {slug: read_task(tasks[slug]) for slug in slugs}
 
 
 def git_work_tree_above(path):
@@ -228,10 +255,11 @@ def run_agent(argv, cwd, prompt, timeout):
 
 
 def run_task(slug, task, out, inputs, afkd, env, argv, timeout):
+    text, names = task
     work = out / "tasks" / slug
     shutil.copytree(inputs / "afkd", work / "afkd")
     (work / "job").mkdir()
-    prompt = (EVAL_DIR / "prompt.md").read_bytes() + b"\n" + task.read_bytes()
+    prompt = (EVAL_DIR / "prompt.md").read_bytes() + b"\n" + text
 
     try:
         code = run_agent(argv, work, prompt, timeout)
@@ -249,7 +277,7 @@ def run_task(slug, task, out, inputs, afkd, env, argv, timeout):
     validate = subprocess.run(
         [str(afkd), "validate", "job/daemon.afk"],
         cwd=work,
-        env=env,
+        env={**env, **dict.fromkeys(names, ENV_PLACEHOLDER)},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

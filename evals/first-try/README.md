@@ -7,6 +7,9 @@ the docs can be judged against it.
 - `tasks/` holds 22 everyday job descriptions, one per file: a nightly build, a board triage, a
   watch on a folder, a scheduled report, and so on. Each one is written the way a user would ask
   and holds no config. Every job can be written with what afkd ships, with no plugin to install.
+  A task whose job reads an environment variable ends on a line naming it, such as
+  `env: DEPLOY_HOOK_SECRET`. The agent is not handed that line: the description already names
+  the variable in the user's words.
 - `prompt.md` is the fixed instruction sent to the agent ahead of each description.
 - [`tools/first-try`](../../tools/first-try) runs the measurement.
 
@@ -22,8 +25,8 @@ Each task runs in a directory of its own, holding:
   `docs/adr/` is left out: it needs the checkout, so a user's agent has neither.
 - `job/`, empty. The agent writes the job as `job/daemon.afk`.
 
-The agent reads the description on stdin after `prompt.md`. It cannot run commands, so it
-cannot run `afkd validate` itself, and the verdict is its first try.
+The agent reads the description on stdin after `prompt.md`, without its `env:` line. It cannot
+run commands, so it cannot run `afkd validate` itself, and the verdict is its first try.
 
 ## What the agent is cut off from
 
@@ -46,7 +49,11 @@ An agent passed with `--agent` gets the same directory, stdin and environment, a
 more. A result taken with one is comparable only if it closes the same sources.
 
 The one afkd call, `validate`, runs under an empty `AFKD_HOME` inside the work dir, so the
-operator's config and installed plugins play no part either.
+operator's config and installed plugins play no part either. Each variable the task's `env:`
+line names is set for that call to `0123456789abcdef0123456789abcdef`, the placeholder afkd's
+own doc checks give a secret. It is 32 characters, so a webhook secret loads without a warning.
+A job that fails the load when its secret is unset, as the docs teach, then loads, as it does
+on the machine that runs it.
 
 ## Running it
 
