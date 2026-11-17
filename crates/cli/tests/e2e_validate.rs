@@ -19,7 +19,8 @@
 //! member in full or a constant of it, while code keeps its own spelling. A provider's settings
 //! file takes `nil` for an optional key, and refuses it, with the nil hint, for any other. A
 //! `fail(…)` on the right of `??` in a constant, a setting or a plugin's settings file fails the
-//! load at the `fail` only when its variable is unset.
+//! load at the `fail` only when its variable is unset. A setting's `int.from_str(…) ?? fallback`
+//! is range-checked as the `.ok` value it loads to, and as its fallback on `.err`.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -1306,5 +1307,42 @@ fn a_fail_fallback_fails_the_load_only_when_its_variable_is_unset() {
         assert_eq!(stderr.matches(failed).count(), 1, "{failed}:\n{stderr}");
         assert_eq!(stderr.matches(hint).count(), 1, "{unset}:\n{stderr}");
         assert_eq!(stderr.matches("error: ").count(), 1, "{unset}:\n{stderr}");
+    }
+}
+
+#[test]
+fn a_settings_range_check_reads_a_results_ok_value() {
+    // A setting whose value is a result's `?? fallback` is checked as the value it loads to,
+    // as a run's `??` gives it (lang-v2 §6.4, §11.1): an unset variable's `"99"` parses to an
+    // `.ok(99)`, out of a lane's range, and is one error at the value; a variable in range, and
+    // one that is no number, whose `.err` takes the fallback, are valid.
+    let config = "import \"std:env\"; import \"std:int\"\n\n\
+                  // 夜間 — the hand lanes, off the environment\n\
+                  wide :: queue { capacity \
+                  int.from_str(env.get(\"AFKD_E2E_HAND_LANES\") ?? \"99\") ?? 1 }\n";
+    let dir = dir_with_config(config);
+    let validate_with = |vars: &[(&str, &str)]| {
+        let out = run_subcommand_with_env(dir.path(), "validate", vars);
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+        )
+    };
+
+    let (stdout, stderr, code) = validate_with(&[]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let errors: Vec<&str> = stderr.lines().filter(|l| l.contains("error: ")).collect();
+    assert_eq!(
+        errors,
+        ["daemon.afk:4:26: error: capacity must be 0 to 32, not 99"],
+        "{stderr}"
+    );
+
+    for set in ["7", "två — 日本 ✓"] {
+        let (stdout, stderr, code) = validate_with(&[("AFKD_E2E_HAND_LANES", set)]);
+        assert_eq!(code, Some(0), "{set}:\n{stdout}{stderr}");
+        assert!(!stderr.contains("error: "), "{set}:\n{stderr}");
+        assert!(stdout.contains(": valid"), "{set}:\n{stdout}");
     }
 }

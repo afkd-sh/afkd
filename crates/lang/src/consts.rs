@@ -2378,8 +2378,10 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
 
 /// `expr`'s value at load when it is built from literals: a literal, a negated one, an
 /// interpolated string, a list or map of them, parentheses, and a `??` whose left side is
-/// known. Every other expression is `leaf`'s to value. The settings check and a
-/// settings-only file read values this way; neither reports what has no value.
+/// known, which gives what the evaluator and the IR builder load (§6.4): a result's `.ok`
+/// value, the right side for `nil` and a result's `.err`, and the left side otherwise.
+/// Every other expression is `leaf`'s to value. The settings check and a settings-only file
+/// read values this way; neither reports what has no value.
 pub(crate) fn load_time_value(expr: &Expr, leaf: &dyn Fn(&Expr) -> Option<Value>) -> Option<Value> {
     let value = |expr: &Expr| load_time_value(expr, leaf);
     Some(match &expr.kind {
@@ -2416,14 +2418,16 @@ pub(crate) fn load_time_value(expr: &Expr, leaf: &dyn Fn(&Expr) -> Option<Value>
                 .map(|e| Some((e.key.name.clone(), value(&e.value)?)))
                 .collect::<Option<_>>()?,
         ),
+        // The right side is read only when the left gives no value, so a `fail(…)` there,
+        // which has none, does not hide a left side that has one.
         ExprKind::Binary {
             op: BinaryOp::Coalesce,
             lhs,
             rhs,
             ..
-        } => match value(lhs)? {
-            Value::Nil => value(rhs)?,
-            left => left,
+        } => match coalesce_left(value(lhs)?) {
+            Some(left) => left,
+            None => value(rhs)?,
         },
         _ => return leaf(expr),
     })
@@ -2907,6 +2911,77 @@ mod tests {
         for (op, lhs, rhs) in refused {
             let shown = format!("{lhs} {} {rhs}", op.as_str());
             assert_eq!(apply_binary(op, lhs, rhs), Ok(None), "{shown}");
+        }
+    }
+
+    /// The value of `src`'s one setting, a settings file's line whose value is a `??`, and the
+    /// span of that `??`'s left side.
+    fn coalesce_setting(src: &str) -> (Expr, Span) {
+        let parsed = crate::parser::parse_settings(src, crate::agent::fixture());
+        assert_eq!(parsed.diagnostics, [], "{src} parses clean");
+        let Some(SettingValue::Expr(expr)) =
+            parsed.body.settings.into_iter().next().map(|s| s.value)
+        else {
+            panic!("{src} holds one setting whose value is an expression");
+        };
+        let ExprKind::Binary {
+            op: BinaryOp::Coalesce,
+            lhs,
+            ..
+        } = &expr.kind
+        else {
+            panic!("{src}'s value is a ??");
+        };
+        let left = lhs.span;
+        (expr, left)
+    }
+
+    #[test]
+    fn a_coalesce_at_load_gives_what_the_ir_builder_loads() {
+        // A setting's `??` over a call the resolver ran at load, read with that call's result
+        // as its left side's value, gives what the IR builder folds the same `??` to.
+        let result = |name: &str, value: Value| Value::Member {
+            name: name.to_owned(),
+            values: vec![value],
+        };
+        let ok = result(OK_MEMBER, Value::Int(99));
+        let err = result(
+            crate::parser::ERR_MEMBER,
+            Value::Error(Entries::from([(
+                "message".into(),
+                text("invalid digit found in string: \"två — 日本 ✓\""),
+            )])),
+        );
+        let read = |(expr, at): &(Expr, Span), left: &Value| {
+            load_time_value(expr, &|leaf| (leaf.span == *at).then(|| left.clone()))
+        };
+
+        let fallback = coalesce_setting(
+            "capacity int.from_str(env.get(\"AFKD_HAND_LANES\") ?? \"99\") ?? 1 // 夜間 ✓\n",
+        );
+        for (left, loads) in [(&ok, 99), (&err, 1), (&Value::Nil, 1), (&Value::Int(5), 5)] {
+            let got = read(&fallback, left);
+            assert_eq!(
+                got,
+                Some(coalesced(left.clone(), Value::Int(1))),
+                "{left} ?? 1 reads as the IR builder folds it"
+            );
+            assert_eq!(got, Some(Value::Int(loads)), "{left} ?? 1");
+        }
+
+        // The right side is read only when the left gives no value: a `fail(…)` there has none,
+        // so a result's `.ok` is still read past it, and `.err` and `nil` give nothing, which
+        // the IR builder reports as the load failing.
+        let required = coalesce_setting(
+            "capacity int.from_str(env.get(\"AFKD_HAND_LANES\") ?? \"\") \
+             ?? fail(\"AFKD_HAND_LANES is no number — 日本\")\n",
+        );
+        for (left, loads) in [
+            (&ok, Some(Value::Int(99))),
+            (&err, None),
+            (&Value::Nil, None),
+        ] {
+            assert_eq!(read(&required, left), loads, "{left} ?? fail(…)");
         }
     }
 }
