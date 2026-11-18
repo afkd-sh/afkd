@@ -477,6 +477,7 @@ fn the_stand_ins_read_with_the_shape_their_header_declares() {
             ("@local/tracker", PluginShape::Provider),
             ("@local/desk", PluginShape::Provider),
             ("@local/helpdesk", PluginShape::Provider),
+            ("@local/audit", PluginShape::Provider),
         ]
     );
     let plugins = plugins();

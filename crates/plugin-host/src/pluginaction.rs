@@ -4,8 +4,10 @@
 //! its default; a surplus, a duplicate or a missing required one is a fault. `args` is a JSON
 //! object keyed by parameter, and a value of the wrong type is a fault here rather than
 //! something the plugin must refuse. A handle argument is `{"id":…,"key":…}`, so the call acts
-//! on the handle passed, never an implied claim. A withable binds the same way, once, and is
-//! sent as an [`ENTER`] before its block and an [`EXIT`] after.
+//! on the handle passed, never an implied claim. A run argument, the run the calling slot was
+//! passed, is the four facts that name it, `{"machine":…,"service":…,"instance":…,"id":…}`: its
+//! `scratch_dir` is a path on this machine and stays here. A withable binds the same way, once,
+//! and is sent as an [`ENTER`] before its block and an [`EXIT`] after.
 //!
 //! The reply is typed here too. An action whose manifest names a handle type as what it
 //! `returns` answers ok with the handle it made,
@@ -180,6 +182,8 @@ impl<'a> Returns<'a> {
             ParamType::Handle(Type::List(item)) => (&**item, true, false),
             ParamType::Handle(Type::Optional(handle)) => (&**handle, false, true),
             ParamType::Handle(handle) => (handle, false, false),
+            // `read_returns` never builds one: only a parameter takes the run.
+            ParamType::Run(_) => return None,
         };
         let Type::Handle { name, .. } = handle else {
             return None;
@@ -449,10 +453,12 @@ fn param_secrets(param: &ParamSchema, value: &Value, out: &mut Secrets) {
 fn arg_json(param: &ParamSchema, value: &Value) -> Result<serde_json::Value, String> {
     let (json, takes) = match (&param.ty, value) {
         (ParamType::Value(ty), value) => (to_json(value, ty), spelled(ty)),
-        (ParamType::Handle(ty @ Type::Optional(_)), Value::Nil) => {
-            (Some(serde_json::Value::Null), ty.to_string())
-        }
+        (
+            ParamType::Handle(ty @ Type::Optional(_)) | ParamType::Run(ty @ Type::Optional(_)),
+            Value::Nil,
+        ) => (Some(serde_json::Value::Null), ty.to_string()),
         (ParamType::Handle(ty), value) => (handle_json(value), ty.to_string()),
+        (ParamType::Run(ty), value) => (run_json(value), ty.to_string()),
     };
     json.ok_or_else(|| match &param.ty {
         ParamType::Value(ty) if holds_secrets(ty) => format!(
@@ -477,6 +483,27 @@ fn handle_json(value: &Value) -> Option<serde_json::Value> {
         _ => None,
     };
     Some(serde_json::json!({"id": text("id")?, "key": text("key")?}))
+}
+
+/// A run as the wire names it, `{"machine":…,"service":…,"instance":…,"id":…}`, or `None`
+/// when `value` is not one. Its `scratch_dir` is left out.
+fn run_json(value: &Value) -> Option<serde_json::Value> {
+    let Value::Map(fields) = value else {
+        return None;
+    };
+    let text = |name: &str| match fields.get(name) {
+        Some(Value::Str(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let Some(Value::Int(instance)) = fields.get("instance") else {
+        return None;
+    };
+    Some(serde_json::json!({
+        "machine": text("machine")?,
+        "service": text("service")?,
+        "instance": instance,
+        "id": text("id")?,
+    }))
 }
 
 /// What is wrong with `json` as a value of `ty`, a type that holds one of the plugin's
@@ -1010,6 +1037,116 @@ mod tests {
             .expect_err("a fault"),
             "@acme/kanban.link: parameter to takes kanban.Card, and was given \"kanban:43\""
         );
+    }
+
+    /// `@acme/kanban`'s `note(text: str, ~run: afkd.Run?)` and `stamp(run: afkd.Run, text:
+    /// str)`: an optional run by name, and a required one by place.
+    fn noting(action: &str) -> CallSchema {
+        let run = |ty: Type, named_only, required| ParamSchema {
+            name: "run".into(),
+            ty: ParamType::Run(ty),
+            named_only,
+            required,
+            default: None,
+        };
+        let text = ParamSchema {
+            name: "text".into(),
+            ty: ParamType::Value(ValueType::string()),
+            named_only: false,
+            required: true,
+            default: None,
+        };
+        let params = match action {
+            "note" => vec![text, run(Type::optional(Type::Run), true, false)],
+            _ => vec![run(Type::Run, false, true), text],
+        };
+        CallSchema {
+            params,
+            returns: None,
+        }
+    }
+
+    /// A run as its slot is passed it, `run.instance` 2 of service `deploy`.
+    fn deploy_run() -> Value {
+        card(&[
+            ("id", text("261118-094027")),
+            (
+                "scratch_dir",
+                text("/home/you/.local/state/afkd/runs/deploy/261118-094027"),
+            ),
+            ("machine", text("build-01")),
+            ("service", text("deploy")),
+            ("instance", Value::Int(2)),
+        ])
+    }
+
+    #[test]
+    fn a_run_argument_is_sent_as_the_four_facts_that_name_it() {
+        let bound = |action: &str, args: Vec<(Option<String>, Value)>| {
+            let (bound, _) = bind("@acme/kanban", action, &noting(action), args)
+                .unwrap_or_else(|fault| panic!("{action} binds: {fault}"));
+            serde_json::Value::Object(bound)
+        };
+        let words = "deployed build 412 — デプロイ ✓\n`$(id)`";
+        let sent = json!({"machine": "build-01", "service": "deploy", "instance": 2,
+            "id": "261118-094027"});
+        // Its `scratch_dir` is a path on this machine, so it stays here.
+        assert_eq!(
+            bound(
+                "note",
+                vec![(None, text(words)), (Some("run".into()), deploy_run())]
+            ),
+            json!({"text": words, "run": sent})
+        );
+        assert_eq!(
+            bound(
+                "note",
+                vec![(None, text(words)), (Some("run".into()), Value::Nil)]
+            ),
+            json!({"text": words, "run": null}),
+            "nil to an optional run is null"
+        );
+        assert_eq!(
+            bound("note", vec![(None, text(words))]),
+            json!({"text": words}),
+            "a run left out is no key"
+        );
+        assert_eq!(
+            bound("stamp", vec![(None, deploy_run()), (None, text(words))]),
+            json!({"run": sent, "text": words}),
+            "a required run binds by place"
+        );
+        // What is not a run is a fault naming the type it takes: a string, `nil` where the
+        // run is required, and a map whose `instance` is no int.
+        let odd = card(&[
+            ("id", text("261118-094027")),
+            ("machine", text("build-01")),
+            ("service", text("deploy")),
+            ("instance", text("2")),
+        ]);
+        for (action, args, want) in [
+            (
+                "note",
+                vec![(None, text(words)), (Some("run".into()), text("nightly"))],
+                "@acme/kanban.note: parameter run takes afkd.Run?, and was given \"nightly\"",
+            ),
+            (
+                "stamp",
+                vec![(None, Value::Nil), (None, text(words))],
+                "@acme/kanban.stamp: parameter run takes afkd.Run, and was given nil",
+            ),
+            (
+                "stamp",
+                vec![(None, odd), (None, text(words))],
+                "@acme/kanban.stamp: parameter run takes afkd.Run, and was given { id: \
+                 \"261118-094027\", instance: \"2\", machine: \"build-01\", service: \"deploy\" }",
+            ),
+        ] {
+            assert_eq!(
+                bind("@acme/kanban", action, &noting(action), args).expect_err("a fault"),
+                want
+            );
+        }
     }
 
     /// `@acme/chat`: `send` returns a `Message`, with fields `chat` and `body`, `history` a

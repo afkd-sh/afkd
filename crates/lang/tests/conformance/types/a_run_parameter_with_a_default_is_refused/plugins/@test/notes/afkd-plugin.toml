@@ -1,0 +1,33 @@
+# `@test/notes`, whose `note` gives its run parameter a `default`, which no run parameter takes.
+name = "@test/notes"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+exec = "afkd-test-notes"
+
+[[action]]
+name = "note"
+
+  [[action.param]]
+  name = "text"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "run"
+  type = "afkd.Run?"
+  named_only = true
+  default = "nightly"
+
+[[action]]
+name = "stamp"
+
+  [[action.param]]
+  name = "run"
+  type = "afkd.Run"
+  required = true
+
+  [[action.param]]
+  name = "text"
+  type = "str"
+  required = true

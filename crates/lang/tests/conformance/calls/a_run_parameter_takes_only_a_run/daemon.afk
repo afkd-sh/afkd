@@ -1,0 +1,15 @@
+// case: fail
+// spec: 16.3
+// A run parameter takes the run a slot was passed, never a string that names one, the run's
+// own `id` included, and a required `afkd.Run` takes no `nil`.
+import "afkd"; import "svc:interval"
+import "@test/notes"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = notes.note("deployed — デプロイ", run="nightly") // error: expected afkd.Run?, found str // note: parameter run of notes.note takes an afkd.Run?
+    _ = notes.stamp(nil, "stamped") // error: expected afkd.Run, found nil // note: parameter run of notes.stamp takes an afkd.Run // hint: only an afkd.Run? holds nil; an afkd.Run never does
+    _ = notes.stamp(run.id, "stamped") // error: expected afkd.Run, found str // note: parameter run of notes.stamp takes an afkd.Run
+  }
+}

@@ -15,8 +15,9 @@
 //!   plugin's two actions, and the guide's worker plugin answers the page's agent, whose
 //!   reply the service reads. The page's interval service calls the same plugin's action
 //!   from its `on_run`, in a child afkd starts for that one call, its nightly build
-//!   edits the message its `telegram` plugin's `send` handed back, and its `tracker`'s
-//!   listed issues pass to actions that take a handle in any parameter.
+//!   edits the message its `telegram` plugin's `send` handed back, its `tracker`'s
+//!   listed issues pass to actions that take a handle in any parameter, and its `deploy`
+//!   service hands its `audit` plugin the run it is called in.
 //! - **The transcripts are what afkd sends.** Each documented `→`/`←` line is compared as
 //!   **JSON** against the line really exchanged, with only the three measured members
 //!   masked — so a field the page invents, or one afkd adds, reds here rather than in a
@@ -80,6 +81,9 @@ const EXAMPLES: &[&str] = &[
     "struct-manifest",
     "struct-transcript",
     "struct-config",
+    "run-manifest",
+    "run-transcript",
+    "run-config",
     // Driven by `e2e_plugin_withables.rs`, which lifts its unit from these lines and
     // compares its `→` lines to the scope requests a real daemon sends.
     "scope-transcript",
@@ -345,6 +349,7 @@ fn the_guide_ships_no_uncopied_example() {
         "handles-transcript",
         "enum-transcript",
         "struct-transcript",
+        "run-transcript",
         "scope-transcript",
         "control-transcript",
     ] {
@@ -1357,6 +1362,96 @@ fn the_documented_struct_reaches_the_plugin_whole() {
     assert!(
         !console.contains(&token),
         "the secret token was printed: {console}"
+    );
+}
+
+#[test]
+fn the_documented_run_manifest_installs_and_lists_its_action() {
+    // The guide's run manifest, byte for byte, through the real `afkd install`: a parameter
+    // typed `afkd.Run?` passes every install rule, and `afkd plugins` lists its action.
+    let dir = home_with("\n");
+    let source = dir.path().join("afkd-audit");
+    std::fs::create_dir_all(&source).expect("mk the plugin source");
+    std::fs::write(source.join("afkd-plugin.toml"), example("run-manifest"))
+        .expect("write the manifest");
+    write_executable(&source.join("afkd-audit"), "#!/bin/sh\nexec cat\n");
+
+    let (out, err, code) = run(dir.path(), &["install", "afkd-audit"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("Installed @local/audit 0.1.0 (provider)"),
+        "{out}"
+    );
+    let (list, err, code) = run(dir.path(), &["plugins"]);
+    assert_eq!(code, Some(0), "{list}{err}");
+    let row = list
+        .lines()
+        .find(|line| line.starts_with("@local/audit "))
+        .unwrap_or_else(|| panic!("no @local/audit row:\n{list}"));
+    assert!(row.contains("action audit.record"), "{row}");
+}
+
+#[test]
+fn the_documented_run_reaches_the_plugin_as_the_run_it_is_made_in() {
+    // The page's run parameter at the surface: `deploy`'s `on_run` passes `run=run`, and the
+    // plugin is sent the run's four facts, this host's name, the service, its instance 0 and
+    // the id afkd minted, which `afkd trace` finds the run by. The rest of the `→` line is
+    // compared with the page's transcript as JSON.
+    let home = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
+    // Kept, so `afkd trace` finds the run once it has ended ok.
+    let config = one_run_rewritten_config(
+        "run-config",
+        home.path(),
+        &[("every 200ms\n", "every 200ms\n  keep_runs always\n")],
+    );
+    std::fs::write(daemon_afk(home.path()), config).expect("write the config");
+    let (sent, documented, console) = drive_documented(
+        &home,
+        ("audit", "run-manifest", "afkd-audit", "run-transcript"),
+        &[],
+        || true,
+    );
+    assert_eq!(sent.len(), 1, "one call was sent; console=\n{console}");
+    let run_sent = &sent[0]["args"]["run"];
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .expect("read the kernel's hostname")
+        .trim()
+        .to_owned();
+    assert_eq!(run_sent["machine"], hostname.as_str(), "{run_sent}");
+    assert_eq!(run_sent["service"], "deploy", "{run_sent}");
+    assert_eq!(run_sent["instance"], serde_json::json!(0), "{run_sent}");
+    assert!(
+        run_sent.get("scratch_dir").is_none(),
+        "the run's scratch_dir crossed: {run_sent}"
+    );
+    let id = run_sent["id"].as_str().expect("the run's id is a string");
+    let (tree, err, code) = run(home.path(), &["trace", &format!("deploy/{id}")]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the sent id `{id}` names no run of deploy: {tree}{err}"
+    );
+    // Only the first run gets past the sentinel guard, touching it, and calls `record`.
+    assert!(
+        tree.contains("ran.marker"),
+        "the run `{id}` names is not the one that called audit.record:\n{tree}"
+    );
+    // The machine and the id are this host's and this run's, so both sides blank them.
+    let unmeasured = |mut line: Value| {
+        for fact in ["machine", "id"] {
+            line["args"]["run"][fact] = Value::String("<measured>".to_owned());
+        }
+        masked(line)
+    };
+    assert_eq!(
+        sent.into_iter().map(unmeasured).collect::<Vec<_>>(),
+        documented.into_iter().map(unmeasured).collect::<Vec<_>>(),
+        "the page's transcript and what afkd really sent have diverged; console=\n{console}"
+    );
+    assert!(
+        !console.contains("audit.record:"),
+        "the run failed on the documented call: {console}"
     );
 }
 

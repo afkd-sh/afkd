@@ -617,6 +617,12 @@ mod tests {
                  passes"
             ))
         };
+        let run_unset = |how: &str| {
+            no(&format!(
+                "declares run parameter `run` on action `note` {how}; a run parameter takes no \
+                 `default` or `values`: its argument is the run its slot was passed"
+            ))
+        };
         let run = [("run", "afkd.Run")];
         let run_post = [("run", "afkd.Run"), ("outcome", "afkd.Outcome")];
         let withable = |name: &str| format!("[[withable]]\nname = \"{name}\"\n");
@@ -1229,6 +1235,62 @@ mod tests {
                 Provider,
                 handle_unset("card", "with `values`"),
             ),
+            // A run parameter is the run the calling slot was passed, so it takes nothing a
+            // manifest could fill in, and only a parameter takes it.
+            (
+                action(
+                    "note",
+                    &param("run", "type = \"afkd.Run?\"\nnamed_only = true\ndefault = \"x\""),
+                ),
+                kanban,
+                Provider,
+                run_unset("with a `default`"),
+            ),
+            (
+                action(
+                    "note",
+                    &param("run", "type = \"afkd.Run\"\nrequired = true\nvalues = [\"a\"]"),
+                ),
+                kanban,
+                Provider,
+                run_unset("with `values`"),
+            ),
+            (
+                action("note", &param("run", "type = \"afkd.Run?\"")),
+                kanban,
+                Provider,
+                no("declares positional parameter `run` on action `note` with neither \
+                    `required` nor a `default`; only a named-only parameter may be optional"),
+            ),
+            (
+                trigger("issue", &setting("run", "type = \"afkd.Run\"")),
+                kanban,
+                Provider,
+                no("declares setting `run` on kind `issue` with type `afkd.Run`; a type is int, \
+                    float, bool, str, duration, enum, list[T], map[str, T] or T?"),
+            ),
+            (
+                handle("Card", &[("run", "afkd.Run")]),
+                kanban,
+                Provider,
+                no("declares field `run` on handle `Card` with type `afkd.Run`; a type is int, \
+                    float, bool, str, duration, time, list[T], map[str, T] or T?"),
+            ),
+            (
+                "[[struct]]\nname = \"Stamp\"\nfield = [ { name = \"run\", type = \"afkd.Run\" } ]\n"
+                    .to_owned(),
+                kanban,
+                Provider,
+                no("declares field `run` on struct `Stamp` with type `afkd.Run`; a type is int, \
+                    float, bool, str, duration, time, list[T], map[str, T] or T?"),
+            ),
+            (
+                action("note", "returns = \"afkd.Run\"\n"),
+                kanban,
+                Provider,
+                no("declares action `note` returning type `afkd.Run`; a type is int, float, \
+                    bool, str, duration, time, list[T], map[str, T] or T?"),
+            ),
             (
                 card.clone() + &action("move_to", &param("card", "type = \"Card\"")),
                 kanban,
@@ -1479,6 +1541,60 @@ mod tests {
                 "{action}"
             );
         }
+    }
+
+    #[test]
+    fn an_action_takes_the_run_it_is_called_in() {
+        // A run parameter is the run the calling slot was passed: named-only and optional, or
+        // required at any place a parameter may sit, a withable's as an action's.
+        let tables = [
+            action(
+                "note",
+                &[
+                    param("text", "type = \"str\"\nrequired = true"),
+                    param("run", "type = \"afkd.Run?\"\nnamed_only = true"),
+                ]
+                .concat(),
+            ),
+            action(
+                "stamp",
+                &[
+                    param("run", "type = \"afkd.Run\"\nrequired = true"),
+                    param("text", "type = \"str\"\nrequired = true"),
+                ]
+                .concat(),
+            ),
+            "[[withable]]\nname = \"lock\"\n[[withable.param]]\nname = \"run\"\n\
+             type = \"afkd.Run?\"\nnamed_only = true\n"
+                .to_owned(),
+        ]
+        .concat();
+        let read = read(
+            &format!("{HEADER}{tables}"),
+            "@acme/kanban",
+            PluginShape::Provider,
+        )
+        .unwrap_or_else(|problem| panic!("{tables} was refused: {problem}"));
+        let run = |ty: Type, named_only: bool, required: bool| ParamSchema {
+            name: "run".into(),
+            ty: ParamType::Run(ty),
+            named_only,
+            required,
+            default: None,
+        };
+        let text = || param_schema("text", ValueType::Str(StrRule::Any), false, true, None);
+        let maybe_run = || run(Type::optional(Type::Run), true, false);
+        assert_eq!(read.schema.actions["note"].params, [text(), maybe_run()]);
+        assert_eq!(
+            read.schema.actions["stamp"].params,
+            [run(Type::Run, false, true), text()]
+        );
+        assert_eq!(read.schema.withables["lock"].params, [maybe_run()]);
+        assert_eq!(
+            maybe_run().ty.ty(),
+            Type::optional(Type::Run),
+            "a call checks the argument as the run a slot is passed, or nil"
+        );
     }
 
     #[test]

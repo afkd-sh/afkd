@@ -1,0 +1,21 @@
+// case: check
+// spec: 16.3, 14.7
+// `@test/notes`'s `note` takes the run it is called in by name, an `afkd.Run?`: a slot's
+// `run`, `nil`, or nothing, left out. `stamp` takes an `afkd.Run` first, which a proc that
+// takes one passes on from the slot that called it.
+import "afkd"; import "svc:interval"
+import "@test/notes"
+
+stamped :: proc(run: afkd.Run) {
+  _ = notes.stamp(run, "stamped — 印 ✓")
+}
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = notes.note("deployed build 412 — デプロイ", run=run)
+    _ = notes.note("no run\nsecond line", run=nil)
+    _ = notes.note("left out")
+    stamped(run)
+  }
+}

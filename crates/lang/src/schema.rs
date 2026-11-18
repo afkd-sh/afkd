@@ -735,8 +735,8 @@ pub struct CallSchema {
     /// In declaration order: the positional ones, then the named-only ones.
     pub params: Vec<ParamSchema>,
     /// What an action that names `returns` gives back beside its error: a handle of the
-    /// plugin's, optional or a list of one, or a value of any type a parameter takes but `enum`.
-    /// `None` for an action that names none, and for every withable.
+    /// plugin's, optional or a list of one, or a value of any type a parameter takes but `enum`
+    /// and `afkd.Run`. `None` for an action that names none, and for every withable.
     pub returns: Option<ParamType>,
 }
 
@@ -763,6 +763,9 @@ pub enum ParamType {
     /// A handle of the plugin's: a [`Type::Handle`], an optional one, `Issue?`, or a
     /// [`Type::List`] of one as what an action returns.
     Handle(Type),
+    /// The run a call is made in, the one its slot was passed: [`Type::Run`], or an optional
+    /// one, `afkd.Run?`. Only a parameter takes it.
+    Run(Type),
 }
 
 impl ParamType {
@@ -771,7 +774,7 @@ impl ParamType {
     pub fn ty(&self) -> Type {
         match self {
             Self::Value(ty) => ty.ty().unwrap_or(Type::Unknown),
-            Self::Handle(ty) => ty.clone(),
+            Self::Handle(ty) | Self::Run(ty) => ty.clone(),
         }
     }
 }

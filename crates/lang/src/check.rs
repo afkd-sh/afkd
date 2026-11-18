@@ -9085,7 +9085,7 @@ fn plugin_sig(call: &CallSchema, ret: Type) -> Signature {
             name: param.name.clone(),
             ty: ParamTy::Is(match &param.ty {
                 ParamType::Value(ty) => ty.checked(),
-                ParamType::Handle(ty) => ty.clone(),
+                ParamType::Handle(ty) | ParamType::Run(ty) => ty.clone(),
             }),
             named_only: param.named_only,
             presence: match (param.required, &param.default) {

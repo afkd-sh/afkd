@@ -1,0 +1,14 @@
+// case: fail
+// spec: 16.3
+// refused: declares run parameter `run` on action `note` with a `default`; a run parameter takes no `default` or `values`: its argument is the run its slot was passed
+// A run parameter's argument is the run the calling slot was passed, so a manifest that gives
+// one a `default` is refused at install and at load.
+import "afkd"; import "svc:interval"
+import "@test/notes"
+
+nightly :: service(interval) {
+  every 1h
+  on_run proc(run: afkd.Run) {
+    _ = notes.note("deployed — デプロイ", run=run)
+  }
+}

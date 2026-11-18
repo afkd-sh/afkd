@@ -1138,9 +1138,10 @@ fn param_name(name: &str, owner: &str) -> Result<(), String> {
 /// One `[[action]]`'s or `[[withable]]`'s parameters, held to §8.1's order: required
 /// positionals, then defaulted ones, then the named-only ones. A handle param may sit at any
 /// place in that order, as any parameter: a handle the config passes, or `nil` too when it is
-/// optional, `Issue?`. An action's `returns` names any type a parameter takes but `enum`, or a
-/// handle type the manifest declares, optional or a list of one; a withable returns an
-/// `afkd.Scope`, so it names none.
+/// optional, `Issue?`. So may a run param, `afkd.Run` or `afkd.Run?`: the run the calling slot
+/// was passed, which no setting, field or `returns` takes. An action's `returns` names any
+/// type a parameter takes but `enum` and `afkd.Run`, or a handle type the manifest declares,
+/// optional or a list of one; a withable returns an `afkd.Scope`, so it names none.
 fn read_call(decl: &CallDecl, what: &str, types: &Types<'_>) -> Result<CallSchema, String> {
     let returns = match &decl.returns {
         None => None,
@@ -1171,8 +1172,13 @@ fn read_call(decl: &CallDecl, what: &str, types: &Types<'_>) -> Result<CallSchem
             let handle = param.ty.strip_suffix('?').and_then(|ty| types.handle(ty))?;
             Some(Type::optional(handle))
         });
-        let schema = if let Some(handle) = handle {
-            handle_param(param, handle, &owner)?
+        let passed = match param.ty.as_str() {
+            "afkd.Run" => Some(ParamType::Run(Type::Run)),
+            "afkd.Run?" => Some(ParamType::Run(Type::optional(Type::Run))),
+            _ => handle.map(ParamType::Handle),
+        };
+        let schema = if let Some(ty) = passed {
+            passed_param(param, ty, &owner)?
         } else {
             let key = typed(param, Site::Param, types).map_err(|problem| {
                 format!("declares parameter `{}`{owner} with {problem}", param.name)
@@ -1215,9 +1221,10 @@ fn read_returns(
         .map_err(|problem| format!("declares {what} `{}` returning {problem}", decl.name))
 }
 
-/// `param`, typed as `handle`: a parameter as any other, but with no `default` or `values`,
-/// since its argument is a handle the config passes.
-fn handle_param(param: &SettingDecl, handle: Type, owner: &str) -> Result<ParamSchema, String> {
+/// `param`, typed as `ty`, a handle or a run: a parameter as any other, but with no `default`
+/// or `values`, since its argument is a handle the config passes, or the run its slot was
+/// passed.
+fn passed_param(param: &SettingDecl, ty: ParamType, owner: &str) -> Result<ParamSchema, String> {
     let name = &param.name;
     let problem = if param.default.is_some() {
         Some("with a `default`")
@@ -1227,14 +1234,18 @@ fn handle_param(param: &SettingDecl, handle: Type, owner: &str) -> Result<ParamS
         None
     };
     if let Some(problem) = problem {
+        let (noun, argument) = match ty {
+            ParamType::Run(_) => ("run", "the run its slot was passed"),
+            _ => ("handle", "a handle the config passes"),
+        };
         return Err(format!(
-            "declares handle parameter `{name}`{owner} {problem}; a handle parameter takes no \
-             `default` or `values`: its argument is a handle the config passes"
+            "declares {noun} parameter `{name}`{owner} {problem}; a {noun} parameter takes no \
+             `default` or `values`: its argument is {argument}"
         ));
     }
     Ok(ParamSchema {
         name: name.clone(),
-        ty: ParamType::Handle(handle),
+        ty,
         named_only: param.named_only,
         required: param.required,
         default: None,

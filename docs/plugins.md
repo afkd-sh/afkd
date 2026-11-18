@@ -438,6 +438,7 @@ A `type` is one of:
 | `list[T]` | `[ a, b ]` of `T`, a scalar, `enum`, or one of your enums or structs |
 | `map[str, T]` | `{ key: v }` of `T`, a scalar or one of your enums, keyed by `str` |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
+| `afkd.Run`, `afkd.Run?` | the run its slot was passed, `run`: an action's or a withable's parameter's only, never a setting's, a field's or a `returns`, and with no `default` ([The run a call is made in](#the-run-a-call-is-made-in)) |
 | an enum's name, `Priority` | one of its members: a bare word or `.urgent` in a setting, `priority urgent`, and `.urgent` in code; a `default` is the member's name, `"normal"` |
 | a struct's name, `Account` | a value of it: a constant or a literal, `helpdesk.Account{ token: KEY }`; a `default` is a table of its fields |
 | `T?`, `int?`, `Card?` | a value of `T` or `nil`, which crosses the wire as `null`; a `default` is a value of `T`, and a settings file that writes `nil` for a `[config]` setting sends `null` in its place |
@@ -562,6 +563,13 @@ anything is placed, and names the rule.
 - **A handle parameter with a `default` or `values`**: its argument is a handle the config
   passes. A positional one is `required`, as every positional parameter without a `default`
   is.
+- **A run parameter with a `default` or `values`**: its argument is the run its slot was
+  passed:
+  ``declares run parameter `run` on action `note` with a `default`; a run parameter takes no `default` or `values`: its argument is the run its slot was passed``.
+- **`afkd.Run` anywhere but a parameter**: a setting, a handle's or a struct's field, or a
+  `returns` typed `afkd.Run` gets the fault every type the manifest does not declare gets,
+  since only an action's or a withable's parameter takes the run:
+  ``declares setting `run` on kind `issue` with type `afkd.Run`; a type is int, float, bool, str, duration, enum, list[T], map[str, T] or T?``.
 - **A type optional twice**:
   ``declares field `estimate` on handle `Issue` with type `int??`; a type is optional once: write `int?` ``.
 - **A setting that holds a time**, itself, as an item or as a struct's field:
@@ -1172,6 +1180,10 @@ answers it.
   in any parameter, and an absent named-only one is left out of `args`. The request has no
   `key` of its own, so act on the handles in `args` — a hook may pass another item than the
   one its run claimed.
+- **A run is the four facts that name it**, as
+  `{"machine":…,"service":…,"instance":…,"id":…}`, `instance` an integer; its `scratch_dir`,
+  a path on afkd's machine, is not sent. `nil` is `null`, and a named-only one left out is not
+  in `args` ([The run a call is made in](#the-run-a-call-is-made-in)).
 - **Your reply is the call's result**: `.ok(nil)` when `ok`, else `.err` of an error whose
   `message` is your `error`, or `the plugin refused the action` when you send none. A
   returning action's ok reply also carries the `handle` it made, the `handles`, or the
@@ -1957,6 +1969,72 @@ its `.err`: ``it answered `files` with a `value` of [3], and its manifest says i
 A `returns` of `T?`, `"Account?"` or `"int?"`, reads an ok reply whose `value` is `null` or
 left out as `nil`. A `time` crosses as an integer of unix milliseconds, read to the whole
 second.
+
+### The run a call is made in
+
+An action that writes to a service of its own, an audit log or a board, may want to say
+which run made the change. A parameter typed `afkd.Run`, or `afkd.Run?` to make it optional,
+takes the run the calling slot was passed, `run=run`, and `afkd.Run?` takes `nil` too: a
+config that passes a string there does not load. Here `record` takes an event and,
+named-only, the run:
+
+<!-- example: run-manifest -->
+```toml
+name = "audit"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/example/afkd-audit"
+exec = "afkd-audit"
+
+[[action]]
+name = "record"
+
+  [[action.param]]
+  name = "event"
+  type = "str"
+  required = true
+
+  [[action.param]]
+  name = "run"
+  type = "afkd.Run?"
+  named_only = true
+```
+
+The run crosses as the four facts that name it: the `machine` it ran on, its `service`, the
+`instance` of that service, an integer, and its `id`:
+
+<!-- example: run-transcript -->
+```text
+→ {"call":"call","proto":2,"action":"record","args":{"event":"deployed build 412 — デプロイ","run":{"machine":"build-01","service":"deploy","instance":0,"id":"260916-220000"}},"settings":{},"state_dir":"/home/you/.local/state/afkd/plugin-state/@local/audit"}
+← {"ok":true}
+```
+
+The config passes its slot's run:
+
+<!-- example: run-config -->
+```conf
+import "svc:interval"
+import "@local/audit"
+
+deploy :: service(interval) {
+  every 1h
+
+  on_run proc(run) {
+    match audit.record("deployed build 412 — デプロイ", run=run) {
+      .ok(_) => { }
+      .err(e) => fail("audit.record: #{e.message}")
+    }
+  }
+}
+```
+
+The `machine` and `id` are the run's own, this host's name and the id afkd minted for it,
+so a remote service can name the run back to an operator, who reads it with
+`afkd trace deploy/260916-220000`. The run's `scratch_dir` is a path on afkd's machine and is
+not sent. A call that passes `run=nil` sends `"run":null`, and one that leaves it out,
+`audit.record("deployed")`, sends no `run` at all. A proc that takes `run: afkd.Run` may pass
+on the run its caller was passed. A withable's parameter takes the run the same way.
 
 ## Plugin withables
 
